@@ -125,6 +125,23 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 document without storing it, also with a remote backend. An invalid document is
 a normal answer: the command reports it and exits 0.
 
+### A stored policy that names a group
+
+The daemon does not start while a stored policy names a group. The start fails
+with an error that lists the tenant and the name of every such policy:
+
+```text
+stored IAM policies name a group, and IAM groups are not supported: tenant "tenant-a" policy "ops-only"; ...
+```
+
+Before you update, delete these policies with the release that still runs, and
+create them again with roles instead of groups. If the daemon has already
+refused to start, start the release that ran before, make the change there, and
+then update.
+
+The daemon also does not start when it cannot read the stored policies. The
+error `stored IAM policies cannot be checked` names the part it could not read.
+
 ## OAuth applications
 
 ```bash
@@ -178,6 +195,9 @@ except for creating and listing tenant records.
 **A command fails with "unknown method" or a REST call answers 501.**
 The embedded backend does not serve the operation. See
 [What the default backend refuses](#what-the-default-backend-refuses).
+
+**The daemon stops at start with "stored IAM policies name a group".**
+See [A stored policy that names a group](#a-stored-policy-that-names-a-group).
 
 **`iam group add-member` says that IAM groups are not supported.**
 No backend serves groups. See [Groups](#groups); give the user a role instead.
