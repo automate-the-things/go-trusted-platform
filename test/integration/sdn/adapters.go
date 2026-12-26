@@ -88,7 +88,7 @@ type SDNTestAdapter interface {
 	GetGatewayStatus(ctx context.Context) (*GatewayStatusResponse, error)
 
 	// SetGatewayMode configures the gateway operational mode(s).
-	// Modes: overlay (VXLAN/EVPN), edge (IoT/P2P), transit (BGP announcements).
+	// Modes: overlay (VXLAN/EVPN), edge (IoT onboarding), transit (BGP announcements).
 	SetGatewayMode(ctx context.Context, mode GatewayMode) error
 
 	// =========================================================================
@@ -292,7 +292,7 @@ const (
 	// GatewayModeOverlay enables VXLAN/EVPN overlay networking.
 	GatewayModeOverlay GatewayMode = 1 << 0
 
-	// GatewayModeEdge enables IoT device onboarding and P2P services.
+	// GatewayModeEdge enables IoT device onboarding.
 	GatewayModeEdge GatewayMode = 1 << 1
 
 	// GatewayModeTransit enables BGP transit for IP block announcements.

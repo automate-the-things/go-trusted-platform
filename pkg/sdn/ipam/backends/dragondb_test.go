@@ -899,7 +899,7 @@ func TestQuicBaaSBackend_AllocateSpecific(t *testing.T) {
 		}
 
 		_, err := backend.AllocateSpecific(ctx, req)
-		if !errors.Is(err, ipam.ErrBroadcastAddress) { // same as the memory and DHT backends
+		if !errors.Is(err, ipam.ErrBroadcastAddress) { // same as the memory backend
 			t.Errorf("expected ErrBroadcastAddress, got %v", err)
 		}
 	})
