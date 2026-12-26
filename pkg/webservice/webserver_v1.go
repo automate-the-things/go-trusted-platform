@@ -1140,7 +1140,9 @@ func (server *WebServerV1) buildTLSConfig(ctx context.Context) (*tls.Config, err
 // withTLS13Floor returns a clone of the CA's configuration that refuses
 // anything below TLS 1.3. The CA picks its own floor, and this listener serves
 // the platform's own links (the image registry at /v2/ among them), so the
-// floor is set here and never taken from the CA. A stricter one is kept.
+// floor is set here and never taken from the CA. A stricter one is kept. A
+// configuration the CA selects per client replaces this one for the handshake,
+// so it gets the same floor.
 func withTLS13Floor(tlsConfig *tls.Config) *tls.Config {
 	if tlsConfig == nil {
 		return nil
@@ -1148,6 +1150,15 @@ func withTLS13Floor(tlsConfig *tls.Config) *tls.Config {
 	tlsConfig = tlsConfig.Clone()
 	if tlsConfig.MinVersion < tls.VersionTLS13 {
 		tlsConfig.MinVersion = tls.VersionTLS13
+	}
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			selected, err := perClient(hello)
+			if err != nil {
+				return nil, err
+			}
+			return withTLS13Floor(selected), nil
+		}
 	}
 	return tlsConfig
 }
