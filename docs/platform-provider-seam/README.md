@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. Today this repository holds no OpenTofu provider and no test of the seam. The clients a provider would call are in `sdk/go/services`.
+The provider is planned for a separate repository. The SDK clients are in `sdk/go/services`. The `TestServiceExportsStayInSDK` test checks that their exported API exposes no types from this repository outside `sdk/go`. Run it with `make test-sdk-go`.
 
 ## Scope
 
