@@ -5308,6 +5308,94 @@ func TestStartService_ConcurrentStartsOfOneProcessLaunchItOnce(t *testing.T) {
 	assert.Contains(t, launcher.lastChild().signalled(), os.Signal(unix.SIGTERM))
 }
 
+// joinHeldLaunch starts firewall, whose launch is held, and then nat, which
+// joins that launch. It returns once nat has polled for longer than
+// ReadyTimeout on the clock, or has ended, with the launch still held.
+func joinHeldLaunch(t *testing.T, ctx context.Context, supervisor *Supervisor, launcher *fakeLauncher, clock *testClock) (release func(), claimant, joined chan error) {
+	t.Helper()
+	gate, launched := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	launcher.mu.Lock()
+	launcher.gate, launcher.launched = gate, launched
+	launcher.mu.Unlock()
+
+	claimant, joined = make(chan error, 1), make(chan error, 1)
+	go func() { claimant <- supervisor.StartService(ctx, gateway.ServiceFirewall) }()
+	select {
+	case <-launched:
+	case <-ctx.Done():
+		t.Fatalf("the first caller never launched: %v", ctx.Err())
+	}
+	polls := func() int {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		return countDelays(clock.delays, readyPollInterval)
+	}
+	// The claimant is inside Launch, so every poll from here is nat's.
+	before := polls()
+	go func() { joined <- supervisor.StartService(ctx, gateway.ServiceNAT) }()
+	require.Eventually(t, func() bool {
+		return len(joined) > 0 || polls()-before > int(supervisor.cfg.ReadyTimeout/readyPollInterval)+1
+	}, 20*time.Second, time.Millisecond, "the second caller waits for the launch")
+	return release, claimant, joined
+}
+
+func TestStartService_JoiningASlowLaunchDoesNotSpendReadyTimeoutOnIt(t *testing.T) {
+	// The launch takes longer than ReadyTimeout and then succeeds. The
+	// caller that joined it must succeed with the one that launched.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = 200 * time.Millisecond })
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+	release()
+	require.NoError(t, <-claimant)
+	require.NoError(t, <-joined, "the second caller waits for the child, not for its launch")
+	assert.Equal(t, 1, launcher.launchCount())
+	assert.True(t, supervisor.ServiceActive(gateway.ServiceNAT))
+}
+
+func TestStartService_JoiningAReplacementLaunchIgnoresThePredecessorsFailure(t *testing.T) {
+	// The first child crashed and its restart is backing off, so the process
+	// still carries that crash as its failure while a new start launches the
+	// replacement. A caller joining that launch waits for the replacement.
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) {
+		c.RestartBackoff = restartBackoff
+		c.ReadyTimeout = 200 * time.Millisecond
+	})
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceLoadBalancer))
+	backoff := crashIntoBackoff(t, ctx, launcher, clock)
+	defer close(backoff.release)
+
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+	release()
+	require.NoError(t, <-claimant)
+	require.NoError(t, <-joined, "the predecessor's crash is not the outcome of this launch")
+	assert.Equal(t, 2, launcher.launchCount())
+	assert.True(t, supervisor.ServiceActive(gateway.ServiceNAT))
+}
+
+func TestStartService_JoiningALaunchEndsWithItsContext(t *testing.T) {
+	supervisor, launcher, clock := newSupervisor(t, func(c *Config) { c.ReadyTimeout = 200 * time.Millisecond })
+	clock.pollTimeOnly()
+	ctx := testContext(t)
+	release, claimant, joined := joinHeldLaunch(t, ctx, supervisor, launcher, clock)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, supervisor.StartService(cancelled, gateway.ServiceLoadBalancer), context.Canceled)
+
+	release()
+	require.NoError(t, <-claimant, "the cancelled caller does not take the launch down")
+	require.NoError(t, <-joined)
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	assert.Equal(t, map[string]bool{gateway.ServiceFirewall: true, gateway.ServiceNAT: true},
+		supervisor.processes["datapath"].wanted, "the cancelled start is no longer wanted")
+}
+
 func TestApply_RefusesWhenTwoKernelProcessesAreRunning(t *testing.T) {
 	// The class table has one kernel-class process today, but it is data,
 	// not a type. A second one must be a loud refusal rather than an
