@@ -13,7 +13,10 @@
 
 package grpc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // =============================================================================
 // gRPC Method -> Scope Permission Catalog
@@ -130,6 +133,19 @@ func IsPreAuthMethod(fullMethod string) bool {
 func isPreAuthMethod(fullMethod string) bool {
 	_, ok := preAuthMethods[fullMethod]
 	return ok
+}
+
+// Scopes returns the concrete scope vocabulary of the gRPC catalog: the
+// sorted, distinct, non-empty scopes grpcMethodPermissions names.
+func Scopes() []string {
+	scopes := make([]string, 0, len(grpcMethodPermissions))
+	for _, scope := range grpcMethodPermissions {
+		if scope != "" {
+			scopes = append(scopes, scope)
+		}
+	}
+	slices.Sort(scopes)
+	return slices.Compact(scopes)
 }
 
 // buildGRPCMethodPermissions constructs the FullMethod -> scope catalog. The

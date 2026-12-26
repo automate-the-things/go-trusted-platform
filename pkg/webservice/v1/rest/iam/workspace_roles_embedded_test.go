@@ -4,11 +4,13 @@ package iam_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,7 +43,9 @@ func newEmbeddedIAMAdapter(t *testing.T, tenantID string, maxUsers int32) *iam.Q
 			t.Errorf("Stop: %v", err)
 		}
 	})
-	adapter := iam.NewQuicBaaSIAMAdapter(f.SDK().Identity().IAM())
+	client := f.SDK().Identity().IAM()
+	adapter := iam.NewQuicBaaSIAMAdapter(client)
+	embeddedUserClients.Store(adapter, client.User())
 	req := &iam.CreateTenantRequest{ID: tenantID, Name: tenantID}
 	if maxUsers > 0 {
 		req.Settings = &iam.TenantSettings{MaxUsers: maxUsers}
@@ -54,7 +58,28 @@ func newEmbeddedIAMAdapter(t *testing.T, tenantID string, maxUsers int32) *iam.Q
 
 func createEmbeddedUser(t *testing.T, adapter *iam.QuicBaaSIAMAdapter, tenantID, username, email, role string) {
 	t.Helper()
-	_, err := adapter.CreateUser(context.Background(), tenantID, &iamsdk.CreateUserRequest{
+	user := createPendingEmbeddedUser(t, adapter, tenantID, username, email, role)
+	users, ok := embeddedUserClients.Load(adapter)
+	if !ok {
+		t.Fatalf("no embedded user client for the adapter")
+	}
+	// IAM creates an account pending; only an active one authenticates. The
+	// pinned embedded transport does not route User/Approve, so the account is
+	// activated through User/Update's lifecycle transition.
+	if _, err := users.(iamsdk.UserClient).Update(context.Background(), tenantID, user.ID, &iamsdk.UpdateUserRequest{Lifecycle: "active"}); err != nil {
+		t.Fatalf("activate %s: %v", email, err)
+	}
+}
+
+// embeddedUserClients holds the SDK user client behind each embedded adapter,
+// for the lifecycle transitions the adapter does not expose.
+var embeddedUserClients sync.Map
+
+// createPendingEmbeddedUser creates a user as IAM leaves it: pending, not
+// yet activated.
+func createPendingEmbeddedUser(t *testing.T, adapter *iam.QuicBaaSIAMAdapter, tenantID, username, email, role string) *iamsdk.User {
+	t.Helper()
+	user, err := adapter.CreateUser(context.Background(), tenantID, &iamsdk.CreateUserRequest{
 		Username: username,
 		Email:    email,
 		Roles:    []string{role},
@@ -62,6 +87,7 @@ func createEmbeddedUser(t *testing.T, adapter *iam.QuicBaaSIAMAdapter, tenantID,
 	if err != nil {
 		t.Fatalf("CreateUser %s: %v", email, err)
 	}
+	return user
 }
 
 // The adapter stores role IDs on the user; the session guards check role
@@ -82,6 +108,27 @@ func TestWorkspaceRoleResolverReturnsRoleNamesOverTheEmbeddedSDK(t *testing.T) {
 	}
 	if !slices.Equal(roles, []string{"admin"}) {
 		t.Fatalf("expected the role name [admin], got %v", roles)
+	}
+}
+
+// A user IAM has created but not activated is pending over the real SDK, and
+// login and refresh refuse it, as go-quicbaas User.CanAuthenticate does.
+func TestWorkspaceRoleResolverRefusesAPendingUserOverTheEmbeddedSDK(t *testing.T) {
+	const tenantID = "workspace-pending"
+	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
+	createPendingEmbeddedUser(t, adapter, tenantID, "invited", "invited@example.com", "admin")
+
+	resolver, err := iam.NewWorkspaceRoleResolver(adapter)
+	if err != nil {
+		t.Fatalf("NewWorkspaceRoleResolver: %v", err)
+	}
+	roles, err := resolver.Roles(context.Background(), tenantID, "invited@example.com")
+	var inactive iam.ErrWorkspaceAccountInactive
+	if !errors.As(err, &inactive) || inactive.Lifecycle != "pending" {
+		t.Fatalf("Roles must refuse a pending account, got roles=%v err=%v", roles, err)
+	}
+	if roles, found, err := resolver.Principal(context.Background(), tenantID, "invited@example.com"); err != nil || found {
+		t.Fatalf("Principal admitted a pending account: roles=%v found=%v err=%v", roles, found, err)
 	}
 }
 

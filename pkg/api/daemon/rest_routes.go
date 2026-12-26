@@ -14,6 +14,11 @@
 package daemon
 
 import (
+	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
+	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
+	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -87,11 +92,19 @@ type RESTCoreRoutes struct {
 	DNS platformv1.DNSServiceServer
 	PXE platformv1.PXEServiceServer
 
-	CA            *CAHolder
-	AuthFactorPEP restapi.AuthFactorPEP
-	CALifecycle   platformv1.CAServiceServer
-	TPM           platformv1.TPMServiceServer
-	KMS           restapi.KMSService
+	// AuthFactorPEP decides certificate issuance and AuthFactorUsers looks
+	// up the account it is issued to; without either the route refuses.
+	CA              *CAHolder
+	AuthFactorPEP   restapi.AuthFactorPEP
+	AuthFactorUsers restapi.AuthFactorUsers
+	CALifecycle     platformv1.CAServiceServer
+	TPM             platformv1.TPMServiceServer
+
+	// KMSClients serve the docs/kms/api.md routes (key name in the path,
+	// /deks, /secrets) the SDK REST transport calls. They mount before KMS,
+	// whose bare-path handlers serve what that router does not (#646).
+	KMSClients *RESTKMSClients
+	KMS        restapi.KMSService
 
 	// IAM gates the IAM group; IAMTokens and IAMPEP ride with it.
 	IAM       restiam.IAMClient
@@ -113,6 +126,15 @@ type RESTCoreRoutes struct {
 	LUKS     *LUKSService
 	FIDO2    *FIDO2Service
 	Cluster  platformv1.ClusterServiceServer
+}
+
+// RESTKMSClients are the SDK clients behind the KMS router; a nil client
+// answers its routes 503.
+type RESTKMSClients struct {
+	KMS     kmsclient.Client
+	Crypto  cryptoclient.Client
+	DEKs    dekclient.Client
+	Secrets secretsclient.Client
 }
 
 // MountRESTRoutes mounts on server every group routes carries, behind
@@ -180,14 +202,20 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 		return err
 	}
 
-	server.SetCAHolder(c.CA, guard)
 	if c.AuthFactorPEP != nil {
 		server.SetAuthFactorPEP(c.AuthFactorPEP)
 	}
+	if c.AuthFactorUsers != nil {
+		server.SetAuthFactorUsers(c.AuthFactorUsers)
+	}
+	server.SetCAHolder(c.CA, guard)
 	server.SetCALifecycle(c.CALifecycle, guard)
 	server.SetTPMHandlers(c.TPM, guard)
+	if k := c.KMSClients; k != nil {
+		server.SetKMSRouter(k.KMS, k.Crypto, k.DEKs, k.Secrets, guard)
+	}
 	if c.KMS != nil {
-		server.SetKMSHandlers(c.KMS)
+		server.SetKMSHandlers(c.KMS, guard)
 	}
 
 	if c.IAM != nil {

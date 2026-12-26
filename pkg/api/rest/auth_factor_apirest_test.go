@@ -62,8 +62,9 @@ func TestAuthFactorAPIRest_MTLSProbeWithCA(t *testing.T) {
 
 func TestAuthFactorAPIRest_IssueCertErrors(t *testing.T) {
 	t.Run("malformed body", func(t *testing.T) {
-		router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(newAuthTestCA(t))))
+		router := newPEPIssueRouter(newAuthTestCA(t), &fakeAuthFactorPEP{allowed: true})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{"csr_pem":`))
+		req.Header.Set("Authorization", "Bearer alice-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -74,10 +75,11 @@ func TestAuthFactorAPIRest_IssueCertErrors(t *testing.T) {
 	t.Run("CA refuses the CSR", func(t *testing.T) {
 		testCA := newAuthTestCA(t)
 		testCA.signErr = errors.New("profile client disabled")
-		router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
+		router := newPEPIssueRouter(testCA, &fakeAuthFactorPEP{allowed: true})
 		body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer alice-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -147,8 +149,14 @@ func TestAuthFactorAPIRest_CallerAuthorized(t *testing.T) {
 			if tc.subject != nil {
 				req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: *tc.subject}}}
 			}
-			assert.Equal(t, tc.want, h.callerAuthorized(req, "alice"))
+			got, ok := h.callerAuthorized(req, "alice")
+			assert.Equal(t, tc.want, ok)
+			if ok {
+				assert.Equal(t, *tc.principal, got, "the principal the PEP allowed is returned")
+			}
 			if tc.pep != nil && tc.principal != nil {
+				assert.Equal(t, map[string]interface{}{"target_user_id": "alice", "target_tenant_id": tc.principal.TenantID},
+					tc.pep.last.Context, "the decision names the target account and tenant")
 				require.NotNil(t, tc.pep.last, "the PEP is asked")
 				assert.Equal(t, tc.principal.Subject, tc.pep.last.Subject.ID)
 				assert.Equal(t, tc.principal.TenantID, tc.pep.last.Subject.TenantID)
@@ -254,7 +262,11 @@ func TestAuthFactorAPIRest_IssueCertEnrollGrant(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pep := &rolePEP{}
-			h := newHandlerWithCA(newAuthTestCA(t))
+			h := newHandlerWithCA(newAuthTestCA(t)).WithUsers(&fakeAuthFactorUsers{users: map[string]*sdkiam.User{
+				"t1/alice": {ID: "alice", TenantID: "t1", Username: "alice", Lifecycle: "active"},
+				"t1/bob":   {ID: "bob", TenantID: "t1", Username: "bob", Lifecycle: "active"},
+				"t1/dave":  {ID: "dave", TenantID: "t1", Username: "dave", Lifecycle: "active"},
+			}})
 			h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
 				return AuthFactorPrincipal{Subject: tc.subject, TenantID: "t1", Roles: tc.roles}, true
 			})
@@ -288,7 +300,8 @@ func TestAuthFactorAPIRest_CallerAuthorizedEmptyUserID(t *testing.T) {
 	h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
 		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
 	})
-	assert.False(t, h.callerAuthorized(httptest.NewRequest(http.MethodPost, "/", nil), ""))
+	_, ok := h.callerAuthorized(httptest.NewRequest(http.MethodPost, "/", nil), "")
+	assert.False(t, ok)
 	assert.Nil(t, pep.last, "an empty user id: the PEP is not asked")
 }
 
@@ -304,9 +317,10 @@ func TestAuthFactorAPIRest_WithoutRole(t *testing.T) {
 // does once it is authorized, for any user id.
 func allowAuthFactorIssuance(h *AuthFactorHandlers) *AuthFactorHandlers {
 	h.SetAuthorization(&stubAuthFactorPEP{allowed: true}, func(*http.Request) (AuthFactorPrincipal, bool) {
-		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
+		return AuthFactorPrincipal{Subject: "alice", TenantID: "tenant-a", Roles: []string{"admin"}}, true
 	})
-	return h
+	// Issuance also looks the target account up in the principal's tenant.
+	return h.WithUsers(newTenantAUsers())
 }
 
 func TestAuthFactorAPIRest_NewWiresCA(t *testing.T) {

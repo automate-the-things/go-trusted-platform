@@ -120,7 +120,6 @@ var daemonMTLSOnlyRoutes = []string{
 	"/api/v1/ca/bundle",                        // as above
 	"/api/v1/auth/factors/aaguid-lookup",       // auth factor route SetCAHandlers mounts without its guard
 	"/api/v1/tenants/{id}/security/mfa-policy", // tenant MFA policy, outside the tenant guard
-	"/api/v1/kms/",                             // KMS facade (SetKMSHandlers); its guard ships with the KMS PR
 }
 
 // templateVariable matches a mux path variable, {name} or {name:pattern}.

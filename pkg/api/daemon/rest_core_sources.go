@@ -14,6 +14,9 @@
 package daemon
 
 import (
+	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
+	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+
 	grpccreds "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
@@ -62,9 +65,17 @@ type restCoreSources struct {
 	Compute   *ComputeGRPCService
 	Reporting *ReportingHandles
 	// DeviceAttest is the in-process DeviceService gRPC implementation.
-	DeviceAttest  *DeviceGRPCService
-	AuthFactorPEP restapi.AuthFactorPEP
-	KMS           *PlatformKMSBackend
+	DeviceAttest *DeviceGRPCService
+	// AuthFactorPEP is the decision point certificate principals use (the
+	// app policy engine, else the SDK PEP); AuthFactorUsers looks up the
+	// account a certificate is issued to.
+	AuthFactorPEP   restapi.AuthFactorPEP
+	AuthFactorUsers restapi.AuthFactorUsers
+	KMS             *PlatformKMSBackend
+	// KMSDEKs and KMSSecrets serve the DEK and secret routes of the KMS
+	// group; a nil one answers its routes 503.
+	KMSDEKs    dekclient.Client
+	KMSSecrets secretsclient.Client
 
 	// IAM is the adapted IAM client, nil when the IAM service is disabled;
 	// IAMPEP and IAMTokens ride with it.
@@ -133,8 +144,24 @@ func newRESTCoreRoutes(src restCoreSources) *RESTCoreRoutes {
 	if src.AuthFactorPEP != nil {
 		core.AuthFactorPEP = src.AuthFactorPEP
 	}
+	if src.AuthFactorUsers != nil {
+		core.AuthFactorUsers = src.AuthFactorUsers
+	}
 	if src.KMS != nil {
-		core.KMS = NewPlatformKMSRESTFacade(src.KMS)
+		// Every REST KMS route binds its caller's tenant, so REST names keys
+		// in that tenant's namespace on both route forms.
+		tenantKMS := NewPlatformKMSBackend(
+			newTenantKMSClient(src.KMS.kmsClient),
+			newTenantCryptoClient(src.KMS.cryptoClient),
+			src.KMS.logger,
+		)
+		core.KMSClients = &RESTKMSClients{
+			KMS:     tenantKMS.kmsClient,
+			Crypto:  tenantKMS.cryptoClient,
+			DEKs:    src.KMSDEKs,
+			Secrets: src.KMSSecrets,
+		}
+		core.KMS = NewPlatformKMSRESTFacade(tenantKMS)
 	}
 	// /api/v1/iam is the webservice IAM router authorized by the platform
 	// ScopeGuard (#997).

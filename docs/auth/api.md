@@ -140,8 +140,11 @@ the console bearer for the now-claimed system admin:
 ```
 
 On a deployment running several `platformd` instances against one store, the
-four mutating routes answer **`501`** with `ErrMultiInstanceUnsupported` —
-the ceremony's one-time state is process-local, so it is not served there.
+four mutating routes answer **`501`** with `ErrMultiInstanceUnsupported`,
+whatever the transactions probe answers: the ceremony's one-time state is
+process-local, so it is not served there. On a single instance,
+`passkey/finish` answers **`409`** while another completion holds the lease
+and **`503`** when the store cannot run the completion lease.
 `status` still answers `200`: it mutates nothing, and the console has
 to be able to tell a clustered node from a broken one.
 
@@ -168,7 +171,7 @@ store independently of one another.
 |---|---|---|---|---|---|---|
 | Issue session (mTLS factor) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `/api/v1/login` (`GenerateToken`) — **declined 403**, see below | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Refresh session token | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `/api/v1/login/refresh` (`RefreshToken`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Revoke session (logout) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` (no route; see below) | `MISSING — docs/13 G7` (`OpAuthLogout` is reserved, not served) | `MISSING — docs/13 G7` |
+| Revoke session (logout) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `/api/v1/logout` (`Logout`) | `MISSING — docs/13 G7` (`OpAuthLogout` is reserved, not served) | `MISSING — docs/13 G7` |
 | WebAuthn: begin registration | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `/api/v1/webauthn/registration/begin` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | WebAuthn: finish registration | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `/api/v1/webauthn/registration/finish` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | WebAuthn: registration status | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `GET /api/v1/webauthn/registration/status` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
@@ -231,8 +234,11 @@ user. Read it with `TokenClaims.PlatformUserID()` or
 `strconv.ParseUint(uid, 10, 64)`. A missing or non-decimal `uid` is refused:
 `/api/v1/login/refresh` answers 401, session creation answers 400, and the
 tenant middleware answers 401 (`ErrMissingUserClaim`). A backbone-issued
-session carries no `uid`, so it is refused the same way and renews by logging
-in again ([every such site](architecture.md#why-the-platform-still-mints-the-bearer)
+session carries no `uid`: `/api/v1/login/refresh` re-reads its principal from
+the IAM tenant it landed in and answers a new backbone session carrying the
+roles IAM holds now, or 401 when that tenant no longer holds the principal,
+IAM cannot be read, or no IAM client is wired. It never reads the platform user
+store ([every such site](architecture.md#why-the-platform-still-mints-the-bearer)
 is listed in the architecture).
 
 ### Registration model — iam.self_service_registration
@@ -330,14 +336,16 @@ binder, before the backbone is reached, on both ceremony verbs. Rationale and
 failure mode: [architecture.md](architecture.md) §The mTLS factor is declined. WebAuthn
 login is unaffected — it is a different factor on the same driver.
 
-**There is no server-side logout.** The console's session is the platform JWT
-that `login.SessionIssuer` mints (`jwt.Service.IssueSession`), not the
-backbone's bearer. `jwt.Service` verifies it by signature, audience and expiry,
-checks no session state, and gives it no `jti`. The SDK's `Logout` revokes only
-bearers the backbone itself issued, so it cannot revoke the platform JWT. A
-local deny-list is rejected: session revocation belongs to the backbone. The
-console's sign-out clears the browser's copy only, and the token stays valid
-until it expires.
+**Logout is served on the web service's REST plane only.** The console's
+session is the platform JWT that `login.SessionIssuer` mints
+(`jwt.Service.IssueSession`), not the backbone's bearer, so the SDK's `Logout`
+cannot revoke it. `POST /api/v1/logout` revokes the presented token and its
+session, refreshed tokens included, and expires the session cookies. The
+revocation is kept in the platform's store until the last token it covers has
+expired. It answers 200 (also for a token already revoked), 401 for a token
+that does not verify, and 503 when the revocation cannot be recorded, so the
+client may retry. This is interim: the [plan](../plans/646.md) moves session
+revocation to the backbone.
 
 **"not this repo"** means the capability is served by
 the go-quicbaas SDK's `Security().Auth().Factors()`, reached through the thin wrapper

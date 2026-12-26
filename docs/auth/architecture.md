@@ -232,8 +232,8 @@ refuses a backbone-issued session:
 
 | Site | Backbone-issued session |
 |------|-------------------------|
-| `/login/refresh` — `jwt.RestHandler.RefreshToken` | `401 ErrInvalidToken`; the user store is not consulted. A refresh mints from the *current* authorization, and copying the old token's roles and tenant forward would roll a revoked privilege forward, so the client renews by running the login ceremony again. Test: `TestHandlerRefreshToken_RefusesABackboneSession` |
-| Session creation — `jwt.RestHandler.CreateSession` | `400 ErrInvalidUserClaim`, no session. Test: `TestCreateSession_RefusesABackboneSession` |
+| `/login/refresh` — `jwt.RestHandler.RefreshToken` | Refreshed from IAM, never from the platform user store. The principal is read again in the session's IAM tenant (`rest/iam.WorkspaceRoleResolver.Principal`), and the new session carries the roles IAM holds now. `401 ErrInvalidToken` when the tenant no longer holds an active principal, IAM cannot be read, or no IAM client is wired. Tests: `TestHandlerRefreshToken_RefreshesABackboneSessionFromIAM`, `TestHandlerRefreshToken_BackboneSessionPicksUpAnIAMRevocation`, `TestHandlerRefreshToken_BackboneSessionFailsClosed` |
+| Session creation — `jwt.RestHandler.CreateSession` | The roles come from the same IAM read as a refresh, and `401 ErrInvalidToken` answers when it fails. The platform user is still found by email, and a user outside the session's tenant is refused. Tests: `TestCreateSession_ResolvesABackboneSession`, `TestCreateSession_BackboneSessionFailsClosedOnIAM`, `TestCreateSession_BackboneSessionRefusesAnotherTenantsUser` |
 | `POST /api/v1/invitations` — `rest/invitation` `resolveUserID` | Resolves no inviter (0) when the body names none; `InvitationService.Create` refuses it (`ErrInvalidInvitation`, "inviter ID is required") rather than recording an invitation from nobody. The tenant is the session's, which is the workspace |
 | Tenant middleware — `middleware/tenant` `ExtractTenantContext` | `401 ErrMissingUserClaim`. Only tests construct it (`NewMiddleware`) |
 | Legacy invitation handler — `webservice/v1/invitation` | `401` "missing user context". Only tests import the package |
@@ -543,8 +543,10 @@ calls the SDK.
   tokens live in the memory of one process, so several instances cannot keep
   them single-use. `Challenge`, `Prove`, `BeginPasskey` and `FinishPasskey`
   answer `ErrMultiInstanceUnsupported` (501 Not Implemented) when
-  `MultiInstance` is set. Status still answers, so the console can tell this
-  deployment from a broken one.
+  `MultiInstance` is set, whatever the transactions probe
+  (`adminclaim.ProbeTransactions`) answers: the completion lease below cannot
+  fence an enrolment that lands after the lease expired. Status still answers,
+  so the console can tell this deployment from a broken one.
 - **Status fails closed.** An SDK error is a 500, never "unclaimed".
 - **Secrets are single-use, short-lived, limited in number and not kept.** The
   store holds the SHA-256 digest of each challenge and token and hashes what a
@@ -555,7 +557,13 @@ calls the SDK.
 - **`passkey/finish` spends the claim token whatever the outcome**, so a failed
   attestation cannot be repeated against one proof.
 - **Completion is serialised.** A lock makes the second of two concurrent
-  claims see the first one's enrolment and get `ErrAlreadyClaimed`.
+  claims see the first one's enrolment and get `ErrAlreadyClaimed`. A
+  compare-and-swap lease on the store (`adminclaim/completion.go`) does the
+  same between processes that share it. It is taken after the claim token is
+  redeemed and before the factor history is read. A second holder gets
+  `ErrClaimInProgress` (409), and a store that cannot run the transaction
+  fails the claim closed (503). The lease expires after two minutes, its
+  holder's work is limited to one, and it is released whatever the outcome.
 - **The local admin record is written before the enrolment.** The enrolment
   closes the ceremony. A record grants nothing without a factor, so a store
   failure leaves the identity claimable. Only the token is issued after the
@@ -713,6 +721,41 @@ These answer a caller with no credential, and each must:
 | `GET /api/v1/platform/service-registry` | Which REST surfaces are configured, so the console can show a dark one before login |
 | `/api/v1/acme/**` | ACME authenticates by its own mechanisms: account keys and EAB. The directory, the nonce and the CA bundle are open by protocol. |
 
+### What row #646 still owes
+
+The row's pull request is an interim step, and the `auth` row stays open on
+#646. An IAM or tenant gRPC call from a caller with no tenant-bound identity is
+refused with `PermissionDenied`, unless kernel-verified Unix peer credentials
+name root or the daemon's own account (`admitUnboundCaller`,
+`pkg/api/daemon/iam_tenant_authz.go`). What is still open:
+
+- **Platform permission vocabulary (upstream).** `concretePermissionCatalog`
+  (`pkg/api/daemon/mtls_principal.go`) derives the permissions a certificate
+  principal is checked for, and yields some, such as `device:read`, that the
+  pinned IAM vocabulary does not define. The vocabulary belongs to go-qrdb and
+  reaches the platform through the go-quicbaas SDK.
+- **User lookup past the first page (upstream).** The pinned embedded
+  transport's `User/List` drops the page size. In a tenant with more than 100
+  users the fallback lookup refuses a user it did not see with `ErrTruncated`
+  (`pkg/auth/iamuser/iamuser.go`).
+- **Policy decisions for other tenants (upstream).** The SDK cannot bind a
+  tenant for the engine's role lookup. `policyEnginePEP`
+  (`pkg/api/daemon/iam_policy_engine_pep.go`) therefore decides only for the
+  system tenant and refuses every other one.
+- **SDK seams for `pkg/iam` and `pkg/service` (upstream).** The policy
+  enforcement point, the KMS route tenant binding
+  (`restScopeAuthorization.bindTenant`, `pkg/api/daemon/rest_scope.go`) and the
+  test fixture `pkg/auth/iamuser/iamusertest` import go-quicbaas packages
+  outside `sdk/go`. The KMS binding is an interim departure the owner approved
+  until go-quicbaas #2987 ships; `rest_scope_tenant_seam_test.go` fails when
+  the pinned SDK gains the setter.
+- **A policy decision for each request.** The decision is made for the whole
+  catalogue when the certificate is resolved, and the principal is reused for
+  30 seconds. The transports then compare scopes locally.
+- **Session revocation at the backbone.** `POST /api/v1/logout` records the
+  revocation in the platform's own store ([api.md](api.md) §3). The
+  [plan](../plans/646.md) has the backbone revoke its own bearer instead.
+
 ## 6d. Where access is decided and where a tenant is read
 
 The tenant of a certificate caller is the first `OU` of the certificate
@@ -723,7 +766,7 @@ transport takes the caller's tenant from a header or from a request field.
 
 | # | Where | What it decides |
 |---|---|---|
-| A1 | `mtlsPeerAuthenticator.AuthenticatePeer`, `MTLSUnaryInterceptor` and `MTLSStreamInterceptor` (`pkg/api/daemon`) | A verified operator certificate acts as the operator: scope `*:*` and the `admin` role on QUIC, REST and MCP. gRPC admits it without a scope check for each method. |
+| A1 | `mtlsPeerAuthenticator.AuthenticatePeer`, `MTLSUnaryInterceptor` and `MTLSStreamInterceptor` (`pkg/api/daemon`) | On QUIC, REST and MCP a verified client certificate acts as the active IAM user it names in its tenant (`mtls_principal.go`): that user's roles, and only the scopes the IAM policy enforcement point allows. It is refused when IAM holds no active principal for it or cannot answer. gRPC admits it without a scope check for each method. |
 | A2 | `AuthMiddleware.AuthorizeRequest` (`pkg/api/quic/auth.go`) | The scope of a QUIC operation. An operation with no permission, or a request with no decision point, is refused. |
 | A3 | `buildGRPCMethodPermissions` and `preAuthMethods` (`pkg/api/grpc/method_permissions.go`) | The permission of each gRPC method. A method in neither is refused. |
 | A4 | `opcodePermissions` and `categoryPermissions` (`pkg/api/quic/opcode_permissions.go`) | The permission of each QUIC operation |
