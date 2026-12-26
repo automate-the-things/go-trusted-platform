@@ -29,10 +29,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -287,8 +286,8 @@ type DeviceStateResponse struct {
 	DeviceID      uint64    `json:"device_id"`
 	Serial        string    `json:"serial"`
 	State         string    `json:"state"`
-	LastAttested  time.Time `json:"last_attested,omitempty"`
-	LastHeartbeat time.Time `json:"last_heartbeat,omitempty"`
+	LastAttested  time.Time `json:"last_attested,omitzero"`
+	LastHeartbeat time.Time `json:"last_heartbeat,omitzero"`
 	Timestamp     time.Time `json:"timestamp"`
 }
 
@@ -1606,20 +1605,7 @@ func (h *DeviceHandlers) writeError(w http.ResponseWriter, status int, err error
 // writeDeviceError maps device errors to appropriate HTTP status codes. The
 // error's type decides the status, never its text.
 func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	switch {
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrDeviceOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrDeviceOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
@@ -1628,25 +1614,25 @@ func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation strin
 // writeProfileError maps profile errors to appropriate HTTP status codes. The
 // error's type decides the status, never its text.
 func (h *DeviceHandlers) writeProfileError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	switch {
-	case isProfileValidationError(err):
-		status = http.StatusBadRequest
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrProfileOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrProfileOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
+}
+
+// deviceErrorStatus returns the HTTP status of a device or profile service
+// error, by the classification the webservice device router shares.
+func deviceErrorStatus(err error) int {
+	switch deviceclass.Code(err) {
+	case codes.InvalidArgument:
+		return http.StatusBadRequest
+	case codes.NotFound:
+		return http.StatusNotFound
+	case codes.AlreadyExists:
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 // =============================================================================
@@ -1716,52 +1702,6 @@ func calculateTotalPages(total, pageSize int) int {
 		pages++
 	}
 	return pages
-}
-
-// isNotFoundError reports whether err is a typed miss: the DAO's own, the
-// datastore's, or the store's.
-func isNotFoundError(err error) bool {
-	var (
-		byID    quicbaas.ErrNotFound
-		byIndex quicbaas.ErrNotFoundByIndex
-	)
-	return errors.As(err, &byID) ||
-		errors.As(err, &byIndex) ||
-		errors.Is(err, datastore.ErrRecordNotFound) ||
-		errclass.Code(err) == codes.NotFound
-}
-
-// isAlreadyExistsError reports whether err is a taken device serial or a
-// typed refusal of the store to write over what it holds.
-func isAlreadyExistsError(err error) bool {
-	var serialTaken device.ErrDeviceSerialExists
-	return errors.As(err, &serialTaken) || errclass.Code(err) == codes.AlreadyExists
-}
-
-// isInvalidIDError reports whether err is the device or the profile service's
-// refusal of an unusable ID.
-func isInvalidIDError(err error) bool {
-	var profileID device.ErrInvalidProfileID
-	return errors.Is(err, device.ErrInvalidDeviceID) || errors.As(err, &profileID)
-}
-
-// isProfileValidationError reports whether err is one of the typed refusals
-// the profile service returns for a profile the caller must correct.
-func isProfileValidationError(err error) bool {
-	var (
-		vlans       device.ErrProfileVLANsNotDistinct
-		retired     device.ErrRetiredNetworkKey
-		tlsName     device.ErrTLSServerNameClearConflict
-		diceID      entities.ErrInvalidDICEDeviceID
-		fwHash      entities.ErrInvalidGoldenFWHash
-		deviceClass entities.ErrInvalidDeviceClass
-	)
-	return errors.As(err, &vlans) ||
-		errors.As(err, &retired) ||
-		errors.As(err, &tlsName) ||
-		errors.As(err, &diceID) ||
-		errors.As(err, &fwHash) ||
-		errors.As(err, &deviceClass)
 }
 
 // contains checks if a string contains a substring (case-insensitive).

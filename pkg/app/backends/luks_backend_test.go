@@ -517,6 +517,30 @@ func TestLUKSBackend_EnrollRecovery(t *testing.T) {
 	}
 }
 
+// TestLUKSBackend_EnrollRecoveryKeyOpensTheVolume proves that the key as it is
+// returned is a passphrase of the volume. A keyslot keyed with anything else
+// leaves the operator with a recovery key that no unlock path accepts.
+func TestLUKSBackend_EnrollRecoveryKeyOpensTheVolume(t *testing.T) {
+	device := newLUKSImage(t)
+	b := newTestLUKSBackend(t)
+	ctx := context.Background()
+
+	res, err := b.EnrollRecovery(ctx, &daemon.LUKSEnrollRecoveryRequest{
+		Device: device, ExistingPassphrase: testLUKSPassphrase,
+	})
+	if err != nil {
+		t.Fatalf("EnrollRecovery: %v", err)
+	}
+	if err := luks2.TestKey(device, []byte(res.RecoveryKey)); err != nil {
+		t.Fatalf("the returned recovery key does not open the volume: %v", err)
+	}
+	if _, err := b.EnrollPassphrase(ctx, &daemon.LUKSEnrollPassphraseRequest{
+		Device: device, ExistingPassphrase: res.RecoveryKey, NewPassphrase: "after-recovery-passphrase",
+	}); err != nil {
+		t.Fatalf("EnrollPassphrase with the recovery key: %v", err)
+	}
+}
+
 func TestLUKSBackend_EnrollRecoveryWrongPassphrase(t *testing.T) {
 	device := newLUKSImage(t)
 	res, err := newTestLUKSBackend(t).EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{

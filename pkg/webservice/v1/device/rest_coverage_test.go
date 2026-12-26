@@ -24,8 +24,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	devicepkg "github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // TestNewCRUDHandler tests the NewCRUDHandler constructor.
@@ -113,7 +115,7 @@ func TestCRUDHandler_DeleteDevice_NilService(t *testing.T) {
 // TestCRUDHandler_DeleteDevice_GetError tests DeleteDevice when Get fails.
 func TestCRUDHandler_DeleteDevice_GetError(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
-	deviceSvc.getErr = errors.New("failed to get device")
+	deviceSvc.getErr = &devicepkg.WrappedError{Msg: "failed to get device", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 1}}
 
 	req := httptest.NewRequest(http.MethodDelete, "/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
@@ -378,7 +380,7 @@ func TestCRUDHandler_DeleteProfile_InvalidID(t *testing.T) {
 // TestCRUDHandler_DeleteProfile_GetError tests DeleteProfile when Get fails.
 func TestCRUDHandler_DeleteProfile_GetError(t *testing.T) {
 	handler, _, profileSvc := newTestHandler()
-	profileSvc.getErr = errors.New("not found")
+	profileSvc.getErr = quicbaas.ErrNotFound{EntityType: "device_profile", ID: 1}
 
 	req := httptest.NewRequest(http.MethodDelete, "/profiles/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})

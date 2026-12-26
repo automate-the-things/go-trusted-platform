@@ -15,6 +15,8 @@ package dns
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"errors"
 	"testing"
 
@@ -249,6 +251,42 @@ func TestSignZone(t *testing.T) {
 
 	// Verify DS record was created
 	assert.GreaterOrEqual(t, len(zone.RecordSet.DSRecords), 1, "Should have at least 1 DS record")
+}
+
+// TestSignZone_StoredRSAKeysKeepSHA512: a key store reports RSASHA256 for
+// every RSA key it holds. A zone configured for RSASHA512 is signed again
+// with RSASHA512, so its DNSKEY set and DS record stay what the parent has.
+func TestSignZone_StoredRSAKeysKeepSHA512(t *testing.T) {
+	store := NewMockKeyStore()
+	for kt, flags := range map[KeyType]uint16{KeyTypeKSK: 257, KeyTypeZSK: 256} {
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		dnskey, err := buildDNSKEY("example.com.", &key.PublicKey, dns.RSASHA256, flags)
+		require.NoError(t, err)
+		store.keys[makeKeyID("test-tenant", "example.com.", kt)] = &mockKeyEntry{dnskey: dnskey, signer: key}
+	}
+	config := createTestDNSSECConfig()
+	config.DefaultKey = &common.KeyConfig{KeyAlgorithm: "RSA", SignatureAlgorithm: "SHA512-RSA"}
+	config.KSK, config.ZSK = nil, nil
+	service := &DNSSECService{config: config, logger: createTestLogger(), keyStore: store}
+
+	zone := createTestZone()
+	require.NoError(t, service.SignZone(zone))
+
+	require.Len(t, zone.RecordSet.DNSKEYRecords, 2)
+	for _, r := range zone.RecordSet.DNSKEYRecords {
+		assert.Equal(t, dns.RSASHA512, r.Algorithm, "DNSKEY with flags %d", r.Flags)
+	}
+	require.NotEmpty(t, zone.RecordSet.RRSIGRecords)
+	for _, r := range zone.RecordSet.RRSIGRecords {
+		assert.Equal(t, dns.RSASHA512, r.Algorithm)
+	}
+	require.NotEmpty(t, zone.RecordSet.DSRecords)
+	for _, r := range zone.RecordSet.DSRecords {
+		assert.Equal(t, dns.RSASHA512, r.Algorithm)
+	}
+	stored := store.keys[makeKeyID("test-tenant", "example.com.", KeyTypeKSK)]
+	assert.Equal(t, dns.RSASHA256, stored.dnskey.Algorithm, "the store's own record is not changed")
 }
 
 // TestSignZone_NilZone tests error handling for nil zone

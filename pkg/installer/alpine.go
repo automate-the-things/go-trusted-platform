@@ -1135,8 +1135,18 @@ func (ai *alpineInstaller) configureKernelModules(rootPath string) error {
 		content.WriteString("\n")
 	}
 
+	// A module is present only when a line names it: "igbvf" is not "igb", and
+	// a comment loads nothing.
+	present := make(map[string]bool)
+	for _, line := range strings.Split(existing, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && !strings.HasPrefix(fields[0], "#") {
+			present[fields[0]] = true
+		}
+	}
+
 	for _, mod := range modules {
-		if !strings.Contains(existing, mod) {
+		if !present[mod] {
+			present[mod] = true
 			content.WriteString(mod)
 			content.WriteString("\n")
 			ai.logger.Info("[ALPINE] Added kernel module", "module", mod)
@@ -2115,7 +2125,8 @@ func (ai *alpineInstaller) configureDNSWithDnsmasq(ctx context.Context, rootPath
 	if ai.hasPreFetchedPackages() {
 		dnsmasqArgs = append(dnsmasqArgs, "--allow-untrusted")
 	}
-	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq")
+	// dnsmasq-openrc carries the init script rc-update enables below.
+	dnsmasqArgs = append(dnsmasqArgs, "dnsmasq", "dnsmasq-openrc")
 	cmd := exec.CommandContext(ctx, "chroot", dnsmasqArgs...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		ai.logger.Errorf("[ALPINE] Failed to install dnsmasq: output=%s, error=%v", string(output), err)

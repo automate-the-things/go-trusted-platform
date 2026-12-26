@@ -616,9 +616,12 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 
 	ctx := context.Background()
 
-	// Check if the zone already exists in the datastore
+	// Check if the zone already exists in the datastore. Only the typed miss
+	// lets the zone be saved: Save replaces a stored row, and a failed read
+	// such as "shard not found" does not show that there is none.
 	existingZone, err := zoneDAO.GetByName(ctx, zone.Name)
-	if err != nil && !isNotFoundError(err) {
+	var missing quicbaas.ErrNotFoundByIndex
+	if err != nil && !errors.As(err, &missing) {
 		return &ZoneError{Op: "look up", Zone: zone.Name, Err: err}
 	}
 

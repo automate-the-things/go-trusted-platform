@@ -462,7 +462,7 @@ func TestTenantUserService_RegisterNewUser_UserSaveFails(t *testing.T) {
 	mockUserService.On("Save", ctx, mock.AnythingOfType("*entities.User")).Return(saveErr)
 
 	// Tenant cleanup is attempted
-	mockTM.On("DeleteTenant", ctx, tenantID).Return(nil)
+	mockTM.On("DeleteTenant", mock.Anything, tenantID).Return(nil)
 
 	// Execute
 	resultUser, resultTenantID, err := service.RegisterNewUser(ctx, user)
@@ -477,7 +477,7 @@ func TestTenantUserService_RegisterNewUser_UserSaveFails(t *testing.T) {
 	assert.Equal(t, saveErr, errSaveFailed.Cause)
 
 	// Verify cleanup was attempted
-	mockTM.AssertCalled(t, "DeleteTenant", ctx, tenantID)
+	mockTM.AssertCalled(t, "DeleteTenant", mock.Anything, tenantID)
 
 	mockUserService.AssertExpectations(t)
 	mockTM.AssertExpectations(t)
@@ -519,7 +519,7 @@ func TestTenantUserService_RegisterNewUser_UserSaveFails_CleanupFails(t *testing
 
 	// Tenant cleanup also fails
 	cleanupErr := errors.New("tenant cleanup failed")
-	mockTM.On("DeleteTenant", ctx, tenantID).Return(cleanupErr)
+	mockTM.On("DeleteTenant", mock.Anything, tenantID).Return(cleanupErr)
 
 	// Execute
 	resultUser, resultTenantID, err := service.RegisterNewUser(ctx, user)
@@ -660,7 +660,7 @@ func TestTenantUserService_RegisterInvitedUser_InvitationNotFound(t *testing.T) 
 	mockUserService.On("GetByEmail", ctx, user.Email).Return(nil, ErrUserNotFound{Email: user.Email})
 
 	// Invitation not found
-	mockInvitationService.On("GetByToken", ctx, invitationToken).Return(nil, errors.New("not found"))
+	mockInvitationService.On("GetByToken", ctx, invitationToken).Return(nil, ErrInvitationNotFound{Token: invitationToken})
 
 	// Execute
 	result, err := service.RegisterInvitedUser(ctx, user, invitationToken)
@@ -675,6 +675,44 @@ func TestTenantUserService_RegisterInvitedUser_InvitationNotFound(t *testing.T) 
 
 	mockUserService.AssertExpectations(t)
 	mockInvitationService.AssertExpectations(t)
+}
+
+// TestTenantUserService_RegisterInvitedUser_LookupErrorKept verifies that a
+// failed invitation lookup keeps its own error and is not reported as a missing
+// invitation
+func TestTenantUserService_RegisterInvitedUser_LookupErrorKept(t *testing.T) {
+	const invitationToken = "lookup-token"
+
+	for name, lookupErr := range map[string]error{
+		"store unavailable":  errors.New("store unavailable"),
+		"expired invitation": ErrInvitationExpired{Token: invitationToken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockUserService := new(MockUserServicer)
+			mockInvitationService := new(MockInvitationServicer)
+			ctx := context.Background()
+
+			service := NewTenantUserService(&TenantUserServiceConfig{
+				Logger:            newTestLogger(),
+				UserService:       mockUserService,
+				InvitationService: mockInvitationService,
+			})
+
+			user := newTestUser("invited@example.com")
+			mockUserService.On("GetByEmail", ctx, user.Email).Return(nil, ErrUserNotFound{Email: user.Email})
+			mockInvitationService.On("GetByToken", ctx, invitationToken).Return(nil, lookupErr)
+
+			result, err := service.RegisterInvitedUser(ctx, user, invitationToken)
+
+			assert.Nil(t, result)
+			require.ErrorIs(t, err, lookupErr)
+			var errNotFound ErrInvitationNotFound
+			assert.False(t, errors.As(err, &errNotFound), "got %v", err)
+
+			mockUserService.AssertExpectations(t)
+			mockInvitationService.AssertExpectations(t)
+		})
+	}
 }
 
 // TestTenantUserService_RegisterInvitedUser_EmailMismatch verifies error when emails

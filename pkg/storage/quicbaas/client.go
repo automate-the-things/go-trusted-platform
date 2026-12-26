@@ -434,9 +434,9 @@ func (c *Client) Get(ctx context.Context, entityType string, id uint64, shardID 
 	if err != nil {
 		// QuicBaaS returns a not-found error instead of found=false.
 		// Convert to our semantic: return found=false for not-found cases.
-		// Check both typed errors and string patterns since errors may be
-		// wrapped through multiple transport layers.
-		if IsNotFound(err) || isNotFoundString(err) {
+		// The error's type decides, never its text: every transport types a
+		// miss, and a fault may say "not found" too ("leader not found").
+		if IsNotFound(err) {
 			return nil, false, nil
 		}
 		return nil, false, ErrOperationFailed{Operation: "get", Cause: err}
