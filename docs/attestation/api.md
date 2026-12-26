@@ -1,6 +1,6 @@
 # Attestation — API
 
-> **Status: NORMATIVE** · Scope: attestation routes on every transport · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Scope: attestation routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -15,7 +15,7 @@
 **Unix is gRPC over a Unix domain socket** (`sdk/go/transport/unix/adapter.go`),
 so every RPC in the gRPC column is available on Unix under the same name; the
 two share a column below. `ServiceRegistry.Attestation`
-(`sdk/go/transport/embedded/adapter.go:43`) holds a
+(`sdk/go/transport/embedded/adapter.go`) holds a
 `platformv1.AttestationServiceServer`, so embedded carries the whole service.
 
 ---
@@ -23,108 +23,105 @@ two share a column below. `ServiceRegistry.Attestation`
 ## 2. Capability matrix
 
 gRPC: `AttestationService` in `pkg/api/grpc/proto/attestation.proto` — sixteen RPCs.
-REST: `pkg/webservice/v1/rest/attestation/` (`server_router.go`,
-`events_router.go`, `reports_router.go`, `clock_router.go`, `verdicts_router.go`
-— see §3). The daemon REST listener serves the manifest, quote-verify,
-report and callers routes behind its scope guard ([`docs/daemon/api.md`](../daemon/api.md) §1, #997).
-QUIC: `pkg/api/quic/attestation_handlers.go` plus the base range in
-`sdk/go/wire/quicwire/protocol.go`, routed by the daemon for opcodes `0x66`–`0x67`,
-`0x70`–`0x77` and `0x7C`–`0x7F` (`pkg/api/daemon/quic_attestation.go`). The manifest and
-collection opcodes call the same gRPC servicer through
-`pkg/api/daemon/quic_attestation_adapter.go`, so each answers with its gRPC
-twin's result and error class; `0x77` has no report store behind any transport
-and answers `StatusNotImplemented`.
-MCP: the `attestation_*` tools. The five manifest tools call the gRPC
-`AttestationService` methods (`pkg/api/daemon/mcp_attestation_manifests.go`), so
-each answers with its gRPC twin's result and error class. The five quote and
-collection tools (`pkg/api/mcp/attestation_quote_tools.go`) take the gRPC
+REST: `pkg/webservice/v1/rest/attestation/` (§3). The daemon REST listener serves
+the manifest, quote-verify, workload, report and callers routes behind its scope
+guard ([`docs/daemon/api.md`](../daemon/api.md) §1).
+QUIC: the daemon routes opcodes `0x66`, `0x67`, `0x70`–`0x77` and `0x7C`–`0x7F` to
+attestation (`pkg/api/daemon/quic_service.go`). `0x70`, `0x71`, `0x72` and `0x75`
+are served by `handleAttestationOperation` (`pkg/api/daemon/quic_attestation.go`),
+the others by `AttestationHandler` (`pkg/api/quic/attestation_handlers.go`). Both
+call the gRPC servicer.
+MCP: fifteen `attestation_*` tools. The manifest tools call the gRPC
+`AttestationService` methods (`pkg/api/daemon/mcp_attestation_manifests.go`). The
+quote and collection tools (`pkg/api/mcp/attestation_quote_tools.go`) take the gRPC
 request in protojson form and call the same servicer; the two that quote a
 caller's nonce bind it to the HTTPS connection and are refused over stdio
-(§5.1a). A tool marked
-"refused" is registered but has no backend and no scope, so every call is
-refused (§5).
+(§5.1a).
+
+"Refused" marks an operation that is registered but always answers
+`ErrTPMSessionNotConfigured`, on every transport and on every node
+([engineering](engineering.md) §3a).
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| List manifests | `GET /api/v1/attestation/manifests` | `ListManifests` | `OpAttestListManifests` (`0x66`) | `attestation_list_manifests` | ✅ |
-| Get manifest | `GET /api/v1/attestation/manifests/{id}` | `GetManifest` | `OpAttestGetManifest` (`0x76`) | `attestation_get_manifest` | ✅ |
-| Build manifest | `POST /api/v1/attestation/manifests/build` | `BuildManifest` | `OpAttestBuildManifest` (`0x7C`) | `attestation_create_manifest` | refused — every transport answers `ErrTPMSessionNotConfigured` ([engineering](engineering.md) §3a) |
-| Verify manifest | `POST /api/v1/attestation/manifests/verify` | `VerifyManifest` | `OpAttestVerifyManifest` (`0x7D`) | `attestation_verify_manifest` | ✅ |
-| Delete manifest | `DELETE /api/v1/attestation/manifests/{id}` | `DeleteManifest` | `OpAttestDeleteManifest` (`0x67`) | `attestation_delete_manifest` | ✅ |
+| List manifests | `GET /api/v1/attestation/manifests` | `ListManifests` | `OpAttestListManifests` (`0x66`) | `attestation_list_manifests` | yes |
+| Get manifest | `GET /api/v1/attestation/manifests/{id}` | `GetManifest` | `OpAttestGetManifest` (`0x76`) | `attestation_get_manifest` | yes |
+| Build manifest (refused) | `POST /api/v1/attestation/manifests/build` | `BuildManifest` | `OpAttestBuildManifest` (`0x7C`) | `attestation_create_manifest` | `BuildManifest` |
+| Verify manifest | `POST /api/v1/attestation/manifests/verify` | `VerifyManifest` | `OpAttestVerifyManifest` (`0x7D`) | `attestation_verify_manifest` | yes |
+| Delete manifest | `DELETE /api/v1/attestation/manifests/{id}` | `DeleteManifest` | `OpAttestDeleteManifest` (`0x67`) | `attestation_delete_manifest` | yes |
 | Get quote (TLS only — §5.1a) | `POST /api/v1/attestation/quote` | `GetAttestationQuote` (refused over Unix) | `OpAttestQuote` (`0x70`) | `attestation_get_quote` (HTTPS only) | refused — no TLS (§5.1a) |
-| Verify quote | `POST /api/v1/attestation/quote/verify` | `VerifyAttestationQuote` | `OpAttestVerify` (`0x71`) | `attestation_verify_quote` | ✅ |
+| Verify quote | `POST /api/v1/attestation/quote/verify` | `VerifyAttestationQuote` | `OpAttestVerify` (`0x71`) | `attestation_verify_quote` | yes |
 | Collect host attestation (TLS only — §5.1a) | `POST /api/v1/attestation/host` | `CollectHostAttestation` (refused over Unix) | `OpAttestHost` (`0x7E`), `OpAttestCollectHost` (`0x72`) | `attestation_collect_host` (HTTPS only) | refused — no TLS (§5.1a) |
-| Collect VM attestation | `POST /api/v1/attestation/vm/{id}` | `CollectVMAttestation` | `OpAttestVMWorkload` (`0x7F`) — without a TPM session it carries `ErrTPMSessionNotConfigured` as the other transports do (gRPC `Internal`, QUIC `StatusInternalError`) | `attestation_collect_vm` | ✅ |
-| Collect container attestation | `POST /api/v1/attestation/container/{id}` | `CollectContainerAttestation` | `OpAttestContainerWorkload` (`0xED`) | `attestation_collect_container` | ✅ |
-| Attest a workload | `MISSING — docs/13 G7` | (covered by the two Collect RPCs) | `OpAttestDeviceWorkload` (`0xEE`) | `MISSING — docs/13 G7` | — |
+| Collect VM attestation (refused) | `POST /api/v1/attestation/vm/{id}` | `CollectVMAttestation` | `OpAttestVMWorkload` (`0x7F`) | `attestation_collect_vm` | `CollectVMAttestation` |
+| Collect container attestation (refused) | `POST /api/v1/attestation/container/{id}` | `CollectContainerAttestation` | `MISSING — docs/13 G7` (§4) | `attestation_collect_container` | `CollectContainerAttestation` |
+| Attest a workload | `MISSING — docs/13 G7` | (the two Collect RPCs) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | Verify a workload | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| Attestation reports (create / get / list) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpAttestGetReportByID` (`0x77`), `OpAttestListReports` (`0xEF`) | `MISSING — docs/13 G7` | — |
-| Attestation policies (create / get / list / delete / evaluate) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpAttestCreatePolicy` (`0xAA`), `OpAttestListPolicies` (`0xAB`) | `MISSING — docs/13 G7` | — |
+| Attestation reports (create / get / list) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` (`0x77` answers `StatusNotImplemented`) | `MISSING — docs/13 G7` | — |
+| Attestation policies (create / get / list / delete / evaluate) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | Attestation events | `GET /api/v1/attestation/events` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| Caller-admission policy (effective) | `GET /api/v1/attestation/callers` | `DescribeCallerPolicy` | `MISSING — #386` | `attestation_caller_policy` | ✅ |
+| Caller-admission policy (effective) | `GET /api/v1/attestation/callers` | `DescribeCallerPolicy` | `MISSING — docs/13 G7` | `attestation_caller_policy` | yes |
 | Node clock state (collector-facing) | `GET /api/v1/attestation/clock` | REST-only by design — see §5.2a | REST-only by design | REST-only by design | — |
-| Device report (cached verdict + age) | `GET /api/v1/attestation/reports/{device_id}` | `GetDeviceReport` | `MISSING — #386` | `attestation_device_report` | ✅ |
-| Device reports (fleet) | `GET /api/v1/attestation/reports` | `ListDeviceReports` | `MISSING — #386` | `attestation_device_reports` | ✅ |
-| Refresh a device report (enqueue) | `POST /api/v1/attestation/reports/{device_id}/refresh` | `RefreshDeviceReport` | `MISSING — #386` | `attestation_device_refresh` | ✅ |
-| Device verdict feed (`attestation:read`, tenant-filtered — §5.5, [engineering §9](engineering.md#device-verdict-events)) | `GET /api/v1/attestation/verdicts?cursor=&wait_ms=` (long-poll) | `StreamDeviceVerdicts` (server stream), `PollDeviceVerdicts` | `OpAttestPollVerdicts` (`0x75`, long-poll) | `attestation_device_verdicts_poll` (long-poll) | ✅ (long-poll) |
-| Challenge / response | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpAttestChallenge` (`0x74`); the never-implemented `OpAttestResponse` value `0x75` now carries `OpAttestPollVerdicts` | `MISSING — docs/13 G7` | — |
-| Get AK | `MISSING` — served by the TPM surface, [`docs/tpm/`](../tpm/) | — | `OpAttestGetAK` (`0x73`) | — | — |
+| Device report (cached verdict + age) | `GET /api/v1/attestation/reports/{device_id}` | `GetDeviceReport` | `MISSING — docs/13 G7` | `attestation_device_report` | yes |
+| Device reports (fleet) | `GET /api/v1/attestation/reports` | `ListDeviceReports` | `MISSING — docs/13 G7` | `attestation_device_reports` | yes |
+| Refresh a device report (enqueue) | `POST /api/v1/attestation/reports/{device_id}/refresh` | `RefreshDeviceReport` | `MISSING — docs/13 G7` | `attestation_device_refresh` | yes |
+| Device verdict feed (`attestation:read`, tenant-filtered — §5.5, [engineering §9](engineering.md#device-verdict-events)) | `GET /api/v1/attestation/verdicts?cursor=&wait_ms=` (long-poll) | `StreamDeviceVerdicts` (server stream), `PollDeviceVerdicts` | `OpAttestPollVerdicts` (`0x75`, long-poll) | `attestation_device_verdicts_poll` (long-poll) | yes (long-poll) |
+| Challenge / response | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` (`0x74` has no handler) | `MISSING — docs/13 G7` | — |
+| Get AK | `MISSING` — served by the TPM surface, [`docs/tpm/`](../tpm/) | — | `MISSING` (`0x73` has no handler) | — | — |
 
-**Reading the gaps.** The rows are lopsided in a consistent direction: manifests
-and quotes are complete on gRPC and REST, while **reports and policies exist only
-on QUIC** (their MCP tools are registered but refused). That is not a documentation artefact — it is the actual
-shape, and it means an operator using REST cannot manage attestation policy at
-all. This is the single largest attestation surface hole and belongs in the gap
-register as G7.
+**Reading the gaps.** Manifests, quotes and the verdict feed are on every
+transport. No transport serves a workload report store or an attestation policy
+store. Device reports and the caller policy are on every transport except QUIC.
 
 ---
 
 ## 3. One REST attestation surface
 
-The REST rows above are the whole surface: every route is registered under
-`/api/v1/attestation` by `server_router.go` (`/manifests`, `/manifests/build`,
-`/manifests/verify`, `/manifests/{id}`, `/quote`, `/quote/verify`, `/host`,
-`/vm/{id}`, `/container/{id}`) or by the events, reports and clock routers.
-`pkg/webservice/v1/testdata/routes.golden` is the authority. The older router
-that registered `/manifest` (singular), `/manifest/build`, `/verify` and
-`GET /quote` no longer exists, and the daemon answers those paths `404`.
+The REST rows above are the whole surface, all under `/api/v1/attestation`:
+
+| Router | Routes |
+|---|---|
+| `server_router.go` | `/manifests`, `/manifests/build`, `/manifests/verify`, `/manifests/{id}`, `/quote`, `/quote/verify`, `/host`, `/vm/{id}`, `/container/{id}` |
+| `events_router.go` | `/events` |
+| `reports_router.go` | `/reports`, `/reports/{device_id}`, `/reports/{device_id}/refresh` |
+| `caller_gate.go` (`CallersRouter`) | `/callers` |
+| `clock_router.go` | `/clock` |
+| `verdicts_router.go` | `/verdicts` |
+
+`pkg/webservice/v1/testdata/routes.golden` is the authority.
+
+`GET /events` takes `host`, `kind`, `manifest`, `since`, `until` (RFC 3339) and
+`limit`, and answers newest first. A value that does not parse is `400`. The
+events are those of hosts in the session's tenant.
 
 The REST adapter in `test/integration/attestation/rest_adapter.go` calls only
 these routes. The suite verbs no route serves — VM identity, a separate
-manifest-signing step, push, and the workload chain — return `ErrRESTNoRoute`
-instead of calling a path the daemon never registered (#546).
-`BuildManifest` posts to `/manifests/build`, which the daemon answers with
-`ErrTPMSessionNotConfigured` ([engineering](engineering.md) §3a).
-`VerifyManifest` fetches the stored manifest and posts it to
-`/manifests/verify`, which takes the manifest itself.
+manifest-signing step, push, and the workload chain — return `ErrRESTNoRoute`.
 
 `VerifyManifest` does not check a manifest signature. A request that carries a
 public key is refused `FailedPrecondition`
-(`ErrAttestationManifestSignatureUnchecked`) on every transport, rather than
-answered with the signature reported valid unchecked (#304).
+(`ErrAttestationManifestSignatureUnchecked`) on every transport.
 
 ---
 
 ## 4. QUIC opcode hazards
 
-Two pairs of constants share a value in the same flat opcode space:
+Some attestation constants share a value with another constant. The daemon's
+dispatcher decides which one is served:
 
-| Value | Names | Which one the dispatcher uses |
+| Value | Names | Served as |
 |---|---|---|
-| `0x76` | `OpAttestGetManifest` (`attestation_opcodes.go:18`); dead alias `OpAttestGetReport` (`protocol.go:231`) | **`OpAttestGetManifest`** — the handler switches on it |
-| `0x77` | `OpAttestGetReportByID` (`attestation_opcodes.go:51`); dead alias `OpAttestGetPCRs` (`protocol.go:232`) | **`OpAttestGetReportByID`** |
+| `0x76` | `OpAttestGetManifest`, `OpAttestGetReport` | `OpAttestGetManifest` |
+| `0x77` | `OpAttestGetReportByID`, `OpAttestGetPCRs` | `OpAttestGetReportByID`, which answers `StatusNotImplemented` |
+| `0xED`, `0xEE`, `0xEF` | `OpAttestContainerWorkload`, `OpAttestDeviceWorkload`, `OpAttestListReports`; also `OpPXEGetDevice`, `OpPXERegisterDevice`, `OpPXEUpdateState` | never attestation |
+| `0xAA`, `0xAB` | `OpAttestCreatePolicy`, `OpAttestListPolicies`; also IAM user opcodes | never attestation |
 
-`OpAttestGetReport` and `OpAttestGetPCRs` are therefore dead names, but both are
-still in the `opcodeNames` table (`protocol.go:902-903`), so **logs will label a
-manifest fetch `AttestGetReport` and a report fetch `AttestGetPCRs`**. When
-debugging a QUIC attestation call, trust the handler, not the log label.
+`0x73` (`OpAttestGetAK`) and `0x74` (`OpAttestChallenge`) are routed to
+attestation but have no handler; they answer `StatusInvalidRequest`.
 
-Manifest list and delete have their own opcodes, `OpAttestListManifests`
-(`0x66`) and `OpAttestDeleteManifest` (`0x67`) (#1686); neither shares a value.
-
-`OpAttestCollectHost` (`0x72`) carries a comment saying it was "repurposed from
-the never-implemented OpAttestGetEK" — the EK opcode never shipped and the value
-was reused. Nothing depends on the old meaning.
+The `opcodeNames` table (`sdk/go/wire/quicwire/protocol.go`) names `0x76`
+`AttestGetReport` and `0x77` `AttestGetPCRs`, so **logs label a manifest fetch
+`AttestGetReport`**. When debugging a QUIC attestation call, trust the handler,
+not the log label.
 
 ---
 
@@ -135,18 +132,17 @@ Platform tokens carry an `scp` claim in the qrdb-canonical
 `RequireScope`, QUIC through `AuthMiddleware.GuardRequest`, MCP through
 `AuthorizeTool`.
 
-**QUIC checks a scope on every attestation opcode (#767).** The catalog
+**QUIC checks a scope on every attestation opcode**
 (`pkg/api/quic/opcode_permissions.go`, [`docs/daemon/api.md`](../daemon/api.md)
-§5) asks `attestation:read` for the reads (verify a quote, get the AK, reports,
-manifest get, list and verification) and `attestation:write` for every opcode that collects
-fresh evidence: `OpAttestQuote` (`0x70`) and `OpAttestCollectHost` (`0x72`),
-which make the node's TPM sign the caller's nonce and return the PCR values the
-quote covers, plus challenge/response, manifest build, host attestation and VM
-workload attestation. A quote is the TPM-DoS and measured-state disclosure
-surface §5.1 describes, so an `attestation:read` token is refused it with
-`StatusPermissionDenied`. Manifest delete, `OpAttestDeleteManifest` (`0x67`),
-asks `attestation:delete`, as its gRPC twin does; manifest list,
-`OpAttestListManifests` (`0x66`), asks `attestation:read`.
+§5):
+
+| Permission | Opcodes |
+|---|---|
+| `attestation:read` | `0x66`, `0x71`, `0x73`, `0x75`, `0x76`, `0x77`, `0x7D` |
+| `attestation:write` | `0x70`, `0x72`, `0x74`, `0x7C`, `0x7E`, `0x7F` |
+| `attestation:delete` | `0x67` |
+
+A token without the scope is refused with `StatusPermissionDenied`.
 
 Both catalogs are **default-deny**
 ([`docs/auth/architecture.md`](../auth/architecture.md)).
@@ -155,7 +151,7 @@ Both catalogs are **default-deny**
 
 | Permission | RPCs |
 |---|---|
-| `attestation:read` | `GetDeviceReport`, `ListDeviceReports`, `DescribeCallerPolicy`, `GetAttestationQuote`, `VerifyAttestationQuote`, `GetManifest`, `ListManifests`, `VerifyManifest` |
+| `attestation:read` | `GetDeviceReport`, `ListDeviceReports`, `StreamDeviceVerdicts`, `PollDeviceVerdicts`, `DescribeCallerPolicy`, `GetAttestationQuote`, `VerifyAttestationQuote`, `GetManifest`, `ListManifests`, `VerifyManifest` |
 | `attestation:write` | `RefreshDeviceReport`, `BuildManifest`, `CollectHostAttestation`, `CollectVMAttestation`, `CollectContainerAttestation` |
 | `attestation:delete` | `DeleteManifest` |
 
@@ -173,45 +169,28 @@ gRPC twin:
 | `attestation:write` | `attestation_device_refresh`, `attestation_create_manifest`, `attestation_collect_host`, `attestation_collect_vm`, `attestation_collect_container` |
 | `attestation:delete` | `attestation_delete_manifest` |
 
-#304 deleted ten tools that no backend served: no gRPC method, and no REST
-route the daemon mounts. They were `attestation_attest_workload` and
-`attestation_verify_workload` (the real workload paths are `container_attest`
-and `vm_attest`), the three report tools (`attestation_create_report`,
-`attestation_get_report`, `attestation_list_reports`) and the five policy tools
-(`attestation_create_policy`, `attestation_get_policy`,
-`attestation_list_policies`, `attestation_delete_policy`,
-`attestation_evaluate_policy`).
-
 Manifests have no tenant: the gRPC manifest methods do not filter by tenant,
 and the MCP tools answer exactly as they do.
 
-### 5.1 REST `/api/v1/attestation/*` requires the admin role (#387)
+### 5.1 REST `/api/v1/attestation/*` requires the admin role
 
-Every route the attestation REST routers register — the manifest verbs, the
-quote verbs, `POST /attestation/host`, `/vm/{id}`, `/container/{id}`, the
-`/events` timeline and `/callers` — is mounted behind the platform's admin-role
-gate, the same seam #165 put in front of the credential-bearing routers.
+Every route the attestation REST routers register on the webservice is mounted
+behind the platform's admin-role gate. The two quote-producing routes and the
+clock route also admit a machine caller (§5.2, §5.2a).
 
-**Why it is gated now.** Until #387 every quote-producing operation answered
-`ErrTPMSessionNotConfigured`, so the open routes were inert. #387 hands the
-attestation service the node's TPM: `POST /attestation/host` makes the TPM
-quote the caller's nonce on demand and returns the PCR values that quote
-covers. Ungated, that is a TPM-DoS and a measured-state disclosure surface open
-to any host on the network — precisely what the reporting service's
-cache-and-gate design ([architecture.md](architecture.md), design of record)
-exists to prevent.
+The gate matters because `POST /attestation/host` makes the TPM quote the
+caller's nonce on demand and returns the PCR values that quote covers. Ungated,
+that is a TPM denial of service and a disclosure of measured state.
 
 **Request contract.** `POST /attestation/host` decodes a protobuf-JSON
 `CollectHostAttestationRequest`: `nonce` (base64, **required** — the bare
 challenge; the node binds it to the connection before quoting, §5.1a) and
-`config` (`AttestationQuoteConfig`, **optional**). An absent or empty `config` asks for the node's default PCR
-selection (`DefaultPCRIndices`, 0–7 and 14); `config.pcrIndices` narrows it. The
-collector always sends a `config` object, empty when it has no selection —
-measured 2026-09-05, the handler had required the field and every collection
-on the fleet answered `400 quote config is required` while the service would
-have defaulted it.
+`config` (`AttestationQuoteConfig`, **optional**). An absent or empty `config`
+asks for the node's default PCR selection (`DefaultPCRIndices`, 0–7 and 14);
+`config.pcrIndices` narrows it. `POST /attestation/quote` requires both `config`
+and `nonce`.
 
-### 5.1a Every node quote is bound to the connection it arrives on (#482)
+### 5.1a Every node quote is bound to the connection it arrives on
 
 The node, not the caller, binds the quote. On every transport that serves a
 quote, the node derives the channel binding from **its own end of the
@@ -273,9 +252,8 @@ evidence of a peer — the reporting collector — derives the binding itself.
 the AK signed under, as `x509.SignatureAlgorithm` names it (`SHA256-RSA`,
 `SHA256-RSAPSS`, `ECDSA-SHA256`, and their SHA-384/512 forms).
 `GetAttestationQuote` fills it from the IAK; pass the returned quote to
-`VerifyAttestationQuote` unchanged (`platformctl`'s binding takes it as an
-argument). The signature is checked under that scheme only. A quote that
-declares no scheme or an unknown one is refused as
+`VerifyAttestationQuote` unchanged. The signature is checked under that scheme
+only. A quote that declares no scheme or an unknown one is refused as
 `vm.ErrUnsupportedSignatureAlgorithm`; one whose scheme the AK key cannot
 carry, as `vm.ErrSignatureSchemeMismatch` — never retried under another
 scheme. See [engineering.md](engineering.md) §3 invariant 12.
@@ -286,7 +264,7 @@ runs it) proves the quote is bound to the `channelBinding` the node returned —
 never a quote of the bare nonce — but not that the binding is the page's own
 connection. See [engineering.md](engineering.md) §3 invariant 10.
 
-### 5.2 The two quote-producing routes carry a second principal (#226)
+### 5.2 The two quote-producing routes carry a second principal
 
 `POST /attestation/host` and `POST /attestation/quote` are what the reporting
 collector dials. The collector is a machine and holds no operator session, so
@@ -311,10 +289,10 @@ that distinguishes a configuration refusal (`not-listed`, `list-empty`,
 `attestation-stale`).
 
 With no policy configured — no `attestation.reporting.callers` section and
-nothing to derive one from — the two routes are operator-only, which is the
-pre-#226 behaviour. The policy can only narrow who else gets in; it never
-loosens the operator gate. `GET /attestation/callers` reports the compiled
-policy so an operator can see what is enforced.
+nothing to derive one from — the two routes are operator-only. The policy can
+only narrow who else gets in; it never loosens the operator gate.
+`GET /attestation/callers` reports the compiled policy so an operator can see
+what is enforced.
 
 **A certificate that does not chain at all fails the TLS handshake**, before
 any handler or audit event. The listener requests client certificates from the
@@ -323,7 +301,7 @@ a browser with no certificate is unaffected while a certificate from an unknown
 issuer never reaches HTTP. Such a peer is visible in the TLS error log, not in
 the attestation event log.
 
-### 5.2a The node clock route (#509)
+### 5.2a The node clock route
 
 `GET /api/v1/attestation/clock` sits on the SAME caller gate as the two
 quote-producing routes above, for the same principal and by the same rules.
@@ -361,23 +339,21 @@ identity. A verdict from a machine that cannot place itself in time is a
 weaker verdict — that node's ACME renewals, DANE signature windows and token
 checks all run on its own clock, not the verifier's.
 
-**REST-only is deliberate, and is not a `docs/13` gap.** This route is not a
-service; it is one narrow projection of state that IS already carried on all
-five transports, by the NTP surface's `GetStatus` ([`docs/ntp/api.md`](../ntp/api.md)).
+**REST-only is deliberate.** This route is one narrow projection of state that
+other transports already carry through the NTP surface's `GetStatus`.
 What differs here is the authorization, not the data: the collector is a
 machine principal on the caller gate, and it speaks REST. Adding gRPC, QUIC
 and MCP copies would widen a machine-caller surface for no caller that
 exists. An operator wanting the clock on another transport asks the NTP
-service, which answers on all of them with more detail.
+service ([`docs/ntp/api.md`](../ntp/api.md)), which answers with more detail.
 
-### 5.3 Device reports (#226)
+### 5.3 Device reports
 
 The four report capabilities above read the reporting cache or enqueue work
 with the collector; none reaches a device. They are admin-gated on REST, and
 their MCP tools are permission-mapped (`attestation:read`; the refresh is
 `attestation:write` because it spends a node's TPM time). QUIC does not carry
-them: the attestation QUIC handlers are never constructed in production
-(#386), so the column is recorded as a gap rather than a handler.
+them (§2).
 
 Every transport returns the same shape — `reporting.View`: `device_id`,
 `serial`, `model`, `verified`, `ak_certificate_verified`, `signature_valid`,
@@ -392,8 +368,7 @@ that node's clock route (§5.2a) in the same collection that produced the
 quote. It has **three** states and a consumer must render three: `true`,
 `false`, and **absent** — the key is omitted entirely, and the proto field is
 `optional`, when the device did not answer. A machine whose clock could not be
-read is not a machine with a wrong clock, and collapsing the two would repeat
-the reachability-as-verdict conflation #197 shipped once already. A collector
+read is not a machine with a wrong clock. A collector
 wired with no clock source produces reports with the key absent throughout.
 `platformctl attestation reports` renders the three as `synced`, `UNSYNCED`
 and `unknown`; the console renders them as a badge, and flags only `false` in
@@ -404,13 +379,13 @@ reporting service is not configured on this node.
 
 The Go SDK carries the four on `sdk/go/services/attestation.Client` as
 `ListDeviceReports`, `GetDeviceReport`, `RefreshDeviceReport` and
-`DescribeCallerPolicy` (#429), with `GetDeviceReport` returning
+`DescribeCallerPolicy`, with `GetDeviceReport` returning
 `*ErrNoDeviceReport` for the never-collected state. The REST adapter routes them to the paths above and
 decodes the webservice's bare `reporting.View` / `Description` payloads onto
 the pb replies; the MCP adapter maps them to the four tools. Never-collected
 is `NotFound` on every transport: the MCP server answers `ErrNoDeviceReport`
 with `-32005`, and the SDK decodes it to `codes.NotFound`
-([`docs/daemon/api.md`](../daemon/api.md) §1, #505). `platformctl
+([`docs/daemon/api.md`](../daemon/api.md) §1). `platformctl
 attestation reports list|get|refresh` and `platformctl attestation callers`
 ([cli.md](cli.md) §3) are thin over this client.
 
@@ -418,51 +393,35 @@ The JS SDK re-exports the four routes (`AttestationService.listDeviceReports`,
 `getDeviceReport`, `refreshDeviceReport`, `describeCallers`) with `View` typed
 as `DeviceReport`, and `classifyDeviceReport()` maps a report response onto
 `report` / `never-collected` (404) / `not-configured` (503) / `error` in one
-place, so the console's Devices pages (#428) branch on what the server
+place, so the console's Devices pages branch on what the server
 answered rather than on `success` alone.
 
-**What this does not close.** The gRPC scope-catalog gap above stands. The
-state half of admission — proving the caller is itself currently attested — is
-go-qrdb#278 over go-xkms#273 and composes in front of this policy when it
-lands; `any-attested` refuses everyone on a node with no attested-peer
-evidence until then.
+### 5.4 Workload verdicts on the collect routes
 
-### 5.4 Workload verdicts on the collect routes (#483)
-
-`POST /api/v1/attestation/vm/{id}` and `.../container/{id}` — and their QUIC
-opcodes `0x7F` / `0xED` — return `verified` alongside two fields that say how
-that answer was reached:
+`POST /api/v1/attestation/vm/{id}`, `.../container/{id}` and QUIC `0x7F` are
+refused today (§2), so no response carries a verdict yet. The response shape
+holds `verified` and two fields that say how that answer was reached:
 
 | Field | Meaning |
 |---|---|
 | `verification_status` | `verified`, `failed`, or `not_evaluated` |
 | `verification_error` | why, when the status is not `verified`; omitted when it is |
 
-The status is three-valued on purpose. `failed` means a check ran and rejected
-the evidence; `not_evaluated` means no check could run — the evidence, or the
-material needed to judge it, was absent. **A consumer that renders `verified`
-alone cannot tell a passed check from a check that never happened**, which is
-what these routes reported before #483: both response builders set
-`verified: true` from a literal, on every response, for any evidence.
+`failed` means a check ran and rejected the evidence; `not_evaluated` means no
+check could run, because the evidence or the material needed to judge it was
+absent. A consumer that renders `verified` alone cannot tell the two apart.
 
-VM evidence carries a quote, an AIK, a signature and the scheme it was signed
-under (`signature_algorithm`), so it is verified for real: the quote's
-`ExtraData` must equal the nonce the caller supplied (anti-replay) and the
-signature must check out against the AIK under the declared scheme (#482).
-Evidence that names no scheme is `not_evaluated` — no scheme is guessed from
-the key type — and a scheme the signature was not made under is `failed`. That is the
-rule for evidence a caller submits on a transport. A device quote the
-collector fetches on the reporting path is bound to the TLS connection it was
-collected over, so its `ExtraData` is
-`QualifyingData(nonce, binding)` = SHA-256(nonce ‖ binding)
-(`xkms.PeerQualifyingData`), and the reporting verifier refuses a quote of the
-bare nonce ([engineering §3, invariant 10](engineering.md#3-invariants)). Container
-evidence carries a digest and a PCR value and **no signature**, so no
-cryptographic verification is defined for it; those responses are always
-`not_evaluated`, never a pass. Both transports call one implementation
-(`pkg/attestation/verdict`), so they cannot drift.
+One implementation (`pkg/attestation/verdict`) judges both kinds:
 
-### 5.5 Device verdict feed (#709)
+- **VM evidence** — the quote's `ExtraData` must equal the caller's nonce and the
+  signature must check out against the AIK under the declared
+  `signature_algorithm`. Evidence with no quote, AIK, signature, scheme or
+  expected nonce is `not_evaluated`; no scheme is guessed from the key type.
+- **Container evidence** carries a digest and a PCR value and no signature, so it
+  is never `verified`: it is `failed` when structurally unusable and
+  `not_evaluated` otherwise.
+
+### 5.5 Device verdict feed
 
 Every transport follows the same feed of recorded device verdicts
 ([engineering §9](engineering.md#device-verdict-events)): the last 256, from a
@@ -493,7 +452,7 @@ envelope's `payload`, proto field names over MCP.
 | Cursor the feed never issued; malformed `wait_ms` | `INVALID_ARGUMENT` | `400` | `StatusInvalidArgument` |
 | Caller not admitted | `PERMISSION_DENIED` | `403` | `StatusPermissionDenied` |
 | platformd shutting down | `UNAVAILABLE` | `503` | `StatusUnavailable` |
-| No feed on this node (attestation service cannot hand out verdicts) | `FAILED_PRECONDITION` | `409`; `503` when the route has no poller at all | `StatusInvalidRequest`; `StatusUnavailable` with no attestation service |
+| No feed on this node (attestation service cannot hand out verdicts) | `FAILED_PRECONDITION` | `409`; `503` when the route has no poller at all | `StatusFailedPrecondition`; `StatusUnavailable` with no attestation service |
 
 The Go SDK (`sdk/go/transport/pollstream`) answers `StreamDeviceVerdicts` on
 the REST, QUIC, MCP and embedded connections by running these polls: one head
@@ -501,41 +460,41 @@ poll with an empty cursor, then polls that each wait half the transport
 timeout (at most 20 s; the full 20 s embedded, where no timeout applies),
 handing the verdicts to `Recv` in order and ending the stream with the first
 poll error. A caller therefore writes one follow loop for every transport.
-**Two MCP caveats:** MCP carries the other conditions above with their gRPC
-code, but JSON-RPC has no code for `RESOURCE_EXHAUSTED`, so over MCP a stream
-that fell behind ends `Internal` carrying the daemon's message; and the MCP
-client retries a failed call (three times, one
-second apart) before the stream sees the error. `platformctl attestation
+MCP carries the other conditions above with their gRPC code, but JSON-RPC has no code for
+`RESOURCE_EXHAUSTED`, so over MCP a stream that fell behind ends `Internal`
+carrying the daemon's message. `platformctl attestation
 verdicts follow` ([cli.md](cli.md) §3.5) is thin over this call.
 
 ---
 
 ## 6. Status and error mapping
 
-| QUIC byte | Name | REST | Attestation cause |
-|---|---|---|---|
-| `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | `ErrInvalidManifest`, `ErrEmptyManifest`, `ErrInvalidVMIdentity`, `ErrChannelBindingRequired` (gRPC `FailedPrecondition`, §5.1a; 409 on REST) |
-| `0x02` | `StatusNotFound` | 404 | `ErrManifestNotFound`, `ErrAKNotFound`, `ErrAIKNotFound` |
-| `0x03` | `StatusUnauthorized` | 401 | `ErrAuthFailed` |
-| `0x04` | `StatusInternalError` | 500 | `ErrQuoteGenerationFailed`, `ErrSerializationFailed` |
-| `0x05` | `StatusTimeout` | 504 | `ErrContextCanceled`, `ErrRetryExhausted` |
-| `0x07` | `StatusPermissionDenied` | 403 | `ErrAttestationFailed`, `ErrPCRMismatch`, `ErrQuoteVerificationFailed`, `ErrQuoteExpired`, `ErrNonceMismatch`, `ErrMerkleRootMismatch`, `ErrHostNotAttested` |
-| `0x09` | `StatusInvalidArgument` | 400 | `ErrInvalidWorkloadType`, `ErrInvalidHashAlgorithm` |
-| `0x0A` | `StatusUnavailable` | 503 | Attestation service not wired into the daemon |
-| `0x0B` | `StatusNotImplemented` | 501 | An opcode in range with no handler |
+The gRPC servicer classifies every error (`mapError`,
+`pkg/api/daemon/attestation_grpc_service.go`). REST answers the HTTP status of
+that class.
 
-Every row mapping to 403 is a **fail-closed** path. There is no attestation
-error that yields a partially trusted result.
+| Cause | gRPC | REST |
+|---|---|---|
+| Manifest not in the store, `ErrAKNotFound`, `ErrHostNotAttested` | `NotFound` | 404 |
+| `ErrInvalidManifest`, `ErrEmptyManifest`, `ErrInvalidConfig`, `ErrInvalidHashAlgorithm`, `ErrNonceMismatch`, `ErrSignatureInvalid`, `ErrMerkleRootMismatch`, `ErrManifestVerifyFailed` | `InvalidArgument` | 400 |
+| `ErrBuilderNotInitialized`, `ErrSignerNotInitialized`, `ErrVerifierNotInitialized`, `ErrTPMNotAvailable`, `ErrManifestExpired`, `ErrAttestationManifestSignatureUnchecked`, `ErrChannelBindingRequired`, no attestation service on the node | `FailedPrecondition` | 409 |
+| `ErrTPMSessionNotConfigured`, `ErrAttestationFailed`, `ErrManifestBuildFailed`, `ErrManifestSignFailed` | `Internal` | 500 |
 
-Payloads are bounded at `MaxPayloadSize` (16 MiB) on QUIC — relevant here
-because an IMA event log can be large. A host with a very long measurement log
-must page it rather than pushing it in one frame.
+An error with no typed mapping is classified by its message text and is
+`Internal` when nothing matches.
+
+QUIC answers `StatusInvalidRequest` for `FailedPrecondition`,
+`StatusInvalidArgument` for `InvalidArgument`, `StatusNotFound` for `NotFound`
+and `StatusInternalError` for `Internal`. `StatusUnavailable` means that the
+daemon has no attestation service.
+
+`VerifyManifest` reports a manifest that fails its checks in the result, not as an
+error.
+
+Payloads are bounded at `MaxPayloadSize` (16 MiB) on QUIC.
 
 ---
 
 ## 7. Versioning
 
-REST is under `/api/v1`; gRPC is package `platform.v1`. The older REST router in
-§3 is not version-tagged and is not a `/api/v0` — both routers serve under `v1`,
-which is precisely why the duplication needs an owner ruling.
+REST is under `/api/v1`; gRPC is package `platform.v1`.

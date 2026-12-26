@@ -1,12 +1,8 @@
 # Installer — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl install`, `platformctl iso`, `platformctl wipe`, `platform-initrd` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl install`, `platformctl iso`, `platformctl wipe`, `platform-initrd` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and flag below was read out of `pkg/cli/commands/install/`,
-> `pkg/cli/commands/iso/`, `pkg/cli/commands/wipe.go` and
-> `pkg/boot/commands/` on 2026-08-18.
 
 ---
 
@@ -87,7 +83,7 @@ run this from live install media.** It repartitions the target disk.
 | `--fips` | bool | `false` | FIPS mode (forces PBKDF2 over Argon2id) |
 | `--lockdown` | bool | **`true`** | Kernel lockdown |
 | `--lockdown-mode` | string | `confidentiality` | `integrity` or `confidentiality` |
-| `--tpm-auto-upgrade-seal` | bool | **`true`** | Written to `/etc/alpine-tpm.conf` (`pkg/installer/alpine.go:602`) and read by nothing; no automatic reseal exists ([engineering.md §5](engineering.md#5-unlock-strategy-table--as-the-code-registers-it)) |
+| `--tpm-auto-upgrade-seal` | bool | **`true`** | Written to `/etc/alpine-tpm.conf` (`pkg/installer/alpine.go`) and read by nothing; no automatic reseal exists ([engineering.md §5](engineering.md#5-unlock-strategy-table--as-the-code-registers-it)) |
 | `--platformd-binary` | string | `""` | Path to the platformd binary to install |
 | `--verbose` / `-v` | bool | `false` | Verbose logging |
 | `--debug` | bool | `false` | Debug logging (implies verbose) |
@@ -137,10 +133,10 @@ Build a Unified Kernel Image.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--kernel` | string | `""` | Path to the kernel image (vmlinuz) |
-| `--initramfs` | string | `""` | Path to the initramfs |
-| `--cmdline` | string | `""` | Kernel command line |
-| `--output` | string | `""` | Output path for the UKI |
+| `--kernel` | string | — (**required**) | Path to the kernel image (vmlinuz) |
+| `--initramfs` | string | — (**required**) | Path to the initramfs |
+| `--cmdline` | string | — (**required**) | Kernel command line |
+| `--output` | string | — (**required**) | Output path for the UKI |
 | `--osrelease` | string | `""` | Path to an os-release file |
 | `--stub` | string | `""` | EFI stub; defaults to the host architecture's systemd stub, e.g. `/usr/lib/systemd/boot/efi/linuxx64.efi.stub` |
 | `--use-objcopy` | bool | `false` | Use the objcopy-based builder |
@@ -173,8 +169,8 @@ platformctl install uki-rebuild --kver 6.12.8-lts
 
 **A rebuilt UKI changes what the machine measures.** New PCR values invalidate
 anything sealed to them — the LUKS key, vTPM-sealed secrets, golden-PCR
-attestation policy. Plan the reseal in the same maintenance window: nothing
-re-seals automatically, so the next boot ends at the LUKS passphrase prompt
+attestation policy. Have the LUKS passphrase at hand for the next boot: nothing
+re-seals automatically, so it ends at the passphrase prompt
 ([architecture.md](architecture.md) trust boundary 4). The install
 also writes a kernel-update hook so an ordinary `apk upgrade linux-lts` triggers
 this automatically; `uki-rebuild` is the manual path when that hook failed to
@@ -197,8 +193,8 @@ platformctl iso module-signing-key   Generate the kernel module-signing key
 
 ### 3.1 `platformctl iso create`
 
-The only ISO-production verb that is implemented end to end. It runs download →
-extract → generate Secure Boot keys → customise → build in sequence. The ISO
+Builds the install media in one command: download → extract → generate Secure
+Boot keys → customise → build. The step verbs (§4) run them one at a time. The ISO
 carries the `platformd` the `--config` file names (`platformd-binary`), else the
 `platformd` beside `platformctl`; neither found fails the build.
 
@@ -211,14 +207,12 @@ Alpine:
 | `--apk-mirror` | string | `""` | **Install-time** APK repository base, baked into the cmdline as `platform_apk_mirror=`; empty falls back to the public Alpine mirror |
 | `--arch` | string | `x86_64` | `x86_64` or `aarch64` |
 
-`--diskless` netboot media is supported only for media sets that include a diskless root, currently the arm64 QEMU `virt` and Raspberry Pi sets; an x86_64-only set is rejected instead of silently falling back to a disk-backed install.
-
 Platform:
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--platform-version` | string | `""` | From the `VERSION` file when empty |
-| `--platform-config` | string | `""` | `platformd.yaml`; auto-detected from `--platform-type` |
+| `--platform-config` | string | `""` | Platform config embedded in the ISO. The `--config` file's `platform-config-file` wins over it; with neither and no config server, the default template for `--platform-type` (below) |
 | `--platform-type` | string | `server` | `server` or `client` |
 | `--overrides` | string | `""` | Config deep-merged onto `--platform-config` |
 
@@ -237,12 +231,12 @@ Build:
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--overlay` | string | `""` | Overlay directory to include |
-| `--output` | string | `""` | Output filename; auto-generated when empty |
+| `--output` | string | `""` | Output filename; empty = `trusted-alpine-<version>-<arch>.iso`, `-fips` before `.iso` with `--fips` |
 | `--keys-dir` | string | `""` | Secure Boot keys directory |
 | `--generate-keys` | bool | **`true`** | Generate Secure Boot keys if absent |
 | `--key-backend` | string | `file` | `file`, `software`, `pkcs11`, `tpm2`, `awskms`, `azurekv`, `gcpkms`, `vault` |
 | `--force` | bool | `false` | Rebuild even if files exist |
-| `--webui` | string | `""` | `public_html` directory or tarball |
+| `--webui` | string | `""` | `public_html` directory or tarball; empty = `public_html.tar.gz`, else a non-empty `public_html/`, in the current directory |
 | `--config` | string | `""` | ISO build configuration file |
 | `--work-dir` | string | `work` | Working directory |
 | `--debug` / `--verbose` | bool | `false` | Output verbosity |
@@ -251,8 +245,14 @@ Build:
 | `--platformctl-binary` | string | `""` → the `--config` file's `platformctl-binary`, else this `platformctl` | The `platformctl` the media install with (`platformd-bin/platformctl`). Named and missing fails the build |
 | `--platformctl-static-binary` | string | `""` → the `--config` file's `platformctl-static-binary`, else not installed | Static `platformctl` for Alpine/musl (`platformd-bin/platformctl-static`); not installed means `--platformctl-binary` must be static. Named and missing fails the build |
 
+**Default platform config.** For a server it is
+`templates/single-node/default.yaml` under `$PLATFORM_CONFIG_DIR`, or the same
+path under `configs/platform/` when the variable is unset. A set
+`$PLATFORM_CONFIG_DIR` without the template fails with
+`ErrPlatformTemplateMissing`.
+
 **Customize inputs: unset is not installed, named-but-missing fails the
-build (#351).** An optional input the build leaves empty is skipped (logged at
+build.** An optional input the build leaves empty is skipped (logged at
 debug). A path the build names that does not exist fails with
 `iso.MissingInputError`. No input's path is inferred from another's:
 `platformctl` and `platformctl-static` are never looked up beside `platformd`.
@@ -264,17 +264,15 @@ otherwise that `platformctl`, which the native `make build` links statically
 (`CGO_ENABLED=0`). A `platformctl-static` that names a program interpreter is
 dynamically linked and fails the build with `iso.DynamicBinaryError`. With no
 `platformctl-static`, the autoinstall script runs the `platformctl`
-(`pkg/iso/customize.go:3891`), so that `platformctl` must be static too:
+(`pkg/iso/customize.go`), so that `platformctl` must be static too:
 `iso create`, `iso customize` and `iso test client-server` from a dynamically
 linked (glibc) `platformctl` need `--platformctl-static-binary`, or they fail
-with the same error (`pkg/iso/customize.go:559`; the shared test builder takes
-both inputs at `pkg/cli/commands/iso/iso_builder.go:252`). Customizing
+with the same error (`pkg/iso/customize.go`; the shared test builder,
+`pkg/cli/commands/iso/iso_builder.go`, takes both inputs). Customizing
 a tree again removes a `platformctl` or `platformctl-static` the earlier run
 staged when the new build leaves that input unset.
 
-**Conditionally required inputs fail the build too (#353).** Staging used to
-detect these missing and log a warning, so the build exited 0 with media that
-lacked them. Each is required only under its condition. `platform-initrd`
+**Conditionally required inputs fail the build too.** Each is required only under its condition. `platform-initrd`
 beside `platformd` is required whenever `platformd` is staged, because the
 initramfs unlock hook runs it. The `--ca-bundle` file and the build config's
 `objcopy_binary` are required when the build names them. Unset (or, for
@@ -360,9 +358,9 @@ services they install are described in
 **`--overrides` requires `--platform-config`** — it is a merge onto a template,
 so without a template it fails with `ErrOverridesWithoutTemplate`.
 
-There is **no `--debug-sink` flag**. The forensic sink is set through the ISO
-build config (`platform.debug_sink`); when it is unset, the install script
-derives the sink from the DHCP server. See [engineering.md](engineering.md) §10.
+The forensic sink, where the install script uploads its log, is set through the
+ISO build config (`platform.debug_sink`); when it is unset, the script derives
+the sink from the DHCP server. See [engineering.md](engineering.md) §10.
 
 ### 3.2 `platformctl iso test`
 
@@ -375,7 +373,7 @@ Flags shared by `install`, `firstboot`, `boot` and `all`:
 |---|---|---|---|
 | `--disk` | string | `alpine-platform-installed.qcow2` | qcow2 disk image |
 | `--disk-size` | string | `10G` | Disk size |
-| `--disk-cache` | string | `writethrough` | QEMU disk cache mode (`writethrough`, `writeback`, `none`, `unsafe`, `directsync`). Nested-virt hosts should use `unsafe` or `writeback` — see docs/installer/qemu-testing.md |
+| `--disk-cache` | string | `writethrough` | QEMU disk cache mode (`writethrough`, `writeback`, `none`, `unsafe`, `directsync`). Nested-virt hosts should use `unsafe` or `writeback`: see [user.md](user.md#on-a-host-that-is-itself-a-vm) |
 | `--memory` | int | `8192` | RAM in MB |
 | `--cpus` | int | host CPU count | CPU cores |
 | `--work-dir` | string | `work` | VM artefacts |
@@ -484,20 +482,44 @@ sudo platformctl iso test pxe --iso trusted-alpine-1.0.0-x86_64.iso
 ```
 
 `iso test client-server` — two VMs on an isolated network, exercising ACME
-`enroll-01` TPM enrolment end to end. Selected flags: `--iso`, `--server-disk`
-(`server-installed.qcow2`), `--client-disk` (`client-installed.qcow2`),
-`--server-work-dir` (`work-server`), `--client-work-dir` (`work-client`),
-`--disk-size` (`10G`), `--memory` (`8192`), `--cpus` (`min(host, 8)`),
-`--secure-boot` (**`false`** — disabled by default because of KVM SMM emulation
-bugs), `--skip-install`, `--server-only`, `--client-only`, `--user-network`
-(no root required, `--server-only` only), `--server-host-port` (`8443`),
-`--dns-host-port` (`8053`), `--use-ovs`, `--server-config`, `--client-config`,
-`--server-profile`, `--client-profile`, `--dynamic-network`, `--enable-dhcp`,
-`--server-timeout` (`600`), `--bootstrap-strategy` (`dane`),
-`--bootstrap-noise-key`, `--bootstrap-spki-pin`, `--platformd-binary`,
-`--platformctl-binary` (`""` → the running `platformctl`),
-`--platformctl-static-binary` (`""` → not installed; `--platformctl-binary`
-must then be static), `--webui`, `--console` (**`true`**), `--fido2`, `--fido2-mode`, `--debug`.
+`enroll-01` TPM enrolment end to end. It **requires root** unless
+`--user-network` is given.
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--iso` | string | `""` | ISO for both installs; empty = resolved from `VERSION`, as `install` does |
+| `--server-disk` | string | `server-installed.qcow2` | Server disk image |
+| `--client-disk` | string | `client-installed.qcow2` | Client disk image |
+| `--server-work-dir` | string | `work-server` | Server VM artefacts |
+| `--client-work-dir` | string | `work-client` | Client VM artefacts |
+| `--disk-size` | string | `10G` | Size of each disk |
+| `--disk-cache` | string | `""` | QEMU disk cache mode, as above |
+| `--memory` | int | `8192` | RAM per VM in MB |
+| `--cpus` | int | `min(host, 8)` | CPU cores per VM |
+| `--secure-boot` | bool | `false` | UEFI Secure Boot; off because of KVM SMM emulation bugs |
+| `--skip-install` | bool | `false` | Use the existing disks |
+| `--server-only` | bool | `false` | Run the server VM only |
+| `--client-only` | bool | `false` | Run the client VM only |
+| `--server-config` / `--client-config` | string | `""` | Platform config of the server / client VM |
+| `--server-profile` / `--client-profile` | string | `""` | Device profile of the server / client VM |
+| `--user-network` | bool | `false` | User-mode networking, no root needed; with `--server-only` |
+| `--server-host-port` | int | `8443` | Host port forwarded to the server with `--user-network` |
+| `--dns-host-port` | int | `8053` | Host port forwarded to the server's DNS with `--user-network` |
+| `--use-ovs` | bool | `false` | Open vSwitch instead of a Linux bridge |
+| `--dynamic-network` | bool | `false` | Dynamic network configuration |
+| `--enable-dhcp` | bool | `false` | DHCP on the test network |
+| `--server-timeout` | int | `600` | Seconds to wait for the server |
+| `--bootstrap-strategy` | string | `dane` | `dane`, `noise`, `spki`, `embedded`, `auto` |
+| `--bootstrap-noise-key` | string | `""` | Noise server public key, hex |
+| `--bootstrap-spki-pin` | string | `""` | SPKI SHA-256 pin |
+| `--platformd-binary` | string | `""` | `platformd` the media install with |
+| `--platformctl-binary` | string | `""` → the running `platformctl` | `platformctl` the media install with |
+| `--platformctl-static-binary` | string | `""` → not installed | Static `platformctl`; without it `--platformctl-binary` must be static |
+| `--webui` | string | `""` | `public_html` directory or tarball |
+| `--console` | bool | **`true`** | Show the VM consoles |
+| `--fido2` | bool | `false` | FIDO2 emulation |
+| `--fido2-mode` | string | `canokey` | FIDO2 emulation mode |
+| `--debug` | bool | `false` | Debug output |
 
 ```bash
 sudo platformctl iso test client-server --iso trusted-alpine-1.0.0-x86_64.iso
@@ -513,11 +535,11 @@ by a self-signed certificate.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--out` | string | `$HOME/.trusted-platform/secure-boot/module-signing-key.pem` | Output path |
-| `--key-bits` | int | `secureboot.DefaultModuleKeyBits` | RSA key size, minimum 2048 |
-| `--common-name` | string | `secureboot.DefaultModuleKeyCN` | Certificate CN |
+| `--key-bits` | int | `4096` | RSA key size, minimum 2048 |
+| `--common-name` | string | `Trusted Platform Module Signing Key` | Certificate CN |
 | `--organization` | string | `Trusted Platform` | Certificate O |
 | `--country` | string | `US` | Certificate C |
-| `--valid-years` | int | `secureboot.DefaultModuleKeyValidYears` | Validity |
+| `--valid-years` | int | `10` | Validity |
 | `--force` | bool | `false` | Overwrite an existing key |
 
 ```bash
@@ -553,37 +575,82 @@ print in the default format — `table`, which renders a result object as YAML.
 Parse their output as YAML. `iso create` prints `success`, `output_iso`,
 `sha256`, `size_bytes` and `message`.
 
-**`iso download`** — `--url` (`""`; must name an ISO file and overrides
-`--version`/`--mirror`/`--arch`), `--version` (`3.22.2`), `--mirror`
-(`http://mirror.cs.odu.edu/alpine`), `--arch` (`x86_64` or `aarch64`),
-`--force` (`false`; removes the existing ISO first), `--verify` (**`true`**),
-`--resume` (**`true`**), `--work-dir` (`work`; the ISO lands here), `--debug`.
+**`iso download`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--url` | string | `""` | Full ISO URL; must name an ISO file and overrides `--version`, `--mirror` and `--arch` |
+| `--version` | string | `3.22.2` | Alpine version |
+| `--mirror` | string | `http://mirror.cs.odu.edu/alpine` | Alpine mirror |
+| `--arch` | string | `x86_64` | `x86_64` or `aarch64` |
+| `--force` | bool | `false` | Remove the existing ISO first |
+| `--verify` | bool | **`true`** | Verify the checksum |
+| `--resume` | bool | **`true`** | Resume a partial download |
+| `--work-dir` | string | `work` | Where the ISO lands |
+| `--debug` | bool | `false` | Debug output |
+
+```bash
+platformctl iso download --arch aarch64 --work-dir work
+```
+
 Prints `success`, `iso_path`, `sha256`, `size_bytes`, `verified`, `message`.
 
-**`iso extract`** — `--iso` (**required**), `--output-dir` (`""` →
-`<work-dir>/iso`), `--force` (`false`; without it a non-empty output directory
-is refused), `--work-dir` (`work`), `--debug`. Prints `success`, `output_dir`,
-`file_count`, `message`.
+**`iso extract`**
 
-**`iso customize`** — `--iso-dir` (**required**), `--overlay`, `--keys-dir`,
-`--platformd-binary` (`""` → `platformd` beside `platformctl`),
-`--platformctl-binary` (`""` → this `platformctl`, unless the `--config` file
-names one), `--platformctl-static-binary` (`""` → not installed, unless the
-`--config` file names one; named and missing fails, as on `iso create`),
-`--platform-config` (platform config baked into the ISO; **required** unless
-the `--config` file names a config server), `--config` (ISO build
-configuration file), `--work-dir` (`work`), `--pre-fetch` (**`true`**, as on
-`iso create`; the flag's value replaces the `--config` file's `pre-fetch`),
-`--debug`. `platform-initrd` and
-`gatewayd` are taken from beside `platformd`; `gatewayd` is required when the
-platform config enables the gateway role, as
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--iso` | string | — (**required**) | ISO to extract |
+| `--output-dir` | string | `""` → `<work-dir>/iso` | Destination |
+| `--force` | bool | `false` | Accept a non-empty output directory, which is refused otherwise |
+| `--work-dir` | string | `work` | Working directory |
+| `--debug` | bool | `false` | Debug output |
+
+```bash
+platformctl iso extract --iso work/alpine-standard-3.22.2-x86_64.iso
+```
+
+Prints `success`, `output_dir`, `file_count`, `message`.
+
+**`iso customize`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--iso-dir` | string | — (**required**) | Extracted ISO tree |
+| `--overlay` | string | `""` | Overlay directory |
+| `--keys-dir` | string | `""` | Secure Boot keys directory |
+| `--platformd-binary` | string | `""` → `platformd` beside `platformctl` | `platformd` to stage |
+| `--platformctl-binary` | string | `""` → the `--config` file's, else this `platformctl` | `platformctl` to stage |
+| `--platformctl-static-binary` | string | `""` → the `--config` file's, else not installed | Static `platformctl`; named and missing fails, as on `iso create` |
+| `--platform-config` | string | `""` | Platform config baked into the ISO; **required** unless the `--config` file names a config server |
+| `--config` | string | `""` | ISO build configuration file |
+| `--work-dir` | string | `work` | Working directory |
+| `--pre-fetch` | bool | **`true`** | As on `iso create`; the flag's value replaces the `--config` file's `pre-fetch` |
+| `--debug` | bool | `false` | Debug output |
+
+```bash
+platformctl iso customize --iso-dir work/iso --platform-config platform.yaml
+```
+
+`platform-initrd` and `gatewayd` are taken from beside `platformd`; `gatewayd`
+is required when the platform config enables the gateway role, as
 `configs/platform/templates/single-node/default.yaml` does. Prints `success`,
 `iso_dir`, `message`.
 
-**`iso build`** — `--iso-dir` (**required**), `--output` (**required**),
-`--label` (`TRUSTED_PLATFORM`; longer than 32 characters is refused),
-`--checksum` (**`true`**; writes `<output>.sha256`), `--debug`. Prints
-`success`, `output_iso`, `sha256`, `size_bytes`, `checksum_file` (omitted
+**`iso build`**
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--iso-dir` | string | — (**required**) | Customized ISO tree |
+| `--output` | string | — (**required**) | ISO to write |
+| `--label` | string | `TRUSTED_PLATFORM` | Volume label; longer than 32 characters is refused |
+| `--checksum` | bool | **`true`** | Write `<output>.sha256` |
+| `--debug` | bool | `false` | Debug output |
+
+```bash
+platformctl iso build --iso-dir work/iso --output trusted-alpine.iso
+```
+
+Prints `success`, `output_iso`, `sha256`, `size_bytes`, `checksum_file` (omitted
 without `--checksum`), `message`. On a customized tree `--label` must be the
 label `iso customize` baked into the EFI GRUB, which finds its root with
 `search --label`: the `--config` file's `output-label`, `TRUSTED_PLATFORM`
@@ -605,16 +672,28 @@ config validates as-is.
 - `validate` loads the file as an install config and prints `success`,
   `valid`, `errors`, `message`. An invalid config prints `valid: false` with
   its errors **and** exits non-zero; a missing file fails without a result.
-- `generate` takes `--profile` / `-p` (**required**), `--output` / `-o`
-  (`""`: the YAML is printed only) and `--device` (overrides the disk device).
-  It prints `success`, `output_file`, `yaml`, `message`.
+- `generate` prints `success`, `output_file`, `yaml`, `message`. Its flags:
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--profile` | `-p` | string | — (**required**) | Built-in profile name |
+| `--output` | `-o` | string | `""` | File to write; empty = the YAML is printed only |
+| `--device` | | string | `""` | Overrides the profile's disk device |
+
+```bash
+platformctl iso profile list
+platformctl iso profile show production
+platformctl iso profile generate -p production --device /dev/sda -o install.yaml
+platformctl iso profile validate install.yaml
+```
 
 ---
 
 ## 5. `platformctl wipe`
 
-Securely wipe a LUKS container or device. This is what the dracut hook calls
-after a successful firstboot to destroy `installer.luks`.
+Securely wipe a LUKS container or device by hand. A node wipes its own
+`installer.luks` without this verb: `platform-initrd boot` does it on the first
+boot that unlocks the root from the TPM.
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
@@ -668,7 +747,7 @@ platform-initrd version     Print version information
 
 ```bash
 platform-initrd boot --device /dev/sda2
-platform-initrd boot --device /dev/sda2 --timeout 60 --pcrs 0,7,9
+platform-initrd boot --device /dev/sda2 --timeout 60 --pcrs 7,11
 platform-initrd boot --diskless --root-mount /sysroot
 ```
 
@@ -697,12 +776,16 @@ platform-initrd recovery --device /dev/sda2 --interactive
 seconds with 5 retries (`pkg/boot/commands/recovery.go`). It does **not** honour
 a `--pcrs` flag — there isn't one.
 
+**Recovery does not need a TPM.** When no TPM is found, configured or opened (a
+failed TPM, a replaced board), recovery says so and goes on with the FIDO2 and
+passphrase unlocks. The menu's TPM options then answer *"no TPM available"*.
+
 **Recovery does not reseal.** The TPM-PCR unlock reads its seal from
 `tpm2/seal-platform.pub` / `.priv` on the ESP, which only first boot writes; the
 initrd has no writer for them. Option 4 of the `--interactive` menu ("Attempt to
 reseal TPM keys") therefore refuses with *"the resealed data cannot be stored"*,
 naming the TPM-PCR slot, before it unseals anything. It never reports success.
-Unlock, boot, and reseal from the running system.
+Unlock with the LUKS passphrase or a FIDO2 key and boot.
 
 ---
 
@@ -716,12 +799,3 @@ stable interface.
 `platform-initrd` returns `0` or `1` — `main` calls `os.Exit(1)` on any error
 from `commands.Execute()`. There are no finer-grained codes. Diagnose from
 `/run/platform-initrd-boot.log` and the serial console, not the exit code.
-
----
-
-## 8. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the
-requirement is unmet repo-wide, not only for the installer.

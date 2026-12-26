@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -119,5 +120,43 @@ func TestRESTDeviceAttest_Challenge_RoundTrip(t *testing.T) {
 			Evidence: f.evidence(t, []byte("caller-chosen-nonce"), goldenPCRs()),
 		})
 		assert.Equal(t, http.StatusBadRequest, code, body)
+	})
+
+	t.Run("an unknown challenge id is 409", func(t *testing.T) {
+		code, body := attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, []byte("caller-chosen-nonce"), goldenPCRs()),
+			ChallengeID: "deadbeef",
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
+		assert.NotContains(t, body, "verified")
+	})
+
+	t.Run("an expired challenge is 409", func(t *testing.T) {
+		ch := issue(t, tenantA)
+		clock = f.now.Add(5*time.Minute + time.Second)
+		t.Cleanup(func() { clock = f.now })
+
+		code, body := attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, ch.Nonce, goldenPCRs()),
+			ChallengeID: ch.ChallengeID,
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
+		assert.NotContains(t, body, "verified")
+	})
+
+	t.Run("evidence on another nonce is 409 and uses up the challenge", func(t *testing.T) {
+		ch := issue(t, tenantA)
+		code, body := attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, []byte("a-replayed-older-nonce"), goldenPCRs()),
+			ChallengeID: ch.ChallengeID,
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
+		assert.NotContains(t, body, "verified")
+
+		code, body = attest(t, tenantA, restapi.DeviceAttestRequest{
+			Evidence:    f.evidence(t, ch.Nonce, goldenPCRs()),
+			ChallengeID: ch.ChallengeID,
+		})
+		assert.Equal(t, http.StatusConflict, code, body)
 	})
 }

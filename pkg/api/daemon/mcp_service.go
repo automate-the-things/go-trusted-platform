@@ -1479,10 +1479,16 @@ func (p *MCPServiceProvider) DaemonVersion(ctx context.Context) (interface{}, er
 	return mcpVersionResponseMap(resp), nil
 }
 
-// DaemonListServices lists the managed services, filtered by service names
-// ("tpm") and lower-case status names ("running") through the shared
-// ListServices; empty filters list every service (#3429).
-func (p *MCPServiceProvider) DaemonListServices(ctx context.Context, types, statuses []string) (interface{}, error) {
+// DaemonListServices lists every managed service.
+func (p *MCPServiceProvider) DaemonListServices(ctx context.Context) (interface{}, error) {
+	return p.DaemonListServicesFiltered(ctx, nil, nil)
+}
+
+// DaemonListServicesFiltered lists the managed services, filtered by
+// service names ("tpm") and lower-case status names ("running") through the
+// shared ListServices; empty filters list every service (#3429). It serves
+// the MCP registry's filtered list_services (#3463).
+func (p *MCPServiceProvider) DaemonListServicesFiltered(ctx context.Context, types, statuses []string) (interface{}, error) {
 	if p.healthService == nil {
 		return nil, ErrServiceNotAvailable{Service: "daemon"}
 	}

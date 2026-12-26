@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"math"
 	"sync"
 	"time"
 
@@ -488,9 +489,13 @@ func (p *MCPServiceProvider) LUKSRemoveKey(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
+	slot, err := luksSlotArg(args)
+	if err != nil {
+		return nil, ErrLUKSOperation{Cause: err}
+	}
 	req := &LUKSRemoveKeyRequest{
 		Device:  mapGetString(args, "device"),
-		Slot:    mapGetInt32(args, "slot"),
+		Slot:    slot,
 		Confirm: mapGetBool(args, "confirm"),
 	}
 	if err := svc.RemoveKey(ctx, req); err != nil {
@@ -507,9 +512,13 @@ func (p *MCPServiceProvider) LUKSTestUnlock(ctx context.Context, args map[string
 	if err != nil {
 		return nil, err
 	}
+	slot, err := luksSlotArg(args)
+	if err != nil {
+		return nil, ErrLUKSOperation{Cause: err}
+	}
 	req := &LUKSTestUnlockRequest{
 		Device: mapGetString(args, "device"),
-		Slot:   mapGetInt32(args, "slot"),
+		Slot:   slot,
 	}
 	ok, err := svc.TestUnlock(ctx, req)
 	if err != nil {
@@ -524,9 +533,13 @@ func (p *MCPServiceProvider) LUKSChangePassphrase(ctx context.Context, args map[
 	if err != nil {
 		return nil, err
 	}
+	slot, err := luksSlotArg(args)
+	if err != nil {
+		return nil, ErrLUKSOperation{Cause: err}
+	}
 	req := &LUKSChangePassphraseRequest{
 		Device:        mapGetString(args, "device"),
-		Slot:          mapGetInt32(args, "slot"),
+		Slot:          slot,
 		OldPassphrase: mapGetString(args, "old_passphrase"),
 		NewPassphrase: mapGetString(args, "new_passphrase"),
 	}
@@ -654,6 +667,29 @@ func mapGetStringSlice(args map[string]interface{}, key string) []string {
 		}
 	}
 	return out
+}
+
+// luksSlotArg returns the "slot" argument of a LUKS tool. Slot 0 is a real
+// keyslot, so an argument that is missing, not a whole number, negative or
+// too large is refused with ErrLUKSSlotRequired instead of read as a slot.
+func luksSlotArg(args map[string]interface{}) (int32, error) {
+	var slot float64
+	switch v := args["slot"].(type) {
+	case float64:
+		slot = v
+	case int:
+		slot = float64(v)
+	case int32:
+		slot = float64(v)
+	case int64:
+		slot = float64(v)
+	default:
+		return 0, ErrLUKSSlotRequired
+	}
+	if slot != math.Trunc(slot) || slot < 0 || slot > math.MaxInt32 {
+		return 0, ErrLUKSSlotRequired
+	}
+	return mapGetInt32(args, "slot"), nil
 }
 
 func mapGetInt32(args map[string]interface{}, key string) int32 {

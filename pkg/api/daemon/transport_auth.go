@@ -22,6 +22,9 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	grpccreds "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -46,9 +49,10 @@ const (
 )
 
 // grpcAuthSelection is the authentication the gRPC TCP transport resolved to.
-// A selection with nil interceptors and required=false is only ever produced
-// under SkipIAMValidation, the testing-only opt-out; every other path either
-// yields interceptors that require a credential or a typed error.
+// A selection with required=false is only ever produced under
+// SkipIAMValidation, the testing-only opt-out, whose interceptors refuse
+// Shutdown and let every other call through; every other path either yields
+// interceptors that require a credential or a typed error.
 type grpcAuthSelection struct {
 	unary     grpc.UnaryServerInterceptor
 	stream    grpc.StreamServerInterceptor
@@ -121,9 +125,18 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 			Logger:        logger,
 			SkipMethods:   skipMethods,
 		}
+		// Without the shared validator nothing can prove platform:admin here,
+		// so Shutdown is refused whatever the caller presents.
+		var token grpc.UnaryServerInterceptor
+		if shared != nil {
+			token = grpccreds.OIDCUnaryInterceptor(
+				grpccreds.WithTokenValidator(shared),
+				grpccreds.WithRequireAuth(true),
+			)
+		}
 		logger.Info("gRPC TCP server: mTLS authentication enabled")
 		return grpcAuthSelection{
-			unary:    MTLSUnaryInterceptor(interceptorCfg),
+			unary:    guardMTLSShutdown(MTLSUnaryInterceptor(interceptorCfg), token),
 			stream:   MTLSStreamInterceptor(interceptorCfg),
 			required: true,
 		}, nil
@@ -131,7 +144,10 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 
 	if config.SkipIAMValidation {
 		logger.Warn("gRPC TCP server: authentication DISABLED by SkipIAMValidation (testing only)")
-		return grpcAuthSelection{}, nil
+		return grpcAuthSelection{
+			unary:  refuseUnauthenticatedShutdown,
+			stream: passStream,
+		}, nil
 	}
 
 	var local *grpcTokenValidator
@@ -171,6 +187,58 @@ func selectGRPCTCPAuth(config *Config, shared *platformTokenValidator, pep quicb
 		validator: local,
 		required:  true,
 	}, nil
+}
+
+// ErrMTLSShutdownRefused is returned when a caller authenticated only by its
+// client certificate calls PlatformDaemon/Shutdown.
+type ErrMTLSShutdownRefused struct{}
+
+func (ErrMTLSShutdownRefused) Error() string {
+	return "shutdown requires a platform:admin token or a root caller on the Unix socket; a client certificate does not authorize it"
+}
+
+// guardMTLSShutdown wraps the mTLS unary interceptor so that a client
+// certificate alone does not authorize Shutdown: it carries no scopes, so it
+// cannot prove the platform:admin the method catalog asks. Once the
+// certificate is authenticated, a caller that also presents a token is decided
+// by token, the platform-token interceptor, which checks that scope; without a
+// token, or with token nil, the answer is PermissionDenied. A caller without a
+// valid certificate still gets the mTLS interceptor's own refusal.
+func guardMTLSShutdown(authenticate, token grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if info.FullMethod != platformv1.PlatformDaemon_Shutdown_FullMethodName {
+			return authenticate(ctx, req, info, handler)
+		}
+		return authenticate(ctx, req, info, func(ctx context.Context, req any) (any, error) {
+			if token != nil && len(metadata.ValueFromIncomingContext(ctx, "authorization")) > 0 {
+				return token(ctx, req, info, handler)
+			}
+			return nil, status.Error(codes.PermissionDenied, ErrMTLSShutdownRefused{}.Error())
+		})
+	}
+}
+
+// ErrUnauthenticatedShutdownRefused is returned when PlatformDaemon/Shutdown
+// is called on a gRPC TCP listener that authenticates nobody.
+type ErrUnauthenticatedShutdownRefused struct{}
+
+func (ErrUnauthenticatedShutdownRefused) Error() string {
+	return "shutdown is refused on a listener without authentication; call it as root on the Unix socket"
+}
+
+// refuseUnauthenticatedShutdown is the unary interceptor of the
+// SkipIAMValidation opt-out: the listener cannot establish platform:admin, so
+// it does not let a caller stop the process. Every other call passes.
+func refuseUnauthenticatedShutdown(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	if info.FullMethod == platformv1.PlatformDaemon_Shutdown_FullMethodName {
+		return nil, status.Error(codes.PermissionDenied, ErrUnauthenticatedShutdownRefused{}.Error())
+	}
+	return handler(ctx, req)
+}
+
+// passStream is the stream interceptor of the SkipIAMValidation opt-out.
+func passStream(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	return handler(srv, stream)
 }
 
 // selectQUICAuth decides how the QUIC transport authenticates callers. It
@@ -249,7 +317,8 @@ func selectQUICAuth(config *Config, shared *platformTokenValidator, pep quicbaas
 // mtlsOperatorScope is the grant of a principal authenticated by an mTLS
 // client certificate. The daemon's client CA pool admits only operator
 // certificates (the admin bundle /init issues), and gRPC and REST authorize
-// such a caller for every operation without a scope check, so QUIC grants the
+// such a caller for every operation without a scope check (gRPC refuses it
+// Shutdown only, see guardMTLSShutdown), so QUIC grants the
 // same authority rather than refusing the operator its own platform. The
 // operator certificate also holds the admin role (common.ROLE_ADMIN), so
 // admin-gated routes (the registry image routes SetRegistryHandlers mounts)
@@ -426,6 +495,8 @@ func newServerTLSConfig(config *Config, transport string, cert tls.Certificate) 
 	if clientCAPool != nil {
 		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
 		tlsConfig.ClientCAs = clientCAPool
+		// A listener that checks client certificates resumes no session.
+		tlsConfig.SessionTicketsDisabled = true
 	}
 	return tlsConfig, nil
 }
