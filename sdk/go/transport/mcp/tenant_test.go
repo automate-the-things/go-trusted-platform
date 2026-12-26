@@ -94,6 +94,52 @@ func TestTenantMCP_CreateTenant_FlattensQuotasAndDecodes(t *testing.T) {
 	}
 }
 
+// TestTenantReply_IsolationClass checks the class of a tenant_get and a
+// tenant_list reply; a word the client does not know reads as no class.
+func TestTenantReply_IsolationClass(t *testing.T) {
+	tests := []struct {
+		name string
+		word interface{} // nil leaves the field out
+		want platformv1.TenantIsolationClass
+	}{
+		{"shared-network", "shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK},
+		{"dedicated-cluster", "dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER},
+		{"no class", nil, platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED},
+		{"unknown word", "shared", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wire := tenantWireResult("active")
+			if tt.word != nil {
+				wire["isolation_class"] = tt.word
+			}
+			var calls []toolCall
+			conn := provisioningTestServer(t, map[string]interface{}{
+				"tenant_get":  wire,
+				"tenant_list": map[string]interface{}{"tenants": []interface{}{wire}, "total": 1},
+			}, &calls).Connection()
+
+			got := &platformv1.GetTenantResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_GetTenant_FullMethodName,
+				&platformv1.GetTenantRequest{TenantId: "t-1"}, got); err != nil {
+				t.Fatalf("GetTenant: %v", err)
+			}
+			if got.GetTenant().GetId() != "t-1" || got.GetTenant().GetIsolationClass() != tt.want {
+				t.Errorf("tenant = %+v, want t-1 with class %v", got.GetTenant(), tt.want)
+			}
+
+			list := &platformv1.ListTenantsResponse{}
+			if err := conn.Invoke(context.Background(), platformv1.TenantService_ListTenants_FullMethodName,
+				&platformv1.ListTenantsRequest{}, list); err != nil {
+				t.Fatalf("ListTenants: %v", err)
+			}
+			if len(list.GetTenants()) != 1 || list.GetTenants()[0].GetIsolationClass() != tt.want {
+				t.Errorf("tenants = %+v, want one with class %v", list.GetTenants(), tt.want)
+			}
+		})
+	}
+}
+
 func TestTenantMCP_UnknownStateIsInternal(t *testing.T) {
 	var calls []toolCall
 	a := provisioningTestServer(t, map[string]interface{}{

@@ -109,6 +109,30 @@ func startListener(t *testing.T, cfg Config, hook func(*quic.ClientInfo)) *Liste
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	serveEcho(t, ln)
+	return ln
+}
+
+// startKeyedListener is startListener with ticketKey as the listener's session
+// ticket key, so it could read a ticket startTicketServer issued.
+func startKeyedListener(t *testing.T, cfg Config) *Listener {
+	t.Helper()
+	tlsConf, err := serverTLSConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConf.SetSessionTicketKeys([][32]byte{ticketKey})
+	ln, err := listenTLS("127.0.0.1:0", cfg, tlsConf, nil)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	serveEcho(t, ln)
+	return ln
+}
+
+// serveEcho echoes every stream ln accepts until the test ends.
+func serveEcho(t *testing.T, ln *Listener) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
@@ -130,7 +154,6 @@ func startListener(t *testing.T, cfg Config, hook func(*quic.ClientInfo)) *Liste
 			}()
 		}
 	}()
-	return ln
 }
 
 func echo(t *testing.T, conn *quic.Conn) {
@@ -280,9 +303,12 @@ func dialEarly(t *testing.T, addr string, tlsConf *tls.Config) (quic.ConnectionS
 	return conn.ConnectionState(), rejected
 }
 
+// ticketKey is the session ticket key the listeners of a ticket test share.
+var ticketKey = [32]byte{'q', 'u', 'i', 'c', 'n', 'e', 't'}
+
 // startTicketServer starts a plain quic-go listener with the same
-// certificates that issues session tickets and accepts early data, so a
-// client can hold a ticket for the server name "localhost".
+// certificates that issues session tickets under ticketKey and accepts early
+// data, so a client can hold a ticket for the server name "localhost".
 func startTicketServer(t *testing.T, pki testPKI) string {
 	t.Helper()
 	tlsConf, err := serverTLSConfig(pki.serverConfig())
@@ -290,6 +316,7 @@ func startTicketServer(t *testing.T, pki testPKI) string {
 		t.Fatal(err)
 	}
 	tlsConf.SessionTicketsDisabled = false
+	tlsConf.SetSessionTicketKeys([][32]byte{ticketKey})
 	ln, err := quic.ListenAddrEarly("127.0.0.1:0", tlsConf, &quic.Config{Allow0RTT: true})
 	if err != nil {
 		t.Fatal(err)
@@ -361,17 +388,18 @@ func TestListener_RefusesOfferedTicketAndEarlyData(t *testing.T) {
 	pki := newTestPKI(t)
 	tlsConf := earlyClient(t, pki)
 
-	// The client gets a ticket that allows early data from a server for
-	// the same name, and proves it holds one by resuming there.
-	ticketAddr := startTicketServer(t, pki)
-	dialEarly(t, ticketAddr, tlsConf)
-	if st, rejected := dialEarly(t, ticketAddr, tlsConf); !st.TLS.DidResume || !st.Used0RTT || rejected {
-		t.Fatalf("ticket server: DidResume=%v Used0RTT=%v rejected=%v, want resumed 0-RTT", st.TLS.DidResume, st.Used0RTT, rejected)
+	// The client gets a ticket that allows early data from one permissive
+	// server. A second one, which shares only the certificates and the
+	// ticket key, accepts it: the ticket is good on any listener with that
+	// key that does not refuse it.
+	dialEarly(t, startTicketServer(t, pki), tlsConf)
+	if st, rejected := dialEarly(t, startTicketServer(t, pki), tlsConf); !st.TLS.DidResume || !st.Used0RTT || rejected {
+		t.Fatalf("control: DidResume=%v Used0RTT=%v rejected=%v, want resumed 0-RTT", st.TLS.DidResume, st.Used0RTT, rejected)
 	}
 
-	// Offered to the listener, the ticket and its early data are refused:
-	// the connection completes a full handshake.
-	ln := startListener(t, pki.serverConfig(), nil)
+	// Offered to the listener, which holds the same key, the ticket and its
+	// early data are refused: the connection completes a full handshake.
+	ln := startKeyedListener(t, pki.serverConfig())
 	st, rejected := dialEarly(t, ln.Addr().String(), tlsConf)
 	if !rejected {
 		t.Fatal("listener did not refuse the early data")

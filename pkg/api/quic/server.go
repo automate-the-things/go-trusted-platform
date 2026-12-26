@@ -259,6 +259,7 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 
 		if s.activeStreams.Load() >= int64(s.config.MaxStreams) {
 			s.logger.Warn("Maximum concurrent streams reached")
+			stream.CancelRead(0)
 			if err := stream.Close(); err != nil {
 				slog.Debug("QUIC stream close failed (max-streams reject)",
 					slog.Int64("stream_id", int64(stream.StreamID())),
@@ -312,6 +313,10 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		}
 	}()
 	defer func() {
+		// A request is one frame and nothing after it is read. Without
+		// CancelRead the client's later FIN stays unread, the stream never
+		// completes and keeps counting against MaxIncomingStreams.
+		stream.CancelRead(0)
 		if cerr := stream.Close(); cerr != nil {
 			slog.Debug("QUIC stream close error",
 				slog.String("remote_addr", remoteAddr),

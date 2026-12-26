@@ -330,6 +330,99 @@ export interface ListAllocationsResponse {
 }
 
 // =============================================================================
+// IPAM pool CRUD (/api/v1/sdn/gateway/ipam/pools)
+// =============================================================================
+
+/**
+ * An IPAM pool as the pool CRUD surface answers it
+ * (pkg/webservice/v1/rest/gateway/ipam.go IPAMPoolResponse). The wire is
+ * snake_case; the SDK maps it to these camelCase names.
+ */
+export interface IPAMPoolRecord {
+  /** Pool ID */
+  id: string;
+  /** Pool name */
+  name: string;
+  /** Pool CIDR */
+  cidr: string;
+  /** Gateway address */
+  gateway?: string;
+  /** SDN zone */
+  zone?: string;
+  /** Description */
+  description?: string;
+  /** Total addresses */
+  total: number;
+  /** Allocated addresses */
+  allocated: number;
+  /** Available addresses */
+  available: number;
+  /** Default lease duration, in nanoseconds */
+  defaultLeaseDurationNanos?: number;
+  /** Inactivity timeout, in nanoseconds */
+  inactivityTimeoutNanos?: number;
+  /** Never-allocatable prefixes */
+  reserved?: string[];
+  /** First address of dynamic allocation */
+  rangeStart?: string;
+  /** Last address of dynamic allocation */
+  rangeEnd?: string;
+  /** Creation time (RFC 3339) */
+  createdAt?: string;
+  /** Last update time (RFC 3339) */
+  updatedAt?: string;
+}
+
+/**
+ * Body of createIPAMPool and updateIPAMPool.
+ *
+ * On update the server keeps every field the request omits, so the SDK
+ * sends only the fields set here. An empty `reserved` list clears the
+ * pool's reserved prefixes, and an empty `rangeStart` or `rangeEnd` clears
+ * that bound.
+ */
+export interface IPAMPoolWriteRequest {
+  /** Pool ID (create only; the server assigns one when omitted) */
+  id?: string;
+  /** Pool name */
+  name?: string;
+  /** Pool CIDR (create only) */
+  cidr?: string;
+  /** Gateway address */
+  gateway?: string;
+  /** SDN zone */
+  zone?: string;
+  /** Description */
+  description?: string;
+  /** Default lease duration, in nanoseconds */
+  defaultLeaseDurationNanos?: number;
+  /** Inactivity timeout, in nanoseconds */
+  inactivityTimeoutNanos?: number;
+  /** Never-allocatable prefixes; [] clears them on update */
+  reserved?: string[];
+  /** First address of dynamic allocation; '' clears it on update */
+  rangeStart?: string;
+  /** Last address of dynamic allocation; '' clears it on update */
+  rangeEnd?: string;
+}
+
+/**
+ * Answer to deleteIPAMPool (IPAMActionResponse on the wire).
+ */
+export interface IPAMPoolActionResponse {
+  /** ID of the resource acted on */
+  resourceId: string;
+  /** Type of the resource acted on */
+  resourceType: string;
+  /** Action performed */
+  action: string;
+  /** Whether it succeeded */
+  success: boolean;
+  /** Message */
+  message?: string;
+}
+
+// =============================================================================
 // Telemetry snapshots (#594)
 // =============================================================================
 

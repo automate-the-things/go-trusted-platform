@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
@@ -73,7 +74,7 @@ func (m *mockIAMClientForServer) Get(ctx context.Context, tenantID string) (*sdk
 
 	t, ok := m.tenants[tenantID]
 	if !ok {
-		return nil, status.Error(codes.NotFound, "tenant not found")
+		return nil, sdkerrors.NewNotFound("iam.tenant.Get", "tenant not found")
 	}
 	return t, nil
 }
