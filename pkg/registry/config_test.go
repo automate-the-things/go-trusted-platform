@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -824,6 +825,14 @@ func TestTLSConfig_EncodesWithoutTheRemovedKey(t *testing.T) {
 				t.Errorf("read back %+v, want %+v", got.TLS, want.TLS)
 			}
 		})
+	}
+}
+
+// The removed setting is not reachable from Go either: TLSConfig has no
+// MinVersion, its own or promoted, that a caller could set.
+func TestTLSConfig_HasNoMinVersionField(t *testing.T) {
+	if f, ok := reflect.TypeFor[TLSConfig]().FieldByName("MinVersion"); ok {
+		t.Errorf("TLSConfig has the field %s %s", f.Name, f.Type)
 	}
 }
 
