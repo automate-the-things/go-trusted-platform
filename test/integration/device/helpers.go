@@ -16,6 +16,13 @@ func DefaultTenantID() string {
 	return "test-tenant"
 }
 
+// TemplateTenantID returns the tenant the template tests name. A template
+// belongs to one tenant and is held to the caller's, so it is the harness
+// credential's own.
+func TemplateTenantID() string {
+	return helpers.HarnessTenantID
+}
+
 // GetRESTEndpoint returns the REST API endpoint
 func GetRESTEndpoint() string {
 	if endpoint := os.Getenv("PLATFORM_REST_ENDPOINT"); endpoint != "" {

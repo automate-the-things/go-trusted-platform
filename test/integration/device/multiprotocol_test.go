@@ -1302,7 +1302,7 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 // ============================================================================
 
 func testTemplateCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := TemplateTenantID()
 	testID := uuid.New().String()[:8]
 
 	t.Run("CreateAndGetTemplate", func(t *testing.T) {
@@ -1526,7 +1526,7 @@ func testTemplateCRUD(t *testing.T, ctx context.Context, adapter DeviceCommands)
 // ============================================================================
 
 func testTemplateToProfile(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := TemplateTenantID()
 	testID := uuid.New().String()[:8]
 
 	t.Run("CreateProfileFromTemplate", func(t *testing.T) {
@@ -1605,7 +1605,7 @@ func testTemplateToProfile(t *testing.T, ctx context.Context, adapter DeviceComm
 // ============================================================================
 
 func testConfigForDevice(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := TemplateTenantID()
 	testID := uuid.New().String()[:8]
 
 	t.Run("FindConfigByEKSerial", func(t *testing.T) {
@@ -1747,7 +1747,7 @@ func testConfigForDevice(t *testing.T, ctx context.Context, adapter DeviceComman
 // ============================================================================
 
 func testProfileAssignment(t *testing.T, ctx context.Context, adapter DeviceCommands) {
-	tenantID := DefaultTenantID()
+	tenantID := TemplateTenantID()
 	testID := uuid.New().String()[:8]
 
 	t.Run("AssignProfileToDevice", func(t *testing.T) {
@@ -1973,7 +1973,7 @@ func TestDeviceMultiProtocol_ErrorHandling(t *testing.T) {
 
 			t.Run("GetTemplate_NotFound", func(t *testing.T) {
 				opts := GetTemplateOptions{
-					TenantID:   DefaultTenantID(),
+					TenantID:   TemplateTenantID(),
 					TemplateID: "999999999",
 				}
 
