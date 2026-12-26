@@ -173,6 +173,66 @@ func TestSelectGRPCTCPAuth_MTLS_RefusesShutdown(t *testing.T) {
 	assert.Empty(t, sig, "a refused caller must not signal the serve loop")
 }
 
+// TestSelectGRPCTCPAuth_MTLS_ShutdownWithToken pins that under mTLS a platform
+// token presented with the certificate decides Shutdown by its own scope.
+func TestSelectGRPCTCPAuth_MTLS_ShutdownWithToken(t *testing.T) {
+	t.Parallel()
+	pki := newGatePKI(t)
+	config := failClosedConfig()
+	config.EnableMTLS = true
+	config.TLSCertificate = &pki.server
+	config.MTLSClientCAPool = pki.pool
+	config.CAService = lifecycleCA(t)
+	key := newPTIssuerKey(t)
+	shared := newSharedValidator(t, key.jwksHandler(t).URL, true)
+
+	sel, err := selectGRPCTCPAuth(config, shared, nil, logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	opts, err := grpcTCPServerTLS(config, logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	svc, sig := shutdownSignalService(t)
+	srv := grpc.NewServer(append(opts, sel.options()...)...)
+	platformv1.RegisterPlatformDaemonServer(srv, svc)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	admin := key.sign(t, "user-1", "tenant-a", []string{"platform:admin"})
+	for _, tc := range []struct {
+		name  string
+		certs []tls.Certificate
+		token string
+		want  codes.Code
+	}{
+		{"certificate only", []tls.Certificate{pki.client}, "", codes.PermissionDenied},
+		{"token without platform:admin", []tls.Certificate{pki.client}, key.sign(t, "user-1", "tenant-a", []string{"platform:read"}), codes.PermissionDenied},
+		{"token of another issuer key", []tls.Certificate{pki.client}, newPTIssuerKey(t).sign(t, "user-1", "tenant-a", []string{"platform:admin"}), codes.Unauthenticated},
+		{"admin token without a certificate", nil, admin, codes.Unauthenticated},
+		{"certificate and admin token", []tls.Certificate{pki.client}, admin, codes.OK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(
+				&tls.Config{RootCAs: pki.pool, Certificates: tc.certs, MinVersion: tls.VersionTLS13})))
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if tc.token != "" {
+				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tc.token)
+			}
+
+			_, err = platformv1.NewPlatformDaemonClient(conn).Shutdown(ctx, &platformv1.ShutdownRequest{Graceful: true})
+			require.Equal(t, tc.want, status.Code(err), "err = %v", err)
+			if tc.want == codes.OK {
+				assert.Len(t, sig, 1, "an accepted Shutdown signals the serve loop")
+				return
+			}
+			assert.Empty(t, sig, "a refused caller must not signal the serve loop")
+		})
+	}
+}
+
 func TestSelectGRPCTCPAuth_JWTVerifier_BuildsRequiredAuth(t *testing.T) {
 	t.Parallel()
 	config := failClosedConfig()
@@ -316,8 +376,31 @@ func TestSelectGRPCTCPAuth_SkipIAMValidation_IsTheOnlyOptOut(t *testing.T) {
 
 	sel, err := selectGRPCTCPAuth(config, nil, nil, logging.DefaultLogger(), nil)
 	require.NoError(t, err)
-	assert.Empty(t, sel.options(), "the testing opt-out installs no token interceptor at all")
+	assert.Len(t, sel.options(), 2, "the testing opt-out installs the Shutdown refusal and a pass-through stream")
+	assert.Nil(t, sel.validator, "the testing opt-out validates no token")
 	assert.False(t, sel.required)
+
+	call := func(method string) (bool, error) {
+		reached := false
+		_, err := sel.unary(context.Background(), struct{}{}, &grpc.UnaryServerInfo{FullMethod: method},
+			func(context.Context, any) (any, error) { reached = true; return nil, nil })
+		return reached, err
+	}
+	reached, err := call(platformv1.PlatformDaemon_GetVersion_FullMethodName)
+	require.NoError(t, err, "the testing opt-out asks for no credential")
+	assert.True(t, reached)
+
+	reached, err = call(platformv1.PlatformDaemon_Shutdown_FullMethodName)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
+	assert.Equal(t, ErrUnauthenticatedShutdownRefused{}.Error(), status.Convert(err).Message())
+	assert.False(t, reached, "an unauthenticated listener must not stop the process")
+
+	streamed := false
+	require.NoError(t, sel.stream(nil, nil, &grpc.StreamServerInfo{}, func(any, grpc.ServerStream) error {
+		streamed = true
+		return nil
+	}))
+	assert.True(t, streamed)
 }
 
 // --- selectQUICAuth -----------------------------------------------------------

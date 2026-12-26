@@ -74,6 +74,9 @@ var (
 
 	// Config
 	config *cli.Config
+	// configLoadErr is why config holds the built-in default instead of the
+	// configuration file, nil when the file was loaded or does not exist.
+	configLoadErr error
 )
 
 // envDefault returns the first non-empty value among the env vars in order,
@@ -113,6 +116,7 @@ func init() { commandtree.Root = rootCmd }
 func loadGlobalConfig() error {
 	var err error
 	config, err = cli.LoadConfig(configPath)
+	configLoadErr = err
 	if err != nil {
 		// Only fail if config was explicitly specified
 		if configPath != "" {
@@ -183,7 +187,7 @@ func init() {
 	rootCmd.AddCommand(NewVersionCommand(getCommonFlags))
 	rootCmd.AddCommand(NewServiceCommand(getCommonFlags))
 	rootCmd.AddCommand(NewConfigCommand(getCommonFlags))
-	rootCmd.AddCommand(NewContextCommand(getConfig))
+	rootCmd.AddCommand(NewContextCommand(getContextConfig))
 	rootCmd.AddCommand(NewInitCommand(getCommonFlags))
 	rootCmd.AddCommand(NewAuthCommand(getCommonFlags))
 	rootCmd.AddCommand(NewCredentialCommand(getCommonFlags))
@@ -247,6 +251,16 @@ func getCommonFlags() *cli.CommonFlags {
 		// An embedded context hosts platformd in this process.
 		StartEmbedded: startEmbeddedHost,
 	}
+}
+
+// getContextConfig returns the configuration the context verbs show and write
+// back. It refuses the built-in default loadGlobalConfig puts in place of a file
+// that cannot be loaded: saving that would erase every context in the file.
+func getContextConfig() (*cli.Config, error) {
+	if configLoadErr != nil {
+		return nil, &WrappedError{Msg: "failed to load config", Err: configLoadErr}
+	}
+	return getConfig()
 }
 
 // getConfig returns the current configuration
