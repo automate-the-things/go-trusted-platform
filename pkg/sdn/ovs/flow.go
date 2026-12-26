@@ -857,12 +857,28 @@ func parseMatchString(match *openflow.Match, matchStr string) error {
 			}
 			match.AddField(openflow.OFPXMCOpenflowBasic, field, addr.AsSlice(), nil)
 
-		case "arp_sha":
+		case "arp_op":
+			op, err := parseHexOrDecimal(value)
+			if err != nil || op > 0xffff {
+				return &MessageError{Msg: fmt.Sprintf("invalid arp_op: %s", value)}
+			}
+			raw := make([]byte, 2)
+			openflow.ByteOrder.PutUint16(raw, uint16(op))
+			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBArpOp, raw, nil)
+
+		case "arp_sha", "nd_sll", "nd_tll":
 			mac, err := net.ParseMAC(value)
 			if err != nil || len(mac) != 6 {
-				return &MessageError{Msg: fmt.Sprintf("invalid arp_sha: %s", value)}
+				return &MessageError{Msg: fmt.Sprintf("invalid %s: %s", key, value)}
 			}
-			match.AddField(openflow.OFPXMCOpenflowBasic, openflow.OFPXMTOFBArpSha, mac, nil)
+			field := uint8(openflow.OFPXMTOFBArpSha)
+			switch key {
+			case "nd_sll":
+				field = openflow.OFPXMTOFBIPv6NdSll
+			case "nd_tll":
+				field = openflow.OFPXMTOFBIPv6NdTll
+			}
+			match.AddField(openflow.OFPXMCOpenflowBasic, field, mac, nil)
 
 		case "nd_target":
 			// An exact address: a /128 is a mask too, and a zone has no
@@ -1249,13 +1265,25 @@ func formatBasicMatchField(field openflow.OXMField) string {
 			}
 			return key + net.IP(field.Value).String()
 		}
+	case openflow.OFPXMTOFBArpOp:
+		if len(field.Value) == 2 && !field.HasMask {
+			return fmt.Sprintf("arp_op=%d", openflow.ByteOrder.Uint16(field.Value))
+		}
 	case openflow.OFPXMTOFBArpSha:
 		if len(field.Value) == 6 && !field.HasMask {
 			return "arp_sha=" + net.HardwareAddr(field.Value).String()
 		}
 	case openflow.OFPXMTOFBIPv6NdTarget:
 		if len(field.Value) == 16 && !field.HasMask {
-			return "nd_target=" + net.IP(field.Value).String()
+			return "nd_target=" + netip.AddrFrom16([16]byte(field.Value)).String()
+		}
+	case openflow.OFPXMTOFBIPv6NdSll:
+		if len(field.Value) == 6 && !field.HasMask {
+			return "nd_sll=" + net.HardwareAddr(field.Value).String()
+		}
+	case openflow.OFPXMTOFBIPv6NdTll:
+		if len(field.Value) == 6 && !field.HasMask {
+			return "nd_tll=" + net.HardwareAddr(field.Value).String()
 		}
 	case openflow.OFPXMTOFBEthType:
 		if len(field.Value) == 2 {
