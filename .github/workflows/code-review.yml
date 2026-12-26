@@ -4160,7 +4160,8 @@ jobs:
             if jq -e --arg b "$BLOCKING" 'any(.findings[]; .priority | IN($b | split(" ")[]))' "$WORK/findings.json" >/dev/null; then
               event=REQUEST_CHANGES
             elif [ -n "$unread" ]; then
-              passes=$(cat "$WORK/passes" 2>/dev/null) && [[ $passes =~ ^[0-9]+$ ]] || die "the review step left no count of its codex passes"
+              passes=$(cat "$WORK/passes" 2>/dev/null) || passes=""
+              [[ $passes =~ ^[0-9]+$ ]] || die "the review step left no count of its codex passes"
               failed=$(head -n 1 "$WORK/pass-failed" 2>/dev/null) || failed=''
               die "review incomplete: $(grep -c . <<<"$unread") changed files still unread after codex pass $passes${failed:+ ($failed)}, so no verdict: $(head -n 20 <<<"$unread" | paste -sd ' ')"
             else
