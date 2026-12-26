@@ -25,10 +25,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	xkmsstorage "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/storage"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 )
 
@@ -112,27 +115,91 @@ func TestMigratedCARevocationStore_CarriesOverEveryCA(t *testing.T) {
 	}
 }
 
-// A real CA built over a revocation recorded before the upgrade answers the
-// certificate revoked.
-func TestLoadCA_ServesRevocationsRecordedBeforeTheUpgrade(t *testing.T) {
-	a := newCAHarness(t)
-	stores := NewCAStoreFactory(a, a.PlatformDir, a.Storage, nil, nil)
-	objects, err := stores.CreateObjectStore(a.CAConfig.Identity[a.CAConfig.SelectedCA].Subject.CommonName)
+// startCAOverStore starts an application over the files of an earlier run, as
+// a restart of the daemon does, and answers it with its CA.
+func startCAOverStore(t *testing.T, platformDir string, store quicbaas.Config) *App {
+	t.Helper()
+	a := loadTemplate(t, integrationConfig)
+	a.Logger = logging.DefaultLogger()
+	a.PlatformDir = platformDir
+	a.Environment = EnvTest
+	a.WebServiceKeyAttributes = map[string]*xkmssdk.KeyAttributes{}
+	a.QuicBaaSConfig = &store
+	require.NoError(t, a.initStores())
+	// A second Close is a no-op; this one stops the node a failed test leaves.
+	t.Cleanup(func() { require.NoError(t, a.Close(context.Background())) })
+	ca, err := a.buildCA(context.Background(), &AppInitParams{SOPin: []byte(harnessSOPIN), Pin: []byte("123456")})
 	require.NoError(t, err)
-	serial := big.NewInt(424242)
-	require.NoError(t, objects.(xkmssdk.ObjectStorage).Put("revocations/424242.json",
-		strings.NewReader(`{"serial":424242,"reason":1,"revoked_at":"2026-01-02T03:04:05Z"}`)))
+	a.publishCA(ca)
+	return a
+}
 
-	revoked, err := a.CA.IsRevoked(serial)
+// A certificate revoked before the upgrade, when the CA kept the record in
+// its own object store, is revoked after the daemon restarts over the same
+// store, and stays so, with the same records, over one more restart.
+func TestBuildCA_ServesRevocationsRecordedBeforeTheUpgrade(t *testing.T) {
+	ctx := context.Background()
+	platformDir, config := t.TempDir(), *quicbaas.FileTestConfig(t)
+	serial, unknown := big.NewInt(424242), big.NewInt(434343)
+
+	before := startCAOverStore(t, platformDir, config)
+	stores := NewCAStoreFactory(before, before.PlatformDir, before.Storage, nil, nil)
+	objects, err := stores.CreateObjectStore(before.CAConfig.Identity[before.CAConfig.SelectedCA].Subject.CommonName)
+	require.NoError(t, err)
+	require.NoError(t, objects.(xkmssdk.ObjectStorage).Put("revocations/424242.json",
+		strings.NewReader(`{"serial":"424242","reason":1,"revoked_at":"2026-01-02T03:04:05Z"}`)))
+	revoked, err := before.CurrentCA().IsRevoked(serial)
 	require.NoError(t, err)
 	require.False(t, revoked, "the record is not in the new store yet")
+	require.NoError(t, before.Close(ctx))
 
-	so, user, err := a.ParsePINs([]byte(harnessSOPIN), []byte("123456"))
-	require.NoError(t, err)
-	require.NoError(t, a.LoadCA(context.Background(), so, user))
-	revoked, err = a.CurrentCA().IsRevoked(serial)
-	require.NoError(t, err)
-	assert.True(t, revoked)
+	for _, start := range []string{"the upgrade", "one more restart"} {
+		a := startCAOverStore(t, platformDir, config)
+		revoked, err = a.CurrentCA().IsRevoked(serial)
+		require.NoError(t, err)
+		assert.True(t, revoked, start)
+		revoked, err = a.CurrentCA().IsRevoked(unknown)
+		require.NoError(t, err)
+		assert.False(t, revoked, start)
+		store, err := a.caRevocationStore()
+		require.NoError(t, err)
+		keys, err := store.List(ctx, "revocations/")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"revocations/424242.json"}, keys, start)
+		require.NoError(t, a.Close(ctx))
+	}
+}
+
+// A copy that fails refuses the CA: neither the load nor the initialization
+// path answers one that serves without the record.
+func TestBuildCA_RefusedWhenTheRevocationsCannotBeCarriedOver(t *testing.T) {
+	a := newCAHarness(t)
+	storage := a.Storage
+	t.Cleanup(func() { a.Storage = storage })
+	a.Storage = unlistableStorage{Client: storage}
+	a.publishCA(nil)
+
+	ca, err := a.buildCA(context.Background(), &AppInitParams{SOPin: []byte(harnessSOPIN), Pin: []byte("123456")})
+
+	assert.Nil(t, ca)
+	var refused ErrCALoadOrInit
+	require.ErrorAs(t, err, &refused)
+	for _, cause := range []error{refused.LoadErr, refused.InitErr} {
+		require.ErrorAs(t, cause, new(*errCARevocationMigration))
+		assert.ErrorIs(t, cause, errLegacyRead)
+	}
+}
+
+// unlistableStorage is an object storage whose listing of revocations fails.
+type unlistableStorage struct {
+	objectstorage.Client
+}
+
+func (s unlistableStorage) ListObjects(ctx context.Context, req *objectstorage.ListObjectsRequest) (*objectstorage.ListObjectsResponse, error) {
+	if strings.HasSuffix(req.Prefix, "revocations/") {
+		return nil, errLegacyRead
+	}
+	return s.Client.ListObjects(ctx, req)
 }
 
 // brokenRevocations is a CA object store that fails to list or to read.
