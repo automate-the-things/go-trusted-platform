@@ -193,7 +193,7 @@ MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` (`InvalidArgument` for the same options in `serve`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
+| Get config | `GET /api/v1/platform/config` (500 when two keys of one map, such as `7` and `"7"`, have the same text and JSON cannot hold both) | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
 | Update config | `PUT /api/v1/platform/config/sections/{section}` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
 | **Validate config** | `POST /api/v1/platform/config/validate` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
