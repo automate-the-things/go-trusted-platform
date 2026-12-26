@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -524,7 +525,7 @@ func (s *RESTServer) handleIDevIDInstallCert(w http.ResponseWriter, r *http.Requ
 
 	if err := s.tpm2Service.ProvisionIDevIDCert(cert); err != nil {
 		s.logger.Error("Failed to install IDevID certificate", "error", err)
-		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "ProvisionIDevIDCert", Cause: err})
+		s.writeError(w, installCertHTTPStatus(err), ErrTPM2OperationFailed{Operation: "ProvisionIDevIDCert", Cause: err})
 		return
 	}
 
@@ -606,6 +607,13 @@ func (s *RESTServer) handleIAKGenerate(w http.ResponseWriter, r *http.Request) {
 	var req IAKGenerateRESTRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeError(w, http.StatusBadRequest, ErrInvalidRequestBody{Reason: err.Error()})
+		return
+	}
+
+	// A held IAK is refused before the TPM is asked to create another, as
+	// the gRPC and QUIC paths do.
+	if _, heldErr := s.tpm2Service.IAKAttributes(); heldErr == nil {
+		s.writeError(w, http.StatusConflict, errors.New("IAK already exists"))
 		return
 	}
 
@@ -766,7 +774,7 @@ func (s *RESTServer) handleIAKInstallCert(w http.ResponseWriter, r *http.Request
 
 	if err := s.tpm2Service.ProvisionIAKCert(cert); err != nil {
 		s.logger.Error("Failed to install IAK certificate", "error", err)
-		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "ProvisionIAKCert", Cause: err})
+		s.writeError(w, installCertHTTPStatus(err), ErrTPM2OperationFailed{Operation: "ProvisionIAKCert", Cause: err})
 		return
 	}
 

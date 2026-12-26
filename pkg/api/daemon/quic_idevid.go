@@ -1073,6 +1073,11 @@ func (h *QUICServiceHandler) mapTPM2Error(err error) *quicwire.Response {
 		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
 	}
 
+	// A certificate for another key is a bad request, not a TPM fault
+	if isCertificateKeyMismatch(err) {
+		return h.errorResponse(quicwire.StatusInvalidArgument, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
+	}
+
 	// Check for unavailable errors
 	if containsIDevIDErrorPattern(errMsg, "not available", "unavailable", "not configured") {
 		return h.errorResponse(quicwire.StatusUnavailable, ErrQUICOperationFailed{Op: "tpm2", Cause: err})

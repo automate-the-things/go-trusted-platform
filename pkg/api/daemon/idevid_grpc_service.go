@@ -840,6 +840,8 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 
 	// Check for common TPM2 error patterns
 	switch {
+	case isCertificateKeyMismatch(err):
+		return status.Error(codes.InvalidArgument, operation+": "+errStr)
 	case strings.Contains(errStr, "not found") || strings.Contains(errStr, "does not exist") || strings.Contains(errStr, "no such"):
 		return status.Error(codes.NotFound, operation+": "+errStr)
 	case strings.Contains(errStr, "already exists") || strings.Contains(errStr, "duplicate"):
