@@ -1,8 +1,7 @@
 # Zero-Touch Provisioning — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl provision`, `install`, `iso`, `pxe` · Last verified: 2026-11-12
+> **Status: NORMATIVE** · Scope: `platformctl provision`, `install`, `iso`, `pxe` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/{provision,install,iso}/` on 2026-08-18 and `pkg/cli/commands/pxe/` on 2026-11-12.
 
 ---
 
@@ -15,29 +14,33 @@ platformctl iso          ISO build and test operations
 platformctl pxe          PXE provisioning workflow
 ```
 
-BMC (`platformctl bmc`) and bootstrap (`platformctl bootstrap`) are part of the
-same capability row and are **not documented in this pass** — see
-[engineering.md](engineering.md) §1.
+`platformctl bmc` is documented in [`docs/bmc/cli.md`](../bmc/cli.md) and
+`platformctl bootstrap` in [`docs/bootstrap/cli.md`](../bootstrap/cli.md).
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:134`), precedence
+`platformctl` persistent flags (`init`, `pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > default**:
 
-| Flag | Short | Default | Environment |
-|---|---|---|---|
-| `--config` | `-c` | platform default | `PLATFORMCTL_CONFIG` |
-| `--context` | | current-context | `PLATFORMCTL_CONTEXT` |
-| `--transport` | | from context | `PLATFORMCTL_TRANSPORT` |
-| `--server` | | from context | `PLATFORMCTL_SERVER` |
-| `--server-name` | | | `PLATFORMCTL_SERVER_NAME` |
-| `--output` | `-o` | `table` | `PLATFORMCTL_OUTPUT` |
-| `--verbose` | `-v` | `false` | |
-| `--no-color` | | `false` | `NO_COLOR` |
+| Flag | Short | Type | Default | Environment |
+|---|---|---|---|---|
+| `--config` | `-c` | string | platform default | `PLATFORMCTL_CONFIG` |
+| `--context` | | string | current-context | `PLATFORMCTL_CONTEXT` |
+| `--transport` | | string | from context | `PLATFORMCTL_TRANSPORT` |
+| `--server` | | string | from context | `PLATFORMCTL_SERVER` |
+| `--server-name` | | string | | `PLATFORMCTL_SERVER_NAME` |
+| `--output` | `-o` | string | `table` | `PLATFORMCTL_OUTPUT` |
+| `--verbose` | `-v` | bool | `false` | |
+| `--no-color` | | bool | `false` | `NO_COLOR` |
 
-**`provision` verbs use `--server-url`, not the root's `--server`.** They run on
-the machine being provisioned, which has no platform context and no credentials
-yet, so they take an explicit URL.
+`--transport` takes `unix`, `grpc`, `rest`, `quic`, `mcp` or `embedded`;
+`--output` takes `table`, `json` or `yaml`.
+
+**`provision fetch-config` and `provision interactive` use `--server-url`, not
+`--server`.** They run on the machine being provisioned, which has no platform
+context yet. Their `--output` is a file path and replaces the global one. The
+`provision session` and `pxe` verbs run on an operator's machine and use the
+current context.
 
 ---
 
@@ -45,194 +48,204 @@ yet, so they take an explicit URL.
 
 | Path | Purpose |
 |---|---|
-| `fetch-config` | Fetch provisioning config from the server |
-| `interactive` | Interactive QR provisioning |
-| `session list` | List active provisioning sessions |
-| `session get <session-id>` | Get a session |
+| `fetch-config` | Fetch the provisioning config from the server |
+| `interactive` | Fetch it, and wait for an operator when the server opens a session |
+| `session list` | List provisioning sessions |
+| `session get <session-id>` | Show a session |
+| `session fulfill <session-id>` | Link a device profile to a pending session |
 | `session poll <session-id>` | Poll a session once |
-| `session fulfill <session-id>` | **Link a device profile to a pending session** |
 
 ### `provision fetch-config` and `provision interactive`
 
-| Flag | Type | Required | Meaning |
-|---|---|---|---|
-| `--server-url` | string | **yes** | Provisioning server URL |
-| `--ek-serial` | string | **yes** | Device EK serial number |
-| `--mac` | string | **yes** | Device MAC address |
-| `--eab-kid` | string | **yes** | EAB key ID |
-| `--eab-hmac` | string | **yes** | EAB HMAC |
-| `--output` | string | **yes** | Output path for the config YAML |
-| `--timeout` | int | | Timeout in seconds (`interactive` only) |
-
-All six are required. The identifying triple is what the machine **cannot
-choose** — its EK serial and its MAC — plus an EAB credential issued to it out of
-band ([`docs/eab/`](../eab/)).
-
-**`--eab-hmac` is a credential on the command line.** It lands in shell history
-and in the process table. Prefer a wrapper that reads it from a file or a
-protected environment.
+| Flag | Type | Default | Required | Meaning |
+|---|---|---|---|---|
+| `--server-url` | string | `""` | **yes** | Provisioning server URL |
+| `--ek-serial` | string | `""` | **yes** | Device EK serial number |
+| `--mac` | string | `""` | **yes** | Device MAC address |
+| `--eab-kid` | string | `""` | **yes** | EAB key ID |
+| `--eab-hmac` | string | `""` | **yes** | EAB HMAC key, unpadded base64url |
+| `--output` | string | `""` | **yes** | Path the config is written to, mode `0600` |
+| `--timeout` | int | `600` | | Seconds to wait for approval, above zero (`interactive` only) |
 
 ```bash
 platformctl provision fetch-config \
-    --server-url https://platform.example.com \
+    --server-url https://platform.example.com:8443 \
     --ek-serial 0x1A2B3C4D --mac 00:11:22:33:44:55 \
     --eab-kid kid-0f21 --eab-hmac "$EAB_HMAC" \
     --output /run/platform/config.yaml
+
+platformctl provision interactive \
+    --server-url https://platform.example.com:8443 \
+    --ek-serial 0x1A2B3C4D --mac 00:11:22:33:44:55 \
+    --eab-kid kid-0f21 --eab-hmac "$EAB_HMAC" \
+    --output /run/platform/config.yaml --timeout 900
 ```
 
-### `provision session fulfill <session-id>`
+`fetch-config` exits with:
 
-| Flag | Type | Required | Meaning |
-|---|---|---|---|
-| `--profile-id` | string | **yes** | Device profile ID to link — **decimal uint64** |
+| Code | Meaning |
+|---|---|
+| `0` | The config was written to `--output` |
+| `1` | Error |
+| `2` | The server answered `pending`: run `provision interactive` |
 
-**This is the authorisation step.** A device's session sits pending until an
-operator links a device profile to it; there is no self-service path onto the
-platform. `--profile-id` is a decimal `uint64`, not a name or a UUID.
+`interactive` prints the session URL as text, not as a QR image, and polls every
+5 seconds until the session is fulfilled or `--timeout` passes.
+
+**`--eab-hmac` is a credential on the command line.** It lands in shell history
+and in the process table. Expand it from a protected file or variable.
+
+**Limits of both commands.** They send no EK certificate, so a server with
+`provisioning.require-ek` on (the default) refuses them. They also read the
+answer without the REST envelope (`fetchNonce`, `sendConfigRequest`,
+`pkg/cli/commands/provision/helpers.go`), which the platform's REST routes add.
+A client of those routes must send `ek_cert` and read `payload`; the bodies are
+in [config-delivery.md](config-delivery.md#api-endpoints-rest).
+
+### `provision session`
+
+| Verb | Flag | Type | Default | Required | Meaning |
+|---|---|---|---|---|---|
+| `fulfill` | `--profile-id` | string | `""` | **yes** | Device profile ID, a non-zero decimal uint64 |
+| `poll` | `--output` | string | `""` | | File for the delivered config JSON, mode `0600`; empty prints it |
+
+`list` and `get` have no flags of their own.
 
 ```bash
 platformctl provision session list
-platformctl provision session get sess-9a3f
-platformctl provision session fulfill sess-9a3f --profile-id 42
+platformctl provision session get 3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11
+platformctl provision session fulfill 3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11 --profile-id 42
+platformctl provision session poll 3f0c5e0a-6a52-4b0e-9d5c-2f6f0a1b7c11 --output /tmp/config.json
 ```
 
-### `provision session poll <session-id>`
-
-`--output` writes the delivered config JSON to a file. Poll is a **single**
-poll, not a loop — the device side loops.
+A device with a valid EAB credential and a matching profile gets its config at
+once and never appears here. A session is opened only when the server has no EAB
+credential service or no profile service; see
+[api.md](api.md#32-outcome-of-a-fetch).
 
 ---
 
 ## 3. `platformctl install`
 
-| Verb | Purpose |
-|---|---|
-| `system` | Install a complete operating system |
-| `uki` | Build a Unified Kernel Image |
-| `uki-rebuild` | **Rebuild and re-sign the UKI after a kernel update** |
+Every flag, with type, default and meaning, is in
+[`docs/installer/cli.md`](../installer/cli.md).
 
-**`uki-rebuild` changes what the machine measures at boot.** A new UKI produces
-different PCR values, which invalidates anything sealed to them — vTPM-sealed
-secrets, LUKS keys bound to PCRs, golden-PCR attestation policy. Plan the
-re-seal and the policy update in the same maintenance window; the operation has
-its own error file (`pkg/installer/uki_rebuild_errors.go`) because it has its own
-failure modes.
+| Verb | Purpose | Flags |
+|---|---|---|
+| `system` | Install a complete operating system | [§2.1](../installer/cli.md#21-platformctl-install-system) |
+| `uki` | Build a Unified Kernel Image | [§2.2](../installer/cli.md#22-platformctl-install-uki) |
+| `uki-rebuild` | Rebuild and re-sign the UKI after a kernel update | [§2.3](../installer/cli.md#23-platformctl-install-uki-rebuild) |
+
+```bash
+platformctl install system --config /etc/platformd/install.yaml
+platformctl install uki --kernel /boot/vmlinuz-lts --initramfs /boot/initramfs-lts \
+    --cmdline "root=/dev/mapper/vg0-root ro" --output /boot/efi/EFI/BOOT/BOOTX64.EFI
+platformctl install uki-rebuild
+```
+
+**`uki-rebuild` changes what the machine measures at boot.** New PCR values
+invalidate anything sealed to the old ones: vTPM-sealed secrets, LUKS keys bound
+to PCRs, golden-PCR attestation policy. Plan the re-seal and the policy update in
+the same maintenance window.
 
 ---
 
 ## 4. `platformctl iso`
 
-ISO build, customisation and test.
+Every flag is in [`docs/installer/cli.md`](../installer/cli.md); those of
+`iso test pxe` are also in [`docs/ipxe/cli.md`](../ipxe/cli.md).
 
-| Verb | Purpose |
-|---|---|
-| `build`, `create`, `customize`, `extract`, `download` | Image production |
-| `test install`, `test boot`, `test firstboot`, `test pxe`, `test client-server`, `test all` | Test flows (all under `iso test`) |
-| `module-signing-key` | Kernel module signing key |
-| `profile list`, `profile show <profile-name>` | Installation profiles |
-| `profile validate <config-file>` | Validate an installer configuration |
-| `profile generate` | Generate a configuration |
+| Verb | Purpose | Flags |
+|---|---|---|
+| `create` | Build the platform ISO in one command | [§3.1](../installer/cli.md#31-platformctl-iso-create) |
+| `download`, `extract`, `customize`, `build` | The same steps, one at a time | [§4](../installer/cli.md#4-step-and-profile-verbs) |
+| `profile list`, `profile show <profile-name>` | The built-in installation profiles | [§4](../installer/cli.md#4-step-and-profile-verbs) |
+| `profile validate <config-file>` | Check an installer configuration | [§4](../installer/cli.md#4-step-and-profile-verbs) |
+| `profile generate` | Write a configuration from a profile | [§4](../installer/cli.md#4-step-and-profile-verbs) |
+| `test install`, `firstboot`, `boot`, `all`, `pxe`, `client-server` | Run the ISO in QEMU | [§3.2](../installer/cli.md#32-platformctl-iso-test) |
+| `module-signing-key` | Generate the kernel module signing key | [§3.3](../installer/cli.md#33-platformctl-iso-module-signing-key) |
 
-**Run `iso profile validate <config-file>` before `iso build`.** An installer
-configuration that fails validation at build time has already cost you the build.
+```bash
+platformctl iso profile generate --profile production --output install-config.yaml
+platformctl iso profile validate install-config.yaml
+platformctl iso create --platform-config platform-config.yaml
+platformctl iso test all --iso trusted-platform-alpine.iso
+```
 
 ---
 
 ## 5. `platformctl pxe`
 
 The PXE device workflow, over the `PXEService` client of the current context
-(`pkg/cli/commands/pxe/`). Unlike `provision`, these verbs run on an operator
-machine and use the root's `--server`, `--transport` and credentials.
+(`pkg/cli/commands/pxe/`). Each call has 30 seconds.
 
 | Verb | Purpose |
 |---|---|
 | `list` | List devices in the provisioning workflow |
 | `get <device-id>` | Show one device |
-| `authorize <device-id>` | **Authorize a device onto its target VLAN** |
-| `quarantine <device-id>` | **Quarantine a device** |
-| `retry <device-id>` | Send a failed or quarantined device back through provisioning |
-| `events <device-id>` | Show the provisioning events of a device |
-| `register --mac <mac> --port <port-id>` | Register a device by MAC address ahead of its first PXE boot |
 | `get-by-mac <mac>` | Show the device registered with a MAC address |
-| `remove <device-id>` | Remove a device from the provisioning workflow |
+| `events <device-id>` | Show the provisioning events of a device |
+| `register` | Register a device by MAC address ahead of its first PXE boot |
+| `authorize <device-id>` | Move a device onto its target VLAN |
+| `quarantine <device-id>` | Quarantine a device |
+| `retry <device-id>` | Send a failed or quarantined device back through provisioning |
 | `set-state <device-id>` | Move a device to a provisioning state, recording why |
 | `set-enrolled <device-id>` | Record a device's enrolment certificate |
+| `remove <device-id>` | Remove a device from the provisioning workflow |
 | `status` | Show the PXE service status (running, devices, iPXE server, VLANs, start time) |
-| `start` / `stop` | Start or stop the PXE service |
+| `start`, `stop` | Start or stop the PXE service |
 
-### `pxe list`
+### Flags
 
-| Flag | Type | Meaning |
-|---|---|---|
-| `--state` | string | Filter by state |
-| `--mac` | string | Filter by MAC address (exact or prefix) |
-| `--vlan` | uint32 | Filter by current VLAN |
-| `--limit` | int32 | Maximum number of devices (`0` for the server default) |
-| `--offset` | int32 | Number of devices to skip |
+A verb that is not listed has no flags of its own.
 
-### `pxe authorize` and `pxe quarantine`
+| Verb | Flag | Type | Default | Required | Meaning |
+|---|---|---|---|---|---|
+| `list` | `--state` | string | `""` | | Filter by state |
+| `list` | `--mac` | string | `""` | | Filter by MAC address, whole or prefix, with colons or dashes |
+| `list` | `--vlan` | uint32 | `0` | | Filter by current VLAN (1-4094) |
+| `list` | `--limit` | int32 | `0` | | Maximum number of devices; `0` is the server's default |
+| `list` | `--offset` | int32 | `0` | | Number of devices to skip |
+| `register` | `--mac` | string | `""` | **yes** | MAC address of the device |
+| `register` | `--port` | string | `""` | **yes** | OVS port ID the device is attached to |
+| `authorize` | `--target-vlan` | uint32 | `0` | **yes** | VLAN to move the device to (1-4094) |
+| `quarantine` | `--reason` | string | `""` | **yes** | Why the device is quarantined |
+| `set-state` | `--state` | string | `""` | **yes** | State to move the device to |
+| `set-state` | `--reason` | string | `""` | **yes** | Why the state changes |
+| `set-enrolled` | `--certificate-serial` | string | `""` | **yes** | Serial of the enrolment certificate |
 
-| Verb | Flag | Type | Required | Meaning |
-|---|---|---|---|---|
-| `authorize` | `--target-vlan` | uint32 | **yes** | VLAN to move the device to (1-4094) |
-| `quarantine` | `--reason` | string | **yes** | Why the device is quarantined |
+States: `unknown`, `discovered`, `booting`, `installing`, `install-complete`,
+`enrolling`, `enrolled`, `authorizing`, `authorized`, `failed`, `quarantined`.
 
-**Authorizing is the step that lets an unknown machine onto the network.**
-`quarantine` refuses to run without `--reason`, so every quarantine carries
-its cause in the device's events. An empty device ID is refused before any
-call is made.
+A missing or malformed value is refused before any call is made. The service
+enforces the state machine: a transition it does not allow fails. `set-state`
+cannot move a device to `discovered`, `enrolled` or `authorized`; `retry`,
+`set-enrolled` and `authorize` do.
 
-```bash
-platformctl pxe list --state discovered
-platformctl pxe authorize dev-7c21 --target-vlan 101
-platformctl pxe quarantine dev-7c21 --reason "EK not in allow list"
-platformctl pxe events dev-7c21 -o json
-platformctl pxe            PXE provisioning workflow
-```
-
-### `pxe register`, `pxe set-state` and `pxe set-enrolled`
-
-| Verb | Flag | Type | Required | Meaning |
-|---|---|---|---|---|
-| `register` | `--mac` | string | **yes** | MAC address of the device |
-| `register` | `--port` | string | **yes** | OVS port ID the device is attached to |
-| `set-state` | `--state` | string | **yes** | State to move the device to (as in `list --state`) |
-| `set-state` | `--reason` | string | **yes** | Why the state changes |
-| `set-enrolled` | `--certificate-serial` | string | **yes** | Serial of the device's enrolment certificate |
-
-`register` and `get-by-mac` refuse a missing or malformed MAC, and `register` a
-missing port, before any call is made; `set-state` refuses a missing or unknown state and a missing reason,
-and `set-enrolled` a missing serial, the same way. The service still enforces
-the state machine: a transition it does not allow fails.
+**Authorizing is the step that lets an unknown machine onto the network.** When
+the service refuses it for an `enrolled` device, `authorize` moves the device to
+`authorizing` and tries once more.
 
 ```bash
 platformctl pxe register --mac 02:00:00:00:00:01 --port port-1
+platformctl pxe list --state discovered --limit 20
 platformctl pxe get-by-mac 02:00:00:00:00:01
+platformctl pxe get dev-7c21
+platformctl pxe events dev-7c21 -o json
 platformctl pxe set-state dev-7c21 --state booting --reason "re-image"
 platformctl pxe set-enrolled dev-7c21 --certificate-serial 0a1b
+platformctl pxe authorize dev-7c21 --target-vlan 101
+platformctl pxe quarantine dev-7c21 --reason "EK not in allow list"
+platformctl pxe retry dev-7c21
+platformctl pxe remove dev-7c21
 platformctl pxe status
 platformctl pxe stop
 platformctl pxe start
-platformctl pxe remove dev-7c21
 ```
 
 ### What the CLI does not cover
 
 | Capability | Reach it with |
 |---|---|
-| Remote Secure Boot digest signing | REST `POST /api/v1/provisioning/sign`, gRPC `SignDigest` (TCP and Unix socket), QUIC, MCP |
-
----
-
-## 6. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository** (grepped 2026-08-18), so the requirement is
-unmet repo-wide.
-
-Additionally, two provisioning integration suites do not exercise what they
-appear to. The PXE suite's adapters are real on every transport, but platformd
-has no PXE backend, so every call answers `SERVICE_NOT_CONFIGURED`.
-`test/integration/authenticode/multiprotocol_test.go` has all five protocol
-adapters commented out. See [engineering.md](engineering.md) §7.
+| Remote Secure Boot digest signing on its own | `SignDigest` ([api.md](api.md) §3); `install system` calls it when `--provision-server-url` is set |
+| The install-complete report | `WebhookComplete` ([api.md](api.md) §2) |

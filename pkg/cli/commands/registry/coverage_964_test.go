@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -712,6 +713,43 @@ func TestRunDelete_ForcedDigestDelete(t *testing.T) {
 	doc := decodeRegistryJSON(t, out)
 	assert.Equal(t, true, doc["deleted"])
 	assert.Equal(t, float64(4096), doc["bytes_freed"])
+}
+
+// TestRunDelete_RefusedReplyFails: a reply without success is printed as a
+// failure and makes the command fail in every output format.
+func TestRunDelete_RefusedReplyFails(t *testing.T) {
+	newFlags := startRegistryServer(t, &fakeRegistryServer{deleteResp: &platformv1.DeleteArtifactResponse{
+		Status: &platformv1.Status{Success: false, Message: "image in use"},
+	}})
+	want := map[cli.OutputFormat]string{
+		cli.OutputFormatTable: "[ERROR] Failed to delete image: app:v1: image in use\n",
+		cli.OutputFormatJSON:  `"deleted": false`,
+		cli.OutputFormatYAML:  "deleted: false",
+	}
+	for format, line := range want {
+		t.Run(string(format), func(t *testing.T) {
+			var err error
+			out := captureRegistryStdout(t, func() {
+				err = runDelete(newFlags(format), "app:v1", true, false, false)
+			})
+			var target ErrDeleteFailed
+			require.ErrorAs(t, err, &target)
+			assert.Equal(t, "app:v1", target.Reference)
+			assert.EqualError(t, target.Err, "image in use")
+			assert.Contains(t, out, line)
+			assert.Equal(t, 1, strings.Count(out, "image in use"), out)
+		})
+	}
+
+	t.Run("table without a message", func(t *testing.T) {
+		newFlags := startRegistryServer(t, &fakeRegistryServer{deleteResp: &platformv1.DeleteArtifactResponse{Status: &platformv1.Status{}}})
+		var err error
+		out := captureRegistryStdout(t, func() {
+			err = runDelete(newFlags(cli.OutputFormatTable), "app:v1", true, false, false)
+		})
+		require.Error(t, err)
+		assert.Contains(t, out, "[ERROR] Failed to delete image: app:v1: the server did not report success\n")
+	})
 }
 
 func registryStatusResponse() *platformv1.RegistryStatusResponse {

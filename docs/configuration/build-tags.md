@@ -1,6 +1,6 @@
 # Build Tags Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `WITH_*` Makefile variables and the Go build tags each one adds to `BUILD_TAGS`.
 
 This document describes all build tags used in go-trusted-platform for conditional compilation and feature selection.
@@ -19,15 +19,13 @@ command line, and print the resulting list with `make -s print-build-tags`.
 The default list is:
 
 ```
-iam rest quic mcp cluster gms_pure_go raft timeseries qrdb_ts pkcs8 frost local objstore codec_json codec_msgpack codec_cbor
+iam rest quic mcp cluster gms_pure_go opa nbd raft timeseries qrdb_ts kubernetes pkcs8 frost local objstore codec_json codec_msgpack codec_cbor
 ```
 
 ### `GO_BUILD_TAGS`
 
-ci-template v1.21 passes the repository's tag set to `make lint`, `build`,
-`coverage`, `security` and `integration-test` as `GO_BUILD_TAGS`, space
-separated (handbook `software/conventions/devcontainer.md` §6). The Makefile
-appends it to `BUILD_TAGS` after every `WITH_*` append, so every `go build`,
+CI passes extra tags to `make lint`, `build`, `coverage`, `security` and
+`integration-test` as `GO_BUILD_TAGS`, space separated. The Makefile appends it to `BUILD_TAGS` after every `WITH_*` append, so every `go build`,
 `go test`, `go vet`, `TEST_BUILD_TAGS`, the integration runner and
 `print-build-tags` see it. golangci-lint, gosec and govulncheck, which do not
 read `BUILD_TAGS`, receive `GO_BUILD_TAGS` alone as `--build-tags`/`-tags`,
@@ -46,9 +44,16 @@ not reach a command.
 
 ## Always-On Tags
 
-`iam rest quic mcp cluster gms_pure_go` are in `BUILD_TAGS` unconditionally.
-The platform needs them at runtime: a build without `iam` fails at startup with
-"IAM service not enabled". `gms_pure_go` keeps go-mysql-server CGO-free.
+`iam rest quic mcp cluster gms_pure_go opa nbd` are in `BUILD_TAGS`
+unconditionally; no `WITH_*` variable removes them.
+
+| Tag | Without it |
+|---|---|
+| `iam` | The IAM service is a stub and startup fails with "IAM service not enabled" |
+| `cluster` | The cluster service is a stub |
+| `gms_pure_go` | A `CGO_ENABLED=0` build of go-mysql-server does not compile; the tag selects its pure-Go regex package |
+| `opa` | The OPA policy engines (`pkg/policy/opa`, `pkg/compute/container`) are stubs that return `ErrOPANotBuilt` |
+| `nbd` | The binary holds no NBD code, and a `diskless-nbd` node is refused with `disklessroot.ErrNBDNotBuilt` |
 
 `WITH_REST`, `WITH_QUIC`, `WITH_MCP` and `WITH_IAM` are still declared (default
 1), but nothing reads them, so setting them to 0 changes nothing. Dropping one
@@ -105,7 +110,7 @@ either implies `qrdb_sql`. SQL builds stay CGO-free via the always-on
 Cloud provider tags enable integration with external cloud services. Disabled by default to minimize dependencies.
 
 The three group variables are umbrellas over the per-service variables of
-their cloud (owner ruling 683 (1), the handbook build-tags convention):
+their cloud:
 
 - unset (the default): the per-service variables decide;
 - `1`: every per-service variable of the cloud is on;
@@ -138,7 +143,7 @@ Security tags enable advanced cryptographic features.
 | `WITH_PKCS11` | 0 | PKCS#11 HSM support (`pkcs11`, requires CGO) |
 | `WITH_QUANTUM` | 0 | Post-quantum cryptography algorithms (`quantum`) |
 | `WITH_FROST` | 1 | FROST threshold signatures, RFC 9591 (`frost`) |
-| `WITH_FIPS` | 0 | FIPS 140-3 crypto implementations (`fips`; pair with `GODEBUG=fips140=only`). See [FIPS mode](../fips/engineering.md) |
+| `WITH_FIPS` | 0 | FIPS 140-3 crypto implementations (`fips`), linked with the Go Cryptographic Module `FIPS_MODULE` pins (default `v1.26.0`, exported as `GOFIPS140`; pair with `GODEBUG=fips140=only`). See [FIPS mode](../fips/engineering.md) |
 
 ## Messaging Protocol Tags
 
@@ -184,15 +189,26 @@ Platform-specific build tags used by the Makefile.
 | Build Tag | Usage | Effect |
 |-----------|-------|--------|
 | `platform_web` | `WITH_WEB=1` | Embed web frontend into binary |
-| `desktop` | `WITH_DESKTOP=1` | Build the desktop GUI into `platformctl` (requires Wails v2); only `cmd/platformctl` reads it |
-| `kubernetes` | `WITH_KUBERNETES=1` (default; a device or appliance build passes `WITH_KUBERNETES=0` to make, as no make target sets it for them yet; never in `gatewayd`) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster). Without it `platformctl kube` is a stub that fails with a descriptive error. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin. Assess, import and that reader are plugin `quicbaas.kube`'s and leave this build when the plugin serves them; the group then holds `kube cluster` alone (`kubernetes-commands`) |
-| `key_safety` | **Unavailable** | Would add the `platformctl kms` key-safety command (`pkg/cli/commands/kms/key_safety.go`), but a build with it fails: that file calls `SetKeySafety`, `GetKeySafety`, `ClearKeySafety`, `SafetyCheck` and `SafetyReport` (`key_safety.go:343,381,457,490,545`) on `platformv1.KeyManagementServiceClient` (`sdk/go/client.go:508`), and that interface (`sdk/go/gen/kms_grpc.pb.go:54`) declares none of them. Do not pass `GO_BUILD_TAGS=key_safety` until the platform KMS client supports those calls; no `WITH_*` variable sets it |
+| `desktop` | `make build-desktop` | Build the desktop GUI into `platformctl` (requires Wails v2, CGO and the front end's build output in `cmd/platformctl/frontend/dist`); only `cmd/platformctl` reads it. `WITH_DESKTOP=1` adds the tag to `BUILD_TAGS` |
+| `tpm_simulator` | `WITH_TPM_SIMULATOR=1` | Compile go-xkms's in-process TPM simulator in. Development only; it requires CGO, so use `make build-no-web` |
+| `kubernetes` | `WITH_KUBERNETES=1` (default; a device or appliance build passes `WITH_KUBERNETES=0` to make, as no make target sets it for them; `make build-gatewayd` drops the tag) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster) and `pkg/kubecluster`, the tenant cluster's spec and its three-control-node rule. Without it `platformctl kube` is a stub that fails with a descriptive error and `pkg/kubecluster` is empty. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin. `kube assess` works; `kube import` and `kube cluster` stop with an error because they are not implemented |
+| `key_safety` | **Unavailable** | Would add the `platformctl kms` key-safety command (`pkg/cli/commands/kms/key_safety.go`), but a build with it fails: that file calls `SetKeySafety`, `GetKeySafety`, `ClearKeySafety`, `SafetyCheck` and `SafetyReport` on `KeyManagementServiceClient`, and that interface (`sdk/go/gen/kms_grpc.pb.go`) declares none of them. Do not pass `GO_BUILD_TAGS=key_safety`; no `WITH_*` variable sets it |
 
 Some files are selected by the **absence** of a tag (`!iam`, `!cluster`,
 `!fips`, `!awscompute`, `!azurecompute`, `!gcpcompute`, `!key_safety`,
-`!platform_web`, `!desktop`, `!kubernetes`). The tagged build never sees
-them; the compile-everything target runs a second, untagged pass so they are
-still compiled (see the comment above it in the `Makefile`).
+`!platform_web`, `!desktop`, `!kubernetes`, `!opa`, `!nbd`, `!vector`,
+`!tpm_simulator`, `!e2e_seed`). A build with the tag never sees them;
+`make build-check` compiles every package with the tag set and again with no
+tags, so they are still compiled.
+
+Three targets run the unit tests of a build without one default tag.
+`make test` runs each of them once:
+
+| Target | Tag dropped | Tests |
+|---|---|---|
+| `make test-noopa` | `opa` | The OPA engine packages and their consumers |
+| `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
+| `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
 
 ## Build Examples
 
@@ -241,32 +257,13 @@ The Makefile cannot drop MCP: `mcp` is an always-on tag (see Always-On Tags).
 
 ### With Embedded Web Frontend
 
-Build with the web dashboard embedded in the binary:
+The console is built in the trusted-platform-console repository. Copy its build
+output into `pkg/webserver/embed/dist` first; an empty directory stops the build
+with an error.
 
 ```bash
 WITH_WEB=1 make build
 ```
-
-## Docker Build Arguments
-
-The builder images in `build/docker/trusted-platform-builder/` take `WITH_WEB`
-as a build argument:
-
-```dockerfile
-ARG WITH_WEB=false
-```
-
-Usage:
-
-```bash
-docker build --build-arg WITH_WEB=true -f build/docker/trusted-platform-builder/Dockerfile-alpine -t trusted-platform-builder:latest .
-```
-
-These images are build environments: they do not compile go-trusted-platform
-(the Dockerfile's own note says so). `WITH_WEB=true` only copies the built web
-frontend into `pkg/webserver/embed/dist`; nothing is compiled with
-`platform_web` inside the image. Unlike the Makefile variable, which takes
-`1`/`0`, the Docker argument takes `true`/`false`.
 
 ## Related Documentation
 

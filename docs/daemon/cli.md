@@ -1,20 +1,10 @@
 # Platform Daemon — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl` root verbs, global flags, `db`, `pkcs11`; the six binaries · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: `platformctl` root verbs, global flags, `db`, `pkcs11`; the binaries under `cmd/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/root.go`, `pkg/cli/commands/root_pkcs11.go` and `cmd/` on 2026-10-11.
-> The command tree was derived by building the binaries and walking `--help`:
->
-> ```bash
-> go build -tags "$(make -s print-build-tags)" -o platformctl ./cmd/platformctl
-> go build -tags "$(make -s print-build-tags) pkcs11" -o platformctl-p11 ./cmd/platformctl
-> ./platformctl --help; ./platformctl <verb> --help    # for every verb below
-> ```
 >
 > This document is the one reference for the root of `platformctl` and for the
 > daemon binaries. Feature groups are documented in their feature folders (§3).
-
-Replaces `docs/man/serve.md`, `docs/man/common/options.md` and `docs/man/pkcs11.md`, removed in 3ddd4fa19 (`git show 3ddd4fa19^:<path>`).
 
 ---
 
@@ -25,7 +15,7 @@ These hold for every `platformctl` verb unless a section below says otherwise.
 | code | meaning |
 |---|---|
 | `0` | Success. A parent group run with no subcommand (`platformctl service`) prints its help and exits 0. |
-| `1` | Any error: bad flag, bad argument, unreachable daemon, failed RPC. `main.go` prints `Error: <message>` to stderr. |
+| `1` | Any error: bad flag, bad argument, unreachable daemon, failed RPC. `main.go` prints `Error: <message>` to stderr. A reply that refuses the operation also exits 1, but the command has already printed it to stdout, so nothing is added on stderr. |
 | `2` | Panic. No verb is known to reach it today. |
 
 The root command sets `SilenceUsage`, so a failed verb prints only the error
@@ -83,6 +73,11 @@ certificate are not always the same.
    holding only that address: no CA, client certificate or token.
 3. Otherwise the config's `current_context`. With no config file at all this is
    the built-in `local` context: Unix socket `/run/platformd.sock`.
+4. Otherwise, when a config file sets no `current_context`, the context is
+   detected (`cli.AutoDetectContext`): the local socket when the caller is root
+   and `/run/platformd.sock` exists; else a remote context from
+   `PLATFORMCTL_SERVER`, `PLATFORMCTL_CA_CERT`, `PLATFORMCTL_CLIENT_CERT` and
+   `PLATFORMCTL_CLIENT_KEY`. With neither, the verb fails.
 
 `--server`, `--server-name` and `--transport` are then applied on top of
 whichever context was chosen; `--server` also turns it into a remote context. To
@@ -171,15 +166,20 @@ quicbaas connection's TLS files `quicbaas_ca_cert`, `quicbaas_client_cert` and
 `remote` also accepts `protocol`, `quicbaas_addr` and `quicbaas_transport`.
 
 **The `context` verbs write back to the file they read** — the `--config` path
-when given, else `~/.platformctl/config.yaml` — see §4.6.
+when given, else `~/.platformctl/config.yaml` — see §4.6. When that file exists
+but cannot be loaded they fail and leave it unchanged; they never use the
+built-in defaults in its place.
 
 ---
 
 ## 3. The command tree
 
-`root.go` registers **50 top-level commands** in a default build: 11 root verbs
-and 39 feature groups. A build with the `pkcs11` tag adds `pkcs11`
-(`root_pkcs11.go`), for **51**. `help` is Cobra's own and is not counted.
+`pkg/cli/commands/root.go` registers the root verbs and the feature groups
+below. `pkcs11` is present only in a build with the `pkcs11` tag
+(`root_pkcs11.go`). `help` is Cobra's own.
+
+`pkg/cli/commands/surface/testdata/commands.golden` is the full generated list
+of every visible command and flag, with types and defaults.
 
 ### 3.1 Root verbs — documented here (§4)
 
@@ -197,22 +197,24 @@ and 39 feature groups. A build with the `pkcs11` tag adds `pkcs11`
 | `barrier` | [`barrier/cli.md`](../barrier/cli.md) |
 | `bmc` | [`bmc/cli.md`](../bmc/cli.md) |
 | `bootstrap`, `firstboot` | [`bootstrap/cli.md`](../bootstrap/cli.md) |
-| `cache`, `messaging`, `scheduler` | no feature doc yet; `pkg/cli/commands/appsvc/` |
-| `ceremony` | [`cli/ceremony.md`](../cli/ceremony.md) |
+| `cache`, `messaging`, `scheduler` | [`sdk/cli.md`](../sdk/cli.md) |
+| `ceremony` | [`platformctl ceremony`](../barrier/cli.md#platformctl-ceremony) |
 | `compute`, `container` | [`compute/cli.md`](../compute/cli.md) |
 | `db` | this document, §5 |
 | `device`, `profile` | [`device/cli.md`](../device/cli.md) |
 | `diskimage` | [`factory-image/cli.md`](../factory-image/cli.md) |
-| `fido2` | [`cli/fido2.md`](../cli/fido2.md) |
+| `fido2` | [`platformctl fido2`](../auth/cli.md#platformctl-fido2) |
 | `iam` | [`iam/cli.md`](../iam/cli.md) |
 | `install`, `iso` | [`installer/cli.md`](../installer/cli.md) |
 | `kms` | [`kms/cli.md`](../kms/cli.md) |
+| `kube` | [`kubernetes-commands/README.md`](../kubernetes-commands/README.md), [`kubernetes-assess/README.md`](../kubernetes-assess/README.md), [`kubernetes-import/README.md`](../kubernetes-import/README.md), [`kubernetes-cluster/README.md`](../kubernetes-cluster/README.md). Without the `kubernetes` build tag every verb fails with `ErrNotBuilt` |
 | `luks` | [`luks/cli.md`](../luks/cli.md) |
 | `ntp` | [`ntp/cli.md`](../ntp/cli.md) |
 | `objectstorage` | [`objectstorage/api-reference.md`](../objectstorage/api-reference.md) |
-| `piv` | [`cli/piv.md`](../cli/piv.md) |
+| `piv` | [`platformctl piv`](../auth/cli.md#platformctl-piv) |
 | `provision` | [`provisioning/cli.md`](../provisioning/cli.md) |
 | `proxy` | [`proxy/cli.md`](../proxy/cli.md) |
+| `pxe` | [`provisioning/cli.md`](../provisioning/cli.md) §5 |
 | `registry` | [`registry/cli.md`](../registry/cli.md) |
 | `sdn` | [`sdn/cli.md`](../sdn/cli.md); the gateway verbs in [`gateway/cli.md`](../gateway/cli.md) |
 | `switch` | [`switch/cli.md`](../switch/cli.md) |
@@ -238,7 +240,8 @@ under `platformctl sdn gateway`. The secure-boot group is spelled `secure-boot`.
 
 ### 4.1 `status`
 
-Platform status and the state of each service, from the daemon.
+Platform status and the state of each service, from the daemon. This is the
+verb for the state of the daemon itself; there is no `daemon` command group.
 
 - **Args:** none. **Flags:** none beyond the globals.
 - **Exit:** 0, or 1 when the daemon cannot be reached.
@@ -253,13 +256,17 @@ platformctl -o json status
 Health of the platform and its components.
 
 - **Args:** none.
-- **Flags:** `-d, --detailed` (bool, `false`) — per-component health.
+- **Flags:** `-d, --detailed` (bool, `false`) — list every component. Without
+  it the table shows the overall status and only the components that are not
+  healthy.
+- **Status values:** `HEALTHY`, `DEGRADED`, `UNHEALTHY`, `UNKNOWN`, in upper case
+  in the table and in JSON.
 - **Exit:** 0 whenever the daemon answers, **including when it reports
   unhealthy**; 1 when it cannot be reached. Gate on the status field, not on the
   exit code ([`health/cli.md`](../health/cli.md)):
 
 ```bash
-test "$(platformctl -o json health | jq -r .status)" = healthy
+test "$(platformctl -o json health | jq -r .status)" = HEALTHY
 platformctl health --detailed
 ```
 
@@ -276,10 +283,14 @@ platformctl version --client
 platformctl -o json version --client      # {"client_version": "..."}
 ```
 
+Without `--client` the JSON object has two keys: `client` with `version`, and
+`server` with `version`, `build_time`, `git_commit`, `go_version` and
+`components`.
+
 ### 4.4 `service`
 
-List and inspect the daemon's services. There is no start, stop or restart
-(row daemon, #3329): the process owns every service it lists.
+List and inspect the daemon's services. There is no start, stop or restart: the
+process owns every service it lists.
 
 | Verb | Args | Flags |
 |---|---|---|
@@ -292,12 +303,13 @@ List and inspect the daemon's services. There is no start, stop or restart
 `start`, `stop` and `restart` are not verbs: `platformctl service restart
 webservice` fails with `unknown command "restart" for "platformctl service"`
 (or `unknown flag` when the old `--force` or `--timeout` is given), reaches no
-daemon, changes nothing, and exits 1, never help and 0 (#3355). Bare
+daemon, changes nothing, and exits 1. Bare
 `platformctl service` prints help and exits 0 without reading the
 configuration, so a malformed `--config` does not stop it. Restart `platformd` instead
 ([api.md](api.md) §2).
 
-With `-o json` (or `yaml`), `service list` prints a bare array, one object per
+The table columns are Name, Type, Status, Health, Uptime and Version. With
+`-o json` (or `yaml`), `service list` prints a bare array, one object per
 service, with keys `name`, `type`, `status`, `health`, `uptime_seconds` and
 `version`. There is no wrapping object. `service status` prints that one
 object bare, with the same keys.
@@ -323,8 +335,17 @@ file is managed with `context`, §4.6.)
 
 `config set` without `--persist` changes only the running daemon and warns
 `Changes not persisted`. A pair without `=` fails with
-`invalid key=value pair: <arg>`; the daemon must be reachable before the pairs
-are applied.
+`invalid key=value pair: <arg>`; the connection to the daemon is made before the
+pairs are parsed, so an unreachable daemon is reported first. `--persist` fails
+when the daemon runs without a config file.
+
+`<section>` may be a dotted path such as `daemon.grpc`. **An unknown key is
+accepted and has no effect**, so check the spelling against
+[configuration.md](configuration.md). A listener reads its bind host and port
+when it starts: change them with `--persist`, then restart `platformd`.
+
+`config get` returns one section, `daemon`, with `socket_path`, `socket_group`
+and `shutdown_timeout`. Any other section name is an error.
 
 With `-o json` (or `yaml`), `config get` prints a bare array of sections, each
 `{"section": "<name>", "values": {"<key>": "<value>", ...}}`. With a section
@@ -334,7 +355,7 @@ argument the array holds that one section. There is no wrapping object.
 
 ```bash
 platformctl -o yaml config get daemon
-platformctl config set daemon log-level=debug --persist
+platformctl config set daemon.grpc port=10444 --persist
 platformctl config reload
 ```
 
@@ -346,7 +367,7 @@ daemon.
 | Verb | Args | Purpose |
 |---|---|---|
 | `context list` | none | Columns `CURRENT NAME TYPE PROTOCOL TARGET` |
-| `context current` | none | Name, type, protocol, server and CA of the current context |
+| `context current` | none | Name, type, protocol and target of the current context, with its TLS files; a token is shown as `***` |
 | `context use <name>` | exactly 1 | Make `<name>` current; `context not found: <name>` if absent |
 | `context add <name>` | exactly 1 | Add a context; **replaces** an existing one of the same name |
 | `context delete <name>` | exactly 1 | Remove it; clears `current_context` if it was current |
@@ -372,7 +393,7 @@ The writing verbs (`add`, `use`, `delete`) save to the file they read: the
 `--config` / `PLATFORMCTL_CONFIG` path when given, else the default (§2.4). A
 `--config` path that does not exist yet is created.
 
-**Known defect.** `list` and `current` always print a table and ignore `-o`.
+`list` and `current` always print text; `-o` has no effect on them.
 
 - **Exit:** 0; 1 on any error above.
 
@@ -394,7 +415,7 @@ SDK ceremony service and issues the first admin client certificate bundle.
 |---|---|---|---|---|
 | `--so-pin` | string | | `PLATFORMCTL_SO_PIN` | Security Officer PIN; **required** unless the strategy is `none` |
 | `--user-pin` | string | | `PLATFORMCTL_USER_PIN` | User PIN; **required** unless the strategy is `none` |
-| `--barrier-strategy` | string | `software` | `PLATFORMCTL_BARRIER_STRATEGY` | `software`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`, `none` |
+| `--barrier-strategy` | string | `software` | `PLATFORMCTL_BARRIER_STRATEGY` | How the PINs are sealed; the daemon's own barrier strategy is the config key `barrier.seal_strategy`. `software`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`, `none` |
 | `--shares` | int | | `PLATFORMCTL_SHARES` | Shamir share count; **required** for `shamir`, ≥ 2; rejected otherwise |
 | `--threshold` | int | | `PLATFORMCTL_THRESHOLD` | Shamir threshold; **required** for `shamir`, 2 ≤ threshold ≤ shares; rejected otherwise |
 | `--officer` | string, repeatable | | | Security Officer as `username=path/to/csr.pem`; **required** for `shamir`, exactly once per share; rejected otherwise ([`docs/bootstrap/cli.md`](../bootstrap/cli.md) §1a) |
@@ -402,6 +423,8 @@ SDK ceremony service and issues the first admin client certificate bundle.
 | `--sans` | string | | `PLATFORMCTL_SANS` | Comma-separated extra DNS/IP SANs |
 | `--admin-bundle` | string | `-` (stdout) | `PLATFORMCTL_ADMIN_BUNDLE` | Where to write the admin cert+key bundle; files are written `0600`. A directory is refused before `/init`; if the final rename fails the temporary file is kept and named in the error |
 | `--force` | bool | `false` | | Overwrite an existing `--admin-bundle` file (refused otherwise) |
+| `--gate-endpoint` | string | the local context's socket, else `unix:///run/platformd.sock` | `PLATFORMCTL_GATE_ENDPOINT` | Where the daemon's init gate listens |
+| `--loopback-http` | bool | `false` | `PLATFORMCTL_LOOPBACK_HTTP` | Send the request to `127.0.0.1:9446` instead of the Unix socket; a lost response cannot be replayed |
 
 Backend-specific settings (HSM PINs, KMS key ARNs, Vault tokens) are daemon
 configuration, not `init` flags. Prefer the environment variables to keep PINs
@@ -411,8 +434,8 @@ out of shell history.
   `init: --so-pin is required (or set PLATFORMCTL_SO_PIN)`.
 
 An unreachable gate or a refused `/init` fails the command with
-`ErrInitStepFailed`, naming the step. The gate endpoint flags, the admin bundle
-handling and retries are in [`docs/bootstrap/cli.md`](../bootstrap/cli.md) §1a.
+`ErrInitStepFailed`, naming the step. The gate endpoint, the admin bundle
+handling and retries are described in [`docs/bootstrap/cli.md`](../bootstrap/cli.md) §1a.
 
 ```bash
 PLATFORMCTL_SO_PIN=... PLATFORMCTL_USER_PIN=... \
@@ -444,8 +467,9 @@ platformctl completion fish | source
 
 ### 4.10 `wipe`
 
-Securely overwrites a LUKS container file or a block device, optionally followed
-by TRIM/DISCARD so an SSD releases the blocks. The dracut hook runs it after a
+Overwrites a LUKS container file or a block device. A regular file is deleted
+after the overwrite. A block device is then trimmed (TRIM/DISCARD) so an SSD
+releases the blocks. The dracut hook runs it after a
 successful firstboot to destroy the installer container
 ([`installer/cli.md`](../installer/cli.md)). Local; needs no daemon.
 
@@ -454,11 +478,11 @@ successful firstboot to destroy the installer container
 | `--path` | `-p` | string | | Device or container file; **required** |
 | `--passes` | | int | `1` | Overwrite passes |
 | `--random` | | bool | `false` | Random data instead of zeros |
-| `--trim` | | bool | **`true`** | Issue `BLKDISCARD` after the wipe; `--trim=false` to skip |
+| `--trim` | | bool | **`true`** | Issue `BLKDISCARD` after the wipe of a block device; `--trim=false` to skip. No effect on a regular file |
 | `--verbose` | `-V` | bool | `false` | Verbose output (capital `-V`; `-v` is the global `--verbose`) |
 
 - **Args:** none.
-- **Exit:** 0; 1 when `--path` is missing, the target cannot be locked, or a
+- **Exit:** 0; 1 when `--path` is missing, the target cannot be opened, or a
   write fails.
 
 ```bash
@@ -492,8 +516,9 @@ platformctl db list
 ### 5.2 `db dump`
 
 Exports entities to one file per entity, at
-`<output>/<EntityType>/<id>.<format>`. The entity types are `Organization`,
-`User`, `Registration`, `Role`, `WebAuthn`, `Device`, `DeviceProfile`, `Zone`.
+`<output>/<EntityType>/<id>.<format>`. The daemon discovers the entity types
+from the store; `platformctl db list` shows them. A type the daemon cannot list
+is skipped without an error, so compare the dump with `db list`.
 
 | Flag | Short | Type | Default | Meaning |
 |---|---|---|---|---|
@@ -511,8 +536,8 @@ Exports entities to one file per entity, at
 Use the Unix socket or gRPC. It prints `Connected to platformd` before the
 dump call, so that line does not mean the dump started.
 
-The examples in `platformctl db --help` still show a `--partition` flag; it no
-longer exists. Use `--entity-type`.
+There is no `--partition` flag, although the examples in `platformctl db --help`
+show one. Use `--entity-type`.
 
 ```bash
 platformctl db dump --output ./backup --format yaml --pretty
@@ -548,12 +573,12 @@ without a daemon running. Use `kms` ([`kms/cli.md`](../kms/cli.md)) for
 PKCS#11-backed key operations.
 
 ```bash
-platformctl pkcs11 --softhsm2 --label platform --pin "$PIN"   # fails today: daemon connection required
+platformctl pkcs11 --softhsm2 --label platform --pin "$PIN"   # fails: daemon connection required
 ```
 
 ---
 
-## 7. The six binaries
+## 7. The binaries
 
 | Binary | Run as | Reference |
 |---|---|---|
@@ -563,11 +588,12 @@ platformctl pkcs11 --softhsm2 --label platform --pin "$PIN"   # fails today: dae
 | `pxeboot` | container entrypoint | [`ipxe/cli.md`](../ipxe/cli.md) |
 | `platform-initrd` | **called by dracut** | [`installer/cli.md`](../installer/cli.md), [`bootstrap/cli.md`](../bootstrap/cli.md) |
 | `deployer-pin` | interactive | §7.3 |
+| `deploy-agent` | service on a deploy target | [`bootstrap/remote-deploy.md`](../bootstrap/remote-deploy.md) |
 
 ### 7.1 `platformd`
 
-`platformd` is the control-plane **or** worker daemon — by configuration, not by
-binary. Its commands are `serve`, `version` and `completion`; nothing else.
+`platformd` runs the subsystems its configuration enables; there is one binary
+for every kind of node. Its commands are `serve`, `version` and `completion`; nothing else.
 Run without a subcommand, `platformd` runs `serve` with that command's flag
 defaults; only the persistent flags below are accepted in that form, so a unit
 that sets `--socket-path` or a listener flag names `serve` explicitly.
@@ -585,7 +611,7 @@ Persistent flags:
 | `--debug` | `-d` | bool | `false` | Debug logging |
 | `--debug-secrets` | | bool | `false` | Log secrets in debug output; never in production |
 | `--init` | | bool | `false` | Initialise and provision the platform on start |
-| `--intermediate` | | int | `1` | Index of the target intermediate CA |
+| `--intermediate` | | int | `0` | Index of the issuing CA identity; `0` uses `certificate-authority.selected-ca` |
 | `--pin` | | bool | `false` | Supply the administrator/user PIN interactively |
 | `--so-pin` | | bool | `false` | Supply the Security Officer PIN interactively |
 | `--raw-pin` | | string | | User PIN, non-interactive |
@@ -603,7 +629,7 @@ precedence is flag, environment, file, default.
 | `--grpc-bind-host` / `--grpc-port` | string / int | `127.0.0.1` / `10443` | |
 | `--enable-rest` | bool | `true` | REST listener. In daemon-only mode it requires `--enable-mtls` — its only authentication — and is refused otherwise |
 | `--rest-bind-host` / `--rest-port` | string / int | `127.0.0.1` / `8443` | |
-| `--enable-quic` | bool | `true` | QUIC listener |
+| `--enable-quic` | bool | `true` | QUIC listener. Same rule as `--enable-grpc` under embedded quicbaas |
 | `--quic-bind-host` / `--quic-port` | string / int | `127.0.0.1` / `9444` | |
 | `--enable-mcp` | bool | `true` | MCP listener |
 | `--mcp-bind-host` / `--mcp-port` | string / int | `127.0.0.1` / `9445` | |
@@ -627,8 +653,8 @@ If the TPM is not provisioned, `serve` provisions the platform first, as
 `platformd serve` binds only the Unix socket and a loopback listener on
 `127.0.0.1:9446` serving `GET /healthz`, `POST /init` and `POST /unseal`. The
 production transports bind after the barrier is unsealed
-([`bootstrap/`](../bootstrap/)). The barrier strategy is chosen by
-`platformctl init --barrier-strategy` (§4.7), not by a `platformd` flag.
+([`bootstrap/cli.md`](../bootstrap/cli.md) §1a). The barrier strategy is the
+platform config key `barrier.seal_strategy`; no `platformd` flag sets it.
 
 ```bash
 platformd serve --enable-mtls
@@ -646,32 +672,23 @@ service manager with `Restart=on-failure` depends on.
 | `0` | The daemon started, ran, and shut down cleanly — signal-driven stop. This is the only path that exits 0. |
 | `1` | Startup failed. The error names the phase; the cause follows it. |
 
-**One code for every startup failure, deliberately.** The distinction a caller
-could act on is *retryable* versus *permanent*, and that is not knowable where
-these failures arise: a daemon that cannot start may be hitting a port conflict,
-where a retry helps, or a bad configuration, where a retry never will. A code
-scheme that cannot be populated accurately is worse than none, so the exit
-status says only "startup failed" and the **error message** carries the detail:
+Every startup failure has the same code, because the daemon cannot tell a
+failure worth retrying (a port in use) from a permanent one (a bad
+configuration). The **error message** carries the detail:
 
 ```
 platformd serve: daemon start: listen tcp 0.0.0.0:8443: bind: address already in use
 platformd serve: barrier gate: init-only listener bind failed: 127.0.0.1:9446: listen tcp 127.0.0.1:9446: bind: address already in use
-platformd serve: CA key store does not implement XKMSSigner
 ```
 
-`1` rather than `2` because that is what `cmd/platformd` returns for every other
-failure — a bad flag, an unknown subcommand — and one place decides it
-(`main.go`) rather than each call site choosing. `platformd` with no subcommand
-reports a failed startup the same way.
+A bad flag and an unknown subcommand also exit `1`. `platformd` with no
+subcommand reports a failed startup the same way.
 
-The contract is asserted against the running process, not by reading `main.go`:
-`cmd/platformd/main_test.go` re-executes its test binary as `platformd` and
-checks a successful command exits with this table's `0`, and that `serve` with an
-unreadable config exits with its `1` and names the phase once on stderr. The
-test reads the codes from this table, by the rows beginning "The daemon
-started" and "Startup failed" — keep those openings if the wording changes.
+`cmd/platformd/main_test.go` runs the binary and checks these codes. It reads
+them from this table, by the rows beginning "The daemon started" and "Startup
+failed": keep those openings.
 
-### 7.2 `gatewayd`, `pxeboot`, `platform-initrd`
+### 7.2 `gatewayd`, `pxeboot`, `deploy-agent`, `platform-initrd`
 
 - **`gatewayd`** — `serve`, `service` (`service run <process>`), `version`, `completion`; global flags `--config`
   (`/etc/gatewayd/config.yaml`), `--config-dir` (`/etc/gatewayd`), `--data-dir`
@@ -679,6 +696,12 @@ started" and "Startup failed" — keep those openings if the wording changes.
   (`info`). See [`gateway/cli.md`](../gateway/cli.md).
 - **`pxeboot`** — Go `flag`-style options (`-manifest`, `-dhcp-server-ip`, ...);
   see [`ipxe/cli.md`](../ipxe/cli.md).
+- **`deploy-agent`** — `--listen` (UDP address, default `:7443`); `--cert`,
+  `--key`, `--client-ca` and `--deployer` (the name a client certificate must
+  carry; repeatable), all four required.
+  `deploy-agent csr --key <file> --out <file> --name <dns>` writes a certificate
+  request, creating the key when it is missing. See
+  [`bootstrap/remote-deploy.md`](../bootstrap/remote-deploy.md).
 - **`platform-initrd`** — `boot`, `recovery`, `version`, `completion`. **Not
   user-facing; do not invoke it by hand.** `boot` unlocks the encrypted root
   with TPM-sealed keys; `recovery` handles boot failure. After `switch_root`,
@@ -694,7 +717,7 @@ provisions all three pin stores, which differ only in `--owner`:
 |---------|-----------|-------|
 | deployer | omitted (defaults to `--host`) | [`bootstrap/user.md`](../bootstrap/user.md) |
 | physical switch | the switch `name` (omit when it has none) | [`switch/user.md`](../switch/user.md) |
-| EVPN fabric (Nexus) | the fabric switch `id` | [`sdn/fabric/configuration.md`](../sdn/fabric/configuration.md#provisioning-the-host-key-pin) |
+| Physical switch fabric (Nexus) | the fabric switch `id` | [`sdn/fabric/configuration.md`](../sdn/fabric/configuration.md#provisioning-the-host-key-pin) |
 
 ```
 deployer-pin --host <ip> --dir <known_hosts_dir> \
@@ -722,25 +745,13 @@ code.
 
 The desktop window exposes the bindings `newGUIBindings`
 (`cmd/platformctl/gui_bindings.go`) returns, all sharing one connection:
-`ConnectionBinding`, `DaemonBinding` and `CABinding`. `CABinding.SignCSR` makes
-the same SDK call as `platformctl ca sign-csr` and returns the object that
+`ConnectionBinding`, `DaemonBinding`, `CABinding`, `BMCBinding`,
+`IDevIDBinding`, `InvitationBinding`, `EABBinding` and `RegistryBinding`. The
+other `bindings_*.go` files are not bound to the window. `CABinding.SignCSR`
+makes the same SDK call as `platformctl ca sign-csr` and returns the object that
 command prints with `--output json`; it is admin-only like the CLI
-([docs/ca/api.md](../ca/api.md) §4). The other `bindings_*.go` files are not
-yet bound to the window.
+([docs/ca/api.md](../ca/api.md) §4).
 
-The GUI is compiled out by default. The consequence for anyone changing a
-service surface: **the matching `bindings_*.go` must be updated or the GUI
-silently lags the CLI.** That is what CLI/GUI feature parity means concretely
-here.
-
----
-
-## 9. Parity gap
-
-`conventions/feature-docs.md` §4 requires every `cli.md` verb to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists anywhere in this repository** (searched 2026-10-11).
-
-That is a repo-level finding rather than a per-feature one, and it is recorded
-in every converted feature folder so the next reader does not conclude the
-requirement is met in some features and not others: it is met nowhere.
+The GUI is compiled in only with the `desktop` build tag. When a service
+surface changes, update the matching `bindings_*.go`, or the GUI falls behind
+the CLI.
