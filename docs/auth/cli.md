@@ -71,6 +71,7 @@ Takes no positional arguments (`cobra.NoArgs`).
 | `--method` | string | `""` (auto-discover) | `mtls`, `fido2`, or `piv` |
 | `--factor` | string | `""` | Accepted and not used: the login does not send it, so it does not pin a factor |
 | `--username` | string | `""` | Username sent as a hint, and shown when the server returns no identity |
+| `--tenant` | string | `""` | Tenant ID the login runs in; **required** for `--method fido2` |
 | `--client-cert` | string | `""` (env `PLATFORMCTL_CLIENT_CERT`) | Client certificate PEM path (`--method mtls`); see the search order below |
 | `--device` | string | `""` | Path of the local FIDO2 authenticator (`--method fido2`); required when more than one is connected |
 | `--rp-id` | string | `""` | Accepted and not used: the server's login options name the relying party |
@@ -89,6 +90,7 @@ When `--method` is omitted the CLI looks for a method:
 2. otherwise an attached FIDO2 authenticator, and a certificate in the PIV slot.
    One of the two is selected. When both are present the login fails and asks
    for `--method`; when neither is, it fails with *"no auth method available"*.
+   A security-key login chosen this way needs `--tenant` too.
 
 `--method mtls` searches for its certificate in the same order.
 
@@ -97,7 +99,7 @@ When `--method` is omitted the CLI looks for a method:
 platformctl auth login --method mtls --client-cert ./client.pem --save-token
 
 # FIDO2, naming one of several connected authenticators
-platformctl auth login --method fido2 --device /dev/hidraw3
+platformctl auth login --method fido2 --tenant acme --device /dev/hidraw3
 
 # PIV, PIN from the environment rather than the command line
 PLATFORMCTL_USER_PIN=REPLACE_WITH_PIN \

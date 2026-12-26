@@ -871,6 +871,8 @@ func migrateVMErrToStatus(err error) error {
 	switch {
 	case errors.Is(err, compute.ErrLiveMigrationRequiresSharedStorage),
 		errors.Is(err, compute.ErrMigrationVTPMUnsupported),
+		errors.Is(err, compute.ErrMigrationDestinationNotAppraised),
+		errors.Is(err, compute.ErrMigrationDestinationClassLower),
 		errors.Is(err, compute.ErrLiveMigrationDiskLayout),
 		errors.Is(err, compute.ErrMigrationNotConfigured),
 		errors.Is(err, compute.ErrMigrationTLSNotConfigured):

@@ -28,9 +28,10 @@
 #   missing <file> | extra <file> | differs <file>
 #   leaks <a|b>/<file> <kind> <value>
 # and the exit status is 0 when there is none, 1 when there is one and 2 on
-# a usage error or when the comparison could not be completed (a directory
-# that cannot be listed in full, a file that cannot be compared or scanned),
-# which stderr explains. The other files are still compared and scanned.
+# a usage error or when the comparison could not be completed (no temporary
+# directory, a directory that cannot be listed in full, a file that cannot be
+# compared or scanned), which stderr explains. The other files are still
+# compared and scanned.
 set -euo pipefail
 
 usage() {
@@ -76,13 +77,19 @@ fi
 export LC_ALL=C
 
 # files <dir>: the relative paths of its regular files, NUL-terminated, sorted.
-# Fails when any part of the directory cannot be listed.
+# Fails when any part of the directory cannot be listed. $WORK, where sort too
+# keeps its temporary files, is left out: TMPDIR may be inside the directory.
 files() {
-	(cd "$1" && find . -type f -print0) | sort -z
+	(cd "$1" && find . -samefile "$WORK" -prune -o -type f -print0) | sort -z -T "$WORK"
 }
 
-WORK=$(mktemp -d)
+no_work() {
+	echo "repro-compare: cannot create a temporary directory in ${TMPDIR:-/tmp}" >&2
+	exit 2
+}
+WORK=$(mktemp -d) || no_work
 trap 'rm -rf "$WORK"' EXIT
+WORK=$(cd "$WORK" && pwd -P) || no_work # files looks for it from another directory
 
 # The lists go through files, not process substitutions, whose exit status
 # the shell discards: a partial list must never be compared.
@@ -138,34 +145,49 @@ for f in "${LIST_A[@]}"; do
 	esac
 done
 
-# is_gzip <file>: whether it starts with the gzip magic bytes.
+# is_gzip <file>: whether it starts with the gzip magic bytes: 0 when it does,
+# 1 when it does not (a shorter file included) and 2 when they cannot be read.
 is_gzip() {
-	local magic=
-	IFS= read -r -d '' -n 2 magic <"$1" || true
-	[[ $magic == $'\x1f\x8b' ]]
+	local magic
+	magic=$(od -An -tx1 -N2 -- "$1") || return 2
+	[[ ${magic//[[:space:]]/} == 1f8b ]]
 }
 
 scan() {
-	local side=$1 dir=$2 f i rc
+	local side=$1 dir=$2 f i p rc leaked
 	local -a in
 	shift 2
 	for f in "$@"; do
 		in=("$dir/$f")
-		if is_gzip "$dir/$f"; then
+		rc=0
+		is_gzip "$dir/$f" || rc=$?
+		case $rc in
+		0)
 			if gzip -dc <"$dir/$f" >"$WORK/plain"; then
 				in+=("$WORK/plain")
 			else
 				trouble "cannot decompress $side/$f"
 			fi
-		fi
+			;;
+		1) ;;
+		*) trouble "cannot tell whether $side/$f is a gzip file" ;;
+		esac
 		for i in "${!FORBID_VALUE[@]}"; do
-			rc=0
-			grep -qaF -- "${FORBID_VALUE[$i]}" "${in[@]}" || rc=$?
-			case $rc in
-			0) report leaks "$side/$f" "${FORBID_KIND[$i]}" "${FORBID_VALUE[$i]}" ;;
-			1) ;;
-			*) trouble "cannot scan $side/$f for the ${FORBID_KIND[$i]} (grep exit $rc)" ;;
-			esac
+			# One grep an input, and no -q: a match must not hide a
+			# failure to read, nor a failure a match in the other input.
+			leaked=0
+			for p in "${in[@]}"; do
+				rc=0
+				grep -aF -- "${FORBID_VALUE[$i]}" "$p" >/dev/null || rc=$?
+				case $rc in
+				0) leaked=1 ;;
+				1) ;;
+				*) trouble "cannot scan $side/$f for the ${FORBID_KIND[$i]} (grep exit $rc)" ;;
+				esac
+			done
+			if ((leaked)); then
+				report leaks "$side/$f" "${FORBID_KIND[$i]}" "${FORBID_VALUE[$i]}"
+			fi
 		done
 	done
 }

@@ -141,7 +141,13 @@ func runDelete(flags *cli.CommonFlags, ref string, force, dryRun, keepUntagged b
 		Timestamp:  resp.Timestamp,
 	}
 
-	return printDeleteResult(flags, printer, result, false)
+	if err := printDeleteResult(flags, printer, result, false); err != nil {
+		return err
+	}
+	if !resp.Success {
+		return &cli.RenderedError{Err: ErrDeleteFailed{Reference: ref, Err: &MessageError{Msg: cli.RefusalReason(resp.Message)}}}
+	}
+	return nil
 }
 
 // printDeleteResult outputs the delete result in the appropriate format
@@ -157,10 +163,7 @@ func printDeleteResult(flags *cli.CommonFlags, printer *cli.Printer, result *Del
 		case result.Deleted:
 			printer.PrintSuccess(fmt.Sprintf("Image deleted successfully: %s", result.Reference))
 		default:
-			printer.PrintError(fmt.Sprintf("Failed to delete image: %s", result.Reference))
-			if result.Message != "" {
-				printer.PrintInfo(result.Message)
-			}
+			printer.PrintError(fmt.Sprintf("Failed to delete image: %s: %s", result.Reference, cli.RefusalReason(result.Message)))
 		}
 		fmt.Println()
 		printer.PrintKeyValue("Reference", result.Reference)
@@ -169,7 +172,8 @@ func printDeleteResult(flags *cli.CommonFlags, printer *cli.Printer, result *Del
 		if result.BytesFreed > 0 {
 			printer.PrintKeyValue("Space Freed", formatBytes(result.BytesFreed))
 		}
-		if result.Message != "" {
+		// The failure line above carries the message of a refused delete.
+		if result.Message != "" && (dryRun || result.Deleted) {
 			printer.PrintKeyValue("Message", result.Message)
 		}
 		if !dryRun && result.Deleted {
