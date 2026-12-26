@@ -152,6 +152,7 @@ command platformctl auth login
   flag --rp-id string default=""
   flag --save-token bool default="false"
   flag --slot string default="9a"
+  flag --tenant string default=""
   flag --token-path string default=""
   flag --username string default=""
 

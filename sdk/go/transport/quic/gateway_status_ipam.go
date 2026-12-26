@@ -32,13 +32,27 @@ const keepDuration int64 = -1
 
 func init() {
 	registerCategoryCodecs(gatewayRequestEncoders, gatewayResponseDecoders)
+	for method, pager := range gatewayIPAMPagers {
+		categoryPagers[method] = pager
+	}
+}
+
+// gatewayIPAMPagers pages the two IPAM lists, so a list of any length arrives
+// in replies the wire can carry and the caller still receives every entry.
+var gatewayIPAMPagers = map[string]categoryPager{
+	platformv1.GatewayService_ListIPAMPools_FullMethodName: {
+		request: pagedRequest(platformv1.GatewayService_ListIPAMPools_FullMethodName, encodeListIPAMPoolsRequest),
+		decode:  decodeListIPAMPoolsPage,
+	},
+	platformv1.GatewayService_ListAllocations_FullMethodName: {
+		request: pagedRequest(platformv1.GatewayService_ListAllocations_FullMethodName, encodeListAllocationsRequest),
+		decode:  decodeListAllocationsPage,
+	},
 }
 
 var gatewayRequestEncoders = map[string]categoryRequestEncoder{
 	platformv1.GatewayService_SetGatewayMode_FullMethodName: requestEncoder(
 		platformv1.GatewayService_SetGatewayMode_FullMethodName, encodeGatewaySetModeRequest),
-	platformv1.GatewayService_ListIPAMPools_FullMethodName: requestEncoder(
-		platformv1.GatewayService_ListIPAMPools_FullMethodName, encodeListIPAMPoolsRequest),
 	platformv1.GatewayService_GetIPAMPool_FullMethodName: requestEncoder(
 		platformv1.GatewayService_GetIPAMPool_FullMethodName, encodeGetIPAMPoolRequest),
 	platformv1.GatewayService_CreateIPAMPool_FullMethodName: requestEncoder(
@@ -51,21 +65,17 @@ var gatewayRequestEncoders = map[string]categoryRequestEncoder{
 		platformv1.GatewayService_AllocateIP_FullMethodName, encodeAllocateIPRequest),
 	platformv1.GatewayService_ReleaseIP_FullMethodName: requestEncoder(
 		platformv1.GatewayService_ReleaseIP_FullMethodName, encodeReleaseIPRequest),
-	platformv1.GatewayService_ListAllocations_FullMethodName: requestEncoder(
-		platformv1.GatewayService_ListAllocations_FullMethodName, encodeListAllocationsRequest),
 }
 
 var gatewayResponseDecoders = map[string]categoryResponseDecoder{
 	platformv1.GatewayService_GetGatewayStatus_FullMethodName: decodeGatewayStatusReply,
 	platformv1.GatewayService_SetGatewayMode_FullMethodName:   decodeGatewaySetModeReply,
-	platformv1.GatewayService_ListIPAMPools_FullMethodName:    decodeListIPAMPoolsReply,
 	platformv1.GatewayService_GetIPAMPool_FullMethodName:      decodeGetIPAMPoolReply,
 	platformv1.GatewayService_CreateIPAMPool_FullMethodName:   decodeCreateIPAMPoolReply,
 	platformv1.GatewayService_UpdateIPAMPool_FullMethodName:   decodeUpdateIPAMPoolReply,
 	platformv1.GatewayService_DeleteIPAMPool_FullMethodName:   decodeDeleteIPAMPoolReply,
 	platformv1.GatewayService_AllocateIP_FullMethodName:       decodeAllocateIPReply,
 	platformv1.GatewayService_ReleaseIP_FullMethodName:        decodeReleaseIPReply,
-	platformv1.GatewayService_ListAllocations_FullMethodName:  decodeListAllocationsReply,
 }
 
 // ---------------------------------------------------------------------------
@@ -76,8 +86,9 @@ func encodeGatewaySetModeRequest(in *platformv1.SetGatewayModeRequest) (interfac
 	return &quicwire.GatewaySetModeRequest{Modes: in.GetModes()}, nil
 }
 
-func encodeListIPAMPoolsRequest(in *platformv1.ListIPAMPoolsRequest) (interface{}, error) {
-	return &quicwire.GatewayListIPAMPoolsRequest{Zone: in.GetZone()}, nil
+// encodeListIPAMPoolsRequest asks for the page of pools starting at offset.
+func encodeListIPAMPoolsRequest(in *platformv1.ListIPAMPoolsRequest, offset int32) interface{} {
+	return &quicwire.GatewayListIPAMPoolsRequest{Zone: in.GetZone(), Limit: gatewayListPageSize, Offset: offset}
 }
 
 func encodeGetIPAMPoolRequest(in *platformv1.GetIPAMPoolRequest) (interface{}, error) {
@@ -159,8 +170,10 @@ func encodeReleaseIPRequest(in *platformv1.ReleaseIPRequest) (interface{}, error
 	return &quicwire.GatewayReleaseIPRequest{IPAddress: in.GetIp()}, nil
 }
 
-func encodeListAllocationsRequest(in *platformv1.ListAllocationsRequest) (interface{}, error) {
-	return &quicwire.GatewayListAllocationsRequest{PoolID: in.GetPoolId()}, nil
+// encodeListAllocationsRequest asks for the page of allocations starting at
+// offset.
+func encodeListAllocationsRequest(in *platformv1.ListAllocationsRequest, offset int32) interface{} {
+	return &quicwire.GatewayListAllocationsRequest{PoolID: in.GetPoolId(), Limit: gatewayListPageSize, Offset: offset}
 }
 
 // ---------------------------------------------------------------------------
@@ -194,20 +207,23 @@ func decodeGatewaySetModeReply(payload []byte, reply interface{}) error {
 	return nil
 }
 
-func decodeListIPAMPoolsReply(payload []byte, reply interface{}) error {
+// decodeListIPAMPoolsPage appends one page of pools to the reply, counting the
+// page as decodeListBGPPeersPage does.
+func decodeListIPAMPoolsPage(payload []byte, reply interface{}) (categoryPage, error) {
 	out, ok := reply.(*platformv1.ListIPAMPoolsResponse)
 	if !ok {
-		return ErrInvalidReplyType{Method: platformv1.GatewayService_ListIPAMPools_FullMethodName}
+		return categoryPage{}, ErrInvalidReplyType{Method: platformv1.GatewayService_ListIPAMPools_FullMethodName}
 	}
 	var wire quicwire.GatewayListIPAMPoolsResponse
 	if err := decodeReplyPayload(payload, &wire); err != nil {
-		return err
+		return categoryPage{}, err
 	}
-	out.Pools = make([]*platformv1.IPAMPool, 0, len(wire.Pools))
 	for _, pool := range wire.Pools {
-		out.Pools = append(out.Pools, ipamPoolFromWire(pool))
+		if pool != nil {
+			out.Pools = append(out.Pools, ipamPoolFromWire(pool))
+		}
 	}
-	return nil
+	return categoryPage{received: pageCount(len(wire.Pools)), total: wire.Total}, nil
 }
 
 func decodeGetIPAMPoolReply(payload []byte, reply interface{}) error {
@@ -291,20 +307,23 @@ func decodeReleaseIPReply(payload []byte, reply interface{}) error {
 	return nil
 }
 
-func decodeListAllocationsReply(payload []byte, reply interface{}) error {
+// decodeListAllocationsPage appends one page of allocations to the reply, counting the
+// page as decodeListBGPPeersPage does.
+func decodeListAllocationsPage(payload []byte, reply interface{}) (categoryPage, error) {
 	out, ok := reply.(*platformv1.ListAllocationsResponse)
 	if !ok {
-		return ErrInvalidReplyType{Method: platformv1.GatewayService_ListAllocations_FullMethodName}
+		return categoryPage{}, ErrInvalidReplyType{Method: platformv1.GatewayService_ListAllocations_FullMethodName}
 	}
 	var wire quicwire.GatewayListAllocationsResponse
 	if err := decodeReplyPayload(payload, &wire); err != nil {
-		return err
+		return categoryPage{}, err
 	}
-	out.Allocations = make([]*platformv1.IPAllocation, 0, len(wire.Allocations))
 	for _, alloc := range wire.Allocations {
-		out.Allocations = append(out.Allocations, ipAllocationFromWire(alloc))
+		if alloc != nil {
+			out.Allocations = append(out.Allocations, ipAllocationFromWire(alloc))
+		}
 	}
-	return nil
+	return categoryPage{received: pageCount(len(wire.Allocations)), total: wire.Total}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -361,6 +380,7 @@ func ipAllocationFromWire(a *quicwire.IPAllocationInfo) *platformv1.IPAllocation
 		Hostname:    a.Hostname,
 		AllocatedAt: unixTimestamp(a.CreatedAt),
 		ExpiresAt:   unixTimestamp(a.ExpiresAt),
+		Status:      a.Status,
 	}
 }
 

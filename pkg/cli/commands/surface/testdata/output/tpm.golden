@@ -41,9 +41,9 @@ result map from buildCertificateOutput in runIAKCertWithClient: {certificate_pem
 result map from buildCertificateOutput in runIDevIDCertWithClient: {certificate_pem string, subject string, issuer string, serial_number string, not_before number optional, not_after number optional}
 result map from buildGenerateKeyOutput in runIAKGenerateWithClient: {algorithm string, public_key_pem string optional, handle string optional, created_at number optional}
 result map from buildGenerateKeyOutput in runIDevIDGenerateWithClient: {algorithm string, public_key_pem string optional, handle string optional, created_at number optional}
-result map from buildKeyInfoOutput in runIAKInfoWithClient: {public_key_pem string, algorithm string, handle string, exists bool, created_at number optional, has_certificate bool, certificate_info object of any optional}
-result map from buildKeyInfoOutput in runIDevIDInfoWithClient: {public_key_pem string, algorithm string, handle string, exists bool, created_at number optional, has_certificate bool, certificate_info object of any optional}
-result map from buildTPMInfoOutput in runInfoWithClient: {info string, version string, is_simulator bool, fips_mode bool, max_nvram_size number, pcr_banks array of string, manufacturer object of any optional}
+result map from buildKeyInfoOutput in runIAKInfoWithClient: {public_key_pem string, algorithm string, handle string, exists bool, created_at number optional, has_certificate bool, certificate_info {subject_cn string, issuer_cn string, serial_number string, fingerprint string, key_algorithm string, signature_algorithm string, key_size number, issued_at number optional, expires_at number optional} optional}
+result map from buildKeyInfoOutput in runIDevIDInfoWithClient: {public_key_pem string, algorithm string, handle string, exists bool, created_at number optional, has_certificate bool, certificate_info {subject_cn string, issuer_cn string, serial_number string, fingerprint string, key_algorithm string, signature_algorithm string, key_size number, issued_at number optional, expires_at number optional} optional}
+result map from buildTPMInfoOutput in runInfoWithClient: {info string, version string, is_simulator bool, fips_mode bool, max_nvram_size number, pcr_banks array of string, manufacturer {name string, id number, model string, firmware_version string} optional}
 result map literal in runCertifyWithClient: {key_handle string, certify_info string, signature string, signature_algorithm string, attesting_key_public string, attested_key_public string, nonce string}
 result map literal in runClearWithClient: {success bool, message string}
 result map literal in runDeviceAttributesWithClient: {manufacturer string, model string, version string}
@@ -51,7 +51,7 @@ result map literal in runEKCertificateWithClient: {format string, certificate st
 result map literal in runEKCreateWithClient: {success bool, handle string, algorithm string, public_key string optional}
 result map literal in runEKDeleteWithClient: {deleted bool, message string}
 result map literal in runEKInfoWithClient: {handle string, algorithm string, public_key string optional}
-result map literal in runEventlogWithClient: {format string, event_count number, event_log string optional}
+result map literal in runEventlogWithClient: {format string, event_count number, event_log string}
 result map literal in runFlushWithClient: {flushed_count number, message string}
 result map literal in runIAKCSRWithClient: {csr_pem string(base64)}
 result map literal in runIAKInstallWithClient: {installed bool, message string}

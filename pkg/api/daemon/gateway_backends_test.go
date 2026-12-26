@@ -21,12 +21,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -133,6 +135,69 @@ func TestGatewayBackendOptions_SocketWithNoServerIsUnavailable(t *testing.T) {
 	assert.Equal(t, codes.Unavailable, status.Code(err), "NAT64: %v", err)
 	_, err = svc.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{Bridge: "br-ipc"})
 	assert.Equal(t, codes.Unavailable, status.Code(err), "perf: %v", err)
+}
+
+// TestGatewayService_AbsentBackendAnswersNotConfigured: each backend absent
+// on this node, the other two present, answers Unavailable with the typed
+// SERVICE_NOT_CONFIGURED detail, and the present ones answer.
+func TestGatewayService_AbsentBackendAnswersNotConfigured(t *testing.T) {
+	ctx := context.Background()
+	lbStatus := func(svc *GatewayService) error {
+		_, err := svc.GetLBStatus(ctx, &platformv1.GetLBStatusRequest{})
+		return err
+	}
+	nat64Status := func(svc *GatewayService) error {
+		_, err := svc.GetNAT64Status(ctx, &platformv1.GetNAT64StatusRequest{})
+		return err
+	}
+	perfDatapath := func(svc *GatewayService) error {
+		_, err := svc.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{Bridge: "br-int"})
+		return err
+	}
+	lb := WithLoadBalancer(newFakeGatewayLB())
+	nat := WithNAT64(&fakeGatewayNAT64{health: nat64TestHealth()})
+	perf := WithPerf(&fakeGatewayPerf{})
+	for _, tc := range []struct {
+		name    string
+		opts    []GatewayServiceOption
+		absent  func(*GatewayService) error
+		message string
+		present []func(*GatewayService) error
+	}{
+		{"load balancer", []GatewayServiceOption{nat, perf}, lbStatus, "load balancer not configured", []func(*GatewayService) error{nat64Status, perfDatapath}},
+		{"nat64", []GatewayServiceOption{lb, perf}, nat64Status, "nat64 translator not configured", []func(*GatewayService) error{lbStatus, perfDatapath}},
+		{"perf", []GatewayServiceOption{lb, nat}, perfDatapath, "gateway perf service not configured", []func(*GatewayService) error{lbStatus, nat64Status}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewGatewayService(tc.opts...)
+			err := tc.absent(svc)
+			require.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+			st, _ := status.FromError(err)
+			assert.Equal(t, "gateway", notConfiguredServiceName(t, st))
+			assert.Contains(t, st.Message(), tc.message)
+			for _, call := range tc.present {
+				assert.NoError(t, call(svc))
+			}
+		})
+	}
+}
+
+// TestGatewayService_UnreachableBackendIsNotNotConfigured: a backend that
+// is configured but failing keeps the plain Unavailable.
+func TestGatewayService_UnreachableBackendIsNotNotConfigured(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "absent.sock")
+	opts, client, err := gatewayBackendOptions(path, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+
+	_, err = NewGatewayService(opts...).GetLBStatus(context.Background(), &platformv1.GetLBStatusRequest{})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	st, _ := status.FromError(err)
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		assert.False(t, ok && info.GetReason() == response.ReasonServiceNotConfigured,
+			"a configured backend that fails is not SERVICE_NOT_CONFIGURED")
+	}
 }
 
 func TestCloseGatewayIPC_NoClientIsANoOp(t *testing.T) {

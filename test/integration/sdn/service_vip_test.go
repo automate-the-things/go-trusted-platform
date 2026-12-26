@@ -281,6 +281,115 @@ func TestServiceVIP_RestartLeavesNoStaleFlow(t *testing.T) {
 	require.Error(t, err, "the deleted service still answers")
 }
 
+// svipWorld is what a Reconciler has around the programmer: a source the test
+// feeds, one VRF, one address and names that go nowhere. It reports the calls
+// that begin and end the life of a service.
+type svipWorld struct {
+	snapshots chan servicevip.Snapshot
+	calls     chan string
+}
+
+func (w *svipWorld) Watch(context.Context) (<-chan servicevip.Snapshot, error) {
+	return w.snapshots, nil
+}
+
+func (w *svipWorld) Number(string) (uint32, error) { return svipVRF, nil }
+
+func (w *svipWorld) Ensure(context.Context, servicevip.Key) (netip.Addr, error) {
+	return netip.MustParseAddr(svipAddress), nil
+}
+
+func (w *svipWorld) Release(_ context.Context, key servicevip.Key) error {
+	w.calls <- "release " + key.Name
+	return nil
+}
+
+func (w *svipWorld) Set(_ context.Context, key servicevip.Key, addresses []netip.Addr) error {
+	w.calls <- fmt.Sprintf("set %s %v", key.Name, addresses)
+	return nil
+}
+
+func (w *svipWorld) Delete(_ context.Context, key servicevip.Key) error {
+	w.calls <- "delete " + key.Name
+	return nil
+}
+
+// send gives the reconciler a snapshot of the service web over the endpoints,
+// or without endpoints an empty one.
+func (w *svipWorld) send(t *testing.T, endpoints ...string) {
+	t.Helper()
+	var snapshot servicevip.Snapshot
+	if len(endpoints) > 0 {
+		web := svipService("web", svipAddress, endpoints...).Service
+		web.Address = netip.Addr{} // Ensure gives it
+		snapshot.Services = append(snapshot.Services, web)
+	}
+	select {
+	case w.snapshots <- snapshot:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the reconciler does not take the snapshot")
+	}
+}
+
+func (w *svipWorld) expect(t *testing.T, want string) {
+	t.Helper()
+	select {
+	case call := <-w.calls:
+		require.Equal(t, want, call)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no call %q", want)
+	}
+}
+
+// TestServiceVIP_ReconcilerFollowsSnapshots runs a Reconciler on the real
+// Programmer: a service appears, loses an endpoint and is removed.
+func TestServiceVIP_ReconcilerFollowsSnapshots(t *testing.T) {
+	h := newSVIPHarness(t)
+	w := &svipWorld{snapshots: make(chan servicevip.Snapshot), calls: make(chan string, 16)}
+	reconciler, err := servicevip.NewReconciler(servicevip.ReconcilerDeps{
+		Source: w, Programmer: h.programmer, Addresses: w, Names: w, VRFs: w,
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- reconciler.Run(ctx) }()
+	defer func() {
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	}()
+
+	// The name is written after the flows.
+	w.send(t, svipFirst, svipSecond)
+	w.expect(t, "set web ["+svipAddress+"]")
+	runCmd(t, "ovs-appctl", "revalidator/wait")
+	require.Len(t, sampleSVIP(t, "svip-c", svipAddress), 2, "both endpoints receive")
+
+	// The name stays as it is, so only the bridge shows the change.
+	w.send(t, svipSecond)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, naming, groups := h.owned(t, svipFirst)
+		if naming == 0 && len(groups) == 1 {
+			break
+		}
+		require.True(t, time.Now().Before(deadline), "%d flows name the removed endpoint, groups %v", naming, groups)
+		time.Sleep(50 * time.Millisecond)
+	}
+	runCmd(t, "ovs-appctl", "revalidator/wait")
+	require.Equal(t, map[string]int{svipSecond: svipSample}, sampleSVIP(t, "svip-c", svipAddress))
+
+	// The address is released after the flows are gone.
+	w.send(t)
+	w.expect(t, "delete web")
+	w.expect(t, "release web")
+	flows, _, groups := h.owned(t, svipAddress)
+	require.Zero(t, flows)
+	require.Empty(t, groups)
+	runCmd(t, "ovs-appctl", "revalidator/wait")
+	_, err = askSVIP("svip-c", svipAddress, 500*time.Millisecond)
+	require.Error(t, err, "the address still answers")
+}
+
 // TestServiceVIP_HairpinReachesOwnService connects from an endpoint to its
 // own service: the connections balanced back to it work like the others.
 func TestServiceVIP_HairpinReachesOwnService(t *testing.T) {

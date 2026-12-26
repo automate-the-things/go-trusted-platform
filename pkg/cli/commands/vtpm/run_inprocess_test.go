@@ -61,6 +61,10 @@ type fakeVTPMServer struct {
 	stopped    bool
 	extended   bool
 	socketPath string
+	// startStatus is the status of the StartVTPM reply.
+	startStatus *platformv1.Status
+	// stopStatus is the status of the StopVTPM reply.
+	stopStatus *platformv1.Status
 	value      []byte
 	chunks     [][]byte
 
@@ -192,14 +196,14 @@ func (s *fakeVTPMServer) StartVTPM(_ context.Context, req *platformv1.StartVTPMR
 	if err := s.record(req); err != nil {
 		return nil, err
 	}
-	return &platformv1.StartVTPMResponse{BundleId: req.GetBundleId(), Running: s.running, SocketPath: s.socketPath}, nil
+	return &platformv1.StartVTPMResponse{BundleId: req.GetBundleId(), Running: s.running, SocketPath: s.socketPath, Status: s.startStatus}, nil
 }
 
 func (s *fakeVTPMServer) StopVTPM(_ context.Context, req *platformv1.StopVTPMRequest) (*platformv1.StopVTPMResponse, error) {
 	if err := s.record(req); err != nil {
 		return nil, err
 	}
-	return &platformv1.StopVTPMResponse{BundleId: req.GetBundleId(), Stopped: s.stopped}, nil
+	return &platformv1.StopVTPMResponse{BundleId: req.GetBundleId(), Stopped: s.stopped, Status: s.stopStatus}, nil
 }
 
 func (s *fakeVTPMServer) IsVTPMRunning(_ context.Context, req *platformv1.IsVTPMRunningRequest) (*platformv1.IsVTPMRunningResponse, error) {
@@ -938,7 +942,7 @@ func TestRunPCRExtend_ExtendedAndRefused(t *testing.T) {
 		want     string
 	}{
 		{name: "extended", extended: true, want: "[SUCCESS] PCR[7] extended for bundle: b-1\n"},
-		{name: "refused", extended: false, want: "[ERROR] Failed to extend PCR[7] for bundle: b-1\n"},
+		{name: "refused", extended: false, want: "[ERROR] Failed to extend PCR[7] for bundle: b-1: the PCR was not extended\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -948,7 +952,11 @@ func TestRunPCRExtend_ExtendedAndRefused(t *testing.T) {
 			out, err := captureStdout(t, func() error {
 				return runPCRExtend(socketFlags(sock, cli.OutputFormatTable), "b-1", 7, "abcd")
 			})
-			require.NoError(t, err)
+			if tt.extended {
+				require.NoError(t, err)
+			} else {
+				assert.Equal(t, &cli.RenderedError{Err: ErrExtendPCRFailed{Reason: "the PCR was not extended"}}, err)
+			}
 			assert.Equal(t, tt.want, out)
 			assertRequest(t, srv, &platformv1.ExtendVTPMPCRRequest{BundleId: "b-1", PcrIndex: 7, Data: []byte{0xab, 0xcd}})
 		})
@@ -962,6 +970,17 @@ func TestRunPCRExtend_ExtendedAndRefused(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"bundle_id": "b-1", "pcr_index": float64(7), "extended": true}, decodeJSON(t, out))
 	})
+
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		t.Run("refused "+string(format), func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{})
+			out, err := captureStdout(t, func() error {
+				return runPCRExtend(socketFlags(sock, format), "b-1", 7, "abcd")
+			})
+			assert.Equal(t, &cli.RenderedError{Err: ErrExtendPCRFailed{Reason: "the PCR was not extended"}}, err)
+			assert.Contains(t, out, "b-1")
+		})
+	}
 }
 
 func TestRunPCRRead_TableAndJSON(t *testing.T) {
@@ -1076,7 +1095,7 @@ func TestRunStart_States(t *testing.T) {
 		{
 			name: "not running",
 			srv:  &fakeVTPMServer{},
-			want: "[ERROR] Failed to start vTPM for bundle: b-1\n",
+			want: "[ERROR] Failed to start vTPM for bundle: b-1: the vTPM is not running\n",
 		},
 	}
 	for _, tt := range tests {
@@ -1085,7 +1104,11 @@ func TestRunStart_States(t *testing.T) {
 			out, err := captureStdout(t, func() error {
 				return runStart(socketFlags(sock, cli.OutputFormatTable), "b-1")
 			})
-			require.NoError(t, err)
+			if tt.srv.running {
+				require.NoError(t, err)
+			} else {
+				assert.Equal(t, &cli.RenderedError{Err: ErrStartVTPMFailed{Reason: "the vTPM is not running"}}, err)
+			}
 			assert.Equal(t, tt.want, out)
 			assertRequest(t, tt.srv, &platformv1.StartVTPMRequest{BundleId: "b-1"})
 		})
@@ -1099,6 +1122,63 @@ func TestRunStart_States(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"bundle_id": "b-1", "running": true, "socket_path": "/s"}, decodeJSON(t, out))
 	})
+
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		t.Run("refused "+string(format), func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{})
+			out, err := captureStdout(t, func() error {
+				return runStart(socketFlags(sock, format), "b-1")
+			})
+			assert.Equal(t, &cli.RenderedError{Err: ErrStartVTPMFailed{Reason: "the vTPM is not running"}}, err)
+			assert.Contains(t, out, "b-1")
+		})
+	}
+}
+
+// A refused start fails in every format even when the reply reports the
+// instance running, and the printed reply carries the refusal.
+func TestRunStart_RefusedWhileRunning(t *testing.T) {
+	tests := []struct {
+		format  cli.OutputFormat
+		message string
+		want    string
+		reason  string
+	}{
+		{cli.OutputFormatTable, "bundle is locked", "[ERROR] Failed to start vTPM for bundle: b-1: bundle is locked\n", "bundle is locked"},
+		{cli.OutputFormatTable, "", "[ERROR] Failed to start vTPM for bundle: b-1: the daemon refused the start\n", "the daemon refused the start"},
+		{cli.OutputFormatJSON, "bundle is locked", "\"message\": \"bundle is locked\"", "bundle is locked"},
+		{cli.OutputFormatYAML, "bundle is locked", "message: bundle is locked", "bundle is locked"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.format)+" "+tt.message, func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{
+				running:     true,
+				startStatus: &platformv1.Status{Success: false, Message: tt.message},
+			})
+			out, err := captureStdout(t, func() error {
+				return runStart(socketFlags(sock, tt.format), "b-1")
+			})
+			var failed ErrStartVTPMFailed
+			require.ErrorAs(t, err, &failed)
+			assert.Equal(t, tt.reason, failed.Reason)
+			assert.Contains(t, out, tt.want)
+			assert.NotContains(t, out, "SUCCESS")
+		})
+	}
+}
+
+// A successful status leaves the printed reply as it is without one.
+func TestRunStart_SuccessStatusIsNotPrinted(t *testing.T) {
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		t.Run(string(format), func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{running: true, startStatus: &platformv1.Status{Success: true, Message: "started"}})
+			out, err := captureStdout(t, func() error {
+				return runStart(socketFlags(sock, format), "b-1")
+			})
+			require.NoError(t, err)
+			assert.NotContains(t, out, "status")
+		})
+	}
 }
 
 func TestRunStop_States(t *testing.T) {
@@ -1108,7 +1188,7 @@ func TestRunStop_States(t *testing.T) {
 		want    string
 	}{
 		{name: "stopped", stopped: true, want: "[SUCCESS] vTPM stopped for bundle: b-1\n"},
-		{name: "still running", stopped: false, want: "[ERROR] Failed to stop vTPM for bundle: b-1\n"},
+		{name: "still running", stopped: false, want: "[ERROR] Failed to stop vTPM for bundle: b-1: the vTPM is still running\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1117,7 +1197,11 @@ func TestRunStop_States(t *testing.T) {
 			out, err := captureStdout(t, func() error {
 				return runStop(socketFlags(sock, cli.OutputFormatTable), "b-1")
 			})
-			require.NoError(t, err)
+			if tt.stopped {
+				require.NoError(t, err)
+			} else {
+				assert.Equal(t, &cli.RenderedError{Err: ErrStopVTPMFailed{Reason: "the vTPM is still running"}}, err)
+			}
 			assert.Equal(t, tt.want, out)
 			assertRequest(t, srv, &platformv1.StopVTPMRequest{BundleId: "b-1"})
 		})
@@ -1131,6 +1215,54 @@ func TestRunStop_States(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]any{"bundle_id": "b-1", "stopped": true}, decodeJSON(t, out))
 	})
+
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		t.Run("refused "+string(format), func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{})
+			out, err := captureStdout(t, func() error {
+				return runStop(socketFlags(sock, format), "b-1")
+			})
+			assert.Equal(t, &cli.RenderedError{Err: ErrStopVTPMFailed{Reason: "the vTPM is still running"}}, err)
+			assert.Contains(t, out, "b-1")
+		})
+	}
+}
+
+// A refused stop fails in every format even when the reply reports the
+// instance stopped, and the printed reply carries the refusal.
+func TestRunStop_RefusedWhileStopped(t *testing.T) {
+	tests := []struct {
+		format  cli.OutputFormat
+		message string
+		want    string
+		reason  string
+	}{
+		{cli.OutputFormatTable, "bundle is locked", "[ERROR] Failed to stop vTPM for bundle: b-1: bundle is locked\n", "bundle is locked"},
+		{cli.OutputFormatTable, "", "[ERROR] Failed to stop vTPM for bundle: b-1: the daemon refused the stop\n", "the daemon refused the stop"},
+		{cli.OutputFormatJSON, "bundle is locked", "\"message\": \"bundle is locked\"", "bundle is locked"},
+		{cli.OutputFormatYAML, "bundle is locked", "message: bundle is locked", "bundle is locked"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.format)+" "+tt.message, func(t *testing.T) {
+			sock := startVTPMServer(t, &fakeVTPMServer{stopped: true, stopStatus: &platformv1.Status{Message: tt.message}})
+			out, err := captureStdout(t, func() error {
+				return runStop(socketFlags(sock, tt.format), "b-1")
+			})
+			assert.Equal(t, &cli.RenderedError{Err: ErrStopVTPMFailed{Reason: tt.reason}}, err)
+			assert.Contains(t, out, tt.want)
+			assert.NotContains(t, out, "SUCCESS")
+		})
+	}
+}
+
+// A successful status leaves the printed reply as it is without one.
+func TestRunStop_SuccessStatusIsNotPrinted(t *testing.T) {
+	sock := startVTPMServer(t, &fakeVTPMServer{stopped: true, stopStatus: &platformv1.Status{Success: true, Message: "stopped"}})
+	out, err := captureStdout(t, func() error {
+		return runStop(socketFlags(sock, cli.OutputFormatJSON), "b-1")
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"bundle_id": "b-1", "stopped": true}, decodeJSON(t, out))
 }
 
 func TestRunTemplateCreate_PrintsTemplateAndSendsOptions(t *testing.T) {
