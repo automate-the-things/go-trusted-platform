@@ -16,6 +16,7 @@ package daemon
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/mux"
 )
@@ -30,19 +31,34 @@ func newLUKSRESTHandlers(svc *LUKSService) *luksRESTHandlers {
 	return &luksRESTHandlers{service: svc}
 }
 
+// luksReplyWindow bounds the reply of a LUKS operation that changes or tries a
+// keyslot. A FIDO2 enrollment alone waits up to three times 30 s for a touch;
+// the wait for the volume and the key derivation come on top.
+const luksReplyWindow = 5 * time.Minute
+
+// luksLongReply gives next luksReplyWindow to answer instead of the write
+// timeout of the server, which cuts the reply of an operation that already
+// wrote its keyslot. A writer without a deadline is served as before.
+func luksLongReply(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(luksReplyWindow))
+		next(w, r)
+	}
+}
+
 // registerLUKSRoutes mounts LUKS endpoints under /luks on the supplied router.
 func (h *luksRESTHandlers) registerLUKSRoutes(router *mux.Router) {
 	r := router.PathPrefix("/luks").Subrouter()
 	r.HandleFunc("/status", h.status).Methods(http.MethodGet)
 	r.HandleFunc("/slots", h.listSlots).Methods(http.MethodGet)
 	r.HandleFunc("/info", h.info).Methods(http.MethodGet)
-	r.HandleFunc("/enroll/passphrase", h.enrollPassphrase).Methods(http.MethodPost)
-	r.HandleFunc("/enroll/fido2", h.enrollFIDO2).Methods(http.MethodPost)
-	r.HandleFunc("/enroll/tpm", h.enrollTPM).Methods(http.MethodPost)
-	r.HandleFunc("/enroll/recovery", h.enrollRecovery).Methods(http.MethodPost)
-	r.HandleFunc("/keys/remove", h.removeKey).Methods(http.MethodPost)
-	r.HandleFunc("/keys/test-unlock", h.testUnlock).Methods(http.MethodPost)
-	r.HandleFunc("/passphrase/change", h.changePassphrase).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/passphrase", luksLongReply(h.enrollPassphrase)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/fido2", luksLongReply(h.enrollFIDO2)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/tpm", luksLongReply(h.enrollTPM)).Methods(http.MethodPost)
+	r.HandleFunc("/enroll/recovery", luksLongReply(h.enrollRecovery)).Methods(http.MethodPost)
+	r.HandleFunc("/keys/remove", luksLongReply(h.removeKey)).Methods(http.MethodPost)
+	r.HandleFunc("/keys/test-unlock", luksLongReply(h.testUnlock)).Methods(http.MethodPost)
+	r.HandleFunc("/passphrase/change", luksLongReply(h.changePassphrase)).Methods(http.MethodPost)
 }
 
 func luksErrorToHTTP(err error) int {
