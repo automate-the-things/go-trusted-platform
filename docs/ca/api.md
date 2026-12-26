@@ -229,7 +229,8 @@ JWS, or the client address when there is none.
 The challenge types this platform's device enrollment relies on — `endorse-01`,
 `enroll-01`, `device-attest-01` — are **go-xkms's** to implement; this repository
 hosts the server. It offers the first two; it has no verifier for
-`device-attest-01` yet, so it does not offer that one ([acme.md](acme.md)).
+`device-attest-01` yet, so `platformd` does not start when a web service with
+ACME enabled lists that one, and the error names it ([acme.md](acme.md)).
 
 ---
 

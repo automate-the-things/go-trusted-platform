@@ -100,7 +100,7 @@ is described in [acme.md](acme.md).
 | `dns-01` | Control of a DNS record ([`docs/dns/`](../dns/)) |
 | `endorse-01` | The device's TPM endorsement |
 | `enroll-01` | TPM credential activation of the enrolling key |
-| `device-attest-01` | Device attestation. **Not offered yet**: this build has no verifier for it |
+| `device-attest-01` | Device attestation. **Not offered yet**: this build has no verifier for it, and `platformd` does not start when a web service with ACME enabled lists it |
 
 The last three are what make this a trusted-computing CA: a device proves **what
 it is**, from hardware, rather than proving it can write a file or a DNS record.
