@@ -429,9 +429,12 @@ func TestAlpineInstaller_ConfigureSystem_WithPlatformdBinary(t *testing.T) {
 		RootPartition: "/dev/sda2",
 	}
 
+	syncs := stubSync(t, nil)
+
 	ctx := context.Background()
 	err = inst.ConfigureSystem(ctx, tmpDir, diskInfo)
 	require.NoError(t, err)
+	assert.Equal(t, 1, *syncs, "the copied platformd is flushed once")
 
 	// Verify platformd was installed
 	destPath := filepath.Join(tmpDir, "usr", "bin", "platformd")
