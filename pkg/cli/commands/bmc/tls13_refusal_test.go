@@ -308,11 +308,11 @@ func TestPlatformdGRPCAddr(t *testing.T) {
 		flags func() *cli.CommonFlags
 		want  string
 	}{
-		"remote":          {remoteGRPCFlags("192.0.2.1:10443", ""), "192.0.2.1:10443"},
-		"local":           {flagsFor(&cli.Context{Local: &cli.LocalContext{GRPCAddr: "localhost:10443"}}, nil), "localhost:10443"},
-		"no address":      {flagsFor(&cli.Context{}, nil), "platformd"},
-		"context error":   {flagsFor(nil, errors.New("unreadable")), "platformd"},
-		"no context":      {tableGetFlags(), "platformd"},
+		"remote":        {remoteGRPCFlags("192.0.2.1:10443", ""), "192.0.2.1:10443"},
+		"local":         {flagsFor(&cli.Context{Local: &cli.LocalContext{GRPCAddr: "localhost:10443"}}, nil), "localhost:10443"},
+		"no address":    {flagsFor(&cli.Context{}, nil), "platformd"},
+		"context error": {flagsFor(nil, errors.New("unreadable")), "platformd"},
+		"no context":    {tableGetFlags(), "platformd"},
 	} {
 		t.Run(name, func(t *testing.T) { assert.Equal(t, tc.want, platformdGRPCAddr(tc.flags)) })
 	}
