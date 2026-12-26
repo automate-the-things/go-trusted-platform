@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	luks "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/luks"
@@ -77,11 +78,11 @@ type LUKSTPMSealer struct {
 var _ LUKSTPMHandler = (*LUKSTPMSealer)(nil)
 
 // NewLUKSTPMHandler builds the TPM-backed LUKS passphrase sealer over tpm
-// with cfg (its zero value seals under the Platform SRK). A nil tpm returns
-// ErrLUKSTPMNoTransport so callers can leave the backend's TPM handler unset
-// (the ErrLUKSTPMNotWired path).
+// with cfg (its zero value seals under the Platform SRK). A nil tpm, or an
+// interface holding a nil pointer, returns ErrLUKSTPMNoTransport so callers
+// can leave the backend's TPM handler unset (the ErrLUKSTPMNotWired path).
 func NewLUKSTPMHandler(tpm luks.TPMSealUnsealer, cfg luks.TPMSealerConfig) (*LUKSTPMSealer, error) {
-	if tpm == nil {
+	if isNilTPM(tpm) {
 		return nil, ErrLUKSTPMNoTransport
 	}
 	sealer, err := luks.NewTPMSealer(tpm, cfg)
@@ -89,6 +90,16 @@ func NewLUKSTPMHandler(tpm luks.TPMSealUnsealer, cfg luks.TPMSealerConfig) (*LUK
 		return nil, err
 	}
 	return &LUKSTPMSealer{sealer: sealer}, nil
+}
+
+// isNilTPM reports whether tpm is nil or holds a nil pointer, which a plain
+// comparison with nil does not see.
+func isNilTPM(tpm luks.TPMSealUnsealer) bool {
+	if tpm == nil {
+		return true
+	}
+	v := reflect.ValueOf(tpm)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // Seal seals a fresh passphrase to pcrs and returns a heap copy of it (the
