@@ -512,6 +512,54 @@ func TestSecretsServerAdapter_GetSecretVersionDecodesTheStoredPayload(t *testing
 	assert.Equal(t, codes.DataLoss, status.Code(err))
 }
 
+// A payload of the caller's own that has a "_raw" field reads back exactly as
+// it was written: beside other fields it is not the map StoreSecret writes, and
+// one of that very shape is stored inside such a map by RotateSecret.
+func TestSecretsServerAdapter_CallerPayloadWithRawKey(t *testing.T) {
+	ctx := context.Background()
+	for _, payload := range []string{
+		`{"_raw":"YWJj","user":"db"}`,
+		`{"_raw":7,"user":"db"}`,
+		`{"_raw":null}`,
+		`{"_raw":"YWJj"}`,
+		`{ "_raw" : 7 }`,
+	} {
+		client := newJSONSecretsClient()
+		adapter := NewSecretsServerAdapter(client, slog.Default())
+		storeTestSecrets(t, adapter, "db/pw")
+		_, err := adapter.RotateSecret(ctx, &pb.RotateSecretRequest{SecretId: "db/pw", NewData: []byte(payload)})
+		require.NoError(t, err, payload)
+
+		current, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: "db/pw"})
+		require.NoError(t, err, payload)
+		assert.Equal(t, payload, string(current.GetData()))
+
+		versions := NewSecretsServerAdapter(&payloadVersionSecretsClient{
+			payloads: map[int][]byte{2: client.store["db/pw"]},
+		}, slog.Default())
+		version, err := versions.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 2})
+		require.NoError(t, err, payload)
+		assert.Equal(t, payload, string(version.GetData()))
+	}
+}
+
+// A payload the secrets service stored without the adapter, with "_raw" among
+// its fields, is answered as it is stored.
+func TestSecretsServerAdapter_ServicePayloadWithRawField(t *testing.T) {
+	ctx := context.Background()
+	const payload = `{"_raw":"YWJj","user":"db"}`
+	client := newJSONSecretsClient()
+	client.store["db/pw"] = []byte(payload)
+	current, err := NewSecretsServerAdapter(client, slog.Default()).GetSecret(ctx, &pb.GetSecretRequest{SecretId: "db/pw"})
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(current.GetData()))
+
+	versions := &payloadVersionSecretsClient{payloads: map[int][]byte{1: []byte(payload)}}
+	version, err := NewSecretsServerAdapter(versions, slog.Default()).GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 1})
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(version.GetData()))
+}
+
 // rollbackSecretsClient keeps a secret's versions the way the secrets
 // service does: a rollback writes the target's data as the next version.
 // It answers the rollback as the quicbaas secrets service does, with the

@@ -287,13 +287,30 @@ func (a *SecretsServerAdapter) GetSecretVersion(ctx context.Context, req *pb.Get
 // through) is returned as it is.
 func secretVersionData(secretID string, payload []byte) ([]byte, error) {
 	var data map[string]interface{}
-	if json.Unmarshal(payload, &data) != nil {
-		return payload, nil
-	}
-	if _, ok := data[secretRawKey]; !ok {
+	if json.Unmarshal(payload, &data) != nil || !isSecretRawMap(data) {
 		return payload, nil
 	}
 	return secretRawData(secretID, data)
+}
+
+// isSecretRawMap reports whether data has the shape StoreSecret writes: the
+// secret bytes under secretRawKey and nothing else. A JSON object that has
+// secretRawKey among other fields is a payload of its own.
+func isSecretRawMap(data map[string]interface{}) bool {
+	raw, ok := data[secretRawKey]
+	return ok && raw != nil && len(data) == 1
+}
+
+// rotatedSecretPayload returns the bytes RotateSecret hands the secrets
+// service for newData: newData itself, or, when newData would read back as the
+// data map StoreSecret writes, newData inside such a map, so that a reader
+// gets exactly the caller's bytes.
+func rotatedSecretPayload(newData []byte) ([]byte, error) {
+	var data map[string]interface{}
+	if json.Unmarshal(newData, &data) != nil || !isSecretRawMap(data) {
+		return newData, nil
+	}
+	return json.Marshal(map[string][]byte{secretRawKey: newData})
 }
 
 // ListSecretVersions lists the versions of a secret without their data.
@@ -332,9 +349,13 @@ func (a *SecretsServerAdapter) RotateSecret(ctx context.Context, req *pb.RotateS
 		return nil, status.Error(codes.InvalidArgument, "new_data is required")
 	}
 
+	payload, err := rotatedSecretPayload(req.GetNewData())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "secret rotation failed: %v", err)
+	}
 	resp, err := a.client.Rotate(ctx, &secretsclient.RotateSecretRequest{
 		SecretID: req.GetSecretId(),
-		NewData:  req.GetNewData(),
+		NewData:  payload,
 		Metadata: req.GetMetadata(),
 	})
 	if err != nil {
