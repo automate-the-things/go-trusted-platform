@@ -23,12 +23,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/barrier"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TenantBarrierClient defines the interface for per-tenant barrier operations.
@@ -162,6 +163,12 @@ type Manager struct {
 
 	// Tenants already logged as having no VRF, so reads do not repeat it
 	vrfWarned sync.Map // map[string]struct{}
+
+	// uncacheable holds the ID of every tenant whose create is in progress
+	// or was rolled back. A read never caches such a tenant, so a read that
+	// overlaps a rollback cannot keep the deleted record. IDs are random and
+	// never reused, so the entry of a rolled-back create stays.
+	uncacheable sync.Map // map[string]struct{}
 }
 
 // ManagerConfig holds manager dependencies.
@@ -303,9 +310,12 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		}
 	}()
 
-	// Step 1: Create tenant in QuicBaaS IAM
+	// Step 1: Create tenant in QuicBaaS IAM. The mark precedes the record,
+	// so every read that can see the record also sees the mark.
+	m.uncacheable.Store(tenantID, struct{}{})
 	iamTenant, err := m.createInIAM(ctx, tenantID, req.Name)
 	if err != nil {
+		m.uncacheable.Delete(tenantID)
 		m.logger.Error("failed to create tenant in IAM",
 			slog.String("name", req.Name),
 			slog.Any("error", err),
@@ -323,6 +333,7 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 				slog.Any("error", delErr),
 			)
 		}
+		m.cache.Delete(tenantID)
 	})
 
 	// Step 1b: Provision the tenant's default roles. Users are mirrored
@@ -446,8 +457,10 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 		return nil, err
 	}
 
-	// Store in cache
+	// Store in cache, then let reads cache the tenant: they keep the entry
+	// they find.
 	m.cache.Store(tenantID, entity)
+	m.uncacheable.Delete(tenantID)
 
 	// Clear rollback actions since we succeeded
 	rollbackActions = nil
@@ -461,6 +474,21 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 	created := entity.Clone()
 	created.VRF = vrf
 	return created, nil
+}
+
+// cacheRead caches a tenant read from IAM and returns the record to answer
+// with. held reports that the manager already had a record: that one is the
+// richer (IAM carries no lifecycle state, quotas, labels or annotations), so
+// it is returned and never replaced.
+func (m *Manager) cacheRead(entity *TenantEntity) (record *TenantEntity, held bool) {
+	if cached, ok := m.cache.Load(entity.ID); ok {
+		return cached.(*TenantEntity), true
+	}
+	if _, ok := m.uncacheable.Load(entity.ID); ok {
+		return entity, false
+	}
+	cached, held := m.cache.LoadOrStore(entity.ID, entity)
+	return cached.(*TenantEntity), held
 }
 
 // GetTenant retrieves a tenant by ID, with its VRF. An ID that IAM does not
@@ -502,11 +530,9 @@ func (m *Manager) loadTenant(ctx context.Context, id string) (*TenantEntity, err
 		entity.DEKPath = BuildDEKPath(id)
 	}
 
-	// A record cached meanwhile is the richer one: IAM carries no
-	// lifecycle state, so the rebuild must never replace it.
-	cached, _ := m.cache.LoadOrStore(id, entity)
+	record, _ := m.cacheRead(entity)
 
-	return cached.(*TenantEntity).Clone(), nil
+	return record.Clone(), nil
 }
 
 // GetTenantByName retrieves a tenant by name, with its VRF.
@@ -562,12 +588,12 @@ func (m *Manager) loadTenantByName(ctx context.Context, name string) (*TenantEnt
 	// manager already holds is answered from the cached record and never
 	// replaces it. A name the cached record does not carry is a display
 	// name, not the tenant's name.
-	cached, loaded := m.cache.LoadOrStore(entity.ID, entity)
-	if loaded && cached.(*TenantEntity).Name != name {
+	record, held := m.cacheRead(entity)
+	if held && record.Name != name {
 		return nil, ErrTenantNotFound{Name: name}
 	}
 
-	return cached.(*TenantEntity).Clone(), nil
+	return record.Clone(), nil
 }
 
 // ListTenants lists all tenants with pagination.
@@ -587,14 +613,6 @@ func (m *Manager) ListTenants(ctx context.Context, limit, offset int) ([]*Tenant
 
 	entities := make([]*TenantEntity, 0, len(tenants))
 	for _, t := range tenants {
-		// A cached tenant is the richer record: IAM carries no lifecycle
-		// state, quotas, labels or annotations, so replacing it with
-		// FromIAM would reset an active tenant to "created".
-		if cached, ok := m.cache.Load(t.ID); ok {
-			entities = append(entities, cached.(*TenantEntity).Clone())
-			continue
-		}
-
 		entity := FromIAM(&t)
 
 		// Enrich with DEK path
@@ -602,9 +620,8 @@ func (m *Manager) ListTenants(ctx context.Context, limit, offset int) ([]*Tenant
 			entity.DEKPath = BuildDEKPath(entity.ID)
 		}
 
-		// Update cache
-		m.cache.Store(entity.ID, entity)
-		entities = append(entities, entity.Clone())
+		record, _ := m.cacheRead(entity)
+		entities = append(entities, record.Clone())
 	}
 
 	for _, entity := range entities {
@@ -1367,14 +1384,30 @@ func (m *Manager) getFromIAM(ctx context.Context, id string) (*iam.Tenant, error
 
 // isTenantAbsent reports whether an IAM Get error means that no tenant has
 // the ID: IAM holds none, or the ID is malformed, so none can have it. The
-// SDK transports answer with the SDK error; the embedded transport passes the
-// server's go-quicbaas pkg/errors QBError through unchanged.
+// SDK transports answer with the SDK error or a gRPC status; the embedded
+// transport passes the server's error through, which the SDK exposes as
+// DatabaseError. An SDK code decides alone: the error it wraps is only its
+// cause.
 func isTenantAbsent(err error) bool {
-	if sdkerrors.IsNotFound(err) || sdkerrors.IsInvalidInput(err) || qberrors.IsNotFound(err) {
+	switch sdkerrors.Code(err) {
+	case sdkerrors.CodeNotFound, sdkerrors.CodeInvalidInput:
+		return true
+	case sdkerrors.CodeUnknown:
+		// No SDK classification: the status or the server error decides.
+	default:
+		return false
+	}
+	if status.Code(err) == codes.NotFound {
 		return true
 	}
-	var serverErr *qberrors.QBError
-	return errors.As(err, &serverErr) && serverErr.Code == qberrors.ErrInvalidInput
+	var serverErr *quicbaassdk.DatabaseError
+	if !quicbaassdk.IsDatabaseError(err, &serverErr) {
+		return false
+	}
+	// The SDK names no invalid-input database code, so its string is
+	// compared. The code's HTTP status is too wide: 400 also covers a missing
+	// tenant or user context, which says nothing about the tenant.
+	return serverErr.Code == quicbaassdk.ErrNotFound || serverErr.Code.String() == "invalid_input"
 }
 
 func (m *Manager) getFromIAMByName(ctx context.Context, name string) (*iam.Tenant, error) {
