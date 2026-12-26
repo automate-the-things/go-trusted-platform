@@ -889,16 +889,28 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 // isAppMiss reports whether err is the backend's confirmed answer that no
 // application has the client ID: the SDK's own not-found error first, then
 // a gRPC NotFound, then the embedded store's missing-record error (the
-// whole message, nothing that merely ends in it). Any other failure is
-// passed through as it is.
+// whole message, nothing that merely ends in it), read only when the error
+// carries no explicit code. Any other failure is passed through as it is.
 func isAppMiss(err error) bool {
-	if sdkerrors.IsNotFound(err) {
-		return true
-	}
-	if status.Code(err) == codes.NotFound {
-		return true
+	if code, ok := explicitNotFound(err); ok {
+		return code
 	}
 	return err.Error() == storeRecordNotFound
+}
+
+// explicitNotFound reads the explicit code err carries, the SDK's own
+// first, then a gRPC status: ok reports that err carries one, and notFound
+// that it is NotFound. An explicit code always decides: a failure such as
+// Unavailable is never read as a miss from its text (#3406).
+func explicitNotFound(err error) (notFound, ok bool) {
+	var qb *sdkerrors.QBError
+	if errors.As(err, &qb) && qb.Code != sdkerrors.CodeUnknown {
+		return qb.Code == sdkerrors.CodeNotFound, true
+	}
+	if st, isStatus := status.FromError(err); isStatus {
+		return st.Code() == codes.NotFound, true
+	}
+	return false, false
 }
 
 // storeRecordNotFound is the error text the embedded IAM store answers for

@@ -62,6 +62,9 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 		"ends in store text": fmt.Errorf("replica sync: %w", errors.New(storeRecordNotFound)),
 		"store unavailable":  errors.New("iam.kv.get: unavailable"),
 		"grpc unavailable":   status.Error(codes.Unavailable, "down"),
+		// An explicit failure code decides before the store text (#3406).
+		"grpc unavailable ending in store text": status.Error(codes.Unavailable, "lookup failed: "+storeRecordNotFound),
+		"sdk unavailable of store text":         sdkerrors.NewUnavailable("iam.app.get", storeRecordNotFound),
 	} {
 		err := getApp(other)
 		var appMiss ErrAppNotFound
