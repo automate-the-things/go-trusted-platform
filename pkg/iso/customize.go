@@ -2505,6 +2505,7 @@ exec > "$console" 2>&1 || exec > /dev/console 2>&1 || true
 echo "[autoinstall] run-autoinstall.sh starting (PID $$)"
 echo "[autoinstall] run-autoinstall.sh starting (PID $$)" > /dev/kmsg 2>/dev/null
 
+` + platformdStaticCIDRShell + `
 # ensure_modloop locates and mounts the kernel-modules squashfs so that
 # modprobe can load drivers that are NOT built into the kernel or baked
 # into the initramfs (dm-mod, dm-crypt, ext4, tpm, ...). It is idempotent
@@ -2694,22 +2695,12 @@ if [ -n "$ETH_IF" ]; then
             DNS_SERVERS=$(grep -A5 "dns:" "$INSTALLER_YAML" 2>/dev/null | grep -A3 "nameservers:" | grep "^\s*-" | sed 's/.*-\s*//' | tr -d ' "' | tr '\n' ' ')
 
             if [ -n "$IPV4_ADDR" ] && [ -n "$IPV4_GW" ]; then
-                # Calculate CIDR prefix from netmask
-                case "$IPV4_MASK" in
-                    255.255.255.0)   CIDR="24" ;;
-                    255.255.255.128) CIDR="25" ;;
-                    255.255.255.192) CIDR="26" ;;
-                    255.255.255.224) CIDR="27" ;;
-                    255.255.255.240) CIDR="28" ;;
-                    255.255.255.248) CIDR="29" ;;
-                    255.255.255.252) CIDR="30" ;;
-                    255.255.0.0)     CIDR="16" ;;
-                    255.0.0.0)       CIDR="8" ;;
-                    *)               CIDR="24" ;;
-                esac
+                # ipv4-address may carry its prefix (192.0.2.10/22);
+                # ipv4-netmask is used when it does not.
+                NET_CIDR=$(platformd_static_cidr "$IPV4_ADDR" "" "$IPV4_MASK")
 
-                echo "[autoinstall] Configuring $ETH_IF: ${IPV4_ADDR}/${CIDR} gw ${IPV4_GW}" > /dev/kmsg 2>/dev/null
-                ip addr add "${IPV4_ADDR}/${CIDR}" dev "$ETH_IF" 2>/dev/null || true
+                echo "[autoinstall] Configuring $ETH_IF: ${NET_CIDR} gw ${IPV4_GW}" > /dev/kmsg 2>/dev/null
+                ip addr add "$NET_CIDR" dev "$ETH_IF" 2>/dev/null || true
                 ip route add default via "$IPV4_GW" 2>/dev/null || true
 
                 # Install-time DNS: skip loopback (no resolver in live env)
@@ -3693,6 +3684,7 @@ for mod in igb ixgbe e1000e i40e ice mlx5_core bnxt_en; do
 done
 sleep 2
 
+` + platformdStaticCIDRShell + `
 # Configure networking from installer.yaml if available
 log "Configuring network..."
 INSTALLER_YAML="/media/cdrom/configs/installer.yaml"
@@ -3724,27 +3716,10 @@ if [ -f "$INSTALLER_YAML" ]; then
             # Bring up interface
             ip link set "$IFACE_NAME" up 2>/dev/null || true
 
-            # Calculate CIDR prefix from netmask
-            # Common netmasks: 255.255.255.0 = /24, 255.255.255.240 = /28
-            case "$IPV4_MASK" in
-                255.255.255.0)   CIDR="24" ;;
-                255.255.255.128) CIDR="25" ;;
-                255.255.255.192) CIDR="26" ;;
-                255.255.255.224) CIDR="27" ;;
-                255.255.255.240) CIDR="28" ;;
-                255.255.255.248) CIDR="29" ;;
-                255.255.255.252) CIDR="30" ;;
-                255.255.254.0)   CIDR="23" ;;
-                255.255.252.0)   CIDR="22" ;;
-                255.255.248.0)   CIDR="21" ;;
-                255.255.240.0)   CIDR="20" ;;
-                255.255.0.0)     CIDR="16" ;;
-                255.0.0.0)       CIDR="8" ;;
-                *)               CIDR="24" ;;  # Default to /24
-            esac
-
-            # Configure IP address
-            ip addr add "${IPV4_ADDR}/${CIDR}" dev "$IFACE_NAME" 2>/dev/null || true
+            # Configure IP address. ipv4-address may carry its prefix
+            # (192.0.2.10/22); ipv4-netmask is used when it does not.
+            NET_CIDR=$(platformd_static_cidr "$IPV4_ADDR" "" "$IPV4_MASK")
+            ip addr add "$NET_CIDR" dev "$IFACE_NAME" 2>/dev/null || true
 
             # Add default route
             ip route add default via "$IPV4_GW" 2>/dev/null || true
