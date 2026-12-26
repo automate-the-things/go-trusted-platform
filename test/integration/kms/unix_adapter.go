@@ -131,6 +131,7 @@ func (s *UnixAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) 
 	req := &pb.GenerateKeyRequest{
 		Name:        keyName(opts),
 		Description: opts.Description,
+		Tags:        opts.Tags,
 		Owner:       opts.Owner,
 		KeySpec: &pb.KeySpec{
 			Algorithm:          s.stringToKeyAlgorithm(opts.Algorithm),

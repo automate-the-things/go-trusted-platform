@@ -361,6 +361,10 @@ func cliKeyAlgorithm(algorithm string) string {
 
 // KeyGenerate generates a new cryptographic key via CLI.
 func (c *CLIAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) (*KeyGenerateResult, error) {
+	if len(opts.Tags) > 0 {
+		return nil, ErrCLINoFlag{Operation: "KeyGenerate", Flag: "--tag"}
+	}
+
 	args := []string{"kms", "key", "generate", opts.KeyID}
 
 	if opts.Algorithm != "" {
