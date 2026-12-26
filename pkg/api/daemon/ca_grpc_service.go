@@ -286,7 +286,8 @@ func (s *CAGRPCService) IssueCertificate(ctx context.Context, req *platformv1.Is
 // The method is authorized by its own scope, ca:sign-csr, which ca:write
 // does not grant; issuance.SignCSR decides which CSRs are certified.
 func (s *CAGRPCService) SignCSR(ctx context.Context, req *platformv1.SignCSRRequest) (*platformv1.IssueCertificateResponse, error) {
-	if err := grpcapi.AuthorizeSignCSR(ctx); err != nil {
+	ctx, err := grpcapi.AuthorizeSignCSR(ctx)
+	if err != nil {
 		return nil, err
 	}
 	ca := s.authority()

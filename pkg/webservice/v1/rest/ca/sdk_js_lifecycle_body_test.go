@@ -59,7 +59,7 @@ func postSDKJSSignCSR(t *testing.T, body []byte, scopes ...string) (*httptest.Re
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(iammw.SetAuthorizedContext(req.Context(),
-		&platformtoken.AuthorizedContext{Subject: "admin", Scopes: scopes}))
+		&platformtoken.AuthorizedContext{Subject: "admin", TenantID: "tenant-a", Scopes: scopes}))
 	rec := httptest.NewRecorder()
 	newTestRouter(caRouter).ServeHTTP(rec, req)
 	return rec, writer, signer

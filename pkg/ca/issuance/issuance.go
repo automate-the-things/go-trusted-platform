@@ -24,12 +24,12 @@ import (
 	"encoding/pem"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // csrPEMType is the PEM block type of a PKCS#10 request.
@@ -227,10 +227,13 @@ func checkKMSKey(ctx context.Context, kms KMS, keyID string, public crypto.Publi
 	if kms == nil {
 		return &KMSUnavailableError{}
 	}
-	// The platform KMS key a CSR names lives in the tenant the request is
-	// bound to, or in the system tenant when the platform acts for itself:
-	// go-quicbaas v0.16.2 refuses a lookup with no tenant bound.
-	resp, err := kms.GetPublicKey(tenantbind.RequestOrSystem(ctx), &baasservice.GetPublicKeyRequest{KeyID: keyID})
+	// The key a CSR names lives in the tenant the request acts for. A request
+	// bound to none is refused: read as the system tenant, it would certify the
+	// platform's own keys for whoever sent it.
+	if _, ok := tenantctx.Lookup(ctx); !ok {
+		return &CSRTenantError{KeyID: keyID}
+	}
+	resp, err := kms.GetPublicKey(ctx, &baasservice.GetPublicKeyRequest{KeyID: keyID})
 	if err != nil {
 		return &CSRKeyError{KeyID: keyID, Err: err}
 	}

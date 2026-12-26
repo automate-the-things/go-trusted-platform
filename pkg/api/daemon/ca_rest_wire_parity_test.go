@@ -72,7 +72,7 @@ func (s tokenScopes) AuthorizeToken(_ context.Context, token, _, _, _, _ string)
 	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "unknown token")
 	}
-	return &platformtoken.AuthorizedContext{Subject: token, Scopes: scopes}, nil
+	return &platformtoken.AuthorizedContext{Subject: token, TenantID: "tenant-a", Scopes: scopes}, nil
 }
 
 // authorize stands in for the webservice's IAM middleware: it resolves the

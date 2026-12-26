@@ -19,6 +19,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -29,11 +30,13 @@ import (
 // lookup was bound to, refusing an unbound lookup as go-quicbaas v0.16.2
 // does.
 type tenantRecordingKMS struct {
-	public []byte
-	tenant string
+	public  []byte
+	tenant  string
+	lookups int
 }
 
 func (k *tenantRecordingKMS) GetPublicKey(ctx context.Context, req *baasservice.GetPublicKeyRequest) (*baasservice.GetPublicKeyResponse, error) {
+	k.lookups++
 	tenant, err := tenantctx.FromContext(ctx, "kms.GetPublicKey")
 	if err != nil {
 		return nil, err
@@ -42,7 +45,12 @@ func (k *tenantRecordingKMS) GetPublicKey(ctx context.Context, req *baasservice.
 	return &baasservice.GetPublicKeyResponse{KeyID: req.KeyID, PublicKey: k.public}, nil
 }
 
-func TestCheckKMSKey_BindsTheRequestTenantOrTheSystemTenant(t *testing.T) {
+// tenantCtx is the context of a request bound to a tenant.
+func tenantCtx() context.Context {
+	return tenantctx.WithTenant(context.Background(), "tenant-a")
+}
+
+func TestCheckKMSKey_LooksUpInTheBoundTenantOnly(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -53,11 +61,20 @@ func TestCheckKMSKey_BindsTheRequestTenantOrTheSystemTenant(t *testing.T) {
 	}
 
 	kms := &tenantRecordingKMS{public: der}
-	if err := checkKMSKey(context.Background(), kms, "signer", &key.PublicKey); err != nil {
-		t.Fatalf("unbound request: %v", err)
+	err = checkKMSKey(context.Background(), kms, "signer", &key.PublicKey)
+	var unbound *CSRTenantError
+	if !errors.As(err, &unbound) || unbound.KeyID != "signer" || !IsInvalidRequest(err) {
+		t.Fatalf("unbound request: error = %v, want CSRTenantError", err)
+	}
+	if kms.lookups != 0 {
+		t.Fatalf("an unbound request reached the KMS in tenant %q", kms.tenant)
+	}
+
+	if err := checkKMSKey(tenantctx.WithSystem(context.Background()), kms, "signer", &key.PublicKey); err != nil {
+		t.Fatalf("system request: %v", err)
 	}
 	if !tenantctx.IsSystem(kms.tenant) {
-		t.Fatalf("unbound request looked up in tenant %q, want the system tenant", kms.tenant)
+		t.Fatalf("system request looked up in tenant %q, want the system tenant", kms.tenant)
 	}
 
 	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")

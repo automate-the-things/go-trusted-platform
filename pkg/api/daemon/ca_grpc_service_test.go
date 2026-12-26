@@ -27,9 +27,11 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsbackend "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/backend"
@@ -326,9 +328,9 @@ func TestCAGRPCService_SignCSR_OnlyThePlatformAdmin(t *testing.T) {
 		code codes.Code
 	}{
 		{"mTLS, no platform token", context.Background(), codes.PermissionDenied},
-		{"ca:write", grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Scopes: []string{"ca:write"}}), codes.PermissionDenied},
+		{"ca:write", grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-a", Scopes: []string{"ca:write"}}), codes.PermissionDenied},
 		{"Unix socket, not root", peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 1000}), codes.PermissionDenied},
-		{"ca:sign-csr", grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Scopes: []string{"ca:sign-csr"}}), codes.OK},
+		{"ca:sign-csr", grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-a", Scopes: []string{"ca:sign-csr"}}), codes.OK},
 		{"Unix socket, root", rootSocketCtx(), codes.OK},
 	}
 	for _, tc := range cases {
@@ -339,6 +341,42 @@ func TestCAGRPCService_SignCSR_OnlyThePlatformAdmin(t *testing.T) {
 			_, err := svc.SignCSR(tc.ctx, &platformv1.SignCSRRequest{CsrPem: csr})
 			if status.Code(err) != tc.code {
 				t.Fatalf("code = %v (%v), want %v", status.Code(err), err, tc.code)
+			}
+			if reached := ca.signer.Opts != nil; reached != (tc.code == codes.OK) {
+				t.Errorf("reached the CA = %v", reached)
+			}
+		})
+	}
+}
+
+// The key is looked up in the caller's tenant: the token's, or the system
+// tenant for root on the Unix socket, the platform's operator. A token that
+// names no tenant is refused before the KMS is asked.
+func TestCAGRPCService_SignCSR_LooksUpInTheCallersTenant(t *testing.T) {
+	t.Parallel()
+
+	key := issuancetest.RSAKey(t)
+	csr := string(issuancetest.CSR(t, key, "rpi/fleet"))
+	cases := []struct {
+		name    string
+		ctx     context.Context
+		code    codes.Code
+		tenants []string
+	}{
+		{"token of tenant-a", grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{TenantID: "tenant-a", Scopes: []string{"ca:sign-csr"}}), codes.OK, []string{"tenant-a"}},
+		{"token of no tenant", grpcapi.ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Scopes: []string{"ca:sign-csr"}}), codes.InvalidArgument, nil},
+		{"Unix socket, root", peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 0}), codes.OK, []string{tenantctx.SystemTenantID}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := &csrMockCA{signer: issuancetest.NewCA(t)}
+			kms := issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey)
+			_, err := NewCAGRPCService(nil, ca, nil).WithKMS(kms).SignCSR(tc.ctx, &platformv1.SignCSRRequest{CsrPem: csr})
+			if status.Code(err) != tc.code {
+				t.Fatalf("code = %v (%v), want %v", status.Code(err), err, tc.code)
+			}
+			if got := kms.Tenants(); !slices.Equal(got, tc.tenants) {
+				t.Errorf("looked up in tenants %q, want %q", got, tc.tenants)
 			}
 			if reached := ca.signer.Opts != nil; reached != (tc.code == codes.OK) {
 				t.Errorf("reached the CA = %v", reached)

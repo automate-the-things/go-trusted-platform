@@ -29,5 +29,5 @@ func (v scopedTokenValidator) ValidateToken(ctx context.Context, token string) (
 }
 
 func (v scopedTokenValidator) AuthorizeToken(ctx context.Context, token, requiredPerm, dpopProof, htm, htu string) (*platformtoken.AuthorizedContext, error) {
-	return &platformtoken.AuthorizedContext{Subject: "u", Scopes: v.scopes}, nil
+	return &platformtoken.AuthorizedContext{Subject: "u", TenantID: "tenant-a", Scopes: v.scopes}, nil
 }

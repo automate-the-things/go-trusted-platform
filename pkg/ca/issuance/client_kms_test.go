@@ -50,7 +50,7 @@ func TestClientKMS_CertifiesTheClientsKey(t *testing.T) {
 	ca := issuancetest.NewCA(t)
 	kms := ClientKMS(fakeKMSClient{keys: map[string][]byte{"rpi/fleet": der}})
 
-	cert, err := SignCSR(context.Background(), ca, kms, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
+	cert, err := SignCSR(tenantCtx(), ca, kms, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestClientKMS_KeyTheClientLacks(t *testing.T) {
 	key := issuancetest.RSAKey(t)
 	kms := ClientKMS(fakeKMSClient{keys: map[string][]byte{}})
 
-	_, err := SignCSR(context.Background(), issuancetest.NewCA(t), kms, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
+	_, err := SignCSR(tenantCtx(), issuancetest.NewCA(t), kms, &CSR{PEM: issuancetest.CSR(t, key, "rpi/fleet")})
 	var keyErr *CSRKeyError
 	if !errors.As(err, &keyErr) || !errors.Is(err, errNoKey) {
 		t.Fatalf("SignCSR = %v, want CSRKeyError wrapping the client's error", err)

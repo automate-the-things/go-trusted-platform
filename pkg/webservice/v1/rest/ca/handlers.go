@@ -14,6 +14,7 @@
 package ca
 
 import (
+	"context"
 	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
@@ -33,6 +34,7 @@ import (
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
@@ -869,7 +871,8 @@ func (h *CAHandlers) SignCSR(w http.ResponseWriter, r *http.Request) {
 			&protorest.ErrServiceUnavailable{Service: "ca"})
 		return
 	}
-	if err := requireSignCSRScope(r); err != nil {
+	ctx, err := authorizeSignCSR(r)
+	if err != nil {
 		h.respWriter.Error403(w, r, err, nil)
 		return
 	}
@@ -880,7 +883,7 @@ func (h *CAHandlers) SignCSR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cert, err := issuance.SignCSR(r.Context(), h.ca, h.kms, &issuance.CSR{
+	cert, err := issuance.SignCSR(ctx, h.ca, h.kms, &issuance.CSR{
 		PEM:       []byte(req.GetCsrPem()),
 		ValidDays: int(req.GetValidDays()),
 	})
@@ -895,17 +898,18 @@ func (h *CAHandlers) SignCSR(w http.ResponseWriter, r *http.Request) {
 	h.writeIssued(w, r, cert)
 }
 
-// requireSignCSRScope requires that the request carries a platform token
-// granted SignCSRScope.
-func requireSignCSRScope(r *http.Request) error {
+// authorizeSignCSR requires that the request carries a platform token granted
+// SignCSRScope, and answers the request's context bound to the token's tenant,
+// whose KMS key is certified.
+func authorizeSignCSR(r *http.Request) (context.Context, error) {
 	authCtx, ok := iammw.AuthorizedContextFromRequest(r)
 	if !ok {
-		return ErrSignCSRScopeRequired{}
+		return nil, ErrSignCSRScopeRequired{}
 	}
 	if err := authCtx.RequireScope(SignCSRScope); err != nil {
-		return ErrSignCSRScopeRequired{Cause: err}
+		return nil, ErrSignCSRScopeRequired{Cause: err}
 	}
-	return nil
+	return tenantbind.Caller(r.Context(), authCtx.TenantID)
 }
 
 // writeIssued answers a request with the certificate it issued.

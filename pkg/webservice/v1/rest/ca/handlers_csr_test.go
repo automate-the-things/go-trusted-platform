@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -90,7 +91,7 @@ func postSignCSR(t *testing.T, handlers *CAHandlers, req *platformv1.SignCSRRequ
 	httpReq.Header.Set("Content-Type", "application/json")
 	if scopes != nil {
 		httpReq = httpReq.WithContext(iammw.SetAuthorizedContext(httpReq.Context(),
-			&platformtoken.AuthorizedContext{Subject: "admin", Scopes: scopes}))
+			&platformtoken.AuthorizedContext{Subject: "admin", TenantID: "tenant-a", Scopes: scopes}))
 	}
 	rec := httptest.NewRecorder()
 	handlers.SignCSR(rec, httpReq)
@@ -155,6 +156,45 @@ func TestSignCSR_NeedsItsOwnScope(t *testing.T) {
 	}
 }
 
+// The key is looked up in the token's tenant. A token that names no tenant,
+// or a request already bound to another tenant, is refused before the KMS is
+// asked.
+func TestSignCSR_LooksUpInTheTokensTenant(t *testing.T) {
+	key := deviceKey(t)
+	body, err := protojson.Marshal(&platformv1.SignCSRRequest{CsrPem: string(issuancetest.CSR(t, key, "rpi/fleet"))})
+	require.NoError(t, err)
+	cases := []struct {
+		name    string
+		token   string
+		bound   string
+		code    int
+		tenants []string
+	}{
+		{"token of tenant-a", "tenant-a", "", http.StatusCreated, []string{"tenant-a"}},
+		{"token of no tenant", "", "", http.StatusBadRequest, nil},
+		{"request bound to tenant-b", "tenant-a", "tenant-b", http.StatusForbidden, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handlers, writer, signer := csrHandlers(t, key)
+			kms := issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey)
+			handlers.WithKMS(kms)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body))
+			ctx := iammw.SetAuthorizedContext(req.Context(),
+				&platformtoken.AuthorizedContext{Subject: "admin", TenantID: tc.token, Scopes: []string{SignCSRScope}})
+			if tc.bound != "" {
+				ctx = tenantctx.WithTenant(ctx, tc.bound)
+			}
+			handlers.SignCSR(httptest.NewRecorder(), req.WithContext(ctx))
+
+			assert.Equal(t, tc.code, writer.lastStatus)
+			assert.Equal(t, tc.tenants, kms.Tenants(), "tenants looked up in")
+			assert.Equal(t, tc.code == http.StatusCreated, signer.Opts != nil, "reached the CA")
+		})
+	}
+}
+
 func TestSignCSR_Errors(t *testing.T) {
 	key := deviceKey(t)
 	csr := string(issuancetest.CSR(t, key, "rpi/fleet"))
@@ -190,7 +230,7 @@ func TestSignCSR_BodyIsNotJSON(t *testing.T) {
 	handlers, writer, signer := csrHandlers(t, deviceKey(t))
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader([]byte("{")))
 	req = req.WithContext(iammw.SetAuthorizedContext(req.Context(),
-		&platformtoken.AuthorizedContext{Subject: "admin", Scopes: []string{SignCSRScope}}))
+		&platformtoken.AuthorizedContext{Subject: "admin", TenantID: "tenant-a", Scopes: []string{SignCSRScope}}))
 	handlers.SignCSR(httptest.NewRecorder(), req)
 	assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
 	assert.Nil(t, signer.Opts, "reached the CA")
@@ -233,7 +273,7 @@ func TestCARouter_WithKMS(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req = req.WithContext(iammw.SetAuthorizedContext(req.Context(),
-				&platformtoken.AuthorizedContext{Subject: "admin", Scopes: []string{SignCSRScope}}))
+				&platformtoken.AuthorizedContext{Subject: "admin", TenantID: "tenant-a", Scopes: []string{SignCSRScope}}))
 			rec := httptest.NewRecorder()
 			newTestRouter(caRouter).ServeHTTP(rec, req)
 
