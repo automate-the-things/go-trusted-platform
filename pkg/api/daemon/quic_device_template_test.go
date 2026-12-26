@@ -40,7 +40,7 @@ func newQUICDeviceTemplateHandler(t *testing.T) (*QUICServiceHandler, realTempla
 
 func TestQUICDeviceTemplateCreate(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 
 	req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory, quicwire.DeviceSubTemplateCreate,
 		&platformv1.DeviceTemplateCreateRequest{Template: &platformv1.DeviceTemplate{
@@ -61,7 +61,7 @@ func TestQUICDeviceTemplateCreate(t *testing.T) {
 
 func TestQUICDeviceTemplateCreate_Errors(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 
 	t.Run("UnnamedTemplate", func(t *testing.T) {
 		req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory, quicwire.DeviceSubTemplateCreate,
@@ -91,7 +91,7 @@ func TestQUICDeviceTemplateCreate_Errors(t *testing.T) {
 
 func TestQUICDeviceTemplateGetListUpdateDelete(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 	stored := storeTestTemplate(t, svcs, "edge")
 
 	var got platformv1.DeviceTemplateGetResponse

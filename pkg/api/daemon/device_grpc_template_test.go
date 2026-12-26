@@ -175,7 +175,7 @@ func deviceTemplateTransports(t *testing.T, svc platformv1.DeviceServiceServer) 
 
 func TestDeviceGRPCCreateTemplate_Transports(t *testing.T) {
 	svc, svcs := newTemplateDeviceGRPC(t)
-	for name, client := range deviceTemplateTransports(t, svc) {
+	for name, client := range deviceTemplateTransports(t, localOperatorDeviceServer{svc}) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			resp, err := client.CreateTemplate(ctx, &platformv1.DeviceTemplateCreateRequest{
@@ -228,7 +228,7 @@ func TestDeviceGRPCCreateTemplate_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.svc.CreateTemplate(context.Background(), tt.req)
+			_, err := tt.svc.CreateTemplate(localOperatorContext(), tt.req)
 			assert.Equal(t, tt.code, status.Code(err), "error: %v", err)
 		})
 	}

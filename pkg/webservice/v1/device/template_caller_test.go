@@ -180,19 +180,29 @@ func TestTemplateHandler_CreateProfileFromTemplate_BMCOverride(t *testing.T) {
 }
 
 // TestTemplateHandler_CreateTemplate_CallerTenant verifies a template created
-// without a tenant belongs to the caller's, and a named one is kept.
+// without a tenant belongs to the caller's, and that naming another tenant is
+// refused.
 func TestTemplateHandler_CreateTemplate_CallerTenant(t *testing.T) {
 	for name, tt := range map[string]struct{ body, want string }{
 		"no tenant":    {`{"name":"edge","role":"worker"}`, "tenant-a"},
-		"named tenant": {`{"name":"edge","role":"worker","tenant_id":"tenant-b"}`, "tenant-b"},
+		"own tenant":   {`{"name":"edge","role":"worker","tenant_id":"tenant-a"}`, "tenant-a"},
+		"named tenant": {`{"name":"edge","role":"worker","tenant_id":"tenant-b"}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, templates, _ := newServiceTemplateHandler(t)
+			WithTemplateCaller(SessionTemplateCaller("tenant-system", sessionTestPEP{allow: "tenant-b"}))(h)
 			req := httptest.NewRequest(http.MethodPost, "/t", strings.NewReader(tt.body))
 			req = req.WithContext(webiam.SetAuthorizedContext(req.Context(),
 				&platformtoken.AuthorizedContext{Subject: "user-1", TenantID: "tenant-a"}))
 			rec := httptest.NewRecorder()
 			h.CreateTemplate(rec, req)
+			if tt.want == "" {
+				require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				count, err := templates.Count(context.Background())
+				require.NoError(t, err)
+				assert.Zero(t, count, "a refused create stores nothing")
+				return
+			}
 			require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 			var created TemplateResponse

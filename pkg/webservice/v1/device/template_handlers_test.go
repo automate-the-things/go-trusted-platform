@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 )
 
@@ -166,12 +167,18 @@ func (c *captureTemplateService) Save(_ context.Context, template *entities.Devi
 	return nil
 }
 
+// Get answers as a store that holds no template.
+func (c *captureTemplateService) Get(_ context.Context, id uint64) (*entities.DeviceTemplate, error) {
+	return nil, quicbaas.ErrNotFound{EntityType: "DeviceTemplate", ID: id}
+}
+
 func newTestTemplateCreateHandler() (*TemplateHandler, *captureTemplateService) {
 	templateSvc := &captureTemplateService{}
 	handler := &TemplateHandler{
 		logger:          logging.DefaultLogger(),
 		responseWriter:  &mockResponseWriter{},
 		templateService: templateSvc,
+		caller:          anyTenantCaller,
 	}
 	return handler, templateSvc
 }

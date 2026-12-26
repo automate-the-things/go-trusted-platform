@@ -46,7 +46,7 @@ func storeTestTemplate(t *testing.T, svcs realTemplateServices, name string) *en
 
 func TestDeviceGRPCTemplateCRUD_Transports(t *testing.T) {
 	svc, svcs := newTemplateDeviceGRPC(t)
-	for name, client := range deviceTemplateTransports(t, svc) {
+	for name, client := range deviceTemplateTransports(t, localOperatorDeviceServer{svc}) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			stored := storeTestTemplate(t, svcs, "edge-"+name)

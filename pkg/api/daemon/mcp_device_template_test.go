@@ -58,7 +58,7 @@ func toolResultID(t *testing.T, result interface{}) uint64 {
 
 func TestMCPDeviceTemplateCreate(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 
 	result, err := registry.ExecuteTool(ctx, "device_template_create", map[string]interface{}{
 		"tenant_id": "tenant-1",
@@ -79,7 +79,7 @@ func TestMCPDeviceTemplateCreate(t *testing.T) {
 }
 
 func TestMCPDeviceTemplateCreate_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := localOperatorContext()
 
 	t.Run("NoTemplateService", func(t *testing.T) {
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{})
@@ -92,8 +92,8 @@ func TestMCPDeviceTemplateCreate_Errors(t *testing.T) {
 		svcs := newRealTemplateServices(t)
 		provider := NewMCPServiceProvider(&MCPServiceProviderConfig{DeviceTemplateService: svcs.templates})
 		_, err := provider.DeviceTemplateCreate(ctx, &entities.DeviceTemplate{Role: entities.DeviceRoleEdge})
-		var nameRequired device.ErrTemplateNameRequired
-		require.ErrorAs(t, err, &nameRequired)
+		require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+		assert.ErrorContains(t, err, device.ErrTemplateNameRequired{}.Error())
 		count, err := svcs.templates.Count(ctx)
 		require.NoError(t, err)
 		assert.Zero(t, count)
@@ -169,7 +169,7 @@ func TestMCPDeviceTemplate_StoreCannotAnswer(t *testing.T) {
 
 func TestMCPDeviceTemplateGetListUpdateDelete(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 	stored := storeTestTemplate(t, svcs, "edge")
 	id := strconv.FormatUint(stored.ID, 10)
 

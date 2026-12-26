@@ -57,7 +57,8 @@ func newSeededTemplateMux(t *testing.T) *mux.Router {
 	m := mux.NewRouter()
 	deviceRouter, err := NewDeviceRouter(&MockMTLSMiddleware{}, nil,
 		wsdevice.NewCRUDHandler(logger, writer, nil, profiles),
-		wsdevice.NewTemplateHandler(logger, writer, templates, profiles, nil), nil, nil)
+		wsdevice.NewTemplateHandler(logger, writer, templates, profiles, nil,
+			wsdevice.WithTemplateCaller(func(context.Context, string) error { return nil })), nil, nil)
 	require.NoError(t, err)
 	deviceRouter.RegisterRoutes(m)
 	restdevice.NewDeviceRouter(logger, writer, templates, profiles).RegisterRoutes(m)

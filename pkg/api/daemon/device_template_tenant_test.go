@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"slices"
 	"testing"
 
@@ -123,22 +124,43 @@ func storeTenantTemplate(t *testing.T, tenantID string) realTemplateServices {
 	return svcs
 }
 
-// localOperatorContext is the context of the daemon's own account on the Unix
+// asLocalOperator makes ctx the context of the daemon's own account on the Unix
 // socket: a caller without a token whom the peer credentials admit.
-func localOperatorContext() context.Context {
-	return peercred.ContextWithUnixCredentials(context.Background(),
-		peercred.UnixCredentials{UID: uint32(os.Geteuid())})
+func asLocalOperator(ctx context.Context) context.Context {
+	return peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{UID: uint32(os.Geteuid())})
 }
 
-// localOperatorDeviceServer serves every request as the local operator, whose
-// peer credentials the daemon's listener binds.
+// localOperatorContext is a new context of the local operator.
+func localOperatorContext() context.Context { return asLocalOperator(context.Background()) }
+
+// localOperatorDeviceServer serves every template request as the local
+// operator, whose peer credentials the daemon's listener binds.
 type localOperatorDeviceServer struct {
 	platformv1.DeviceServiceServer
 }
 
+func (s localOperatorDeviceServer) CreateTemplate(ctx context.Context, req *platformv1.DeviceTemplateCreateRequest) (*platformv1.DeviceTemplateCreateResponse, error) {
+	return s.DeviceServiceServer.CreateTemplate(asLocalOperator(ctx), req)
+}
+
+func (s localOperatorDeviceServer) GetTemplate(ctx context.Context, req *platformv1.DeviceTemplateGetRequest) (*platformv1.DeviceTemplateGetResponse, error) {
+	return s.DeviceServiceServer.GetTemplate(asLocalOperator(ctx), req)
+}
+
+func (s localOperatorDeviceServer) ListTemplates(ctx context.Context, req *platformv1.DeviceTemplateListRequest) (*platformv1.DeviceTemplateListResponse, error) {
+	return s.DeviceServiceServer.ListTemplates(asLocalOperator(ctx), req)
+}
+
+func (s localOperatorDeviceServer) UpdateTemplate(ctx context.Context, req *platformv1.DeviceTemplateUpdateRequest) (*platformv1.DeviceTemplateUpdateResponse, error) {
+	return s.DeviceServiceServer.UpdateTemplate(asLocalOperator(ctx), req)
+}
+
+func (s localOperatorDeviceServer) DeleteTemplate(ctx context.Context, req *platformv1.DeviceTemplateDeleteRequest) (*platformv1.DeviceTemplateDeleteResponse, error) {
+	return s.DeviceServiceServer.DeleteTemplate(asLocalOperator(ctx), req)
+}
+
 func (s localOperatorDeviceServer) CreateProfileFromTemplate(ctx context.Context, req *platformv1.CreateProfileFromTemplateRequest) (*platformv1.CreateProfileResponse, error) {
-	return s.DeviceServiceServer.CreateProfileFromTemplate(
-		peercred.ContextWithUnixCredentials(ctx, peercred.UnixCredentials{UID: uint32(os.Geteuid())}), req)
+	return s.DeviceServiceServer.CreateProfileFromTemplate(asLocalOperator(ctx), req)
 }
 
 func (c templateTenantCase) request() *platformv1.CreateProfileFromTemplateRequest {
@@ -267,18 +289,20 @@ func TestCreateProfileFromTemplate_LocalToken_QUIC(t *testing.T) {
 }
 
 // TestCreateTemplate_CallerTenant verifies every daemon transport stores a
-// template that names no tenant under the caller's, and keeps a named one.
+// template that names no tenant under the caller's, and refuses one that names
+// another tenant.
 func TestCreateTemplate_CallerTenant(t *testing.T) {
 	grant := templateTenantCase{callerTenant: templateTestTenant}.grant()
-	creates := map[string]func(t *testing.T, svcs realTemplateServices, tenantID string){
-		"gRPC": func(t *testing.T, svcs realTemplateServices, tenantID string) {
+	statuses := map[codes.Code]byte{codes.OK: quicwire.StatusOK, codes.PermissionDenied: quicwire.StatusPermissionDenied}
+	creates := map[string]func(t *testing.T, svcs realTemplateServices, tenantID string, want codes.Code){
+		"gRPC": func(t *testing.T, svcs realTemplateServices, tenantID string, want codes.Code) {
 			svc := NewDeviceGRPCService(nil, svcs.profiles, logging.DefaultLogger().Slog(), WithDeviceTemplateService(svcs.templates))
 			ctx := grpcapi.ContextWithAuthorizedContext(grpcapi.ContextWithToken(context.Background(), "tok"), grant)
 			_, err := svc.CreateTemplate(ctx, &platformv1.DeviceTemplateCreateRequest{
 				Template: &platformv1.DeviceTemplate{Id: templateTestID, Name: "edge", TenantId: tenantID}})
-			require.NoError(t, err)
+			require.Equal(t, want, status.Code(err), "%v", err)
 		},
-		"QUIC": func(t *testing.T, svcs realTemplateServices, tenantID string) {
+		"QUIC": func(t *testing.T, svcs realTemplateServices, tenantID string, want codes.Code) {
 			handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICDeviceService(newMockDeviceService()),
 				WithQUICDeviceProfileService(svcs.profiles), WithQUICDeviceTemplateService(svcs.templates))
 			ctx := quic.ContextWithAuthorizedContext(quic.ContextWithToken(context.Background(), "tok"), grant)
@@ -287,24 +311,32 @@ func TestCreateTemplate_CallerTenant(t *testing.T) {
 					Template: &platformv1.DeviceTemplate{Id: templateTestID, Name: "edge", TenantId: tenantID}})
 			resp, handled := handler.handleDeviceProfileCategorySub(ctx, req)
 			require.True(t, handled)
-			require.Equal(t, quicwire.StatusOK, resp.Status, "%s", resp.Payload)
+			require.Equal(t, statuses[want], resp.Status, "%s", resp.Payload)
 		},
-		"MCP": func(t *testing.T, svcs realTemplateServices, tenantID string) {
+		"MCP": func(t *testing.T, svcs realTemplateServices, tenantID string, want codes.Code) {
 			provider := NewMCPServiceProvider(&MCPServiceProviderConfig{DeviceTemplateService: svcs.templates})
 			ctx := mcp.ContextWithAuthorizedContext(mcp.ContextWithToken(context.Background(), "tok"), grant)
 			_, err := provider.DeviceTemplateCreate(ctx,
 				&entities.DeviceTemplate{ID: templateTestID, Name: "edge", TenantID: tenantID})
-			require.NoError(t, err)
+			require.Equal(t, want, status.Code(err), "%v", err)
 		},
 	}
 	for transport, create := range creates {
-		for named, want := range map[string]string{"": templateTestTenant, templateTestOtherTenant: templateTestOtherTenant} {
-			t.Run(transport+"/"+want, func(t *testing.T) {
+		for named, want := range map[string]codes.Code{
+			"": codes.OK, templateTestTenant: codes.OK, templateTestOtherTenant: codes.PermissionDenied,
+		} {
+			t.Run(transport+"/names "+strconv.Quote(named), func(t *testing.T) {
 				svcs := newRealTemplateServices(t)
-				create(t, svcs, named)
+				create(t, svcs, named, want)
+				if want != codes.OK {
+					count, err := svcs.templates.Count(context.Background())
+					require.NoError(t, err)
+					assert.Zero(t, count, "a refused create stores nothing")
+					return
+				}
 				stored, err := svcs.templates.Get(context.Background(), templateTestID)
 				require.NoError(t, err)
-				assert.Equal(t, want, stored.TenantID)
+				assert.Equal(t, templateTestTenant, stored.TenantID)
 			})
 		}
 	}
