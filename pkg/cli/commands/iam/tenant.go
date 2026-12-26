@@ -409,14 +409,14 @@ func runTenantDelete(flags *cli.CommonFlags, tenantID string) error {
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Tenant %s deleted successfully", tenantID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete tenant %s", tenantID))
+			printer.PrintError(fmt.Sprintf("Failed to delete tenant %s: %s", tenantID, refusalReason(status)))
 		}
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
 
-	return checkStatus("failed to delete tenant", status)
+	return checkStatus(flags.OutputFormat, "failed to delete tenant", status)
 }
 
 // printTenantDetails prints tenant details in a formatted way
