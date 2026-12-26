@@ -3379,6 +3379,11 @@ fmt-check:
 	fi
 	@echo "$(GREEN)✓ All files are properly formatted$(RESET)"
 
+.PHONY: check-proto-breaking
+## check-proto-breaking: Fail on a breaking change of the gRPC API since HEAD^1 (or PROTO_BREAKING_BASE) that does not raise WireVersion by one
+check-proto-breaking: $(BUF)
+	@BUF=$(abspath $(BUF)) bash scripts/check-proto-breaking.sh
+
 .PHONY: check-go-build-tags
 ## check-go-build-tags: Fail if a target ci-template calls drops GO_BUILD_TAGS (#960)
 #
