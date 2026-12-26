@@ -176,6 +176,11 @@ const (
 	tlsHandshakeTimeout = 10 * time.Second
 )
 
+// tcpDialer returns the dialer of every connection of a TLS 1.3 transport.
+func tcpDialer() *net.Dialer {
+	return &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}
+}
+
 // DialTLS13 returns a DialTLSContext function that offers TLS 1.3 only
 // and turns a refused version into ErrTLS13Required for the dialled
 // address. A peer that does not answer fails the dial after the timeouts of
@@ -186,7 +191,7 @@ func DialTLS13(cfg *tls.Config) func(ctx context.Context, network, addr string) 
 
 func dialTLS13(cfg *tls.Config, handshakeTimeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	cfg = TLS13Only(cfg)
-	dialer := &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}
+	dialer := tcpDialer()
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		raw, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
@@ -222,7 +227,7 @@ func NewTLS13Transport(cfg *tls.Config) *http.Transport {
 	cfg = TLS13Only(cfg)
 	return &http.Transport{
 		TLSClientConfig:     cfg,
-		DialContext:         (&net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}).DialContext,
+		DialContext:         tcpDialer().DialContext,
 		DialTLSContext:      DialTLS13(cfg),
 		TLSHandshakeTimeout: tlsHandshakeTimeout,
 	}
