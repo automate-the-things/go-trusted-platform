@@ -7,10 +7,17 @@ package secretvalue
 
 import (
 	"crypto/subtle"
+	"fmt"
+	"strings"
 
 	sdksecret "github.com/jeremyhahn/go-quicbaas/sdk/go/secret"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
+
+// ErrUnresolvedReference is returned for a value that still holds the
+// reference it was configured with. It does not name the reference, which may
+// carry the secret itself (literal://).
+var ErrUnresolvedReference = fmt.Errorf("secret value was never resolved: %w", sdksecret.ErrUnresolvedSecretURI)
 
 // SecretValue is a resolved secret sealed in its own enclave.
 type SecretValue = sdksecret.SecretValue
@@ -30,7 +37,9 @@ func NewLiteral(value []byte) (*SecretValue, error) {
 // its plaintext only there. A resolved value always carries a Strategy, so an
 // empty enclave with a Strategy set is a genuine empty password and Raw (the
 // reference it was resolved from) is not used. Only a never-resolved value
-// (no Strategy, straight off a config decode) treats Raw as the plaintext.
+// (no Strategy, straight off a config decode) treats Raw as the plaintext. A
+// never-resolved value whose Raw is a reference (credential://, kms://) is
+// ErrUnresolvedReference: the reference text is never used as the password.
 func Password(sv *SecretValue) (xkmssdk.Password, error) {
 	if sv == nil {
 		return nil, nil
@@ -55,7 +64,27 @@ func Password(sv *SecretValue) (xkmssdk.Password, error) {
 	if sv.Strategy != "" || sv.Raw == "" {
 		return nil, nil
 	}
+	if isReference(sv.Raw) {
+		return nil, ErrUnresolvedReference
+	}
 	return xkmssdk.NewPasswordFromString(sv.Raw)
+}
+
+// isReference reports whether raw has the form of a secret reference: a URI
+// scheme (RFC 3986) followed by "://".
+func isReference(raw string) bool {
+	scheme, _, found := strings.Cut(raw, "://")
+	if !found || scheme == "" {
+		return false
+	}
+	for i, c := range scheme {
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		other := c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'
+		if !letter && (i == 0 || !other) {
+			return false
+		}
+	}
+	return true
 }
 
 // Empty reports whether sv carries no secret, by the rule of Password: a
@@ -71,6 +100,9 @@ func Empty(sv *SecretValue) (bool, error) {
 		return nil
 	}); err != nil {
 		return false, err
+	}
+	if empty && sv.Strategy == "" && isReference(sv.Raw) {
+		return false, ErrUnresolvedReference
 	}
 	return empty && (sv.Strategy != "" || sv.Raw == ""), nil
 }

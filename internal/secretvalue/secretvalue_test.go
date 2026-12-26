@@ -1,6 +1,7 @@
 package secretvalue
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -111,5 +112,29 @@ func TestPassword(t *testing.T) {
 	pw, err = Password(empty)
 	if err != nil || pw != nil {
 		t.Fatalf("Password(resolved empty) = %v, %v; want nil, nil", pw, err)
+	}
+}
+
+// A reference that was never resolved is an error of both Password and Empty,
+// never the password; a plaintext that only contains "://" is still one.
+func TestUnresolvedReference(t *testing.T) {
+	for _, raw := range []string{"kms://alias/owner", "credential://owner", "literal://s3cret"} {
+		v := &SecretValue{Raw: raw}
+		pw, err := Password(v)
+		if !errors.Is(err, ErrUnresolvedReference) || pw != nil {
+			t.Fatalf("Password(%q) = %v, %v; want ErrUnresolvedReference", raw, pw, err)
+		}
+		if strings.Contains(err.Error(), raw) {
+			t.Fatalf("the error carries the reference: %v", err)
+		}
+		if empty, err := Empty(v); !errors.Is(err, ErrUnresolvedReference) || empty {
+			t.Fatalf("Empty(%q) = %v, %v; want false and ErrUnresolvedReference", raw, empty, err)
+		}
+	}
+	for _, raw := range []string{"://x", "1a://x", "p@ss://x"} {
+		pw, err := Password(&SecretValue{Raw: raw})
+		if err != nil || pw == nil || string(pw.Bytes()) != raw {
+			t.Fatalf("Password(%q) = %v, %v; want the plaintext", raw, pw, err)
+		}
 	}
 }
