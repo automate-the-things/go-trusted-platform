@@ -297,6 +297,35 @@ func TestAppOutcome_Row4_StoreUnreachable(t *testing.T) {
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), name)
 		assert.Equal(t, response.NewServiceUnavailableResponse("iam", appBackendUnavailableText), body, name)
 	}
+	// An Unavailable that carries the SERVICE_NOT_CONFIGURED reason and
+	// domain with no service in its metadata keeps the reason, direct and
+	// SDK-wrapped: it is never read as a transient outage.
+	unnamed, err := status.New(codes.Unavailable, "not configured").WithDetails(&errdetails.ErrorInfo{
+		Reason: response.ReasonServiceNotConfigured,
+		Domain: response.ErrorInfoDomain,
+	})
+	require.NoError(t, err)
+	unnamedWrapped := &sdkerrors.QBError{Code: sdkerrors.CodeUnavailable, Op: "iam.app", Message: "iam down", Err: unnamed.Err()}
+	for causeName, cause := range map[string]error{"direct": unnamed.Err(), "sdk wrapped": unnamedWrapped} {
+		unnamedCases := map[string]*outcomeApps{
+			"list": {pages: []outcomePage{{err: cause}}},
+			"get":  {pages: listing(ownC1), getErr: cause},
+		}
+		for _, route := range mutationRoutes {
+			unnamedCases[route] = &outcomeApps{pages: listing(ownC1), mutErr: cause}
+		}
+		for name, apps := range unnamedCases {
+			route := name
+			if route == "list" {
+				route = "get"
+			}
+			rec := serveApp(t, route, "c1", apps)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s", causeName, name)
+			var body response.ServiceUnavailableResponse
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s %s", causeName, name)
+			assert.Equal(t, response.NewServiceUnavailableResponse("", appBackendUnavailableText), body, "%s %s", causeName, name)
+		}
+	}
 }
 
 // TestAppOutcome_Rows5And6_ListFailed: any other explicit code on the list
