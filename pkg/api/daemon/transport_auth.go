@@ -452,6 +452,8 @@ func newServerTLSConfig(config *Config, transport string, cert tls.Certificate) 
 	if clientCAPool != nil {
 		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
 		tlsConfig.ClientCAs = clientCAPool
+		// A listener that checks client certificates resumes no session.
+		tlsConfig.SessionTicketsDisabled = true
 	}
 	return tlsConfig, nil
 }
