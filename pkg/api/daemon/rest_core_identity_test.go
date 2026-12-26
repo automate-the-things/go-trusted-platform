@@ -17,6 +17,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -35,7 +36,8 @@ import (
 // embedded in-memory QuicBaaS service and an overlay, and checks the sources
 // TestNew_MountsRESTCoreGroups cannot set: KMS, Overlay and IAM each mount a
 // route that is gone when New passes the source as nil, a nil IAMPEP makes
-// New fail, and IAMTokens is the instance the other transports use.
+// New fail, and the mounted verify route answers from IAMTokens, the instance
+// the other transports use.
 func TestNew_MountsIdentityKMSAndOverlayGroups(t *testing.T) {
 	a := &app.App{
 		Logger:         logging.DefaultLogger(),
@@ -65,6 +67,15 @@ func TestNew_MountsIdentityKMSAndOverlayGroups(t *testing.T) {
 	config.EnableMTLS = true
 	config.MTLSClientCAPool = newGatePKI(t).pool
 	config.PlatformTenantID = iamRESTSystemTenant
+	key := newPTIssuerKey(t)
+	config.PlatformToken = PlatformTokenConfig{
+		Enabled:     true,
+		Issuer:      testPTIssuer,
+		JWKSURL:     key.jwksHandler(t).URL,
+		Audience:    testPTAudience,
+		AllowBearer: true,
+		AuthzMode:   "offline",
+	}
 	d, err := New(config)
 	require.NoError(t, err, "New fails here when it passes IAM without IAMPEP")
 	t.Cleanup(func() {
@@ -93,4 +104,15 @@ func TestNew_MountsIdentityKMSAndOverlayGroups(t *testing.T) {
 		"REST must verify tokens with the service the other transports use")
 	assert.NotNil(t, d.concreteRestServer.authFactorUsers,
 		"New does not pass AuthFactorUsers, so certificate issuance refuses every request")
+
+	// SetIAMHandlers reads the token service once, so the pointer above does
+	// not show that the mounted route has a verifier: ask the route.
+	caller := key.sign(t, "reader", iamRESTTenantA, []string{"iam:read"})
+	subject := key.sign(t, "svc-a", iamRESTTenantA, []string{"dns:read"})
+	recorder := postVerify(d.concreteRestServer, caller, `{"token":"`+subject+`"}`)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	got := decodeVerify(t, recorder)
+	assert.True(t, got.Valid, "the shared verifier must accept a token its issuer signed: %s", got.Reason)
+	assert.Equal(t, "svc-a", got.Subject)
+	assert.Equal(t, iamRESTTenantA, got.TenantID)
 }

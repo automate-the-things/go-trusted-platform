@@ -127,8 +127,9 @@ func (d *QRDBGenericDAO[E]) classifyGetError(ctx context.Context, id uint64, sto
 // exact re-reads entities an index query answered, through Get, so that
 // they decode with datastore.DecodeEntity: the SDK's decoder reads numbers in
 // any-typed fields as float64 and rounds integers above 2^53. An entity
-// deleted since the query is dropped.
-func (d *QRDBGenericDAO[E]) exact(ctx context.Context, found []E) ([]E, error) {
+// deleted since the query is dropped, and so is one that keep, the query's
+// predicate, refuses: it was updated since and no longer is an answer.
+func (d *QRDBGenericDAO[E]) exact(ctx context.Context, found []E, keep func(E) bool) ([]E, error) {
 	out := make([]E, 0, len(found))
 	for _, entity := range found {
 		got, err := d.Get(ctx, entity.EntityID())
@@ -139,7 +140,9 @@ func (d *QRDBGenericDAO[E]) exact(ctx context.Context, found []E) ([]E, error) {
 			}
 			return nil, err
 		}
-		out = append(out, got)
+		if keep(got) {
+			out = append(out, got)
+		}
 	}
 	return out, nil
 }

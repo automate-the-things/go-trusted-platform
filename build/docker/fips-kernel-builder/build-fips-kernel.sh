@@ -269,7 +269,9 @@ fi
 # Build kernel
 log "Building FIPS kernel (this may take 15-30 minutes)..."
 log "Using $(nproc) CPU cores"
-# Write build log to /output so it persists after container exits
+# The build log goes beside the artifacts. Its directory must exist first: a
+# tee that cannot open the log fails the pipeline after a good build.
+mkdir -p "${OUTPUT_DIR}"
 BUILD_LOG="${OUTPUT_DIR}/kernel-build.log"
 if ! make -j$(nproc) bzImage modules 2>&1 | tee "${BUILD_LOG}"; then
     echo ""
@@ -285,9 +287,6 @@ fi
 # Get kernel version string
 KVER=$(make -s kernelversion)
 log "Built kernel version: ${KVER}"
-
-# Prepare output
-mkdir -p "${OUTPUT_DIR}"
 
 # Copy kernel image
 log "Copying kernel image..."
