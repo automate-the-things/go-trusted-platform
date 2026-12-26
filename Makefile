@@ -3621,6 +3621,11 @@ GOVULN_ALLOW := GO-2026-4736
 # verdict is already known and it is not run. Only an imported ID outside the
 # allowlist runs the symbol scan, which decides as before whether the code calls
 # it; if that scan cannot complete, the target fails.
+#
+# A module that only pins a tool (build/tools-src/*) has no package for ./... to
+# match, which govulncheck refuses, so there both steps scan the pattern `tool`,
+# the packages its go.mod names. When go list fails, ./... stays and
+# govulncheck reports the error.
 .PHONY: vuln
 ## vuln: Run vulnerability scan with govulncheck (allowlist: GOVULN_ALLOW)
 vuln:
@@ -3636,7 +3641,13 @@ vuln:
 			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
 			exit 1; \
 		fi; \
-		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
+		PATTERN=./...; \
+		if PKGS=$$(cd "$$1" && go list $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>/dev/null) && [ -z "$$PKGS" ] && \
+			TOOLS=$$(cd "$$1" && go list tool 2>/dev/null) && [ -n "$$TOOLS" ]; then \
+			PATTERN=tool; \
+			echo "$(CYAN)  $$1 has no package of its own; scanning the pattern tool: $$(echo $$TOOLS)$(RESET)"; \
+		fi; \
+		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) $$PATTERN 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
 			echo "$(RED)✗ govulncheck -scan $$2 could not complete in $$1 (exit $$STATUS)$(RESET)"; \
