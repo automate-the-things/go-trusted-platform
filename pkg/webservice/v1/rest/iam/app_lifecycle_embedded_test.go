@@ -44,7 +44,6 @@ func quicbaasSDKVersion(t *testing.T) string {
 	return ""
 }
 
-
 // embeddedAppAuth answers the embedded QuicBaaS's own OAuth2 application
 // manager and store: the server side that authenticates a client by its
 // credentials (ValidateClientCredentials) and keeps the hash of its secret.
