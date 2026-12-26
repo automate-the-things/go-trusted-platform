@@ -150,6 +150,11 @@ type mockFIDO2Client struct{ mock.Mock }
 
 var _ quicbaassdk.FIDO2Client = (*mockFIDO2Client)(nil)
 
+// BeginAddCredential is not exercised by these handler tests.
+func (m *mockFIDO2Client) BeginAddCredential(context.Context) (*quicbaassdk.FIDO2BeginRegistrationResponse, error) {
+	return nil, nil
+}
+
 func (m *mockFIDO2Client) BeginRegistration(ctx context.Context, req *quicbaassdk.FIDO2BeginRegistrationRequest) (*quicbaassdk.FIDO2BeginRegistrationResponse, error) {
 	args := m.Called(ctx, req)
 	if args.Get(0) == nil {

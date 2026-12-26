@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -178,6 +179,62 @@ func emptyScalar(n *yaml.Node) bool {
 		return true
 	}
 	return n.Kind == yaml.ScalarNode && (n.ShortTag() == "!!null" || strings.TrimSpace(n.Value) == "")
+}
+
+// sdkPolicySpecYAML is the spec_yaml the IAM SDK stores for a REST policy
+// document. The pinned go-quicbaas decodes spec_yaml strictly as a
+// PolicySpec (subjects, variables, rules), so a document that wraps it
+// in a top-level `spec` mapping (with apiVersion, kind or metadata
+// beside it) is sent as its `spec` mapping alone; a bare PolicySpec, an
+// empty document or one without a `spec` mapping is sent unchanged,
+// except that a rule effect in another case is sent lowercased.
+func sdkPolicySpecYAML(specYAML string) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(specYAML), &doc); err != nil {
+		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml is not a YAML policy document: " + err.Error()}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return []byte(specYAML), nil
+	}
+	spec, wrapped := doc.Content[0], false
+	if v := mappingValue(spec, "spec"); v != nil && v.Kind == yaml.MappingNode {
+		spec, wrapped = v, true
+	}
+	// The SDK takes only lowercase effects; the rules' effects were
+	// already checked (case-insensitively) by parsePolicyRulesFromYAML.
+	changed := false
+	if rules := mappingValue(spec, "rules"); rules != nil && rules.Kind == yaml.SequenceNode {
+		for _, rule := range rules.Content {
+			if rule.Kind != yaml.MappingNode {
+				continue
+			}
+			effect := mappingValue(rule, "effect")
+			if effect == nil || effect.Kind != yaml.ScalarNode {
+				continue
+			}
+			if lower := strings.ToLower(effect.Value); lower != effect.Value && (lower == "allow" || lower == "deny") {
+				effect.Value, changed = lower, true
+			}
+		}
+	}
+	if !wrapped && !changed {
+		return []byte(specYAML), nil
+	}
+	out, err := yaml.Marshal(spec)
+	if err != nil {
+		return nil, ErrInvalidPolicySpec{Reason: "spec_yaml spec cannot be re-encoded: " + err.Error()}
+	}
+	return out, nil
+}
+
+// mappingValue is the value node of key in a YAML mapping node, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // parsePolicyRulesFromYAML extracts the rules slice from the canonical
@@ -479,40 +536,41 @@ func (a *QuicBaaSIAMAdapter) RevokeRole(ctx context.Context, tenantID, userID, r
 }
 
 // -----------------------------------------------------------------------------
-// Group operations.
+// Group operations: the go-quicbaas v0.16.2 IAM SDK has no groups, so every
+// call answers ErrGroupsNotSupported (an SDK unimplemented error).
 // -----------------------------------------------------------------------------
 
-func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
-	return a.client.Group().Create(ctx, tenantID, req)
+func (a *QuicBaaSIAMAdapter) CreateGroup(ctx context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error) {
+	return nil, groupsNotSupported("CreateGroup")
 }
 
-func (a *QuicBaaSIAMAdapter) GetGroup(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
-	return a.client.Group().Get(ctx, tenantID, groupID)
+func (a *QuicBaaSIAMAdapter) GetGroup(ctx context.Context, tenantID, groupID string) (*iamGroup, error) {
+	return nil, groupsNotSupported("GetGroup")
 }
 
-func (a *QuicBaaSIAMAdapter) ListGroups(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
-	return a.client.Group().List(ctx, tenantID, req)
+func (a *QuicBaaSIAMAdapter) ListGroups(ctx context.Context, tenantID string, req *listGroupsRequest) (*listGroupsResponse, error) {
+	return nil, groupsNotSupported("ListGroups")
 }
 
-func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
-	return a.client.Group().Update(ctx, tenantID, groupID, req)
+func (a *QuicBaaSIAMAdapter) UpdateGroup(ctx context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error) {
+	return nil, groupsNotSupported("UpdateGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) DeleteGroup(ctx context.Context, tenantID, groupID string) error {
-	return a.client.Group().Delete(ctx, tenantID, groupID)
+	return groupsNotSupported("DeleteGroup")
 }
 
 func (a *QuicBaaSIAMAdapter) AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
-	return a.client.Group().AddMember(ctx, tenantID, groupID, userID)
+	return groupsNotSupported("AddGroupMember")
 }
 
 func (a *QuicBaaSIAMAdapter) RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
-	return a.client.Group().RemoveMember(ctx, tenantID, groupID, userID)
+	return groupsNotSupported("RemoveGroupMember")
 }
 
-// ListGroupMembers answers the members of the group.
-func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
-	return a.client.Group().ListMembers(ctx, tenantID, groupID)
+// ListGroupMembers answers ErrGroupsNotSupported.
+func (a *QuicBaaSIAMAdapter) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error) {
+	return nil, groupsNotSupported("ListGroupMembers")
 }
 
 // -----------------------------------------------------------------------------
@@ -650,6 +708,12 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 	if err != nil {
 		return nil, err
 	}
+	if sdkReq.SpecYAML, err = sdkPolicySpecYAML(req.SpecYAML); err != nil {
+		return nil, err
+	}
+	if policyYAMLNamesGroup(sdkReq.SpecYAML) {
+		return nil, groupsNotSupported("CreatePolicy")
+	}
 	if len(rules) > 0 {
 		sdkReq.Rules = rules
 	} else {
@@ -659,7 +723,7 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 			Actions: []iamsdk.ActionMatcher{{Pattern: "*"}},
 		}}
 	}
-	p, err := a.client.Policy().Create(ctx, tenantID, sdkReq)
+	p, err := a.client.Policy().Create(iamTenantContext(ctx, tenantID), tenantID, sdkReq)
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +731,7 @@ func (a *QuicBaaSIAMAdapter) CreatePolicy(ctx context.Context, tenantID string, 
 }
 
 func (a *QuicBaaSIAMAdapter) GetPolicy(ctx context.Context, tenantID, policyName string) (*PolicyResponse, error) {
-	p, err := a.client.Policy().Get(ctx, tenantID, policyName)
+	p, err := a.client.Policy().Get(iamTenantContext(ctx, tenantID), tenantID, policyName)
 	if err != nil {
 		return nil, err
 	}
@@ -685,7 +749,7 @@ func (a *QuicBaaSIAMAdapter) ListPolicies(ctx context.Context, tenantID string, 
 	seen := map[string]bool{}
 	sdkReq := &iamsdk.ListPoliciesRequest{}
 	for {
-		resp, err := a.client.Policy().List(ctx, tenantID, sdkReq)
+		resp, err := a.client.Policy().List(iamTenantContext(ctx, tenantID), tenantID, sdkReq)
 		if err != nil {
 			return nil, err
 		}
@@ -729,6 +793,9 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 	// callers fall through to the create+delete path or use the partial
 	// pointer-field updates the SDK does support.
 	if req.SpecYAML != "" {
+		if spec, err := sdkPolicySpecYAML(req.SpecYAML); err == nil && policyYAMLNamesGroup(spec) {
+			return nil, groupsNotSupported("UpdatePolicy")
+		}
 		return nil, errors.New("update via spec_yaml not supported by IAM SDK; delete and re-create instead")
 	}
 	// Only the fields the request names are sent: a field it leaves out
@@ -742,7 +809,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 		prio := int(req.Priority)
 		sdkReq.Priority = &prio
 	}
-	p, err := a.client.Policy().Update(ctx, tenantID, policyName, sdkReq)
+	p, err := a.client.Policy().Update(iamTenantContext(ctx, tenantID), tenantID, policyName, sdkReq)
 	if err != nil {
 		a.noteUnsupported(opUpdatePolicy, err)
 		// The pinned embedded transport does not dispatch policy update:
@@ -760,7 +827,7 @@ func (a *QuicBaaSIAMAdapter) UpdatePolicy(ctx context.Context, tenantID, policyN
 }
 
 func (a *QuicBaaSIAMAdapter) DeletePolicy(ctx context.Context, tenantID, policyName string) error {
-	return a.client.Policy().Delete(ctx, tenantID, policyName)
+	return a.client.Policy().Delete(iamTenantContext(ctx, tenantID), tenantID, policyName)
 }
 
 func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specYAML string) (*ValidatePolicyResponse, error) {
@@ -772,7 +839,7 @@ func (a *QuicBaaSIAMAdapter) ValidatePolicy(ctx context.Context, tenantID, specY
 		TenantID: tenantID,
 		SpecYAML: []byte(specYAML),
 	}
-	resp, err := a.client.Policy().Validate(ctx, tenantID, policy)
+	resp, err := a.client.Policy().Validate(iamTenantContext(ctx, tenantID), tenantID, policy)
 	if err != nil {
 		a.noteUnsupported(opValidatePolicy, err)
 		// The pinned embedded transport does not dispatch validation:
@@ -819,7 +886,7 @@ func (a *QuicBaaSIAMAdapter) TestPolicy(ctx context.Context, tenantID string, re
 			Context:  contextMap,
 		}},
 	}
-	resp, err := a.client.Policy().Test(ctx, tenantID, sdkReq)
+	resp, err := a.client.Policy().Test(iamTenantContext(ctx, tenantID), tenantID, sdkReq)
 	if err != nil {
 		a.noteUnsupported(opTestPolicy, err)
 		return nil, err
@@ -859,16 +926,71 @@ func testPolicyResponseFromSDK(resp *iamsdk.TestPolicyResponse) (*TestPolicyResp
 // Application operations.
 // -----------------------------------------------------------------------------
 
-// RegisterApp registers the app upstream and refuses the result when the
-// backend lost the one-time client secret or the requested resource prefix
-// (the pinned embedded converter drops both). Such an app is unusable, so it
-// is deleted and the call answers codes.Unimplemented (HTTP 501): refused,
-// never emulated.
+// iamTenantContext binds tenantID as the tenant an app or policy call acts
+// for. go-quicbaas v0.16.2 refuses a system-bound caller naming another
+// tenant on the IAM app routes (tenantctx.Target), and the embedded transport
+// binds the system tenant when the context carries none. Its policy routes
+// store and evaluate a policy for the bound tenant: unbound, a created policy
+// never reaches the tenant's decisions and a test is decided without it. The REST route has
+// already confined tenantID to the caller (RequireOwnTenant or the verified
+// session), so the call is bound to it. A context already bound to another
+// non-system tenant is left as it is, so the SDK still refuses it.
+func iamTenantContext(ctx context.Context, tenantID string) context.Context {
+	if bound, ok := tenantctx.Lookup(ctx); ok && bound != tenantID && !tenantctx.IsSystem(bound) {
+		return ctx
+	}
+	return tenantctx.WithTenant(ctx, tenantID)
+}
+
+// RegisterApp registers the app upstream for tenantID and answers it with
+// the requested resource prefix stored and its one-time client secret.
 func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
-	// The pinned embedded converter drops ClientSecret and ResourcePrefix.
-	// The created app is returned as the upstream gave it and never deleted;
-	// UPSTREAM go-quicbaas (sdkAppFromInternal) must copy both fields.
-	return a.client.App().Register(ctx, tenantID, req)
+	bound := iamTenantContext(ctx, tenantID)
+	app, err := a.client.App().Register(bound, tenantID, req)
+	if err != nil || app == nil || req == nil {
+		return app, err
+	}
+	// The embedded go-quicbaas v0.16.2 register stores no resource prefix
+	// and answers no client secret (UPSTREAM go-quicbaas: handleIAMAppRegister
+	// passes ResourcePrefix "" and sdkAppFromInternal copies no secret). The
+	// registration is completed with the SDK's own verbs: the requested prefix
+	// is stored by Update and the one-time secret is issued by RotateSecret,
+	// so the client can authenticate with the secret it is answered. Either
+	// step runs only when the backend left it undone; a failed step deletes
+	// the half-registered application so the caller can register again.
+	if req.ResourcePrefix != "" && app.ResourcePrefix != req.ResourcePrefix {
+		updated, err := a.client.App().Update(bound, tenantID, app.ClientID, &iamsdk.UpdateAppRequest{ResourcePrefix: req.ResourcePrefix})
+		if err != nil {
+			return nil, a.abandonRegisteredApp(bound, tenantID, app.ClientID, "store the resource prefix", err)
+		}
+		if updated != nil {
+			app = updated
+		} else {
+			app.ResourcePrefix = req.ResourcePrefix
+		}
+	}
+	if app.ClientSecret == "" {
+		rotated, err := a.client.App().RotateSecret(bound, tenantID, app.ClientID)
+		if err == nil && (rotated == nil || rotated.ClientSecret == "") {
+			err = errors.New("the backend issued no client secret")
+		}
+		if err != nil {
+			return nil, a.abandonRegisteredApp(bound, tenantID, app.ClientID, "issue the client secret", err)
+		}
+		app.ClientSecret = rotated.ClientSecret
+	}
+	return app, nil
+}
+
+// abandonRegisteredApp deletes an application whose registration could not
+// be completed and answers the step's failure, joined with the delete's own
+// failure when the application could not be removed.
+func (a *QuicBaaSIAMAdapter) abandonRegisteredApp(ctx context.Context, tenantID, clientID, step string, cause error) error {
+	err := fmt.Errorf("register app: %s: %w", step, cause)
+	if delErr := a.client.App().Delete(ctx, tenantID, clientID); delErr != nil {
+		return errors.Join(err, fmt.Errorf("register app: delete the incomplete application %s: %w", clientID, delErr))
+	}
+	return err
 }
 
 // GetApp answers the tenant's application clientID (docs/plans/3336.md).
@@ -896,7 +1018,7 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 		}
 		return a.getUnlistedApp(ctx, tenantID, clientID)
 	}
-	app, err := a.client.App().Get(ctx, tenantID, clientID)
+	app, err := a.client.App().Get(iamTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		if missErr := a.appMissError(ctx, tenantID, clientID, err); missErr != nil {
 			return nil, missErr
@@ -924,7 +1046,7 @@ func (a *QuicBaaSIAMAdapter) getUnlistedApp(ctx context.Context, tenantID, clien
 	if tenantID == "" || qbiam.TenantFromClientID(clientID) != tenantID {
 		return nil, miss
 	}
-	app, err := a.client.App().Get(ctx, tenantID, clientID)
+	app, err := a.client.App().Get(iamTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		if notFound, explicit := explicitNotFound(err); explicit {
 			if notFound {
@@ -957,7 +1079,7 @@ func (a *QuicBaaSIAMAdapter) getUnlistedApp(ctx context.Context, tenantID, clien
 // together (row 7). A failed List answers the list's failure
 // (getAppListError, rows 3 to 6); a nil answer is incomplete.
 func (a *QuicBaaSIAMAdapter) readTenantApps(ctx context.Context, tenantID, clientID string) (tenantAppListing, error) {
-	resp, err := a.client.App().List(ctx, tenantID)
+	resp, err := a.client.App().List(iamTenantContext(ctx, tenantID), tenantID)
 	if err != nil {
 		return tenantAppListing{}, getAppListError(tenantID, err)
 	}
@@ -1165,7 +1287,7 @@ func getAppListError(tenantID string, err error) error {
 }
 
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
-	resp, err := a.client.App().List(ctx, tenantID)
+	resp, err := a.client.App().List(iamTenantContext(ctx, tenantID), tenantID)
 	if err != nil {
 		return nil, listAppsError(tenantID, err)
 	}
@@ -1200,7 +1322,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return nil, err
 	}
-	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
+	app, err := a.client.App().Update(iamTenantContext(ctx, tenantID), tenantID, clientID, req)
 	if err != nil {
 		// An application deleted after the check above answers the same
 		// miss as one that was never there.
@@ -1216,7 +1338,7 @@ func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return err
 	}
-	if err := a.client.App().Delete(ctx, tenantID, clientID); err != nil {
+	if err := a.client.App().Delete(iamTenantContext(ctx, tenantID), tenantID, clientID); err != nil {
 		// An application deleted after the check above answers the same
 		// miss as one that was never there.
 		if missErr := a.appMissError(ctx, tenantID, clientID, err); missErr != nil {
@@ -1234,7 +1356,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
+	resp, err := a.client.App().RotateSecret(iamTenantContext(ctx, tenantID), tenantID, clientID)
 	if err != nil {
 		// An application deleted after the read above answers the same
 		// miss as one that was never there.

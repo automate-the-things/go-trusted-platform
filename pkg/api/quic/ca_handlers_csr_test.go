@@ -64,7 +64,7 @@ func scopedCtx(scopes ...string) context.Context {
 // peerCtx is what the peer authenticator leaves for a client certificate
 // presented with no token: an AuthorizedContext and no token.
 func peerCtx(scopes ...string) context.Context {
-	return ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "u", Scopes: scopes})
+	return ContextWithAuthorizedContext(context.Background(), &platformtoken.AuthorizedContext{Subject: "u", TenantID: "tenant-a", Scopes: scopes})
 }
 
 // The handler itself refuses a caller whose token does not grant

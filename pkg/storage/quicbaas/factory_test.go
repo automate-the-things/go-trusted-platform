@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -606,6 +607,29 @@ func checkMistyped(err error, service, method string) error {
 	return &declaredGapClosedError{Service: service, Method: method, Want: "embedded.InvalidRequestTypeError", Got: err}
 }
 
+// checkCompareUntyped returns nil while the embedded transport still refuses
+// an SDK transaction compare for carrying no entity type.
+func checkCompareUntyped(err error) error {
+	if err != nil && strings.Contains(err.Error(), "carries no entity type") {
+		return nil
+	}
+	return &declaredGapClosedError{Service: "quicbaas.Transaction", Method: "Execute", Want: "a compare refused for carrying no entity type", Got: err}
+}
+
+func TestCheckCompareUntyped(t *testing.T) {
+	assert.NoError(t, checkCompareUntyped(errors.New(`embedded: quicbaas.Transaction/Execute: compare 0 on key "1" carries no entity type`)))
+	for name, err := range map[string]error{
+		"Success":       nil,
+		"UnrelatedFail": errors.New("connection refused"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var closed *declaredGapClosedError
+			require.ErrorAs(t, checkCompareUntyped(err), &closed)
+			assert.Equal(t, err, closed.Got)
+		})
+	}
+}
+
 func TestCheckUnserved(t *testing.T) {
 	t.Run("GapHolds", func(t *testing.T) {
 		err := fmt.Errorf("wrapped: %w", embedded.NewUnknownMethodError("quicbaas.Batch", "Execute"))
@@ -694,7 +718,6 @@ func TestFactory_SDKClient_AllServiceAccessors(t *testing.T) {
 		"Operations":         client.Operations(),
 		"Cache":              client.Cache(),
 		"Auth":               client.Auth(),
-		"Seal":               client.Seal(),
 		"KMS":                client.KMS(),
 		"Secrets":            client.Secrets(),
 		"Crypto":             client.Crypto(),
@@ -827,12 +850,8 @@ func TestFactory_SDKClient_BatchOperations(t *testing.T) {
 	}
 
 	resp, err := batch.Execute(context.Background(), &quicbaassdk.BatchRequest{Operations: ops})
-	// Declared gap: go-quicbaas #1533 — flips to the success path on the pin bump that carries the fix.
-	gapErr := checkUnserved(err, "quicbaas.Batch", "Execute")
-	if gapErr == nil {
-		return
-	}
-	t.Error(gapErr)
+	// The declared gap (go-quicbaas #1533, Batch unserved on the embedded
+	// transport) closed at v0.16.2: the success path is the test.
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 }
@@ -844,10 +863,24 @@ func TestFactory_SDKClient_TransactionOperations(t *testing.T) {
 	require.NotNil(t, txn)
 	ctx := context.Background()
 
+	// Since v0.16.2 the embedded transport keys a transaction op by its
+	// decimal entity ID (it refused "sdk/txn/config" as "not a decimal entity
+	// id"), so the key is the entity ID.
 	entityType := "sdk/txn"
-	key := entityType + "/config"
+	key := "4201"
 	value := []byte(`{"version": 1}`)
 	newValue := []byte(`{"version": 2}`)
+
+	// A transaction without a compare runs its ops on the embedded transport
+	// (the declared gap go-quicbaas #1319, the request mistyped, closed at
+	// v0.16.2).
+	plainResp, err := txn.Execute(ctx, &quicbaassdk.TxnRequest{
+		Success: []quicbaassdk.TxnOp{
+			{Type: quicbaassdk.TxnOpPut, EntityType: entityType, Key: "4202", Value: value},
+		},
+	})
+	require.NoError(t, err)
+	assert.True(t, plainResp.Succeeded)
 
 	// Create the key only if it does not exist: version 0 means absent.
 	createResp, err := txn.Execute(ctx, &quicbaassdk.TxnRequest{
@@ -858,8 +891,11 @@ func TestFactory_SDKClient_TransactionOperations(t *testing.T) {
 			{Type: quicbaassdk.TxnOpPut, EntityType: entityType, Key: key, Value: value},
 		},
 	})
-	// Declared gap: go-quicbaas #1319 — flips to the success path on the pin bump that carries the fix.
-	gapErr := checkMistyped(err, "quicbaas.Transaction", "Execute")
+	// Declared gap (v0.16.2): the SDK's Compare carries no entity type and
+	// the embedded service refuses a compare without one, so no compare
+	// reaches it — flips to the success path on the pin bump that carries
+	// the fix.
+	gapErr := checkCompareUntyped(err)
 	if gapErr == nil {
 		return
 	}
@@ -902,12 +938,8 @@ func TestFactory_SDKClient_ParameterStore(t *testing.T) {
 	value := []byte("test-value")
 
 	setResp, err := params.SetParameter(ctx, &quicbaassdk.SetParameterRequest{Path: path, Value: value})
-	// Declared gap: the embedded transport does not route ParameterStore — flips to the success path on the pin bump that carries the fix.
-	gapErr := checkUnserved(err, "quicbaas.ParameterStore", "SetParameter")
-	if gapErr == nil {
-		return
-	}
-	t.Error(gapErr)
+	// The declared gap (ParameterStore unrouted on the embedded transport)
+	// closed at v0.16.2: the success path is the test.
 	require.NoError(t, err)
 	assert.NotNil(t, setResp)
 

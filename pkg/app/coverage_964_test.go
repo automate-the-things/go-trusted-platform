@@ -13,6 +13,7 @@ import (
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
@@ -87,9 +88,19 @@ func newCAHarness(t *testing.T) *App {
 	// Ownership was taken after InitTPM mirrored the hierarchy auth.
 	_, err = a.applyTPMHierarchyAuth(so)
 	require.NoError(t, err)
+	// The harness CA stands in for the TPM manufacturer (see
+	// provisionHarnessEKCert), so its bundle is the EK trust anchor. Since
+	// #2735 go-xkms refuses every EK certificate when no anchor is set.
+	require.NoError(t, yaml.Unmarshal([]byte("trust-anchors:\n  external_root_paths: ["+harnessEKAnchorPath(a)+"]\n"), &a.CAConfig.TCGConfig))
 	_, err = a.InitCA(context.Background(), so, user, &AppInitParams{PlatformCA: 1})
 	require.NoError(t, err)
 	return a
+}
+
+// harnessEKAnchorPath is the PEM file the harness CA's tcg-config names as
+// its TPM-manufacturer trust anchor.
+func harnessEKAnchorPath(a *App) string {
+	return filepath.Join(a.PlatformDir, "ek-trust-anchors.pem")
 }
 
 func TestCoverage964_InitStores(t *testing.T) {
@@ -114,6 +125,11 @@ func provisionHarnessEKCert(t *testing.T, a *App) *x509.Certificate {
 	}, ekPub)
 	require.NoError(t, err)
 	require.NoError(t, a.TPM.ProvisionEKCert([]byte(harnessSOPIN), ekCert.Raw))
+	// As the manufacturer, the harness CA publishes the roots its EK
+	// certificates chain to.
+	bundle, err := a.CA.CABundle()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(harnessEKAnchorPath(a), bundle, 0o600))
 	return ekCert
 }
 
@@ -151,7 +167,7 @@ func TestCoverage964_ImportEndorsementKeyCertificate(t *testing.T) {
 		require.ErrorIs(t, err, xkmssdk.ErrTPMEndorsementCertNotFound)
 		// The NV write authorizes with the configured hierarchy auth: the
 		// harness took ownership with the SO PIN.
-		a.TPMConfig.EK.HierarchyAuth = harnessSOPIN
+		a.TPMConfig.EK.HierarchyAuth = literalSecret(harnessSOPIN)
 		got, err := a.ImportEndorsementKeyCertificate(context.Background())
 		require.NoError(t, err)
 		stored, err := a.TPM.EKCertificate()
@@ -182,7 +198,7 @@ func TestCoverage964_ProvisionPlatformIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, a.provisionTPMHierarchies(so))
-	require.Equal(t, harnessSOPIN, a.TPMConfig.EK.HierarchyAuth, "the endorsement hierarchy auth is mirrored")
+	require.Equal(t, []byte(harnessSOPIN), secretPlain(t, a.TPMConfig.EK.HierarchyAuth), "the endorsement hierarchy auth is mirrored")
 	provisionHarnessEKCert(t, a)
 	require.False(t, platformIdentityComplete(a.TPM))
 

@@ -101,7 +101,7 @@ approach.
 
 ## Secrets
 
-The CLI subtree is a stub. The API is not:
+`platformctl kms secrets` ([cli.md](cli.md) §7) and the API serve them:
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" \
@@ -111,9 +111,22 @@ curl -s -H "Authorization: Bearer $TOKEN" \
      https://platform.example.com/api/v1/kms/secrets/api-token
 ```
 
-Versions, rollback and rotation policy are all there. Note that secrets have
-**no gRPC service** — they are REST, QUIC and partially MCP — so the SDK's typed
-gRPC path and embedded mode cannot reach them.
+Versions, rollback and rotation policy are all there, on every transport,
+embedded mode included.
+
+**Scheduled rotation needs a recorded spec.** An enabled rotation policy makes
+the server replace the secret's value with a new random value at each
+interval. It is accepted only for a secret stored with the tags
+`auto_generated=true`, `spec_length` (1 to 4096) and `spec_encoding` (`base64`,
+`hex`, `numeric` or `raw`); for any other secret it is refused with `no
+recorded secret spec to make a rotated value` and the policy stays disabled.
+Disabling a policy always works.
+
+```bash
+platformctl kms secrets store db-password --value "$(openssl rand -base64 32)" \
+  --tag auto_generated=true --tag spec_length=32 --tag spec_encoding=base64
+platformctl kms secrets policy set db-password --interval 24h --retain-versions 10
+```
 
 ---
 

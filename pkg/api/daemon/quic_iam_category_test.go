@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -71,6 +72,11 @@ func (m *mockIAMClientForTenant) Create(ctx context.Context, req *sdkiam.CreateT
 
 	m.tenants[t.ID] = t
 	return t, nil
+}
+
+// Provision is unused by these tests; it refuses so a stray call is visible.
+func (m *mockIAMClientForTenant) Provision(context.Context, *sdkiam.ProvisionTenantRequest) (*sdkiam.ProvisionTenantResponse, error) {
+	return nil, errors.New("mockIAMClientForTenant: Provision not implemented")
 }
 
 func (m *mockIAMClientForTenant) Get(ctx context.Context, tenantID string) (*sdkiam.Tenant, error) {
@@ -252,33 +258,24 @@ func TestQUICIAMCategoryCreateRequiresID(t *testing.T) {
 	}
 }
 
-// newIAMGroupCategoryHandler is a QUIC handler on an in-memory IAM client
-// holding group "ops" in tenant "acme".
+// newIAMGroupCategoryHandler is a QUIC handler on an in-memory IAM client;
+// it holds no groups because the v0.16.2 IAM SDK has none.
 func newIAMGroupCategoryHandler(t *testing.T) *QUICServiceHandler {
 	t.Helper()
 	iam := newMemIAM()
-	if _, err := iam.Group().Create(context.Background(), "acme",
-		&sdkiam.CreateGroupRequest{ID: "ops", Name: "Ops", Description: "on call"}); err != nil {
-		t.Fatalf("seed group: %v", err)
-	}
 	handler := newTestQUICServiceHandler(logging.DefaultLogger())
 	handler.SetIAMGRPCService(wiredIAMGRPCService(iam))
 	return handler
 }
 
 func TestQUICIAMCategoryUpdatesGroup(t *testing.T) {
+	// The go-quicbaas v0.16.2 IAM SDK has no group client, so a group
+	// update is refused rather than applied.
 	handler := newIAMGroupCategoryHandler(t)
 	resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubGroupUpdate,
 		&platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "ops", Description: "on call, nights"}))
-	if resp.Status != quicwire.StatusOK {
-		t.Fatalf("status = 0x%02x, want OK (payload %q)", resp.Status, resp.Payload)
-	}
-	var updated platformv1.IAMGroupResponse
-	if err := quicwire.DecodePayload(resp.Payload, &updated); err != nil {
-		t.Fatalf("decode update: %v", err)
-	}
-	if got := updated.GetGroup(); got.GetId() != "ops" || got.GetName() != "Ops" || got.GetDescription() != "on call, nights" {
-		t.Fatalf("group = %+v, want ops/Ops with the new description", got)
+	if resp.Status == quicwire.StatusOK {
+		t.Fatalf("status = OK, want a refusal: IAM groups are unsupported (payload %q)", resp.Payload)
 	}
 }
 
@@ -303,11 +300,8 @@ func TestQUICIAMCategoryGroupUpdateRejectsBadRequests(t *testing.T) {
 	t.Run("unknown group", func(t *testing.T) {
 		resp := handler.HandleRequest(operatorContext(), iamCategoryRequest(t, quicwire.IAMSubGroupUpdate,
 			&platformv1.UpdateIAMGroupRequest{TenantId: "acme", GroupId: "nobody", Name: "x"}))
-		if resp.Status != quicwire.StatusNotFound {
-			t.Fatalf("status = 0x%02x, want NotFound (payload %q)", resp.Status, resp.Payload)
-		}
-		if !strings.Contains(string(resp.Payload), "IAMGroupUpdate") {
-			t.Fatalf("payload %q does not name the IAM group operation", resp.Payload)
+		if resp.Status == quicwire.StatusOK {
+			t.Fatalf("status = OK, want a refusal (payload %q)", resp.Payload)
 		}
 	})
 }
@@ -377,8 +371,8 @@ func iamDirectRequest(t *testing.T, opcode byte, msg proto.Message) *quicwire.Re
 	return &quicwire.Request{Opcode: opcode, Payload: payload}
 }
 
-// TestQUICIAMListsCarryPaginationAndTimestamp: the user, role and group
-// lists answer OK over the QUIC handler with the pagination block and the
+// TestQUICIAMListsCarryPaginationAndTimestamp: the user and role lists
+// (groups are unsupported by the v0.16.2 SDK) answer OK over the QUIC handler with the pagination block and the
 // response timestamp the SDK QUIC adapter reads.
 func TestQUICIAMListsCarryPaginationAndTimestamp(t *testing.T) {
 	handler := newTestQUICServiceHandler(logging.DefaultLogger())
@@ -395,9 +389,8 @@ func TestQUICIAMListsCarryPaginationAndTimestamp(t *testing.T) {
 		req    proto.Message
 		resp   listResponse
 	}{
-		"users":  {quicwire.OpIAMUserList, &platformv1.ListIAMUsersRequest{TenantId: "acme", Pagination: page}, &platformv1.ListIAMUsersResponse{}},
-		"roles":  {quicwire.OpIAMRoleList, &platformv1.ListIAMRolesRequest{TenantId: "acme", Pagination: page}, &platformv1.ListIAMRolesResponse{}},
-		"groups": {quicwire.OpIAMGroupList, &platformv1.ListIAMGroupsRequest{TenantId: "acme", Pagination: page}, &platformv1.ListIAMGroupsResponse{}},
+		"users": {quicwire.OpIAMUserList, &platformv1.ListIAMUsersRequest{TenantId: "acme", Pagination: page}, &platformv1.ListIAMUsersResponse{}},
+		"roles": {quicwire.OpIAMRoleList, &platformv1.ListIAMRolesRequest{TenantId: "acme", Pagination: page}, &platformv1.ListIAMRolesResponse{}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

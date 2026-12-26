@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	appbackends "github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
@@ -45,25 +46,54 @@ func TestServeStartup_WrapsSDKBackendError(t *testing.T) {
 }
 
 // TestPlatformLUKSOptions_WiresThePlatformTPMHandler verifies platformd's LUKS
-// backend gets a TPM sealer on the platform's resolved TPM device, so
-// `luks enroll-tpm` no longer answers "tpm handler not configured", and that
-// a platform TPM that is not a device leaves it unwired.
+// backend gets a TPM sealer on the platform's TPM, so `luks enroll-tpm` no
+// longer answers "tpm handler not configured", and that an app without a TPM
+// leaves it unwired. Since go-xkms v0.49 the sealer drives the platform's
+// TrustedPlatformModule, not a device path, so the cases are a TPM or none
+// (they were device paths before #2735).
 func TestPlatformLUKSOptions_WiresThePlatformTPMHandler(t *testing.T) {
 	if opts := platformLUKSOptions(nil); opts != nil {
 		t.Errorf("platformLUKSOptions(nil) = %d options, want none", len(opts))
 	}
-	// An absent device: the handler is wired, and sealing fails at open
-	// without reaching a TPM the test host may have.
-	cases := map[string]bool{"/dev/tpmrm-absent-for-test": true, "/run/swtpm/sock": false, "": false}
-	for dev, wired := range cases {
-		t.Run(dev, func(t *testing.T) {
-			a := &app.App{}
-			a.TPMConfig.Device = dev
+	cases := map[string]struct {
+		tpm   xkmssdk.TrustedPlatformModule
+		wired bool
+	}{
+		"platform TPM": {tpm: &refusingTPM{}, wired: true},
+		"no TPM":       {tpm: nil, wired: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := &app.App{TPM: tc.tpm}
 			b := appbackends.NewLUKSBackend(nil, platformLUKSOptions(a)...)
 			_, err := b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{Device: "/dev/null"})
-			if got := !errors.Is(err, appbackends.ErrLUKSTPMNotWired); got != wired {
-				t.Errorf("device %q: EnrollTPM error = %v, want wired=%v", dev, err, wired)
+			if got := !errors.Is(err, appbackends.ErrLUKSTPMNotWired); got != tc.wired {
+				t.Errorf("%s: EnrollTPM error = %v, want wired=%v", name, err, tc.wired)
 			}
 		})
 	}
+}
+
+// refusingTPM is a platform TPM whose sealing operations fail; the methods
+// the test never reaches panic through the nil embedded interface.
+type refusingTPM struct {
+	xkmssdk.TrustedPlatformModule
+}
+
+var errRefusingTPM = errors.New("refusing tpm")
+
+func (*refusingTPM) Seal(context.Context, []byte, *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
+	return nil, errRefusingTPM
+}
+
+func (*refusingTPM) Unseal(context.Context, *xkmssdk.SealedData, *xkmssdk.UnsealOptions) ([]byte, error) {
+	return nil, errRefusingTPM
+}
+
+func (*refusingTPM) PlatformSRKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return nil, errRefusingTPM
+}
+
+func (*refusingTPM) SSRKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return nil, errRefusingTPM
 }

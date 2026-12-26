@@ -73,6 +73,35 @@ func (f *fakeSecretsClient) Get(_ context.Context, path string, opts ...secretsc
 	return f.secrets[path], nil
 }
 
+func (f *fakeSecretsClient) GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...secretsclient.GetOption) error {
+	secret, err := f.Get(ctx, path, opts...)
+	return fakeGetWithBytes(secret, err, field, fn)
+}
+
+// fakeGetWithBytes answers a fake's GetWithBytes from what its Get returned,
+// the way the SDK lends a field: an empty field lends the whole data map as
+// JSON, any other field must hold a string and is lent as its bytes.
+func fakeGetWithBytes(secret *secretsclient.Secret, err error, field string, fn func([]byte) error) error {
+	if err != nil {
+		return err
+	}
+	if secret == nil {
+		return errors.New("fake: secret not found")
+	}
+	if field == "" {
+		payload, err := json.Marshal(secret.Data)
+		if err != nil {
+			return err
+		}
+		return fn(payload)
+	}
+	value, ok := secret.Data[field].(string)
+	if !ok {
+		return errors.New("fake: field not found or not a string")
+	}
+	return fn([]byte(value))
+}
+
 func (f *fakeSecretsClient) List(_ context.Context, prefix string) (*secretsclient.ListSecretsResponse, error) {
 	f.listPrefix = prefix
 	if f.err != nil {
@@ -665,6 +694,23 @@ func TestSecretOperationErrorKeepsOtherFailures(t *testing.T) {
 	assert.NotErrorAs(t, err, new(ErrSecretsSDKGap))
 }
 
+// A rotate of a secret the service does not hold fails with
+// ErrSecretOperationFailed whose chain carries the SDK's typed not-found, so
+// a caller matches it by code; it is never reported as the SDK gap.
+func TestSecretsRotateMissingSecretCarriesNotFound(t *testing.T) {
+	missing := sdkerrors.NewNotFound("secretsService.RotateSecret", "secret not found")
+	fake := &fakeSecretsClient{err: missing}
+
+	err := executeSecretsRotate(context.Background(), fake, newTestKMSPrinter(), cli.OutputFormatJSON, "missing", "v", false)
+	var failed ErrSecretOperationFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "rotate", failed.Operation)
+	assert.Equal(t, "missing", failed.Name)
+	assert.ErrorIs(t, err, missing)
+	assert.True(t, sdkerrors.IsNotFound(err), "the chain must carry the SDK not-found code, got %v", err)
+	assert.NotErrorAs(t, err, new(ErrSecretsSDKGap))
+}
+
 // encodingSecretsClient keeps each secret's data encoded the way the quicbaas
 // Secrets client's gRPC and embedded transports do: Store JSON-encodes the
 // data map, Rotate stores NewData as it is given, and Get decodes the latest
@@ -698,6 +744,11 @@ func (f *encodingSecretsClient) Get(_ context.Context, path string, _ ...secrets
 		return nil, err
 	}
 	return &secretsclient.Secret{Path: path, Version: 2, Data: data}, nil
+}
+
+func (f *encodingSecretsClient) GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...secretsclient.GetOption) error {
+	secret, err := f.Get(ctx, path, opts...)
+	return fakeGetWithBytes(secret, err, field, fn)
 }
 
 // GetVersion returns the stored data still encoded, as the quicbaas client's

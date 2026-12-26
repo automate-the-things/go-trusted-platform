@@ -217,6 +217,49 @@ func (a *ObjStoreAdapter) ListWithContext(ctx context.Context, prefix string) ([
 	return keys, nil
 }
 
+// ErrListCursorStalled reports an object listing that claims more results
+// without moving its cursor, which would never end.
+type ErrListCursorStalled struct {
+	Prefix string
+}
+
+// Error implements the error interface.
+func (e *ErrListCursorStalled) Error() string {
+	return "object listing of " + e.Prefix + " does not advance past its cursor"
+}
+
+// ListKeys returns every key under prefix, reading all pages of the listing.
+// The keys are relative to the adapter's configured path, so each can be
+// passed to Get as it is.
+func (a *ObjStoreAdapter) ListKeys(ctx context.Context, prefix string) ([]string, error) {
+	root := a.formatKey("")
+	full := a.formatKey(prefix)
+	var keys []string
+	cursor := ""
+	for {
+		resp, err := a.client.ListObjects(ctx, &objectstorage.ListObjectsRequest{
+			Prefix:   full,
+			TenantID: a.tenantID,
+			Cursor:   cursor,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range resp.Objects {
+			if key, ok := strings.CutPrefix(obj.Key, root); ok {
+				keys = append(keys, key)
+			}
+		}
+		if !resp.HasMore {
+			return keys, nil
+		}
+		if resp.NextCursor == "" || resp.NextCursor == cursor {
+			return nil, &ErrListCursorStalled{Prefix: full}
+		}
+		cursor = resp.NextCursor
+	}
+}
+
 // ListWithOptions returns a paginated list of objects with full metadata.
 func (a *ObjStoreAdapter) ListWithOptions(ctx context.Context, opts *xkmssdk.ObjectListOptions) (*xkmssdk.ObjectListResult, error) {
 	req := &objectstorage.ListObjectsRequest{

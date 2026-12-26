@@ -34,6 +34,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -146,26 +148,42 @@ func signChallenge(t *testing.T, signer crypto.Signer, challenge string) []byte 
 	return sig
 }
 
+// subjectOf returns the subject bound to ctx, or nil when none is.
+func subjectOf(ctx context.Context) *interfaces.Subject {
+	subject, ok := quicbaasauth.SubjectFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	return &subject
+}
+
 // ---- SDK fakes -------------------------------------------------------
 
 type fakeCeremony struct {
-	beginResp   *quicbaassdk.FIDO2BeginRegistrationResponse
-	beginErr    error
-	finishResp  *quicbaassdk.FIDO2FinishRegistrationResponse
-	finishErr   error
-	beginCalls  int
-	finishCalls atomic.Int64
+	beginResp  *quicbaassdk.FIDO2BeginRegistrationResponse
+	beginErr   error
+	finishResp *quicbaassdk.FIDO2FinishRegistrationResponse
+	finishErr  error
+	beginCalls int
+	// beginSubject is the subject BeginAddCredential found on its
+	// context, and beginSubjectBound whether one was bound at all.
+	beginSubject      interfaces.Subject
+	beginSubjectBound bool
+	// finishSubject holds the *interfaces.Subject FinishRegistration
+	// found on its context (nil when none was bound).
+	finishSubject atomic.Pointer[interfaces.Subject]
+	finishCalls   atomic.Int64
 	// onFinish, when set, runs inside FinishRegistration. Concurrency
 	// tests use it to make the enrolment observable to the fake factor
 	// lister, the way a real enrolment becomes visible to Factors().List.
 	onFinish func()
 }
 
-func (f *fakeCeremony) BeginRegistration(
-	ctx context.Context, req *quicbaassdk.FIDO2BeginRegistrationRequest) (
+func (f *fakeCeremony) BeginAddCredential(ctx context.Context) (
 	*quicbaassdk.FIDO2BeginRegistrationResponse, error) {
 
 	f.beginCalls++
+	f.beginSubject, f.beginSubjectBound = quicbaasauth.SubjectFromContext(ctx)
 	return f.beginResp, f.beginErr
 }
 
@@ -174,6 +192,7 @@ func (f *fakeCeremony) FinishRegistration(
 	*quicbaassdk.FIDO2FinishRegistrationResponse, error) {
 
 	f.finishCalls.Add(1)
+	f.finishSubject.Store(subjectOf(ctx))
 	if f.onFinish != nil {
 		f.onFinish()
 	}

@@ -130,7 +130,7 @@ func newTestComputeOrchestrator(t *testing.T, config *compute.OrchestratorConfig
 	enableAttestation := false
 	if withAttestation {
 		tpm := NewMockTPMProvider()
-		attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 		if err != nil {
 			t.Fatalf("failed to create attestor: %v", err)
 		}

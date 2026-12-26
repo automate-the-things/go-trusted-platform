@@ -253,8 +253,11 @@ func (m *AuthMiddleware) AuthenticateRequest(ctx context.Context, req *quicwire.
 				Payload: []byte(ErrTokenValidationFailed{Cause: err}.Error()),
 			}
 		}
-		ctx = ContextWithAuthorizedContext(ctx, authCtx)
-		return ContextWithToken(ctx, req.Token), nil
+		bound, err := BindAuthorizedContext(ctx, authCtx)
+		if err != nil {
+			return ctx, &quicwire.Response{Status: quicwire.StatusPermissionDenied, Payload: []byte(err.Error())}
+		}
+		return ContextWithToken(bound, req.Token), nil
 	}
 
 	// Validate token (legacy bool-only path)

@@ -198,6 +198,9 @@ func (s *IAMGRPCService) CreateUser(ctx context.Context, req *platformv1.CreateI
 	if req.GetEmail() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "email"}.Error())
 	}
+	if len(req.GetGroups()) > 0 {
+		return nil, s.groupsRefused("CreateUser")
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -216,7 +219,6 @@ func (s *IAMGRPCService) CreateUser(ctx context.Context, req *platformv1.CreateI
 		Email:       req.GetEmail(),
 		DisplayName: req.GetName(),
 		Roles:       roleIDs,
-		Groups:      req.GetGroups(),
 		Metadata:    req.GetAttributes(),
 	}
 
@@ -288,6 +290,10 @@ func (s *IAMGRPCService) ListUsers(ctx context.Context, req *platformv1.ListIAMU
 		return nil, err
 	}
 
+	if req.GetGroupFilter() != "" {
+		return nil, s.groupsRefused("ListUsers")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
@@ -296,7 +302,6 @@ func (s *IAMGRPCService) ListUsers(ctx context.Context, req *platformv1.ListIAMU
 	sdkReq := &sdkiam.ListUsersRequest{
 		PageSize: int(limit),
 		RoleID:   req.GetRoleFilter(),
-		GroupID:  req.GetGroupFilter(),
 		Filter:   req.GetEmailFilter(),
 	}
 
@@ -341,6 +346,10 @@ func (s *IAMGRPCService) UpdateUser(ctx context.Context, req *platformv1.UpdateI
 	}
 	if req.GetUserId() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "user_id"}.Error())
+	}
+
+	if len(req.GetGroups()) > 0 {
+		return nil, s.groupsRefused("UpdateUser")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
@@ -743,25 +752,7 @@ func (s *IAMGRPCService) CreateGroup(ctx context.Context, req *platformv1.Create
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "id or name"}.Error())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	sdkReq := &sdkiam.CreateGroupRequest{
-		ID:          req.GetId(),
-		Name:        req.GetName(),
-		Description: req.GetDescription(),
-	}
-
-	resp, err := s.iamClient.Group().Create(ctx, req.GetTenantId(), sdkReq)
-	if err != nil {
-		s.logger.Error("failed to create group", "error", err, "tenant_id", req.GetTenantId())
-		return nil, s.wrapError(err)
-	}
-
-	return &platformv1.IAMGroupResponse{
-		Group:     restiam.GroupToProto(resp),
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("CreateGroup")
 }
 
 // GetGroup retrieves a group by ID.
@@ -785,46 +776,15 @@ func (s *IAMGRPCService) GetGroup(ctx context.Context, req *platformv1.GetIAMGro
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "group_id"}.Error())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	resp, err := s.iamClient.Group().Get(ctx, req.GetTenantId(), req.GetGroupId())
-	if err != nil {
-		s.logger.Error("failed to get group", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
-		return nil, s.wrapError(err)
-	}
-
-	// The group record carries no members: groupWithMembers answers them,
-	// or why they could not be listed.
-	group := s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId())
-
-	return &platformv1.IAMGroupResponse{
-		Group:     group,
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("GetGroup")
 }
 
-// IAMGroupListMembersNotListed is members_unavailable on every group a
-// ListGroups reply carries: a listing looks up no members, so an empty
-// member list there never reads as a group with no members. GetGroup and
-// UpdateGroup answer the members.
-const IAMGroupListMembersNotListed = "members are not listed by ListGroups; GetGroup answers them"
-
-// groupWithMembers converts g and answers its members from the same lookup
-// REST GetGroup uses, so both transports agree. A backend that cannot list
-// them keeps the group readable and says why in members_unavailable.
-func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, tenantID, groupID string) *platformv1.IAMGroup {
-	group := restiam.GroupToProto(g)
-	if group == nil {
-		return nil
-	}
-	members, unavailable, cause := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
-	if cause != nil {
-		s.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
-	}
-	group.Members = members
-	group.MembersUnavailable = unavailable
-	return group
+// groupsRefused answers every IAM group RPC: the go-quicbaas v0.16.2 IAM
+// SDK has no groups, so platformd refuses each one with
+// restiam.ErrGroupsNotSupported as codes.Unimplemented, after the request's
+// own checks, never with a fabricated group or member list.
+func (s *IAMGRPCService) groupsRefused(op string) error {
+	return s.wrapError(sdkerrors.Wrap(restiam.ErrGroupsNotSupported, sdkerrors.CodeUnimplemented, "iam."+op, restiam.ErrGroupsNotSupported.Error()))
 }
 
 // ListGroups returns a paginated list of groups.
@@ -843,38 +803,7 @@ func (s *IAMGRPCService) ListGroups(ctx context.Context, req *platformv1.ListIAM
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	limit, offset := s.getPagination(req.GetPagination())
-
-	sdkReq := &sdkiam.ListGroupsRequest{
-		PageSize: int(limit),
-	}
-
-	resp, err := s.iamClient.Group().List(ctx, req.GetTenantId(), sdkReq)
-	if err != nil {
-		s.logger.Error("failed to list groups", "error", err, "tenant_id", req.GetTenantId())
-		return nil, s.wrapError(err)
-	}
-
-	groups := make([]*platformv1.IAMGroup, 0, len(resp.Groups))
-	for i := range resp.Groups {
-		g := restiam.GroupToProto(&resp.Groups[i])
-		// A listing looks up no members: say so, so an empty member list
-		// is never read as a group with no members.
-		g.MembersUnavailable = IAMGroupListMembersNotListed
-		groups = append(groups, g)
-	}
-
-	totalCount := int64(resp.Pagination.TotalCount)
-
-	return &platformv1.ListIAMGroupsResponse{
-		Groups:     groups,
-		Pagination: restiam.ListPagination(limit, offset, totalCount),
-		Total:      totalCount,
-		Timestamp:  timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("ListGroups")
 }
 
 // UpdateGroup updates an existing group.
@@ -896,24 +825,7 @@ func (s *IAMGRPCService) UpdateGroup(ctx context.Context, req *platformv1.Update
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "group_id"}.Error())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	sdkReq := &sdkiam.UpdateGroupRequest{
-		Name:        req.GetName(),
-		Description: req.GetDescription(),
-	}
-
-	resp, err := s.iamClient.Group().Update(ctx, req.GetTenantId(), req.GetGroupId(), sdkReq)
-	if err != nil {
-		s.logger.Error("failed to update group", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
-		return nil, s.wrapError(err)
-	}
-
-	return &platformv1.IAMGroupResponse{
-		Group:     s.groupWithMembers(ctx, resp, req.GetTenantId(), req.GetGroupId()),
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("UpdateGroup")
 }
 
 // DeleteGroup deletes a group.
@@ -937,22 +849,7 @@ func (s *IAMGRPCService) DeleteGroup(ctx context.Context, req *platformv1.Delete
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "group_id"}.Error())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	err := s.iamClient.Group().Delete(ctx, req.GetTenantId(), req.GetGroupId())
-	if err != nil {
-		s.logger.Error("failed to delete group", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId())
-		return nil, s.wrapError(err)
-	}
-
-	return &platformv1.DeleteIAMGroupResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "group deleted successfully",
-		},
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("DeleteGroup")
 }
 
 // AddGroupMember adds a member to a group.
@@ -979,22 +876,7 @@ func (s *IAMGRPCService) AddGroupMember(ctx context.Context, req *platformv1.Add
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "user_id"}.Error())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	err := s.iamClient.Group().AddMember(ctx, req.GetTenantId(), req.GetGroupId(), req.GetUserId())
-	if err != nil {
-		s.logger.Error("failed to add group member", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId(), "user_id", req.GetUserId())
-		return nil, s.wrapError(err)
-	}
-
-	return &platformv1.AddGroupMemberResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "member added successfully",
-		},
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("AddGroupMember")
 }
 
 // RemoveGroupMember removes a member from a group.
@@ -1021,22 +903,7 @@ func (s *IAMGRPCService) RemoveGroupMember(ctx context.Context, req *platformv1.
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "user_id"}.Error())
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
-	defer cancel()
-
-	err := s.iamClient.Group().RemoveMember(ctx, req.GetTenantId(), req.GetGroupId(), req.GetUserId())
-	if err != nil {
-		s.logger.Error("failed to remove group member", "error", err, "tenant_id", req.GetTenantId(), "group_id", req.GetGroupId(), "user_id", req.GetUserId())
-		return nil, s.wrapError(err)
-	}
-
-	return &platformv1.RemoveGroupMemberResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "member removed successfully",
-		},
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return nil, s.groupsRefused("RemoveGroupMember")
 }
 
 // =============================================================================
@@ -1420,6 +1287,9 @@ func (s *IAMGRPCService) CreatePolicy(ctx context.Context, req *platformv1.Creat
 	if len(req.GetSpecYaml()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "spec_yaml"}.Error())
 	}
+	if policyYAMLNamesGroup(req.GetSpecYaml()) {
+		return nil, s.groupsRefused("CreatePolicy")
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
@@ -1545,6 +1415,9 @@ func (s *IAMGRPCService) UpdatePolicy(ctx context.Context, req *platformv1.Updat
 	}
 	if req.GetPolicyName() == "" {
 		return nil, status.Error(codes.InvalidArgument, ErrIAMMissingParameter{Parameter: "policy_name"}.Error())
+	}
+	if policyYAMLNamesGroup(req.GetSpecYaml()) {
+		return nil, s.groupsRefused("UpdatePolicy")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)

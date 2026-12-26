@@ -26,9 +26,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/internal/platformpolicy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -1311,7 +1311,7 @@ func (s *FirstbootSealStrategy) sealKeyToTPM(ctx context.Context, key []byte, ef
 	if tpmSealCfg != nil && tpmSealCfg.Handle != 0 {
 		platformPolicy = tpmSealCfg.PlatformPolicy
 	}
-	srkAttrs.PlatformPolicy = platformPolicy
+	srkAttrs.TPMPolicy = platformpolicy.Name(platformPolicy)
 
 	// PCR selection for sealed object - resolve from installer TPM seal config first,
 	// then fall back to the firstboot executor config (single source of truth)
@@ -1334,25 +1334,24 @@ func (s *FirstbootSealStrategy) sealKeyToTPM(ctx context.Context, key []byte, ef
 	// PARENT SRK is authorized (recorded in pcr-banks, replayed by the
 	// initrd) — the two axes are independent (#52).
 	pcrAttrs := &xkmssdk.KeyAttributes{
-		CN:             "luks-root",
-		KeyType:        xkmssdk.KeyTypeHMAC,
-		PlatformPolicy: true,
-		Parent:         srkAttrs,
+		CN:        "luks-root",
+		KeyType:   xkmssdk.KeyTypeHMAC,
+		TPMPolicy: xkmssdk.TPMPolicyPlatform,
+		Parent:    srkAttrs,
 	}
 
 	// Seal with PCR policy on the object
 	fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] Sealing key to TPM with PCR policy...\n")
-	// TPMPolicy hands the resolved seal-pcrs selection (installer
-	// seal-pcrs first, then the firstboot config) to the seal. go-xkms
-	// v0.17.0-alpha does not bind it yet: with PlatformPolicy set,
-	// sealKeyInternal replaces the object's AuthPolicy with the platform
-	// policy digest (platform PCR + auth value), and the keyed-hash
-	// template keeps UserWithAuth. The PCR 7/11 binding the SPEC asks for
-	// needs the go-xkms named policy (go-xkms #1443) and a matching
-	// initrd unseal; see docs/plans/1695.md (#1695).
+	// The resolved seal-pcrs selection (installer seal-pcrs first, then
+	// the firstboot config) is recorded in pcr-banks below. go-quicbaas
+	// v0.16.2-alpha (go-xkms v0.49) has no per-seal PCR selection: the
+	// object's authPolicy is the named policy on KeyAttributes.TPMPolicy
+	// (the platform policy: platform PCR + auth value), as it already was
+	// before, since go-xkms never bound the old per-seal selection. The
+	// PCR 7/11 binding the SPEC asks for needs a go-xkms named policy and
+	// a matching initrd unseal; see docs/plans/1695.md (#1695).
 	sealOpts := &xkmssdk.SealOptions{
 		KeyAttributes: pcrAttrs,
-		TPMPolicy:     sealPCRPolicy(pcrSelection),
 		Backend:       nil, // Use default backend
 	}
 	sealedData, err := s.executor.TPM().Seal(ctx, key, sealOpts)
@@ -1407,20 +1406,6 @@ func (s *FirstbootSealStrategy) sealKeyToTPM(ctx context.Context, key []byte, ef
 	s.deleteUpgradeSeals(efiPath)
 
 	return nil
-}
-
-// sealPCRPolicy returns the TPM seal policy that binds the sealed object to
-// the given PCRs in the SHA-256 bank.
-func sealPCRPolicy(pcrs []uint) *xkmssdk.TPMSealPolicy {
-	return &xkmssdk.TPMSealPolicy{
-		PCRSelection: tpm2.TPMLPCRSelection{
-			PCRSelections: []tpm2.TPMSPCRSelection{{
-				Hash:      tpm2.TPMAlgSHA256,
-				PCRSelect: tpm2.PCClientCompatible.PCRs(pcrs...),
-			}},
-		},
-		HashAlg: tpm2.TPMAlgSHA256,
-	}
 }
 
 // formatPCRBanksContent renders the authoritative pcr-banks file. The

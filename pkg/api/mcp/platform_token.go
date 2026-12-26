@@ -17,7 +17,12 @@ import (
 	"context"
 	"strings"
 
+	quicbaasauth "github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // ClaimsAuthManager is the richer optional interface an AuthManager may
@@ -74,6 +79,70 @@ func ContextWithPEPTenant(ctx context.Context, tenantID string) context.Context 
 func PEPTenantFromContext(ctx context.Context) (string, bool) {
 	tenantID, ok := ctx.Value(pepTenantKey{}).(string)
 	return tenantID, ok && tenantID != ""
+}
+
+// bindCallerTenant binds the tenant authorization verified for the caller
+// on ctx: the AuthorizedContext's tenant (token claims or a verified peer
+// certificate), else the tenant the IAM PEP admitted a legacy token caller
+// in. A ctx already bound to another tenant is refused (tenantbind.Caller).
+// With no verified tenant ctx is left as it is, so a tenant-scoped service
+// refuses the call rather than reading the absence as system reach.
+func bindCallerTenant(ctx context.Context) (context.Context, error) {
+	if authCtx, ok := AuthorizedContextFromContext(ctx); ok && authCtx != nil && authCtx.TenantID != "" {
+		return tenantbind.Caller(ctx, authCtx.TenantID)
+	}
+	if tenantID, ok := PEPTenantFromContext(ctx); ok {
+		return tenantbind.Caller(ctx, tenantID)
+	}
+	return ctx, nil
+}
+
+// subjectAuthorizedResource is the tool permission resource whose quicbaas
+// service authorizes the caller as the authenticated Subject: the KMS
+// service checks each key's authorization against it (kms_authz in
+// go-quicbaas pkg/service). The services behind other tools decide on the
+// bound tenant, as the gRPC and QUIC transports bind only the tenant; a
+// Subject bound for them changes the library's decision (IAM refuses user
+// calls that carry roles).
+const subjectAuthorizedResource = "kms"
+
+// bindToolCaller binds what the service behind a tool authorizes the
+// verified caller by: the tenant for every tool, and the quicbaas Subject
+// for the tools whose permission names the subject-authorized resource.
+func bindToolCaller(ctx context.Context, permission string) (context.Context, error) {
+	if resource, _, ok := permissionResourceAction(quicbaas.Permission(permission)); ok && resource == subjectAuthorizedResource {
+		ctx = bindCallerSubject(ctx)
+	}
+	return bindCallerTenant(ctx)
+}
+
+// bindCallerSubject binds the AuthorizedContext authentication verified as
+// the authenticated quicbaas Subject, the principal the in-process KMS
+// service checks a key's authorization against. It reads only the verified
+// AuthorizedContext: with none, or one that names no subject, ctx is left
+// as it is and the service refuses the call. An authenticated Subject
+// already on ctx is kept.
+func bindCallerSubject(ctx context.Context) context.Context {
+	if bound, ok := quicbaasauth.SubjectFromContext(ctx); ok && bound.Authenticated {
+		return ctx
+	}
+	authCtx, ok := AuthorizedContextFromContext(ctx)
+	if !ok || authCtx == nil || authCtx.Subject == "" {
+		return ctx
+	}
+	username := authCtx.Username
+	if username == "" {
+		username = authCtx.Subject
+	}
+	return quicbaasauth.SubjectIntoContext(ctx, interfaces.Subject{
+		ID:            authCtx.Subject,
+		Username:      username,
+		TenantID:      authCtx.TenantID,
+		Roles:         append([]string(nil), authCtx.Roles...),
+		Authenticated: true,
+		IDKind:        quicbaasauth.SubjectIDKindOf(authCtx.Subject),
+		UserID:        authCtx.UserID,
+	})
 }
 
 // scopeForToolPermission maps an MCP tool-permission string to the platform

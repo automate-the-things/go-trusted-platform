@@ -389,7 +389,7 @@ func TestCoverage964_AddTPMSealedKeyFailures(t *testing.T) {
 				return
 			}
 			attrs := tt.tpm.sealOpts.KeyAttributes
-			if attrs.CN != "luks-data" || attrs.KeyType != xkmssdk.KeyTypeHMAC || !attrs.PlatformPolicy {
+			if attrs.CN != "luks-data" || attrs.KeyType != xkmssdk.KeyTypeHMAC || attrs.TPMPolicy != xkmssdk.TPMPolicyPlatform {
 				t.Errorf("sealed attrs = %+v, want CN luks-data, HMAC, platform policy", attrs)
 			}
 			if attrs.Parent != tt.tpm.srk {

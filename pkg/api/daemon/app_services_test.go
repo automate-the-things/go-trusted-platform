@@ -75,6 +75,8 @@ func (f *fakeAppCache) UpdateCacheConfig(_ context.Context, req *cache.UpdateCac
 }
 
 type fakeAppScheduler struct {
+	// Client supplies the node-lifecycle verbs these tests never call.
+	scheduler.Client
 	err     error
 	jobID   uint64
 	created *scheduler.CreateJobRequest
@@ -237,7 +239,7 @@ func (f *fakeAppMessaging) GetStats(context.Context) (*messaging.Stats, error) {
 	return &messaging.Stats{TotalChannels: 2, BufferUtilization: 0.25}, nil
 }
 
-func (f *fakeAppMessaging) GetDedupStats(context.Context) (*messaging.DedupStats, error) {
+func (f *fakeAppMessaging) GetDedupStats(context.Context, string) (*messaging.DedupStats, error) {
 	if f.err != nil {
 		return nil, f.err
 	}

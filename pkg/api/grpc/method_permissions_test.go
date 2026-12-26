@@ -19,8 +19,10 @@ import (
 	"testing"
 
 	quicbaaspb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -392,7 +394,7 @@ func registeredMethods(t *testing.T) map[string]bool {
 	descs := []grpc.ServiceDesc{
 		quicbaaspb.KeyManagement_ServiceDesc,
 		quicbaaspb.Crypto_ServiceDesc,
-		quicbaaspb.DEKManagement_ServiceDesc,
+		dekpb.DEKManagement_ServiceDesc,
 		quicbaaspb.SecretsManagement_ServiceDesc,
 		grpc_health_v1.Health_ServiceDesc,
 	}
@@ -771,5 +773,74 @@ func TestOIDCStreamInterceptor_HealthWatchNeedsToken(t *testing.T) {
 	}
 	if called {
 		t.Error("anonymous health Watch stream reached the handler")
+	}
+}
+
+const (
+	startReencryptionMethod    = "/quicbaas.kms.v1.DEKManagement/StartReencryption"
+	reencryptionProgressMethod = "/quicbaas.kms.v1.DEKManagement/GetReencryptionProgress"
+)
+
+// callAsScopes runs one unary call through the interceptor with a token holding
+// scopes, and reports whether the handler ran.
+func callAsScopes(method string, scopes ...string) (bool, error) {
+	stub := &claimsValidatorStub{authCtx: &platformtoken.AuthorizedContext{Subject: "u", Scopes: scopes}}
+	called := false
+	_, err := OIDCUnaryInterceptor(WithTokenValidator(stub))(bearerCtx("tok"), nil,
+		&grpc.UnaryServerInfo{FullMethod: method},
+		func(context.Context, interface{}) (interface{}, error) {
+			called = true
+			return "ok", nil
+		})
+	return called, err
+}
+
+// TestOIDCUnaryInterceptor_ReencryptionScopes verifies starting a re-encryption
+// needs kms:write and reading its progress needs kms:read.
+func TestOIDCUnaryInterceptor_ReencryptionScopes(t *testing.T) {
+	cases := []struct {
+		method string
+		scopes []string
+		allow  bool
+	}{
+		{startReencryptionMethod, nil, false},
+		{startReencryptionMethod, []string{"kms:read"}, false},
+		{startReencryptionMethod, []string{"secrets:write"}, false},
+		{startReencryptionMethod, []string{"kms:write"}, true},
+		{reencryptionProgressMethod, nil, false},
+		{reencryptionProgressMethod, []string{"kms:write"}, false},
+		{reencryptionProgressMethod, []string{"secrets:read"}, false},
+		{reencryptionProgressMethod, []string{"kms:read"}, true},
+	}
+	for _, tc := range cases {
+		called, err := callAsScopes(tc.method, tc.scopes...)
+		if tc.allow {
+			if err != nil || !called {
+				t.Errorf("%s with %v refused: %v", tc.method, tc.scopes, err)
+			}
+			continue
+		}
+		if status.Code(err) != codes.PermissionDenied || called {
+			t.Errorf("%s with %v: err = %v, called = %v; want PermissionDenied", tc.method, tc.scopes, err, called)
+		}
+	}
+}
+
+// TestOIDCUnaryInterceptor_ReencryptionDeniedWithoutAMapEntry verifies the two
+// methods are refused, even to a token holding every scope, once the map has no
+// entry for them. It edits the package map, so it must not run in parallel.
+func TestOIDCUnaryInterceptor_ReencryptionDeniedWithoutAMapEntry(t *testing.T) {
+	for _, method := range []string{startReencryptionMethod, reencryptionProgressMethod} {
+		scope, ok := grpcMethodPermissions[method]
+		if !ok {
+			t.Fatalf("%s has no permission entry", method)
+		}
+		delete(grpcMethodPermissions, method)
+		t.Cleanup(func() { grpcMethodPermissions[method] = scope })
+
+		called, err := callAsScopes(method, "*:*")
+		if status.Code(err) != codes.PermissionDenied || called {
+			t.Errorf("%s without an entry: err = %v, called = %v; want PermissionDenied", method, err, called)
+		}
 	}
 }

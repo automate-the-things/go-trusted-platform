@@ -36,6 +36,12 @@ const (
 	opTestPolicy      = "TestPolicy"
 )
 
+// opGroups is every IAM group operation. The go-quicbaas v0.16.2 IAM SDK
+// has no group client, so the adapter serves none of them on any transport
+// (ErrGroupsNotSupported) and the capabilities report the group routes
+// disabled instead of offering controls that fail when submitted.
+const opGroups = "Groups"
+
 // operationSupport is implemented by an IAM client that can tell whether
 // its backend serves an operation. The router reports an operation its
 // client does not serve as disabled ("unimplemented") in the capabilities.
@@ -64,15 +70,15 @@ var backendMethods = map[string]backendMethod{
 
 // embeddedDispatches is the part of the pinned embedded transport's method
 // table that covers backendMethods: true for a method it dispatches. The
-// pinned go-quicbaas embedded transport dispatches none of the five;
+// pinned go-quicbaas v0.16.2 embedded transport dispatches all five;
 // TestSupportsOperation_EmbeddedTableMatchesTransport checks this table
 // against the real transport so an SDK bump cannot leave it stale.
 var embeddedDispatches = map[string]bool{
-	opValidatePolicy:  false,
-	opUpdatePolicy:    false,
-	opUpdateApp:       false,
-	opRotateAppSecret: false,
-	opTestPolicy:      false,
+	opValidatePolicy:  true,
+	opUpdatePolicy:    true,
+	opUpdateApp:       true,
+	opRotateAppSecret: true,
+	opTestPolicy:      true,
 }
 
 // embeddedTransportType is the type of the SDK's in-process transport.
@@ -138,8 +144,12 @@ func detectTransport(client iamsdk.Client) transportSupport {
 // unimplemented method (noteUnsupported); any other transport's are not
 // advertised. Only a confirmed refusal is cached: no affirmative answer is
 // stored, so a concurrent read can never overwrite a refusal. An operation
-// outside backendMethods is served.
+// outside backendMethods is served, except opGroups: the pinned IAM SDK has
+// no groups, so no group operation is ever served.
 func (a *QuicBaaSIAMAdapter) supportsOperation(_ context.Context, op string) bool {
+	if op == opGroups {
+		return false
+	}
 	if _, ok := backendMethods[op]; !ok {
 		return true
 	}

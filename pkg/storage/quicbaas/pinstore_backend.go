@@ -25,8 +25,9 @@ import (
 )
 
 // pinStoreBackend implements xkms storage.Backend over the platform's
-// ParameterStore client. It is used exclusively by NewTOFUPinStore to
-// back the TOFU pin store with Raft-replicated storage.
+// ParameterStore client. It backs the TOFU pin store (NewTOFUPinStore) and,
+// under a per-CA key prefix, the platform CA's revocation store with
+// Raft-replicated storage.
 //
 // Key mapping: keys are passed through verbatim (the StoragePinStore already
 // namespaces them under "trust/tofu/pins/"). No additional prefix is applied.

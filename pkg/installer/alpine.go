@@ -660,8 +660,7 @@ FIPS=%d
 		}
 
 		// Explicitly sync to ensure file is written to disk before poweroff
-		syncCmd := exec.CommandContext(ctx, "sync")
-		if err := syncCmd.Run(); err != nil {
+		if err := syncFilesystem(ctx); err != nil {
 			ai.logger.Warn("[ALPINE] Failed to sync filesystem after platformd install", "error", err)
 		}
 
@@ -723,8 +722,7 @@ FIPS=%d
 		if err := os.WriteFile(destPath, binaryData, 0755); err != nil {
 			return ErrOSInstall("failed to write platform-initrd to /usr/bin", err)
 		}
-		syncCmd := exec.CommandContext(ctx, "sync")
-		if err := syncCmd.Run(); err != nil {
+		if err := syncFilesystem(ctx); err != nil {
 			ai.logger.Warn("[ALPINE] Failed to sync after platform-initrd install", "error", err)
 		}
 		ai.logger.Info("[ALPINE] Successfully installed platform-initrd binary", "path", destPath, "size", len(binaryData))

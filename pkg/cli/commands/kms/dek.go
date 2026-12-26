@@ -22,8 +22,10 @@ import (
 	"google.golang.org/grpc"
 
 	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	sdkkms "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -96,7 +98,25 @@ type dekClientFactory func(base *cli.BaseCommand) (dekclient.Client, error)
 // activeDEKClientFactory is the seam unit tests replace with a fake client.
 var activeDEKClientFactory dekClientFactory = defaultDEKClientFactory
 
+// defaultDEKClientFactory opens the DEK client for the connection's platform
+// transport: platformd's own DEKManagement service where the transport carries
+// it (go-quicbaas no longer serves DEKManagement there), the go-quicbaas SDK
+// DEK client on every other transport.
 func defaultDEKClientFactory(base *cli.BaseCommand) (dekclient.Client, error) {
+	return dekClientFor(base.Client(), func() (dekclient.Client, error) {
+		return sdkDEKClient(base)
+	})
+}
+
+// setDEKClientFactory replaces the DEK client factory and returns a restore func.
+func setDEKClientFactory(f dekClientFactory) func() {
+	prev := activeDEKClientFactory
+	activeDEKClientFactory = f
+	return func() { activeDEKClientFactory = prev }
+}
+
+// sdkDEKClient opens the go-quicbaas SDK DEK client.
+func sdkDEKClient(base *cli.BaseCommand) (dekclient.Client, error) {
 	q, err := base.Client().QuicBaaS()
 	if err != nil {
 		return nil, err
@@ -108,11 +128,229 @@ func defaultDEKClientFactory(base *cli.BaseCommand) (dekclient.Client, error) {
 	return client, nil
 }
 
-// setDEKClientFactory replaces the DEK client factory and returns a restore func.
-func setDEKClientFactory(f dekClientFactory) func() {
-	prev := activeDEKClientFactory
-	activeDEKClientFactory = f
-	return func() { activeDEKClientFactory = prev }
+// platformDEKProtocols are the platform transports on which the `kms dek`
+// verbs use platformd's DEKManagement service: gRPC and Unix through
+// platformd's registration, QUIC through the sdk/go/transport/quic DEK mapping.
+var platformDEKProtocols = map[platform.Protocol]bool{
+	platform.ProtocolGRPC: true,
+	platform.ProtocolUnix: true,
+	platform.ProtocolQUIC: true,
+}
+
+// dekClientFor picks the DEK client for client's platform transport;
+// sdkClient opens the SDK DEK client for the transports that keep it.
+func dekClientFor(client platform.Client, sdkClient func() (dekclient.Client, error)) (dekclient.Client, error) {
+	if platformDEKProtocols[client.Protocol()] {
+		dek := client.DEK()
+		if dek == nil {
+			return nil, ErrDEKServiceUnavailable{}
+		}
+		return platformDEKClient{platformDEKSafety: platformDEKSafety{client: dek}}, nil
+	}
+	return sdkClient()
+}
+
+// ErrDEKResponseEmpty is returned when the DEKManagement service answers a
+// create or get request without the DEK's metadata.
+type ErrDEKResponseEmpty struct {
+	Verb string
+	Path string
+}
+
+func (e ErrDEKResponseEmpty) Error() string {
+	return fmt.Sprintf("dek %s %s: the DEK service returned no DEK metadata", e.Verb, e.Path)
+}
+
+// ErrDEKUnknownAlgorithm is returned when a DEK algorithm name has no
+// DEKManagement enum value.
+type ErrDEKUnknownAlgorithm struct {
+	Algorithm string
+}
+
+func (e ErrDEKUnknownAlgorithm) Error() string {
+	return fmt.Sprintf("dek algorithm %q has no DEKManagement counterpart", e.Algorithm)
+}
+
+// dekAlgorithmEnum is the DEKManagement enum value of the SDK algorithm name.
+func dekAlgorithmEnum(name string) (kmspb.KeyAlgorithm, error) {
+	for alg, n := range dekAlgorithmNames {
+		if n == name {
+			return alg, nil
+		}
+	}
+	return kmspb.KeyAlgorithm_KEY_ALG_UNSPECIFIED, ErrDEKUnknownAlgorithm{Algorithm: name}
+}
+
+// timeFromUnix is the time of a Unix timestamp, the zero time when unset.
+func timeFromUnix(ts int64) time.Time {
+	if ts == 0 {
+		return time.Time{}
+	}
+	return time.Unix(ts, 0).UTC()
+}
+
+// dekInfoFromPb converts DEKManagement metadata to the SDK DEK shape.
+func dekInfoFromPb(meta *dekpb.DEKMetadata) dekclient.DEKInfo {
+	return dekclient.DEKInfo{
+		Path:           meta.GetPath(),
+		Algorithm:      dekAlgorithmName(meta.GetAlgorithm()),
+		Version:        int(meta.GetVersion()),
+		Status:         meta.GetStatus(),
+		IsDefault:      meta.GetIsDefault(),
+		CreatedAt:      timeFromUnix(meta.GetCreatedAt()),
+		RotatedAt:      timeFromUnix(meta.GetRotatedAt()),
+		UsageCount:     meta.GetUsageCount(),
+		BytesUsed:      meta.GetBytesUsed(),
+		MaxUsageCount:  meta.GetMaxUsageCount(),
+		MaxBytesUsed:   meta.GetMaxBytesUsed(),
+		WarningPercent: int(meta.GetWarningPercent()),
+		Description:    meta.GetDescription(),
+		BackendType:    meta.GetBackendType(),
+	}
+}
+
+// reencryptionProgressFromPb converts DEKManagement progress to the SDK shape;
+// nil stays nil.
+func reencryptionProgressFromPb(p *dekpb.ReencryptionProgress) *dekclient.ReencryptionProgress {
+	if p == nil {
+		return nil
+	}
+	return &dekclient.ReencryptionProgress{
+		InProgress:          p.GetInProgress(),
+		TotalKeys:           int(p.GetTotalKeys()),
+		ProcessedKeys:       int(p.GetProcessedKeys()),
+		FailedKeys:          int(p.GetFailedKeys()),
+		PercentComplete:     reencryptionPercent(p.GetProcessedKeys(), p.GetTotalKeys()),
+		StartedAt:           timeFromUnix(p.GetStartedAt()),
+		EstimatedCompletion: timeFromUnix(p.GetEstimatedCompletion()),
+	}
+}
+
+// platformDEKClient is the SDK DEK client interface served by platformd's
+// DEKManagement service (DEKServerAdapter in pkg/api/daemon).
+type platformDEKClient struct {
+	platformDEKSafety
+}
+
+var _ dekclient.Client = platformDEKClient{}
+
+func (p platformDEKClient) CreateDEK(ctx context.Context, req *dekclient.CreateDEKRequest) (*dekclient.CreateDEKResponse, error) {
+	alg, err := dekAlgorithmEnum(req.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+	if req.WarningPercent < 0 || req.WarningPercent > 100 {
+		return nil, ErrInvalidDEKWarnPercent{Percent: req.WarningPercent}
+	}
+	resp, err := p.client.CreateDEK(ctx, &dekpb.CreateDEKRequest{
+		Path:           req.Path,
+		Algorithm:      alg,
+		Description:    req.Description,
+		MaxOperations:  req.MaxOperations,
+		MaxBytes:       req.MaxBytes,
+		WarningPercent: int32(req.WarningPercent),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetDek() == nil {
+		return nil, ErrDEKResponseEmpty{Verb: "create", Path: req.Path}
+	}
+	info := dekInfoFromPb(resp.GetDek())
+	return &dekclient.CreateDEKResponse{DEK: &info}, nil
+}
+
+func (p platformDEKClient) GetDEK(ctx context.Context, path string) (*dekclient.DEKInfo, error) {
+	resp, err := p.client.GetDEK(ctx, &dekpb.GetDEKRequest{Path: path})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetDek() == nil {
+		return nil, ErrDEKResponseEmpty{Verb: "get", Path: path}
+	}
+	info := dekInfoFromPb(resp.GetDek())
+	return &info, nil
+}
+
+func (p platformDEKClient) ListDEKs(ctx context.Context, req *dekclient.ListDEKsRequest) (*dekclient.ListDEKsResponse, error) {
+	resp, err := p.client.ListDEKs(ctx, &dekpb.ListDEKsRequest{
+		Prefix:    req.Prefix,
+		Recursive: req.Recursive,
+		Limit:     int32(req.Limit), // #nosec G115 -- the CLI limit is an int32 flag
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &dekclient.ListDEKsResponse{DEKs: make([]dekclient.DEKInfo, 0, len(resp.GetDeks())), TotalCount: int(resp.GetTotalCount())}
+	for _, meta := range resp.GetDeks() {
+		out.DEKs = append(out.DEKs, dekInfoFromPb(meta))
+	}
+	return out, nil
+}
+
+func (p platformDEKClient) RotateDEK(ctx context.Context, req *dekclient.RotateDEKRequest) (*dekclient.RotateDEKResponse, error) {
+	resp, err := p.client.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: req.Path, Background: req.Background})
+	if err != nil {
+		return nil, err
+	}
+	return &dekclient.RotateDEKResponse{
+		Path:       resp.GetPath(),
+		OldVersion: int(resp.GetOldVersion()), // #nosec G115 -- DEK versions count up from 1
+		NewVersion: int(resp.GetNewVersion()), // #nosec G115 -- DEK versions count up from 1
+	}, nil
+}
+
+func (p platformDEKClient) DeleteDEK(ctx context.Context, req *dekclient.DeleteDEKRequest) (*dekclient.DeleteDEKResponse, error) {
+	resp, err := p.client.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: req.Path, Force: req.Force, MigrateTo: req.MigrateTo})
+	if err != nil {
+		return nil, err
+	}
+	return &dekclient.DeleteDEKResponse{Path: resp.GetPath(), Deleted: resp.GetDeleted()}, nil
+}
+
+func (p platformDEKClient) GetDEKStatus(ctx context.Context, path string) (*dekclient.DEKStatusResponse, error) {
+	resp, err := p.client.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: path})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetDek() == nil {
+		return nil, ErrDEKStatusEmpty{Path: path}
+	}
+	info := dekInfoFromPb(resp.GetDek())
+	return &dekclient.DEKStatusResponse{DEK: &info, ReencryptionProgress: reencryptionProgressFromPb(resp.GetReencryptionProgress())}, nil
+}
+
+func (p platformDEKClient) StartReencryption(ctx context.Context, req *dekclient.StartReencryptionRequest) (*dekclient.StartReencryptionResponse, error) {
+	resp, err := p.client.StartReencryption(ctx, &dekpb.StartReencryptionRequest{
+		Path:        req.Path,
+		FromVersion: uint64(req.FromVersion), // #nosec G115 -- DEK versions count up from 1
+		ToVersion:   uint64(req.ToVersion),   // #nosec G115 -- DEK versions count up from 1
+		BatchSize:   int32(req.BatchSize),    // #nosec G115 -- a batch size fits int32
+		Force:       req.Force,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &dekclient.StartReencryptionResponse{
+		OperationID:    resp.GetOperationId(),
+		Path:           resp.GetPath(),
+		Started:        resp.GetStarted(),
+		EstimatedItems: int(resp.GetEstimatedItems()),
+	}, nil
+}
+
+func (p platformDEKClient) GetReencryptionProgress(ctx context.Context, req *dekclient.GetReencryptionProgressRequest) (*dekclient.ReencryptionProgressResponse, error) {
+	resp, err := p.client.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: req.Path, OperationId: req.OperationID})
+	if err != nil {
+		return nil, err
+	}
+	return &dekclient.ReencryptionProgressResponse{
+		OperationID: resp.GetOperationId(),
+		Path:        resp.GetPath(),
+		Status:      resp.GetStatus(),
+		Progress:    reencryptionProgressFromPb(resp.GetProgress()),
+		Error:       resp.GetError(),
+	}, nil
 }
 
 // ErrDEKStatusEmpty is returned when the DEKManagement service answers a
@@ -128,7 +366,7 @@ func (e ErrDEKStatusEmpty) Error() string {
 // dekStatusClient is the quicbaas.kms.v1 DEKManagement status call platformd
 // registers beside its own services (DEKServerAdapter in pkg/api/daemon).
 type dekStatusClient interface {
-	GetDEKStatus(ctx context.Context, in *kmspb.GetDEKStatusRequest, opts ...grpc.CallOption) (*kmspb.GetDEKStatusResponse, error)
+	GetDEKStatus(ctx context.Context, in *dekpb.GetDEKStatusRequest, opts ...grpc.CallOption) (*dekpb.GetDEKStatusResponse, error)
 }
 
 // dekStatusSource fetches one DEK's status in the shape `kms dek status` prints.
@@ -186,7 +424,7 @@ func setDEKStatusSourceFactory(f dekStatusSourceFactory) func() {
 // platformDEKStatus reads status from platformd's DEKManagement service.
 func platformDEKStatus(client dekStatusClient) dekStatusSource {
 	return func(ctx context.Context, path string) (dekStatusOutput, error) {
-		resp, err := client.GetDEKStatus(ctx, &kmspb.GetDEKStatusRequest{Path: path})
+		resp, err := client.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: path})
 		if err != nil {
 			return dekStatusOutput{}, err
 		}
@@ -303,11 +541,11 @@ func setDEKSafetyClientFactory(f dekSafetyClientFactory) func() {
 // platformDEKSafety makes the default and safety calls on platformd's
 // DEKManagement service (DEKServerAdapter in pkg/api/daemon).
 type platformDEKSafety struct {
-	client kmspb.DEKManagementClient
+	client dekpb.DEKManagementClient
 }
 
 func (p platformDEKSafety) SetDefaultDEK(ctx context.Context, path string) (*dekclient.SetDefaultDEKResponse, error) {
-	resp, err := p.client.SetDefaultDEK(ctx, &kmspb.SetDefaultDEKRequest{Path: path})
+	resp, err := p.client.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: path})
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +556,7 @@ func (p platformDEKSafety) SetDEKSafety(ctx context.Context, req *dekclient.SetD
 	if req.WarningPercent < 0 || req.WarningPercent > 100 {
 		return ErrInvalidDEKWarnPercent{Percent: req.WarningPercent}
 	}
-	_, err := p.client.SetDEKSafety(ctx, &kmspb.SetDEKSafetyRequest{
+	_, err := p.client.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{
 		Path:           req.Path,
 		MaxOperations:  req.MaxOperations,
 		MaxBytes:       req.MaxBytes,
@@ -328,7 +566,7 @@ func (p platformDEKSafety) SetDEKSafety(ctx context.Context, req *dekclient.SetD
 }
 
 func (p platformDEKSafety) ClearDEKSafety(ctx context.Context, path string) error {
-	_, err := p.client.ClearDEKSafety(ctx, &kmspb.ClearDEKSafetyRequest{Path: path})
+	_, err := p.client.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: path})
 	return err
 }
 
@@ -396,7 +634,7 @@ func formatUnixOrEmpty(ts int64) string {
 	return formatTimeOrEmpty(time.Unix(ts, 0))
 }
 
-func newDEKOutputFromPb(meta *kmspb.DEKMetadata) dekOutput {
+func newDEKOutputFromPb(meta *dekpb.DEKMetadata) dekOutput {
 	if meta == nil {
 		return dekOutput{}
 	}

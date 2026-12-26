@@ -376,7 +376,7 @@ func TestNewOrchestrator(t *testing.T) {
 		}
 		podman := NewMockPodmanBackend()
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 		policy := NewMockLifecyclePolicyEvaluator(true)
 		network := NewMockLifecycleNetworkManager()
 
@@ -431,7 +431,7 @@ func TestOrchestratorCreate(t *testing.T) {
 
 	t.Run("create with attestation", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -735,7 +735,7 @@ func TestOrchestratorStop(t *testing.T) {
 
 	t.Run("stop with attestation", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1039,7 +1039,7 @@ func TestOrchestratorLogs(t *testing.T) {
 func TestOrchestratorAttest(t *testing.T) {
 	t.Run("attest container", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1377,8 +1377,7 @@ func TestMapPodmanState(t *testing.T) {
 func TestOrchestratorVerifyAttestation(t *testing.T) {
 	newAttestingOrchestrator := func(t *testing.T) (*Orchestrator, *MockTPMProvider) {
 		t.Helper()
-		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, tpm := newTestAttestor(t)
 
 		orch, err := NewOrchestrator(OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1463,7 +1462,7 @@ func TestOrchestratorVerifyAttestation(t *testing.T) {
 
 	t.Run("verify attestation with empty ID", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1641,7 +1640,7 @@ func TestOrchestratorVerifyImage(t *testing.T) {
 func TestOrchestratorGetAttestation(t *testing.T) {
 	t.Run("get attestation with attestor", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1681,7 +1680,7 @@ func TestOrchestratorGetAttestation(t *testing.T) {
 func TestOrchestratorGetMeasurementLog(t *testing.T) {
 	t.Run("get measurement log with attestor", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1805,7 +1804,7 @@ func TestOrchestratorWithLogger(t *testing.T) {
 func TestOrchestratorRemoveWithAttestation(t *testing.T) {
 	t.Run("remove with attestation recording", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1923,7 +1922,7 @@ func TestOrchestratorLogsErrors(t *testing.T) {
 func TestOrchestratorAttestErrors(t *testing.T) {
 	t.Run("attest with empty container ID", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -1963,7 +1962,7 @@ func TestOrchestratorAttestErrors(t *testing.T) {
 
 	t.Run("attest nonexistent container", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -2482,7 +2481,7 @@ func TestOrchestratorAttestPodmanError(t *testing.T) {
 	t.Run("attest fails with TPM error", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
 		tpm.quoteErr = errors.New("quote failed")
-		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, _ := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 
 		config := OrchestratorConfig{
 			Logger:            testLogger(),
@@ -2665,7 +2664,7 @@ func TestOrchestratorDisabledFeatures(t *testing.T) {
 
 	t.Run("attestor is skipped when EnableAttestation is false", func(t *testing.T) {
 		tpm := NewMockTPMProvider()
-		attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)))
+		attestor, err := NewContainerAttestor(tpm, WithAttestingRuntime(newTestAttestingRuntime(t, tpm)), WithReferenceValues(testReferenceValues))
 		if err != nil {
 			t.Fatalf("NewContainerAttestor: %v", err)
 		}

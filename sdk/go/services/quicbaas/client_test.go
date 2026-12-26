@@ -38,7 +38,7 @@ type mockSDKClient struct {
 	sdlcClient         quicbaas.SDLCClient
 
 	ragClient quicbaas.RAGClient
-	discovery *quicbaas.DiscoveryRegistry
+	registry  quicbaas.RegistryClient
 	dataStore quicbaas.QRDBKVStore
 	qrdbErr   error
 
@@ -83,23 +83,22 @@ func (m *mockSDKClient) Search() quicbaas.SearchService                 { return
 func (m *mockSDKClient) Storage() quicbaas.StorageService               { return nil }
 func (m *mockSDKClient) Async() quicbaas.AsyncService                   { return nil }
 func (m *mockSDKClient) AI() quicbaas.AIService                         { return nil }
+func (m *mockSDKClient) Compute() quicbaas.ComputeService               { return nil }
 func (m *mockSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService {
 	return &m.ceremonyMgmt
 }
 func (m *mockSDKClient) TenantMgmtService() quicbaas.TenantService { return &m.tenantMgmt }
 
 // Backward-compatible service accessors.
-func (m *mockSDKClient) KV() quicbaas.KVClient                   { return m.kvClient }
-func (m *mockSDKClient) Batch() quicbaas.BatchClient             { return m.batchClient }
-func (m *mockSDKClient) Transaction() quicbaas.TransactionClient { return nil }
-func (m *mockSDKClient) Query() quicbaas.QueryClient             { return nil }
-func (m *mockSDKClient) Cluster() quicbaas.ClusterClient         { return nil }
-func (m *mockSDKClient) Health() quicbaas.HealthClient           { return nil }
-func (m *mockSDKClient) Operations() quicbaas.OperationsClient   { return nil }
-func (m *mockSDKClient) Cache() quicbaas.CacheClient             { return m.cacheClient }
-func (m *mockSDKClient) Discovery() (*quicbaas.DiscoveryRegistry, error) {
-	return m.discovery, m.qrdbErr
-}
+func (m *mockSDKClient) KV() quicbaas.KVClient                                 { return m.kvClient }
+func (m *mockSDKClient) Batch() quicbaas.BatchClient                           { return m.batchClient }
+func (m *mockSDKClient) Transaction() quicbaas.TransactionClient               { return nil }
+func (m *mockSDKClient) Query() quicbaas.QueryClient                           { return nil }
+func (m *mockSDKClient) Cluster() quicbaas.ClusterClient                       { return nil }
+func (m *mockSDKClient) Health() quicbaas.HealthClient                         { return nil }
+func (m *mockSDKClient) Operations() quicbaas.OperationsClient                 { return nil }
+func (m *mockSDKClient) Cache() quicbaas.CacheClient                           { return m.cacheClient }
+func (m *mockSDKClient) Registry() quicbaas.RegistryClient                     { return m.registry }
 func (m *mockSDKClient) IAM() quicbaas.IAMClient                               { return nil }
 func (m *mockSDKClient) Vector() quicbaas.VectorClient                         { return m.vectorClient }
 func (m *mockSDKClient) TimeSeries() quicbaas.TimeSeriesClient                 { return m.timeSeriesClient }
@@ -117,6 +116,19 @@ func (m *mockSDKClient) Project() quicbaas.ProjectClient                       {
 func (m *mockSDKClient) Account() quicbaas.AccountClient                       { return m.accountClient }
 func (m *mockSDKClient) Orchestrator() quicbaas.OrchestratorClient             { return m.orchestratorClient }
 func (m *mockSDKClient) SDLC() quicbaas.SDLCClient                             { return m.sdlcClient }
+func (m *mockSDKClient) Prompts() quicbaas.PromptsClient                       { return nil }
+func (m *mockSDKClient) Agents() quicbaas.AgentsClient                         { return nil }
+func (m *mockSDKClient) PolicyDocuments() quicbaas.PolicyDocumentsClient       { return nil }
+func (m *mockSDKClient) Services() quicbaas.ServicesClient                     { return nil }
+func (m *mockSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
+	return nil, nil
+}
+func (m *mockSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) {
+	return nil, nil
+}
+func (m *mockSDKClient) QRDBData() (quicbaas.QRDBDataService, error) {
+	return nil, m.qrdbErr
+}
 
 // QRDB-backed accessors (returning two values, error path always nil).
 func (m *mockSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error) {
@@ -237,9 +249,9 @@ type stubCustodianGroupClient struct {
 type stubShareClient struct{ quicbaas.QRDBShareClient }
 type stubTenantClient struct{ quicbaas.QRDBTenantClient }
 type stubKVStore struct{ quicbaas.QRDBKVStore }
+type stubRegistryClient struct{ quicbaas.RegistryClient }
 
 func (mockSecurityService) Auth() quicbaas.AuthService                    { return nil }
-func (mockSecurityService) Seal() quicbaas.SealClient                     { return nil }
 func (mockSecurityService) KMS() quicbaas.KMSClient                       { return nil }
 func (mockSecurityService) Secrets() quicbaas.SecretsClient               { return nil }
 func (mockSecurityService) Crypto() quicbaas.CryptoClient                 { return nil }
@@ -373,7 +385,6 @@ func TestClient_ServiceAccessors(t *testing.T) {
 		{"Operations", func() interface{} { return client.Operations() }},
 		{"Cache", func() interface{} { return client.Cache() }},
 		{"Auth", func() interface{} { return client.Auth() }},
-		{"Seal", func() interface{} { return client.Seal() }},
 		{"KMS", func() interface{} { return client.KMS() }},
 		{"Secrets", func() interface{} { return client.Secrets() }},
 		{"Crypto", func() interface{} { return client.Crypto() }},
@@ -679,13 +690,13 @@ func TestClient_ManagementAccessors(t *testing.T) {
 	custodianGroup := &stubCustodianGroupClient{}
 	share := &stubShareClient{}
 	tenant := &stubTenantClient{}
-	discovery := &quicbaas.DiscoveryRegistry{}
+	registry := &stubRegistryClient{}
 	dataStore := &stubKVStore{}
 	mockSDK := newMockSDKClient()
 	mockSDK.ragClient = rag
 	mockSDK.ceremonyMgmt = mockBarrierCeremonyService{custodianGroup: custodianGroup, share: share}
 	mockSDK.tenantMgmt = mockTenantService{tenant: tenant}
-	mockSDK.discovery = discovery
+	mockSDK.registry = registry
 	mockSDK.dataStore = dataStore
 
 	client, err := NewClientFromSDK(mockSDK)
@@ -708,9 +719,8 @@ func TestClient_ManagementAccessors(t *testing.T) {
 	if err != nil || gotTenant != tenant {
 		t.Errorf("Tenant() = %v, %v; want the SDK's tenant client", gotTenant, err)
 	}
-	gotDiscovery, err := client.Discovery()
-	if err != nil || gotDiscovery != discovery {
-		t.Errorf("Discovery() = %v, %v; want the SDK's discovery registry", gotDiscovery, err)
+	if gotRegistry := client.Registry(); gotRegistry != registry {
+		t.Errorf("Registry() = %v; want the SDK's registry client", gotRegistry)
 	}
 	gotDataStore, err := client.DataStore()
 	if err != nil || gotDataStore != dataStore {
@@ -743,13 +753,6 @@ func TestClient_ManagementAccessors_ServiceUnavailable(t *testing.T) {
 		{"custodian group", func() (interface{}, error) { return client.CustodianGroup() }},
 		{"share", func() (interface{}, error) { return client.Share() }},
 		{"tenant", func() (interface{}, error) { return client.Tenant() }},
-		{"discovery", func() (interface{}, error) {
-			registry, err := client.Discovery()
-			if registry == nil {
-				return nil, err
-			}
-			return registry, err
-		}},
 		{"data store", func() (interface{}, error) { return client.DataStore() }},
 	}
 	for _, tt := range tests {

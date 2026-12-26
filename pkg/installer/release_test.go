@@ -22,8 +22,9 @@ type releaseRecorder struct {
 	unmountErr     map[string]error // keyed by "<target>:<flags>"
 	removeDMErr    error
 	lockErr        error
-	lockErrs       []error // answered in order before lockErr
-	mappingPresent bool    // device-mapper still reports the mapping after removal
+	lockErrs       []error  // answered in order before lockErr
+	mappingPresent bool     // device-mapper still reports the mapping after removal
+	syncedAfter    []string // the last call before each sync
 }
 
 func (r *releaseRecorder) ops() diskRelease {
@@ -49,6 +50,9 @@ func (r *releaseRecorder) ops() diskRelease {
 		mappingExists: func(name string) bool {
 			r.calls = append(r.calls, "mappingExists "+name)
 			return r.mappingPresent
+		},
+		sync: func() {
+			r.syncedAfter = append(r.syncedAfter, r.calls[len(r.calls)-1])
 		},
 	}
 }
@@ -89,6 +93,12 @@ func TestReleaseDisk_ReleasesEverythingInReverseOrder(t *testing.T) {
 		"mappingExists vg0-root",
 		"lockLUKS cryptroot",
 	}, rec.calls)
+	assert.Equal(t, []string{
+		"unmount /mnt/proc:detach",
+		"unmount /mnt:regular",
+		"mappingExists vg0-root",
+		"lockLUKS cryptroot",
+	}, rec.syncedAfter, "each layer is flushed before the next one is taken down")
 }
 
 func TestReleaseDisk_UsesTheConfiguredLUKSMappingName(t *testing.T) {
@@ -153,6 +163,8 @@ func TestCloseInstalledLUKS_ABusyMappingFallsBackToDeviceMapper(t *testing.T) {
 		"lockLUKS cryptroot",
 		"removeDM cryptroot",
 	}, rec.calls)
+	assert.Equal(t, []string{"lockLUKS cryptroot", "lockLUKS cryptroot", "lockLUKS cryptroot"}, rec.syncedAfter,
+		"both retries and the forced removal follow a flush")
 }
 
 // Lock retries busy itself, so any other failure will not clear by retrying.

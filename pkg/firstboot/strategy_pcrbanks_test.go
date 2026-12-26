@@ -62,15 +62,17 @@ func TestFormatPCRBanksContent_PolicyTrue(t *testing.T) {
 func TestPlatformKeystoreSealAttrs_TwoAxes(t *testing.T) {
 	for _, parentMode := range []bool{true, false} {
 		parent := &xkmssdk.KeyAttributes{CN: "srk"}
-		parent.PlatformPolicy = parentMode
+		if parentMode {
+			parent.TPMPolicy = xkmssdk.TPMPolicyPlatform
+		}
 
 		attrs := platformKeystoreSealAttrs(parent)
-		if !attrs.PlatformPolicy {
+		if attrs.TPMPolicy != xkmssdk.TPMPolicyPlatform {
 			t.Errorf("parent mode %v: sealed object must ALWAYS be PCR-bound", parentMode)
 		}
-		if attrs.Parent.PlatformPolicy != parentMode {
+		if (attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform) != parentMode {
 			t.Errorf("parent mode %v: parent attrs mutated to %v",
-				parentMode, attrs.Parent.PlatformPolicy)
+				parentMode, (attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 		}
 		// pcr-banks records the PARENT mode — the load-session contract.
 		content := formatPCRBanksContent("0,7,9", "7,9", 23, "sha256", 0x81000001, parentMode, 0x81000001)

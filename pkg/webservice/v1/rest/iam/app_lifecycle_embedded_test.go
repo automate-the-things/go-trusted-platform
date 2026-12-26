@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -83,6 +84,9 @@ func TestStoreMissIsDeletion_RefusesStorageFaults(t *testing.T) {
 // embeddedAppServer starts a real embedded QuicBaaS, creates the tenants
 // and answers its factory, the production adapter on it and a REST client of
 // the real IAM router whose admin session is bound to the first tenant.
+// embeddedAppRESTTimeout bounds one SDK REST call to the embedded app server.
+const embeddedAppRESTTimeout = 30 * time.Second
+
 func embeddedAppServer(t *testing.T, tenants ...string) (*quicbaas.Factory, *QuicBaaSIAMAdapter, platformv1.PlatformIAMServiceClient) {
 	t.Helper()
 	ctx := context.Background()
@@ -101,9 +105,12 @@ func embeddedAppServer(t *testing.T, tenants ...string) (*quicbaas.Factory, *Qui
 		_, err := adapter.CreateTenant(ctx, &CreateTenantRequest{ID: id, Name: id})
 		require.NoError(t, err, "CreateTenant %s", id)
 	}
-	// The admin session of adminSessionIAMServer is bound to tenant-a.
+	// The admin session of adminSessionIAMServer is bound to tenant-a. The
+	// embedded server answers slower than the SDK's default timeout under
+	// -race, so the client waits embeddedAppRESTTimeout.
 	client := platformv1.NewPlatformIAMServiceClient(
-		sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{})))
+		sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{}),
+			platform.WithTimeout(embeddedAppRESTTimeout)))
 	return f, adapter, client
 }
 
@@ -393,7 +400,7 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	assert.Equal(t, ErrAppNotFound{TenantID: tenant, AppID: clientID}, deletedMiss)
 	// The store itself no longer holds the application: the SDK's own Get,
 	// not only the tenant's index, answers it as absent.
-	stored, err := f.SDK().Identity().IAM().App().Get(ctx, tenant, clientID)
+	stored, err := f.SDK().Identity().IAM().App().Get(iamTenantContext(ctx, tenant), tenant, clientID)
 	require.Error(t, err, "the SDK reads the deleted application")
 	assert.Nil(t, stored)
 	// A store miss is no proof by its code alone: the store answers a

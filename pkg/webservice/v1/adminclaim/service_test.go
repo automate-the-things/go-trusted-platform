@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -440,6 +441,55 @@ func TestBeginPasskey(t *testing.T) {
 	_, err = h.svc.BeginPasskey(context.Background(), token)
 	require.NoError(t, err)
 	assert.Equal(t, 2, h.ceremony.beginCalls)
+
+	// The pinned backbone refuses BeginRegistration for an existing account,
+	// so the passkey is added to the admin's own account: the ceremony must
+	// see the admin bound as the authenticated subject of its tenant.
+	require.True(t, h.ceremony.beginSubjectBound, "no subject bound on the ceremony context")
+	subject := h.ceremony.beginSubject
+	assert.True(t, subject.Authenticated)
+	assert.Equal(t, common.AdminUsername, subject.ID)
+	assert.Equal(t, common.AdminUsername, subject.Username)
+	assert.Equal(t, interfaces.SubjectIDUsername, subject.IDKind)
+	assert.Equal(t, testTenantID, subject.TenantID)
+}
+
+// TestPasskey_InvalidTokenNeverReachesCeremony pins the trust boundary of
+// adminContext: the claim token is the only proof that lets this code act
+// as the admin, so with a wrong token neither ceremony call may run and no
+// admin subject may be bound anywhere.
+func TestPasskey_InvalidTokenNeverReachesCeremony(t *testing.T) {
+	h := newHarness(t)
+	h.claimTo(t)
+
+	for _, token := range []string{"", "forged-token"} {
+		_, err := h.svc.BeginPasskey(context.Background(), token)
+		require.ErrorAs(t, err, &ErrClaimTokenInvalid{})
+		_, err = h.svc.FinishPasskey(context.Background(), token,
+			&quicbaassdk.FIDO2FinishRegistrationRequest{SessionID: "sess-1"})
+		require.ErrorAs(t, err, &ErrClaimTokenInvalid{})
+	}
+	assert.Zero(t, h.ceremony.beginCalls)
+	assert.False(t, h.ceremony.beginSubjectBound)
+	assert.Zero(t, h.ceremony.finishCalls.Load())
+	assert.Nil(t, h.ceremony.finishSubject.Load())
+}
+
+// TestFinishPasskey_BindsAdminSubject: the registration completes on the
+// same admin-bound context the ceremony began on.
+func TestFinishPasskey_BindsAdminSubject(t *testing.T) {
+	h := newHarness(t)
+	token := h.claimTo(t)
+
+	_, err := h.svc.FinishPasskey(context.Background(), token,
+		&quicbaassdk.FIDO2FinishRegistrationRequest{SessionID: "sess-1"})
+	require.NoError(t, err)
+	subject := h.ceremony.finishSubject.Load()
+	require.NotNil(t, subject, "no subject bound on the finish context")
+	assert.True(t, subject.Authenticated)
+	assert.Equal(t, common.AdminUsername, subject.ID)
+	assert.Equal(t, interfaces.SubjectIDUsername, subject.IDKind)
+	assert.Equal(t, testTenantID, subject.TenantID)
 }
 
 func TestBeginPasskey_RejectsBadToken(t *testing.T) {

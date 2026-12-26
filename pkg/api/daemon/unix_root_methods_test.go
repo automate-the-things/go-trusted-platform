@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 )
 
 var unixRootOnlyTestMethods = []string{
@@ -36,6 +38,8 @@ var unixRootOnlyTestMethods = []string{
 	"/platform.v1.CAService/InstallCACertificates",
 	"/platform.v1.CAService/UninstallCACertificates",
 	"/platform.v1.PlatformDaemon/Shutdown",
+	"/quicbaas.kms.v1.DEKManagement/StartReencryption",
+	"/quicbaas.kms.v1.DEKManagement/GetReencryptionProgress",
 }
 
 // shutdownSignalService returns a daemon Service whose Shutdown RPC signals
@@ -200,4 +204,40 @@ func TestUnixGRPCServerOptions_GuardTheCALifecycle(t *testing.T) {
 
 	_, err = client.GetCAInfo(context.Background(), &platformv1.GetCAInfoRequest{})
 	assert.NotEqual(t, codes.PermissionDenied, status.Code(err))
+}
+
+// TestUnixGRPCServerOptions_GuardReencryption calls the re-encryption RPCs over
+// a real socket with the peer credentials the kernel reports.
+func TestUnixGRPCServerOptions_GuardReencryption(t *testing.T) {
+	dir, err := os.MkdirTemp("", "s2735")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+
+	dek := &fakeDEKClient{info: testDEKInfo()}
+	srv := grpc.NewServer(unixGRPCServerOptions(nil)...)
+	dekpb.RegisterDEKManagementServer(srv, NewDEKServerAdapter(dek, slog.Default()))
+	lis, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(local.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	client := dekpb.NewDEKManagementClient(conn)
+
+	_, startErr := client.StartReencryption(context.Background(), &dekpb.StartReencryptionRequest{Path: "tenants/a/dek"})
+	_, progressErr := client.GetReencryptionProgress(context.Background(), &dekpb.GetReencryptionProgressRequest{Path: "tenants/a/dek"})
+	if os.Geteuid() != 0 {
+		assert.Equal(t, codes.PermissionDenied, status.Code(startErr), "err = %v", startErr)
+		assert.Equal(t, codes.PermissionDenied, status.Code(progressErr), "err = %v", progressErr)
+		assert.Nil(t, dek.lastReencrypt)
+		assert.Nil(t, dek.lastProgress)
+		return
+	}
+	require.NoError(t, startErr)
+	require.NoError(t, progressErr)
+	assert.NotNil(t, dek.lastReencrypt)
+	assert.NotNil(t, dek.lastProgress)
 }

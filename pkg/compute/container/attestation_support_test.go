@@ -14,6 +14,7 @@
 package container
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -392,6 +393,15 @@ func (m *mockHostTPM) IAK() (crypto.PublicKey, error) {
 
 // IAKAttributes declares an RSA-PSS IAK. The mock's signatures are not real,
 // so the scheme only has to be present for the QuoteTPM contract.
+// IAKCertificate returns a placeholder certificate; testHostAppraiser does
+// not chain it, the SDK Verifier does.
+func (m *mockHostTPM) IAKCertificate() (*x509.Certificate, error) {
+	if m.iakErr != nil {
+		return nil, m.iakErr
+	}
+	return &x509.Certificate{Raw: []byte("mock-iak-certificate")}, nil
+}
+
 func (m *mockHostTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	if m.iakErr != nil {
 		return nil, m.iakErr
@@ -400,6 +410,8 @@ func (m *mockHostTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 		KeyAlgorithm:       x509.RSA,
 		SignatureAlgorithm: x509.SHA256WithRSAPSS,
 		Hash:               crypto.SHA256,
+		// The SDK quotes the bank the attestation key's TPM hash names.
+		TPMAttributes: &xkmssdk.TPMAttributes{HashAlg: tpm2.TPMAlgSHA256},
 	}, nil
 }
 
@@ -440,13 +452,69 @@ func (m *mockHostTPM) resetExtendCalls() {
 }
 
 // newTestAttestingRuntime builds the real SDK attesting runtime over tpm.
+// testReferenceValues names the reference values the test attestors ask the
+// Verifier to appraise against. Names carry no '/'.
+const testReferenceValues = "host-self"
+
 func newTestAttestingRuntime(t testing.TB, tpm orchestration.HostTPM) *orchestration.TPMAttestingRuntime {
 	t.Helper()
-	rt, err := orchestration.NewTPMAttestingRuntime(&stubContainerRuntime{}, tpm, newSDKLogger(slog.Default()))
+	rt, err := orchestration.NewTPMAttestingRuntime(&stubContainerRuntime{}, tpm, &testHostAppraiser{}, newSDKLogger(slog.Default()))
 	if err != nil {
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
 	return rt
+}
+
+// testHostAppraiser stands in for the SDK Verifier (service.NewHostAppraiser).
+// It covers the workload PCR; with golden set it refuses a quoted value that
+// differs from the golden one, the way the Verifier refuses a host that
+// diverges from its signed reference values. With err set the appraisal
+// cannot run.
+type testHostAppraiser struct {
+	mu     sync.Mutex
+	golden func() map[uint32][]byte
+	err    error
+	calls  int
+}
+
+var _ orchestration.HostAppraiser = (*testHostAppraiser)(nil)
+
+func (a *testHostAppraiser) ReferencePCRs(context.Context, string, crypto.Hash) ([]uint32, error) {
+	return []uint32{uint32(DefaultPCRIndex)}, nil
+}
+
+func (a *testHostAppraiser) AppraiseHost(_ context.Context, evidence *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
+	a.mu.Lock()
+	a.calls++
+	golden, err := a.golden, a.err
+	a.mu.Unlock()
+
+	if err != nil {
+		return nil, err
+	}
+	if golden == nil {
+		return &orchestration.HostAppraisal{Verified: true}, nil
+	}
+	var divergent []orchestration.PCRDivergence
+	for index, want := range golden() {
+		if got := evidence.PCRs[index]; !bytes.Equal(got, want) {
+			divergent = append(divergent, orchestration.PCRDivergence{
+				Index: index, Expected: [][]byte{want}, Quoted: got,
+			})
+		}
+	}
+	if len(divergent) == 0 {
+		return &orchestration.HostAppraisal{Verified: true}, nil
+	}
+	return &orchestration.HostAppraisal{
+		CryptographicFailure: true,
+		Failures: []orchestration.HostAppraisalFailure{{
+			Check:   "baseline",
+			Outcome: "forged",
+			Reason:  "quoted PCR differs from the reference value",
+			PCRs:    divergent,
+		}},
+	}, nil
 }
 
 // stubContainerRuntime is a Tier 0 runtime that does nothing. It exists so
@@ -523,16 +591,26 @@ func newTestAttestor(t *testing.T, opts ...ContainerAttestorOption) (*ContainerA
 	t.Helper()
 
 	tpm := newMockHostTPM()
+	appraiser := &testHostAppraiser{}
 	attesting, err := orchestration.NewTPMAttestingRuntime(
-		&stubContainerRuntime{}, tpm, newSDKLogger(slog.Default()))
+		&stubContainerRuntime{}, tpm, appraiser, newSDKLogger(slog.Default()))
 	if err != nil {
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
 
-	all := append([]ContainerAttestorOption{WithAttestingRuntime(attesting)}, opts...)
+	all := append([]ContainerAttestorOption{
+		WithAttestingRuntime(attesting), WithReferenceValues(testReferenceValues),
+	}, opts...)
 	attestor, err := NewContainerAttestor(tpm, all...)
 	if err != nil {
 		t.Fatalf("NewContainerAttestor: %v", err)
+	}
+	// The golden value is the measurement log's replay, as the reference
+	// values a deployment registers for this host would hold.
+	appraiser.golden = func() map[uint32][]byte {
+		return map[uint32][]byte{
+			uint32(DefaultPCRIndex): attestor.GetMeasurementLog().ComputeExpectedPCR(),
+		}
 	}
 	return attestor, tpm
 }

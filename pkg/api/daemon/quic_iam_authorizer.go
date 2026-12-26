@@ -32,9 +32,10 @@ type tokenPrincipal struct {
 	Subject  string
 	TenantID string
 	Roles    []string
-	// Groups and Attributes are the stored user's group IDs and ABAC
-	// attributes; the certificate path fills them from the IAM user so the
-	// PEP sees the same subject the REST session middleware builds.
+	// Groups are the token's group IDs. Attributes are the stored user's
+	// ABAC attributes; the certificate path fills them from the IAM user's
+	// metadata. The go-quicbaas v0.16 SDK user carries no group membership,
+	// so a certificate principal has no groups.
 	Groups     []string
 	Attributes map[string]interface{}
 }
@@ -124,7 +125,6 @@ func (a *iamTokenAuthorizer) CheckPeerPermission(ctx context.Context, authCtx *p
 		Subject:    authCtx.Subject,
 		TenantID:   authCtx.TenantID,
 		Roles:      user.Roles,
-		Groups:     user.Groups,
 		Attributes: certificateUserAttributes(user),
 	}, resource, action)
 }
@@ -360,7 +360,8 @@ func (a *iamTokenAuthorizer) CheckPermission(ctx context.Context, token, resourc
 // principal without a subject or tenant is denied, and a PEP that cannot
 // answer fails the check closed. The principal's tenant goes to the PEP both
 // as the subject's tenant and as the request's TenantID, the tenant context
-// docs/SPEC.md requires (PR #2082 Codex round 3).
+// docs/SPEC.md requires (PR #2082 Codex round 3). The subject names no
+// groups: IAM decides on roles and attributes, on every transport.
 func checkPrincipalPermission(ctx context.Context, pep quicbaassdk.IAMPEPClient, principal *tokenPrincipal, resource, action string) (bool, error) {
 	if strings.TrimSpace(resource) == "" || strings.TrimSpace(action) == "" {
 		return false, ErrEmptyPermission{Resource: resource, Action: action}
@@ -380,7 +381,6 @@ func checkPrincipalPermission(ctx context.Context, pep quicbaassdk.IAMPEPClient,
 			ID:         principal.Subject,
 			TenantID:   principal.TenantID,
 			Roles:      principal.Roles,
-			Groups:     principal.Groups,
 			Attributes: principal.Attributes,
 		},
 		TenantID: principal.TenantID,

@@ -25,11 +25,14 @@ import (
 	"strings"
 	"time"
 
+	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -460,18 +463,58 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 
 // BMCCredentialStore returns the store of BMC accounts kept in the
 // platform's secrets service, the store enrollment writes and the daemon's
-// profile operations read. It returns an untyped nil when the App has no
-// secrets service, so a caller's nil check holds.
+// profile operations read. BMC accounts belong to the platform, not to a
+// tenant: every call runs in the system tenant, whoever the caller is, and
+// the transports check the caller's bmc: scope first (docs/bmc/api.md
+// section 8). It returns an untyped nil when the App has no secrets service,
+// so a caller's nil check holds.
 func (app *App) BMCCredentialStore() bmc.CredentialStore {
 	svc := app.Secrets()
 	if svc == nil {
 		return nil
 	}
-	cs, err := bmccredentials.NewQuicBaaSStore(svc)
+	cs, err := bmccredentials.NewQuicBaaSStore(systemBMCSecrets{svc: svc})
 	if err != nil {
 		return nil
 	}
 	return cs
+}
+
+// systemBMCSecrets binds the system tenant on every call of the BMC account
+// store: go-quicbaas refuses a call with no tenant bound, and a caller's own
+// tenant would hide the account from every other caller.
+type systemBMCSecrets struct {
+	svc bmccredentials.SecretsService
+}
+
+// StoreSecret stores the secret in the system tenant.
+func (s systemBMCSecrets) StoreSecret(ctx context.Context, req *baasservice.StoreSecretRequest) (*baasservice.StoreSecretResponse, error) {
+	return s.svc.StoreSecret(tenantbind.System(ctx), req)
+}
+
+// GetSecret reads the secret in the system tenant.
+func (s systemBMCSecrets) GetSecret(ctx context.Context, req *baasservice.GetSecretRequest) (*baasservice.GetSecretResponse, error) {
+	return s.svc.GetSecret(tenantbind.System(ctx), req)
+}
+
+// DeleteSecret deletes the secret in the system tenant.
+func (s systemBMCSecrets) DeleteSecret(ctx context.Context, req *baasservice.DeleteSecretRequest) (*baasservice.DeleteSecretResponse, error) {
+	return s.svc.DeleteSecret(tenantbind.System(ctx), req)
+}
+
+// ListSecrets lists the secrets in the system tenant.
+func (s systemBMCSecrets) ListSecrets(ctx context.Context, req *baasservice.ListSecretsRequest) (*baasservice.ListSecretsResponse, error) {
+	return s.svc.ListSecrets(tenantbind.System(ctx), req)
+}
+
+// RotateSecret writes the secret's next version in the system tenant.
+func (s systemBMCSecrets) RotateSecret(ctx context.Context, req *baasservice.RotateSecretRequest) (*baasservice.RotateSecretResponse, error) {
+	return s.svc.RotateSecret(tenantbind.System(ctx), req)
+}
+
+// ListSecretVersions lists the secret's versions in the system tenant.
+func (s systemBMCSecrets) ListSecretVersions(ctx context.Context, req *baasservice.ListSecretVersionsRequest) (*baasservice.ListSecretVersionsResponse, error) {
+	return s.svc.ListSecretVersions(tenantbind.System(ctx), req)
 }
 
 // bmcIssuerCAPEM returns the PEM of the platform CA certificate that issues

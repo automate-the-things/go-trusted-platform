@@ -97,6 +97,18 @@ func (e *CSRKeyError) Unwrap() error { return e.Err }
 
 func (e *CSRKeyError) invalidRequest() {}
 
+// CSRTenantError is a CSR from a request that is bound to no tenant, so the
+// KMS key it names cannot be looked up.
+type CSRTenantError struct {
+	KeyID string
+}
+
+func (e *CSRTenantError) Error() string {
+	return "the request is bound to no tenant to look up KMS key " + strconv.Quote(e.KeyID) + " in"
+}
+
+func (e *CSRTenantError) invalidRequest() {}
+
 // CSRKeyMismatchError is a CSR whose key is not the KMS key it names.
 type CSRKeyMismatchError struct {
 	KeyID string

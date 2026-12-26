@@ -33,6 +33,7 @@ import (
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenantbind"
 )
 
 // Package app / secureboot_provision.go provisions the Secure Boot PK, KEK and
@@ -228,7 +229,25 @@ func (app *App) secureBootSecretStore() secretStore {
 	if svc == nil {
 		return nil
 	}
-	return svc
+	return systemSecretStore{svc: svc}
+}
+
+// systemSecretStore binds the system tenant on every call: the secrets the
+// platform provisions for itself (Secure Boot keys, NTS, the SO PIN handoff)
+// live in the system keyspace, and go-quicbaas refuses a call with no tenant
+// bound.
+type systemSecretStore struct {
+	svc secretStore
+}
+
+// GetSecret reads the secret in the system tenant.
+func (s systemSecretStore) GetSecret(ctx context.Context, req *baasservice.GetSecretRequest) (*baasservice.GetSecretResponse, error) {
+	return s.svc.GetSecret(tenantbind.System(ctx), req)
+}
+
+// StoreSecret stores the secret in the system tenant.
+func (s systemSecretStore) StoreSecret(ctx context.Context, req *baasservice.StoreSecretRequest) (*baasservice.StoreSecretResponse, error) {
+	return s.svc.StoreSecret(tenantbind.System(ctx), req)
 }
 
 // provisionSecureBootEntry provisions one Secure Boot slot. It returns nil

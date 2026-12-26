@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func (f *fakeTPM) KeyAttributes(handle xkmssdk.TPMHandle) (*xkmssdk.KeyAttribute
 	if f.keyAttrsErr != nil {
 		return nil, f.keyAttrsErr
 	}
-	return &xkmssdk.KeyAttributes{CN: "parent", PlatformPolicy: true}, nil
+	return &xkmssdk.KeyAttributes{CN: "parent", TPMPolicy: xkmssdk.TPMPolicyPlatform}, nil
 }
 
 func (f *fakeTPM) Seal(_ context.Context, data []byte, opts *xkmssdk.SealOptions) (*xkmssdk.SealedData, error) {
@@ -247,8 +248,8 @@ func TestExecutor_CreateSealedObjects(t *testing.T) {
 			if c.wantCN != "" && attrs.CN != c.wantCN {
 				t.Errorf("sealed object CN = %q, want %q", attrs.CN, c.wantCN)
 			}
-			if attrs.PlatformPolicy != c.wantObjPolicy {
-				t.Errorf("sealed object platform policy = %v, want %v", attrs.PlatformPolicy, c.wantObjPolicy)
+			if (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform) != c.wantObjPolicy {
+				t.Errorf("sealed object platform policy = %v, want %v", (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform), c.wantObjPolicy)
 			}
 			if string(tpm.sealedKey) != string(key) {
 				t.Error("the key handed to Seal is not the caller's key")
@@ -265,7 +266,7 @@ func TestExecutor_CreatePlatformKeystoreSealedObjects_ParentPolicyFromConfig(t *
 	}
 	// The fake returns a parent with PlatformPolicy=true; the configured
 	// platform-srk policy (false) must override it.
-	if tpm.sealOpts.KeyAttributes.Parent.PlatformPolicy {
+	if tpm.sealOpts.KeyAttributes.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform {
 		t.Error("parent platform policy should follow tpm.platform-srk.platform-policy (false)")
 	}
 }
@@ -365,38 +366,48 @@ func TestFirstbootSealStrategy_SealKeyToTPM_Success(t *testing.T) {
 		}
 	}
 	attrs := tpm.sealOpts.KeyAttributes
-	if attrs.CN != "luks-root" || !attrs.PlatformPolicy {
-		t.Errorf("sealed object = %q policy=%v, want luks-root bound to the PCR policy", attrs.CN, attrs.PlatformPolicy)
+	if attrs.CN != "luks-root" || attrs.TPMPolicy != xkmssdk.TPMPolicyPlatform {
+		t.Errorf("sealed object = %q policy=%v, want luks-root bound to the PCR policy", attrs.CN, (attrs.TPMPolicy == xkmssdk.TPMPolicyPlatform))
 	}
-	if attrs.Parent.PlatformPolicy {
+	if attrs.Parent.TPMPolicy == xkmssdk.TPMPolicyPlatform {
 		t.Error("parent policy should follow the configured platform-srk policy (false)")
 	}
 }
 
-// sealedPCRs returns the PCR indices of the single SHA-256 bank in the seal
-// policy the fake TPM received, failing the test when the policy is missing
-// or names any other bank.
-func sealedPCRs(t *testing.T, opts *xkmssdk.SealOptions) []uint {
+// sealedPCRs returns the seal-pcrs selection the root-key seal recorded in
+// the EFI pcr-banks file, failing the test when the seal was not made under
+// the platform policy or the file carries no seal-pcrs line. go-quicbaas
+// v0.16.2-alpha has no per-seal PCR selection; pcr-banks is where the
+// resolved selection is bound for the initrd.
+func sealedPCRs(t *testing.T, opts *xkmssdk.SealOptions, efiDir string) []uint {
 	t.Helper()
-	if opts == nil || opts.TPMPolicy == nil {
-		t.Fatal("the root-key seal carries no TPMPolicy: the seal-pcrs selection is not bound")
+	if opts == nil || opts.KeyAttributes == nil {
+		t.Fatal("the root key was not sealed")
 	}
-	if uint16(opts.TPMPolicy.HashAlg) != 0x000B {
-		t.Errorf("TPMPolicy.HashAlg = %#x, want SHA-256 (0x000b)", uint16(opts.TPMPolicy.HashAlg))
+	if opts.KeyAttributes.TPMPolicy != xkmssdk.TPMPolicyPlatform {
+		t.Errorf("seal TPMPolicy = %q, want the platform policy", opts.KeyAttributes.TPMPolicy)
 	}
-	sels := opts.TPMPolicy.PCRSelection.PCRSelections
-	if len(sels) != 1 || uint16(sels[0].Hash) != 0x000B {
-		t.Fatalf("PCR selection = %+v, want one SHA-256 bank", sels)
+	data, err := os.ReadFile(filepath.Join(efiDir, strategyPCRBanks))
+	if err != nil {
+		t.Fatalf("read pcr-banks: %v", err)
 	}
-	var pcrs []uint
-	for i, b := range sels[0].PCRSelect {
-		for bit := 0; bit < 8; bit++ {
-			if b&(1<<bit) != 0 {
-				pcrs = append(pcrs, uint(i*8+bit))
-			}
+	for _, line := range strings.Split(string(data), "\n") {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "seal-pcrs=")
+		if !ok {
+			continue
 		}
+		var pcrs []uint
+		for _, f := range strings.Split(v, ",") {
+			n, err := strconv.ParseUint(strings.TrimSpace(f), 10, 32)
+			if err != nil {
+				t.Fatalf("pcr-banks seal-pcrs %q: %v", v, err)
+			}
+			pcrs = append(pcrs, uint(n))
+		}
+		return pcrs
 	}
-	return pcrs
+	t.Fatal("pcr-banks carries no seal-pcrs line: the seal-pcrs selection is not bound")
+	return nil
 }
 
 // The root-key seal binds the resolved seal-pcrs selection (Codex P1, #1897):
@@ -408,10 +419,11 @@ func TestFirstbootSealStrategy_SealKeyToTPM_BindsSealPCRs(t *testing.T) {
 			[]byte("disk:\n  encryption:\n    tpm:\n      seal-pcrs: [7, 11]\n"))
 		tpm := &fakeTPM{cfg: fullTPMConfig()}
 		s := NewFirstbootSealStrategy(newFakeExecutor(tpm, &Config{PCRSelection: []uint{0, 7}}), nil, testLogger())
-		if err := s.sealKeyToTPM(context.Background(), []byte("key"), newSealEFIDir(t)); err != nil {
+		efi := newSealEFIDir(t)
+		if err := s.sealKeyToTPM(context.Background(), []byte("key"), efi); err != nil {
 			t.Fatalf("sealKeyToTPM: %v", err)
 		}
-		if got := fmt.Sprint(sealedPCRs(t, tpm.sealOpts)); got != "[7 11]" {
+		if got := fmt.Sprint(sealedPCRs(t, tpm.sealOpts, efi)); got != "[7 11]" {
 			t.Errorf("sealed to PCRs %s, want [7 11]", got)
 		}
 	})
@@ -419,10 +431,11 @@ func TestFirstbootSealStrategy_SealKeyToTPM_BindsSealPCRs(t *testing.T) {
 		useHostRoot(t)
 		tpm := &fakeTPM{cfg: fullTPMConfig()}
 		s := NewFirstbootSealStrategy(newFakeExecutor(tpm, &Config{PCRSelection: []uint{0, 7}}), nil, testLogger())
-		if err := s.sealKeyToTPM(context.Background(), []byte("key"), newSealEFIDir(t)); err != nil {
+		efi := newSealEFIDir(t)
+		if err := s.sealKeyToTPM(context.Background(), []byte("key"), efi); err != nil {
 			t.Fatalf("sealKeyToTPM: %v", err)
 		}
-		if got := fmt.Sprint(sealedPCRs(t, tpm.sealOpts)); got != "[0 7]" {
+		if got := fmt.Sprint(sealedPCRs(t, tpm.sealOpts, efi)); got != "[0 7]" {
 			t.Errorf("sealed to PCRs %s, want [0 7]", got)
 		}
 	})

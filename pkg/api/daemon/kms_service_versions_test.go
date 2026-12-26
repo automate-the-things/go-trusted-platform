@@ -2,13 +2,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -26,6 +30,9 @@ type fakeDEKClient struct {
 	lastDelete *dekclient.DeleteDEKRequest
 	lastSafety *dekclient.SetDEKSafetyRequest
 	lastPath   string
+
+	lastReencrypt *dekclient.StartReencryptionRequest
+	lastProgress  *dekclient.GetReencryptionProgressRequest
 }
 
 func (f *fakeDEKClient) CreateDEK(ctx context.Context, req *dekclient.CreateDEKRequest) (*dekclient.CreateDEKResponse, error) {
@@ -101,11 +108,71 @@ func (f *fakeDEKClient) ClearDEKSafety(ctx context.Context, path string) error {
 }
 
 func (f *fakeDEKClient) StartReencryption(ctx context.Context, req *dekclient.StartReencryptionRequest) (*dekclient.StartReencryptionResponse, error) {
-	return nil, errKMSLifecycleMock{method: "StartReencryption"}
+	f.lastReencrypt = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &dekclient.StartReencryptionResponse{OperationID: "op-1", Path: req.Path, Started: true, EstimatedItems: 7}, nil
 }
 
 func (f *fakeDEKClient) GetReencryptionProgress(ctx context.Context, req *dekclient.GetReencryptionProgressRequest) (*dekclient.ReencryptionProgressResponse, error) {
-	return nil, errKMSLifecycleMock{method: "GetReencryptionProgress"}
+	f.lastProgress = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &dekclient.ReencryptionProgressResponse{
+		OperationID: req.OperationID,
+		Path:        req.Path,
+		Status:      "running",
+		Progress: &dekclient.ReencryptionProgress{
+			InProgress:          true,
+			TotalKeys:           7,
+			ProcessedKeys:       3,
+			EstimatedCompletion: time.Unix(1700000100, 0),
+		},
+	}, nil
+}
+
+// TestDEKServerAdapter_Reencryption proves the re-encryption RPCs reach the
+// DEK client instead of the generated Unimplemented stub, and map its
+// answer and errors.
+func TestDEKServerAdapter_Reencryption(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeDEKClient{info: testDEKInfo()}
+	adapter := NewDEKServerAdapter(client, slog.Default())
+
+	started, err := adapter.StartReencryption(ctx, &dekpb.StartReencryptionRequest{
+		Path: "tenants/a/dek", FromVersion: 2, ToVersion: 3, BatchSize: 50, Force: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, &dekclient.StartReencryptionRequest{Path: "tenants/a/dek", FromVersion: 2, ToVersion: 3, BatchSize: 50, Force: true}, client.lastReencrypt)
+	assert.Equal(t, "op-1", started.GetOperationId())
+	assert.True(t, started.GetStarted())
+	assert.Equal(t, int32(7), started.GetEstimatedItems())
+
+	progress, err := adapter.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: "tenants/a/dek", OperationId: "op-1"})
+	require.NoError(t, err)
+	assert.Equal(t, &dekclient.GetReencryptionProgressRequest{Path: "tenants/a/dek", OperationID: "op-1"}, client.lastProgress)
+	assert.Equal(t, "running", progress.GetStatus())
+	assert.Equal(t, int32(3), progress.GetProgress().GetProcessedKeys())
+	assert.Equal(t, int64(1700000100), progress.GetProgress().GetEstimatedCompletion())
+
+	_, err = adapter.StartReencryption(ctx, &dekpb.StartReencryptionRequest{})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	_, err = adapter.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	client.err = errKMSLifecycleMock{method: "reencrypt"}
+	_, err = adapter.StartReencryption(ctx, &dekpb.StartReencryptionRequest{Path: "tenants/a/dek"})
+	require.Error(t, err)
+	_, err = adapter.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: "tenants/a/dek"})
+	require.Error(t, err)
+
+	unavailable := NewDEKServerAdapter(nil, slog.Default())
+	_, err = unavailable.StartReencryption(ctx, &dekpb.StartReencryptionRequest{Path: "p"})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
+	_, err = unavailable.GetReencryptionProgress(ctx, &dekpb.GetReencryptionProgressRequest{Path: "p"})
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func testDEKInfo() dekclient.DEKInfo {
@@ -130,7 +197,7 @@ func TestDEKServerAdapter_DelegatesToDEKClient(t *testing.T) {
 	client := &fakeDEKClient{info: testDEKInfo()}
 	adapter := NewDEKServerAdapter(client, slog.Default())
 
-	created, err := adapter.CreateDEK(ctx, &pb.CreateDEKRequest{
+	created, err := adapter.CreateDEK(ctx, &dekpb.CreateDEKRequest{
 		Path:          "tenants/a/dek",
 		Algorithm:     pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305,
 		Description:   "orders",
@@ -144,41 +211,41 @@ func TestDEKServerAdapter_DelegatesToDEKClient(t *testing.T) {
 	assert.Equal(t, int64(1700000000), created.GetDek().GetCreatedAt())
 	assert.Zero(t, created.GetDek().GetRotatedAt(), "zero time maps to 0")
 
-	got, err := adapter.GetDEK(ctx, &pb.GetDEKRequest{Path: "tenants/a/dek"})
+	got, err := adapter.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", client.lastPath)
 	assert.True(t, got.GetDek().GetIsDefault())
 
-	listed, err := adapter.ListDEKs(ctx, &pb.ListDEKsRequest{Prefix: "tenants/", Recursive: true, Limit: 5})
+	listed, err := adapter.ListDEKs(ctx, &dekpb.ListDEKsRequest{Prefix: "tenants/", Recursive: true, Limit: 5})
 	require.NoError(t, err)
 	assert.Equal(t, &dekclient.ListDEKsRequest{Prefix: "tenants/", Recursive: true, Limit: 5}, client.lastList)
 	require.Len(t, listed.GetDeks(), 1)
 	assert.Equal(t, int32(1), listed.GetTotalCount())
 
-	rotated, err := adapter.RotateDEK(ctx, &pb.RotateDEKRequest{Path: "tenants/a/dek", Background: true})
+	rotated, err := adapter.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: "tenants/a/dek", Background: true})
 	require.NoError(t, err)
 	assert.True(t, client.lastRotate.Background)
 	assert.Equal(t, uint64(1), rotated.GetOldVersion())
 	assert.Equal(t, uint64(2), rotated.GetNewVersion())
 
-	deleted, err := adapter.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: "tenants/a/dek", Force: true, MigrateTo: "tenants/b/dek"})
+	deleted, err := adapter.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: "tenants/a/dek", Force: true, MigrateTo: "tenants/b/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, &dekclient.DeleteDEKRequest{Path: "tenants/a/dek", Force: true, MigrateTo: "tenants/b/dek"}, client.lastDelete)
 	assert.True(t, deleted.GetDeleted())
 
-	st, err := adapter.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: "tenants/a/dek"})
+	st, err := adapter.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.InDelta(t, 50.0, st.GetUsagePercent(), 0.001, "the byte limit (10/20) dominates the count limit (25/100)")
 	assert.Equal(t, int32(4), st.GetReencryptionProgress().GetProcessedKeys())
 	assert.True(t, st.GetReencryptionProgress().GetInProgress())
 
-	def, err := adapter.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
+	def, err := adapter.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", client.lastPath)
 	assert.Equal(t, "tenants/a/dek", def.GetPath())
 	assert.Equal(t, "tenants/a/old", def.GetPreviousDefault())
 
-	safety, err := adapter.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{
+	safety, err := adapter.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{
 		Path: "tenants/a/dek", MaxOperations: 1000, MaxBytes: 4096, WarningPercent: 75,
 	})
 	require.NoError(t, err)
@@ -188,7 +255,7 @@ func TestDEKServerAdapter_DelegatesToDEKClient(t *testing.T) {
 	assert.Equal(t, "tenants/a/dek", safety.GetPath())
 
 	client.lastPath = ""
-	cleared, err := adapter.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
+	cleared, err := adapter.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: "tenants/a/dek"})
 	require.NoError(t, err)
 	assert.Equal(t, "tenants/a/dek", client.lastPath)
 	assert.Equal(t, "tenants/a/dek", cleared.GetPath())
@@ -198,35 +265,35 @@ func TestDEKServerAdapter_Errors(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]func(a *DEKServerAdapter, path string) error{
 		"CreateDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.CreateDEK(ctx, &pb.CreateDEKRequest{Path: path})
+			_, err := a.CreateDEK(ctx, &dekpb.CreateDEKRequest{Path: path})
 			return err
 		},
 		"GetDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.GetDEK(ctx, &pb.GetDEKRequest{Path: path})
+			_, err := a.GetDEK(ctx, &dekpb.GetDEKRequest{Path: path})
 			return err
 		},
 		"RotateDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.RotateDEK(ctx, &pb.RotateDEKRequest{Path: path})
+			_, err := a.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: path})
 			return err
 		},
 		"DeleteDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: path})
+			_, err := a.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: path})
 			return err
 		},
 		"GetDEKStatus": func(a *DEKServerAdapter, path string) error {
-			_, err := a.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: path})
+			_, err := a.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: path})
 			return err
 		},
 		"SetDefaultDEK": func(a *DEKServerAdapter, path string) error {
-			_, err := a.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: path})
+			_, err := a.SetDefaultDEK(ctx, &dekpb.SetDefaultDEKRequest{Path: path})
 			return err
 		},
 		"SetDEKSafety": func(a *DEKServerAdapter, path string) error {
-			_, err := a.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{Path: path})
+			_, err := a.SetDEKSafety(ctx, &dekpb.SetDEKSafetyRequest{Path: path})
 			return err
 		},
 		"ClearDEKSafety": func(a *DEKServerAdapter, path string) error {
-			_, err := a.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: path})
+			_, err := a.ClearDEKSafety(ctx, &dekpb.ClearDEKSafetyRequest{Path: path})
 			return err
 		},
 	}
@@ -256,11 +323,11 @@ func TestDEKServerAdapter_Errors(t *testing.T) {
 	}
 
 	t.Run("ListDEKs", func(t *testing.T) {
-		_, err := NewDEKServerAdapter(nil, slog.Default()).ListDEKs(ctx, &pb.ListDEKsRequest{})
+		_, err := NewDEKServerAdapter(nil, slog.Default()).ListDEKs(ctx, &dekpb.ListDEKsRequest{})
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 
 		client := &fakeDEKClient{err: errKMSLifecycleMock{method: "ListDEKs"}}
-		_, err = NewDEKServerAdapter(client, slog.Default()).ListDEKs(ctx, &pb.ListDEKsRequest{})
+		_, err = NewDEKServerAdapter(client, slog.Default()).ListDEKs(ctx, &dekpb.ListDEKsRequest{})
 		assert.Equal(t, codes.Internal, status.Code(err))
 	})
 }
@@ -283,6 +350,9 @@ type versionSecretsClient struct {
 	lastRotate     *secretsclient.RotateSecretRequest
 	lastRollback   *secretsclient.RollbackSecretRequest
 	lastStatus     *secretsclient.UpdateSecretStatusRequest
+	// written holds the versions Rotate and Rollback wrote, so the
+	// listing names them the way the secrets service does.
+	written []int
 }
 
 func (c *versionSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
@@ -291,19 +361,25 @@ func (c *versionSecretsClient) GetVersion(ctx context.Context, req *secretsclien
 }
 
 func (c *versionSecretsClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
-	return &secretsclient.ListSecretVersionsResponse{Versions: []secretsclient.SecretVersionInfo{
+	versions := []secretsclient.SecretVersionInfo{
 		{SecretID: secretID, Version: 1, Data: []byte("v1-data")},
 		{SecretID: secretID, Version: 2, Data: []byte("v2-data")},
-	}}, nil
+	}
+	for _, version := range c.written {
+		versions = append(versions, secretsclient.SecretVersionInfo{SecretID: secretID, Version: version})
+	}
+	return &secretsclient.ListSecretVersionsResponse{Versions: versions}, nil
 }
 
 func (c *versionSecretsClient) Rotate(ctx context.Context, req *secretsclient.RotateSecretRequest) (*secretsclient.RotateSecretResponse, error) {
 	c.lastRotate = req
+	c.written = append(c.written, 3)
 	return &secretsclient.RotateSecretResponse{SecretID: req.SecretID, OldVersion: 2, NewVersion: 3}, nil
 }
 
 func (c *versionSecretsClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
 	c.lastRollback = req
+	c.written = append(c.written, 4)
 	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: 4}, nil
 }
 
@@ -394,4 +470,180 @@ func TestSecretsServerAdapter_VersionsErrors(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "rollback without a target version")
 	_, err = adapter.UpdateSecretStatus(ctx, &pb.UpdateSecretStatusRequest{SecretId: "db/pw"})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "unspecified status")
+}
+
+// payloadVersionSecretsClient answers GetVersion with the payload the
+// secrets service keeps for each version.
+type payloadVersionSecretsClient struct {
+	extSecretsClientMock
+	payloads map[int][]byte
+}
+
+func (c *payloadVersionSecretsClient) GetVersion(ctx context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: c.payloads[req.Version]}, nil
+}
+
+// A version StoreSecret wrote is kept as the JSON data map carrying the bytes
+// under secretRawKey; GetSecretVersion answers the secret bytes, as GetSecret
+// does, not the encoded map. A version RotateSecret wrote as plain bytes, and
+// a JSON object without secretRawKey, are answered as they are stored.
+func TestSecretsServerAdapter_GetSecretVersionDecodesTheStoredPayload(t *testing.T) {
+	ctx := context.Background()
+	client := &payloadVersionSecretsClient{payloads: map[int][]byte{
+		1: []byte(`{"_raw":"` + base64.StdEncoding.EncodeToString([]byte("version-1-data")) + `"}`),
+		2: []byte("version-2-data"),
+		3: []byte(`{"value":"kept"}`),
+	}}
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+
+	for version, want := range map[uint64][]byte{
+		1: []byte("version-1-data"),
+		2: []byte("version-2-data"),
+		3: []byte(`{"value":"kept"}`),
+	} {
+		got, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: version})
+		require.NoError(t, err, "version %d", version)
+		assert.Equal(t, want, got.GetData(), "version %d", version)
+		assert.Equal(t, version, got.GetVersion().GetVersion())
+	}
+
+	client.payloads[4] = []byte(`{"_raw":"not base64!"}`)
+	_, err := adapter.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 4})
+	assert.Equal(t, codes.DataLoss, status.Code(err))
+}
+
+// A payload of the caller's own that has a "_raw" field reads back exactly as
+// it was written: beside other fields it is not the map StoreSecret writes, and
+// one of that very shape is stored inside such a map by RotateSecret.
+func TestSecretsServerAdapter_CallerPayloadWithRawKey(t *testing.T) {
+	ctx := context.Background()
+	for _, payload := range []string{
+		`{"_raw":"YWJj","user":"db"}`,
+		`{"_raw":7,"user":"db"}`,
+		`{"_raw":null}`,
+		`{"_raw":"YWJj"}`,
+		`{ "_raw" : 7 }`,
+	} {
+		client := newJSONSecretsClient()
+		adapter := NewSecretsServerAdapter(client, slog.Default())
+		storeTestSecrets(t, adapter, "db/pw")
+		_, err := adapter.RotateSecret(ctx, &pb.RotateSecretRequest{SecretId: "db/pw", NewData: []byte(payload)})
+		require.NoError(t, err, payload)
+
+		current, err := adapter.GetSecret(ctx, &pb.GetSecretRequest{SecretId: "db/pw"})
+		require.NoError(t, err, payload)
+		assert.Equal(t, payload, string(current.GetData()))
+
+		versions := NewSecretsServerAdapter(&payloadVersionSecretsClient{
+			payloads: map[int][]byte{2: client.store["db/pw"]},
+		}, slog.Default())
+		version, err := versions.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 2})
+		require.NoError(t, err, payload)
+		assert.Equal(t, payload, string(version.GetData()))
+	}
+}
+
+// A payload the secrets service stored without the adapter, with "_raw" among
+// its fields, is answered as it is stored.
+func TestSecretsServerAdapter_ServicePayloadWithRawField(t *testing.T) {
+	ctx := context.Background()
+	const payload = `{"_raw":"YWJj","user":"db"}`
+	client := newJSONSecretsClient()
+	client.store["db/pw"] = []byte(payload)
+	current, err := NewSecretsServerAdapter(client, slog.Default()).GetSecret(ctx, &pb.GetSecretRequest{SecretId: "db/pw"})
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(current.GetData()))
+
+	versions := &payloadVersionSecretsClient{payloads: map[int][]byte{1: []byte(payload)}}
+	version, err := NewSecretsServerAdapter(versions, slog.Default()).GetSecretVersion(ctx, &pb.GetSecretVersionRequest{SecretId: "db/pw", Version: 1})
+	require.NoError(t, err)
+	assert.Equal(t, payload, string(version.GetData()))
+}
+
+// rollbackSecretsClient keeps a secret's versions the way the secrets
+// service does: a rollback writes the target's data as the next version.
+// It answers the rollback as the quicbaas secrets service does, with the
+// target version plus one.
+type rollbackSecretsClient struct {
+	extSecretsClientMock
+	versions [][]byte
+	listErr  error
+}
+
+func (c *rollbackSecretsClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	c.versions = append(c.versions, c.versions[req.TargetVersion-1])
+	return &secretsclient.RollbackSecretResponse{SecretID: req.SecretID, NewVersion: req.TargetVersion + 1}, nil
+}
+
+func (c *rollbackSecretsClient) ListVersions(ctx context.Context, secretID string) (*secretsclient.ListSecretVersionsResponse, error) {
+	if c.listErr != nil {
+		return nil, c.listErr
+	}
+	listed := make([]secretsclient.SecretVersionInfo, 0, len(c.versions))
+	for i, data := range c.versions {
+		listed = append(listed, secretsclient.SecretVersionInfo{SecretID: secretID, Version: i + 1, Data: data})
+	}
+	return &secretsclient.ListSecretVersionsResponse{Versions: listed}, nil
+}
+
+// A rollback reports the version it wrote. With three versions, a rollback
+// to version 1 writes version 4; the service's own answer (target + 1)
+// names version 2, which already exists.
+func TestSecretsServerAdapter_RollbackReportsTheVersionItWrote(t *testing.T) {
+	ctx := context.Background()
+	client := &rollbackSecretsClient{versions: [][]byte{[]byte("v1"), []byte("v2"), []byte("v3")}}
+	adapter := NewSecretsServerAdapter(client, slog.Default())
+
+	rolled, err := adapter.RollbackSecret(ctx, &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+	require.NoError(t, err)
+	require.Len(t, client.versions, 4)
+	assert.Equal(t, uint64(4), rolled.GetNewVersion())
+	assert.Equal(t, "db/pw", rolled.GetSecretId())
+
+	// The rollback succeeded, so a listing that fails keeps the service's
+	// answer rather than failing the call.
+	client.listErr = errors.New("list failed")
+	rolled, err = adapter.RollbackSecret(ctx, &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), rolled.GetNewVersion())
+}
+
+// racingRollbackClient lands another caller's writes around a rollback.
+type racingRollbackClient struct {
+	rollbackSecretsClient
+	ahead, behind [][]byte
+}
+
+func (c *racingRollbackClient) Rollback(ctx context.Context, req *secretsclient.RollbackSecretRequest) (*secretsclient.RollbackSecretResponse, error) {
+	c.versions = append(c.versions, c.ahead...)
+	resp, err := c.rollbackSecretsClient.Rollback(ctx, req)
+	c.versions = append(c.versions, c.behind...)
+	return resp, err
+}
+
+func (c *racingRollbackClient) GetVersion(_ context.Context, req *secretsclient.GetSecretVersionRequest) (*secretsclient.SecretVersionInfo, error) {
+	return &secretsclient.SecretVersionInfo{SecretID: req.SecretID, Version: req.Version, Data: c.versions[req.Version-1]}, nil
+}
+
+// A write that lands beside a rollback, ahead of it or behind it, is not
+// reported as the version the rollback wrote.
+func TestSecretsServerAdapter_RollbackBesideAnotherWrite(t *testing.T) {
+	other := [][]byte{[]byte("other")}
+	for name, tc := range map[string]struct {
+		ahead, behind [][]byte
+		want          uint64
+	}{
+		"behind": {behind: other, want: 3},
+		"ahead":  {ahead: other, want: 4},
+		"both":   {ahead: other, behind: other, want: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &racingRollbackClient{ahead: tc.ahead, behind: tc.behind}
+			client.versions = [][]byte{[]byte("v1"), []byte("v2")}
+			adapter := NewSecretsServerAdapter(client, slog.Default())
+			rolled, err := adapter.RollbackSecret(context.Background(), &pb.RollbackSecretRequest{SecretId: "db/pw", TargetVersion: 1})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rolled.GetNewVersion())
+		})
+	}
 }

@@ -15,9 +15,8 @@ package quicbaas
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -126,56 +125,39 @@ func TestCeremonyCAAdapter_NilReceiverSafe(t *testing.T) {
 	a.SetProvider(func() xkmssdk.TrustedCA { return nil })
 }
 
-// =============================================================================
-// Option translation tests
-// =============================================================================
-
-// TestTranslateSignCSROptions_NilIsNil verifies the helper short-circuits
-// on nil input so the underlying CA falls back to its profile defaults.
-func TestTranslateSignCSROptions_NilIsNil(t *testing.T) {
-	assert.Nil(t, translateSignCSROptions(nil))
-}
-
-// TestTranslateSignCSROptions_CopiesAllFields verifies every field of the
-// qrdb options struct is copied into the xkms struct without loss.
-func TestTranslateSignCSROptions_CopiesPolicyDropsRoleLabel(t *testing.T) {
-	in := &quicbaas.QRDBCeremonySignCSROptions{
-		Profile:      "security-officer",
-		ValidityDays: 30,
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	out := translateSignCSROptions(in)
-	require.NotNil(t, out)
-	assert.Empty(t, out.Profile, "the ceremony role label is not a go-xkms profile name")
-	assert.Equal(t, in.ValidityDays, out.ValidityDays)
-	assert.Equal(t, in.KeyUsage, out.KeyUsage)
-	assert.Equal(t, in.ExtKeyUsage, out.ExtKeyUsage)
-}
-
 // TestCeremonyCAAdapter_SignCSRWithCeremonyRoleOptions signs a CSR through a
 // real go-xkms CA with the options go-qrdb's ceremony passes for each role
-// (ceremony.roleProfileMap). The ceremony reports any adapter error as
-// "ceremony: CSR signing failed", so a role label the CA rejects fails every
-// POST /api/v1/ceremony/sign-csr.
+// and checks the certificate is the one go-qrdb's checkIssuedSubject
+// accepts: raw subject CN=Username, OU=[TenantID, Profile] one RDN each, no
+// SAN, the CSR's public key, a leaf with exactly the requested key usages,
+// signed by the CA. The CSR's own subject (CN only, or a forged one) is
+// ignored.
 func TestCeremonyCAAdapter_SignCSRWithCeremonyRoleOptions(t *testing.T) {
 	ca := newSoftwareCeremonyCA(t)
+	caCert, err := ca.CACertificate()
+	require.NoError(t, err)
 	adapter := NewCeremonyCAAdapter(func() xkmssdk.TrustedCA { return ca })
 
 	roles := map[string]*quicbaas.QRDBCeremonySignCSROptions{
 		"admin": {
+			TenantID:     "system",
+			Username:     "alice",
 			Profile:      "administrator",
 			ValidityDays: 365,
 			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		},
 		"so": {
+			TenantID:     "system",
+			Username:     "officer-so",
 			Profile:      "security-officer",
 			ValidityDays: 365,
 			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		},
 		"user": {
+			TenantID:     "tenant-a",
+			Username:     "bob",
 			Profile:      "user",
 			ValidityDays: 90,
 			KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -184,15 +166,44 @@ func TestCeremonyCAAdapter_SignCSRWithCeremonyRoleOptions(t *testing.T) {
 	}
 	for role, opts := range roles {
 		t.Run(role, func(t *testing.T) {
-			cert, err := adapter.SignCSR(context.Background(), newCeremonyCSR(t, "officer-"+role), opts)
+			csrPEM, pub := newCeremonyRSACSR(t, "forged-"+role)
+			before := time.Now()
+			cert, err := adapter.SignCSR(context.Background(), csrPEM, opts)
 			require.NoError(t, err)
-			assert.Equal(t, "officer-"+role, cert.Subject.CommonName)
+
+			wantRaw, err := opts.RawSubject()
+			require.NoError(t, err)
+			assert.Equal(t, wantRaw, cert.RawSubject)
+			assert.Equal(t, opts.Username, cert.Subject.CommonName)
+			assert.Equal(t, []string{opts.TenantID, opts.Profile}, cert.Subject.OrganizationalUnit)
+			assert.Empty(t, cert.DNSNames)
+			assert.Empty(t, cert.EmailAddresses)
+			assert.Empty(t, cert.IPAddresses)
+			assert.Empty(t, cert.URIs)
+			assert.True(t, pub.Equal(cert.PublicKey), "certificate must carry the CSR's public key")
+			assert.False(t, cert.IsCA)
 			assert.Equal(t, opts.KeyUsage, cert.KeyUsage)
 			assert.Equal(t, opts.ExtKeyUsage, cert.ExtKeyUsage)
-			validity := cert.NotAfter.Sub(cert.NotBefore)
-			assert.Equal(t, time.Duration(opts.ValidityDays)*24*time.Hour, validity)
+			require.NoError(t, cert.CheckSignatureFrom(caCert))
+			wantNotAfter := before.AddDate(0, 0, opts.ValidityDays)
+			assert.WithinDuration(t, wantNotAfter, cert.NotAfter, time.Minute)
 		})
 	}
+}
+
+// TestCeremonyCAAdapter_SignCSRRequiresOptions checks a ceremony CSR is
+// never signed without the identity the ceremony states.
+func TestCeremonyCAAdapter_SignCSRRequiresOptions(t *testing.T) {
+	ca := newSoftwareCeremonyCA(t)
+	adapter := NewCeremonyCAAdapter(func() xkmssdk.TrustedCA { return ca })
+	csrPEM, _ := newCeremonyRSACSR(t, "alice")
+
+	_, err := adapter.SignCSR(context.Background(), csrPEM, nil)
+	var signErr errCeremonySignCSR
+	require.ErrorAs(t, err, &signErr)
+
+	_, err = adapter.SignCSR(context.Background(), csrPEM, &quicbaas.QRDBCeremonySignCSROptions{Profile: "administrator", ValidityDays: 1})
+	require.Error(t, err, "a missing tenant or username must be refused")
 }
 
 // TestCeremonyCAAdapter_SignCSRRejectsMalformedCSR checks the adapter returns
@@ -202,6 +213,8 @@ func TestCeremonyCAAdapter_SignCSRRejectsMalformedCSR(t *testing.T) {
 	adapter := NewCeremonyCAAdapter(func() xkmssdk.TrustedCA { return ca })
 
 	cert, err := adapter.SignCSR(context.Background(), []byte("not a csr"), &quicbaas.QRDBCeremonySignCSROptions{
+		TenantID:     "system",
+		Username:     "alice",
 		Profile:      "administrator",
 		ValidityDays: 365,
 	})
@@ -214,6 +227,28 @@ func TestCeremonyCAAdapter_SignCSRRejectsMalformedCSR(t *testing.T) {
 // in the test environment.
 func newSoftwareCeremonyCA(t *testing.T) xkmssdk.TrustedCA {
 	t.Helper()
+	backends := map[string]xkmsbackend.Backend{}
+	newBackend := func(cn string) (xkmsbackend.Backend, error) {
+		if b, ok := backends[cn]; ok {
+			return b, nil
+		}
+		pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
+			KeyStorage:         xkmssdk.NewStorageMemory(),
+			AllowPlaintextKeys: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		b, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+			Backend:     pkcs8,
+			CertStorage: xkmssdk.NewStorageMemory(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		backends[cn] = b
+		return b, nil
+	}
 	root, _, err := xkmsca.NewCA(context.Background(), &xkmsca.Params{
 		Identity: []xkmsca.CAIdentity{{
 			Subject: xkmsca.CASubject{CommonName: "ceremony-test-root", Organization: "Test Org", Country: "US"},
@@ -224,22 +259,13 @@ func newSoftwareCeremonyCA(t *testing.T) xkmssdk.TrustedCA {
 				SignatureAlgorithm: "SHA256-RSAPSS",
 				RSAConfig:          &xkmssdk.KeyRSAConfig{KeySize: 2048},
 			}},
-			KeystoreType: xkmssdk.StoreSoftware,
-			IsRoot:       true,
+			IsRoot: true,
 		}},
-		KeyStoreFactory: func(string) (xkmsbackend.Backend, error) {
-			pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
-				KeyStorage:         xkmssdk.NewStorageMemory(),
-				AllowPlaintextKeys: true,
-			})
-			if err != nil {
-				return nil, err
-			}
-			return xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
-				Backend:     pkcs8,
-				CertStorage: xkmssdk.NewStorageMemory(),
-			})
+		KeyStoreFactory: newBackend,
+		BackendForStore: func(cn string, _ xkmssdk.StoreType) (xkmsbackend.Backend, error) {
+			return newBackend(cn)
 		},
+		RevocationStore: xkmssdk.NewStorageMemory(),
 		CertStoreFactory: func(string) (xkmscertstore.CertStore, error) {
 			return xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
 				CertStorage: xkmssdk.NewStorageCertAdapter(xkmssdk.NewStorageMemory()),
@@ -251,16 +277,18 @@ func newSoftwareCeremonyCA(t *testing.T) xkmssdk.TrustedCA {
 	return root
 }
 
-// newCeremonyCSR returns a PEM CSR for commonName signed by a fresh P-256 key.
-func newCeremonyCSR(t *testing.T, commonName string) []byte {
+// newCeremonyRSACSR returns a PEM CSR for commonName signed by a fresh RSA
+// key, as the ceremony integration test registers alice, and the key's
+// public half.
+func newCeremonyRSACSR(t *testing.T, commonName string) ([]byte, *rsa.PublicKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: commonName},
 	}, key)
 	require.NoError(t, err)
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), &key.PublicKey
 }
 
 // TestTranslateIssueCertRequest_NilIsNil verifies the helper short-circuits

@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 )
 
 // ErrUnixCallerNotRoot is returned when a non-root peer calls a root-only
@@ -37,9 +38,10 @@ func (e ErrUnixCallerNotRoot) Error() string {
 	return e.Method + " over the Unix socket requires root, but the caller is uid " + strconv.FormatUint(uint64(e.UID), 10)
 }
 
-// unixRootOnlyMethods are the CA lifecycle RPCs and the daemon's Shutdown. On
-// the network transports a token needs the ca:create, trust:write or
-// platform:admin scope for them; on the Unix socket, which has no scope check,
+// unixRootOnlyMethods are the CA lifecycle RPCs, the DEK re-encryption RPCs and
+// the daemon's Shutdown. On the network transports a token needs the ca:create,
+// trust:write, kms:write, kms:read or platform:admin scope for them; on the
+// Unix socket, which has no scope check,
 // they need a root peer, as SignCSR does in grpcapi.AuthorizeSignCSR. Root is
 // the only local caller admitted without a token.
 var unixRootOnlyMethods = map[string]struct{}{
@@ -47,6 +49,9 @@ var unixRootOnlyMethods = map[string]struct{}{
 	"/platform.v1.CAService/InitCA":                   {},
 	"/platform.v1.CAService/InstallCACertificates":    {},
 	"/platform.v1.CAService/UninstallCACertificates":  {},
+
+	dekpb.DEKManagement_StartReencryption_FullMethodName:       {},
+	dekpb.DEKManagement_GetReencryptionProgress_FullMethodName: {},
 }
 
 // UnixRootOnlyUnaryInterceptor refuses a non-root peer on the root-only

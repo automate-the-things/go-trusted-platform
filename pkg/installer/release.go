@@ -35,13 +35,14 @@ const releaseTimeout = 30 * time.Second
 
 // diskRelease holds the operations releaseDisk performs. Production uses
 // the syscalls and libraries the success path uses; tests substitute
-// recorders, because unmounting and closing device-mapper devices are the
-// only parts of this that cannot run in a unit test.
+// recorders, because unmounting and closing device-mapper devices cannot run
+// in a unit test, and sync waits for every disk of the host it runs on.
 type diskRelease struct {
 	unmount       func(target string, flags int) error
 	removeDM      func(name string) error
 	lockLUKS      func(name string) error
 	mappingExists func(name string) bool
+	sync          func()
 }
 
 // defaultDiskRelease is the production diskRelease.
@@ -51,6 +52,7 @@ func defaultDiskRelease() diskRelease {
 		removeDM:      devmapper.Remove,
 		lockLUKS:      luks2.Lock,
 		mappingExists: mappingExists,
+		sync:          unix.Sync,
 	}
 }
 
@@ -107,14 +109,14 @@ func (i *installer) releaseDisk(ctx context.Context, info *DiskInfo, ops diskRel
 			i.logger.Info("[INSTALLER] Unmounted chroot mount", "path", mount)
 		}
 	}
-	unix.Sync()
+	ops.sync()
 
 	for _, mountPoint := range []string{espMountPoint, "/mnt"} {
 		if err := i.unmountOrFail(mountPoint, ops.unmount); err != nil {
 			failures = append(failures, err)
 		}
 	}
-	unix.Sync()
+	ops.sync()
 
 	if info.LVMDevice != "" {
 		name := info.LVMVolumeGroup + "-" + info.LVMLogicalVolume
@@ -124,7 +126,7 @@ func (i *installer) releaseDisk(ctx context.Context, info *DiskInfo, ops diskRel
 		} else if err := waitForMappingRemoval(ctx, name, ops.mappingExists); err != nil {
 			failures = append(failures, ErrDiskRelease("waiting for device-mapper to drop "+name, err))
 		}
-		unix.Sync()
+		ops.sync()
 	}
 
 	if info.MappedDevice != "" {
@@ -135,7 +137,7 @@ func (i *installer) releaseDisk(ctx context.Context, info *DiskInfo, ops diskRel
 			failures = append(failures, ErrDiskRelease("closing the LUKS mapping "+name, err))
 		}
 	}
-	unix.Sync()
+	ops.sync()
 
 	if len(failures) > 0 {
 		return errors.Join(failures...)
@@ -176,11 +178,11 @@ func (i *installer) closeInstalledLUKS(ctx context.Context, name string, ops dis
 			return ctx.Err()
 		case <-time.After(time.Duration(attempt) * backoff):
 		}
-		unix.Sync()
+		ops.sync()
 	}
 
 	i.logger.Warn("[INSTALLER] LUKS close failed, trying devmapper.Remove directly", "name", name, "error", lockErr)
-	unix.Sync()
+	ops.sync()
 	if err := ops.removeDM(name); err != nil {
 		i.logger.Warn("[INSTALLER] devmapper.Remove failed - DATA MAY NOT BE PERSISTED!", "device", name, "error", err)
 		return nil

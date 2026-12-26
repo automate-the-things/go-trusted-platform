@@ -15,6 +15,7 @@ package config
 
 import (
 	"reflect"
+	"strconv"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
@@ -55,11 +56,22 @@ var secretValueType = reflect.TypeOf(secret.SecretValue{})
 // App.ProcessSecrets, whose secret walker resolves SecretValue fields and
 // refuses to start on any it cannot resolve — so a reference never reaches a
 // key as its literal password.
+//
+// An integer scalar decodes as its decimal string: a PKCS#11 PIN written
+// unquoted (pin: 123456) loaded into the plain string field it was before
+// go-xkms made it a SecretValue (#2735), and still loads.
 func StringToSecretValueHookFunc(from, to reflect.Type, data any) (any, error) {
-	if from.Kind() != reflect.String {
+	var raw string
+	switch from.Kind() {
+	case reflect.String:
+		raw, _ = data.(string)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		raw = strconv.FormatInt(reflect.ValueOf(data).Int(), 10)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		raw = strconv.FormatUint(reflect.ValueOf(data).Uint(), 10)
+	default:
 		return data, nil
 	}
-	raw, _ := data.(string)
 	switch to {
 	case secretValueType:
 		return secret.SecretValue{Raw: raw}, nil

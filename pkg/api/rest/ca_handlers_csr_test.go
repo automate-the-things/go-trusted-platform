@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
@@ -77,6 +78,7 @@ func postJSONAs(t *testing.T, router *mux.Router, path, token string, body any) 
 // any other token. It records the scope it was asked for.
 type scopedAuthorizer struct {
 	scopes   map[string][]string
+	noTenant bool
 	asked    string
 	askedHTU string
 }
@@ -87,7 +89,11 @@ func (a *scopedAuthorizer) AuthorizeToken(_ context.Context, token, requiredPerm
 	if !ok {
 		return nil, errors.New("token invalid")
 	}
-	return &platformtoken.AuthorizedContext{Subject: token, Scopes: scopes}, nil
+	caller := &platformtoken.AuthorizedContext{Subject: token, TenantID: "tenant-a", Scopes: scopes}
+	if a.noTenant {
+		caller.TenantID = ""
+	}
+	return caller, nil
 }
 
 // signCSRRouter routes to CA handlers whose KMS holds "rpi/fleet" as key,
@@ -153,6 +159,46 @@ func TestCAHandlers_SignCSR_ValidatesTheTokenForThisRequest(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
 	assert.Empty(t, tokens.asked, "the guard checks the route scope itself")
 	assert.Equal(t, "http://example.com/api/v1/ca/sign-csr", tokens.askedHTU)
+}
+
+// The key is looked up in the token's tenant. A token that names no tenant,
+// or a request already bound to another tenant, is refused before the KMS is
+// asked.
+func TestCAHandlers_SignCSR_LooksUpInTheTokensTenant(t *testing.T) {
+	key := issuancetest.RSAKey(t)
+	body, err := protojson.Marshal(&platformv1.SignCSRRequest{CsrPem: string(issuancetest.CSR(t, key, "rpi/fleet"))})
+	require.NoError(t, err)
+	cases := []struct {
+		name     string
+		noTenant bool
+		bound    string
+		code     int
+		tenants  []string
+	}{
+		{"token of tenant-a", false, "", http.StatusCreated, []string{"tenant-a"}},
+		{"token of no tenant", true, "", http.StatusBadRequest, nil},
+		{"request bound to tenant-b", false, "tenant-b", http.StatusForbidden, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := newMockCAService()
+			ca.csrCA = issuancetest.NewCA(t)
+			kms := issuancetest.NewKMS(t, "rpi/fleet", &key.PublicKey)
+			tokens := &scopedAuthorizer{scopes: map[string][]string{adminToken: {issuance.SignCSRScope}}, noTenant: tc.noTenant}
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/sign-csr", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+adminToken)
+			if tc.bound != "" {
+				req = req.WithContext(tenantctx.WithTenant(req.Context(), tc.bound))
+			}
+			rr := httptest.NewRecorder()
+			signCSRRouterWith(ca, kms, NewScopeGuard(tokens, nil, nil)).ServeHTTP(rr, req)
+
+			assert.Equal(t, tc.code, rr.Code, rr.Body.String())
+			assert.Equal(t, tc.tenants, kms.Tenants(), "tenants looked up in")
+			assert.Equal(t, tc.code == http.StatusCreated, ca.csrCA.Opts != nil, "reached the CA")
+		})
+	}
 }
 
 // Without a guard nobody can hold ca:sign-csr, so the endpoint refuses every

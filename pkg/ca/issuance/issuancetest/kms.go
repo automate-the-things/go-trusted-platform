@@ -18,8 +18,11 @@ import (
 	"crypto"
 	"crypto/x509"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
@@ -30,6 +33,24 @@ var ErrKeyNotFound = errors.New("issuancetest: key not found")
 // public key is PKIX DER.
 type KMS struct {
 	Keys map[string][]byte
+
+	mu      sync.Mutex
+	tenants []string
+}
+
+// Tenants answers the tenant each lookup was bound to, in order; an unbound
+// lookup is recorded as "".
+func (k *KMS) Tenants() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.tenants)
+}
+
+func (k *KMS) record(ctx context.Context) {
+	tenant, _ := tenantctx.Lookup(ctx)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.tenants = append(k.tenants, tenant)
 }
 
 // NewKMS returns a KMS holding public under keyID.
@@ -51,7 +72,8 @@ func (k *KMS) Add(t testing.TB, keyID string, public crypto.PublicKey) {
 }
 
 // GetPublicKey returns the public key held under req.KeyID.
-func (k *KMS) GetPublicKey(_ context.Context, req *baasservice.GetPublicKeyRequest) (*baasservice.GetPublicKeyResponse, error) {
+func (k *KMS) GetPublicKey(ctx context.Context, req *baasservice.GetPublicKeyRequest) (*baasservice.GetPublicKeyResponse, error) {
+	k.record(ctx)
 	der, ok := k.Keys[req.KeyID]
 	if !ok {
 		return nil, ErrKeyNotFound

@@ -43,12 +43,12 @@ func tenantBoundIAMServer(t *testing.T, servedTenant *string) *httptest.Server {
 			*servedTenant = tenantID
 			return &iamsdk.Role{ID: roleID, TenantID: tenantID}, nil
 		},
-		getGroupFn: func(_ context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+		getGroupFn: func(_ context.Context, tenantID, groupID string) (*iamGroup, error) {
 			*servedTenant = tenantID
-			return &iamsdk.Group{ID: groupID, TenantID: tenantID}, nil
+			return &iamGroup{ID: groupID, TenantID: tenantID}, nil
 		},
-		listGroupMembersFn: func(_ context.Context, _, _ string) (*iamsdk.ListMembersResponse, error) {
-			return &iamsdk.ListMembersResponse{}, nil
+		listGroupMembersFn: func(_ context.Context, _, _ string) (*listMembersResponse, error) {
+			return &listMembersResponse{}, nil
 		},
 		createUserFn: func(_ context.Context, tenantID string, req *iamsdk.CreateUserRequest) (*iamsdk.User, error) {
 			*servedTenant = tenantID
@@ -74,17 +74,17 @@ func tenantBoundIAMServer(t *testing.T, servedTenant *string) *httptest.Server {
 			*servedTenant = tenantID
 			return &iamsdk.Role{ID: roleID, TenantID: tenantID, Description: req.Description}, nil
 		},
-		createGroupFn: func(_ context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
+		createGroupFn: func(_ context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error) {
 			*servedTenant = tenantID
-			return &iamsdk.Group{ID: "g-new", TenantID: tenantID, Name: req.Name}, nil
+			return &iamGroup{ID: "g-new", TenantID: tenantID, Name: req.Name}, nil
 		},
-		listGroupsFn: func(_ context.Context, tenantID string, _ *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
+		listGroupsFn: func(_ context.Context, tenantID string, _ *listGroupsRequest) (*listGroupsResponse, error) {
 			*servedTenant = tenantID
-			return &iamsdk.ListGroupsResponse{}, nil
+			return &listGroupsResponse{}, nil
 		},
-		updateGroupFn: func(_ context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
+		updateGroupFn: func(_ context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error) {
 			*servedTenant = tenantID
-			return &iamsdk.Group{ID: groupID, TenantID: tenantID, Description: req.Description}, nil
+			return &iamGroup{ID: groupID, TenantID: tenantID, Description: req.Description}, nil
 		},
 	}
 

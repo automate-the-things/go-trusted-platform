@@ -166,13 +166,13 @@ func (r *IAMRouter) registerFlatRoutes(router *mux.Router) {
 	router.Handle("/users/{id}/roles/{role}", r.tenantScoped(r.handlers.RevokeUserRole)).Methods("DELETE")
 
 	// Groups
-	router.Handle("/groups", r.tenantScoped(r.handlers.CreateGroup)).Methods("POST")
-	router.Handle("/groups", r.tenantScoped(r.handlers.ListGroups)).Methods("GET")
-	router.Handle("/groups/{id}", r.tenantScoped(r.handlers.GetGroup)).Methods("GET")
-	router.Handle("/groups/{id}", r.tenantScoped(r.handlers.UpdateGroup)).Methods("PUT")
-	router.Handle("/groups/{id}", r.tenantScoped(r.handlers.DeleteGroup)).Methods("DELETE")
-	router.Handle("/groups/{id}/members/{user}", r.tenantScoped(r.handlers.AddGroupMember)).Methods("POST")
-	router.Handle("/groups/{id}/members/{user}", r.tenantScoped(r.handlers.RemoveGroupMember)).Methods("DELETE")
+	router.Handle("/groups", r.backendOp(opGroups, r.tenantScoped(r.handlers.CreateGroup))).Methods("POST")
+	router.Handle("/groups", r.backendOp(opGroups, r.tenantScoped(r.handlers.ListGroups))).Methods("GET")
+	router.Handle("/groups/{id}", r.backendOp(opGroups, r.tenantScoped(r.handlers.GetGroup))).Methods("GET")
+	router.Handle("/groups/{id}", r.backendOp(opGroups, r.tenantScoped(r.handlers.UpdateGroup))).Methods("PUT")
+	router.Handle("/groups/{id}", r.backendOp(opGroups, r.tenantScoped(r.handlers.DeleteGroup))).Methods("DELETE")
+	router.Handle("/groups/{id}/members/{user}", r.backendOp(opGroups, r.tenantScoped(r.handlers.AddGroupMember))).Methods("POST")
+	router.Handle("/groups/{id}/members/{user}", r.backendOp(opGroups, r.tenantScoped(r.handlers.RemoveGroupMember))).Methods("DELETE")
 
 	// Roles
 	router.Handle("/roles", r.tenantScoped(r.handlers.CreateRole)).Methods("POST")
@@ -289,17 +289,17 @@ func (r *IAMRouter) registerUserRoutes(router *mux.Router) {
 // DELETE /api/v1/iam/tenants/{tenant}/groups/{id}/members/{user}    - Remove member
 func (r *IAMRouter) registerGroupRoutes(router *mux.Router) {
 	// Group collection routes
-	router.Handle("/tenants/{tenant}/groups", r.tenantScoped(r.handlers.CreateGroup)).Methods("POST")
-	router.Handle("/tenants/{tenant}/groups", r.tenantScoped(r.handlers.ListGroups)).Methods("GET")
+	router.Handle("/tenants/{tenant}/groups", r.backendOp(opGroups, r.tenantScoped(r.handlers.CreateGroup))).Methods("POST")
+	router.Handle("/tenants/{tenant}/groups", r.backendOp(opGroups, r.tenantScoped(r.handlers.ListGroups))).Methods("GET")
 
 	// Group instance routes
-	router.Handle("/tenants/{tenant}/groups/{id}", r.tenantScoped(r.handlers.GetGroup)).Methods("GET")
-	router.Handle("/tenants/{tenant}/groups/{id}", r.tenantScoped(r.handlers.UpdateGroup)).Methods("PUT")
-	router.Handle("/tenants/{tenant}/groups/{id}", r.tenantScoped(r.handlers.DeleteGroup)).Methods("DELETE")
+	router.Handle("/tenants/{tenant}/groups/{id}", r.backendOp(opGroups, r.tenantScoped(r.handlers.GetGroup))).Methods("GET")
+	router.Handle("/tenants/{tenant}/groups/{id}", r.backendOp(opGroups, r.tenantScoped(r.handlers.UpdateGroup))).Methods("PUT")
+	router.Handle("/tenants/{tenant}/groups/{id}", r.backendOp(opGroups, r.tenantScoped(r.handlers.DeleteGroup))).Methods("DELETE")
 
 	// Group membership management routes
-	router.Handle("/tenants/{tenant}/groups/{id}/members/{user}", r.tenantScoped(r.handlers.AddGroupMember)).Methods("POST")
-	router.Handle("/tenants/{tenant}/groups/{id}/members/{user}", r.tenantScoped(r.handlers.RemoveGroupMember)).Methods("DELETE")
+	router.Handle("/tenants/{tenant}/groups/{id}/members/{user}", r.backendOp(opGroups, r.tenantScoped(r.handlers.AddGroupMember))).Methods("POST")
+	router.Handle("/tenants/{tenant}/groups/{id}/members/{user}", r.backendOp(opGroups, r.tenantScoped(r.handlers.RemoveGroupMember))).Methods("DELETE")
 }
 
 // registerRoleRoutes registers role management endpoints

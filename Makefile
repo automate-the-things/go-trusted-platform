@@ -1125,6 +1125,15 @@ swagger-ui:
 proto:
 	@echo "Generating gRPC code from proto files..."
 	cd pkg/api/grpc && buf generate
+	@# quicbaas.kms.v1 DEKManagement: platformd serves it, go-quicbaas
+	@# v0.16.8-alpha no longer ships it. It imports go-quicbaas's kms.proto
+	@# (KeyAlgorithm), which imports go-qrdb's authz.proto.
+	protoc -I pkg/api/grpc/dekproto \
+		-I $$(go list -m -f '{{.Dir}}' github.com/jeremyhahn/go-quicbaas) \
+		-I $$(go list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb) \
+		--go_out=sdk/go --go_opt=module=github.com/jeremyhahn/go-trusted-platform/sdk/go \
+		--go-grpc_out=sdk/go --go-grpc_opt=module=github.com/jeremyhahn/go-trusted-platform/sdk/go \
+		platformd/dek.proto
 	@echo "gRPC code generated in sdk/go/gen/"
 
 proto-lint:

@@ -19,6 +19,7 @@ package caquicbaas
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -219,6 +220,7 @@ func (ks *QuicBaaSKeyStore) GenerateECDSA(ctx context.Context, attrs *xkmssdk.Ke
 	if err != nil {
 		return nil, ErrOperationFailed{Operation: "GenerateECDSA", Cause: err}
 	}
+	fillECCCurve(attrs, publicKey)
 
 	return &quicbaasSigner{
 		keyID:     keyID,
@@ -455,6 +457,7 @@ func (ks *QuicBaaSKeyStore) Signer(ctx context.Context, attrs *xkmssdk.KeyAttrib
 	if err != nil {
 		return nil, ErrOperationFailed{Operation: "Signer", Cause: err}
 	}
+	fillECCCurve(attrs, publicKey)
 
 	return &quicbaasSigner{
 		keyID:     keyID,
@@ -462,6 +465,26 @@ func (ks *QuicBaaSKeyStore) Signer(ctx context.Context, attrs *xkmssdk.KeyAttrib
 		crypto:    ks.crypto,
 		publicKey: publicKey,
 	}, nil
+}
+
+// fillECCCurve records the curve of an ECDSA key on attrs when attrs names
+// none. The CA records the KeyAttributes it issued a certificate's key with
+// and rebuilds them to delete the key at revocation; a request that names
+// only the ECDSA algorithm left the curve empty there, and revocation with
+// DeleteKeys then failed with "unknown elliptic curve". The key's own public
+// key is the authority on its curve.
+func fillECCCurve(attrs *xkmssdk.KeyAttributes, publicKey crypto.PublicKey) {
+	if attrs == nil || (attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil) {
+		return
+	}
+	ecPub, ok := publicKey.(*ecdsa.PublicKey)
+	if !ok || ecPub.Curve == nil {
+		return
+	}
+	if attrs.ECCAttributes == nil {
+		attrs.ECCAttributes = &xkmssdk.ECCAttributes{}
+	}
+	attrs.ECCAttributes.Curve = ecPub.Curve
 }
 
 // Decrypter returns a crypto.Decrypter for the key.
@@ -670,6 +693,12 @@ func (ks *QuicBaaSKeyStore) Type() xkmssdk.StoreType {
 // CertStorage returns the certificate storage adapter.
 // Returns nil as we use xkmssdk.CertStore directly.
 func (ks *QuicBaaSKeyStore) CertStorage() xkmssdk.CertificateStorageAdapter {
+	return nil
+}
+
+// SignerStore returns the signature store. Returns nil: signatures made
+// through QuicBaaS are not persisted by this adapter.
+func (ks *QuicBaaSKeyStore) SignerStore() xkmssdk.SignerStorer {
 	return nil
 }
 

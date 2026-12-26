@@ -4,6 +4,7 @@ package iam_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -124,97 +125,81 @@ func TestWorkspaceRoleResolverRefusesAnIncompleteEmbeddedListing(t *testing.T) {
 	}
 }
 
-// Over the embedded SDK a readable group stays readable: GET group answers
-// 200 with the group's metadata even when the backend cannot list its
-// members, and says why in members_unavailable (Codex round 9 P1 on #2521).
-func TestEmbeddedGetGroupAnswersTheGroupWhenMembersAreUnavailable(t *testing.T) {
+// Over the embedded SDK, go-quicbaas v0.16.2 serves no IAM groups
+// (docs/plans/2735.md): every group operation of the real embedded adapter
+// refuses with ErrGroupsNotSupported, never a silent empty answer. This
+// replaces the group read test of #2521, whose groups the SDK removed.
+func TestEmbeddedGroupOperationsRefuseWithErrGroupsNotSupported(t *testing.T) {
 	const tenantID = "groups-e2e"
+	ctx := context.Background()
 	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
-	group, err := adapter.CreateGroup(context.Background(), tenantID, &iamsdk.CreateGroupRequest{
-		ID:   "engineering",
-		Name: "engineering",
-	})
-	if err != nil {
-		t.Fatalf("CreateGroup: %v", err)
-	}
+	createEmbeddedUser(t, adapter, tenantID, "member", "member@example.com", "admin")
 
-	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter, nil, response.NewResponseWriter(logging.DefaultLogger(), nil))
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/"+tenantID+"/groups/"+group.ID, nil)
-	req.Header.Set("Accept", "application/json")
-	req = mux.SetURLVars(req, map[string]string{"tenant": tenantID, "id": group.ID})
-	rec := httptest.NewRecorder()
-
-	handlers.GetGroup(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for a readable group, got %d: %s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, `"engineering"`) {
-		t.Fatalf("expected the group in the answer, got %s", body)
-	}
-	if _, err := adapter.ListGroupMembers(context.Background(), tenantID, group.ID); err == nil {
-		// The pinned SDK serves ListMembers: the answer carries no reason.
-		if strings.Contains(body, `"members_unavailable"`) {
-			t.Fatalf("members are listable, yet the answer says unavailable: %s", body)
+	_, createErr := adapter.CreateGroup(ctx, tenantID, nil)
+	_, getErr := adapter.GetGroup(ctx, tenantID, "engineering")
+	_, listErr := adapter.ListGroups(ctx, tenantID, nil)
+	_, updateErr := adapter.UpdateGroup(ctx, tenantID, "engineering", nil)
+	_, membersErr := adapter.ListGroupMembers(ctx, tenantID, "engineering")
+	for op, err := range map[string]error{
+		"CreateGroup":       createErr,
+		"GetGroup":          getErr,
+		"ListGroups":        listErr,
+		"UpdateGroup":       updateErr,
+		"DeleteGroup":       adapter.DeleteGroup(ctx, tenantID, "engineering"),
+		"AddGroupMember":    adapter.AddGroupMember(ctx, tenantID, "engineering", "member"),
+		"RemoveGroupMember": adapter.RemoveGroupMember(ctx, tenantID, "engineering", "member"),
+		"ListGroupMembers":  membersErr,
+	} {
+		if !errors.Is(err, iam.ErrGroupsNotSupported) {
+			t.Errorf("%s: expected ErrGroupsNotSupported, got %v", op, err)
 		}
-		return
 	}
-	// The pinned embedded transport does not route IAM.Group/ListMembers
-	// (docs/SPEC.md): its UnknownMethodError carries no gRPC status, and the
-	// answer still names that the backend does not list members.
-	if want := `"members_unavailable":"` + iam.MembersNotListedReason + `"`; !strings.Contains(body, want) {
-		t.Fatalf("expected %s in the answer, got %s", want, body)
+
+	// The workspace roles, which need no groups, still resolve beside the
+	// refusal.
+	resolver, err := iam.NewWorkspaceRoleResolver(adapter)
+	if err != nil {
+		t.Fatalf("NewWorkspaceRoleResolver: %v", err)
+	}
+	roles, err := resolver.Roles(ctx, tenantID, "member@example.com")
+	if err != nil {
+		t.Fatalf("Roles: %v", err)
+	}
+	if !slices.Equal(roles, []string{"admin"}) {
+		t.Fatalf("expected the role name [admin], got %v", roles)
 	}
 }
 
-// TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported drives the group
-// member writes through the real embedded adapter and handler: an operation
-// the pinned backend does not serve must answer 501, which the console reads
-// as unavailable, never 500.
-func TestEmbeddedGroupMemberWritesAnswer501WhenUnsupported(t *testing.T) {
+// TestEmbeddedGroupHandlersAnswer501 drives the group routes through the
+// real embedded adapter and handler: the refused group operations answer
+// 501, which the console reads as unavailable, never 500 or 200.
+func TestEmbeddedGroupHandlersAnswer501(t *testing.T) {
 	const tenantID = "groups-members"
-	ctx := context.Background()
 	adapter := newEmbeddedIAMAdapter(t, tenantID, 0)
-	for _, id := range []string{"ops", "probe"} {
-		if _, err := adapter.CreateGroup(ctx, tenantID, &iamsdk.CreateGroupRequest{ID: id, Name: id}); err != nil {
-			t.Fatalf("CreateGroup %s: %v", id, err)
-		}
-	}
-	user, err := adapter.CreateUser(ctx, tenantID, &iamsdk.CreateUserRequest{
-		Username: "member",
-		Email:    "member@example.com",
-	})
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-
-	// Probe the backend on a separate group, so the handler call below sees
-	// the same answer on a fresh group.
-	addErr := adapter.AddGroupMember(ctx, tenantID, "probe", user.ID)
-	removeErr := adapter.RemoveGroupMember(ctx, tenantID, "probe", user.ID)
-
 	handlers := iam.NewIAMHandlers(logging.DefaultLogger(), adapter, nil, response.NewResponseWriter(logging.DefaultLogger(), nil))
-	call := func(method string, fn http.HandlerFunc) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "/api/v1/iam/tenants/"+tenantID+"/groups/ops/members/"+user.ID, nil)
+	call := func(method, path string, vars map[string]string, fn http.HandlerFunc) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
 		req.Header.Set("Accept", "application/json")
-		req = mux.SetURLVars(req, map[string]string{"tenant": tenantID, "id": "ops", "user": user.ID})
+		req = mux.SetURLVars(req, vars)
 		rec := httptest.NewRecorder()
 		fn(rec, req)
 		return rec
 	}
-	check := func(op string, rec *httptest.ResponseRecorder, opErr error) {
-		t.Helper()
-		if opErr != nil {
-			if rec.Code != http.StatusNotImplemented {
-				t.Fatalf("%s: backend answered %v, expected 501, got %d: %s", op, opErr, rec.Code, rec.Body.String())
-			}
-			return
-		}
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: backend serves it, expected 200, got %d: %s", op, rec.Code, rec.Body.String())
+	base := "/api/v1/iam/tenants/" + tenantID + "/groups"
+	group := map[string]string{"tenant": tenantID, "id": "ops"}
+	member := map[string]string{"tenant": tenantID, "id": "ops", "user": "member"}
+	for _, tc := range []struct {
+		op  string
+		rec *httptest.ResponseRecorder
+	}{
+		{"ListGroups", call(http.MethodGet, base, map[string]string{"tenant": tenantID}, handlers.ListGroups)},
+		{"GetGroup", call(http.MethodGet, base+"/ops", group, handlers.GetGroup)},
+		{"DeleteGroup", call(http.MethodDelete, base+"/ops", group, handlers.DeleteGroup)},
+		{"AddGroupMember", call(http.MethodPost, base+"/ops/members/member", member, handlers.AddGroupMember)},
+		{"RemoveGroupMember", call(http.MethodDelete, base+"/ops/members/member", member, handlers.RemoveGroupMember)},
+	} {
+		if tc.rec.Code != http.StatusNotImplemented {
+			t.Errorf("%s: expected 501, got %d: %s", tc.op, tc.rec.Code, tc.rec.Body.String())
 		}
 	}
-	check("AddGroupMember", call(http.MethodPost, handlers.AddGroupMember), addErr)
-	check("RemoveGroupMember", call(http.MethodDelete, handlers.RemoveGroupMember), removeErr)
 }

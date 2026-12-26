@@ -184,7 +184,7 @@ func TestInit_RetryResolvesRefusedSecretBackendAgain(t *testing.T) {
 				Name:   gotpm2.TPM2BName{Buffer: []byte("idevid")},
 			}}, nil
 		},
-		rsaDecryptFn: func(gotpm2.TPMHandle, gotpm2.TPM2BName, []byte) ([]byte, error) {
+		rsaDecryptFn: func(*xkmssdk.KeyAttributes, xkmssdk.TPMKeyBackend, []byte) ([]byte, error) {
 			return []byte(secret), nil
 		},
 	}
@@ -311,7 +311,7 @@ func idevidTPM(secret *string) *closableTPM {
 				Name:   gotpm2.TPM2BName{Buffer: []byte("idevid")},
 			}}, nil
 		},
-		rsaDecryptFn: func(gotpm2.TPMHandle, gotpm2.TPM2BName, []byte) ([]byte, error) {
+		rsaDecryptFn: func(*xkmssdk.KeyAttributes, xkmssdk.TPMKeyBackend, []byte) ([]byte, error) {
 			return []byte(*secret), nil
 		},
 	}}
@@ -748,6 +748,9 @@ func TestInitXKMSService_ReopensTPM2BackendOnNewTPM(t *testing.T) {
 	}
 	if _, err := tpm2.Seal(ctx, []byte("after"), nil); err != nil {
 		t.Fatalf("the tpm2 backend stayed on the closed TPM: %v", err)
+	}
+	if tpm2.SignerStore() == nil {
+		t.Fatal("the tpm2 backend has no signer store")
 	}
 }
 

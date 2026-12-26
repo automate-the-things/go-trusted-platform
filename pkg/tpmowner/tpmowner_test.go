@@ -10,6 +10,8 @@ import (
 	"github.com/google/go-tpm/tpm2/transport"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/secretvalue"
 )
 
 const testSOPIN = "123456"
@@ -167,7 +169,11 @@ func TestTakeOwnership_OwnerOnly(t *testing.T) {
 	state := authState(t, tpm)
 	require.True(t, state.OwnerAuthSet)
 	require.False(t, state.EndorsementAuthSet, "the endorsement auth is not changed")
-	require.Equal(t, testSOPIN, m.cfg.SSRK.HierarchyAuth)
+	// The presented owner auth is a sealed SecretValue (go-quicbaas v0.16.2);
+	// its revealed password is the SO PIN.
+	presented, err := secretvalue.Password(m.cfg.SSRK.HierarchyAuth)
+	require.NoError(t, err)
+	require.Equal(t, testSOPIN, string(presented.Bytes()))
 }
 
 func TestTakeOwnership_ChangeAuthFault(t *testing.T) {

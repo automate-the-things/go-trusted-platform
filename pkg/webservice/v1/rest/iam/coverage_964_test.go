@@ -84,36 +84,35 @@ func (c *cov964Users) Delete(_ context.Context, _, userID string) error {
 	return nil
 }
 
-// cov964Groups is an in-memory GroupClient keyed by group ID; members maps a
+// cov964Groups is an in-memory group store keyed by group ID; members maps a
 // group ID to its member user IDs.
 type cov964Groups struct {
-	iamsdk.GroupClient
-	groups  map[string]*iamsdk.Group
+	groups  map[string]*iamGroup
 	members map[string][]string
 }
 
-func (c *cov964Groups) Create(_ context.Context, tenantID string, _ *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
-	g := &iamsdk.Group{ID: "group-new", TenantID: tenantID}
+func (c *cov964Groups) Create(_ context.Context, tenantID string, _ *groupCreateSpec) (*iamGroup, error) {
+	g := &iamGroup{ID: "group-new", TenantID: tenantID}
 	c.groups[g.ID] = g
 	return g, nil
 }
 
-func (c *cov964Groups) Get(_ context.Context, _, groupID string) (*iamsdk.Group, error) {
+func (c *cov964Groups) Get(_ context.Context, _, groupID string) (*iamGroup, error) {
 	if g, ok := c.groups[groupID]; ok {
 		return g, nil
 	}
 	return nil, cov964NotFound{Kind: "group", ID: groupID}
 }
 
-func (c *cov964Groups) List(_ context.Context, _ string, _ *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
-	resp := &iamsdk.ListGroupsResponse{}
+func (c *cov964Groups) List(_ context.Context, _ string, _ *listGroupsRequest) (*listGroupsResponse, error) {
+	resp := &listGroupsResponse{}
 	for _, g := range c.groups {
 		resp.Groups = append(resp.Groups, *g)
 	}
 	return resp, nil
 }
 
-func (c *cov964Groups) Update(ctx context.Context, tenantID, groupID string, _ *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
+func (c *cov964Groups) Update(ctx context.Context, tenantID, groupID string, _ *groupUpdateSpec) (*iamGroup, error) {
 	return c.Get(ctx, tenantID, groupID)
 }
 
@@ -439,7 +438,6 @@ type cov964Client struct {
 }
 
 func (c *cov964Client) User() iamsdk.UserClient     { return c.users }
-func (c *cov964Client) Group() iamsdk.GroupClient   { return c.groups }
 func (c *cov964Client) Role() iamsdk.RoleClient     { return c.roles }
 func (c *cov964Client) Tenant() iamsdk.TenantClient { return c.tenants }
 func (c *cov964Client) Policy() iamsdk.PolicyClient { return c.policies }
@@ -452,7 +450,7 @@ func cov964NewClient() *cov964Client {
 			"user-1": {ID: "user-1", TenantID: "tenant-a", Email: "ada@example.com"},
 		}},
 		groups: &cov964Groups{
-			groups:  map[string]*iamsdk.Group{"group-1": {ID: "group-1", TenantID: "tenant-a", Name: "ops"}},
+			groups:  map[string]*iamGroup{"group-1": {ID: "group-1", TenantID: "tenant-a", Name: "ops"}},
 			members: map[string][]string{},
 		},
 		roles: &cov964Roles{roles: map[string]*iamsdk.Role{
@@ -542,30 +540,6 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 			},
 		},
 		{
-			name: "GetGroup",
-			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) {
-				return a.GetGroup(ctx, "tenant-a", "group-1")
-			},
-			want: func(c *cov964Client) any { return c.groups.groups["group-1"] },
-			kind: "group",
-			absent: func(a *QuicBaaSIAMAdapter) error {
-				_, err := a.GetGroup(ctx, "tenant-a", "missing")
-				return err
-			},
-		},
-		{
-			name: "UpdateGroup",
-			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) {
-				return a.UpdateGroup(ctx, "tenant-a", "group-1", &iamsdk.UpdateGroupRequest{})
-			},
-			want: func(c *cov964Client) any { return c.groups.groups["group-1"] },
-			kind: "group",
-			absent: func(a *QuicBaaSIAMAdapter) error {
-				_, err := a.UpdateGroup(ctx, "tenant-a", "missing", &iamsdk.UpdateGroupRequest{})
-				return err
-			},
-		},
-		{
 			name: "GetRole",
 			call: func(a *QuicBaaSIAMAdapter, _ *cov964Client) (any, error) { return a.GetRole(ctx, "tenant-a", "role-1") },
 			want: func(c *cov964Client) any { return c.roles.roles["role-1"] },
@@ -634,6 +608,14 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 
 // TestCov964Adapter_CreatesListsAndDeletes checks the create, list and
 // delete pass-through calls change the SDK store and report what it holds.
+// cov964RequireGroupsUnsupported requires err to be the adapter's
+// groups-unsupported refusal.
+func cov964RequireGroupsUnsupported(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "IAM groups are not supported")
+}
+
 func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	ctx := context.Background()
 	client := cov964NewClient()
@@ -648,20 +630,21 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"))
 	cov964RequireNotFound(t, adapter.DeleteUser(ctx, "tenant-a", "user-1"), "user", "user-1")
 
-	group, err := adapter.CreateGroup(ctx, "tenant-a", &iamsdk.CreateGroupRequest{})
-	require.NoError(t, err)
-	assert.Equal(t, "tenant-a", group.TenantID)
-	groups, err := adapter.ListGroups(ctx, "tenant-a", &iamsdk.ListGroupsRequest{})
-	require.NoError(t, err)
-	assert.Len(t, groups.Groups, 2)
-	require.NoError(t, adapter.AddGroupMember(ctx, "tenant-a", "group-1", "user-9"))
-	assert.Equal(t, []string{"user-9"}, client.groups.members["group-1"])
-	cov964RequireNotFound(t, adapter.AddGroupMember(ctx, "tenant-a", "missing", "user-9"), "group", "missing")
-	require.NoError(t, adapter.RemoveGroupMember(ctx, "tenant-a", "group-1", "user-9"))
+	// The go-quicbaas v0.16.2 IAM SDK has no groups: every group call is
+	// refused as unsupported and never reaches the client.
+	_, err = adapter.CreateGroup(ctx, "tenant-a", &groupCreateSpec{})
+	cov964RequireGroupsUnsupported(t, err)
+	_, err = adapter.ListGroups(ctx, "tenant-a", &listGroupsRequest{})
+	cov964RequireGroupsUnsupported(t, err)
+	_, err = adapter.GetGroup(ctx, "tenant-a", "group-1")
+	cov964RequireGroupsUnsupported(t, err)
+	_, err = adapter.UpdateGroup(ctx, "tenant-a", "group-1", &groupUpdateSpec{})
+	cov964RequireGroupsUnsupported(t, err)
+	cov964RequireGroupsUnsupported(t, adapter.AddGroupMember(ctx, "tenant-a", "group-1", "user-9"))
+	cov964RequireGroupsUnsupported(t, adapter.RemoveGroupMember(ctx, "tenant-a", "group-1", "user-9"))
+	cov964RequireGroupsUnsupported(t, adapter.DeleteGroup(ctx, "tenant-a", "group-1"))
 	assert.Empty(t, client.groups.members["group-1"])
-	cov964RequireNotFound(t, adapter.RemoveGroupMember(ctx, "tenant-a", "group-1", "user-9"), "member", "user-9")
-	require.NoError(t, adapter.DeleteGroup(ctx, "tenant-a", "group-1"))
-	cov964RequireNotFound(t, adapter.DeleteGroup(ctx, "tenant-a", "group-1"), "group", "group-1")
+	assert.Contains(t, client.groups.groups, "group-1")
 
 	role, err := adapter.CreateRole(ctx, "tenant-a", &iamsdk.CreateRoleRequest{})
 	require.NoError(t, err)
@@ -972,11 +955,24 @@ func TestCov964Adapter_CreatePolicy(t *testing.T) {
 	tests := []struct {
 		name      string
 		spec      string
+		wantSpec  string
 		wantRules []iamsdk.Rule
 	}{
 		{
-			name: "rules come from the spec",
-			spec: "spec:\n  rules:\n    - name: read\n      actions: [\"iam:get\"]\n",
+			name:     "rules come from the spec",
+			spec:     "apiVersion: iam/v1\nspec:\n  rules:\n    - name: read\n      actions: [\"iam:get\"]\n",
+			wantSpec: "rules:\n    - name: read\n      actions: [\"iam:get\"]\n",
+			wantRules: []iamsdk.Rule{{
+				Name:      "read",
+				Effect:    iamsdk.EffectAllow,
+				Actions:   []iamsdk.ActionMatcher{{Pattern: "iam:get"}},
+				Resources: []iamsdk.ResourceMatcher{},
+			}},
+		},
+		{
+			name:     "a bare policy spec is sent unchanged",
+			spec:     "rules:\n  - name: read\n    actions: [iam:get]\n",
+			wantSpec: "rules:\n  - name: read\n    actions: [iam:get]\n",
 			wantRules: []iamsdk.Rule{{
 				Name:      "read",
 				Effect:    iamsdk.EffectAllow,
@@ -1011,7 +1007,7 @@ func TestCov964Adapter_CreatePolicy(t *testing.T) {
 			assert.Equal(t, tt.wantRules, sent.Rules)
 			assert.True(t, sent.Enabled)
 			assert.Equal(t, 4, sent.Priority)
-			assert.Equal(t, []byte(tt.spec), sent.SpecYAML)
+			assert.Equal(t, tt.wantSpec, string(sent.SpecYAML))
 			assert.Equal(t, map[string]string{"team": "sec"}, sent.Labels)
 			assert.Equal(t, "audit", resp.Name)
 			assert.Equal(t, "tenant-a", resp.TenantID)

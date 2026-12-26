@@ -17,7 +17,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
+	baasapi "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -61,24 +63,46 @@ type entityLookup interface {
 
 // isEntityMiss reports whether err is the server's answer that the entity
 // entityType/id does not exist. The QuicBaaS KV service answers a missing key
-// with a not-found error naming the entity ("<type> not found: <id>"), which
-// survives wrapping through the transports; a not-found shard or route does
-// not name the entity.
+// with a not-found error naming the entity: the typed api.NotFoundError
+// cause the embedded transport keeps, or its text ("<type> not found: <id>")
+// where a transport keeps only that. A not-found shard or route does not
+// name the entity.
 func isEntityMiss(err error, entityType string, id uint64) bool {
+	// A not-found that carries the KV service's typed cause names the entity
+	// it missed: the miss is this entity's only when type and ID match.
+	var nf *baasapi.NotFoundError
+	typed := errors.As(err, &nf)
 	// The first typed SDK error in the chain is the backend's answer; an
 	// error of another category that wraps or quotes a miss is no miss.
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		switch t := e.(type) {
 		case *baaserrors.QBError:
+			if t.Code != baaserrors.CodeNotFound {
+				return false
+			}
+			if typed {
+				return isNotFoundOf(nf, entityType, id)
+			}
 			// Remote transport: a kv.Get not-found naming only the type.
-			return t.Code == baaserrors.CodeNotFound && t.Message == entityType+" not found"
+			return t.Message == entityType+" not found"
 		case *quicbaassdk.DatabaseError:
+			if t.Code != quicbaassdk.ErrNotFound {
+				return false
+			}
+			if typed {
+				return isNotFoundOf(nf, entityType, id)
+			}
 			// Embedded transport: a not-found naming the type and the ID.
-			return t.Code == quicbaassdk.ErrNotFound && t.Err != nil &&
-				t.Err.Error() == fmt.Sprintf("%s not found: %d", entityType, id)
+			return t.Err != nil && t.Err.Error() == fmt.Sprintf("%s not found: %d", entityType, id)
 		}
 	}
 	return false
+}
+
+// isNotFoundOf reports whether the KV service's typed not-found names the
+// entity entityType/id.
+func isNotFoundOf(nf *baasapi.NotFoundError, entityType string, id uint64) bool {
+	return nf.Resource == entityType && nf.ID == strconv.FormatUint(id, 10)
 }
 
 // lookupEntity reads an entity with linearizable consistency and reports

@@ -331,6 +331,11 @@ func (c *paritySecretsClient) Get(ctx context.Context, path string, opts ...secr
 	return &secrets.Secret{Path: path, Data: map[string]interface{}{"_raw": data}, Version: int(version)}, nil
 }
 
+func (c *paritySecretsClient) GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...secrets.GetOption) error {
+	secret, err := c.Get(ctx, path, opts...)
+	return fakeGetWithBytes(secret, err, field, fn)
+}
+
 func (c *paritySecretsClient) GetRotationPolicy(ctx context.Context, secretID string) (*secrets.RotationPolicy, error) {
 	if err := c.store.rotationPolicy(secretID); err != nil {
 		return nil, err

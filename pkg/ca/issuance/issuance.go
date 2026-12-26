@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -225,6 +226,12 @@ func checkNamesOnlyTheKey(csr *x509.CertificateRequest) error {
 func checkKMSKey(ctx context.Context, kms KMS, keyID string, public crypto.PublicKey) error {
 	if kms == nil {
 		return &KMSUnavailableError{}
+	}
+	// The key a CSR names lives in the tenant the request acts for. A request
+	// bound to none is refused: read as the system tenant, it would certify the
+	// platform's own keys for whoever sent it.
+	if _, ok := tenantctx.Lookup(ctx); !ok {
+		return &CSRTenantError{KeyID: keyID}
 	}
 	resp, err := kms.GetPublicKey(ctx, &baasservice.GetPublicKeyRequest{KeyID: keyID})
 	if err != nil {

@@ -100,7 +100,7 @@ func simulatedIDevIDConfig() *xkmssdk.TPMConfig {
 		EK: &xkmssdk.EKConfig{
 			CertHandle:    0x01C00002,
 			Handle:        0x81010001,
-			HierarchyAuth: xkmssdk.DEFAULT_PASSWORD,
+			HierarchyAuth: literalSecret(xkmssdk.DEFAULT_PASSWORD),
 			RSAConfig:     rsa2048(),
 		},
 		IdentityProvisioningStrategy: "IAK_IDEVID_SINGLE_PASS",
@@ -127,12 +127,11 @@ func simulatedIDevIDConfig() *xkmssdk.TPMConfig {
 		GoldenPCRs:      []uint{0, 7},
 		SSRK: &xkmssdk.SRKConfig{
 			Handle:        0x81000001,
-			HierarchyAuth: xkmssdk.DEFAULT_PASSWORD,
+			HierarchyAuth: literalSecret(xkmssdk.DEFAULT_PASSWORD),
 			KeyAlgorithm:  x509.RSA.String(),
 			RSAConfig:     rsa2048(),
 		},
 		PlatformSRK: &xkmssdk.PlatformSRKConfig{
-			SRKAuth:        "testme",
 			SRKHandle:      0x81000002,
 			PlatformPolicy: true,
 		},

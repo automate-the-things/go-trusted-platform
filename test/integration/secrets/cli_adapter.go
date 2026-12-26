@@ -397,7 +397,25 @@ func (c *CLIAdapter) Status(ctx context.Context, name string, enabled bool) (*St
 	if err != nil {
 		return nil, err
 	}
-	return &StatusResult{SecretID: status.Name, Status: status.Status}, nil
+	shared, err := cliSecretStatus(status.Status)
+	if err != nil {
+		return nil, err
+	}
+	return &StatusResult{SecretID: status.Name, Status: shared}, nil
+}
+
+// cliSecretStatus maps the status word the CLI prints (enabled, disabled) to
+// the name the other transports answer and the shared suites compare with.
+// Any other word is an error: it is not mapped to a status it may not mean.
+func cliSecretStatus(status string) (string, error) {
+	switch status {
+	case "enabled":
+		return "ENABLED", nil
+	case "disabled":
+		return "DISABLED", nil
+	default:
+		return "", fmt.Errorf("secret status: the CLI printed %q, not enabled or disabled", status)
+	}
 }
 
 // Policy retrieves a secret's rotation policy via CLI.

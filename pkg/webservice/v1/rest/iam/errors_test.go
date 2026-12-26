@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -1011,5 +1012,37 @@ func TestAppErrors_StoreErrorClassified(t *testing.T) {
 				assertReply(t, serveApp(t, route, "c1", apps), tc.status, want, "op %s %q on %s", name, text, route)
 			}
 		}
+	}
+}
+
+// TestHandleError_RefusalIsForbidden guards the 403 of the general IAM routes
+// through handleError and the real REST writer: a coded refusal (gRPC
+// PermissionDenied, SDK CodeForbidden) and an uncoded go-quicbaas ErrForbidden
+// ("FORBIDDEN: <op>: ...") answer 403. A "FORBIDDEN: " text under another
+// explicit code keeps that code's status, and Unauthenticated stays 401.
+// The pinned go-quicbaas store (DatabaseError) has no forbidden code, so no
+// store error is listed here.
+func TestHandleError_RefusalIsForbidden(t *testing.T) {
+	t.Parallel()
+	const refusal = "FORBIDDEN: iam.user.get: tenant tenant-b is not tenant-a"
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"grpc permission denied":        {status.Error(codes.PermissionDenied, "caller may not read user u1"), http.StatusForbidden},
+		"sdk forbidden":                 {sdkerrors.NewForbidden("iam.user.get", "caller may not read user u1"), http.StatusForbidden},
+		"uncoded forbidden prefix":      {errors.New(refusal), http.StatusForbidden},
+		"wrapped uncoded forbidden":     {fmt.Errorf("%w", errors.New(refusal)), http.StatusForbidden},
+		"sdk unavailable with prefix":   {sdkerrors.NewUnavailable("iam.user", refusal), http.StatusServiceUnavailable},
+		"grpc unauthenticated":          {status.Error(codes.Unauthenticated, "no credentials"), http.StatusUnauthorized},
+		"grpc unauthenticated prefixed": {status.Error(codes.Unauthenticated, refusal), http.StatusUnauthorized},
+	} {
+		handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, response.NewResponseWriter(newTestLogger(), nil))
+		rec := httptest.NewRecorder()
+		handlers.handleError(rec, httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/tenant-a/users/u1", nil), tc.err)
+		assert.Equal(t, tc.status, rec.Code, name)
+		var body restwire.WebServiceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), name)
+		assert.Equal(t, tc.status, body.Code, name)
 	}
 }

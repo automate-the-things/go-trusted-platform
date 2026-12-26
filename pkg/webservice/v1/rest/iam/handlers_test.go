@@ -62,14 +62,14 @@ type mockIAMClient struct {
 	revokeRoleFn   func(ctx context.Context, tenantID, userID, roleID string) error
 
 	// Group methods
-	createGroupFn       func(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error)
-	listGroupsFn        func(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error)
-	getGroupFn          func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error)
-	updateGroupFn       func(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error)
+	createGroupFn       func(ctx context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error)
+	listGroupsFn        func(ctx context.Context, tenantID string, req *listGroupsRequest) (*listGroupsResponse, error)
+	getGroupFn          func(ctx context.Context, tenantID, groupID string) (*iamGroup, error)
+	updateGroupFn       func(ctx context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error)
 	deleteGroupFn       func(ctx context.Context, tenantID, groupID string) error
 	addGroupMemberFn    func(ctx context.Context, tenantID, groupID, userID string) error
 	removeGroupMemberFn func(ctx context.Context, tenantID, groupID, userID string) error
-	listGroupMembersFn  func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error)
+	listGroupMembersFn  func(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error)
 
 	// Role methods
 	createRoleFn func(ctx context.Context, tenantID string, req *iamsdk.CreateRoleRequest) (*iamsdk.Role, error)
@@ -168,28 +168,28 @@ func (m *mockIAMClient) RevokeRole(ctx context.Context, tenantID, userID, roleID
 	return status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIAMClient) CreateGroup(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
+func (m *mockIAMClient) CreateGroup(ctx context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error) {
 	if m.createGroupFn != nil {
 		return m.createGroupFn(ctx, tenantID, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIAMClient) ListGroups(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
+func (m *mockIAMClient) ListGroups(ctx context.Context, tenantID string, req *listGroupsRequest) (*listGroupsResponse, error) {
 	if m.listGroupsFn != nil {
 		return m.listGroupsFn(ctx, tenantID, req)
 	}
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIAMClient) GetGroup(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+func (m *mockIAMClient) GetGroup(ctx context.Context, tenantID, groupID string) (*iamGroup, error) {
 	if m.getGroupFn != nil {
 		return m.getGroupFn(ctx, tenantID, groupID)
 	}
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIAMClient) UpdateGroup(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
+func (m *mockIAMClient) UpdateGroup(ctx context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error) {
 	if m.updateGroupFn != nil {
 		return m.updateGroupFn(ctx, tenantID, groupID, req)
 	}
@@ -217,7 +217,7 @@ func (m *mockIAMClient) RemoveGroupMember(ctx context.Context, tenantID, groupID
 	return status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIAMClient) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+func (m *mockIAMClient) ListGroupMembers(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error) {
 	if m.listGroupMembersFn != nil {
 		return m.listGroupMembersFn(ctx, tenantID, groupID)
 	}
@@ -564,7 +564,6 @@ func TestCreateUser_Success(t *testing.T) {
 				Email:       req.Email,
 				DisplayName: req.DisplayName,
 				Roles:       req.Roles,
-				Groups:      req.Groups,
 			}, nil
 		},
 	}
@@ -572,10 +571,9 @@ func TestCreateUser_Success(t *testing.T) {
 	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
 
 	body := CreateUserRequest{
-		Email:  "test@example.com",
-		Name:   "Test User",
-		Roles:  []string{"admin"},
-		Groups: []string{"engineering"},
+		Email: "test@example.com",
+		Name:  "Test User",
+		Roles: []string{"admin"},
 	}
 
 	req := createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/users", body, map[string]string{"tenant": "tenant-1"})
@@ -1170,8 +1168,8 @@ func TestRevokeUserRole_Error(t *testing.T) {
 func TestCreateGroup_Success(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		createGroupFn: func(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
-			return &iamsdk.Group{
+		createGroupFn: func(ctx context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error) {
+			return &iamGroup{
 				ID:          req.ID,
 				TenantID:    tenantID,
 				Name:        req.Name,
@@ -1197,9 +1195,9 @@ func TestCreateGroup_Success(t *testing.T) {
 func TestListGroups_Success(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		listGroupsFn: func(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
-			return &iamsdk.ListGroupsResponse{
-				Groups: []iamsdk.Group{
+		listGroupsFn: func(ctx context.Context, tenantID string, req *listGroupsRequest) (*listGroupsResponse, error) {
+			return &listGroupsResponse{
+				Groups: []iamGroup{
 					{ID: "group-1", Name: "Group 1"},
 					{ID: "group-2", Name: "Group 2"},
 				},
@@ -1223,16 +1221,16 @@ func TestListGroups_Success(t *testing.T) {
 func TestGetGroup_Success(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
-			return &iamsdk.Group{
+		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamGroup, error) {
+			return &iamGroup{
 				ID:   groupID,
 				Name: "Engineering",
 			}, nil
 		},
-		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+		listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error) {
 			assert.Equal(t, "tenant-1", tenantID)
 			assert.Equal(t, "engineering", groupID)
-			return &iamsdk.ListMembersResponse{
+			return &listMembersResponse{
 				Members: []iamsdk.GroupMember{
 					{UserID: "u-1", Username: "alice"},
 					{UserID: "u-2", Username: "bob"},
@@ -1263,8 +1261,8 @@ func TestGetGroup_Success(t *testing.T) {
 func TestUpdateGroup_Success(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		updateGroupFn: func(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
-			return &iamsdk.Group{
+		updateGroupFn: func(ctx context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error) {
+			return &iamGroup{
 				ID:          groupID,
 				Name:        req.Name,
 				Description: req.Description,
@@ -2600,7 +2598,7 @@ func TestCreateGroup_InvalidRequestBody(t *testing.T) {
 func TestCreateGroup_GRPCError(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		createGroupFn: func(ctx context.Context, tenantID string, req *iamsdk.CreateGroupRequest) (*iamsdk.Group, error) {
+		createGroupFn: func(ctx context.Context, tenantID string, req *groupCreateSpec) (*iamGroup, error) {
 			return nil, status.Error(codes.AlreadyExists, "group already exists")
 		},
 	}
@@ -2631,7 +2629,7 @@ func TestListGroups_MissingTenantID(t *testing.T) {
 func TestListGroups_GRPCError(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		listGroupsFn: func(ctx context.Context, tenantID string, req *iamsdk.ListGroupsRequest) (*iamsdk.ListGroupsResponse, error) {
+		listGroupsFn: func(ctx context.Context, tenantID string, req *listGroupsRequest) (*listGroupsResponse, error) {
 			return nil, status.Error(codes.Internal, "internal error")
 		},
 	}
@@ -2673,7 +2671,7 @@ func TestGetGroup_MissingGroupID(t *testing.T) {
 func TestGetGroup_GRPCError(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
+		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamGroup, error) {
 			return nil, status.Error(codes.NotFound, "group not found")
 		},
 	}
@@ -2824,10 +2822,10 @@ func TestGetGroup_MembersError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			iamClient := &mockIAMClient{
-				getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
-					return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+				getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamGroup, error) {
+					return &iamGroup{ID: groupID, Name: "Engineering"}, nil
 				},
-				listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.ListMembersResponse, error) {
+				listGroupMembersFn: func(ctx context.Context, tenantID, groupID string) (*listMembersResponse, error) {
 					return nil, tc.membersErr
 				},
 			}
@@ -2877,8 +2875,8 @@ func TestGetGroup_AdapterWithoutMemberListing(t *testing.T) {
 	// satisfies IAMClient; GetGroup answers the group and says why its
 	// members are not listed.
 	var client IAMClient = legacyIAMClient{IAMClient: &mockIAMClient{
-		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamsdk.Group, error) {
-			return &iamsdk.Group{ID: groupID, Name: "Engineering"}, nil
+		getGroupFn: func(ctx context.Context, tenantID, groupID string) (*iamGroup, error) {
+			return &iamGroup{ID: groupID, Name: "Engineering"}, nil
 		},
 	}}
 	_, lists := client.(GroupMemberListingClient)
@@ -2946,7 +2944,7 @@ func TestUpdateGroup_InvalidRequestBody(t *testing.T) {
 func TestUpdateGroup_GRPCError(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
-		updateGroupFn: func(ctx context.Context, tenantID, groupID string, req *iamsdk.UpdateGroupRequest) (*iamsdk.Group, error) {
+		updateGroupFn: func(ctx context.Context, tenantID, groupID string, req *groupUpdateSpec) (*iamGroup, error) {
 			return nil, status.Error(codes.NotFound, "group not found")
 		},
 	}

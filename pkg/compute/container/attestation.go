@@ -151,7 +151,10 @@ type ContainerAttestor struct {
 	log      *ThreadSafeMeasurementLog
 	pcrIndex int
 	bank     string
-	closed   atomic.Bool
+	// referenceValues names the signed reference values the Verifier
+	// appraises the host quote against (ContainerSpec.ReferenceValues).
+	referenceValues string
+	closed          atomic.Bool
 }
 
 // ContainerAttestorOption configures a ContainerAttestor.
@@ -170,6 +173,16 @@ func WithPCRIndex(index int) ContainerAttestorOption {
 func WithMeasurementBank(bank string) ContainerAttestorOption {
 	return func(a *ContainerAttestor) {
 		a.bank = bank
+	}
+}
+
+// WithReferenceValues names the signed reference values the Verifier
+// (the SDK HostAppraiser) appraises the host quote against. The attesting
+// runtime quotes the PCRs those reference values cover; a Tier 1 spec
+// without them is refused by ContainerSpec.Validate.
+func WithReferenceValues(name string) ContainerAttestorOption {
+	return func(a *ContainerAttestor) {
+		a.referenceValues = name
 	}
 }
 
@@ -282,7 +295,7 @@ func (a *ContainerAttestor) Attest(
 		return nil, err
 	}
 
-	spec, err := a.attestationSpec(identity, log.ComputeExpectedPCR())
+	spec, err := a.attestationSpec(identity)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +308,6 @@ func (a *ContainerAttestor) Attest(
 // replayed workload PCR as the single expected value.
 func (a *ContainerAttestor) attestationSpec(
 	identity *MeasurementEntry,
-	expectedPCR []byte,
 ) (*orchestration.ContainerSpec, error) {
 	image := identity.Image
 	if image == "" {
@@ -311,9 +323,7 @@ func (a *ContainerAttestor) attestationSpec(
 		ImageDigest:     identity.ImageDigest,
 		TrustLevel:      orchestration.TrustLevelAttested,
 		MeasurementBank: a.bank,
-		ExpectedPCRs: map[uint32][]byte{
-			uint32(a.pcrIndex): expectedPCR,
-		},
+		ReferenceValues: a.referenceValues,
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err

@@ -23,9 +23,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	dekpb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen/dekpb"
 )
 
 // newDEKMCP builds the MCP tool registry over a DEK adapter backed by client.
@@ -53,7 +53,7 @@ func TestMCPDEKProvider(t *testing.T) {
 	tools := newDEKMCP(client)
 
 	t.Run("Create", func(t *testing.T) {
-		var out pb.CreateDEKResponse
+		var out dekpb.CreateDEKResponse
 		require.NoError(t, parityTool(t, tools, "dek_create", map[string]interface{}{
 			"path":           "tenants/a/dek",
 			"description":    "orders",
@@ -66,7 +66,7 @@ func TestMCPDEKProvider(t *testing.T) {
 	})
 
 	t.Run("List", func(t *testing.T) {
-		var out pb.ListDEKsResponse
+		var out dekpb.ListDEKsResponse
 		require.NoError(t, parityTool(t, tools, "dek_list", map[string]interface{}{
 			"prefix": "tenants/", "recursive": true,
 		}, &out))
@@ -77,20 +77,20 @@ func TestMCPDEKProvider(t *testing.T) {
 	})
 
 	t.Run("Get", func(t *testing.T) {
-		var out pb.GetDEKResponse
+		var out dekpb.GetDEKResponse
 		require.NoError(t, parityTool(t, tools, "dek_get", map[string]interface{}{"path": "tenants/a/dek"}, &out))
 		assert.Equal(t, "tenants/a/dek", out.GetDek().GetPath())
 		assert.Equal(t, "tenants/a/dek", client.lastPath)
 	})
 
 	t.Run("Status", func(t *testing.T) {
-		var out pb.GetDEKStatusResponse
+		var out dekpb.GetDEKStatusResponse
 		require.NoError(t, parityTool(t, tools, "dek_status", map[string]interface{}{"path": "tenants/a/dek"}, &out))
 		assert.InDelta(t, 50.0, out.GetUsagePercent(), 0.001)
 	})
 
 	t.Run("Rotate", func(t *testing.T) {
-		var out pb.RotateDEKResponse
+		var out dekpb.RotateDEKResponse
 		require.NoError(t, parityTool(t, tools, "dek_rotate", map[string]interface{}{
 			"path": "tenants/a/dek", "background": true,
 		}, &out))
@@ -99,7 +99,7 @@ func TestMCPDEKProvider(t *testing.T) {
 	})
 
 	t.Run("Delete", func(t *testing.T) {
-		var out pb.DeleteDEKResponse
+		var out dekpb.DeleteDEKResponse
 		require.NoError(t, parityTool(t, tools, "dek_delete", map[string]interface{}{
 			"path": "tenants/a/dek", "force": true,
 		}, &out))
@@ -166,29 +166,29 @@ func TestMCPKMSParity_DEK(t *testing.T) {
 		mcp  proto.Message
 		grpc func() (proto.Message, error)
 	}{
-		{"dek_create", map[string]interface{}{"path": "tenants/a/dek"}, &pb.CreateDEKResponse{},
+		{"dek_create", map[string]interface{}{"path": "tenants/a/dek"}, &dekpb.CreateDEKResponse{},
 			func() (proto.Message, error) {
-				return adapter.CreateDEK(ctx, &pb.CreateDEKRequest{Path: "tenants/a/dek"})
+				return adapter.CreateDEK(ctx, &dekpb.CreateDEKRequest{Path: "tenants/a/dek"})
 			}},
-		{"dek_list", map[string]interface{}{"prefix": "tenants/"}, &pb.ListDEKsResponse{},
+		{"dek_list", map[string]interface{}{"prefix": "tenants/"}, &dekpb.ListDEKsResponse{},
 			func() (proto.Message, error) {
-				return adapter.ListDEKs(ctx, &pb.ListDEKsRequest{Prefix: "tenants/"})
+				return adapter.ListDEKs(ctx, &dekpb.ListDEKsRequest{Prefix: "tenants/"})
 			}},
-		{"dek_get", map[string]interface{}{"path": "tenants/a/dek"}, &pb.GetDEKResponse{},
+		{"dek_get", map[string]interface{}{"path": "tenants/a/dek"}, &dekpb.GetDEKResponse{},
 			func() (proto.Message, error) {
-				return adapter.GetDEK(ctx, &pb.GetDEKRequest{Path: "tenants/a/dek"})
+				return adapter.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "tenants/a/dek"})
 			}},
-		{"dek_status", map[string]interface{}{"path": "tenants/a/dek"}, &pb.GetDEKStatusResponse{},
+		{"dek_status", map[string]interface{}{"path": "tenants/a/dek"}, &dekpb.GetDEKStatusResponse{},
 			func() (proto.Message, error) {
-				return adapter.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: "tenants/a/dek"})
+				return adapter.GetDEKStatus(ctx, &dekpb.GetDEKStatusRequest{Path: "tenants/a/dek"})
 			}},
-		{"dek_rotate", map[string]interface{}{"path": "tenants/a/dek"}, &pb.RotateDEKResponse{},
+		{"dek_rotate", map[string]interface{}{"path": "tenants/a/dek"}, &dekpb.RotateDEKResponse{},
 			func() (proto.Message, error) {
-				return adapter.RotateDEK(ctx, &pb.RotateDEKRequest{Path: "tenants/a/dek"})
+				return adapter.RotateDEK(ctx, &dekpb.RotateDEKRequest{Path: "tenants/a/dek"})
 			}},
-		{"dek_delete", map[string]interface{}{"path": "tenants/a/dek"}, &pb.DeleteDEKResponse{},
+		{"dek_delete", map[string]interface{}{"path": "tenants/a/dek"}, &dekpb.DeleteDEKResponse{},
 			func() (proto.Message, error) {
-				return adapter.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: "tenants/a/dek"})
+				return adapter.DeleteDEK(ctx, &dekpb.DeleteDEKRequest{Path: "tenants/a/dek"})
 			}},
 	}
 	for _, tc := range cases {
@@ -205,7 +205,7 @@ func TestMCPKMSParity_DEK(t *testing.T) {
 	t.Run("missing path", func(t *testing.T) {
 		var out map[string]interface{}
 		mcpErr := parityTool(t, tools, "dek_get", map[string]interface{}{}, &out)
-		_, grpcErr := adapter.GetDEK(ctx, &pb.GetDEKRequest{})
+		_, grpcErr := adapter.GetDEK(ctx, &dekpb.GetDEKRequest{})
 		requireSameClass(t, mcpErr, grpcErr, codes.InvalidArgument)
 	})
 
@@ -214,7 +214,7 @@ func TestMCPKMSParity_DEK(t *testing.T) {
 		failingAdapter := NewDEKServerAdapter(&fakeDEKClient{err: errKMSLifecycleMock{method: "GetDEK"}}, slog.Default())
 		var out map[string]interface{}
 		mcpErr := parityTool(t, failingTools, "dek_get", map[string]interface{}{"path": "tenants/a/dek"}, &out)
-		_, grpcErr := failingAdapter.GetDEK(ctx, &pb.GetDEKRequest{Path: "tenants/a/dek"})
+		_, grpcErr := failingAdapter.GetDEK(ctx, &dekpb.GetDEKRequest{Path: "tenants/a/dek"})
 		requireSameClass(t, mcpErr, grpcErr, codes.NotFound)
 	})
 }

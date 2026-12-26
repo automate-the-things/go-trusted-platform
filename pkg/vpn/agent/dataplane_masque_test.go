@@ -103,6 +103,17 @@ func ipv4Packet(src, dst string) []byte {
 	copy(pkt[12:16], netip.MustParseAddr(src).AsSlice())
 	copy(pkt[16:20], netip.MustParseAddr(dst).AsSlice())
 	copy(pkt[20:], "ping")
+	// connect-ip-go drops a proxied packet whose IPv4 header checksum is
+	// wrong, so the header carries the RFC 791 checksum.
+	var sum uint32
+	for i := 0; i < 20; i += 2 {
+		sum += uint32(pkt[i])<<8 | uint32(pkt[i+1])
+	}
+	for sum > 0xffff {
+		sum = sum>>16 + sum&0xffff
+	}
+	csum := ^uint16(sum)
+	pkt[10], pkt[11] = byte(csum>>8), byte(csum)
 	return pkt
 }
 

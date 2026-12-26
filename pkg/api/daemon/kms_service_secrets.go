@@ -24,16 +24,15 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 )
 
 const (
 	// secretRawKey is the SDK data-map key the adapter stores the opaque
 	// secret bytes under.
 	secretRawKey = "_raw"
-
-	// secretServiceDataKey is the SDK data-map key the embedded transport
-	// answers a quicbaas-secrets-service secret's bytes under.
-	secretServiceDataKey = "data"
 
 	// secretPrefixDataKey names the secret bytes in a GetSecretsByPrefix
 	// SecretData.Data map.
@@ -60,15 +59,12 @@ func (e ErrSecretRawData) GRPCStatus() *status.Status {
 // secretRawData extracts the secret bytes StoreSecret wrote under
 // secretRawKey. The SDK keeps them as []byte in memory, but a transport
 // that JSON-encodes the data map (the embedded transport does) returns them
-// as a base64 string. A secret the quicbaas secrets service wrote (the MCP
-// secret_store and secret_rotate tools) has no secretRawKey: the embedded
-// transport answers its bytes, when they are not a JSON object, as a plain
-// string under secretServiceDataKey. A secret with neither key carries no
-// raw payload.
+// as a base64 string. A data map without secretRawKey carries no raw
+// payload; secretData reads such a secret's stored bytes instead.
 func secretRawData(secretID string, data map[string]interface{}) ([]byte, error) {
 	raw, ok := data[secretRawKey]
 	if !ok || raw == nil {
-		return secretServiceData(secretID, data)
+		return nil, nil
 	}
 	switch v := raw.(type) {
 	case []byte:
@@ -87,16 +83,33 @@ func secretRawData(secretID string, data map[string]interface{}) ([]byte, error)
 // secretServiceData extracts the bytes of a secret the quicbaas secrets
 // service wrote: the embedded transport's handleSecretsGet puts bytes that
 // do not decode as a JSON object under secretServiceDataKey as a string.
-func secretServiceData(secretID string, data map[string]interface{}) ([]byte, error) {
-	value, ok := data[secretServiceDataKey]
-	if !ok || value == nil {
-		return nil, nil
+// secretData returns the bytes of the secret Get answered at path. A secret
+// StoreSecret wrote carries them under secretRawKey and is decoded by
+// secretRawData. Any other secret (one RotateSecret or the quicbaas secrets
+// service wrote, which passes the caller's bytes through) has no such key,
+// and Get answers its payload decoded: a JSON object as its fields, other
+// bytes as a string. Neither form returns the bytes as they were stored, so
+// they are read with GetWithBytes, whose empty field lends the whole stored
+// payload verbatim. The read is pinned to the version Get answered, so that
+// data, metadata and version belong together.
+func (a *SecretsServerAdapter) secretData(ctx context.Context, path string, secret *quicbaas.Secret) ([]byte, error) {
+	if isSecretRawMap(secret.Data) {
+		return secretRawData(path, secret.Data)
 	}
-	text, isString := value.(string)
-	if !isString {
-		return nil, ErrSecretRawData{SecretID: secretID, Type: fmt.Sprintf("%T", value)}
+	var opts []quicbaas.SecretOption
+	if secret.Version > 0 {
+		opts = append(opts, quicbaas.WithSecretVersion(secret.Version))
 	}
-	return []byte(text), nil
+	var data []byte
+	err := a.client.GetWithBytes(ctx, path, "", func(payload []byte) error {
+		// The lent slice is valid only during the call.
+		data = append([]byte(nil), payload...)
+		return nil
+	}, opts...)
+	if err != nil {
+		return nil, status.Errorf(errclass.Code(err), "read secret %q failed: %v", path, err)
+	}
+	return data, nil
 }
 
 // listSecretPaths returns the sorted secret paths under prefix so offset
@@ -135,7 +148,7 @@ func (a *SecretsServerAdapter) GetSecretsByPrefix(ctx context.Context, req *pb.G
 			if getErr != nil {
 				return nil, status.Errorf(codes.Internal, "get secret %q failed: %v", path, getErr)
 			}
-			raw, rawErr := secretRawData(path, secret.Data)
+			raw, rawErr := a.secretData(ctx, path, secret)
 			if rawErr != nil {
 				return nil, rawErr
 			}

@@ -395,14 +395,6 @@ func (a *Adapter) Auth() quicbaas.AuthClient {
 	return nil
 }
 
-// Seal returns the Seal client for seal/unseal operations.
-func (a *Adapter) Seal() quicbaas.SealClient {
-	if client := a.Client(); client != nil {
-		return client.Security().Seal()
-	}
-	return nil
-}
-
 // KMS returns the KMS client for key management.
 func (a *Adapter) KMS() quicbaas.KMSClient {
 	if client := a.Client(); client != nil {

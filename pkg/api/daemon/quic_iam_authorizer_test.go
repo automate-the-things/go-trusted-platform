@@ -628,23 +628,18 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_OnePageWithThePinnedSDK(t *testi
 	})
 }
 
-// TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes: the
-// PEP subject of a certificate caller carries the stored user's groups and
-// metadata attributes, as the REST session middleware's subject does, so a
-// group-conditioned deny policy denies it (#2082 review).
-func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes(t *testing.T) {
+// TestIAMTokenAuthorizer_CheckPeerPermission_CarriesAttributes: the PEP
+// subject of a certificate caller carries the stored user's metadata
+// attributes, so an attribute-conditioned deny policy denies it (#2082
+// review). The go-quicbaas v0.16 SDK user has no groups, so the subject
+// carries none.
+func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesAttributes(t *testing.T) {
 	t.Parallel()
-	// The PEP grants kms-operator kms:delete unless the subject is in the
-	// "quarantine" group or carries the attribute clearance=revoked.
+	// The PEP grants kms-operator kms:delete unless the subject carries the
+	// attribute clearance=revoked.
 	var asked []*sdkiam.CheckRequest
 	granting := pepGrantingRole("kms-operator", "kms", "delete", &asked)
 	pep := &mockSDKPEPClient{checkFunc: func(ctx context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
-		for _, g := range req.Subject.Groups {
-			if g == "quarantine" {
-				asked = append(asked, req)
-				return &sdkiam.CheckResponse{Allowed: false}, nil
-			}
-		}
 		if req.Subject.Attributes["clearance"] == "revoked" {
 			asked = append(asked, req)
 			return &sdkiam.CheckResponse{Allowed: false}, nil
@@ -652,9 +647,8 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes(t *te
 		return granting.checkFunc(ctx, req)
 	}}
 	users := []*sdkiam.User{
-		{ID: "7301", TenantID: "acme", Username: "quarantined", Roles: []string{"kms-operator"}, Groups: []string{"ops", "quarantine"}},
 		{ID: "7302", TenantID: "acme", Username: "revoked", Roles: []string{"kms-operator"}, Metadata: map[string]string{"clearance": "revoked"}},
-		{ID: "7303", TenantID: "acme", Username: "operator", Roles: []string{"kms-operator"}, Groups: []string{"ops"}, Metadata: map[string]string{"site": "lab"}},
+		{ID: "7303", TenantID: "acme", Username: "operator", Roles: []string{"kms-operator"}, Metadata: map[string]string{"site": "lab"}},
 	}
 	authz := &iamTokenAuthorizer{pep: pep, iam: &storedUsersIAM{users: users}}
 	check := func(subject string) bool {
@@ -665,14 +659,12 @@ func TestIAMTokenAuthorizer_CheckPeerPermission_CarriesGroupsAndAttributes(t *te
 		return allowed
 	}
 
-	assert.False(t, check("quarantined"), "a group-conditioned deny policy denies the certificate caller")
 	assert.False(t, check("revoked"), "an attribute-conditioned deny policy denies the certificate caller")
 	assert.True(t, check("operator"), "the same role without the deny condition is allowed")
-	require.Len(t, asked, 3)
-	assert.Equal(t, []string{"ops", "quarantine"}, asked[0].Subject.Groups)
-	assert.Equal(t, "revoked", asked[1].Subject.Attributes["clearance"])
-	assert.Equal(t, []string{"ops"}, asked[2].Subject.Groups)
-	assert.Equal(t, map[string]interface{}{"site": "lab"}, asked[2].Subject.Attributes)
+	require.Len(t, asked, 2)
+	assert.Equal(t, "revoked", asked[0].Subject.Attributes["clearance"])
+	assert.Empty(t, asked[1].Subject.Groups)
+	assert.Equal(t, map[string]interface{}{"site": "lab"}, asked[1].Subject.Attributes)
 }
 
 // TestCertificateUserRefusal_NamesTheCause pins the refusal a certificate
