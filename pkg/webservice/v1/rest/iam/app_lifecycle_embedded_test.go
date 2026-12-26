@@ -21,7 +21,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -30,15 +29,6 @@ import (
 // register and dispatches no App Update or RotateSecret (SPEC row
 // iam-app-lifecycle).
 const appLifecyclePinnedSDK = "v0.12.0-alpha"
-
-// embeddedClientTimeout bounds one REST request of the embedded tests. A
-// register or a rotation derives the client secret's digest with 600,000
-// PBKDF2 rounds, a work factor go-quicbaas fixes: over a second of CPU under
-// the race detector, and more than the SDK's 5 s default on a loaded runner
-// (#4086). The client therefore waits past the handler's own requestTimeout,
-// so a slow request ends with the server's answer and only a hung server ends
-// with the client's timeout.
-const embeddedClientTimeout = requestTimeout + 10*time.Second
 
 // quicbaasSDKVersion answers the go-quicbaas SDK version this test binary
 // is built with.
@@ -113,8 +103,7 @@ func embeddedAppServer(t *testing.T, tenants ...string) (*quicbaas.Factory, *Qui
 	}
 	// The admin session of adminSessionIAMServer is bound to tenant-a.
 	client := platformv1.NewPlatformIAMServiceClient(
-		sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{}),
-			platform.WithTimeout(embeddedClientTimeout)))
+		sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{})))
 	return f, adapter, client
 }
 
