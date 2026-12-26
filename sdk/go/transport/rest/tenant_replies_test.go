@@ -13,8 +13,12 @@
 package rest
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"testing"
+
+	"google.golang.org/protobuf/proto"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -151,6 +155,120 @@ func TestDecodeTenant_UnknownIsolationClassIsDropped(t *testing.T) {
 		}
 		if got := tenant.GetIsolationClass(); got != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
 			t.Errorf("%s: isolation class = %v, want UNSPECIFIED", raw, got)
+		}
+	}
+}
+
+// tenantCalls are the adapter calls whose reply carries one tenant.
+var tenantCalls = []struct {
+	name      string
+	method    string
+	req       proto.Message
+	newReply  func() proto.Message
+	hasStatus bool
+}{
+	{"get", platformv1.TenantService_GetTenant_FullMethodName,
+		&platformv1.GetTenantRequest{TenantId: "t-1"},
+		func() proto.Message { return &platformv1.GetTenantResponse{} }, false},
+	{"get by name", platformv1.TenantService_GetTenantByName_FullMethodName,
+		&platformv1.GetTenantByNameRequest{Name: "acme"},
+		func() proto.Message { return &platformv1.GetTenantByNameResponse{} }, false},
+	{"create", platformv1.TenantService_CreateTenant_FullMethodName,
+		&platformv1.CreateTenantRequest{Name: "acme"},
+		func() proto.Message { return &platformv1.CreateTenantResponse{} }, true},
+	{"update", platformv1.TenantService_UpdateTenant_FullMethodName,
+		&platformv1.UpdateTenantRequest{TenantId: "t-1"},
+		func() proto.Message { return &platformv1.UpdateTenantResponse{} }, true},
+}
+
+// invokeTenantCall sends one call through the REST adapter to a server that
+// answers with body.
+func invokeTenantCall(t *testing.T, method string, req, reply proto.Message, body string) error {
+	t.Helper()
+	a, _ := adapterAgainst(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	})
+	return a.Connection().Invoke(context.Background(), method, req, reply)
+}
+
+// TestTenantCalls_BareAndWrappedReplies drives each call through the adapter
+// against the daemon's bare tenant and the web service's enveloped reply.
+func TestTenantCalls_BareAndWrappedReplies(t *testing.T) {
+	const (
+		daemon = `{"id":"t-1","name":"acme","display_name":"Acme","state":"active",` +
+			`"compute_quota":{"max_vms":5,"max_containers":0,"max_vcpus":0,"max_memory_mb":0,"max_disk_gb":0},` +
+			`"created_at":"2026-12-24T00:00:00Z","updated_at":"2026-12-24T00:00:00Z",` +
+			`"isolation_class":"dedicated-cluster"}`
+		web = `{"code":200,"error":"","success":true,"payload":{"status":{"success":true,"message":"done"},` +
+			`"tenant":{"id":"t-1","name":"acme","displayName":"Acme","state":"TENANT_STATE_ACTIVE",` +
+			`"computeQuota":{"maxVms":"5"},"isolationClass":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}}}`
+	)
+	for _, call := range tenantCalls {
+		for form, body := range map[string]string{"bare": daemon, "wrapped": web} {
+			t.Run(call.name+" "+form, func(t *testing.T) {
+				reply := call.newReply()
+				if err := invokeTenantCall(t, call.method, call.req, reply, body); err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				tenant := reply.(interface{ GetTenant() *platformv1.Tenant }).GetTenant()
+				if tenant.GetId() != "t-1" || tenant.GetName() != "acme" || tenant.GetDisplayName() != "Acme" {
+					t.Errorf("tenant = %v, want t-1 acme Acme", tenant)
+				}
+				if got := tenant.GetState(); got != platformv1.TenantState_TENANT_STATE_ACTIVE {
+					t.Errorf("state = %v, want ACTIVE", got)
+				}
+				if got := tenant.GetComputeQuota().GetMaxVms(); got != 5 {
+					t.Errorf("max vms = %d, want 5", got)
+				}
+				if got := tenant.GetIsolationClass(); got != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER {
+					t.Errorf("isolation class = %v, want DEDICATED_CLUSTER", got)
+				}
+				if call.hasStatus && form == "wrapped" {
+					status := reply.(interface{ GetStatus() *platformv1.Status }).GetStatus()
+					if !status.GetSuccess() || status.GetMessage() != "done" {
+						t.Errorf("status = %v, want success done", status)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTenantCalls_ReplyWithoutTenant(t *testing.T) {
+	for _, call := range tenantCalls {
+		t.Run(call.name, func(t *testing.T) {
+			reply := call.newReply()
+			body := `{"success":true,"payload":{"status":{"success":false,"message":"refused"},"tenant":null}}`
+			if err := invokeTenantCall(t, call.method, call.req, reply, body); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if tenant := reply.(interface{ GetTenant() *platformv1.Tenant }).GetTenant(); tenant != nil {
+				t.Errorf("tenant = %v, want none", tenant)
+			}
+			if call.hasStatus {
+				if got := reply.(interface{ GetStatus() *platformv1.Status }).GetStatus().GetMessage(); got != "refused" {
+					t.Errorf("status message = %q, want refused", got)
+				}
+			}
+		})
+	}
+}
+
+func TestTenantCalls_DecodeErrors(t *testing.T) {
+	for _, call := range tenantCalls {
+		decode := restResponseDecoders[call.method]
+		var unmarshal ErrUnmarshalFailed
+		for _, raw := range []string{`not json`, `{"tenant":42}`, `{"id":"t-1","status":42}`} {
+			if err := decode([]byte(raw), call.newReply()); !errors.As(err, &unmarshal) {
+				t.Errorf("%s %s: err = %v, want ErrUnmarshalFailed", call.name, raw, err)
+			}
+		}
+		var wrongType ErrUnexpectedReplyType
+		if err := decode([]byte(`{"id":"t-1"}`), &platformv1.ListTenantsResponse{}); !errors.As(err, &wrongType) {
+			t.Errorf("%s: err = %v, want ErrUnexpectedReplyType", call.name, err)
+		} else if wrongType.Method != call.method {
+			t.Errorf("%s: method = %q, want %q", call.name, wrongType.Method, call.method)
 		}
 	}
 }

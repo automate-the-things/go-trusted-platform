@@ -1,6 +1,8 @@
 /**
  * TenantService returns a tenant's isolation class as the SDK's word. The web
- * service writes it as the protojson enum name, under isolationClass.
+ * service writes it as the protojson enum name, under isolationClass, in a
+ * wrapped tenant; the daemon writes the word, under isolation_class, in a bare
+ * tenant with snake_case names.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -81,6 +83,77 @@ describe('TenantService isolation class', () => {
       tenants: [{ id: 'a', isolationClass: 'shared-network' }, { id: 'b' }, { id: 'c' }],
       total: 7,
     });
+  });
+
+  it.each(['shared-network', 'dedicated-cluster'])(
+    'reads %s in every bare daemon reply',
+    async (word) => {
+      const reply = {
+        success: true,
+        data: {
+          id: 't-1',
+          name: 'acme',
+          display_name: 'Acme',
+          compute_quota: { max_vms: 5, max_memory_mb: 1024 },
+          labels: { cost_center: 'a_b' },
+          created_at: '2026-12-24T00:00:00Z',
+          isolation_class: word,
+        },
+      };
+      vi.mocked(mockClient.get).mockResolvedValue(reply);
+      vi.mocked(mockClient.post).mockResolvedValue(reply);
+      vi.mocked(mockClient.put).mockResolvedValue(reply);
+
+      const expected = {
+        tenant: {
+          id: 't-1',
+          name: 'acme',
+          displayName: 'Acme',
+          computeQuota: { maxVms: 5, maxMemoryMb: 1024 },
+          labels: { cost_center: 'a_b' },
+          createdAt: '2026-12-24T00:00:00Z',
+          isolationClass: word,
+        },
+      };
+      expect((await service.getTenant('t-1')).data).toEqual(expected);
+      expect((await service.getTenantByName('acme')).data).toEqual(expected);
+      expect((await service.createTenant({ name: 'acme' })).data).toEqual(expected);
+      expect((await service.updateTenant({ tenantId: 't-1' })).data).toEqual(expected);
+    }
+  );
+
+  it('reads the class of each tenant of a daemon list', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: {
+        tenants: [
+          { id: 'a', display_name: 'A', isolation_class: 'shared-network' },
+          { id: 'b', isolation_class: 'dedicated-cluster' },
+          { id: 'c', isolation_class: 'orbital' },
+          { id: 'd' },
+        ],
+        total: 4,
+        limit: 100,
+        offset: 0,
+      },
+    });
+
+    const data = (await service.listTenants()).data;
+
+    expect(data?.total).toBe(4);
+    expect(data?.tenants).toEqual([
+      { id: 'a', displayName: 'A', isolationClass: 'shared-network' },
+      { id: 'b', isolationClass: 'dedicated-cluster' },
+      { id: 'c' },
+      { id: 'd' },
+    ]);
+  });
+
+  it('returns a reply that carries no tenant as it is', async () => {
+    const reply = { success: true, data: { status: { success: false, message: 'refused' } } };
+    vi.mocked(mockClient.post).mockResolvedValue(reply);
+
+    expect(await service.createTenant({ name: 'acme' })).toBe(reply);
   });
 
   it('returns a failed reply as it is', async () => {
