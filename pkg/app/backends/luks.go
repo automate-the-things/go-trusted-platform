@@ -837,9 +837,26 @@ func (b *LUKSBackend) ChangePassphrase(ctx context.Context, req *daemon.LUKSChan
 // detectNewSlot returns the slot number that appears in the current slot list
 // but was absent in the prior snapshot, or ErrLUKSNewSlotNotFound.
 func detectNewSlot(device string, before []luks2.KeyslotInfo) (int, error) {
-	after, err := luks2.ListKeyslots(device)
+	return detectNewSlotWith(luks2.ListKeyslots, device, before)
+}
+
+// detectNewSlotWith is detectNewSlot with the slot list read through list.
+//
+// It runs after a key was added, so giving up leaves a keyslot on the volume
+// that no token names. One failed read is therefore tried again, and when the
+// second read fails too the error says that the keyslot is still there.
+func detectNewSlotWith(
+	list func(device string) ([]luks2.KeyslotInfo, error),
+	device string,
+	before []luks2.KeyslotInfo,
+) (int, error) {
+	after, err := list(device)
 	if err != nil {
-		return 0, err
+		after, err = list(device)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("luks backend: a keyslot was added but reading the keyslots back failed; "+
+			"it is still on the volume, without a token: %w", err)
 	}
 	priors := make(map[int]struct{}, len(before))
 	for _, s := range before {
