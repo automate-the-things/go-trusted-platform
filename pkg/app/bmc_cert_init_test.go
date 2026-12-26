@@ -211,12 +211,12 @@ func TestDeriveBMCDeviceID_PrefersCommonName(t *testing.T) {
 
 func TestDeriveBMCDeviceID_FallsBackToAddress(t *testing.T) {
 	cfg := &bmc.Config{
-		Address:     "192.168.1.100",
+		Address:     "192.0.2.100",
 		Port:        623,
 		Certificate: &bmc.Identity{}, // no CN
 	}
 	got := deriveBMCDeviceID(cfg, "node-A")
-	if got != "192-168-1-100-623" {
+	if got != "192-0-2-100-623" {
 		t.Errorf("deriveBMCDeviceID = %q", got)
 	}
 }

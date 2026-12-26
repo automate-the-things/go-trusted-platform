@@ -229,7 +229,7 @@ func transitConfig(asn, peerASN uint32, routerID string, policy PeerPolicyConfig
 func TestPolicySession_TransitUnicast(t *testing.T) {
 	platform := transitConfig(64512, 65001, "192.0.2.1", PeerPolicyConfig{
 		ImportAllow: []PrefixMatch{
-			{Prefix: netip.MustParsePrefix("10.0.0.0/8"), MaxLength: 24},
+			{Prefix: netip.MustParsePrefix("198.18.0.0/15"), MaxLength: 24},
 			{Prefix: netip.MustParsePrefix("2001:db8:1::/48")},
 		},
 		ExportAllow: []PrefixMatch{
@@ -247,7 +247,7 @@ func TestPolicySession_TransitUnicast(t *testing.T) {
 	// then one inside it.
 	originate(t, remote, "192.0.2.128/25", "127.0.0.1")
 	originate(t, remote, "2001:db8:dead::/48", "::1")
-	originate(t, remote, "10.1.0.0/24", "127.0.0.1")
+	originate(t, remote, "198.19.0.0/24", "127.0.0.1")
 	originate(t, remote, "2001:db8:1::/48", "::1")
 
 	// The platform originates one route outside its export allowlist per
@@ -262,7 +262,7 @@ func TestPolicySession_TransitUnicast(t *testing.T) {
 			family           AddressFamily
 			allowed, refused string
 		}{
-			{AFamilyIPv4Unicast, "10.1.0.0/24", "192.0.2.128/25"},
+			{AFamilyIPv4Unicast, "198.19.0.0/24", "192.0.2.128/25"},
 			{AFamilyIPv6Unicast, "2001:db8:1::/48", "2001:db8:dead::/48"},
 		} {
 			waitForEntry(t, local, api.TableType_TABLE_TYPE_ADJ_IN, tc.family, tc.refused)

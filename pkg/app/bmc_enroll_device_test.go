@@ -26,7 +26,7 @@ import (
 // with none the device already enrolled at the profile's BMC host; the
 // profile ID never selects a device.
 func TestResolveEnrollDevice(t *testing.T) {
-	enrolled := &entities.Device{ID: 11, BMCEnrollment: &entities.BMCEnrollment{Host: "10.0.0.5"}}
+	enrolled := &entities.Device{ID: 11, BMCEnrollment: &entities.BMCEnrollment{Host: "192.0.2.5"}}
 	named := &entities.Device{ID: 20}
 	profileTwin := &entities.Device{ID: 3} // shares the profile's ID; not the BMC's device
 	byID := map[uint64]*entities.Device{3: profileTwin, 11: enrolled, 20: named}
@@ -46,7 +46,7 @@ func TestResolveEnrollDevice(t *testing.T) {
 
 	t.Run("named device", func(t *testing.T) {
 		loaded = nil
-		dev, err := resolveEnrollDevice(ctx, load, list, 20, "10.0.0.5")
+		dev, err := resolveEnrollDevice(ctx, load, list, 20, "192.0.2.5")
 		if err != nil || dev != named {
 			t.Fatalf("dev, err = %+v, %v; want device 20", dev, err)
 		}
@@ -56,7 +56,7 @@ func TestResolveEnrollDevice(t *testing.T) {
 	})
 
 	t.Run("named device missing", func(t *testing.T) {
-		_, err := resolveEnrollDevice(ctx, load, list, 99, "10.0.0.5")
+		_, err := resolveEnrollDevice(ctx, load, list, 99, "192.0.2.5")
 		var loadErr ErrBMCEnrollDeviceLoad
 		if !errors.As(err, &loadErr) || loadErr.DeviceID != 99 {
 			t.Fatalf("err = %v, want ErrBMCEnrollDeviceLoad for 99", err)
@@ -65,7 +65,7 @@ func TestResolveEnrollDevice(t *testing.T) {
 
 	t.Run("re-enrolls the device enrolled at the host", func(t *testing.T) {
 		loaded = nil
-		dev, err := resolveEnrollDevice(ctx, load, list, 0, "10.0.0.5")
+		dev, err := resolveEnrollDevice(ctx, load, list, 0, "192.0.2.5")
 		if err != nil || dev != enrolled {
 			t.Fatalf("dev, err = %+v, %v; want device 11", dev, err)
 		}
@@ -75,10 +75,10 @@ func TestResolveEnrollDevice(t *testing.T) {
 	})
 
 	t.Run("no device named or enrolled", func(t *testing.T) {
-		_, err := resolveEnrollDevice(ctx, load, list, 0, "10.0.0.6")
+		_, err := resolveEnrollDevice(ctx, load, list, 0, "192.0.2.6")
 		var none ErrBMCEnrollNoDevice
-		if !errors.As(err, &none) || none.Host != "10.0.0.6" {
-			t.Fatalf("err = %v, want ErrBMCEnrollNoDevice for 10.0.0.6", err)
+		if !errors.As(err, &none) || none.Host != "192.0.2.6" {
+			t.Fatalf("err = %v, want ErrBMCEnrollNoDevice for 192.0.2.6", err)
 		}
 	})
 
@@ -86,7 +86,7 @@ func TestResolveEnrollDevice(t *testing.T) {
 		listErr := errors.New("device store down")
 		_, err := resolveEnrollDevice(ctx, load, func(context.Context) ([]*entities.Device, error) {
 			return nil, listErr
-		}, 0, "10.0.0.5")
+		}, 0, "192.0.2.5")
 		if !errors.Is(err, listErr) {
 			t.Fatalf("err = %v, want the list error", err)
 		}

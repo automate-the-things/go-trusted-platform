@@ -14,6 +14,7 @@
 package bmc
 
 import (
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"os"
@@ -44,8 +45,19 @@ func TestNewBMCHTTPClient_NoCASystemRoots(t *testing.T) {
 	if client == nil {
 		t.Fatal("expected non-nil client")
 	}
-	if client.Transport != nil {
-		t.Errorf("expected default transport (system roots), got custom transport")
+	// System roots stay in use; the transport now offers TLS 1.3 only.
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.RootCAs != nil {
+		t.Errorf("expected system roots (nil RootCAs), got %+v", tr.TLSClientConfig)
+	}
+	if tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify must never be set")
+	}
+	if tr.TLSClientConfig.MinVersion != tls.VersionTLS13 || tr.TLSClientConfig.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", tr.TLSClientConfig.MinVersion, tr.TLSClientConfig.MaxVersion)
 	}
 }
 
