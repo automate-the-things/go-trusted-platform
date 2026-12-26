@@ -272,3 +272,47 @@ func TestMCPContextWithAuthorizedContext_Roundtrip(t *testing.T) {
 		t.Error("empty context should not yield an AuthorizedContext")
 	}
 }
+
+// TestAuthorizeTool_DEKReencryptionScopes covers re-encryption over MCP: a
+// rotation, which re-encrypts, needs kms:write, and the status tool, which
+// reports the progress, needs kms:read.
+func TestAuthorizeTool_DEKReencryptionScopes(t *testing.T) {
+	cases := []struct {
+		tool    string
+		scopes  []string
+		allowed bool
+	}{
+		{"dek_rotate", nil, false},
+		{"dek_rotate", []string{"kms:read"}, false},
+		{"dek_rotate", []string{"kms:write"}, true},
+		{"dek_status", nil, false},
+		{"dek_status", []string{"kms:write"}, false},
+		{"dek_status", []string{"kms:read"}, true},
+	}
+	for _, tc := range cases {
+		mgr := &claimsAuthManagerStub{authCtx: &platformtoken.AuthorizedContext{Scopes: tc.scopes}}
+		_, authErr := NewAuthorizationChecker(nil, mgr).AuthorizeTool(context.Background(), tc.tool, "tok")
+		if tc.allowed {
+			if authErr != nil {
+				t.Errorf("%s with %v refused: %v", tc.tool, tc.scopes, authErr)
+			}
+			continue
+		}
+		if authErr == nil || authErr.Type != AuthErrorPermissionDenied {
+			t.Errorf("%s with %v: err = %v, want AuthErrorPermissionDenied", tc.tool, tc.scopes, authErr)
+		}
+	}
+}
+
+// TestAuthorizeTool_ReencryptionToolsAreNotServed verifies MCP refuses the
+// re-encryption RPCs by name, even to a token holding every scope: they have no
+// entry in the permission catalog.
+func TestAuthorizeTool_ReencryptionToolsAreNotServed(t *testing.T) {
+	for _, tool := range []string{"dek_start_reencryption", "dek_reencryption_progress"} {
+		mgr := &claimsAuthManagerStub{authCtx: &platformtoken.AuthorizedContext{Scopes: []string{"*:*"}}}
+		_, authErr := NewAuthorizationChecker(nil, mgr).AuthorizeTool(context.Background(), tool, "tok")
+		if authErr == nil || authErr.Type != AuthErrorToolNotClassified {
+			t.Errorf("%s: err = %v, want AuthErrorToolNotClassified", tool, authErr)
+		}
+	}
+}
