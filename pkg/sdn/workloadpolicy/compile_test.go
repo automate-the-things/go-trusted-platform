@@ -330,6 +330,28 @@ func TestCompile_OnlyOwnTablesAndCookie(t *testing.T) {
 		assert.Nil(t, flows)
 	}
 
+	// Every spelling of an owned cookie is installed as one form, which the
+	// switch client reads as the same number.
+	owned := CookieOwner | 0x500000001
+	for _, cookie := range []string{
+		testCookie,
+		strconv.FormatUint(owned, 10),
+		"0b" + strconv.FormatUint(owned, 2),
+		"0o" + strconv.FormatUint(owned, 8),
+		"0" + strconv.FormatUint(owned, 8),
+		"0xA9F3_0005_0000_0001",
+	} {
+		flows, err := Compile(PortPolicy{Port: testPort()}, zoneflows.TerminalNormal, testZone, cookie)
+		require.NoError(t, err, "cookie %q", cookie)
+		require.NotEmpty(t, flows)
+		for _, f := range flows {
+			assert.Equal(t, testCookie, f.Cookie, "cookie %q", cookie)
+			require.NoError(t, ovs.ValidateFlowMod(&ovs.FlowMod{
+				Table: f.Table, Priority: f.Priority, Match: f.Match, Actions: f.Actions, Cookie: f.Cookie,
+			}), "cookie %q", cookie)
+		}
+	}
+
 	// Conntrack zone 0 is the datapath's default zone, shared with others.
 	_, err = Compile(PortPolicy{Port: testPort()}, zoneflows.TerminalNormal, 0, testCookie)
 	require.ErrorIs(t, err, ErrNoConntrackZone)
