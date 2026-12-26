@@ -1099,6 +1099,21 @@ func (s *TenantGRPCServer) entityToTenantPb(entity *tenant.TenantEntity) *platfo
 		Annotations: entity.Annotations,
 		CreatedAt:   timestamppb.New(entity.CreatedAt),
 		UpdatedAt:   timestamppb.New(entity.UpdatedAt),
+
+		IsolationClass: isolationClassToPb(entity.IsolationClass),
+	}
+}
+
+// isolationClassToPb converts tenant.IsolationClass to protobuf
+// TenantIsolationClass. No class, and a word that names none, is unspecified.
+func isolationClassToPb(class tenant.IsolationClass) platformv1.TenantIsolationClass {
+	switch class {
+	case tenant.IsolationClassSharedNetwork:
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK
+	case tenant.IsolationClassDedicatedCluster:
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER
+	default:
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED
 	}
 }
 
