@@ -15,6 +15,7 @@ package luks
 
 import (
 	"context"
+	"fmt"
 
 	goluks "github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
@@ -150,9 +151,48 @@ func (h *CryptsetupHandler) AddKey(ctx context.Context, devicePath string, exist
 	return goluks.AddKey(devicePath, existingPassword, newPassword, addOpts)
 }
 
-// Open opens (unlocks) a LUKS volume
+// Open opens (unlocks) a LUKS volume.
+//
+// goluks.Unlock takes no options. An option whose loss would change what the
+// caller gets is refused, and a KeySlot the header does not hold is an error.
+// Unlock still tries every keyslot, so KeySlot does not confine the passphrase
+// to that slot. AllowDiscards and Timeout have no effect: every boot strategy
+// sets them, so refusing them would stop the unlock.
 func (h *CryptsetupHandler) Open(ctx context.Context, devicePath, mappingName string, password []byte, opts *OpenOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if opts != nil {
+		if err := checkOpenOptions(devicePath, opts); err != nil {
+			return err
+		}
+	}
 	return goluks.Unlock(devicePath, password, mappingName)
+}
+
+// checkOpenOptions refuses the options goluks.Unlock cannot apply and a
+// KeySlot that is not in the header.
+func checkOpenOptions(devicePath string, opts *OpenOptions) error {
+	switch {
+	case opts.ReadOnly:
+		return &MessageError{Msg: "read-only open not yet implemented in go-luks2"}
+	case opts.NoReadWorkqueue, opts.NoWriteWorkqueue:
+		return &MessageError{Msg: "workqueue bypass not yet implemented in go-luks2"}
+	case opts.SubmitFromCryptCPUs:
+		return &MessageError{Msg: "submit from crypt CPUs not yet implemented in go-luks2"}
+	case opts.KeySlot == nil:
+		return nil
+	}
+	slots, err := goluks.ListKeyslots(devicePath)
+	if err != nil {
+		return &WrappedError{Msg: "failed to list keyslots", Err: err}
+	}
+	for _, slot := range slots {
+		if slot.ID == *opts.KeySlot {
+			return nil
+		}
+	}
+	return &MessageError{Msg: fmt.Sprintf("keyslot %d not found on %s", *opts.KeySlot, devicePath)}
 }
 
 // IsOpen checks if a LUKS volume is already unlocked (device-mapper mapping exists)
