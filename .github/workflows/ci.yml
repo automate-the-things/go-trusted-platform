@@ -1,4 +1,12 @@
-# ci-template: v1.87.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.88.0 — canonical CI for all first-party Go repos.
+# v1.88.0: GitHub hands a runner any queued job whose labels it covers, so a
+# merge queue unit took pull request and push jobs that asked only for the
+# pool label, and merge_group jobs waited. With the repository variable
+# CI_PR_RUNNER_LABEL set (`pr-tier`), `Balanced runner pool (ruling 1137)`
+# appends it to each self-hosted list of a pull request and of a push to
+# main: [self-hosted, linux, x64, bigdisk, pr-tier]. Unset or empty changes
+# nothing. A merge_group run, a hosted selection and the main-only lists
+# never take it.
 # v1.87.0: a push to main that changes documentation only runs preflight,
 # Lint, the releasability check (in Lint Gates), Signatures and CI Gate, and
 # nothing else. Preflight compares github.event.before with the pushed commit
@@ -1414,7 +1422,8 @@ jobs:
       # v1.68: on a merge_group run, CI_QUEUE_RUNNER_LABEL replaces the pool
       # label in each self-hosted list (<label>-docker for bigdisk-docker); a
       # push to main never takes it. v1.82: it is appended beside the pool
-      # label instead.
+      # label instead. v1.88.0: a pull request and a push to main take
+      # CI_PR_RUNNER_LABEL the same way.
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         env:
@@ -1436,6 +1445,7 @@ jobs:
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
           QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
+          PL: ${{ vars.CI_PR_RUNNER_LABEL }}                  # v1.88.0 pull request and push to main only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
@@ -1445,13 +1455,17 @@ jobs:
           # host-Docker list (bigdisk-docker) becomes [self-hosted, linux,
           # x64, QL-docker], every other self-hosted list [self-hosted, linux,
           # x64, QL]. The queue units carry those labels, so a queue job runs
-          # only there, and no pull request job, which never asks for them, can
-          # take a queue unit. A push to main never takes QL: its lists are
+          # only there. A push to main never takes QL: its lists are
           # v1.66's (main-only or the pool). Unset or empty: unchanged, as in
           # v1.66 (a label no runner has yet would leave the jobs waiting for
           # ever). An invalid value: unchanged, with a ::warning. A pull
           # request and a hosted selection never take it. v1.82: appended
           # beside the pool label, not in its place; see queued() below.
+          # v1.88.0: QEXTRA is the one label this run's self-hosted lists
+          # take beside the pool label: QL on a merge_group run, and
+          # CI_PR_RUNNER_LABEL (PL), under the same rules, on a pull request
+          # or a push. A queue unit also carries the pool label, so without
+          # PL it can take a pull request or push job.
           QEXTRA=
           case "$EVENT" in
             merge_group)
@@ -1463,11 +1477,24 @@ jobs:
                   echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
                 fi
               fi ;;
+            # v1.88.0: a pull request or push job asks for one more label,
+            # which no merge queue unit carries, so it cannot take one.
+            pull_request|pull_request_target|push)
+              if [ -n "${PL:-}" ]; then
+                if [[ "$PL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
+                  QEXTRA=$PL
+                else
+                  shown=$(printf '%s' "$PL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+                  echo "::warning::runner selection: CI_PR_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the label is not used (ci-template v1.88.0)"
+                fi
+              fi ;;
           esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
           # queued <runs-on JSON>: v1.82 (Tenant Agent order 2026-12-09
-          # 03:34Z) appends the queue label to a self-hosted list and keeps
-          # its pool label: [self-hosted, linux, x64, bigdisk, QEXTRA] and
+          # 03:34Z) appends QEXTRA (the queue label on a merge_group run,
+          # v1.88.0: the pull request label on a pull request or a push) to a
+          # self-hosted list and keeps its pool label:
+          # [self-hosted, linux, x64, bigdisk, QEXTRA] and
           # [self-hosted, linux, x64, bigdisk-docker, QEXTRA]. Only a runner
           # that carries both labels takes the job. v1.68 replaced the pool
           # label with QEXTRA or QEXTRA-docker, which no runner carried. A
@@ -1482,7 +1509,11 @@ jobs:
             local r=$1 rd=$2
             if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
               r=$(queued "$r") rd=$(queued "$rd")
-              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+              if [ "$EVENT" != merge_group ]; then
+                echo "::notice::runner selection: a $EVENT run; every self-hosted job of this run runs only on a runner with its pool label and the label $QEXTRA from CI_PR_RUNNER_LABEL, which no merge queue runner carries (ci-template v1.88.0)"
+              else
+                echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
+              fi
             fi
             echo "runner: $r; runner_docker: $rd"
             { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
@@ -1568,6 +1599,7 @@ jobs:
             done
             if [ "$mainok" = 1 ]; then
               echo "::notice::runner selection: a push to main with CI_MAIN_RUNNER_LABEL=$ML and CI_MAIN_RUNNER_LABEL_DOCKER=$MLD set; this run's jobs run on the main-only runners, which no pull request job can take, and no count is made (ci-template v1.63)"
+              QEXTRA=   # v1.88.0: a main-only unit carries its own label only
               emit "$(selfhosted "$ML")" "$(selfhosted "$MLD")"
               exit 0
             fi
