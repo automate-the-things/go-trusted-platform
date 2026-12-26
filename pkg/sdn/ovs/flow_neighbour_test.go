@@ -1,3 +1,16 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package ovs
 
 import (
@@ -51,6 +64,9 @@ func TestParseMatchString_NeighbourFieldsRefused(t *testing.T) {
 		{"arp,", "arp_sha", "02:00:00:00:00"},
 		{"arp,", "arp_sha", "02:00:00:00:00:00:00:05"},
 		{"icmp6,icmpv6_type=135,", "nd_target", "2001:db8::/64"},
+		{"icmp6,icmpv6_type=135,", "nd_target", "2001:db8::5/128"},
+		{"icmp6,icmpv6_type=135,", "nd_target", "fe80::5%eth0"},
+		{"icmp6,icmpv6_type=135,", "nd_target", "::ffff:192.0.2.5"},
 		{"icmp6,icmpv6_type=135,", "nd_target", "192.0.2.5"},
 	} {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
