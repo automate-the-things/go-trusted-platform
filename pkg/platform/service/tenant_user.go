@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -189,6 +190,21 @@ func (s *TenantUserService) claimRedemption(email string) (release func(), ok bo
 	}, true
 }
 
+// registeredUser returns the user registered under email, or nil when there
+// is none. Only ErrUserNotFound means none: any other error is returned, so a
+// registration that cannot read the user store writes nothing (#3770).
+func (s *TenantUserService) registeredUser(ctx context.Context, email string) (*entities.User, error) {
+	user, err := s.userService.GetByEmail(ctx, email)
+	if errors.As(err, new(ErrUserNotFound)) {
+		return nil, nil
+	}
+	if err != nil {
+		s.logger.Error(err, "registration could not search the user store", "email", email)
+		return nil, err
+	}
+	return user, nil
+}
+
 // unacceptedRedemption reports whether existing is the user an earlier
 // redemption of this invitation saved before its Accept failed.
 // Provenance is the invitation ID the redemption persisted on the user
@@ -268,8 +284,11 @@ func (s *TenantUserService) RegisterNewUser(
 	)
 
 	// Check if user already exists
-	existingUser, err := s.userService.GetByEmail(ctx, user.Email)
-	if err == nil && existingUser != nil {
+	existingUser, err := s.registeredUser(ctx, user.Email)
+	if err != nil {
+		return nil, err
+	}
+	if existingUser != nil {
 		return nil, ErrUserAlreadyExists{Email: user.Email}
 	}
 
@@ -445,8 +464,11 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// Check if user already exists. A user an earlier redemption of this
 	// invitation saved before its Accept failed is the retry's own record;
 	// any other existing user is refused.
-	existingUser, err := s.userService.GetByEmail(ctx, user.Email)
-	if err == nil && existingUser != nil && !s.unacceptedRedemption(ctx, existingUser, invitationToken) {
+	existingUser, err := s.registeredUser(ctx, user.Email)
+	if err != nil {
+		return nil, err
+	}
+	if existingUser != nil && !s.unacceptedRedemption(ctx, existingUser, invitationToken) {
 		return nil, ErrUserAlreadyExists{Email: user.Email}
 	}
 
@@ -919,7 +941,9 @@ func (e ErrInvitationRequired) Error() string {
 
 // ErrInvitationRedemptionInProgress is returned when another registration or
 // invitation redemption of the same email is still running; the caller may
-// retry once it finishes.
+// retry once it finishes. The conflict is on the email, not the invitation:
+// two self-registrations, or two invitations for one email, conflict too,
+// since each writes the same email-derived user (#3770).
 type ErrInvitationRedemptionInProgress struct {
 	Email string
 }
