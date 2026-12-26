@@ -284,6 +284,52 @@ func TestDeviceServiceRoutes_SendTheConcreteServerPath(t *testing.T) {
 	}
 }
 
+// TestDeviceLists_PageTravelsInTheQuery checks that the device and profile
+// lists send their page where the server reads it. In the request body it is
+// ignored, and every page answers with the first one.
+func TestDeviceLists_PageTravelsInTheQuery(t *testing.T) {
+	cases := map[string]struct {
+		method string
+		req    proto.Message
+		resp   proto.Message
+		wire   string
+	}{
+		"ListDevices": {
+			method: platformv1.DeviceService_ListDevices_FullMethodName,
+			req:    &platformv1.ListDevicesRequest{Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 10}},
+			resp:   &platformv1.ListDevicesResponse{},
+			wire:   "GET /api/v1/devices?page=2&page_size=10",
+		},
+		"ListDevices with a page only": {
+			method: platformv1.DeviceService_ListDevices_FullMethodName,
+			req:    &platformv1.ListDevicesRequest{Pagination: &platformv1.PaginationRequest{Page: 3}},
+			resp:   &platformv1.ListDevicesResponse{},
+			wire:   "GET /api/v1/devices?page=3",
+		},
+		"ListProfiles": {
+			method: platformv1.DeviceService_ListProfiles_FullMethodName,
+			req:    &platformv1.ListProfilesRequest{Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 10}},
+			resp:   &platformv1.ListProfilesResponse{},
+			wire:   "GET /api/v1/device/profiles?page=2&page_size=10",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var got string
+			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				got = r.Method + " " + r.URL.RequestURI()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"success":true,"payload":{}}`))
+			})
+
+			err := a.Connection().Invoke(context.Background(), tc.method, tc.req, tc.resp)
+			require.NoError(t, err)
+			require.Equal(t, tc.wire, got)
+		})
+	}
+}
+
 // TestGetDevice_WithIDNeverHitsTheListEndpoint pins the #321 failure mode:
 // a lookup by id must reach the item route, never the collection route that
 // ListDevices uses, which would answer 200 with the wrong resource.
