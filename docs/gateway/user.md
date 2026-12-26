@@ -19,7 +19,7 @@ switched on:
 
 `overlay`, `edge`, `transit`, `bgp`, `anycast`, `firewall`, `dhcp`, `pxe`,
 `load-balancer`, `nat`, `nat64`, `tunnels`, `fhrp`, `hostfw`, `proxy`,
-`management_vpn`
+`inspection`, `management_vpn`
 
 Note the spelling: **`load-balancer` has a hyphen and `management_vpn` has an
 underscore**. The other names are single words. `proxy:` is a top-level section;
@@ -166,8 +166,10 @@ section is enabled: the client certificate is how the control plane knows which
 gateway is reporting.
 
 An enabled section reports **active** only while its backend is running.
-Every section above has a backend except `management_vpn`, which needs a VPN
-runtime that `gatewayd` does not supply ([../vpn/user.md](../vpn/user.md)).
+Every section above has a backend except two that `gatewayd` does not supply
+one for, so it does not start with either enabled: `management_vpn`
+([../vpn/user.md](../vpn/user.md)) and `inspection`
+([../gateway-inspection/](../gateway-inspection/)).
 
 - A section whose backend cannot run stops the daemon with
   `gateway service "<name>" is enabled but cannot run: <reason>`.
@@ -433,6 +435,7 @@ dropped to its own privilege class, and restarts it with backoff if it dies.
 | `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
 | `dhcp`, `pxe` | One section each | service account | `CAP_NET_BIND_SERVICE` |
 | `edge` | `edge` | service account | none |
+| `inspection` | `inspection` | service account | none |
 | `vpn` | The management VPN | service account | none |
 
 Because `vpn` holds no capability, its admission listener needs a port of 1024

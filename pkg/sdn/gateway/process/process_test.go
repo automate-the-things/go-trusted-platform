@@ -2858,6 +2858,38 @@ func TestProvisioning_TheParentRelaysEverySectionToItsChild(t *testing.T) {
 	}
 }
 
+func TestInspection_RunsInAProcessOfItsOwnWithNoCapability(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	ctx := testContext(t)
+	gw := newProvisioningGateway(t, &gateway.GatewayConfig{
+		Enabled:    true,
+		ID:         "gw-inspection",
+		Inspection: &gateway.InspectionServiceConfig{Enabled: true},
+		Supervisor: supervisor,
+	})
+
+	// No backend is injected, so built in this process the section would be
+	// refused: the start succeeds only because the parent relays it.
+	require.NoError(t, gw.Start(ctx))
+	require.Equal(t, 1, launcher.launchCount())
+	launcher.mu.Lock()
+	def := launcher.launches[0].Definition
+	launcher.mu.Unlock()
+	assert.Equal(t, gateway.ServiceInspection, def.Name)
+	assert.Equal(t, []string{gateway.ServiceInspection}, def.Services)
+	assert.Equal(t, ClassParser, def.Class)
+	assert.True(t, def.Unprivileged, "it parses untrusted input and drops to the service account")
+	assert.Empty(t, def.Capabilities)
+
+	reports := gw.ServiceReports()
+	require.Len(t, reports, 1)
+	assert.True(t, reports[0].Active, "active is the child's verdict")
+	assert.NoError(t, reports[0].Health)
+
+	require.NoError(t, gw.Stop(ctx))
+	assert.False(t, supervisor.ServiceActive(gateway.ServiceInspection), "the child stops with its service")
+}
+
 func TestProvisioning_WithoutTheModelTheSectionsAreBuiltInProcess(t *testing.T) {
 	gw := newProvisioningGateway(t, provisioningConfig(nil))
 

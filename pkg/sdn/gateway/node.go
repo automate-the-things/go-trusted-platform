@@ -58,6 +58,10 @@ const (
 	// hub device and serves VPNPlaneService. EnabledServices enables it with
 	// the management VPN when its data-planes offer wireguard (#1698).
 	ServiceVPNWireGuard = "vpn-wireguard"
+	// ServiceInspection is the inspection of a tenant's outbound TLS
+	// (docs/gateway-inspection/). It runs the backend the assembly injects;
+	// without one it is refused.
+	ServiceInspection = "inspection"
 )
 
 // Gateway manages the lifecycle and operations of a gateway node.
