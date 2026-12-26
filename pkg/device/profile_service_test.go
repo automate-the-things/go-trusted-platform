@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -218,7 +219,7 @@ func TestProfileService_Delete_WithZeroID(t *testing.T) {
 }
 
 func TestProfileService_Delete_DAOError(t *testing.T) {
-	ds, mockStorage := testProfileServiceDatastoreWithMock(t)
+	ds, _ := testProfileServiceDatastoreWithMock(t)
 	ctx := context.Background()
 
 	service, err := NewProfileService(ds)
@@ -229,12 +230,40 @@ func TestProfileService_Delete_DAOError(t *testing.T) {
 		Name: "TestProfile",
 	}
 
-	// Inject an error into the storage
-	mockStorage.DeleteError = errors.New("storage delete failed")
+	// Only the DAO fails: the profile's ID claim is released before it.
+	service.profileDAO = failingDeleteProfileDAO{service.profileDAO}
 
 	err = service.Delete(ctx, profile)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to delete profile")
+}
+
+// failingDeleteProfileDAO is a profile DAO whose deletes fail.
+type failingDeleteProfileDAO struct{ dao.DeviceProfileDAO }
+
+func (failingDeleteProfileDAO) Delete(context.Context, *entities.DeviceProfile) error {
+	return errors.New("storage delete failed")
+}
+
+// TestProfileService_Delete_ClaimReleaseFails verifies a delete that cannot
+// release the ID claim leaves the profile stored, and that a repeated delete
+// removes it and frees the ID for another tenant.
+func TestProfileService_Delete_ClaimReleaseFails(t *testing.T) {
+	ds, mockStorage := testProfileServiceDatastoreWithMock(t)
+	ctx := context.Background()
+	service, err := NewProfileService(ds)
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, ownerTestProfile(callerTestTenant)))
+
+	mockStorage.DeleteError = errors.New("storage delete failed")
+	require.ErrorIs(t, service.Delete(ctx, ownerTestProfile(callerTestTenant)), mockStorage.DeleteError)
+	stored, err := service.Get(ctx, ownerTestProfileID)
+	require.NoError(t, err, "a failed delete keeps the profile")
+	assert.Equal(t, callerTestTenant, stored.TenantID)
+
+	mockStorage.DeleteError = nil
+	require.NoError(t, service.Delete(ctx, ownerTestProfile(callerTestTenant)))
+	require.NoError(t, service.Save(ctx, ownerTestProfile(callerTestOtherTenant)))
 }
 
 func TestProfileService_Update(t *testing.T) {

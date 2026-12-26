@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
@@ -36,6 +38,14 @@ var _ DeviceTemplateService = (*TemplateService)(nil)
 type TemplateService struct {
 	templateDAO dao.DeviceTemplateDAO
 	profileDAO  dao.DeviceProfileDAO
+
+	// guard lets one writer in the cluster create a template ID. Nil when
+	// the store has no guarded create; saveMu then guards this process only.
+	guard quicbaas.GuardedCreator
+
+	// saveMu makes Save's owner check and its write one step within this
+	// process; the owner claim (claimOwner) does so across processes.
+	saveMu sync.Mutex
 }
 
 // NewTemplateService creates a new template service using the provided Datastore.
@@ -50,9 +60,11 @@ func NewTemplateService(ds *Datastore) (*TemplateService, error) {
 		return nil, &WrappedError{Msg: "failed to get profile DAO", Err: err}
 	}
 
+	guard, _ := ds.storage.(quicbaas.GuardedCreator)
 	return &TemplateService{
 		templateDAO: templateDAO,
 		profileDAO:  profileDAO,
+		guard:       guard,
 	}, nil
 }
 
@@ -75,11 +87,72 @@ func (s *TemplateService) Save(ctx context.Context, template *entities.DeviceTem
 	}
 	template.UpdatedAt = time.Now()
 
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	claimed, err := s.claimOwner(ctx, template)
+	if err != nil {
+		return err
+	}
 	if err := s.templateDAO.Save(ctx, template); err != nil {
-		return &WrappedError{Msg: "failed to save template", Err: err}
+		err = &WrappedError{Msg: "failed to save template", Err: err}
+		if claimed {
+			// Nothing was stored under the ID, so the claim goes too, even
+			// when ctx ended the save.
+			if rerr := s.guard.ReleaseGuarded(context.WithoutCancel(ctx), templateOwnerKey(template.ID)); rerr != nil {
+				return errors.Join(err, &WrappedError{Msg: "failed to release the template ID claim", Err: rerr})
+			}
+		}
+		return err
 	}
 
 	return nil
+}
+
+// templateOwnerKey is the guarded key the first save of a template ID creates.
+func templateOwnerKey(templateID uint64) string {
+	return "device/template-owner/" + strconv.FormatUint(templateID, 10)
+}
+
+// claimOwner refuses a save that would replace another tenant's template, by
+// the rule for profiles (ProfileService.claimOwner). It reports whether this
+// call created the ID's owner key.
+func (s *TemplateService) claimOwner(ctx context.Context, template *entities.DeviceTemplate) (bool, error) {
+	stored, err := s.ownedByTenant(ctx, template)
+	if err != nil || stored || s.guard == nil {
+		return false, err
+	}
+	created, err := s.guard.PutIfAbsent(ctx, templateOwnerKey(template.ID), []byte("claimed"))
+	if err != nil {
+		return false, &WrappedError{Msg: "failed to save template: the template ID could not be claimed", Err: err}
+	}
+	if created {
+		return true, nil
+	}
+	stored, err = s.ownedByTenant(ctx, template)
+	if err != nil {
+		return false, err
+	}
+	if !stored {
+		return false, ErrTemplateIDTaken{ID: template.ID}
+	}
+	return false, nil
+}
+
+// ownedByTenant reports whether a template is stored under template's ID, and
+// refuses one of another tenant with ErrTemplateIDTaken.
+func (s *TemplateService) ownedByTenant(ctx context.Context, template *entities.DeviceTemplate) (bool, error) {
+	existing, err := loadTemplate(ctx, s, template.ID)
+	var absent ErrTemplateNotFound
+	switch {
+	case errors.As(err, &absent):
+		return false, nil
+	case err != nil:
+		return false, &WrappedError{Msg: "failed to read the owner of the template ID", Err: err}
+	case existing.TenantID != template.TenantID:
+		return false, ErrTemplateIDTaken{ID: template.ID}
+	}
+	return true, nil
 }
 
 // Get retrieves a device template by its ID.
@@ -106,6 +179,13 @@ func (s *TemplateService) Delete(ctx context.Context, template *entities.DeviceT
 		return ErrInvalidTemplateID{}
 	}
 
+	// The ID claim goes first, as for profiles: when its release fails, the
+	// template is still there to delete again.
+	if s.guard != nil {
+		if err := s.guard.ReleaseGuarded(ctx, templateOwnerKey(template.ID)); err != nil {
+			return &WrappedError{Msg: "failed to delete template: the template ID claim could not be released", Err: err}
+		}
+	}
 	if err := s.templateDAO.Delete(ctx, template); err != nil {
 		return &WrappedError{Msg: "failed to delete template", Err: err}
 	}

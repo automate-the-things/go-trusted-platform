@@ -165,6 +165,14 @@ func (d sharedTemplateDAO) Get(context.Context, uint64) (*entities.DeviceTemplat
 
 // TestToProfile_ChangingTheProfileKeepsTheTemplateBMC verifies the profile
 // gets its own copy of the template's BMC settings.
+// failingSaveTemplateDAO is a template DAO whose saves fail.
+type failingSaveTemplateDAO struct {
+	dao.DeviceTemplateDAO
+	err error
+}
+
+func (d failingSaveTemplateDAO) Save(context.Context, *entities.DeviceTemplate) error { return d.err }
+
 func TestToProfile_ChangingTheProfileKeepsTheTemplateBMC(t *testing.T) {
 	template := callerTestTemplate(callerTestTenant)
 	templates := &TemplateService{templateDAO: sharedTemplateDAO{template: template}}
