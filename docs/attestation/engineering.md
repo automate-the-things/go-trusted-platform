@@ -120,8 +120,12 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`. The attestation store has an
 `HostAttestation`, `VMAttestation` and `ContainerAttestation` name fields of a
 manifest; `vm.VMAttestation` is a different type, an identity with its quote.
 
-A vTPM's EK certificate names the VM and its host in the subject CN,
-`vm:<vmID>@host:<hostID>` (`vm.ParseCN`, `VMIdentity.FormatCN`).
+The VM verifier does not read the subject of a vTPM's EK certificate. The
+certificate must chain to a trusted root and carry tcg-kp-EKCertificate
+(2.23.133.8.1), as an extended key usage or as an extension.
+`VMIdentity.VMID` is the ID the attestor was configured with. It is required,
+and the verifier does not vouch for it: do not select a policy, a baseline or a
+credential by it.
 
 ### Library defaults
 
@@ -163,9 +167,8 @@ without TLS 1.3 gives `bmc.ErrTLS13Required` without a retry.
    and `ErrChainAlreadyInitialized` are both real errors: initialising twice is
    as much a bug as not initialising.
 6. **A manifest starts with its host.** The manifest builder refuses to build
-   without a host attestation (`ErrHostNotAttested`). The VM verifier, given a
-   list of allowed hosts, refuses an EK certificate that names another one
-   (`ErrHostBindingInvalid`).
+   without a host attestation (`ErrHostNotAttested`). A VM quote does not yet
+   prove which host the VM runs on (row `vtpm-host-binding`).
 7. **IMA verification is against PCR 10.** That is the kernel's IMA PCR and is
    not configurable; the configurable PCR (`attestation.workload.pcr`, default
    **14**) is the *platform's* workload PCR, a different thing.
@@ -290,7 +293,7 @@ strings. Grouped by what a caller should do about them:
 `ErrAttestationFailed`, `ErrQuoteVerificationFailed`,
 `ErrNonceMismatch`, `ErrPCRMismatch`, `ErrManifestVerifyFailed`,
 `ErrMerkleRootMismatch`, `ErrCertificateChainInvalid`, `ErrEKCertificateInvalid`,
-`ErrHostNotAttested`, `ErrHostBindingInvalid`, `ErrManifestExpired`,
+`ErrHostNotAttested`, `ErrManifestExpired`,
 `ErrQuoteNotBound` (a collected quote bound to another connection, §3
 invariant 10; the SDK's `quotebind.ErrQuoteNotBound` is the caller-side twin,
 invariant 11).
