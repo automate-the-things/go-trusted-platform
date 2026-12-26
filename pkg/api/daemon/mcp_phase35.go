@@ -16,7 +16,10 @@ package daemon
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"math"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -672,9 +675,14 @@ func mapGetStringSlice(args map[string]interface{}, key string) []string {
 // luksSlotArg returns the "slot" argument of a LUKS tool. Slot 0 is a real
 // keyslot, so an argument that is missing, not a whole number, negative or
 // too large is refused with ErrLUKSSlotRequired instead of read as a slot.
+// The MCP server passes the number as the caller wrote it (json.Number),
+// because a float64 has already rounded a fraction such as
+// 2.99999999999999999999 to 3.
 func luksSlotArg(args map[string]interface{}) (int32, error) {
 	var slot float64
 	switch v := args["slot"].(type) {
+	case json.Number:
+		return luksSlotFromNumber(v)
 	case float64:
 		slot = v
 	case int:
@@ -690,6 +698,21 @@ func luksSlotArg(args map[string]interface{}) (int32, error) {
 		return 0, ErrLUKSSlotRequired
 	}
 	return mapGetInt32(args, "slot"), nil
+}
+
+// luksSlotFromNumber reads a keyslot from its JSON token without rounding it.
+// A fraction of zeros ("3.0") is still a whole number; a token with an
+// exponent is refused, as no client writes a keyslot that way.
+func luksSlotFromNumber(number json.Number) (int32, error) {
+	whole, fraction, _ := strings.Cut(number.String(), ".")
+	if strings.Trim(fraction, "0") != "" {
+		return 0, ErrLUKSSlotRequired
+	}
+	slot, err := strconv.ParseInt(whole, 10, 32)
+	if err != nil || slot < 0 {
+		return 0, ErrLUKSSlotRequired
+	}
+	return int32(slot), nil
 }
 
 func mapGetInt32(args map[string]interface{}, key string) int32 {
