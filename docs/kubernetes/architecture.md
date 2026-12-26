@@ -37,7 +37,7 @@ The platform's own services never deploy through Kubernetes. Kubernetes is somet
 
 A small core cannot be a unit, because units depend on it: the node agent, the store, key release and identity issuance, and the service-plane controller with its authorizing API. It shrinks when the key service and the datastore run as dedicated clusters.
 
-Every other service of the platform and of go-quicbaas is a system-tenant unit: started, measured, identified and restarted like a tenant's workload, by the one supervisor in the go-quicbaas node agent (go-quicbaas `unit-supervision`, `static-units`, `system-units`; `platform-services`). A unit's class is `process` (a signed binary run as a host process under its signed policy) or `container`, and its isolation class may be `confidential-vm`. Each service outside the core ships a plugin manifest with the first-party publisher and calls the host under its own principal in every mode ([§18](#18-managed-services-as-plugins)). The platform has no supervisor of its own (`gateway-supervisor`).
+Every other service of the platform and of go-quicbaas is a system-tenant unit: started, measured, identified and restarted like a tenant's workload, by the one supervisor in the go-quicbaas node agent (go-quicbaas `unit-supervision`, `static-units`, `system-units`; `platform-services`). A unit's class is `process` (a signed binary run as a host process under its signed policy) or `container`, and its isolation class may be `confidential-vm`. Each service outside the core ships a plugin manifest in a signed package whose publisher is read from the signature, and calls the host under its own principal in every mode ([§18](#18-managed-services-as-plugins)). The platform has no supervisor of its own (`gateway-supervisor`).
 
 One configuration selects a node's mode (`deployment-modes`):
 
@@ -572,7 +572,7 @@ A managed service and a plugin are one mechanism: a signed package of units with
 
 | Part | Design | Row |
 |---|---|---|
-| The platform's own services | Each service outside the core ships a plugin manifest with the first-party publisher and holds only its grant | `platform-services` |
+| The platform's own services | Each service outside the core ships a plugin manifest in a signed package whose publisher is read from the signature, and holds only its grant | `platform-services` |
 | One front door | The platform's API is a module of the unified node, so platform and plugin surfaces share authentication, authorization and audit | `daemon` |
 | Extension points | Console panels, network functions, compute drivers and node-image recipes are registered with the go-quicbaas extension host as data; providers are obtained only from it | `platform-extension-points` |
 | Kinds | The platform's object kinds are registered kinds, served by the host from their schemas, so the infrastructure-as-code contract holds by the registry's test | `platform-kinds` |
@@ -589,7 +589,7 @@ Two ways to consume a service on the network:
 | Install into the consumer's tenant | The consumer's own nodes, or workload hosts the consumer chose | The package signature, its measurement and its grant. The publisher never sees data |
 | Hosted offering | The provider's confidential nodes | The provider node's evidence appraised by the consumer's own Verifier, the offering's launch measurement, and key release bound to both |
 
-Refused by design: request-path hooks in another process, code loaded into a daemon, and a second front door. Key stores that hold the daemon's keys, verifier evidence formats, seal strategies, authentication factors, storage engines and the datapath stay build-time and first party; key custody by another system is reached only through KMIP or an appliance. The extension contracts are at level `preview` at version 1 (`public-surface-stability`).
+Refused by design: request-path hooks in another process, code loaded into a daemon, and a second front door. Key stores that hold the daemon's keys, verifier evidence formats, seal strategies, authentication factors, storage engines and the datapath stay build-time and first party; key custody by another system is reached only through KMIP or an appliance. The extension contracts are `stable` at version 1 (`public-surface-stability`).
 
 ## 19. What a buyer can verify
 
