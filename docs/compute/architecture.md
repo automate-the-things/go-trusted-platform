@@ -83,9 +83,9 @@ refuses with a typed error.
    `ErrResourceExhausted`.
 2. **GPUs.** Requested GPUs are assigned, and their inventory is measured.
 3. **vTPM.** `provisionVTPM` takes the vTPM bundle of the device profile from
-   the vTPM service, or has one generated. Without a vTPM service the VM gets an
-   anonymous swtpm, unless Secure Boot or an expected EK is set: then the create
-   fails with `ErrVTPMIdentityRequired`.
+   the vTPM service, or has one generated. Without a vTPM service the
+   create is refused with `ErrVTPMIdentityRequired` before anything is
+   allocated, unless the VM is created with its TPM disabled.
 4. **Firmware and disk.** The VM gets UEFI firmware, optionally with Secure
    Boot, its own copy of the vars template, and a qcow2 boot disk. It is now
    `stopped`.
@@ -161,7 +161,7 @@ type QEMUOrchestrator struct {
     instances      map[string]*qemuInstance
     instanceToPort map[string]string     // filled only with port authentication on
     tpmProvider    *vtpm.TPMProvider
-    vtpmGenerator  vtpm.Generator        // nil: anonymous swtpm
+    vtpmGenerator  vtpm.Generator        // nil: a VM with a TPM is refused
     gpuAttestor    GPUAttestor
     launchRegister launchRegisterBackend // GPU inventory measurement
     // ... seams for tests
@@ -323,8 +323,8 @@ Stop VM   ──▶ QEMU exits  ──▶ stop swtpm
 Delete VM ──▶ stop swtpm  ──▶ remove the work directory
 ```
 
-An anonymous vTPM keeps its state in `<WorkDir>/tpm`, which the delete removes. A
-bundle from the vTPM service lives in that service's storage and stays.
+The vTPM state lives in the profile's bundle, in the vTPM service's storage, and
+stays when the VM is deleted.
 [swtpm integration](engineering.md#swtpm-integration) holds the state files, the socket
 path rules and the swtpm configuration.
 

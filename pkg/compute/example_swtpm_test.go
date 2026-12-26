@@ -23,11 +23,22 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 )
 
 // silentLogger returns a logger that discards all output (for examples)
 func silentLogger() *logging.Logger {
 	return logging.NewLogger(slog.LevelError, io.Discard)
+}
+
+// exampleGenerator returns a vTPM generator that keeps its bundles in baseDir.
+// Its service has no CA, so the bundles carry no EK certificate.
+func exampleGenerator(baseDir string, logger *logging.Logger) (*vtpm.GeneratorService, error) {
+	service, err := vtpm.NewService(&vtpm.Config{BaseDir: baseDir}, logger, nil)
+	if err != nil {
+		return nil, err
+	}
+	return vtpm.NewGenerator(nil, service, logger)
 }
 
 // Example_swtpmIntegration demonstrates automatic TPM provisioning for VMs
@@ -50,6 +61,14 @@ func Example_swtpmIntegration() {
 		return
 	}
 	defer orch.Close()
+
+	// A VM with a TPM is refused without a vTPM generator
+	generator, err := exampleGenerator(workDir+"/vtpm", logger)
+	if err != nil {
+		fmt.Printf("Failed to create vTPM generator: %v\n", err)
+		return
+	}
+	orch.SetVTPMGenerator(generator)
 
 	// Create device profile
 	profile := &entities.DeviceProfile{
@@ -77,7 +96,7 @@ func Example_swtpmIntegration() {
 	// Stop VM - swtpm stops automatically when VM exits
 	// err = orch.Stop(ctx, instance.ID)
 
-	// Delete VM - TPM state is cleaned up
+	// Delete VM - the profile's vTPM bundle is kept
 	err = orch.Delete(ctx, instance.ID)
 	if err != nil {
 		fmt.Printf("Failed to delete instance: %v\n", err)
@@ -108,6 +127,14 @@ func Example_multipleVMsWithTPM() {
 		return
 	}
 	defer orch.Close()
+
+	// A VM with a TPM is refused without a vTPM generator
+	generator, err := exampleGenerator(workDir+"/vtpm", logger)
+	if err != nil {
+		fmt.Printf("Failed to create vTPM generator: %v\n", err)
+		return
+	}
+	orch.SetVTPMGenerator(generator)
 
 	ctx := context.Background()
 
@@ -169,6 +196,14 @@ func Example_tpmStateReuse() {
 	}
 	defer orch.Close()
 
+	// A VM with a TPM is refused without a vTPM generator
+	generator, err := exampleGenerator(workDir+"/vtpm", logger)
+	if err != nil {
+		fmt.Printf("Failed to create vTPM generator: %v\n", err)
+		return
+	}
+	orch.SetVTPMGenerator(generator)
+
 	profile := &entities.DeviceProfile{
 		ID:   1,
 		Name: "persistent-vm",
@@ -185,7 +220,7 @@ func Example_tpmStateReuse() {
 
 	fmt.Println("First boot: TPM state initialized")
 
-	// Simulate restart by creating new orchestrator with same work directory
+	// Simulate restart by creating new orchestrator with the same vTPM generator
 	orch.Close()
 
 	orch2, err := compute.NewQEMUOrchestrator(config, logger)
@@ -194,8 +229,9 @@ func Example_tpmStateReuse() {
 		return
 	}
 	defer orch2.Close()
+	orch2.SetVTPMGenerator(generator)
 
-	// Create another instance - will reuse existing TPM state if workDir is the same
+	// Create another instance - reuses the TPM state of the profile's vTPM bundle
 	instance2, err := orch2.Create(ctx, profile)
 	if err != nil {
 		fmt.Printf("Failed to create second instance: %v\n", err)

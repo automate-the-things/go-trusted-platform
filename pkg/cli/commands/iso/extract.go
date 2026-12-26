@@ -15,6 +15,7 @@ package iso
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -85,6 +86,41 @@ Examples:
 	return cmd
 }
 
+// insideDir reports whether the existing file path, or the file it links to,
+// lies inside dir. Nothing lies inside a directory that does not exist.
+func insideDir(path, dir string) (bool, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	realDir, err := filepath.EvalSymlinks(absDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false, err
+	}
+	// The path itself may be a link that lies in dir and points out of it.
+	realParent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range []string{realPath, filepath.Join(realParent, filepath.Base(path))} {
+		rel, err := filepath.Rel(realDir, candidate)
+		if err != nil {
+			return false, err
+		}
+		if filepath.IsLocal(rel) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // runExtract executes the extract command
 func runExtract(ctx context.Context, commonFlags *cli.CommonFlags, flags *extractFlags, out io.Writer) error {
 	isoPath, err := filepath.Abs(flags.iso)
@@ -101,6 +137,16 @@ func runExtract(ctx context.Context, commonFlags *cli.CommonFlags, flags *extrac
 	}
 	if !flags.force && directoryHasEntries(outputDir) {
 		return ErrDirectoryAlreadyExists{Path: outputDir}
+	}
+	// The extraction starts by removing the output directory, which would
+	// delete an ISO that lies inside it.
+	inside, err := insideDir(isoPath, outputDir)
+	if err != nil {
+		return &WrappedError{Msg: "failed to resolve the output directory", Err: err}
+	}
+	if inside {
+		return &MessageError{Msg: "the ISO " + isoPath + " is inside the output directory " + outputDir +
+			", which is replaced; move the ISO or choose another --output-dir"}
 	}
 
 	cfg := pkgiso.DefaultISOConfig()
