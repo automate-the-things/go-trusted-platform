@@ -187,7 +187,7 @@ The claim for full Kubernetes on the platform, and the only one made:
 
 > Unmodified upstream Kubernetes binaries. Every container the cluster starts is admitted by the tenant's signed policy and recorded in hardware-rooted evidence; identities, secrets and volume keys are released only against that evidence; the provider cannot read the tenant's memory, disks or cluster state; the cluster's CA, token-signing and encryption keys never leave go-xkms.
 
-Not claimed on any path: that the upstream control plane is verified code; that a cluster administrator is excluded; that a volume's blocks are protected against modification or rollback by whoever holds the storage, except where go-luks2 `integrity` is enabled ([§5.2](#52-storage)).
+Not claimed on any path: that the upstream control plane is verified code; that a cluster administrator is excluded; that a volume's blocks are protected against modification by whoever holds the storage, except where go-luks2 `integrity` is enabled ([§5.2](#52-storage)); that a block or a volume put back to an older state is detected, under any mode.
 
 The API-compatible front is a compatibility tier: it is described as **compatible**, never as conformant, and its evidence is the published matrix, chart corpus and end-to-end pass list ([§6.3](#63-api-front)). Its nodes are virtual, so a conformance run does not apply to it. A conformance run applies only to full Kubernetes on kubelet nodes, and the only statement made about that path is the published result of a passing run (`kubernetes-conformance`). No certification is sought or claimed for any path.
 
@@ -236,7 +236,7 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 ### 5.2 Storage
 
 - A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with no integrity mode): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
-- With the default a volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity and rollback protection come only with an integrity mode (go-luks2 `integrity`). A volume on a confidential node is not live-migrated.
+- With the default a volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity comes only with an integrity mode (go-luks2 `integrity`). No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
 - Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). On the API front a PersistentVolumeClaim becomes a volume claim in a native document (plugin `quicbaas.kube`), served by the same volume row.
 - Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
