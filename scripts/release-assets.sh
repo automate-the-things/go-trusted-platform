@@ -9,7 +9,9 @@
 #   release-assets.sh check <version> <dir>    checks <dir> holds the release:
 #                                              the named assets, the checksums,
 #                                              every Go binary built with
-#                                              -trimpath and -buildvcs=false
+#                                              -trimpath and -buildvcs=false,
+#                                              the bare ones and those in the
+#                                              server archive's bin/
 #   release-assets.sh integrity <file>         the npm integrity of a tarball
 #   release-assets.sh push-images <version>    tags main's toolchain and
 #                                              integration images <version> on
@@ -189,11 +191,74 @@ build() {
 # stamp (the checkout's state and time) is in it. Go records the first as
 # "build -trimpath=true" and the second as the absence of every "build vcs"
 # setting.
+#
+# An optional second argument names the file in the messages in place of its
+# path (a member of the server archive, unpacked in a temporary directory);
+# go version's own error output is then dropped, as it names that path.
 check_go_binary() {
-  local f=$1 info
-  info=$(go version -m "$f") || die "go version -m cannot read $f"
-  [[ $info == *$'\tbuild\t-trimpath=true\n'* ]] || die "$f was built without -trimpath"
-  [[ $info != *$'\tbuild\tvcs'* ]] || die "$f carries a VCS stamp: it was built without -buildvcs=false"
+  local f=$1 label=${2:-$1} info
+  if [ $# -gt 1 ]; then
+    info=$(go version -m "$f" 2>/dev/null) || die "$label is not a Go binary (go version -m cannot read it)"
+  else
+    info=$(go version -m "$f") || die "go version -m cannot read $f"
+  fi
+  [[ $info == *$'\n\tpath\t'* ]] || die "$label is not a Go binary (go version -m reads no build information)"
+  [[ $info == *$'\tbuild\t-trimpath=true\n'* ]] || die "$label was built without -trimpath"
+  [[ $info != *$'\tbuild\tvcs'* ]] || die "$label carries a VCS stamp: it was built without -buildvcs=false"
+}
+
+# The EXIT trap of check_server_archive: removes the directory $1 the archive
+# $2 was unpacked in. tar restores the archive's directory modes, and only
+# root can remove files from a directory it cannot write, so the owner gets
+# access first (chmod -R follows no symbolic link inside $1). A directory
+# that stays fails the check, and is named so it can be removed by hand.
+remove_unpacked() {
+  local rc=$?
+  chmod -R u+rwX "$1" 2>/dev/null || true   # rm below reports what matters
+  if ! rm -rf "$1" 2>/dev/null; then
+    echo "release-assets: cannot remove $1, where $2 was unpacked" >&2
+    rc=1
+  fi
+  exit "$rc"
+}
+
+# The server archive holds bin/platformd and bin/platformctl as regular
+# files in real directories, and every file in its bin/ is a Go binary built
+# as check_go_binary requires. The names in bin/ are listed to a file first,
+# so a listing that fails refuses the archive instead of leaving members
+# unread. The archive is unpacked into a temporary directory of a subshell
+# with its own EXIT trap, so build's trap stays; a die in the subshell ends
+# the script. Messages name the archive and the member, never that directory,
+# except when it cannot be removed.
+check_server_archive() {
+  local v=$1 out=$2 n asset tmp d m
+  n=$(server_name "$v")
+  asset="$n-linux-amd64.tar.gz"
+  (
+    tmp=$(mktemp -d) || die "cannot make a directory to unpack $asset"
+    # shellcheck disable=SC2064 # expand now: tmp is set
+    trap "remove_unpacked '$tmp' '$asset'" EXIT
+    mkdir "$tmp/tree" || die "cannot make a directory to unpack $asset"
+    tar -xzf "$out/$asset" -C "$tmp/tree" --no-same-owner 2>/dev/null \
+      || die "$asset is not a gzip tar that tar can read"
+    for d in "$n" "$n/bin"; do
+      [ -d "$tmp/tree/$d" ] && [ ! -L "$tmp/tree/$d" ] \
+        || die "$asset: $d is missing or not a directory"
+    done
+    for m in platformd platformctl; do
+      [ -f "$tmp/tree/$n/bin/$m" ] && [ ! -L "$tmp/tree/$n/bin/$m" ] \
+        || die "$asset: bin/$m is missing or not a regular file"
+    done
+    # pipefail: a failure of find or of sort fails the listing.
+    find "$tmp/tree/$n/bin" -mindepth 1 -maxdepth 1 -printf '%P\0' 2>/dev/null \
+      | LC_ALL=C sort -z > "$tmp/members" || die "$asset: cannot list the files in bin/"
+    while IFS= read -r -d '' m; do
+      [[ $m != *[[:cntrl:]]* ]] || die "$asset: a file name in bin/ holds a control character"
+      [ -f "$tmp/tree/$n/bin/$m" ] && [ ! -L "$tmp/tree/$n/bin/$m" ] \
+        || die "$asset: bin/$m is not a regular file"
+      check_go_binary "$tmp/tree/$n/bin/$m" "$asset: bin/$m"
+    done < "$tmp/members"
+  ) || exit 1
 }
 
 # The directory holds exactly the named assets, none empty, every
@@ -212,6 +277,7 @@ check() {
       check_go_binary "$out/$b-$v-linux-$a"
     done
   done
+  check_server_archive "$v" "$out"
   names "$v"
 }
 

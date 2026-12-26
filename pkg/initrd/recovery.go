@@ -16,6 +16,7 @@ package initrd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -71,7 +72,9 @@ func (m *initrdManager) Recovery(ctx context.Context) error {
 	return nil
 }
 
-// InteractiveRecovery provides an interactive recovery menu
+// InteractiveRecovery provides an interactive recovery menu. It returns an
+// error when ctx ends or when the input can no longer be read, because no later
+// prompt could be answered either.
 func (m *initrdManager) InteractiveRecovery(ctx context.Context) error {
 	m.logger.Info("Starting interactive recovery mode")
 
@@ -88,6 +91,10 @@ func (m *initrdManager) InteractiveRecovery(ctx context.Context) error {
 	fmt.Println()
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return &WrappedError{Msg: "interactive recovery stopped", Err: err}
+		}
+
 		// Display menu
 		fmt.Println("1. Try password unlock manually")
 		fmt.Println("2. Display TPM diagnostic information")
@@ -100,6 +107,11 @@ func (m *initrdManager) InteractiveRecovery(ctx context.Context) error {
 		fmt.Print("Select option: ")
 
 		choice, err := readUserChoice()
+		var readErr *inputReadError
+		if errors.As(err, &readErr) {
+			fmt.Println()
+			return err
+		}
 		if err != nil {
 			fmt.Printf("Invalid input: %v. Please try again.\n\n", err)
 			continue
@@ -519,12 +531,25 @@ func (m *initrdManager) chainHasTPMPCR() bool {
 	return false
 }
 
-// readUserChoice reads a single integer choice from stdin
+// inputReadError reports that stdin could not be read, as opposed to a line
+// that is not a valid choice.
+type inputReadError struct {
+	Err error
+}
+
+// Error implements the error interface.
+func (e *inputReadError) Error() string { return "failed to read input: " + e.Err.Error() }
+
+// Unwrap returns the read failure.
+func (e *inputReadError) Unwrap() error { return e.Err }
+
+// readUserChoice reads a single integer choice from stdin. A failed read,
+// including the end of the input, is an *inputReadError.
 func readUserChoice() (int, error) {
 	reader := bufio.NewReader(os.Stdin)
 	text, err := reader.ReadString('\n')
 	if err != nil {
-		return 0, &WrappedError{Msg: "failed to read input", Err: err}
+		return 0, &inputReadError{Err: err}
 	}
 
 	text = strings.TrimSpace(text)

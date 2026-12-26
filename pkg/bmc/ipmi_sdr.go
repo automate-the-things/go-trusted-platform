@@ -34,6 +34,14 @@ type sdrFullSensorRecord struct {
 	Name         string
 }
 
+// Flag bits of the second Get Sensor Reading data byte (IPMI 2.0 section
+// 35.14). Bit 6 is set while the sensor is scanned; bit 5 is set while the
+// reading is not available.
+const (
+	sensorScanningEnabled    = 0x40
+	sensorReadingUnavailable = 0x20
+)
+
 // sensorReadingResponse holds the parsed response from Get Sensor Reading (cmd 0x2D).
 type sensorReadingResponse struct {
 	RawReading    uint8
@@ -44,8 +52,7 @@ type sensorReadingResponse struct {
 
 // IsValid returns true when the sensor reading is valid (scanning enabled and reading valid).
 func (r *sensorReadingResponse) IsValid() bool {
-	// Bit 6: reading/state unavailable, Bit 5: scanning disabled
-	return r.EventStatus&0x60 == 0
+	return r.EventStatus&sensorScanningEnabled != 0 && r.EventStatus&sensorReadingUnavailable == 0
 }
 
 // HasThresholds returns true when the response includes threshold event bytes.

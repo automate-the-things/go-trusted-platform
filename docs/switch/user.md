@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for physical switches · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: operator tasks for physical switches · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -12,7 +12,11 @@
 `switches:` block.** Such a node builds the switch service at start-up and
 serves it on gRPC, QUIC, MCP and REST. A node with no `switches:` block stays
 dark: every call returns "service unavailable" (503 on REST, `Unavailable` on
-gRPC and QUIC) ([architecture.md](architecture.md) §8).
+gRPC and QUIC), and a node without a `webservices:` block answers 404 on REST ([architecture.md](architecture.md) §8).
+
+REST, which `platformctl switch` uses, requires the `admin` role. The other
+transports require the `switch:read` or `switch:write` scope
+([api.md](api.md) §7).
 
 The bootstrap path works either way: the orchestrator can create
 VLANs and set port modes on a switch as phase 1 of a platform bootstrap.
@@ -43,15 +47,15 @@ Two things it is **not**:
   authentication are [`docs/sdn/`](../sdn/) and work on the host's own
   datapath.
 - It is **not** a fabric manager. LAGs, MC-LAG and multi-switch convergence
-  live in `pkg/sdn/fabric`. This feature is one switch, one port, one command.
+  belong to [`docs/sdn/`](../sdn/) too. This feature is one switch, one port, one command.
 
 ---
 
 ## Prerequisites
 
-1. **A switch whose CLI speaks Cisco.** The only real vendor identifier is
-   `cisco-nexus`, and the driver's commands work on Cisco IOS, IOS-XE, NX-OS
-   and Arista EOS. There is also `noop`, which does nothing successfully.
+1. **A switch whose CLI speaks Cisco.** The vendor identifier for real
+   hardware is `cisco-nexus`, and the driver's commands work on Cisco IOS, IOS-XE, NX-OS
+   and Arista EOS. `noop` and `memory` touch no hardware (Task 1).
 2. **An SSH private key** for a switch account that can enter
    `configure terminal`. **Password authentication does not work** — the field
    exists in the config and the SSH layer never reads it.
@@ -102,31 +106,57 @@ Points that bite people:
 - **`name` is load-bearing twice.** It is the key you pass as `--switch`, and
   it is the owner under which the host-key pin is stored. Renaming a switch
   invalidates its pin.
-- **`port` has no default.** Set it explicitly, usually `22`.
-- **`vlans` and `ports` are bootstrap-only.** They are applied once, by the
-  bootstrap orchestrator. Changing them later does not reconfigure a running
-  switch.
-- **Port ranges expand client-side.** `Eth1/3-5` becomes three interface
-  blocks. `mgmt0` and `Eth1/1` are used as-is.
+- **`port` defaults to `22`.** Set it only when the switch uses another SSH port.
+- **`vlans` and `ports` do not configure a `cisco-nexus` switch.** Nothing
+  applies them to the hardware. To create VLANs and set port modes, use the
+  bootstrap configuration (Task 2). Only the `memory` vendor reads `ports`.
+- **A runtime operation takes one port.** A range such as `Eth1/3-5` is refused
+  as an invalid port name.
 
-To test the plumbing without touching hardware:
+To test without touching hardware, use the `memory` vendor. It keeps port state
+in the daemon's memory, starting from the entry's `ports`, each enabled with its
+link up:
 
 ```yaml
 switches:
   - name: test-switch
-    vendor: noop
+    vendor: memory
+    ports:
+      - port: Eth1/1-4
+        mode: access
+        access_vlan: 100
 ```
 
-The no-op driver accepts everything and does nothing.
+The `noop` vendor accepts every operation and does nothing.
 
 ---
 
 ## Task 2 — Bootstrap a switch
 
 Switch configuration runs as phase 1 of a platform bootstrap, straight after
-discovery, and only if a switch is declared in the bootstrap configuration. The
-orchestrator creates the VLANs, then configures the ports, then closes the
-connection.
+discovery, and only if the bootstrap configuration has a `switch:` block. That block is
+separate from the `switches:` block of Task 1:
+
+```yaml
+switch:
+  vendor: cisco-nexus
+  host: switch-core-01.example.com
+  user: automation
+  ssh_key: /etc/trusted-platform/switch/core-01.key
+  known_hosts_path: /etc/trusted-platform/switch/known_hosts/core-01
+  port_assignments:
+    - port: Eth1/25-27
+      class: hypervisor
+      description: "Hypervisor data ports"
+```
+
+The block has no `name`, so the host-key pin is stored under `host`.
+
+You do not list VLANs or port modes. The platform's network plan gives one VLAN
+per zone, and each port's class (`gateway`, `hypervisor`, `bmc`, `mgmt-uplink`,
+`peer-link`) gives its mode, VLANs and MTU. A range such as `Eth1/25-27` covers
+each port in it. The orchestrator creates the VLANs, then configures the ports,
+then closes the connection.
 
 **This writes the switch's startup configuration.** Both the VLAN and the port
 command sets end with `copy running-config startup-config`, so the result
@@ -174,10 +204,12 @@ platformctl switch port-status \
     --server-url https://platform.example.com:8443 --switch core-01 --port Eth1/3
 ```
 
-**Prefer `list-ports`.** The single-port path does not report link state or
-description — they come back empty every time — and it cannot tell you a port
-does not exist: you get a zero-valued status instead of a not-found. The list
-path parses the `show interfaces status` table and populates everything.
+Both report mode, VLANs, whether the port is enabled, and its link state. Only
+`list-ports` reports the description.
+
+`port-status` for a port the switch does not have fails with a parse error
+("not in interface status"), which REST returns as a 500. Use `list-ports` to
+see the names the switch uses.
 
 ---
 
@@ -189,8 +221,8 @@ platformctl switch disable-port --server-url https://… --switch core-01 --port
 ```
 
 `disable-port` is `shutdown`. **There is no confirmation, no `--force` and no
-dry-run.** On the scoped transports it needs `switch:write`: gRPC
-and Unix, QUIC (#767) and the `switch_disable_port` MCP tool (#304)
+dry-run.** Both commands use REST and need the `admin` role. The same
+operation on gRPC, the Unix socket, QUIC and MCP needs `switch:write`
 ([api.md](api.md) §7).
 
 ---
@@ -203,9 +235,8 @@ part of admitting an enrolled machine to the zones of its role
 
 The VLAN move is a **deliberate no-op** when no switch service is configured or
 when the request context carries no switch name and port. **Nothing in the
-daemon sets that switch name and port today** — the context keys are read in
-`pkg/webservice/v1/device/handler.go` and set only by its tests — so the move
-is skipped on every activation. A successful activation does not by itself mean
+daemon sets that switch name and port**, so the move is skipped on every
+activation. A successful activation does not by itself mean
 a physical port changed VLAN — check with `list-ports` if it matters.
 
 When the move does run, activation refuses it if the device profile has no
@@ -236,17 +267,22 @@ Host-key pinning is mandatory. Provision a pin envelope with the xkms tooling
 and point `known_hosts_path` at it. There is no way to skip this, by design.
 
 **"unsupported vendor: <x>".**
-Only `cisco-nexus` and `noop` exist. The value is case-sensitive.
+The vendors are `cisco-nexus`, `noop` and `memory`. The value is case-sensitive.
 
 **"manager not found for switch <name>".**
 The name you passed as `--switch` does not match any `name` in the `switches:`
 block. Remember the fallback: a switch with no `name` is keyed by its `host`.
 
+**400 with "is not a single interface name".**
+The port name is malformed. Give one interface name such as `Eth1/3`, with no
+spaces and no range.
+
 **"failed to parse output for …".**
-The switch's CLI output did not match what the driver expects. The error
-carries the **raw output** — read it. Usually the vendor renamed a column in
-`show interfaces status`, or `show interfaces <port> switchport` used different
-wording for the access-VLAN line.
+The switch's CLI output did not match what the driver expects. The message names
+the command and the reason. If the reason is "not in interface status", the
+switch has no such port. Otherwise run the command on the switch and compare:
+the vendor probably renamed a column in `show interfaces status`, or words the
+access-VLAN line of `show interfaces <port> switchport` differently.
 
 **A command "failed" but the switch looks fine.**
 Failure detection is a substring check: any output containing `error`,
@@ -257,14 +293,14 @@ silent misconfiguration.
 **The port did not actually change.**
 Check you are looking at the right switch (`--switch` matches `name`, or `host`
 when `name` is empty; two entries with the same identity stop the daemon at
-start-up, so each name is unique). Then check `list-ports` rather than
-`port-status`.
+start-up, so each name is unique). Then read the port back with
+`list-ports`.
 
 **An operation waited, then failed.**
 Operations on one switch run one at a time over its single SSH connection; a
 second call queues until the first finishes or its own deadline ends, and a
 call whose deadline ended before its turn sends nothing. A switch that stops
-answering holds the queue until the daemon closes the connection at shutdown,
+answering can hold the queue until the daemon closes the connection at shutdown,
 which makes the stalled call return an error.
 
 ---
@@ -276,7 +312,8 @@ which makes the stalled call return an error.
   slower and is where a bad credential surfaces.
 - **Every CLI operation has a hard 30-second timeout.** It is not
   configurable.
-- **There are no retries.** One command, one result.
+- **There are no retries.** One command, one result. A failed command drops the
+  SSH connection, and the next operation opens a new one.
 - **There are no metrics and no audit records** for switch operations. Debug
   logging records every CLI command sent; treat `logging.level: debug` on a
   control-plane node as sensitive, because it exposes your fabric session.
@@ -289,7 +326,7 @@ which makes the stalled call return an error.
 ## Where to go next
 
 - [cli.md](cli.md) — every verb and flag
-- [api.md](api.md) — every capability on every transport, and the authorization gap
+- [api.md](api.md) — every capability on every transport, and its authorization
 - [architecture.md](architecture.md) — why SSH, why pinned host keys, why two interfaces
 - [`docs/sdn/`](../sdn/) — the virtual datapath
 - [`docs/device/`](../device/) — the activation path that drives a VLAN move

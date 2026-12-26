@@ -125,7 +125,9 @@ func runPCRExtend(flags *cli.CommonFlags, bundleID string, pcrIndex int32, data 
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(resp)
+		if err := printer.Print(resp); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if resp.Extended {
@@ -133,11 +135,15 @@ func runPCRExtend(flags *cli.CommonFlags, bundleID string, pcrIndex int32, data 
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to extend PCR[%d] for bundle: %s", pcrIndex, bundleID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !resp.Extended {
+		return ErrExtendPCRFailed{Reason: "the PCR was not extended"}
+	}
+	return nil
 }
 
 // newPCRReadCommand creates the pcr read subcommand
