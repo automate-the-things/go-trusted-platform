@@ -25,6 +25,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/spf13/viper"
@@ -481,6 +482,10 @@ func TestService_GetVersion(t *testing.T) {
 
 	if resp.Components == nil {
 		t.Error("components map should not be nil")
+	}
+
+	if resp.WireVersion != wireversion.WireVersion {
+		t.Errorf("wire version = %d, want %d", resp.WireVersion, wireversion.WireVersion)
 	}
 }
 

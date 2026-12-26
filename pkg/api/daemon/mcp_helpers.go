@@ -73,10 +73,11 @@ func mcpStatusResponseMap(resp *platformv1.GetStatusResponse) map[string]interfa
 // mcpVersionResponseMap converts a GetVersionResponse proto to an MCP-compatible map.
 func mcpVersionResponseMap(resp *platformv1.GetVersionResponse) map[string]interface{} {
 	return map[string]interface{}{
-		"version":   resp.GetVersion(),
-		"buildTime": resp.GetBuildTime(),
-		"gitCommit": resp.GetGitCommit(),
-		"goVersion": resp.GetGoVersion(),
+		"version":     resp.GetVersion(),
+		"buildTime":   resp.GetBuildTime(),
+		"gitCommit":   resp.GetGitCommit(),
+		"goVersion":   resp.GetGoVersion(),
+		"wireVersion": resp.GetWireVersion(),
 	}
 }
 
