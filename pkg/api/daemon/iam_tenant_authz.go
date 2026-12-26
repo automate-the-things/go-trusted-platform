@@ -110,12 +110,12 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 }
 
 // templateAuthorizer decides which tenants a caller of the device template
-// operations may act in. A caller always may act in its
-// own. Any other tenant needs both the operating tenant as the caller's and
-// device:write from the IAM decision point, asked with that tenant as the
-// destination; no decision point or a failed check refuses. A token whose
-// tenant was not verified may act in none, and a caller without an identity
-// is admitted only by admitUnboundCaller.
+// operations may act in. A caller may always act in its own. Any other tenant
+// needs both the operating tenant as the caller's and device:write from the
+// IAM decision point, asked with that tenant as the destination; no decision
+// point or a failed check refuses. A token whose tenant was not verified may
+// act in none, and a caller without an identity is admitted only by
+// admitUnboundCaller.
 func templateAuthorizer(pep permissionDecider, systemTenantID string) device.TenantAuthorizer {
 	return func(ctx context.Context, tenantID string) error {
 		caller, isToken, known := tokenCaller(ctx)

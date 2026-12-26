@@ -87,7 +87,9 @@ type RESTCoreRoutes struct {
 	DNS platformv1.DNSServiceServer
 	PXE platformv1.PXEServiceServer
 
-	CA            *CAHolder
+	CA *CAHolder
+	// AuthFactorPEP is the daemon's IAM decision point. It decides auth-factor
+	// certificate issuance and the device template routes.
 	AuthFactorPEP restapi.AuthFactorPEP
 	CALifecycle   platformv1.CAServiceServer
 	TPM           platformv1.TPMServiceServer

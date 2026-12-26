@@ -70,8 +70,8 @@ type TemplateHandler struct {
 type TemplateHandlerOption func(*TemplateHandler)
 
 // WithTemplateCaller sets what decides the tenants the caller of a template
-// route may act in. The default is SessionTemplateCaller
-// with no operating tenant, which holds every session to its own tenant.
+// route may act in. The default is SessionTemplateCaller with no operating
+// tenant, which holds every session to its own tenant.
 func WithTemplateCaller(caller device.TenantAuthorizer) TemplateHandlerOption {
 	return func(h *TemplateHandler) { h.caller = caller }
 }
@@ -235,6 +235,7 @@ func (h *TemplateHandler) GetTemplate(w http.ResponseWriter, r *http.Request) {
 
 	templateEntity, err := h.tenantTemplates().Get(r.Context(), id)
 	if err != nil {
+		h.logger.Errorf("failed to get template: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
@@ -298,6 +299,7 @@ func (h *TemplateHandler) DeleteTemplate(w http.ResponseWriter, r *http.Request)
 
 	templateEntity, err := h.tenantTemplates().Get(r.Context(), id)
 	if err != nil {
+		h.logger.Errorf("failed to get template for deletion: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
@@ -367,6 +369,7 @@ func (h *TemplateHandler) FindTemplateByName(w http.ResponseWriter, r *http.Requ
 
 	templateEntity, err := h.tenantTemplates().FindByName(r.Context(), tenantID, name)
 	if err != nil {
+		h.logger.Errorf("failed to find template by name: %v", err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}

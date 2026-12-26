@@ -62,7 +62,10 @@ type restCoreSources struct {
 	Compute   *ComputeGRPCService
 	Reporting *ReportingHandles
 	// DeviceAttest is the in-process DeviceService gRPC implementation.
-	DeviceAttest  *DeviceGRPCService
+	DeviceAttest *DeviceGRPCService
+	// AuthFactorPEP is the daemon's IAM decision point, the one the gRPC, QUIC
+	// and MCP device services ask. It decides auth-factor certificate issuance
+	// and the operating tenant's use of another tenant's device templates.
 	AuthFactorPEP restapi.AuthFactorPEP
 	KMS           *PlatformKMSBackend
 

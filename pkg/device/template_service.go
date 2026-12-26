@@ -396,14 +396,19 @@ func profileFromTemplate(
 type TenantAuthorizer func(ctx context.Context, tenantID string) error
 
 // ErrTemplateLookup is a template store that could not answer. It is not a
-// missing template, which is ErrTemplateNotFound.
+// missing template, which is ErrTemplateNotFound. Msg names what failed; empty
+// is a read of the template.
 type ErrTemplateLookup struct {
 	ID  uint64
+	Msg string
 	Err error
 }
 
 func (e ErrTemplateLookup) Error() string {
-	msg := "the template store could not read the template"
+	msg := e.Msg
+	if msg == "" {
+		msg = "the template store could not read the template"
+	}
 	if e.ID != 0 {
 		msg += " " + strconv.FormatUint(e.ID, 10)
 	}
@@ -415,7 +420,9 @@ func (e ErrTemplateLookup) Error() string {
 
 // WithoutCause returns the error as a client may see it: the store's own error
 // is for the log.
-func (e ErrTemplateLookup) WithoutCause() ErrTemplateLookup { return ErrTemplateLookup{ID: e.ID} }
+func (e ErrTemplateLookup) WithoutCause() ErrTemplateLookup {
+	return ErrTemplateLookup{ID: e.ID, Msg: e.Msg}
+}
 
 func (e ErrTemplateLookup) Unwrap() error { return e.Err }
 

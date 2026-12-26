@@ -483,7 +483,8 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 // keepBMCPassword fills an omitted password from the stored settings: replies
 // leave the password out, so a profile edited from one comes back without it.
 // It is kept only for the same account on the same controller, so an update
-// cannot send the stored password to another address.
+// cannot send the stored password to another address. The whole settings are
+// compared, so a change of any field added later clears the password too.
 func keepBMCPassword(updated, stored *entities.BMCConfig) *entities.BMCConfig {
 	if stored == nil || updated.Password != "" {
 		return updated

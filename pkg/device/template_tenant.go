@@ -84,6 +84,16 @@ func loadTemplate(ctx context.Context, templates DeviceTemplateService, id uint6
 	return template, nil
 }
 
+// storeFailure tells a failure of the store, which the template service wraps,
+// from a refused template, which it returns as is.
+func storeFailure(id uint64, err error) error {
+	var wrapped *WrappedError
+	if !errors.As(err, &wrapped) {
+		return err
+	}
+	return ErrTemplateLookup{ID: id, Msg: wrapped.Msg, Err: wrapped.Err}
+}
+
 // Save stores a new template in a tenant the caller may act in. A template
 // already stored under the ID is replaced only within its tenant.
 func (s *TenantTemplates) Save(ctx context.Context, template *entities.DeviceTemplate) error {
@@ -101,7 +111,7 @@ func (s *TenantTemplates) Save(ctx context.Context, template *entities.DeviceTem
 	if err == nil && stored.TenantID != template.TenantID {
 		return ErrTemplateIDTaken{ID: template.ID}
 	}
-	return s.templates.Save(ctx, template)
+	return storeFailure(template.ID, s.templates.Save(ctx, template))
 }
 
 // Get returns a template of a tenant the caller may act in.
@@ -126,7 +136,7 @@ func (s *TenantTemplates) Delete(ctx context.Context, template *entities.DeviceT
 	if err != nil {
 		return err
 	}
-	return s.templates.Delete(ctx, stored)
+	return storeFailure(stored.ID, s.templates.Delete(ctx, stored))
 }
 
 // Update replaces a stored template. The caller must be admitted to the stored
@@ -144,7 +154,7 @@ func (s *TenantTemplates) Update(ctx context.Context, template *entities.DeviceT
 			return err
 		}
 	}
-	return s.templates.Update(ctx, template)
+	return storeFailure(stored.ID, s.templates.Update(ctx, template))
 }
 
 // Count returns the number of templates the caller may read.
@@ -191,7 +201,7 @@ func (s *TenantTemplates) readable(ctx context.Context, sortOrder int) ([]*entit
 	for query.Page = 1; ; query.Page++ {
 		result, err := s.templates.Page(ctx, query)
 		if err != nil {
-			return nil, err
+			return nil, ErrTemplateLookup{Msg: "failed to list templates", Err: err}
 		}
 		for _, template := range result.Entities {
 			admit, decided := admitted[template.TenantID]
