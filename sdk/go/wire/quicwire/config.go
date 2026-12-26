@@ -45,7 +45,7 @@ type ClientConfig struct {
 	// preserve existing system-roots behavior.
 	RootCAs *x509.CertPool
 
-	// Timeout is the connection timeout
+	// Timeout is the connection timeout. It also limits the QUIC handshake.
 	Timeout time.Duration
 
 	// MaxIdleTimeout is the maximum idle timeout for the connection
