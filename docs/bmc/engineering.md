@@ -97,7 +97,7 @@ Constructors:
 |---|---|---|
 | `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories`; an unsupported protocol is `ErrInvalidConfig` | **used by the daemon** (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`) and the standalone CLI path — see §4 |
 | `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | used by `pkg/bmc` and its tests |
-| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | |
+| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | A redirect of a write (any request but GET or HEAD) is not followed and is reported as an error; a redirected read is followed. The client dials `Config.Port`, 623 included, and asks the `TLSProvider` for that port. `Close` destroys the password. |
 | `NewService(ServiceParams) (*Service, error)` | profile-facing service | `Factory` required; `Profiles` optional |
 | `NewVendorProbe(*Config, *slog.Logger) (*VendorProbe, error)` | one unauthenticated `GET /redfish/v1/` | no session, no caching |
 | `NewAutoCertManager(*Config, CertBackend, *slog.Logger) (*AutoCertManager, error)` | vendor-dispatching cert manager | probing deferred to first use |

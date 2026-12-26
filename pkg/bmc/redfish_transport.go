@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -114,14 +115,35 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	transport.IdleConnTimeout = 90 * time.Second
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: transport,
+			Timeout:       30 * time.Second,
+			Transport:     transport,
+			CheckRedirect: refuseWriteRedirect,
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
 		password: NewSecretFromString(cfg.Password),
 		logger:   logger,
 	}, nil
+}
+
+// refuseWriteRedirect is the Redfish client's CheckRedirect: a write is
+// never redirected. Go turns a 301, 302 or 303 answer to a POST into a GET
+// of the new location, whose 200 would read as the write's success, so a
+// request chain that began with anything but GET or HEAD stops at the
+// redirect, which reaches the caller as a 3xx response and is reported as
+// a Redfish error. A redirected read is followed, up to Go's limit of 10.
+func refuseWriteRedirect(_ *http.Request, via []*http.Request) error {
+	if len(via) > 0 {
+		switch via[0].Method {
+		case http.MethodGet, http.MethodHead:
+		default:
+			return http.ErrUseLastResponse
+		}
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // HTTPClient returns the underlying HTTP client for paths that need
