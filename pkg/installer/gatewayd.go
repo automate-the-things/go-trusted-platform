@@ -129,7 +129,10 @@ func (i *installer) gatewayRoleFromConfig() bool {
 }
 
 // syncFilesystem flushes the target's writes so a power loss between the
-// copy and the UKI build cannot leave a truncated daemon on disk.
-func syncFilesystem(ctx context.Context) error {
+// copy and the UKI build cannot leave a truncated daemon on disk. sync
+// flushes every filesystem of the host and cannot be interrupted while it
+// waits for a disk, so it is a variable: a test replaces it and does not
+// wait for the disks of the machine it runs on.
+var syncFilesystem = func(ctx context.Context) error {
 	return exec.CommandContext(ctx, "sync").Run()
 }
