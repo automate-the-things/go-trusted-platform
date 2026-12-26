@@ -192,6 +192,12 @@ func (p *MCPServiceProvider) DeviceProfileUnassign(ctx context.Context, profileI
 	return p.deviceProfileService.Get(ctx, profileID)
 }
 
+// tenantTemplates is the template service held to the tenants the caller may
+// act in.
+func (p *MCPServiceProvider) tenantTemplates() device.DeviceTemplateService {
+	return tenantTemplates(p.deviceTemplateService, p.iam.pepClient, p.iam.systemTenantID)
+}
+
 // DeviceTemplateCreate stores a device template through the template
 // service the REST template handlers use, assigning an ID when absent.
 func (p *MCPServiceProvider) DeviceTemplateCreate(ctx context.Context, template *deviceentities.DeviceTemplate) (*deviceentities.DeviceTemplate, error) {
@@ -202,8 +208,8 @@ func (p *MCPServiceProvider) DeviceTemplateCreate(ctx context.Context, template 
 		template.ID = device.NewID()
 	}
 	defaultTemplateTenant(ctx, template)
-	if err := p.deviceTemplateService.Save(ctx, template); err != nil {
-		return nil, err
+	if err := p.tenantTemplates().Save(ctx, template); err != nil {
+		return nil, templateStatusError(err)
 	}
 	return template, nil
 }
@@ -213,7 +219,7 @@ func (p *MCPServiceProvider) DeviceTemplateGet(ctx context.Context, id uint64) (
 	if p.deviceTemplateService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
 	}
-	template, err := p.deviceTemplateService.Get(ctx, id)
+	template, err := p.tenantTemplates().Get(ctx, id)
 	if err != nil {
 		return nil, templateStatusError(err)
 	}
@@ -226,7 +232,7 @@ func (p *MCPServiceProvider) DeviceTemplateList(ctx context.Context, page, pageS
 	if p.deviceTemplateService == nil {
 		return nil, 0, ErrServiceNotAvailable{Service: "device_template"}
 	}
-	result, err := p.deviceTemplateService.Page(ctx, datastore.PageQuery{
+	result, err := p.tenantTemplates().Page(ctx, datastore.PageQuery{
 		Page:      page,
 		PageSize:  pageSize,
 		SortOrder: datastore.SortAscending,
@@ -243,7 +249,7 @@ func (p *MCPServiceProvider) DeviceTemplateUpdate(ctx context.Context, template 
 	if p.deviceTemplateService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_template"}
 	}
-	if err := p.deviceTemplateService.Update(ctx, template); err != nil {
+	if err := p.tenantTemplates().Update(ctx, template); err != nil {
 		return nil, templateStatusError(err)
 	}
 	return template, nil
@@ -254,11 +260,11 @@ func (p *MCPServiceProvider) DeviceTemplateDelete(ctx context.Context, id uint64
 	if p.deviceTemplateService == nil {
 		return ErrServiceNotAvailable{Service: "device_template"}
 	}
-	template, err := p.deviceTemplateService.Get(ctx, id)
+	template, err := p.tenantTemplates().Get(ctx, id)
 	if err != nil {
 		return templateStatusError(err)
 	}
-	return templateStatusError(p.deviceTemplateService.Delete(ctx, template))
+	return templateStatusError(p.tenantTemplates().Delete(ctx, template))
 }
 
 // DeviceProfileFromTemplate builds a profile from a stored template plus

@@ -113,7 +113,8 @@ func (s *TemplateService) Delete(ctx context.Context, template *entities.DeviceT
 	return nil
 }
 
-// Update modifies an existing device template. The template must exist.
+// Update replaces an existing device template. The template must exist. An
+// omitted tenant and an omitted BMC password keep the stored value.
 func (s *TemplateService) Update(ctx context.Context, template *entities.DeviceTemplate) error {
 	if template == nil {
 		return ErrNilTemplate{}
@@ -132,6 +133,15 @@ func (s *TemplateService) Update(ctx context.Context, template *entities.DeviceT
 
 	template.CreatedAt = stored.CreatedAt
 	template.UpdatedAt = time.Now()
+	// The tenant decides who may use the template, so an omitted one is kept.
+	// Replies leave out the BMC password, so an omitted one is kept by the
+	// rule for profiles (keepBMCPassword).
+	if template.TenantID == "" {
+		template.TenantID = stored.TenantID
+	}
+	if template.BMC != nil {
+		template.BMC = keepBMCPassword(template.BMC, stored.BMC)
+	}
 
 	if err := s.templateDAO.Save(ctx, template); err != nil {
 		return &WrappedError{Msg: "failed to update template", Err: err}
@@ -393,8 +403,19 @@ type ErrTemplateLookup struct {
 }
 
 func (e ErrTemplateLookup) Error() string {
-	return "the template store could not read template " + strconv.FormatUint(e.ID, 10) + ": " + e.Err.Error()
+	msg := "the template store could not read the template"
+	if e.ID != 0 {
+		msg += " " + strconv.FormatUint(e.ID, 10)
+	}
+	if e.Err == nil {
+		return msg
+	}
+	return msg + ": " + e.Err.Error()
 }
+
+// WithoutCause returns the error as a client may see it: the store's own error
+// is for the log.
+func (e ErrTemplateLookup) WithoutCause() ErrTemplateLookup { return ErrTemplateLookup{ID: e.ID} }
 
 func (e ErrTemplateLookup) Unwrap() error { return e.Err }
 
@@ -459,12 +480,9 @@ func CreateProfileFromTemplate(
 		return nil, ErrInvalidTemplateID{}
 	}
 
-	template, err := templates.Get(ctx, templateID)
+	template, err := loadTemplate(ctx, templates, templateID)
 	if err != nil {
-		if isLookupMiss(err) || IsProfileNotFound(err) {
-			return nil, ErrTemplateNotFound{ID: templateID}
-		}
-		return nil, ErrTemplateLookup{ID: templateID, Err: err}
+		return nil, err
 	}
 	profile, err := profileWithTemplateBMC(template, overrides)
 	if err != nil {

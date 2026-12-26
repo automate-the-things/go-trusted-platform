@@ -207,7 +207,7 @@ func (r *ToolRegistry) executeDeviceTemplateList(ctx context.Context, args map[s
 
 // executeDeviceTemplateUpdate handles the device_template_update tool. The
 // update replaces the stored template, as DeviceService.UpdateTemplate does:
-// a field the arguments omit is cleared, not kept.
+// a field the arguments omit is cleared, not kept, except the tenant.
 func (r *ToolRegistry) executeDeviceTemplateUpdate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	p := r.deviceTemplateProvider()
 	if p == nil {
@@ -281,8 +281,15 @@ func (r *ToolRegistry) executeDeviceProfileFromTemplate(ctx context.Context, arg
 }
 
 // deviceTemplateToolResult renders a template with its config as the
-// YAML text the tool accepted, not the base64 a []byte marshals to.
+// YAML text the tool accepted, not the base64 a []byte marshals to, and
+// without the BMC password.
 func deviceTemplateToolResult(template *entities.DeviceTemplate) (interface{}, error) {
+	if template.BMC != nil {
+		reply, bmc := *template, *template.BMC
+		bmc.Password = ""
+		reply.BMC = &bmc
+		template = &reply
+	}
 	result, err := entityToolResult(template, template.ID)
 	if err != nil {
 		return nil, err
@@ -333,7 +340,7 @@ func (r *ToolRegistry) registerDeviceTemplateTools() {
 	updateSchema["required"] = []string{"id", "name"}
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "device_template_update",
-		Description: "Replace a stored device template (DeviceService.UpdateTemplate). Every field is replaced: an omitted field is cleared. The creation time is kept.",
+		Description: "Replace a stored device template (DeviceService.UpdateTemplate). Every field is replaced: an omitted field is cleared. The creation time is kept, and so is an omitted tenant.",
 		InputSchema: updateSchema,
 	})
 

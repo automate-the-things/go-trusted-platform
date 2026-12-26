@@ -40,11 +40,18 @@ func WithDeviceTemplateService(templateService device.DeviceTemplateService) Dev
 }
 
 // WithDeviceSystemTenant sets the platform's operating (system) tenant, the
-// only tenant whose callers may create profiles from any tenant's templates
-// and in any tenant, and the IAM decision point that must also allow it. An
-// empty ID or a nil decision point holds every tenant-bound caller to its own.
+// only tenant whose callers may use any tenant's templates and create
+// profiles in any tenant, and the IAM decision point that must also allow it.
+// An empty ID or a nil decision point holds every tenant-bound caller to its
+// own.
 func WithDeviceSystemTenant(tenantID string, pep permissionDecider) DeviceGRPCOption {
 	return func(s *DeviceGRPCService) { s.systemTenantID, s.pep = tenantID, pep }
+}
+
+// tenantTemplates is the template service held to the tenants the caller may
+// act in.
+func (s *DeviceGRPCService) tenantTemplates() device.DeviceTemplateService {
+	return tenantTemplates(s.templateService, s.pep, s.systemTenantID)
 }
 
 // CreateTemplate stores a device template. A zero id is assigned here,
@@ -67,7 +74,7 @@ func (s *DeviceGRPCService) CreateTemplate(
 	}
 	defaultTemplateTenant(ctx, template)
 
-	if err := s.templateService.Save(ctx, template); err != nil {
+	if err := s.tenantTemplates().Save(ctx, template); err != nil {
 		s.logger.Error("failed to create device template", "error", err)
 		return nil, templateStatusError(err)
 	}
@@ -95,8 +102,9 @@ func (s *DeviceGRPCService) GetTemplate(
 		return nil, status.Error(codes.InvalidArgument, "template id is required")
 	}
 
-	template, err := s.templateService.Get(ctx, req.GetId())
+	template, err := s.tenantTemplates().Get(ctx, req.GetId())
 	if err != nil {
+		s.logger.Error("failed to get device template", "id", req.GetId(), "error", err)
 		return nil, templateStatusError(err)
 	}
 
@@ -112,7 +120,7 @@ func (s *DeviceGRPCService) ListTemplates(
 		return nil, errTemplateServiceUnavailable
 	}
 
-	result, err := s.templateService.Page(ctx, s.paginationToQuery(req.GetPagination()))
+	result, err := s.tenantTemplates().Page(ctx, s.paginationToQuery(req.GetPagination()))
 	if err != nil {
 		s.logger.Error("failed to list device templates", "error", err)
 		return nil, templateStatusError(err)
@@ -152,7 +160,7 @@ func (s *DeviceGRPCService) UpdateTemplate(
 	}
 
 	template := s.pbToTemplate(req.GetTemplate())
-	if err := s.templateService.Update(ctx, template); err != nil {
+	if err := s.tenantTemplates().Update(ctx, template); err != nil {
 		s.logger.Error("failed to update device template", "id", template.ID, "error", err)
 		return nil, templateStatusError(err)
 	}
@@ -181,12 +189,13 @@ func (s *DeviceGRPCService) DeleteTemplate(
 		return nil, status.Error(codes.InvalidArgument, "template id is required")
 	}
 
-	template, err := s.templateService.Get(ctx, req.GetId())
+	template, err := s.tenantTemplates().Get(ctx, req.GetId())
 	if err != nil {
+		s.logger.Error("failed to get device template for deletion", "id", req.GetId(), "error", err)
 		return nil, templateStatusError(err)
 	}
 
-	if err := s.templateService.Delete(ctx, template); err != nil {
+	if err := s.tenantTemplates().Delete(ctx, template); err != nil {
 		s.logger.Error("failed to delete device template", "id", req.GetId(), "error", err)
 		return nil, templateStatusError(err)
 	}
@@ -212,6 +221,12 @@ func (s *DeviceGRPCService) CreateProfileFromTemplate(
 ) (*platformv1.CreateProfileResponse, error) {
 	var overrides *entities.DeviceProfile
 	if req.GetOverrides() != nil {
+		// Refused by name on every transport: the profile takes the BMC
+		// settings of its template.
+		if req.GetOverrides().GetBmc() != nil {
+			return nil, status.Error(codes.InvalidArgument,
+				"overrides.bmc is not supported: the profile takes the BMC settings of its template")
+		}
 		converted, convErr := s.pbToProfile(req.GetOverrides())
 		if convErr != nil {
 			return nil, status.Error(codes.InvalidArgument, convErr.Error())
@@ -258,7 +273,8 @@ func (s *DeviceGRPCService) pbToTemplate(pb *platformv1.DeviceTemplate) *entitie
 	}
 }
 
-// templateToPb maps an entity DeviceTemplate onto its protobuf form.
+// templateToPb maps an entity DeviceTemplate onto its protobuf form. The BMC
+// password is write-only: no reply that carries a template has it.
 func (s *DeviceGRPCService) templateToPb(t *entities.DeviceTemplate) *platformv1.DeviceTemplate {
 	if t == nil {
 		return nil
@@ -272,6 +288,9 @@ func (s *DeviceGRPCService) templateToPb(t *entities.DeviceTemplate) *platformv1
 		Config:      t.Config,
 		MatchRules:  s.profileMatchRulesToPb(t.MatchRules),
 		Bmc:         s.bmcConfigToPb(t.BMC),
+	}
+	if pb.Bmc != nil {
+		pb.Bmc.Password = ""
 	}
 	if !t.CreatedAt.IsZero() {
 		pb.CreatedAt = timestamppb.New(t.CreatedAt)

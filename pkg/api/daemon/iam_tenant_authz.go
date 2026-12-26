@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"strconv"
@@ -108,8 +109,8 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 	return "", false, false
 }
 
-// templateAuthorizer decides which tenants a caller of
-// device.CreateProfileFromTemplate may act in. A caller always may act in its
+// templateAuthorizer decides which tenants a caller of the device template
+// operations may act in. A caller always may act in its
 // own. Any other tenant needs both the operating tenant as the caller's and
 // device:write from the IAM decision point, asked with that tenant as the
 // destination; no decision point or a failed check refuses. A token whose
@@ -167,10 +168,20 @@ func templateAuthorizer(pep permissionDecider, systemTenantID string) device.Ten
 // message reads like a miss.
 func templateStatusError(err error) error {
 	st := deviceStatusError(err)
+	var absent device.ErrTemplateNotFound
+	if errors.As(err, &absent) {
+		return st
+	}
 	if status.Code(st) != codes.NotFound || device.IsProfileNotFound(err) {
 		return st
 	}
 	return status.Error(codes.Internal, err.Error())
+}
+
+// tenantTemplates holds templates to the tenants the caller of an operation
+// may act in.
+func tenantTemplates(templates device.DeviceTemplateService, pep permissionDecider, systemTenantID string) device.DeviceTemplateService {
+	return device.NewTenantTemplates(templates, templateAuthorizer(pep, systemTenantID))
 }
 
 // defaultTemplateTenant gives a new template that names no tenant the caller's

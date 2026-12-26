@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gorilla/mux"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -68,8 +69,8 @@ type TemplateHandler struct {
 // TemplateHandlerOption configures a TemplateHandler.
 type TemplateHandlerOption func(*TemplateHandler)
 
-// WithTemplateCaller sets what decides the tenants the caller of
-// CreateProfileFromTemplate may act in. The default is SessionTemplateCaller
+// WithTemplateCaller sets what decides the tenants the caller of a template
+// route may act in. The default is SessionTemplateCaller
 // with no operating tenant, which holds every session to its own tenant.
 func WithTemplateCaller(caller device.TenantAuthorizer) TemplateHandlerOption {
 	return func(h *TemplateHandler) { h.caller = caller }
@@ -81,6 +82,9 @@ const (
 	templateTenantResource = "device"
 	templateTenantAction   = "write"
 )
+
+// tenantCheckTimeout bounds one IAM check, as the daemon's own checks are.
+const tenantCheckTimeout = 30 * time.Second
 
 // permissionDecider is the IAM decision point; the SDK's PEP client is one.
 type permissionDecider interface {
@@ -125,7 +129,9 @@ func SessionTemplateCaller(systemTenantID string, pep permissionDecider) device.
 		if pep == nil {
 			return status.Error(codes.Unavailable, "no IAM decision point is configured")
 		}
-		resp, err := pep.Check(ctx, &iamsdk.CheckRequest{
+		checkCtx, cancel := context.WithTimeout(ctx, tenantCheckTimeout)
+		defer cancel()
+		resp, err := pep.Check(checkCtx, &iamsdk.CheckRequest{
 			Subject:  subject,
 			TenantID: tenantID,
 			Resource: templateTenantResource,
@@ -148,6 +154,12 @@ func (h *TemplateHandler) authorizeTenant(ctx context.Context, tenantID string) 
 		return tenant.ErrTenantForbidden{Requested: tenantID}
 	}
 	return h.caller(ctx, tenantID)
+}
+
+// tenantTemplates is the template service held to the tenants the caller of a
+// request may act in.
+func (h *TemplateHandler) tenantTemplates() device.DeviceTemplateService {
+	return device.NewTenantTemplates(h.templateService, h.authorizeTenant)
 }
 
 // NewTemplateHandler creates a new TemplateHandler. deviceService may be nil
@@ -198,7 +210,7 @@ func (h *TemplateHandler) CreateTemplate(w http.ResponseWriter, r *http.Request)
 		templateEntity.TenantID = callerSubject(r.Context()).TenantID
 	}
 
-	if err := h.templateService.Save(r.Context(), templateEntity); err != nil {
+	if err := h.tenantTemplates().Save(r.Context(), templateEntity); err != nil {
 		h.logger.Errorf("failed to create template: %v", err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
@@ -221,7 +233,7 @@ func (h *TemplateHandler) GetTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	templateEntity, err := h.templateService.Get(r.Context(), id)
+	templateEntity, err := h.tenantTemplates().Get(r.Context(), id)
 	if err != nil {
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
@@ -261,7 +273,7 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := h.templateService.Update(r.Context(), templateEntity); err != nil {
+	if err := h.tenantTemplates().Update(r.Context(), templateEntity); err != nil {
 		h.logger.Errorf("failed to update template: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
@@ -284,13 +296,13 @@ func (h *TemplateHandler) DeleteTemplate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	templateEntity, err := h.templateService.Get(r.Context(), id)
+	templateEntity, err := h.tenantTemplates().Get(r.Context(), id)
 	if err != nil {
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
 	}
 
-	if err := h.templateService.Delete(r.Context(), templateEntity); err != nil {
+	if err := h.tenantTemplates().Delete(r.Context(), templateEntity); err != nil {
 		h.logger.Errorf("failed to delete template: id=%d error=%v", id, err)
 		handleServiceErr(h.responseWriter, w, r, err)
 		return
@@ -309,7 +321,7 @@ func (h *TemplateHandler) ListTemplates(w http.ResponseWriter, r *http.Request) 
 
 	query := parsePaginationQuery(r)
 
-	result, err := h.templateService.Page(r.Context(), query)
+	result, err := h.tenantTemplates().Page(r.Context(), query)
 	if err != nil {
 		h.logger.Errorf("failed to list templates: %v", err)
 		handleServiceErr(h.responseWriter, w, r, err)
@@ -349,8 +361,11 @@ func (h *TemplateHandler) FindTemplateByName(w http.ResponseWriter, r *http.Requ
 	}
 
 	tenantID := r.URL.Query().Get("tenant_id")
+	if tenantID == "" {
+		tenantID = callerSubject(r.Context()).TenantID
+	}
 
-	templateEntity, err := h.templateService.FindByName(r.Context(), tenantID, name)
+	templateEntity, err := h.tenantTemplates().FindByName(r.Context(), tenantID, name)
 	if err != nil {
 		handleServiceErr(h.responseWriter, w, r, err)
 		return

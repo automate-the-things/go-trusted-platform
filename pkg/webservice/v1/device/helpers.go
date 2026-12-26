@@ -99,6 +99,7 @@ func handleServiceErr(responseWriter response.HttpWriter, w http.ResponseWriter,
 	// could not answer is not a missing record.
 	var lookup device.ErrTemplateLookup
 	var idTaken device.ErrProfileIDTaken
+	var templateIDTaken device.ErrTemplateIDTaken
 	decision := codes.OK
 	if refused, ok := err.(interface{ GRPCStatus() *status.Status }); ok { //nolint:errorlint // only a status returned as is
 		decision = refused.GRPCStatus().Code()
@@ -110,14 +111,14 @@ func handleServiceErr(responseWriter response.HttpWriter, w http.ResponseWriter,
 	case decision == codes.Unavailable:
 		responseWriter.Error503(w, r, err)
 		return
-	case errors.As(err, &idTaken):
+	case errors.As(err, &idTaken), errors.As(err, &templateIDTaken):
 		responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
 			Code:  http.StatusConflict,
 			Error: err.Error(),
 		})
 		return
 	case errors.As(err, &lookup):
-		responseWriter.Error500(w, r, err)
+		responseWriter.Error500(w, r, lookup.WithoutCause())
 		return
 	}
 

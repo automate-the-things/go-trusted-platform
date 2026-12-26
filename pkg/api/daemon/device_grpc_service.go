@@ -1118,10 +1118,11 @@ func deviceStatusError(err error) error {
 	// store's own message says.
 	var lookup device.ErrTemplateLookup
 	if errors.As(err, &lookup) {
-		return status.Error(codes.Internal, errStr)
+		return status.Error(codes.Internal, lookup.WithoutCause().Error())
 	}
+	var templateIDTaken device.ErrTemplateIDTaken
 	var idTaken device.ErrProfileIDTaken
-	if errors.As(err, &idTaken) {
+	if errors.As(err, &idTaken) || errors.As(err, &templateIDTaken) {
 		return status.Error(codes.AlreadyExists, errStr)
 	}
 

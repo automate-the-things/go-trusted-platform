@@ -378,16 +378,18 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 		return ErrInvalidProfileID{}
 	}
 
-	if err := s.profileDAO.Delete(ctx, profile); err != nil {
-		return &WrappedError{Msg: "failed to delete profile", Err: err}
-	}
-
 	// A deleted profile leaves no claim behind, on its ID or on its first
-	// use, for a profile created again under its ID.
+	// use, for a profile created again under its ID. The ID claim goes first:
+	// when its release fails, the profile is still there to delete again, and
+	// while the profile is stored it keeps the ID by itself. A profile without
+	// a claim is no error.
 	if s.firstUse != nil {
 		if err := s.firstUse.ReleaseGuarded(ctx, profileOwnerKey(profile.ID)); err != nil {
 			return &WrappedError{Msg: "failed to release the profile ID claim", Err: err}
 		}
+	}
+	if err := s.profileDAO.Delete(ctx, profile); err != nil {
+		return &WrappedError{Msg: "failed to delete profile", Err: err}
 	}
 	return s.releaseFirstUseClaim(ctx, profile.ID)
 }
