@@ -45,13 +45,11 @@ valid_runtime_measurement if {
 	input.runtime_measurement == data.expected_runtime_measurement
 }
 
-# Check confidential computing features
+# The VM is confidential only when the platform class the verifier appraised is
+# one of the confidential classes. What the VM states about itself never counts;
+# with no class set supplied, no class is confidential.
 confidential_vm if {
-	input.sev_enabled == true
-}
-
-confidential_vm if {
-	input.tdx_enabled == true
+	input.appraised_platform_class in data.confidential_platform_classes
 }
 
 # Validate memory encryption

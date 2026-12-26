@@ -95,6 +95,7 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
+FIPS_MODULE             ?= v1.26.0 # Go Cryptographic Module version a WITH_FIPS=1 build links in (exported as GOFIPS140): an exact version, never a moving alias
 
 # -----------------------------------------------------------------------------
 # Codec Build Variables
@@ -332,8 +333,14 @@ endif
 # assignments — and silently test a build with no codecs, no raft and no
 # frost. That is exactly how the nightly FIPS job spent weeks reporting
 # `no codec available for encoding` as if it were a FIPS finding.
+#
+# The build also names the exact Go Cryptographic Module it links in, so that
+# `go version -m` of the binary records it. go resolves the version through
+# its lib/fips140/<version>.txt and records v1.26.0-<hash of the snapshot>.
+# strip: the variable's line carries a comment, so its value ends in spaces.
 ifeq ($(strip $(WITH_FIPS)),1)
     BUILD_TAGS += fips
+    export GOFIPS140 := $(strip $(FIPS_MODULE))
 endif
 
 # Codec tags
@@ -658,6 +665,8 @@ GOLANGCI_LINT_DIR           := $(BUILD_DIR)/tools/golangci-lint-$(GOLANGCI_LINT_
 GOLANGCI_LINT               := $(GOLANGCI_LINT_DIR)/golangci-lint
 ACTIONLINT_DIR              := $(BUILD_DIR)/tools/actionlint-$(ACTIONLINT_VERSION)
 ACTIONLINT                  := $(ACTIONLINT_DIR)/actionlint
+# Bounds the actionlint run of `make lint`; reaching it fails the target.
+ACTIONLINT_TIMEOUT          ?= 10m
 # Per-checkout analysis cache. golangci-lint's default is one shared
 # ~/.cache/golangci-lint for every checkout on the machine, and cached issues
 # carry the ABSOLUTE path of the tree that produced them. Two checkouts with
@@ -734,6 +743,11 @@ help:
 #   go vet -tags "$(shell make -s print-build-tags)" ./pkg/...
 print-build-tags:
 	@echo '$(strip $(BUILD_TAGS))'
+
+## print-fips-module: Print the Go Cryptographic Module version a WITH_FIPS=1 build pins (scripts/release-assets.sh reads it)
+.PHONY: print-fips-module
+print-fips-module:
+	@echo '$(strip $(FIPS_MODULE))'
 
 ## print-golangci-lint-version: Print the pinned golangci-lint version
 .PHONY: print-golangci-lint-version
@@ -1243,7 +1257,7 @@ SHARD_PICK = awk -v n=$(SHARDS) -v s=$(SHARD) '(NR - 1) % n == s'
 .PHONY: test
 test: check-insecure-tls check-go-build-tags
 	@echo "Running all unit tests..."
-	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
+	go test -tags "$(BUILD_TAGS)" -v -skip "$(TEST_SKIP)" $$({ go list ./pkg/... ./cmd/... ./internal/... 2>/dev/null | grep -v -E "$(TEST_EXCLUDE)"; printf '%s\n' $(TEST_UNIT_PKGS); } | $(SHARD_PICK))
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-noopa test-nokubernetes test-kube-reader)
 	$(if $(filter 0,$(strip $(SHARD))),$(MAKE) --no-print-directory test-nonbd)
 
@@ -1260,6 +1274,9 @@ test: check-insecure-tls check-go-build-tags
 # STRICT mode, not `fips140=on` (ratified 2026-08-17): `on` loads the Go
 # Cryptographic Module but still PERMITS non-approved algorithms, so the suite
 # would report green while a regulated path used prohibited cryptography.
+# GOFIPS140 is $(FIPS_MODULE), the module version a WITH_FIPS=1 build pins;
+# `make test-fips FIPS_MODULE=latest` runs the suite on the module in the Go
+# release's own source tree instead.
 # WITH_FIPS=1, never BUILD_TAGS="...": a command-line BUILD_TAGS replaces the
 # Makefile's tag list instead of appending to it.
 # CUSTOMIZE (ruling 125): the unit tests' output also goes to $(FIPS_LOG) and,
@@ -1273,14 +1290,14 @@ test: check-insecure-tls check-go-build-tags
 # (docs/test/integration.md "The FIPS baseline").
 test-fips: SHELL := /bin/bash
 test-fips:
-	GOFIPS140=latest GODEBUG=fips140=only go build -tags "$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)" ./...
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only go build -tags "$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)" ./...
 	@set -o pipefail; status=0; \
 	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
-	GOFIPS140=latest GODEBUG=fips140=only $(MAKE) --no-print-directory test WITH_FIPS=1 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(MAKE) --no-print-directory test WITH_FIPS=1 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "FIPS unit tests failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
-		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+		GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
@@ -1304,11 +1321,11 @@ test-fips-touched:
 	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
 	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
 	status=0; \
-	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
-		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+		GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
@@ -1342,7 +1359,7 @@ test-noopa:
 # platformd in either tag state). `make test` runs it once (shard 0), like
 # test-noopa.
 NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
-NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/nodeimage/...
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/nodeimage/...
 test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
@@ -1544,14 +1561,12 @@ integration-test-dns-local:
 .PHONY: test-compute
 test-compute:
 	@echo "Running compute orchestration unit tests..."
-	# tag-independent
-	go test -v -count=1 ./pkg/compute/...
+	go test -tags "$(BUILD_TAGS)" -v -count=1 ./pkg/compute/...
 
 .PHONY: test-compute-coverage
 test-compute-coverage:
 	@echo "Running compute orchestration tests with coverage..."
-	# tag-independent
-	go test -count=1 -coverprofile=/tmp/compute.cover ./pkg/compute/...
+	go test -tags "$(BUILD_TAGS)" -count=1 -coverprofile=/tmp/compute.cover ./pkg/compute/...
 	go tool cover -func=/tmp/compute.cover | tail -1
 
 .PHONY: coverage-compute
@@ -1567,14 +1582,18 @@ bench-compute:
 	go test -bench=. -benchmem -run=^$$ ./pkg/compute/...
 
 # BMC Tests
-## test-bmc: Run BMC package unit tests
+## test-bmc: Run BMC package unit tests and the BMC certificate tests of pkg/app
+# Two commands: go test takes packages or .go files, never both. The second
+# names the tests of pkg/app/bmc_cert_test.go by prefix. The simulator tests of
+# pkg/bmc wait on RMCP+ timeouts for more than two minutes in all.
 .PHONY: test-bmc
 test-bmc:
-	# tag-independent
-	go test -count=1 -timeout 120s \
+	go test -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -count=1 -timeout 10m \
 		./pkg/bmc/... \
-		./pkg/app/bmc_cert_test.go \
 		./pkg/cli/commands/bmc/...
+	go test -tags "$(BUILD_TAGS)" -count=1 -timeout 120s \
+		-run '^(TestGenerateBMCKeyPair|TestNamedCurve|TestBuildBMC|TestCASDKSubjectToPKIXName|TestIssueBMCCertificateCore|TestBMCCertErrors)' \
+		./pkg/app/
 
 ## coverage-bmc: BMC package coverage report
 .PHONY: coverage-bmc
@@ -2123,7 +2142,7 @@ integration-test-webservice: docker-builder-load-amd64
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
-		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 objstore integration' -v ./pkg/webservice/v1/test/..."
+		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 tpm_simulator $(strip $(TEST_BUILD_TAGS))' -v ./pkg/webservice/v1/test/..."
 
 # SDN Integration Tests (using devcontainer)
 .PHONY: integration-test-sdn
@@ -2767,13 +2786,19 @@ devcontainer-compose-shell: devcontainer-compose-up
 
 .PHONY: integration-test-compose-full
 ## integration-test-compose-full: Run full test suite using docker-compose environment
+# One shell: the environment is taken down after a failed suite too, and the
+# suite's status is the target's. The down command is devcontainer-compose-down's,
+# written out because make runs a line that names $(MAKE) under -n as well.
 integration-test-compose-full: devcontainer-compose-up
 	@echo "Running full integration test suite in compose environment..."
-	@docker exec -e CGO_ENABLED=0 -w /workspace $(DEVCONTAINER_NAME) \
+	@rc=0; \
+	docker exec -e CGO_ENABLED=0 -w /workspace $(DEVCONTAINER_NAME) \
 		go test -v $(TEST_BUILD_TAGS_ARG) -count=1 -parallel 1 -timeout 30m \
 		./test/integration/sdn/... \
-		./test/integration/vtpm/...
-	@$(MAKE) devcontainer-compose-down
+		./test/integration/vtpm/... || rc=$$?; \
+	echo "Stopping integration test environment..."; \
+	docker compose -f $(DEVCONTAINER_DEV_COMPOSE) down -v || { down=$$?; [ $$rc -ne 0 ] || rc=$$down; }; \
+	exit $$rc
 
 # =============================================================================
 # Development Container with Full Capabilities
@@ -3058,8 +3083,8 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 #
 # scripts/depscheck added 2026-10-15 (#927): `make deps-check`'s parse and
 # decision logic, tested over testdata fixtures with no network. Discovery
-# lists only ./pkg/... and ./cmd/..., so without this entry it would run in no
-# unit stage.
+# lists only ./pkg/..., ./cmd/... and ./internal/..., so without this entry it
+# would run in no unit stage.
 #
 # scripts/foreignfailures added 2026-10-22 (ruling 125): the foreign-failure
 # baseline checker the Integration job runs on a failed suite, and the test
@@ -3082,10 +3107,6 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # TEST_EXCLUDE's test/integration entry kept them out of every unit stage.
 # The rmcpsim responder moved to pkg/bmc/rmcpsim (#2994), where ./pkg/...
 # discovery runs its tests, so only vbmc stays listed here.
-# internal/quicbaas added 2026-10-29 (#1204, Codex 8287 P1): the mcp-go v1.4.0
-# compatibility tests for the pinned SDK MCP transport. It lies outside the
-# ./pkg/... ./cmd/... discovery and TEST_EXCLUDE does not drop it; it runs in
-# about 1 s under -race.
 # pkg/firstboot added 2026-10-31 (#964 step e): the tests swap every host seam
 # (commands, mounts, LUKS, TPM detection, host sync) and root file access under
 # t.TempDir(), so they need no root, TPM, device or mount.
@@ -3095,7 +3116,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/ ./internal/quicbaas/
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3116,7 +3137,7 @@ RACE_EXCLUDE := ^$$
 # gate would pass having raced only TEST_UNIT_PKGS. `-tags` matches the test
 # invocation so tag-specific package-loading failures surface here, not there.
 RACE_PKGS_DISCOVER = \
-	pkgs=$$(go list -tags "$(BUILD_TAGS)" ./pkg/... ./cmd/...); \
+	pkgs=$$(go list -tags "$(BUILD_TAGS)" ./pkg/... ./cmd/... ./internal/...); \
 	pkgs=$$(printf '%s\n' "$$pkgs" | grep -v -E "$(TEST_EXCLUDE)" | grep -v -E "$(RACE_EXCLUDE)"); \
 	[ -n "$$pkgs" ] || { echo "$@: package discovery produced no packages" >&2; exit 1; }; \
 	pkgs=$$(printf '%s\n' $$pkgs $(TEST_UNIT_PKGS) | $(SHARD_PICK)); \
@@ -3149,7 +3170,7 @@ coverage:
 	@echo "$(CYAN)$(BOLD)→ Running tests with coverage...$(RESET)"
 	@mkdir -p $(COVERAGE_DIR)
 	@{ $(GOTEST) -p 4 -tags "$(BUILD_TAGS) pkcs11 objstore" -coverprofile=$(COVERAGE_FILE) -covermode=atomic \
-		$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
+		$$(go list ./pkg/... ./cmd/... ./internal/... | grep -v -E "$(TEST_EXCLUDE)"); \
 		echo $$? > $(COVERAGE_DIR)/test.status; } 2>&1 | tee $(COVERAGE_DIR)/test.log
 	@TEST_EXIT=$$(cat $(COVERAGE_DIR)/test.status); rm -f $(COVERAGE_DIR)/test.status; \
 	if [ -f $(COVERAGE_FILE) ]; then \
@@ -3193,7 +3214,7 @@ coverage-full:
 # Failures are now recorded and reported at the end (#243).
 	@echo "$(CYAN)→ Step 1: Running unit tests with coverage...$(RESET)"
 	@{ $(GOTEST) -tags "$(BUILD_TAGS) pkcs11 objstore integration" -coverprofile=$(COVERAGE_DIR)/unit.out -covermode=atomic \
-		$$(go list ./pkg/... ./cmd/... | grep -v -E "$(TEST_EXCLUDE)"); \
+		$$(go list ./pkg/... ./cmd/... ./internal/... | grep -v -E "$(TEST_EXCLUDE)"); \
 		echo $$? > $(COVERAGE_DIR)/unit.status; } 2>&1 | tee $(COVERAGE_DIR)/unit.log
 	@echo "$(CYAN)→ Step 2: Running QuicBaaS tests with coverage...$(RESET)"
 	@{ $(GOTEST) -tags "$(BUILD_TAGS)" -count=1 -parallel 1 -timeout 10m -coverprofile=$(COVERAGE_DIR)/quicbaas.out -covermode=atomic \
@@ -3490,14 +3511,14 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT and ACTIONLINT_TIMEOUT bound the runs; see their comments; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 # GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
 # pull request, every other run lints ./... . LINT_BASE overrides it with the
 # touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
-	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
+	@timeout $(ACTIONLINT_TIMEOUT) $(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed or ran longer than $(ACTIONLINT_TIMEOUT)$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
 	@pkgs=; \
@@ -3841,7 +3862,9 @@ ci: docker-builder-load-ci
 	@echo "$(GREEN)$(BOLD)✓ CI pipeline complete!$(RESET)"
 
 .PHONY: race
-## race: Run tests with race detector
+## race: Run the tests of test-race with the race detector and keep the log in build/race.log
+# The package list, build tags and skips are those of test-race (the CI gate).
+# The subshell makes a failed package discovery a stashed status too.
 # The exit status is the RESULT, so it has to survive both the pipe and the
 # recipe. `$$?` after a pipeline is tee's status, not go test's, and /bin/sh
 # here is dash, which has no `pipefail` — so the status is stashed inside the
@@ -3851,8 +3874,9 @@ ci: docker-builder-load-ci
 race:
 	@echo "$(CYAN)$(BOLD)→ Running tests with race detector...$(RESET)"
 	@mkdir -p $(BUILD_DIR)
-	@{ $(GOTEST) -tags "pkcs11 objstore integration" -race -timeout 10m \
-		$$(go list ./pkg/... | grep -v -E "(test/integration|storage/quicbaas)"); \
+	@{ ( set -e; \
+		$(RACE_PKGS_DISCOVER); \
+		$(GOTEST) -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs ); \
 		echo $$? > $(BUILD_DIR)/race.status; } 2>&1 | tee $(BUILD_DIR)/race.log
 	@status=$$(cat $(BUILD_DIR)/race.status); rm -f $(BUILD_DIR)/race.status; \
 	if [ "$$status" -ne 0 ]; then \
@@ -4372,15 +4396,6 @@ docker-platform-load:
 	seconds=$$((elapsed_time % 60)); \
 	printf "Build execution time: %02d:%02d:%02d\n" $$hours $$minutes $$seconds
 
-.PHONY: docker-platform-load-amd64
-docker-platform-load-amd64:
-	docker buildx build --load \
-		--platform=linux/arm64 \
-		--build-arg APPNAME=$(PLATFORMD) \
-		-t $(APPNAME) \
-		-f build/docker/$(APPNAME)/Dockerfile .
-
-
 # Docker :: Trusted Platform :: Remote
 .PHONY: docker-platform-push
 docker-platform-push:
@@ -4396,39 +4411,6 @@ docker-platform-push:
 		-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-debian:latest \
 		-t $(DOCKER_REPO)/$(DOCKER_USER)/$(APPNAME)-debian:$(APP_VERSION) \
 		-f build/docker/$(APPNAME)/Dockerfile-alpine .
-
-
-# Docker run targets. docker-run itself runs a command in the toolchain image
-# (Development Container section); this is the interactive builder shell.
-.PHONY: docker-run-debug
-docker-run-debug: build-debug
-	docker run -it --privileged \
-	-v .:/mnt \
-	-v /dev/bus/usb:/dev/bus/usb \
-	trusted-platform-builder bash
-
-.PHONY: docker-run-builder-with-usb
-docker-run-builder-with-usb:
-	docker run -it --rm --privileged \
-		-v /dev/bus/usb:/dev/bus/usb \
-		# -v /sys/devices/:/sys/devices/ \
-		# -v /dev/hidraw4:/dev/hidraw4 \
-		$(APPNAME)-builder \
-		bash
-		# /usr/local/bin/yubico-piv-tool -astatus
-
-.PHONY: docker-run-yubico-piv-tool
-docker-run-yubico-piv-tool:
-	docker run -ti --rm \
-		-v /dev/bus/usb:/dev/bus/usb \
-		-v /sys/bus/usb/:/sys/bus/usb/ \
-		-v /sys/devices/:/sys/devices/ \
-		-v /dev/hidraw4:/dev/hidraw4 \
-		--device /dev/usb:/dev/usb \
-		--device /dev/bus/usb:/dev/bus/usb \
-		--privileged \
-		$(APPNAME)-builder \
-		/usr/local/bin/yubico-piv-tool -astatus
 
 
 # ISO

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -34,10 +35,11 @@ const nat64BasePath = "/sdn/gateway/nat64"
 // NAT64Router wires GET /api/v1/sdn/gateway/nat64/status onto the
 // in-process GatewayServiceServer.
 type NAT64Router struct {
-	logger       *logging.Logger
-	server       platformv1.GatewayServiceServer
-	respWriter   response.HttpWriter
-	systemTenant func(http.Handler) http.Handler
+	logger          *logging.Logger
+	server          platformv1.GatewayServiceServer
+	respWriter      response.HttpWriter
+	scopeAuthorizer middleware.ScopeAuthorizer
+	systemTenant    func(http.Handler) http.Handler
 	router.WebServiceRouter
 }
 
@@ -56,12 +58,24 @@ func (r *NAT64Router) SetSystemTenantGuard(guard func(http.Handler) http.Handler
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the NAT64 route.
+// SetScopeAuthorizer sets the authorizer that enforces each route's scope.
+// Without one every route answers 403.
+func (r *NAT64Router) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
+	r.scopeAuthorizer = authorizer
+}
+
+// requireScope admits a system tenant caller holding scope to handler.
+func (r *NAT64Router) requireScope(scope string, handler http.HandlerFunc) http.Handler {
+	return systemTenantScoped(r.systemTenant, r.scopeAuthorizer, scope, handler)
+}
+
+// RegisterRoutes mounts the NAT64 route. It needs the admin role (the
+// parent's gate), the system tenant, and sdn:read.
 //
 //	GET /api/v1/sdn/gateway/nat64/status - GetNAT64Status
 func (r *NAT64Router) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(nat64BasePath).Subrouter()
-	sr.Handle("/status", systemTenantOnly(r.systemTenant, r.status)).Methods(http.MethodGet)
+	sr.Handle("/status", r.requireScope(scopeSDNRead, r.status)).Methods(http.MethodGet)
 }
 
 func (r *NAT64Router) status(w http.ResponseWriter, req *http.Request) {
