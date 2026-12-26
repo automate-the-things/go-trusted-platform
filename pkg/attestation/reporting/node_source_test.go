@@ -488,6 +488,61 @@ func TestNodeQuoteSource_TriesNextEndpointAfterFailure(t *testing.T) {
 	assert.Equal(t, int32(1), node.hits.Load())
 }
 
+// TestNodeQuoteSource_SilentEndpointLeavesTimeForTheNext covers a candidate
+// that never answers, such as an old address whose packets are dropped: it
+// must not use up the time of the candidate after it.
+func TestNodeQuoteSource_SilentEndpointLeavesTimeForTheNext(t *testing.T) {
+	pki := newTestPKI(t, "node-01.example.internal")
+	node := newFakeNode(t, pki)
+	// The listener never accepts: the connection opens, and the TLS
+	// handshake waits until its deadline.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = silent.Close() })
+
+	src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
+		Addresses: &fixedResolver{eps: []Endpoint{
+			{Address: silent.Addr().String(), ServerName: "node-01.example.internal", Source: SourcePlatformDNS},
+			{Address: node.address(), ServerName: "node-01.example.internal", Source: SourceHeartbeatPeer},
+		}},
+		TLS:     dialerWith(pki, pki.client),
+		Timeout: 4 * time.Second,
+	})
+	require.NoError(t, err)
+
+	t.Run("quote", func(t *testing.T) {
+		evidence, err := src.Collect(context.Background(), "42", []byte("n"))
+		require.NoError(t, err)
+		assert.NotEmpty(t, evidence)
+		assert.Equal(t, int32(1), node.hits.Load())
+	})
+	t.Run("clock", func(t *testing.T) {
+		synced, err := src.ClockSynced(context.Background(), "42")
+		require.NoError(t, err)
+		assert.True(t, synced)
+		assert.Equal(t, int32(1), node.clockHits.Load())
+	})
+}
+
+func TestEndpointContext_SharesTheTimeLeft(t *testing.T) {
+	parent, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	whole, ok := parent.Deadline()
+	require.True(t, ok)
+
+	first, cancelFirst := endpointContext(parent, 2)
+	defer cancelFirst()
+	share, ok := first.Deadline()
+	require.True(t, ok)
+	assert.WithinDuration(t, whole.Add(-30*time.Minute), share, time.Minute)
+
+	last, cancelLast := endpointContext(parent, 1)
+	defer cancelLast()
+	rest, ok := last.Deadline()
+	require.True(t, ok)
+	assert.Equal(t, whole, rest, "the last endpoint gets all the time left")
+}
+
 func TestNodeQuoteSource_DialerErrorsAndInsecureConfigsAreRefused(t *testing.T) {
 	pki := newTestPKI(t, "node-01.example.internal")
 	node := newFakeNode(t, pki)

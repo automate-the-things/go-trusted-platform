@@ -112,6 +112,14 @@ func TestSDN_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 			method: http.MethodDelete, path: "/api/v1/sdn/bridges/br-int",
 		},
 		{
+			name: "DeleteBridge with force",
+			call: func(c platformv1.SDNServiceClient) error {
+				_, err := c.DeleteBridge(ctx, &platformv1.DeleteBridgeRequest{Id: "br-int", Force: true})
+				return err
+			},
+			method: http.MethodDelete, path: "/api/v1/sdn/bridges/br-int", query: "force=true",
+		},
+		{
 			name: "AddPort",
 			call: func(c platformv1.SDNServiceClient) error {
 				_, err := c.AddPort(ctx, &platformv1.AddPortRequest{BridgeId: "br-int", Config: &platformv1.PortConfig{
