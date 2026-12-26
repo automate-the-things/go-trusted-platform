@@ -352,6 +352,17 @@ var goScopedJobs = map[string]bool{
 	"template-harness": true,
 }
 
+// docsPushScopedJobs are the jobs outside the docs tier that skip on a
+// documentation-only push to main (ci-template v1.87.0, #4069): their `if:`
+// ends in docsPushCondition. The toolchain job, outside the tiers, does too.
+var docsPushScopedJobs = map[string]bool{
+	"vet":                    true,
+	"integration-image":      true,
+	"integration-distribute": true,
+	"integration":            true,
+	"fips":                   true,
+}
+
 // mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge
 // group run whose preflight proved the job's result on the same tree lists
 // it in mq_skip.
@@ -368,7 +379,8 @@ func mqSkipExpr(job string) string {
 //
 // A Go-only job (goScopedJobs) also carries goScopeClause just before that
 // suffix, and it is removed too; on any other job the clause stays, so the
-// `if:` is no tier.
+// `if:` is no tier. The same holds for docsPushCondition, the last clause of
+// the docsPushScopedJobs.
 func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 	const end = " }}"
 	body, ok := strings.CutSuffix(j.If, end)
@@ -379,6 +391,9 @@ func jobTierIf(j ciJob, jobs map[string]ciJob) string {
 	// toolchainGuard; the rest is its tier.
 	if rest, ok := strings.CutPrefix(body, "${{ "+toolchainGuard); ok && slices.Contains(j.Needs, toolchainJobID) {
 		body = "${{ " + rest
+	}
+	if rest, ok := strings.CutSuffix(body, " && "+docsPushCondition); ok && docsPushScopedJobs[j.ID] {
+		body = rest
 	}
 	if base, ok := strings.CutSuffix(body, " && !"+mqSkipExpr(j.ID)); ok {
 		if scoped, ok := strings.CutSuffix(base, goScopeClause); ok && goScopedJobs[j.ID] {
