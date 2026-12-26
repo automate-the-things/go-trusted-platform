@@ -24,6 +24,7 @@ package tenantbind
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -55,13 +56,27 @@ func Tenant(ctx context.Context, tenantID string) context.Context {
 	return tenantctx.WithTenant(ctx, tenantID)
 }
 
+// ErrTenantConflict refuses a request whose context an earlier layer bound to
+// another tenant than the one authentication verified for its caller. The
+// binding may come from data the client controls, so neither is served.
+type ErrTenantConflict struct {
+	Bound    string
+	Verified string
+}
+
+// Error implements the error interface.
+func (e *ErrTenantConflict) Error() string {
+	return "the request is bound to tenant " + strconv.Quote(e.Bound) +
+		", not to its caller's tenant " + strconv.Quote(e.Verified)
+}
+
 // Caller binds tenantID, the tenant authentication verified for a request's
-// caller, unless ctx already carries a tenant: the binding an earlier layer
-// made (go-qrdb's middleware, an outer transport) stands. An empty tenantID
-// leaves ctx as it is, as Tenant does.
-func Caller(ctx context.Context, tenantID string) context.Context {
-	if _, ok := tenantctx.Lookup(ctx); ok {
-		return ctx
+// caller. A context the platform bound to the system tenant is narrowed to
+// the caller's tenant; one bound to any other tenant is refused with
+// ErrTenantConflict. An empty tenantID leaves ctx as it is, as Tenant does.
+func Caller(ctx context.Context, tenantID string) (context.Context, error) {
+	if bound, ok := tenantctx.Lookup(ctx); ok && tenantID != "" && bound != tenantID && !tenantctx.IsSystem(bound) {
+		return nil, &ErrTenantConflict{Bound: bound, Verified: tenantID}
 	}
-	return Tenant(ctx, tenantID)
+	return Tenant(ctx, tenantID), nil
 }

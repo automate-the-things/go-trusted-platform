@@ -291,9 +291,11 @@ func OIDCUnaryInterceptor(opts ...OIDCInterceptorOption) grpc.UnaryServerInterce
 			if aerr != nil {
 				return nil, mapClaimsAuthError(info.FullMethod, scope, aerr)
 			}
-			ctx = ContextWithAuthorizedContext(ctx, authCtx)
-			ctx = ContextWithToken(ctx, token)
-			return handler(ctx, req)
+			ctx, err := BindAuthorizedContext(ctx, authCtx)
+			if err != nil {
+				return nil, status.Error(codes.PermissionDenied, err.Error())
+			}
+			return handler(ContextWithToken(ctx, token), req)
 		}
 
 		// Validate the token
@@ -387,9 +389,13 @@ func OIDCStreamInterceptor(opts ...OIDCInterceptorOption) grpc.StreamServerInter
 			if aerr != nil {
 				return mapClaimsAuthError(info.FullMethod, scope, aerr)
 			}
+			ctx, err := BindAuthorizedContext(ctx, authCtx)
+			if err != nil {
+				return status.Error(codes.PermissionDenied, err.Error())
+			}
 			wrapped := &wrappedServerStream{
 				ServerStream: ss,
-				ctx:          ContextWithToken(ContextWithAuthorizedContext(ctx, authCtx), token),
+				ctx:          ContextWithToken(ctx, token),
 			}
 			return handler(srv, wrapped)
 		}
@@ -473,7 +479,11 @@ func bindLegacyPrincipal(ctx context.Context, validator TokenValidator, token st
 	if authCtx == nil {
 		return ctx, nil
 	}
-	return ContextWithAuthorizedContext(ctx, authCtx), nil
+	bound, err := BindAuthorizedContext(ctx, authCtx)
+	if err != nil {
+		return ctx, status.Error(codes.PermissionDenied, err.Error())
+	}
+	return bound, nil
 }
 
 func authorizeLegacyToken(ctx context.Context, checker AuthorizationChecker, method, scope, token string) error {

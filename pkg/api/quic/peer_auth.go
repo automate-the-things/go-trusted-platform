@@ -80,5 +80,9 @@ func (m *AuthMiddleware) authenticatePeer(ctx context.Context) (context.Context,
 			Payload: []byte(ErrPeerAuthenticationFailed{Cause: err}.Error()),
 		}
 	}
-	return ContextWithAuthorizedContext(ctx, authCtx), nil
+	bound, err := BindAuthorizedContext(ctx, authCtx)
+	if err != nil {
+		return ctx, &quicwire.Response{Status: quicwire.StatusPermissionDenied, Payload: []byte(err.Error())}
+	}
+	return bound, nil
 }

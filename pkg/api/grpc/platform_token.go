@@ -52,15 +52,33 @@ var authorizedContextKey = authorizedContextKeyType{}
 
 // ContextWithAuthorizedContext stores the validated AuthorizedContext in ctx so
 // downstream handlers enforce scp -> RBAC and tenant_id -> RLS uniformly with
-// the HTTP path.
+// the other transports. A ctx already bound to another tenant than authCtx's
+// is answered cancelled, with the tenantbind.ErrTenantConflict as its cause, so
+// nothing runs on it; a transport that can answer the refusal uses
+// BindAuthorizedContext.
 func ContextWithAuthorizedContext(ctx context.Context, authCtx *platformtoken.AuthorizedContext) context.Context {
-	ctx = context.WithValue(ctx, authorizedContextKey, authCtx)
-	// The verified tenant is the one the request acts for: go-quicbaas
-	// v0.16.2 services refuse a call with no tenant bound.
-	if authCtx != nil {
-		ctx = tenantbind.Caller(ctx, authCtx.TenantID)
+	bound, err := BindAuthorizedContext(ctx, authCtx)
+	if err != nil {
+		refused, cancel := context.WithCancelCause(context.WithValue(ctx, authorizedContextKey, authCtx))
+		cancel(err)
+		return refused
 	}
-	return ctx
+	return bound
+}
+
+// BindAuthorizedContext stores the validated AuthorizedContext in ctx and
+// binds its tenant, the one the request acts for: go-quicbaas v0.16.2 services
+// refuse a call with no tenant bound. It refuses a ctx an earlier layer bound
+// to another tenant (tenantbind.Caller).
+func BindAuthorizedContext(ctx context.Context, authCtx *platformtoken.AuthorizedContext) (context.Context, error) {
+	if authCtx != nil {
+		bound, err := tenantbind.Caller(ctx, authCtx.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		ctx = bound
+	}
+	return context.WithValue(ctx, authorizedContextKey, authCtx), nil
 }
 
 // AuthorizedContextFromContext retrieves the validated AuthorizedContext.
