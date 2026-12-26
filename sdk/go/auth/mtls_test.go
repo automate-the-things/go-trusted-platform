@@ -171,6 +171,57 @@ func TestNewMTLSProvider(t *testing.T) {
 	})
 }
 
+// TestNewMTLSProvider_OneHalfInMemoryAndTheOtherInAFile: a certificate in
+// memory pairs with a key file and the reverse, and a file that is missing or
+// does not match the other half is refused with its path.
+func TestNewMTLSProvider_OneHalfInMemoryAndTheOtherInAFile(t *testing.T) {
+	certPEM, keyPEM, caPEM := generateTestCertificates(t, time.Now().Add(time.Hour))
+	_, otherKeyPEM, _ := generateTestCertificates(t, time.Now().Add(time.Hour))
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "client.crt")
+	keyFile := filepath.Join(dir, "client.key")
+	otherKeyFile := filepath.Join(dir, "other.key")
+	missing := filepath.Join(dir, "missing.pem")
+	writeFile(t, certFile, certPEM)
+	writeFile(t, keyFile, keyPEM)
+	writeFile(t, otherKeyFile, otherKeyPEM)
+
+	tests := []struct {
+		name     string
+		cert     MTLSOption
+		key      MTLSOption
+		failPath string
+		missing  bool
+	}{
+		{name: "certificate in memory", cert: WithCertPEM(certPEM), key: WithKeyFile(keyFile)},
+		{name: "key in memory", cert: WithCertFile(certFile), key: WithKeyPEM(keyPEM)},
+		{name: "missing key file", cert: WithCertPEM(certPEM), key: WithKeyFile(missing), failPath: missing, missing: true},
+		{name: "missing certificate file", cert: WithCertFile(missing), key: WithKeyPEM(keyPEM), failPath: missing, missing: true},
+		{name: "key of another certificate", cert: WithCertPEM(certPEM), key: WithKeyFile(otherKeyFile), failPath: otherKeyFile},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := NewMTLSProvider(tt.cert, tt.key, WithCAPEM(caPEM))
+			if tt.failPath != "" {
+				var loadErr ErrCertificateLoadFailed
+				if !errors.As(err, &loadErr) || loadErr.Path != tt.failPath {
+					t.Fatalf("NewMTLSProvider() error = %v, want ErrCertificateLoadFailed for %s", err, tt.failPath)
+				}
+				if errors.Is(err, os.ErrNotExist) != tt.missing {
+					t.Errorf("errors.Is(err, os.ErrNotExist) = %v, want %v", !tt.missing, tt.missing)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewMTLSProvider() error = %v", err)
+			}
+			if got := len(p.GetTLSConfig().Certificates); got != 1 {
+				t.Errorf("client certificates = %d, want 1", got)
+			}
+		})
+	}
+}
+
 func TestMTLSProvider_GetToken(t *testing.T) {
 	t.Run("returns ErrNoToken", func(t *testing.T) {
 		certPEM, keyPEM, caPEM := generateTestCertificates(t, time.Now().Add(time.Hour))
