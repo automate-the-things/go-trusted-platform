@@ -807,7 +807,7 @@ func TestHandleGetTenant_Success(t *testing.T) {
 	}
 }
 
-// isolationClassWords are the classes a tenant can have and the value of
+// isolationClassWords are classes the manager can return and the value of
 // isolation_class each is shown with; nil means the field is left out.
 var isolationClassWords = []struct {
 	name  string
@@ -817,6 +817,7 @@ var isolationClassWords = []struct {
 	{"shared-network", tenant.IsolationClassSharedNetwork, "shared-network"},
 	{"dedicated-cluster", tenant.IsolationClassDedicatedCluster, "dedicated-cluster"},
 	{"no class", "", nil},
+	{"unknown word", tenant.IsolationClass("shared"), nil},
 }
 
 // assertIsolationClassField checks isolation_class in a tenant's JSON object.
