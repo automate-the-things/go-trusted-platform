@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
@@ -19,12 +20,15 @@ import (
 )
 
 // sdkRESTConnection connects the SDK's REST transport to server and returns
-// the gRPC-shaped connection the generated clients invoke through.
+// the gRPC-shaped connection the generated clients invoke through. A request
+// may take a minute, not the SDK's default five seconds: the first write to an
+// embedded QuicBaaS passes them on a loaded runner under the race detector.
 func sdkRESTConnection(t *testing.T, server *httptest.Server) grpc.ClientConnInterface {
 	t.Helper()
 	tlsConfig := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	conn, err := sdkrest.Connect(context.Background(), platform.NewOptions(
-		platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig)))
+		platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig),
+		platform.WithTimeout(time.Minute)))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := conn.Close(); err != nil {
