@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ipmiBMCPort is the standard IPMI over LAN port. When a Config carries
@@ -166,15 +167,45 @@ func isVersionRefusal(err error) bool {
 		strings.Contains(msg, "unsupported protocol version")
 }
 
+// tcpDialTimeout, tcpKeepAlive and tlsHandshakeTimeout bound a TLS 1.3 dial.
+// They are the values of http.DefaultTransport, which does not apply its own
+// to a custom DialTLSContext.
+const (
+	tcpDialTimeout      = 30 * time.Second
+	tcpKeepAlive        = 30 * time.Second
+	tlsHandshakeTimeout = 10 * time.Second
+)
+
 // DialTLS13 returns a DialTLSContext function that offers TLS 1.3 only
 // and turns a refused version into ErrTLS13Required for the dialled
-// address.
+// address. A peer that does not answer fails the dial after the timeouts of
+// http.DefaultTransport.
 func DialTLS13(cfg *tls.Config) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return dialTLS13(cfg, tlsHandshakeTimeout)
+}
+
+func dialTLS13(cfg *tls.Config, handshakeTimeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	cfg = TLS13Only(cfg)
+	dialer := &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		d := &tls.Dialer{Config: cfg}
-		conn, err := d.DialContext(ctx, network, addr)
+		raw, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
+			return nil, err
+		}
+		connCfg := cfg
+		if connCfg.ServerName == "" {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, errors.Join(err, raw.Close())
+			}
+			connCfg = cfg.Clone()
+			connCfg.ServerName = host
+		}
+		handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+		conn := tls.Client(raw, connCfg)
+		if err := conn.HandshakeContext(handshakeCtx); err != nil {
+			_ = raw.Close() // the handshake error is the one to report
 			return nil, TLS13Refusal(addr, err)
 		}
 		return conn, nil
@@ -183,11 +214,16 @@ func DialTLS13(cfg *tls.Config) func(ctx context.Context, network, addr string) 
 
 // NewTLS13Transport returns an *http.Transport whose HTTPS connections
 // offer TLS 1.3 only (cfg is copied, not modified). A peer that does not
-// speak TLS 1.3 fails the request with ErrTLS13Required.
+// speak TLS 1.3 fails the request with ErrTLS13Required. Behind an HTTP
+// CONNECT proxy the transport makes the peer's handshake itself, with the
+// same configuration: a caller that sets Proxy passes the request's error
+// through TLS13Refusal.
 func NewTLS13Transport(cfg *tls.Config) *http.Transport {
 	cfg = TLS13Only(cfg)
 	return &http.Transport{
-		TLSClientConfig: cfg,
-		DialTLSContext:  DialTLS13(cfg),
+		TLSClientConfig:     cfg,
+		DialContext:         (&net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}).DialContext,
+		DialTLSContext:      DialTLS13(cfg),
+		TLSHandshakeTimeout: tlsHandshakeTimeout,
 	}
 }

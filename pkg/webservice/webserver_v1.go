@@ -1235,7 +1235,8 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 // Session tickets are turned off whenever the resulting ClientAuth asks for
 // a certificate, with or without ClientCAs (crypto/tls verifies against the
 // system roots when the pool is nil), so every connection that offers a
-// certificate proves it in a full handshake.
+// certificate proves it in a full handshake. A configuration selected per
+// client replaces this one for the handshake, so it gets the same ticket policy.
 func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
 	if tlsConfig == nil {
 		return nil
@@ -1248,6 +1249,17 @@ func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
 	// proof of its key.
 	if tlsConfig.ClientAuth != tls.NoClientCert {
 		tlsConfig.SessionTicketsDisabled = true
+	}
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			selected, err := perClient(hello)
+			if err != nil || selected == nil || selected.ClientAuth == tls.NoClientCert {
+				return selected, err
+			}
+			selected = selected.Clone()
+			selected.SessionTicketsDisabled = true
+			return selected, nil
+		}
 	}
 	return tlsConfig
 }

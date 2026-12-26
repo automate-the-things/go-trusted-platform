@@ -20,7 +20,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strings"
 
@@ -109,6 +111,19 @@ func newBMCHTTPClient(flags *bmcFlags) (*http.Client, error) {
 	return &http.Client{Transport: transport}, nil
 }
 
+// hostPort returns the host:port u is served on, with the scheme's default
+// port when u names none.
+func hostPort(u *neturl.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 // validateBMCFlags validates that all required BMC flags are set.
 func validateBMCFlags(flags *bmcFlags) error {
 	if flags.serverURL == "" {
@@ -165,7 +180,7 @@ func doGet(ctx context.Context, client *http.Client, url string, dest interface{
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ErrRequestFailed{URL: url, Cause: err}
+		return ErrRequestFailed{URL: url, Cause: bmc.TLS13Refusal(hostPort(req.URL), err)}
 	}
 	defer resp.Body.Close()
 
@@ -202,7 +217,7 @@ func doPost(ctx context.Context, client *http.Client, url string, payload interf
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ErrRequestFailed{URL: url, Cause: err}
+		return ErrRequestFailed{URL: url, Cause: bmc.TLS13Refusal(hostPort(req.URL), err)}
 	}
 	defer resp.Body.Close()
 
@@ -233,7 +248,7 @@ func doDelete(ctx context.Context, client *http.Client, url string, dest interfa
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ErrRequestFailed{URL: url, Cause: err}
+		return ErrRequestFailed{URL: url, Cause: bmc.TLS13Refusal(hostPort(req.URL), err)}
 	}
 	defer resp.Body.Close()
 
