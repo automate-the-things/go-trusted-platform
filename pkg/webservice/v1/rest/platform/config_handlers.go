@@ -26,6 +26,10 @@ import (
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 )
 
+// errSnapshotBodyTrailingData is the 400 answer to a snapshot request
+// whose body holds more than one JSON value.
+var errSnapshotBodyTrailingData = errors.New("request body holds data after the JSON object")
+
 // ConfigReloader narrows the surface ConfigHandlers needs from the
 // daemon.Service. Defined as an interface so tests can stand in a
 // fake without instantiating the whole daemon.
@@ -160,9 +164,9 @@ func (h *PlatformHandlers) GetSnapshot(w http.ResponseWriter, r *http.Request) {
 // CreateSnapshot handles POST /api/v1/platform/config/snapshots.
 // Captures the current Viper state as a snapshot. Body is JSON:
 // {"reason": "ad-hoc"} (optional). An empty body gives the reason
-// "manual"; a malformed one is answered with 400 and no snapshot is
-// taken. Used by operators who want a rollback handle without
-// reloading.
+// "manual"; a malformed one, or one with data after the JSON object, is
+// answered with 400 and no snapshot is taken. Used by operators who
+// want a rollback handle without reloading.
 func (h *PlatformHandlers) CreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	store := h.snapshotStore()
 	if store == nil {
@@ -173,7 +177,17 @@ func (h *PlatformHandlers) CreateSnapshot(w http.ResponseWriter, r *http.Request
 		Reason string `json:"reason"`
 	}
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		dec := json.NewDecoder(r.Body)
+		if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			h.respWriter.Error400(w, r, err)
+			return
+		}
+		// Decode reads one JSON value; io.EOF from a second call shows
+		// that nothing but whitespace follows it.
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			if err == nil {
+				err = errSnapshotBodyTrailingData
+			}
 			h.respWriter.Error400(w, r, err)
 			return
 		}

@@ -39,6 +39,17 @@ var (
 	ErrCACertStoreUnavailable = errors.New("certificate store not available")
 )
 
+// ErrResponseTooLarge is returned in place of a response whose payload is
+// larger than a frame carries (quicwire.MaxPayloadSize).
+type ErrResponseTooLarge struct {
+	Size int
+}
+
+func (e ErrResponseTooLarge) Error() string {
+	return fmt.Sprintf("response of %d bytes exceeds the maximum of %d: page a list with limit and offset",
+		e.Size, quicwire.MaxPayloadSize)
+}
+
 // ErrTLSConfigGeneration represents a TLS configuration generation failure
 type ErrTLSConfigGeneration struct {
 	Reason string

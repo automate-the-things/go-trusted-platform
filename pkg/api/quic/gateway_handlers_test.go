@@ -17,9 +17,11 @@ package quic
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -2397,6 +2399,7 @@ func TestGatewayIPAMListsWithoutALimitAreWhole(t *testing.T) {
 		{name: "no limit", limit: 0, want: stored},
 		{name: "a limit", limit: 7, want: 7},
 		{name: "a limit above the most", limit: gatewayMaxLimit + 1, want: int(gatewayMaxLimit)},
+		{name: "a negative limit", limit: -1, want: int(gatewayDefaultLimit)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pools GatewayListIPAMPoolsResponse
@@ -2404,13 +2407,64 @@ func TestGatewayIPAMListsWithoutALimitAreWhole(t *testing.T) {
 				&GatewayListIPAMPoolsRequest{Limit: tc.limit}, &pools)
 			assert.Len(t, pools.Pools, tc.want)
 			assert.Equal(t, int32(tc.want), pools.Count)
+			assert.Equal(t, int32(stored), pools.Total)
 
 			var allocations GatewayListAllocationsResponse
 			listGatewayIPAM(t, handler, quicwire.OpGatewayListAllocations,
 				&GatewayListAllocationsRequest{Limit: tc.limit}, &allocations)
 			assert.Len(t, allocations.Allocations, tc.want)
 			assert.Equal(t, int32(tc.want), allocations.Count)
+			assert.Equal(t, int32(stored), allocations.Total)
 		})
+	}
+}
+
+func TestListIPAMPage(t *testing.T) {
+	t.Parallel()
+
+	items := []int{4, 1, 3, 0, 2}
+	for _, tc := range []struct {
+		name          string
+		offset, limit int32
+		want          []int
+	}{
+		{name: "no limit is every entry in order", want: []int{0, 1, 2, 3, 4}},
+		{name: "no limit starts at the offset", offset: 3, want: []int{3, 4}},
+		{name: "a page", offset: 1, limit: 2, want: []int{1, 2}},
+		{name: "an offset past the end", offset: 9, want: []int{}},
+	} {
+		page, total, err := listIPAMPage(items, tc.offset, tc.limit, cmp.Compare[int])
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want, page, tc.name)
+		assert.Equal(t, int32(len(items)), total, tc.name)
+	}
+	assert.Equal(t, []int{4, 1, 3, 0, 2}, items, "the caller's list is left as it was")
+}
+
+func TestCompareIPAllocations(t *testing.T) {
+	t.Parallel()
+
+	ordered := []*IPAllocationInfo{
+		{PoolID: "a", IPAddress: "192.0.2.2", ID: "1"},
+		{PoolID: "b", IPAddress: "192.0.2.1", ID: "1"},
+		{PoolID: "b", IPAddress: "192.0.2.1", ID: "2"},
+		{PoolID: "b", IPAddress: "192.0.2.3", ID: "0"},
+	}
+	assert.True(t, slices.IsSortedFunc(ordered, compareIPAllocations))
+	assert.Negative(t, compareIPAllocations(ordered[1], ordered[2]))
+	assert.Zero(t, compareIPAllocations(ordered[0], ordered[0]))
+}
+
+func TestGatewayIPAMListsRefuseANegativeOffset(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := createTestGatewayHandler()
+	for _, resp := range []*quicwire.Response{
+		gatewayListCall(t, handler, quicwire.OpGatewayListIPAMPools, &GatewayListIPAMPoolsRequest{Offset: -1}),
+		gatewayListCall(t, handler, quicwire.OpGatewayListAllocations, &GatewayListAllocationsRequest{Offset: -1}),
+	} {
+		assert.Equal(t, quicwire.StatusInvalidRequest, resp.Status)
+		assert.Contains(t, string(resp.Payload), ErrGatewayNegativeOffset.Error())
 	}
 }
 

@@ -301,6 +301,42 @@ func copyStateFiles(src, dst string, keep func(name string) bool) error {
 	return nil
 }
 
+// createSetupLog creates the 0600 file swtpm_setup and the swtpm it starts
+// log to. It holds no TPM state and is made in the system temp directory, not
+// beside the state: a host policy that refuses swtpm the state directory would
+// refuse a log there too, and hide the reason. The log only explains a
+// failure, so when it cannot be created the setup runs without it.
+func (s *SWTPM) createSetupLog() string {
+	f, err := os.CreateTemp("", "swtpm-setup-*.log")
+	if err != nil {
+		s.logger.Warnf("Running swtpm_setup without a log file: %v", err)
+		return ""
+	}
+	if err := f.Close(); err != nil {
+		s.logger.Warnf("Failed to close swtpm_setup log file: %v", err)
+	}
+	return f.Name()
+}
+
+// readSetupLog returns what was logged to path, or why it cannot be read.
+func (s *SWTPM) readSetupLog(path string) string {
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("unreadable: %v", err)
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// removeSetupLog removes the log file createSetupLog made.
+func (s *SWTPM) removeSetupLog(path string) {
+	if err := os.Remove(path); err != nil {
+		s.logger.Warnf("Failed to remove swtpm_setup log file: %v", err)
+	}
+}
+
 // Initialize initializes the TPM state using swtpm_setup
 func (s *SWTPM) Initialize(ctx context.Context) error {
 	s.mu.Lock()
@@ -348,10 +384,24 @@ func (s *SWTPM) Initialize(ctx context.Context) error {
 		stderrOut = io.MultiWriter(os.Stderr, &stderr)
 	}
 
+	// Without a log file swtpm_setup drops what the swtpm it starts logs,
+	// and a failure says only that swtpm exited.
+	setupLog := s.createSetupLog()
+	if setupLog != "" {
+		defer s.removeSetupLog(setupLog)
+		args = append(args, "--logfile", setupLog)
+	}
+
 	s.logger.Debugf("Running: swtpm_setup %s", strings.Join(args, " "))
 
-	if err := s.tools.runSetup(ctx, args, stdout, stderrOut); err != nil {
-		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("swtpm_setup failed: %v (stderr: %s)", err, stderr.String())}}
+	setupErr := s.tools.runSetup(ctx, args, stdout, stderrOut)
+	logged := s.readSetupLog(setupLog)
+	if s.config.Debug && logged != "" {
+		// swtpm_setup sends its own messages to the log file, too.
+		s.logger.Debugf("swtpm_setup log: %s", logged)
+	}
+	if setupErr != nil {
+		return &SentinelCauseError{Sentinel: ErrInitFailed, Cause: &MessageError{Msg: fmt.Sprintf("swtpm_setup failed: %v (stderr: %s; swtpm log: %s)", setupErr, strings.TrimSpace(stderr.String()), logged)}}
 	}
 
 	// Copy state files from the setup directory to the state directory, 0600

@@ -420,6 +420,11 @@ func TestRunLifecycle_ReportsDaemonStatus(t *testing.T) {
 			require.ErrorAs(t, err, &refused)
 			assert.Contains(t, out, "busy")
 
+			srv.status = &platformv1.Status{}
+			out, err = runCaptured(t, func() error { return tc.run(computeFlags(sock, cli.OutputFormatTable), "c-964") })
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, "[ERROR] Failed to "+tc.operation+" container: the server did not report success\n", out)
+
 			_, err = runCaptured(t, func() error { return tc.run(computeFlags(sock, cli.OutputFormat("xml")), "c-964") })
 			assert.ErrorAs(t, err, &cli.ErrInvalidOutputFormat{})
 
