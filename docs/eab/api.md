@@ -228,7 +228,7 @@ credentials (`cleanupExpiredEABCredentials`) on every transport.
 | QUIC byte | Name | gRPC | REST | EAB cause |
 |---|---|---|---|---|
 | `0x00` | `StatusOK` | `OK` | 200 / 201 | — |
-| `0x01` | `StatusInvalidRequest` | `InvalidArgument` / `FailedPrecondition` | 400 / 409 | Malformed payload (`InvalidArgument`, 400); `ErrCredentialExpired`, `ErrCredentialRevoked`, `ErrCredentialAlreadyUsed` (`FailedPrecondition`, REST 409 — QUIC has no precondition byte, `configDeliveryErrorToQUICResponse`) |
+| `0x01` | `StatusInvalidRequest` | `InvalidArgument` / `FailedPrecondition` | 400 / 409 | Malformed payload (`InvalidArgument`, 400); `ErrCredentialExpired`, `ErrCredentialRevoked`, `ErrCredentialAlreadyUsed` (`FailedPrecondition`, REST 409; the configuration delivery calls send it as this byte, not as `StatusFailedPrecondition`: `configDeliveryErrorToQUICResponse`) |
 | `0x02` | `StatusNotFound` | `NotFound` | 404 | `ErrCredentialNotFound` |
 | `0x03` | `StatusUnauthorized` | `Unauthenticated` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | `Internal` | 500 | `ErrKeyGenerationFailed`, `ErrQRCodeGenerationFailed`, `ErrFileExportFailed`, any unmatched error |
