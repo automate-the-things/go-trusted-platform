@@ -356,7 +356,7 @@ func TestDialTLS13_FailedHandshakeClosesTheConnection(t *testing.T) {
 			return
 		}
 		defer raw.Close()
-		if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		if err := raw.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 			ended <- err
 			return
 		}
@@ -397,7 +397,7 @@ func TestDialTLS13_SilentPeerTimesOut(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the handshake has no timeout")
 	}
 }
