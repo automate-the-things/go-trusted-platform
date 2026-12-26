@@ -98,8 +98,8 @@ func verdicts(t *testing.T, flows []zoneflows.FlowRule) []string {
 
 func TestCompile_DefaultDenyBothDirections(t *testing.T) {
 	want := []zoneflows.FlowRule{
-		{Table: 0, Priority: prioSteerEgress, Match: "in_port=5", Actions: "goto_table:4", Cookie: testCookie},
-		{Table: 0, Priority: prioSteerIngress, Match: "dl_dst=02:00:00:00:00:05", Actions: "goto_table:6", Cookie: testCookie},
+		{Table: 0, Priority: prioSteerEgress, Match: "reg15=0,in_port=5", Actions: "goto_table:4", Cookie: testCookie},
+		{Table: 0, Priority: prioSteerIngress, Match: "reg15=0,dl_dst=02:00:00:00:00:05", Actions: "goto_table:6", Cookie: testCookie},
 		{Table: TableEgress, Priority: prioDrop, Match: "in_port=5", Actions: "drop", Cookie: testCookie},
 		{Table: TableIngress, Priority: prioDrop, Match: "dl_dst=02:00:00:00:00:05", Actions: "drop", Cookie: testCookie},
 	}
@@ -132,7 +132,7 @@ func TestCompile_AllowRule(t *testing.T) {
 		out = "in_port=5,"
 	)
 	for _, terminal := range []zoneflows.Terminal{"", zoneflows.TerminalNormal, zoneflows.TerminalGatewayPipeline} {
-		toTerminal := " -> ct(commit,zone=7)," + terminal.String()
+		const toTerminal = " -> ct(commit,zone=7),load:1->NXM_NX_REG15[],resubmit(,0)"
 		const toIngress = " -> ct(commit,zone=7),goto_table:6"
 		tests := []struct {
 			name string
@@ -180,20 +180,11 @@ func TestCompile_AllowRule(t *testing.T) {
 				flows := mustCompile(t, terminal, tt.rule)
 				assert.Equal(t, tt.want, verdicts(t, flows))
 
-				// Replies pass in both directions, in the reply direction
-				// only, so that a removed rule ends its connections.
-				var replies []string
-				for _, f := range inTable(flows, TableVerdict) {
-					if strings.Contains(f.Match, "+rpl") {
-						replies = append(replies, f.Match+" -> "+f.Actions)
-					}
-				}
-				assert.Equal(t, []string{
-					"ct_state=+est+rpl+trk,ct_zone=7,in_port=5 -> goto_table:6",
-					"ct_state=+rel+rpl+trk,ct_zone=7,in_port=5 -> goto_table:6",
-					"ct_state=+est+rpl+trk,ct_zone=7,dl_dst=02:00:00:00:00:05 -> " + terminal.String(),
-					"ct_state=+rel+rpl+trk,ct_zone=7,dl_dst=02:00:00:00:00:05 -> " + terminal.String(),
-				}, replies)
+				// An admitted packet that no other owner decides ends in the
+				// terminal, above a table miss only.
+				assert.Contains(t, flows, zoneflows.FlowRule{
+					Table: 0, Priority: prioAdmitted, Match: "reg15=1,dl_dst=02:00:00:00:00:05", Actions: terminal.String(), Cookie: testCookie,
+				})
 
 				// Admitted egress traffic to no instance port ends in the
 				// terminal, below every port's drop.
@@ -247,6 +238,116 @@ func TestCompile_AllowRule(t *testing.T) {
 	})
 }
 
+// replies returns "match -> actions" of the reply flows.
+func replies(flows []zoneflows.FlowRule) []string {
+	var out []string
+	for _, f := range inTable(flows, TableVerdict) {
+		if strings.Contains(f.Match, "+rpl") {
+			out = append(out, f.Match+" -> "+f.Actions)
+		}
+	}
+	return out
+}
+
+// A reply passes only while a rule allows its connection, so that a removed
+// rule ends what it let in.
+func TestCompile_RepliesFollowTheirRule(t *testing.T) {
+	const (
+		est   = "ct_state=+est+rpl+trk,ct_zone=7,"
+		rel   = "ct_state=+rel+rpl+trk,ct_zone=7,"
+		from  = "in_port=5,"
+		to    = "dl_dst=02:00:00:00:00:05,"
+		toIn  = " -> goto_table:6"
+		again = " -> load:1->NXM_NX_REG15[],resubmit(,0)"
+	)
+	in := Rule{Direction: Ingress, Peers: peers("192.0.2.9/32"), Protocol: ProtocolTCP, Ports: PortRange{443, 443}}
+	out := Rule{Direction: Egress, Peers: peers("2001:db8::9/128"), Protocol: ProtocolUDP}
+	inReplies := []string{
+		est + from + "ip,nw_dst=192.0.2.9/32,nw_proto=6,tp_src=443" + toIn,
+		rel + from + "ip,nw_dst=192.0.2.9/32,nw_proto=1" + toIn,
+	}
+	outReplies := []string{
+		est + to + "ipv6,ipv6_src=2001:db8::9/128,nw_proto=17" + again,
+		rel + to + "ipv6,nw_proto=58" + again,
+	}
+	compile := func(rules ...Rule) []string {
+		return replies(mustCompile(t, zoneflows.TerminalNormal, rules...))
+	}
+	assert.Equal(t, append(append([]string{}, inReplies...), outReplies...), compile(in, out))
+	assert.Equal(t, outReplies, compile(out), "the ingress rule is removed")
+	assert.Equal(t, inReplies, compile(in), "the egress rule is removed")
+	assert.Greater(t, prioReply, prioAllow)
+}
+
+// A port with a rule resolves its neighbours, for its own addresses only.
+func TestCompile_NeighbourResolution(t *testing.T) {
+	const (
+		from  = "in_port=5,dl_src=02:00:00:00:00:05,"
+		to    = "dl_dst=02:00:00:00:00:05,"
+		again = "load:1->NXM_NX_REG15[],resubmit(,0)"
+	)
+	neighbours := func(flows []zoneflows.FlowRule, table int) []string {
+		var out []string
+		for _, f := range inTable(flows, table) {
+			if f.Priority == prioNeigh {
+				out = append(out, f.Match+" -> "+f.Actions)
+			}
+		}
+		return out
+	}
+	rule := Rule{Direction: Egress, Peers: peers("192.0.2.9/32")}
+	flows := mustCompile(t, zoneflows.TerminalNormal, rule)
+	assert.Equal(t, []string{
+		from + "arp,arp_spa=192.0.2.5,arp_sha=02:00:00:00:00:05 -> goto_table:6",
+		from + "icmp6,icmpv6_type=135,icmpv6_code=0,ipv6_src=2001:db8::5 -> goto_table:6",
+		from + "icmp6,icmpv6_type=136,icmpv6_code=0,ipv6_src=2001:db8::5,nd_target=2001:db8::5 -> goto_table:6",
+	}, neighbours(flows, TableEgress))
+	assert.Equal(t, []string{
+		to + "arp,arp_tpa=192.0.2.5 -> " + again,
+		to + "icmp6,icmpv6_type=135,icmpv6_code=0,ipv6_dst=2001:db8::5,nd_target=2001:db8::5 -> " + again,
+		to + "icmp6,icmpv6_type=136,icmpv6_code=0,ipv6_dst=2001:db8::5 -> " + again,
+	}, neighbours(flows, TableIngress))
+	assert.Greater(t, prioNeigh, prioPin)
+	assert.Greater(t, prioSelf, prioNeigh)
+
+	port := testPort()
+	port.IPv6 = netip.Addr{}
+	v4, err := Compile(PortPolicy{Port: port, Rules: []Rule{rule}}, zoneflows.TerminalNormal, testZone, testCookie)
+	require.NoError(t, err)
+	assert.Len(t, neighbours(v4, TableEgress), 1)
+	assert.Len(t, neighbours(v4, TableIngress), 1)
+}
+
+// An admitted packet is looked up in table 0 again, past the steers, so that
+// a drop of its sender by another owner of the bridge still holds.
+func TestCompile_AdmittedPacketMeetsOtherOwners(t *testing.T) {
+	flows := mustCompile(t, zoneflows.TerminalGatewayPipeline,
+		Rule{Direction: Ingress, Peers: peers("192.0.2.0/24", "2001:db8::/64")}, Rule{Direction: Egress, Peers: peers("192.0.2.0/24")})
+	for _, f := range flows {
+		toPort := strings.Contains(f.Match, "dl_dst=02:00:00:00:00:05")
+		switch {
+		case f.Table == 0 && f.Priority == prioAdmitted:
+			assert.True(t, strings.HasPrefix(f.Match, "reg15=1,"), "%+v", f)
+		case f.Table == 0:
+			assert.True(t, strings.HasPrefix(f.Match, "reg15=0,"), "%+v", f)
+		case toPort:
+			assert.NotContains(t, f.Actions, "goto_table:10", "%+v", f)
+			assert.NotContains(t, f.Actions, "normal", "%+v", f)
+		}
+	}
+}
+
+// withoutNeighbours leaves out what TestCompile_NeighbourResolution asserts.
+func withoutNeighbours(flows []zoneflows.FlowRule) []zoneflows.FlowRule {
+	var out []zoneflows.FlowRule
+	for _, f := range flows {
+		if f.Priority != prioNeigh {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func TestCompile_SourcePinnedToPort(t *testing.T) {
 	flows := mustCompile(t, zoneflows.TerminalNormal, Rule{Direction: Egress, Peers: peers("0.0.0.0/0", "::/0")})
 
@@ -256,7 +357,7 @@ func TestCompile_SourcePinnedToPort(t *testing.T) {
 			Actions: "ct(table=5,zone=7)", Cookie: testCookie},
 		{Table: TableEgress, Priority: prioPin, Match: "in_port=5,dl_src=02:00:00:00:00:05,ipv6,ipv6_src=2001:db8::5",
 			Actions: "ct(table=5,zone=7)", Cookie: testCookie},
-	}, inTable(flows, TableEgress))
+	}, withoutNeighbours(inTable(flows, TableEgress)))
 	assert.Greater(t, prioPin, prioDrop)
 
 	// Nothing but an own address is delivered to the port, and a packet the
@@ -269,7 +370,7 @@ func TestCompile_SourcePinnedToPort(t *testing.T) {
 			Actions: "ct(table=5,zone=7)", Cookie: testCookie},
 		{Table: TableIngress, Priority: prioSelf, Match: "in_port=5,dl_dst=02:00:00:00:00:05", Actions: "drop", Cookie: testCookie},
 		{Table: TableIngress, Priority: prioHandOff, Match: "in_port=5", Actions: "normal", Cookie: testCookie},
-	}, inTable(flows, TableIngress))
+	}, withoutNeighbours(inTable(flows, TableIngress)))
 	assert.Greater(t, prioSelf, prioPin)
 
 	for name, change := range map[string]func(*PortRef){
@@ -328,6 +429,28 @@ func TestCompile_OnlyOwnTablesAndCookie(t *testing.T) {
 		assert.Equal(t, cookie, invalid.Cookie)
 		assert.Contains(t, err.Error(), "cookie")
 		assert.Nil(t, flows)
+	}
+
+	// Every spelling of an owned cookie is installed as one form, which the
+	// switch client reads as the same number.
+	owned := CookieOwner | 0x500000001
+	for _, cookie := range []string{
+		testCookie,
+		strconv.FormatUint(owned, 10),
+		"0b" + strconv.FormatUint(owned, 2),
+		"0o" + strconv.FormatUint(owned, 8),
+		"0" + strconv.FormatUint(owned, 8),
+		"0xA9F3_0005_0000_0001",
+	} {
+		flows, err := Compile(PortPolicy{Port: testPort()}, zoneflows.TerminalNormal, testZone, cookie)
+		require.NoError(t, err, "cookie %q", cookie)
+		require.NotEmpty(t, flows)
+		for _, f := range flows {
+			assert.Equal(t, testCookie, f.Cookie, "cookie %q", cookie)
+			require.NoError(t, ovs.ValidateFlowMod(&ovs.FlowMod{
+				Table: f.Table, Priority: f.Priority, Match: f.Match, Actions: f.Actions, Cookie: f.Cookie,
+			}), "cookie %q", cookie)
+		}
 	}
 
 	// Conntrack zone 0 is the datapath's default zone, shared with others.
