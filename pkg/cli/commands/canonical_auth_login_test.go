@@ -119,6 +119,29 @@ func TestCanonicalAuthLogin_ForwardsAllFlags(t *testing.T) {
 	}
 }
 
+// TestCanonicalAuthLogin_ForwardsTenant asserts --tenant reaches the login
+// request. The server issues a FIDO2 challenge only for a named tenant, so
+// without it a security-key login cannot start.
+func TestCanonicalAuthLogin_ForwardsTenant(t *testing.T) {
+	rec := &recordingAuthService{}
+	restore := SetAuthClientFactory(func(_ context.Context, _ *cli.CommonFlags) (authsvc.Service, error) {
+		return rec, nil
+	})
+	t.Cleanup(restore)
+
+	cmd := newAuthLoginCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+	cmd.SetArgs([]string{"--method", "fido2", "--tenant", "acme"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("auth login execute error: %v", err)
+	}
+	if rec.gotLogin == nil {
+		t.Fatal("Login() was not invoked")
+	}
+	if rec.gotLogin.Tenant != "acme" {
+		t.Errorf("Tenant=%q want acme", rec.gotLogin.Tenant)
+	}
+}
+
 // TestCanonicalAuthLogin_PropagatesError ensures errors bubble up.
 func TestCanonicalAuthLogin_PropagatesError(t *testing.T) {
 	cause := errors.New("server rejected proof")
