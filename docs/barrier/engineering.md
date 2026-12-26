@@ -27,6 +27,7 @@
 ```go
 func NewManager(sdk quicbaassdk.Client, config *Config, logger *slog.Logger) (*Manager, error)
 func (m *Manager) SyncStatus(ctx context.Context) error
+func (m *Manager) StateError() error
 func (m *Manager) Initialize(ctx context.Context, secret string) error
 func (m *Manager) InitializeShamir(ctx context.Context, secret string, threshold, shares int) (*quicbaassdk.QRDBBarrierInitializeShamirResponse, error)
 func (m *Manager) RegisterOfficer(ctx context.Context, username string, csrPEM []byte) error
@@ -55,16 +56,24 @@ Every method calls the quicbaas SDK's `Security().Barrier()` or
 ### Local state
 
 The manager keeps three `atomic.Bool` flags, `initialized`, `sealed` and
-`unsealing`, plus the current ready generation. It starts **sealed and
-uninitialized**.
+`unsealing`, plus the current ready generation and the reason the state is
+unknown, if it is. A new manager's state is **unknown**: the flags hold the
+defaults sealed and not initialized, which say nothing about the barrier.
 
+- `StateError` returns nil while the state is known, else the reason:
+  `ErrStateNotRead` before the first read, or the failure of the last read. The
+  state becomes known when `SyncStatus`, `Initialize`, `InitializeShamir`,
+  `Unseal` or a completing `UnsealWithShare` succeeds, and unknown again when a
+  `SyncStatus` fails. The flags then keep their last values, so a caller checks
+  `StateError` before it reports them.
+- An upstream answer with neither a status nor an error is `ErrNoStatus`.
 - `SyncStatus` reads the upstream status. `initialized` becomes
   `InitializedAt != ""`, `sealed` becomes the upstream `Sealed`, and an unsealed
   answer opens the ready generation. A fresh barrier reports sealed with an
   empty `InitializedAt`, which is how the gate tells "uninitialized" from
   "sealed".
 - `Initialize`, `InitializeShamir`, `Unseal` and a completing `UnsealWithShare`
-  mark the barrier unsealed and open the ready generation. `Seal` marks it
+  mark the barrier initialized and unsealed and open the ready generation. `Seal` marks it
   sealed and starts a new generation, so `WaitReady` blocks again.
 - `UnsealWithShare` that does not meet the threshold sets `unsealing` when the
   upstream reports at least one submitted share. `Seal`, a completing share and
@@ -86,6 +95,14 @@ Some methods refuse on the cached flags without calling upstream:
 | `Seal`, `Rekey` | `ErrSealed` | `sealed` is set |
 
 A stale cache therefore produces a wrong refusal rather than a wrong action.
+
+While the state is unknown, `Initialize` and `InitializeShamir` read the status
+first. They return `ErrAlreadyInitialized` for an initialized barrier and the
+read error, in a `ManagerError`, when the read fails; neither case sends an
+initialize upstream. The other methods do not read first: they use the last
+flags. On a manager that has never read the status, `Unseal` therefore goes
+upstream and `Seal` and `Rekey` refuse with `ErrSealed`. `UnsealWithShare` has
+no pre-check, and `Status` always reads upstream and changes no flag.
 
 ### Ceremony
 
@@ -143,8 +160,8 @@ strategies that resolve to a passphrase seal.
    client;
 2. wraps a `NewManager` failure, including a validation failure, in
    `ErrBarrierInit`. Both are fatal to start-up;
-3. calls `SyncStatus`. A failure is logged and start-up continues with the manager
-   sealed and uninitialized;
+3. calls `SyncStatus`. A failure is logged as a warning and start-up continues
+   with the state unknown; the gate keeps reading it;
 4. logs whether the barrier is sealed or unsealed.
 
 There is no automatic unseal. A sealed barrier stays sealed until an operator
