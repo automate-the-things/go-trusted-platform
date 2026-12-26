@@ -266,6 +266,50 @@ func TestCreateProfileFromTemplate_LocalToken_QUIC(t *testing.T) {
 	}
 }
 
+// TestCreateTemplate_CallerTenant verifies every daemon transport stores a
+// template that names no tenant under the caller's, and keeps a named one.
+func TestCreateTemplate_CallerTenant(t *testing.T) {
+	grant := templateTenantCase{callerTenant: templateTestTenant}.grant()
+	creates := map[string]func(t *testing.T, svcs realTemplateServices, tenantID string){
+		"gRPC": func(t *testing.T, svcs realTemplateServices, tenantID string) {
+			svc := NewDeviceGRPCService(nil, svcs.profiles, logging.DefaultLogger().Slog(), WithDeviceTemplateService(svcs.templates))
+			ctx := grpcapi.ContextWithAuthorizedContext(grpcapi.ContextWithToken(context.Background(), "tok"), grant)
+			_, err := svc.CreateTemplate(ctx, &platformv1.DeviceTemplateCreateRequest{
+				Template: &platformv1.DeviceTemplate{Id: templateTestID, Name: "edge", TenantId: tenantID}})
+			require.NoError(t, err)
+		},
+		"QUIC": func(t *testing.T, svcs realTemplateServices, tenantID string) {
+			handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICDeviceService(newMockDeviceService()),
+				WithQUICDeviceProfileService(svcs.profiles), WithQUICDeviceTemplateService(svcs.templates))
+			ctx := quic.ContextWithAuthorizedContext(quic.ContextWithToken(context.Background(), "tok"), grant)
+			req := encodeQUICCategoryRequest(t, quicwire.OpProvisioningCategory, quicwire.DeviceSubTemplateCreate,
+				&platformv1.DeviceTemplateCreateRequest{
+					Template: &platformv1.DeviceTemplate{Id: templateTestID, Name: "edge", TenantId: tenantID}})
+			resp, handled := handler.handleDeviceProfileCategorySub(ctx, req)
+			require.True(t, handled)
+			require.Equal(t, quicwire.StatusOK, resp.Status, "%s", resp.Payload)
+		},
+		"MCP": func(t *testing.T, svcs realTemplateServices, tenantID string) {
+			provider := NewMCPServiceProvider(&MCPServiceProviderConfig{DeviceTemplateService: svcs.templates})
+			ctx := mcp.ContextWithAuthorizedContext(mcp.ContextWithToken(context.Background(), "tok"), grant)
+			_, err := provider.DeviceTemplateCreate(ctx,
+				&entities.DeviceTemplate{ID: templateTestID, Name: "edge", TenantID: tenantID})
+			require.NoError(t, err)
+		},
+	}
+	for transport, create := range creates {
+		for named, want := range map[string]string{"": templateTestTenant, templateTestOtherTenant: templateTestOtherTenant} {
+			t.Run(transport+"/"+want, func(t *testing.T) {
+				svcs := newRealTemplateServices(t)
+				create(t, svcs, named)
+				stored, err := svcs.templates.Get(context.Background(), templateTestID)
+				require.NoError(t, err)
+				assert.Equal(t, want, stored.TenantID)
+			})
+		}
+	}
+}
+
 func TestCreateProfileFromTemplate_CallerTenant_MCP(t *testing.T) {
 	for name, tt := range templateTenantCases {
 		t.Run(name, func(t *testing.T) {

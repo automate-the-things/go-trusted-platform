@@ -12,6 +12,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -159,6 +160,30 @@ func templateAuthorizer(pep permissionDecider, systemTenantID string) device.Ten
 		}
 		return nil
 	}
+}
+
+// templateStatusError is deviceStatusError for a template store: only a typed
+// miss is NotFound. A store that could not answer is Internal, also when its
+// message reads like a miss.
+func templateStatusError(err error) error {
+	st := deviceStatusError(err)
+	if status.Code(st) != codes.NotFound || device.IsProfileNotFound(err) {
+		return st
+	}
+	return status.Error(codes.Internal, err.Error())
+}
+
+// defaultTemplateTenant gives a new template that names no tenant the caller's
+// own. A caller without a tenant, such as the local operator, leaves it empty.
+func defaultTemplateTenant(ctx context.Context, template *entities.DeviceTemplate) {
+	if template.TenantID != "" {
+		return
+	}
+	caller, isToken, _ := tokenCaller(ctx)
+	if !isToken {
+		caller, _ = callerTenant(ctx)
+	}
+	template.TenantID = caller
 }
 
 // templateTenantAction is the action on the device resource a caller needs in

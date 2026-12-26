@@ -87,6 +87,20 @@ type permissionDecider interface {
 	Check(ctx context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error)
 }
 
+// callerSubject returns the caller the webservice middleware stored: its
+// platform token, else its IAM session. It is empty when there is neither.
+func callerSubject(ctx context.Context) iamsdk.CheckSubject {
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return iamsdk.CheckSubject{ID: authCtx.Subject, TenantID: authCtx.TenantID, Roles: authCtx.Roles}
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return iamsdk.CheckSubject{
+			ID: session.UserID(), TenantID: session.TenantID(), Roles: session.Roles(), Groups: session.Groups(),
+		}
+	}
+	return iamsdk.CheckSubject{}
+}
+
 // SessionTemplateCaller decides for the platform token or IAM session the
 // webservice middleware stored. A caller may act in its own tenant. Any other
 // tenant needs both systemTenantID, the platform's operating tenant, as the
@@ -95,14 +109,7 @@ type permissionDecider interface {
 // neither token nor session may act in no tenant.
 func SessionTemplateCaller(systemTenantID string, pep permissionDecider) device.TenantAuthorizer {
 	return func(ctx context.Context, tenantID string) error {
-		var subject iamsdk.CheckSubject
-		if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-			subject = iamsdk.CheckSubject{ID: authCtx.Subject, TenantID: authCtx.TenantID, Roles: authCtx.Roles}
-		} else if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
-			subject = iamsdk.CheckSubject{
-				ID: session.UserID(), TenantID: session.TenantID(), Roles: session.Roles(), Groups: session.Groups(),
-			}
-		}
+		subject := callerSubject(ctx)
 		forbidden := tenant.ErrTenantForbidden{Requested: tenantID}
 		if subject.TenantID == "" {
 			return forbidden
@@ -185,6 +192,10 @@ func (h *TemplateHandler) CreateTemplate(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		h.responseWriter.Error400(w, r, err)
 		return
+	}
+
+	if templateEntity.TenantID == "" {
+		templateEntity.TenantID = callerSubject(r.Context()).TenantID
 	}
 
 	if err := h.templateService.Save(r.Context(), templateEntity); err != nil {
@@ -348,6 +359,17 @@ func (h *TemplateHandler) FindTemplateByName(w http.ResponseWriter, r *http.Requ
 	h.responseWriter.Success200(w, r, h.templateToResponse(templateEntity))
 }
 
+// profileFromTemplateBody is a CreateProfileFromTemplateRequest as the handler
+// decodes it: it also reads the BMC settings the request type cannot carry, so
+// that they are refused and not dropped unsaid.
+type profileFromTemplateBody struct {
+	CreateProfileFromTemplateRequest
+	Overrides *struct {
+		ProfileRequest
+		BMC any `json:"bmc"`
+	} `json:"overrides"`
+}
+
 // CreateProfileFromTemplate handles POST /api/v1/device/templates/{id}/create-profile
 func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *http.Request) {
 	if h.templateService == nil {
@@ -368,19 +390,25 @@ func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *ht
 	// The body is optional, but one that does not decode is refused rather
 	// than silently creating the profile without the caller's overrides.
 	var overrides *entities.DeviceProfile
-	var req CreateProfileFromTemplateRequest
+	var req profileFromTemplateBody
 	if err := decodeJSONBody(r, &req); err != nil && !errors.Is(err, io.EOF) {
 		h.responseWriter.Error400(w, r, ErrInvalidRequestBody{Reason: err.Error()})
 		return
 	}
 	if req.Overrides != nil {
+		if req.Overrides.BMC != nil {
+			h.responseWriter.Error400(w, r, ErrInvalidRequestBody{
+				Reason: "overrides.bmc is not supported: the profile takes the BMC settings of its template",
+			})
+			return
+		}
 		// An EK certificate that does not parse can never match a presented
 		// one, so it is refused before anything is stored.
 		if err := entities.ValidateEKCertPEM(req.Overrides.EKCert); err != nil {
 			h.responseWriter.Error400(w, r, err)
 			return
 		}
-		overrides, err = profileRequestToEntity(req.Overrides)
+		overrides, err = profileRequestToEntity(&req.Overrides.ProfileRequest)
 		if err != nil {
 			h.responseWriter.Error400(w, r, err)
 			return

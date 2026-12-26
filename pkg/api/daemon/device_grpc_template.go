@@ -65,10 +65,11 @@ func (s *DeviceGRPCService) CreateTemplate(
 	if template.ID == 0 {
 		template.ID = device.NewID()
 	}
+	defaultTemplateTenant(ctx, template)
 
 	if err := s.templateService.Save(ctx, template); err != nil {
 		s.logger.Error("failed to create device template", "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	s.logger.Info("device template created", "id", template.ID, "name", template.Name)
@@ -96,7 +97,7 @@ func (s *DeviceGRPCService) GetTemplate(
 
 	template, err := s.templateService.Get(ctx, req.GetId())
 	if err != nil {
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	return &platformv1.DeviceTemplateGetResponse{Template: s.templateToPb(template)}, nil
@@ -114,7 +115,7 @@ func (s *DeviceGRPCService) ListTemplates(
 	result, err := s.templateService.Page(ctx, s.paginationToQuery(req.GetPagination()))
 	if err != nil {
 		s.logger.Error("failed to list device templates", "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	templates := make([]*platformv1.DeviceTemplate, 0, len(result.Entities))
@@ -153,7 +154,7 @@ func (s *DeviceGRPCService) UpdateTemplate(
 	template := s.pbToTemplate(req.GetTemplate())
 	if err := s.templateService.Update(ctx, template); err != nil {
 		s.logger.Error("failed to update device template", "id", template.ID, "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	s.logger.Info("device template updated", "id", template.ID)
@@ -182,12 +183,12 @@ func (s *DeviceGRPCService) DeleteTemplate(
 
 	template, err := s.templateService.Get(ctx, req.GetId())
 	if err != nil {
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	if err := s.templateService.Delete(ctx, template); err != nil {
 		s.logger.Error("failed to delete device template", "id", req.GetId(), "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	s.logger.Info("device template deleted", "id", req.GetId())
