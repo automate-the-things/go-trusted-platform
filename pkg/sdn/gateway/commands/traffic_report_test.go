@@ -173,7 +173,7 @@ func TestReporter_SendsTrafficCounters(t *testing.T) {
 			t.Errorf("telemetry traffic section = %+v, want one with a start ID", body.Traffic)
 			return
 		}
-		if err := totals.Add(body.GatewayID, body.Traffic); err != nil {
+		if err := totals.Add(body.GatewayID, gwstate.DefaultLinkRateMbps, body.Traffic); err != nil {
 			t.Errorf("Add: %v", err)
 		}
 	}))

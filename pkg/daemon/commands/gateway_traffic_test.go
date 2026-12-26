@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -56,16 +57,44 @@ func (trafficTenantClient) Get(_ context.Context, id string) (*iam.Tenant, error
 	return &iam.Tenant{ID: id, Name: id}, nil
 }
 
-// newTrafficControlPlane is a control plane with its traffic sink set up as
-// serve sets it up, and what the sink logs.
+// trafficPlacement lists listeners of tenant-a and tenant-b on edge-01, and
+// one of tenant-a on edge-02.
+const trafficPlacement = `
+gateway:
+  desired:
+    proxy:
+      listeners:
+        - {gateway: edge-01, id: edge-a, tenant: tenant-a}
+        - {gateway: edge-01, id: edge-b, tenant: tenant-b}
+        - {gateway: edge-02, id: edge-c, tenant: tenant-a}
+        - {gateway: edge-01, id: edge-x, tenant: tenant-x}
+`
+
+// newTrafficControlPlane is a control plane with trafficPlacement as its
+// desired configuration.
 func newTrafficControlPlane(t *testing.T) (*gatewayControlPlane, *bytes.Buffer) {
+	t.Helper()
+	return newPlacedTrafficControlPlane(t, trafficPlacement)
+}
+
+// newPlacedTrafficControlPlane is a control plane with its traffic sink set
+// up as serve sets it up, and what the sink logs. The clock of the totals
+// advances by an hour at every report.
+func newPlacedTrafficControlPlane(t *testing.T, config string) (*gatewayControlPlane, *bytes.Buffer) {
 	t.Helper()
 	tenants, err := newIAMOnlyTenantManager(trafficTenantClient{}, stubRoleClient{})
 	require.NoError(t, err)
-	gw := newGatewayControlPlaneForTest(t, "gateway: {}\n")
+	gw := newGatewayControlPlaneForTest(t, config)
 	logger, logged := bufferLogger()
 	initGatewayTraffic(logger, &app.App{PlatformDir: t.TempDir()}, gw, tenants)
 	require.NotNil(t, gw.Traffic)
+	store, ok := gw.Traffic.store.(*gwstate.TrafficFileStore)
+	require.True(t, ok)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store.Now = func() time.Time {
+		now = now.Add(time.Hour)
+		return now
+	}
 	return gw, logged
 }
 
@@ -110,8 +139,9 @@ func daemonTrafficRouter(t *testing.T, gw *gatewayControlPlane) http.Handler {
 func TestTraffic_UnknownTenantRefused(t *testing.T) {
 	gw, logged := newTrafficControlPlane(t)
 	router := daemonTrafficRouter(t, gw)
-	unitPort := gatewayTraffic("tenant-a", "web", 9, 9)
+	unitPort := gatewayTraffic("tenant-b", "web", 9, 9)
 	unitPort.Point.Kind = sdkmetering.PointUnitPort
+	postTraffic(t, router)
 
 	postTraffic(t, router,
 		gatewayTraffic("tenant-x", "edge-a", 1, 1), gatewayTraffic("tenant-x", "edge-b", 1, 1),
@@ -124,12 +154,16 @@ func TestTraffic_UnknownTenantRefused(t *testing.T) {
 }
 
 func TestTraffic_OversizedReportDropped(t *testing.T) {
-	gw, logged := newTrafficControlPlane(t)
 	counters := make([]sdkmetering.TrafficCounters, 0, maxTrafficEntries+1)
+	var placement strings.Builder
+	placement.WriteString("gateway:\n  desired:\n    proxy:\n      listeners:\n")
 	for i := range maxTrafficEntries + 1 {
 		counters = append(counters, gatewayTraffic("tenant-a", fmt.Sprintf("edge-%04d", i), 1, 1))
+		fmt.Fprintf(&placement, "        - {gateway: edge-01, id: edge-%04d, tenant: tenant-a}\n", i)
 	}
+	gw, logged := newPlacedTrafficControlPlane(t, placement.String())
 	router := daemonTrafficRouter(t, gw)
+	postTraffic(t, router)
 
 	postTraffic(t, router, counters...)
 	assert.Empty(t, trafficTotals(t, gw))
@@ -144,15 +178,108 @@ func TestTraffic_OversizedReportDropped(t *testing.T) {
 func TestTraffic_StoreErrorKeepsTelemetry(t *testing.T) {
 	gw, logged := newTrafficControlPlane(t)
 	router := daemonTrafficRouter(t, gw)
-	require.NoError(t, gw.Traffic.store.Add("edge-01", &gwstate.TrafficReport{
-		StartID:  "run-0",
-		Counters: []sdkmetering.TrafficCounters{gatewayTraffic("tenant-a", "edge-a", math.MaxUint64, 0)},
-	}))
+	for range 2 {
+		require.NoError(t, gw.Traffic.store.Add("edge-01", math.MaxUint64, &gwstate.TrafficReport{
+			StartID:  "run-0",
+			Counters: []sdkmetering.TrafficCounters{gatewayTraffic("tenant-a", "edge-a", math.MaxUint64, 0)},
+		}))
+	}
 
 	postTraffic(t, router, gatewayTraffic("tenant-a", "edge-a", 1, 1))
 	assert.Contains(t, logged.String(), "not fully counted")
 	_, err := gw.Store.Get("edge-01")
 	assert.NoError(t, err)
+}
+
+// TestTraffic_CountsConfiguredListenersOnly: an entry counts when the desired
+// configuration of the reporting gateway lists its listener with its tenant.
+func TestTraffic_CountsConfiguredListenersOnly(t *testing.T) {
+	onNode := func(node string) sdkmetering.TrafficCounters {
+		entry := gatewayTraffic("tenant-a", "edge-a", 1, 1)
+		entry.Point.Node = node
+		return entry
+	}
+	for name, tc := range map[string]struct {
+		entry   sdkmetering.TrafficCounters
+		counted bool
+	}{
+		"configured":                      {gatewayTraffic("tenant-a", "edge-a", 1, 1), true},
+		"tenant without a listener here":  {gatewayTraffic("tenant-c", "edge-a", 1, 1), false},
+		"listener of another gateway":     {gatewayTraffic("tenant-a", "edge-c", 1, 1), false},
+		"listener that is not configured": {gatewayTraffic("tenant-a", "edge-z", 1, 1), false},
+		"listener of another tenant":      {gatewayTraffic("tenant-a", "edge-b", 1, 1), false},
+		"tenant that does not exist":      {gatewayTraffic("tenant-x", "edge-x", 1, 1), false},
+		"point on another node":           {onNode("edge-02"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw, logged := newTrafficControlPlane(t)
+			router := daemonTrafficRouter(t, gw)
+			other := gatewayTraffic("tenant-b", "edge-b", 10, 20)
+			postTraffic(t, router)
+			postTraffic(t, router, tc.entry, other)
+
+			if tc.counted {
+				assert.Equal(t, []sdkmetering.TrafficCounters{tc.entry, other}, trafficTotals(t, gw))
+				assert.Zero(t, gw.Traffic.RefusedReports("edge-01"))
+				assert.Empty(t, logged.String())
+				return
+			}
+			assert.Equal(t, []sdkmetering.TrafficCounters{other}, trafficTotals(t, gw))
+			assert.Equal(t, uint64(1), gw.Traffic.RefusedReports("edge-01"))
+			assert.Zero(t, gw.Traffic.RefusedReports("edge-02"))
+			assert.Equal(t, 1, strings.Count(logged.String(), "\n"), logged.String())
+		})
+	}
+}
+
+// TestTraffic_OneEntryDropsItsTenant: a tenant with one entry that is not
+// configured has no entry counted from that report.
+func TestTraffic_OneEntryDropsItsTenant(t *testing.T) {
+	gw, _ := newTrafficControlPlane(t)
+	router := daemonTrafficRouter(t, gw)
+	postTraffic(t, router)
+	postTraffic(t, router, gatewayTraffic("tenant-a", "edge-a", 1, 1), gatewayTraffic("tenant-a", "edge-z", 1, 1))
+	assert.Empty(t, trafficTotals(t, gw))
+	assert.Equal(t, uint64(1), gw.Traffic.RefusedReports("edge-01"))
+}
+
+// TestTraffic_LinkRateFromTheSection: the bound follows link-rate-mbps.
+func TestTraffic_LinkRateFromTheSection(t *testing.T) {
+	const hourAtOneMbps = 3600 * 125_000
+	gw, _ := newPlacedTrafficControlPlane(t, strings.Replace(trafficPlacement, "      listeners:", "      link-rate-mbps: 1\n      listeners:", 1))
+	router := daemonTrafficRouter(t, gw)
+	postTraffic(t, router)
+	postTraffic(t, router, gatewayTraffic("tenant-a", "edge-a", hourAtOneMbps+1, 0))
+	assert.Empty(t, trafficTotals(t, gw))
+	assert.Equal(t, uint64(1), gw.Traffic.RefusedReports("edge-01"))
+
+	full := gatewayTraffic("tenant-a", "edge-a", 2*hourAtOneMbps, 0)
+	postTraffic(t, router, full)
+	assert.Equal(t, []sdkmetering.TrafficCounters{full}, trafficTotals(t, gw))
+}
+
+// TestTraffic_NothingCountsWithoutPlacement: the snapshot of such a report is
+// stored all the same.
+func TestTraffic_NothingCountsWithoutPlacement(t *testing.T) {
+	for name, config := range map[string]string{
+		"no section":            "gateway: {}\n",
+		"none for this gateway": "gateway:\n  desired:\n    proxy:\n      listeners:\n        - {gateway: edge-02, id: edge-a, tenant: tenant-a}\n",
+		"not decodable":         "gateway:\n  desired:\n    proxy: nope\n",
+		"not valid":             "gateway:\n  desired:\n    proxy:\n      listeners:\n        - {gateway: edge-01, id: edge-a}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw, logged := newPlacedTrafficControlPlane(t, config)
+			router := daemonTrafficRouter(t, gw)
+			for range 2 {
+				postTraffic(t, router, gatewayTraffic("tenant-a", "edge-a", 1, 1))
+			}
+			assert.Empty(t, trafficTotals(t, gw))
+			assert.Equal(t, uint64(2), gw.Traffic.RefusedReports("edge-01"))
+			assert.Contains(t, logged.String(), "gateway traffic report dropped")
+			_, err := gw.Store.Get("edge-01")
+			assert.NoError(t, err)
+		})
+	}
 }
 
 func TestTraffic_NoTenantManagerNoSink(t *testing.T) {
@@ -215,6 +342,7 @@ func webserviceTrafficRouter(t *testing.T, gw *gatewayControlPlane) http.Handler
 func TestTraffic_WiredInBothRouters(t *testing.T) {
 	gw, _ := newTrafficControlPlane(t)
 
+	postTraffic(t, daemonTrafficRouter(t, gw))
 	postTraffic(t, daemonTrafficRouter(t, gw), gatewayTraffic("tenant-a", "edge-a", 10, 20))
 	require.Equal(t, []sdkmetering.TrafficCounters{gatewayTraffic("tenant-a", "edge-a", 10, 20)}, trafficTotals(t, gw))
 

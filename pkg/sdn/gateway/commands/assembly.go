@@ -294,6 +294,7 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	if gwCfg.ID == "" {
 		gwCfg.ID = defaultGatewayID
 	}
+	gwCfg.ProxyListeners = proxyListenerTenants(cfg.Proxy)
 
 	// The OVS runtime is assembled only when a datapath service needs it;
 	// a proxy-only gatewayd never dials OVSDB even with an sdn: section
@@ -393,6 +394,20 @@ func BuildGateway(ctx context.Context, cfg *ServeConfig, logger *slog.Logger) (*
 	}
 	assembled = true
 	return gw, nil
+}
+
+// proxyListenerTenants maps each listener of an enabled proxy section to its
+// tenant. It holds in the supervising process too, where the proxy itself
+// runs in a child.
+func proxyListenerTenants(cfg *proxysvc.Config) map[string]string {
+	if cfg == nil || !cfg.Enabled {
+		return nil
+	}
+	tenants := make(map[string]string, len(cfg.Listeners))
+	for _, l := range cfg.Listeners {
+		tenants[l.ID] = l.Tenant
+	}
+	return tenants
 }
 
 // BuildProxyHandler composes the pkg/proxy engine and its trusted-computing
