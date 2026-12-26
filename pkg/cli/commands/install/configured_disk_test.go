@@ -119,3 +119,26 @@ func TestConfiguredDisk_UnreadableConfigFails(t *testing.T) {
 		})
 	}
 }
+
+// A command substitution drops trailing newlines and NULs, so the autoinstall
+// would take such a device for another one, or for none and scan.
+func TestConfiguredDisk_ControlCharacterInTheDeviceFails(t *testing.T) {
+	for name, tt := range map[string]struct{ config, device string }{
+		"newline only":     {`disk: {device: "\n"}`, "\n"},
+		"newlines only":    {`disk: {device: "\n\n"}`, "\n\n"},
+		"trailing newline": {"disk:\n  device: |\n    /dev/sdb\n", "/dev/sdb\n"},
+		"inner newline":    {`disk: {device: "/dev/sda\n/dev/sdb"}`, "/dev/sda\n/dev/sdb"},
+		"NUL only":         {`disk: {device: "\0"}`, "\x00"},
+		"inner NUL":        {`disk: {device: "/dev/sd\0b"}`, "/dev/sd\x00b"},
+		"carriage return":  {`disk: {device: "/dev/sdb\r"}`, "/dev/sdb\r"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := queryConfiguredDisk(writeInstallerConfig(t, tt.config))
+
+			var target ErrInvalidDiskDevice
+			require.ErrorAs(t, err, &target)
+			assert.Equal(t, tt.device, target.Device)
+			assert.Empty(t, out)
+		})
+	}
+}
