@@ -299,13 +299,13 @@ func TestCompile_NeighbourResolution(t *testing.T) {
 	flows := mustCompile(t, zoneflows.TerminalNormal, rule)
 	assert.Equal(t, []string{
 		from + "arp,arp_spa=192.0.2.5,arp_sha=02:00:00:00:00:05 -> goto_table:6",
-		from + "icmp6,icmpv6_type=135,ipv6_src=2001:db8::5 -> goto_table:6",
-		from + "icmp6,icmpv6_type=136,ipv6_src=2001:db8::5,nd_target=2001:db8::5 -> goto_table:6",
+		from + "icmp6,icmpv6_type=135,icmpv6_code=0,ipv6_src=2001:db8::5 -> goto_table:6",
+		from + "icmp6,icmpv6_type=136,icmpv6_code=0,ipv6_src=2001:db8::5,nd_target=2001:db8::5 -> goto_table:6",
 	}, neighbours(flows, TableEgress))
 	assert.Equal(t, []string{
 		to + "arp,arp_tpa=192.0.2.5 -> " + again,
-		to + "icmp6,icmpv6_type=135,ipv6_dst=2001:db8::5,nd_target=2001:db8::5 -> " + again,
-		to + "icmp6,icmpv6_type=136,ipv6_dst=2001:db8::5 -> " + again,
+		to + "icmp6,icmpv6_type=135,icmpv6_code=0,ipv6_dst=2001:db8::5,nd_target=2001:db8::5 -> " + again,
+		to + "icmp6,icmpv6_type=136,icmpv6_code=0,ipv6_dst=2001:db8::5 -> " + again,
 	}, neighbours(flows, TableIngress))
 	assert.Greater(t, prioNeigh, prioPin)
 	assert.Greater(t, prioSelf, prioNeigh)
