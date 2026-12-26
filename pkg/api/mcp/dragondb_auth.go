@@ -251,13 +251,13 @@ func (a *QuicBaaSAuthAdapter) CheckPermission(ctx context.Context, token string,
 		}
 	}
 
-	// Build the PEP check request using SDK types
+	// Build the PEP check request using SDK types. The subject names no
+	// groups: IAM decides on roles, on every transport.
 	checkReq := &iam.CheckRequest{
 		Subject: iam.CheckSubject{
 			ID:       result.UserID,
 			TenantID: tenantID,
 			Roles:    result.Roles,
-			Groups:   result.Groups,
 		},
 		Action:   action,
 		Resource: resource,

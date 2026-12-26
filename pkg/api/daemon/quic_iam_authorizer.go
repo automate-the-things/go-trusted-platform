@@ -360,7 +360,8 @@ func (a *iamTokenAuthorizer) CheckPermission(ctx context.Context, token, resourc
 // principal without a subject or tenant is denied, and a PEP that cannot
 // answer fails the check closed. The principal's tenant goes to the PEP both
 // as the subject's tenant and as the request's TenantID, the tenant context
-// docs/SPEC.md requires (PR #2082 Codex round 3).
+// docs/SPEC.md requires (PR #2082 Codex round 3). The subject names no
+// groups: IAM decides on roles and attributes, on every transport.
 func checkPrincipalPermission(ctx context.Context, pep quicbaassdk.IAMPEPClient, principal *tokenPrincipal, resource, action string) (bool, error) {
 	if strings.TrimSpace(resource) == "" || strings.TrimSpace(action) == "" {
 		return false, ErrEmptyPermission{Resource: resource, Action: action}
@@ -380,7 +381,6 @@ func checkPrincipalPermission(ctx context.Context, pep quicbaassdk.IAMPEPClient,
 			ID:         principal.Subject,
 			TenantID:   principal.TenantID,
 			Roles:      principal.Roles,
-			Groups:     principal.Groups,
 			Attributes: principal.Attributes,
 		},
 		TenantID: principal.TenantID,
