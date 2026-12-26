@@ -171,6 +171,7 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 		assert.Equal(t, "docs-v2", got.GetApp().GetName(), "the update is stored")
 		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "the updated prefix is stored")
 	}
+	beforeRotate := got.GetApp()
 
 	// The SDK is this row's upstream boundary (docs/SPEC.md), and the pinned
 	// SDK exposes no client-credentials authentication: the stored hash and
@@ -190,6 +191,16 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	require.NoError(t, err, "get after rotate")
 	assert.Equal(t, clientID, got.GetApp().GetClientId(), "rotation keeps the client ID")
 	assert.Empty(t, got.GetApp().GetClientSecret(), "a read after rotation never answers the secret")
+	// Rotation replaces the secret alone: the registration is kept.
+	assert.Equal(t, beforeRotate.GetName(), got.GetApp().GetName(), "rotation keeps the name")
+	assert.Equal(t, []string{"https://docs.example.com/callback"}, got.GetApp().GetRedirectUris(), "rotation keeps the registered redirect URIs")
+	if pinned {
+		// The pinned SDK drops the grant types at register, as it drops the
+		// prefix: the ones the store held before rotation are kept.
+		assert.Equal(t, beforeRotate.GetGrantTypes(), got.GetApp().GetGrantTypes(), "rotation keeps the stored grant types")
+	} else {
+		assert.Equal(t, []string{"authorization_code"}, got.GetApp().GetGrantTypes(), "rotation keeps the registered grant types")
+	}
 
 	// Another tenant's application: tenant-a's session is refused on every
 	// verb and the application is left as it was.
