@@ -72,10 +72,3 @@ func isStoredPolicyRefusal(err error) bool {
 	}
 	return errors.As(err, &refusal)
 }
-
-// Causes of ErrStoredPoliciesUnreadable that no backend call returns.
-var (
-	errStoredPolicyServiceMissing  = errors.New("the IAM service does not provide it")
-	errStoredPolicyDocumentMissing = errors.New("the IAM service returned the policy without its document")
-	errStoredPolicyCursor          = errors.New("the IAM service reported more entries without a new cursor")
-)
