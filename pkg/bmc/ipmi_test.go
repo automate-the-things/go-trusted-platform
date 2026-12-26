@@ -578,45 +578,74 @@ func TestConvertSensorReading(t *testing.T) {
 func TestSensorStatus(t *testing.T) {
 	t.Run("valid reading ok", func(t *testing.T) {
 		r := &sensorReadingResponse{RawReading: 42, EventStatus: 0xC0}
-		if got := sensorStatus(r); got != "ok" {
+		if got := sensorStatus(r, eventTypeThreshold); got != "ok" {
 			t.Errorf("sensorStatus = %q, want %q", got, "ok")
 		}
 	})
 
 	t.Run("event messages disabled", func(t *testing.T) {
 		r := &sensorReadingResponse{RawReading: 42, EventStatus: 0x40}
-		if got := sensorStatus(r); got != "ok" {
+		if got := sensorStatus(r, eventTypeThreshold); got != "ok" {
 			t.Errorf("sensorStatus = %q, want %q", got, "ok")
 		}
 	})
 
 	t.Run("invalid reading", func(t *testing.T) {
 		r := &sensorReadingResponse{RawReading: 0, EventStatus: 0xE0}
-		if got := sensorStatus(r); got != "unknown" {
+		if got := sensorStatus(r, eventTypeThreshold); got != "unknown" {
 			t.Errorf("sensorStatus = %q, want %q", got, "unknown")
 		}
 	})
 
 	t.Run("scanning disabled", func(t *testing.T) {
 		r := &sensorReadingResponse{RawReading: 0, EventStatus: 0x80}
-		if got := sensorStatus(r); got != "unknown" {
+		if got := sensorStatus(r, eventTypeThreshold); got != "unknown" {
 			t.Errorf("sensorStatus = %q, want %q", got, "unknown")
 		}
 	})
 
 	t.Run("upper critical threshold", func(t *testing.T) {
-		r := &sensorReadingResponse{RawReading: 90, EventStatus: 0xC0, ThresholdHigh: 0x10}
-		if got := sensorStatus(r); got != "critical" {
+		r := &sensorReadingResponse{RawReading: 90, EventStatus: 0xC0, ThresholdLow: 0x10}
+		if got := sensorStatus(r, eventTypeThreshold); got != "critical" {
 			t.Errorf("sensorStatus = %q, want %q", got, "critical")
 		}
 	})
 
 	t.Run("lower non-critical warning", func(t *testing.T) {
 		r := &sensorReadingResponse{RawReading: 10, EventStatus: 0xC0, ThresholdLow: 0x01}
-		if got := sensorStatus(r); got != "warning" {
+		if got := sensorStatus(r, eventTypeThreshold); got != "warning" {
 			t.Errorf("sensorStatus = %q, want %q", got, "warning")
 		}
 	})
+}
+
+func TestSensorStatus_AssertionBytesByEventType(t *testing.T) {
+	tests := []struct {
+		name      string
+		eventType uint8
+		low       uint8
+		high      uint8
+		want      string
+	}{
+		{"lower non-critical", eventTypeThreshold, 0x01, 0x00, "warning"},
+		{"lower critical", eventTypeThreshold, 0x02, 0x00, "critical"},
+		{"lower non-recoverable", eventTypeThreshold, 0x04, 0x00, "critical"},
+		{"upper non-critical", eventTypeThreshold, 0x08, 0x00, "warning"},
+		{"upper critical", eventTypeThreshold, 0x10, 0x00, "critical"},
+		{"upper non-recoverable", eventTypeThreshold, 0x20, 0x00, "critical"},
+		{"reserved bits of the first byte", eventTypeThreshold, 0xC0, 0x00, "ok"},
+		{"second byte of a threshold sensor", eventTypeThreshold, 0x00, 0x3F, "ok"},
+		{"generic discrete", 0x03, 0x3F, 0x3F, "ok"},
+		{"sensor-specific discrete", 0x6F, 0x3F, 0x3F, "ok"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &sensorReadingResponse{EventStatus: 0xC0, ThresholdLow: tt.low, ThresholdHigh: tt.high}
+			if got := sensorStatus(r, tt.eventType); got != tt.want {
+				t.Errorf("sensorStatus = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }
 
 // --- Sensor Unit String Tests ---
