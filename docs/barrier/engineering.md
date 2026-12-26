@@ -73,8 +73,9 @@ defaults sealed and not initialized, which say nothing about the barrier.
   empty `InitializedAt`, which is how the gate tells "uninitialized" from
   "sealed".
 - `Initialize`, `InitializeShamir`, `Unseal` and a completing `UnsealWithShare`
-  mark the barrier initialized and unsealed and open the ready generation. `Seal` marks it
-  sealed and starts a new generation, so `WaitReady` blocks again.
+  mark the barrier initialized and unsealed and open the ready generation.
+  `Seal` marks it sealed and starts a new generation, so `WaitReady` blocks
+  again.
 - `UnsealWithShare` that does not meet the threshold sets `unsealing` when the
   upstream reports at least one submitted share. `Seal`, a completing share and
   an unsealed `SyncStatus` clear it. `IsUnsealing` is true only while the
@@ -178,7 +179,9 @@ package variable that points at `runInitOnlyMode` and that tests replace.
 1. Returns `ErrBarrierGateRequiresApp` for a nil app.
 2. Builds the state provider, which reports `uninitialized`, `sealed`,
    `unsealing` or `unsealed` from the manager's `IsInitialized`, `IsUnsealing`
-   and `IsSealed`. The services hold the manager through `gateBarrier`, the
+   and `IsSealed`. While `StateError` is set it calls `SyncStatus` first and
+   returns the error when that read fails, never one of the four states. The
+   services hold the manager through `gateBarrier`, the
    narrow interface they drive. An app with no manager yields a nil
    `gateBarrier`, never a nil `*Manager` inside a non-nil interface.
 3. Wires the init service only when the app has a quicbaas SDK client, and the
@@ -188,10 +191,26 @@ package variable that points at `runInitOnlyMode` and that tests replace.
    `127.0.0.1:9446`.
 5. Calls `waitForUnseal`, then stops the server whatever the outcome.
 
-`waitForUnseal` returns at once when the app has no manager, or when the barrier
-is already initialized and unsealed. Otherwise it selects over context
-cancellation, the manager's `WaitReady` and a one-second ticker that calls
-`SyncStatus`. A `SyncStatus` error is logged at debug level and retried.
+`waitForUnseal` returns at once when the app has no manager, or when the manager
+knows that the barrier is initialized and unsealed. Otherwise it selects over
+context cancellation, the manager's `WaitReady` and a one-second ticker that
+calls `SyncStatus`. A failed `SyncStatus` is retried on the next tick. An unknown
+state never releases the gate, whatever the cached flags or the ready signal say.
+
+### When the state cannot be read
+
+While the state is unknown and reading it again fails, `/healthz`, `/init` and
+`/unseal` answer `503` with `ErrPlatformStateUnavailable` as the `error` and no
+`state` field, and call no service. The reply omits the read error; the log has
+it. The next read that succeeds ends this without a restart.
+
+The state provider and `waitForUnseal` each log their own failed reads
+(`stateReadFailures`): the first one, and each change of the error, as a
+warning; repeats of the same error at debug level. A read that succeeds starts
+this over.
+
+An init or an unseal that succeeded keeps its `200` when a later read fails, and
+reports the state the operation left in the manager's flags.
 
 ### `InitOnlyServer`
 
@@ -330,14 +349,16 @@ the quicbaas SDK does not re-export the qrdb seal sentinels — and come out as
 `ErrSealed`, `ErrNotSealed`, `ErrNilSDKClient`, `ErrNilConfig`, `ErrNilContext`,
 `ErrEmptySecret`, `ErrEmptyShare`, `ErrInvalidThreshold`,
 `ErrCeremonyNotSupported`, `ErrEmptyUsername`, `ErrEmptyNonce`,
-`ErrEmptySignature`, `ErrEmptyCSR`. Upstream failures are wrapped in `*ManagerError{Op, Err}`,
-which unwraps. `barrier.Code` classifies them for every transport
-([§5](#5-barriergrpcservice)); `ErrEmptyCSR` has no entry of its own and is
+`ErrEmptySignature`, `ErrEmptyCSR`, `ErrStateNotRead`, `ErrNoStatus`. Upstream
+failures are wrapped in `*ManagerError{Op, Err}`, which unwraps. `barrier.Code`
+classifies them for every transport ([§5](#5-barriergrpcservice)); `ErrEmptyCSR`,
+`ErrStateNotRead` and `ErrNoStatus` have no entry of their own and are
 `Internal`.
 
 The gate's REST handlers use `ErrInitNotPermitted{Current}`,
 `ErrUnsealNotPermitted{Current}`, `ErrBarrierInitServiceUnavailable{}`,
-`ErrBarrierUnsealServiceUnavailable{}`, `ErrInitRateLimited`,
+`ErrBarrierUnsealServiceUnavailable{}`, `ErrPlatformStateUnavailable{}`,
+`ErrInitRateLimited`,
 `ErrInitAlreadyIssued`, `ErrInitInvalidRequest{Err}` and
 `ErrInitBarrierConflict{Err}`. The gate itself adds
 `ErrBarrierGateRequiresApp`,
