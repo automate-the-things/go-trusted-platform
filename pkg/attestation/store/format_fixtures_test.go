@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -162,33 +163,23 @@ func futureHostManifest(t *testing.T) []byte {
 }
 
 // seedDAOManifest stores data as the manifest record of id in ds without
-// PutManifest's checks: a document that decodes is saved as an
-// AttestationManifestEntity, one that does not is put raw.
+// PutManifest's checks. The record's envelope is written out here and holds
+// data byte for byte: today's serializer never touches it, so the reader
+// sees what the release that wrote the manifest stored.
 func seedDAOManifest(t *testing.T, ds *DAOStore, id string, data []byte) {
 	t.Helper()
-	var m manifest.HostManifest
-	if err := json.Unmarshal(data, &m); err == nil {
-		err := ds.manifests.Save(context.Background(), &AttestationManifestEntity{
-			ID:         attestationEntityID(id),
-			ManifestID: id,
-			HostID:     m.HostID,
-			At:         m.Timestamp,
-			Manifest:   &m,
-		})
-		if err != nil {
-			t.Fatalf("DAOStore seed: %v", err)
-		}
-		return
+	// The envelope copies the manifest's host and time; data that is not an
+	// object has neither.
+	var copied struct {
+		HostID    json.RawMessage
+		Timestamp json.RawMessage
 	}
-	raw, err := json.Marshal(map[string]any{
-		"id":          attestationEntityID(id),
-		"manifest_id": id,
-		"manifest":    json.RawMessage(data),
-	})
-	if err != nil {
-		t.Fatalf("encode record: %v", err)
+	envelope := fmt.Appendf(nil, `{"id":%d,"manifest_id":%q`, attestationEntityID(id), id)
+	if err := json.Unmarshal(data, &copied); err == nil {
+		envelope = fmt.Appendf(envelope, `,"host_id":%s,"at":%s`, copied.HostID, copied.Timestamp)
 	}
-	err = ds.storage.Put(context.Background(), ds.manifests.EntityType(), attestationEntityID(id), raw, ds.manifests.ShardID())
+	envelope = fmt.Appendf(envelope, `,"manifest":%s}`, data)
+	err := ds.storage.Put(context.Background(), ds.manifests.EntityType(), attestationEntityID(id), envelope, ds.manifests.ShardID())
 	if err != nil {
 		t.Fatalf("DAOStore seed: %v", err)
 	}
@@ -206,6 +197,31 @@ func fixtureStores(t *testing.T, data []byte) map[string]Store {
 	ds := newDAOTestStore(t, newDAOTestMock(t))
 	seedDAOManifest(t, ds, hostManifestFixtureID, data)
 	return map[string]Store{"file": fs, "dao": ds}
+}
+
+// TestSeedDAOManifest_KeepsTheStoredBytes: the record the DAO reader is
+// tested on holds the released fixture as stored, and a field today's
+// HostManifest does not have survives in it.
+func TestSeedDAOManifest_KeepsTheStoredBytes(t *testing.T) {
+	docs := map[string][]byte{
+		"unknown field": withHostManifestFields(t, readHostManifestFixture(t, manifest.HostManifestVersion), map[string]any{"RetiredField": "kept"}),
+	}
+	for _, version := range releasedHostManifestVersions(t) {
+		docs[version] = readHostManifestFixture(t, version)
+	}
+	for name, data := range docs {
+		t.Run(name, func(t *testing.T) {
+			ds := newDAOTestStore(t, newDAOTestMock(t))
+			seedDAOManifest(t, ds, hostManifestFixtureID, data)
+			_, head, err := ds.lookupManifest(hostManifestFixtureID)
+			if err != nil {
+				t.Fatalf("lookupManifest: %v", err)
+			}
+			if !bytes.Equal(head.Manifest, bytes.TrimSpace(data)) {
+				t.Fatalf("the seeded record holds %s\nwant the fixture %s", head.Manifest, data)
+			}
+		})
+	}
 }
 
 func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {

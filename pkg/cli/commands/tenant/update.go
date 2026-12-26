@@ -89,7 +89,7 @@ func runTenantUpdate(flags *cli.CommonFlags, tenantName string, opts *updateTena
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("update", tenantName, err)
 	}
 
 	tenantID := t.ID

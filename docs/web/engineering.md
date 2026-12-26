@@ -41,7 +41,7 @@ it builds with the tag (§8.1).
 `service_registry.go`, `capabilities.go`, `keycache.go`, `attestation_capture.go`,
 `router/` (per-group routers), `middleware/` (`adapter.go`, `cors.go`,
 `mtls.go`, `iam/`, `tenant/`), `jwt/`, `response/`, `rest/<service>/`, `device/`, `bmc/`,
-`invitation/`, `login/`, `webauthn/`, `adminclaim/`, `system/`.
+`login/`, `webauthn/`, `adminclaim/`, `system/`.
 
 ## 2. Exported surface
 

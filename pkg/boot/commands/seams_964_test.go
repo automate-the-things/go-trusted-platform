@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
 	bootconfig "github.com/jeremyhahn/go-trusted-platform/pkg/boot/config"
 	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -192,6 +193,79 @@ func TestCreateManager_Seams(t *testing.T) {
 		assert.Equal(t, "failed to create initrd manager", wrapped.Msg)
 		assert.Equal(t, 1, tpm.closed)
 	})
+}
+
+// failingTPM makes every TPM open fail at once and counts the opens.
+func failingTPM(t *testing.T) *int {
+	t.Helper()
+	calls := 0
+	setFlag(t, &tpmOpenDelay, 0)
+	setFlag(t, &newTPM2, func(*xkmssdk.TPMParams) (xkmssdk.TrustedPlatformModule, error) {
+		calls++
+		return nil, &seamError{op: "open TPM"}
+	})
+	return &calls
+}
+
+// fakeFIDO2 is the FIDO2 handler a recovery without a TPM still opens.
+type fakeFIDO2 struct{ fido2.Handler }
+
+func (fakeFIDO2) Close() error { return nil }
+
+func TestCreateManager_FailedTPM(t *testing.T) {
+	t.Run("boot fails", func(t *testing.T) {
+		withHostSeams(t)
+		writeTestFile(t, pcrBanksConfigPath, testPCRBanks)
+		calls := failingTPM(t)
+
+		manager, err := CreateManager(context.Background(), logging.DefaultLogger(), validInitrdConfig(t, platforminitrd.ModeBoot), "/dev/fake-tpm")
+		assert.Nil(t, manager)
+		var cause *seamError
+		require.ErrorAs(t, err, &cause)
+		assert.Equal(t, tpmOpenAttempts, *calls)
+	})
+
+	t.Run("a canceled recovery stops", func(t *testing.T) {
+		withHostSeams(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		manager, err := CreateManager(ctx, logging.DefaultLogger(), validInitrdConfig(t, platforminitrd.ModeRecovery), "/dev/fake-tpm")
+		assert.Nil(t, manager)
+		assert.Error(t, err)
+	})
+
+	for name, configured := range map[string]bool{
+		"recovery reaches its unlock methods when the TPM does not open":  true,
+		"recovery reaches its unlock methods without a TPM configuration": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			withHostSeams(t)
+			calls := failingTPM(t)
+			wantCalls := 0
+			if configured {
+				writeTestFile(t, pcrBanksConfigPath, testPCRBanks)
+				wantCalls = tpmOpenAttempts
+			}
+			setFlag(t, &newBootFIDO2Handler, func() (fido2.Handler, error) { return fakeFIDO2{}, nil })
+			config := validInitrdConfig(t, platforminitrd.ModeRecovery)
+			config.FallbackMethods = []storageluks.UnlockMethod{storageluks.UnlockFIDO2, storageluks.UnlockPassword}
+
+			manager, err := CreateManager(context.Background(), logging.DefaultLogger(), config, "/dev/fake-tpm")
+			require.NoError(t, err)
+			assert.Equal(t, wantCalls, *calls)
+
+			// Recovery starts: the menu opens, and its exit is chosen.
+			stdin := filepath.Join(t.TempDir(), "stdin")
+			writeTestFile(t, stdin, "0\n")
+			in, err := os.Open(stdin)
+			require.NoError(t, err)
+			defer in.Close()
+			setFlag(t, &os.Stdin, in)
+			require.NoError(t, manager.InteractiveRecovery(context.Background()))
+			require.NoError(t, manager.Close())
+		})
+	}
 }
 
 func TestLoadSealPCRsFromConfig_Seams(t *testing.T) {

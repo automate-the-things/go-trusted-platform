@@ -312,7 +312,9 @@ func (s *TenantUserService) RegisterNewUser(
 		s.logger.Error(err, "failed to save user, rolling back tenant creation",
 			"tenant_id", tenantID,
 		)
-		s.rollbackTenant(ctx, tenantID)
+		rbCtx, cancel := rollbackContext(ctx)
+		defer cancel()
+		s.rollbackTenant(rbCtx, tenantID)
 		return nil, ErrUserSaveFailed{Cause: err}
 	}
 
@@ -328,12 +330,14 @@ func (s *TenantUserService) RegisterNewUser(
 				"email", user.Email,
 				"tenant_id", tenantID,
 			)
-			if delErr := s.userService.Delete(ctx, user.ID); delErr != nil {
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			if delErr := s.userService.Delete(rbCtx, user.ID); delErr != nil {
 				s.logger.Error(delErr, "failed to delete user after IAM mirror failure",
 					"user_id", user.ID,
 				)
 			}
-			s.rollbackTenant(ctx, tenantID)
+			s.rollbackTenant(rbCtx, tenantID)
 			return nil, ErrIAMMirrorFailed{Email: user.Email, TenantID: tenantID, Cause: err}
 		}
 	}
@@ -453,8 +457,7 @@ func (s *TenantUserService) RegisterInvitedUser(
 	// Get invitation by token
 	invitation, err := s.invitationService.GetByToken(ctx, invitationToken)
 	if err != nil {
-		s.logger.Debug("invitation not found", "token", invitationToken)
-		return nil, ErrInvitationNotFound{Token: invitationToken}
+		return nil, err
 	}
 
 	// Verify email matches invitation

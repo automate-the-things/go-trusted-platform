@@ -14,6 +14,7 @@
 package qemu
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -55,6 +56,21 @@ func (vm *VM) StartIncoming(ctx context.Context, tlsCredsDir string) (credsID st
 		return "", &SentinelCauseError{Sentinel: ErrDiskNotFound, Cause: &MessageError{Msg: vm.config.DiskPath}}
 	}
 
+	// Sockets live in a short per-run directory, as for Start; it is released
+	// on every path that does not leave QEMU running.
+	if dirErr := vm.createRuntimeDir(); dirErr != nil {
+		return "", dirErr
+	}
+	started := false
+	defer func() {
+		if !started {
+			vm.releaseRuntimeDir()
+		}
+	}()
+	if pathErr := vm.config.validateSocketPaths(); pathErr != nil {
+		return "", pathErr
+	}
+
 	// Clean up any stale QMP socket from a previous run.
 	qmpSocketPath := vm.config.GetQMPSocketPath()
 	if rmErr := os.Remove(qmpSocketPath); rmErr != nil && !os.IsNotExist(rmErr) {
@@ -83,12 +99,12 @@ func (vm *VM) StartIncoming(ctx context.Context, tlsCredsDir string) (credsID st
 	cmd.Args = append(cmd.Args, "-incoming", "defer")
 
 	vm.cmd = cmd
-	vm.stdoutBuf.Reset()
-	vm.stderrBuf.Reset()
+	vm.stdoutBuf = new(bytes.Buffer)
+	vm.stderrBuf = new(bytes.Buffer)
 	// The receiver is always non-interactive; capture stdout/stderr for error
 	// reporting rather than binding the parent TTY.
-	vm.cmd.Stdout = &vm.stdoutBuf
-	vm.cmd.Stderr = &vm.stderrBuf
+	vm.cmd.Stdout = vm.stdoutBuf
+	vm.cmd.Stderr = vm.stderrBuf
 
 	vm.logger.Infof("Starting migration receiver (incoming defer, tls=%t)", tlsCredsDir != "")
 
@@ -101,6 +117,7 @@ func (vm *VM) StartIncoming(ctx context.Context, tlsCredsDir string) (credsID st
 
 	vm.reaped.Store(false)
 	vm.running.Store(true)
+	started = true
 	vm.logger.Infof("Migration receiver started (PID: %d)", vm.cmd.Process.Pid)
 	return credsID, nil
 }

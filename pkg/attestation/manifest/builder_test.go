@@ -16,6 +16,7 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -201,6 +202,45 @@ func TestManifestBuilderInitialize(t *testing.T) {
 			t.Fatal("expected error for canceled context")
 		}
 	})
+}
+
+// TestManifestBuilderVersion checks that a builder refuses a format version
+// this build does not produce, and that every manifest it builds is one the
+// build reads.
+func TestManifestBuilderVersion(t *testing.T) {
+	configOf := func(version string) *BuilderConfig {
+		return &BuilderConfig{HostID: "host-1", HashAlgorithm: HashAlgorithmSHA256, NonceSize: 32, Version: version}
+	}
+
+	t.Run("Unsupported", func(t *testing.T) {
+		err := NewManifestBuilder().Initialize(context.Background(), configOf("2.0"))
+		var verr ErrUnsupportedManifestVersion
+		if !errors.As(err, &verr) || verr.Found != "2.0" || verr.Want != HostManifestVersion {
+			t.Fatalf("Initialize = %v (%T), want ErrUnsupportedManifestVersion naming 2.0", err, err)
+		}
+	})
+
+	for name, version := range map[string]string{"Default": "", "Explicit": HostManifestVersion} {
+		t.Run(name, func(t *testing.T) {
+			builder := NewManifestBuilder()
+			if err := builder.Initialize(context.Background(), configOf(version)); err != nil {
+				t.Fatalf("Initialize failed: %v", err)
+			}
+			if err := builder.SetHostAttestation(context.Background(), createValidHostAttestation()); err != nil {
+				t.Fatalf("SetHostAttestation failed: %v", err)
+			}
+			m, err := builder.Build(context.Background())
+			if err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+			if m.Version != HostManifestVersion {
+				t.Fatalf("Version = %q, want %q", m.Version, HostManifestVersion)
+			}
+			if err := m.Validate(); err != nil {
+				t.Fatalf("the built manifest does not validate: %v", err)
+			}
+		})
+	}
 }
 
 func TestManifestBuilderSetHostAttestation(t *testing.T) {

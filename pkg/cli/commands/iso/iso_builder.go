@@ -51,7 +51,8 @@ type ISOBuilderConfig struct {
 	Debug bool
 
 	// PlatformdBinary is the path to the platformd binary to embed in the ISO
-	// If empty, uses the current executable (os.Executable())
+	// If empty, uses platformd-static, else platformd, beside the running
+	// platformctl.
 	PlatformdBinary string
 
 	// PlatformctlBinary is the platformctl installed on the target. If empty,
@@ -102,14 +103,10 @@ func BuildCustomISO(ctx context.Context, logger *logging.Logger, cfg *ISOBuilder
 		}
 		logger.Infof("Using specified platformd binary: %s", platformdPath)
 	} else {
-		// Get the current executable path (platformd binary)
-		selfPath, err := os.Executable()
+		// platformd is beside the running platformctl
+		selfPath, err := selfBinary()
 		if err != nil {
-			return &WrappedError{Msg: "failed to get executable path", Err: err}
-		}
-		selfPath, err = filepath.EvalSymlinks(selfPath)
-		if err != nil {
-			return &WrappedError{Msg: "failed to resolve executable path", Err: err}
+			return err
 		}
 
 		// Prefer static binary for Alpine/musl compatibility
@@ -120,7 +117,10 @@ func BuildCustomISO(ctx context.Context, logger *logging.Logger, cfg *ISOBuilder
 			platformdPath = staticPath
 			logger.Infof("Using static platformd binary for Alpine compatibility: %s", platformdPath)
 		} else {
-			platformdPath = selfPath
+			platformdPath, err = siblingPlatformdBinary()
+			if err != nil {
+				return err
+			}
 			logger.Warnf("Static binary not found at %s, using dynamic binary: %s (may not work on Alpine/musl)", staticPath, platformdPath)
 		}
 	}

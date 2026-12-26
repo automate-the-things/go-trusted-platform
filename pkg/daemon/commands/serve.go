@@ -443,7 +443,7 @@ func newComputeOrchestrator(logger *logging.Logger, a *app.App, ovsSocketPath st
 	if vtpmSvc != nil {
 		gen, genErr := vtpm.NewGenerator(nil, vtpmSvc, logger)
 		if genErr != nil {
-			logger.Warn("failed to construct vTPM generator for compute; VMs fall back to identity-less swtpm unless their profile requires an identity", "error", genErr)
+			logger.Warn("failed to construct vTPM generator for compute; a VM that asks for a TPM is refused", "error", genErr)
 		} else {
 			deps.VTPMGenerator = gen
 		}
