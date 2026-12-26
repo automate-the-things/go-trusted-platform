@@ -102,8 +102,10 @@ type BarrierUnsealService interface {
 // queried on every /healthz request; implementations must be safe for
 // concurrent use.
 type PlatformStateProvider interface {
-	// State returns the current platform state.
-	State(ctx context.Context) PlatformState
+	// State returns the current platform state, or an error when it cannot be
+	// read. The handlers answer an error with 503 and never show its text, so
+	// the provider logs it.
+	State(ctx context.Context) (PlatformState, error)
 }
 
 // =============================================================================
@@ -242,6 +244,15 @@ func (e *ErrUnsealNotPermitted) Error() string {
 	return "unseal not permitted: current state is " + string(e.Current)
 }
 
+// ErrPlatformStateUnavailable indicates the barrier state could not be read,
+// so the request was answered without a state and no service was called.
+type ErrPlatformStateUnavailable struct{}
+
+// Error returns a human-readable description of the error.
+func (e *ErrPlatformStateUnavailable) Error() string {
+	return "barrier state cannot be read"
+}
+
 // ErrBarrierInitServiceUnavailable indicates the init service backend is not
 // wired.
 type ErrBarrierInitServiceUnavailable struct{}
@@ -361,10 +372,14 @@ func (h *InitHandlers) Register(mux *http.ServeMux) {
 	}
 }
 
-// Healthz reports the current platform state. It is always callable, even
-// in init-only mode, so orchestrators can probe readiness.
+// Healthz reports the current platform state, or 503 when it cannot be read.
+// It is always callable, even in init-only mode, so orchestrators can probe
+// readiness.
 func (h *InitHandlers) Healthz(w http.ResponseWriter, r *http.Request) {
-	state := h.currentState(r.Context())
+	state, ok := h.readableState(w, r)
+	if !ok {
+		return
+	}
 	writeInitJSON(w, http.StatusOK, &BarrierHealthResponse{
 		State: state,
 		Ready: state == PlatformStateUnsealed,
@@ -384,7 +399,10 @@ func (h *InitHandlers) Init(w http.ResponseWriter, r *http.Request) {
 		writeInitJSON(w, http.StatusServiceUnavailable, errorBody((&ErrBarrierInitServiceUnavailable{}).Error()))
 		return
 	}
-	state := h.currentState(r.Context())
+	state, ok := h.readableState(w, r)
+	if !ok {
+		return
+	}
 	if state != PlatformStateUninitialized {
 		h.replayOrConflict(w, r, state)
 		return
@@ -403,7 +421,10 @@ func (h *InitHandlers) Init(w http.ResponseWriter, r *http.Request) {
 		resp = &BarrierInitResponse{}
 	}
 	if resp.State == "" {
-		resp.State = h.currentState(r.Context())
+		// The operation succeeded, so an unreadable state does not fail it.
+		if state, err := h.currentState(r.Context()); err == nil {
+			resp.State = state
+		}
 	}
 	writeInitJSON(w, http.StatusOK, resp)
 }
@@ -438,7 +459,10 @@ func (h *InitHandlers) Unseal(w http.ResponseWriter, r *http.Request) {
 		writeInitJSON(w, http.StatusServiceUnavailable, errorBody((&ErrBarrierUnsealServiceUnavailable{}).Error()))
 		return
 	}
-	state := h.currentState(r.Context())
+	state, ok := h.readableState(w, r)
+	if !ok {
+		return
+	}
 	// Only Sealed and Unsealing accept share submissions; Uninitialized
 	// must run /init first, Unsealed has no work for /unseal to do.
 	if state != PlatformStateSealed && state != PlatformStateUnsealing {
@@ -459,7 +483,10 @@ func (h *InitHandlers) Unseal(w http.ResponseWriter, r *http.Request) {
 		resp = &BarrierUnsealResponse{}
 	}
 	if resp.State == "" {
-		resp.State = h.currentState(r.Context())
+		// The operation succeeded, so an unreadable state does not fail it.
+		if state, err := h.currentState(r.Context()); err == nil {
+			resp.State = state
+		}
 	}
 	writeInitJSON(w, http.StatusOK, resp)
 }
@@ -476,11 +503,22 @@ func initAttemptKey(ctx context.Context) string {
 
 // currentState returns the configured PlatformStateProvider's view, or
 // PlatformStateUninitialized when no provider is wired.
-func (h *InitHandlers) currentState(ctx context.Context) PlatformState {
+func (h *InitHandlers) currentState(ctx context.Context) (PlatformState, error) {
 	if h.state == nil {
-		return PlatformStateUninitialized
+		return PlatformStateUninitialized, nil
 	}
 	return h.state.State(ctx)
+}
+
+// readableState returns the current state. When it cannot be read it answers
+// 503 itself, without a state and without the read error, and returns false.
+func (h *InitHandlers) readableState(w http.ResponseWriter, r *http.Request) (PlatformState, bool) {
+	state, err := h.currentState(r.Context())
+	if err != nil {
+		writeInitJSON(w, http.StatusServiceUnavailable, errorBody((&ErrPlatformStateUnavailable{}).Error()))
+		return "", false
+	}
+	return state, true
 }
 
 // =============================================================================
