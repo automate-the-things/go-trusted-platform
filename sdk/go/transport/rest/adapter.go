@@ -811,10 +811,13 @@ func (p pathParam) render(v protoreflect.Value, fd protoreflect.FieldDescriptor)
 // protoreflect surfaces it — e.g. "pagination.page"). Zero-valued
 // fields are omitted from the URL so "absent" and "no filter" coincide.
 // encode, when set, replaces the default rendering of a single value.
+// check, when set, refuses a value the server cannot read: its error is
+// returned as InvalidArgument before any request.
 type queryParam struct {
 	name   string
 	field  string
 	encode fieldEncoder
+	check  func(protoreflect.Value) error
 }
 
 // render returns the parameter's raw query values; none when it is unset.
@@ -826,6 +829,11 @@ func (q queryParam) render(rm protoreflect.Message) ([]string, error) {
 	if !ok {
 		return nil, status.Errorf(codes.Internal,
 			"REST adapter: query field %q missing on %s", q.field, rm.Descriptor().FullName())
+	}
+	if q.check != nil {
+		if err := q.check(v); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 	}
 	if raw := q.encode(v); raw != "" {
 		return []string{raw}, nil
@@ -1469,7 +1477,7 @@ var templatedRouteTable = map[string]templatedRoute{
 		method: http.MethodGet,
 		queryParams: []queryParam{
 			{name: "limit", field: "pagination.page_size"},
-			{name: "offset", field: "pagination", encode: paginationOffset},
+			{name: "offset", field: "pagination", encode: paginationOffset, check: checkPaginationOffset},
 		},
 	},
 }
