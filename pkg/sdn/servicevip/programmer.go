@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -59,23 +60,24 @@ const (
 )
 
 var (
-	// ErrMissingDependency is returned by NewProgrammer.
-	ErrMissingDependency = errors.New("servicevip: missing dependency")
+	// errMissingDependency is returned by NewProgrammer.
+	errMissingDependency = errors.New("servicevip: missing dependency")
 
-	// ErrConflict is returned for a service listed twice, and for a
+	// errConflict is returned for a service listed twice, and for a
 	// service port whose address, protocol and port another service of
 	// the VRF has.
-	ErrConflict = errors.New("servicevip: conflicting services")
+	errConflict = errors.New("servicevip: conflicting services")
 
-	// ErrGroupIDExhausted is returned when no run of free group IDs is
+	// errGroupIDExhausted is returned when no run of free group IDs is
 	// long enough for a service's ports.
-	ErrGroupIDExhausted = errors.New("servicevip: group IDs exhausted")
+	errGroupIDExhausted = errors.New("servicevip: group IDs exhausted")
 )
 
 // Deps are what a Programmer works with.
 type Deps struct {
 	Controller policy.FlowController
 	Groups     ovs.GroupClient
+	Conntrack  ovs.ConntrackFlusher
 	Allocator  *ct.ZoneAllocator
 	Config     Config
 
@@ -103,6 +105,23 @@ type Programmer struct {
 	// table is what the programmer last put on the bridge. A flow several
 	// services need is there once, under the cookie of one of them.
 	table map[flowID]zoneflows.FlowRule
+
+	// started is set by the first Sync that reads the bridge. What it finds
+	// there of a previous process is in inherited, until a Sync has replaced
+	// all of it.
+	started   bool
+	inherited *inheritance
+}
+
+// inheritance is what a previous process left on the bridge. The programmer
+// cannot tell which service a flow of it serves, so it keeps all of it while
+// a service that may depend on it is not installed.
+type inheritance struct {
+	groups map[uint32]struct{}
+
+	// generations are the groups, by cookie, of the installs since: also a
+	// failed one may have replaced flows of the previous process.
+	generations map[string][]*openflow.GroupMod
 }
 
 // programmed is a service that is on the bridge.
@@ -136,13 +155,15 @@ type bridgeState struct {
 func NewProgrammer(deps Deps) (*Programmer, error) {
 	switch {
 	case deps.Controller == nil:
-		return nil, fmt.Errorf("%w: flow controller", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: flow controller", errMissingDependency)
 	case deps.Groups == nil:
-		return nil, fmt.Errorf("%w: group client", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: group client", errMissingDependency)
+	case deps.Conntrack == nil:
+		return nil, fmt.Errorf("%w: conntrack client", errMissingDependency)
 	case deps.Allocator == nil:
-		return nil, fmt.Errorf("%w: conntrack zone allocator", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: conntrack zone allocator", errMissingDependency)
 	case deps.Config.Bridge == "":
-		return nil, fmt.Errorf("%w: bridge name", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: bridge name", errMissingDependency)
 	}
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
@@ -162,6 +183,10 @@ func NewProgrammer(deps Deps) (*Programmer, error) {
 // its traffic sees no gap. A service that fails to install is rolled back to
 // what it was before, or to nothing when it is new; the others are installed
 // all the same and the error is returned. The next Sync tries again.
+//
+// The flows of a previous process are removed once the services that replace
+// them are installed. While one of them fails at the switch, a Sync takes no
+// flow off the bridge. A service that Rules refuses is not waited for.
 func (p *Programmer) Sync(ctx context.Context, desired []Bound) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -171,6 +196,15 @@ func (p *Programmer) Sync(ctx context.Context, desired []Bound) error {
 		return err
 	}
 	lost := p.lostServices(bridge)
+	if !p.started {
+		p.started = true
+		if len(bridge.flows)+len(bridge.groups) > 0 {
+			p.inherited = &inheritance{
+				groups:      maps.Clone(bridge.groups),
+				generations: make(map[string][]*openflow.GroupMod),
+			}
+		}
+	}
 	accepted, errs := accept(desired)
 
 	wanted := make(map[Key]struct{}, len(accepted))
@@ -179,8 +213,10 @@ func (p *Programmer) Sync(ctx context.Context, desired []Bound) error {
 			wanted[b.Service.Key] = struct{}{}
 		}
 	}
+	unfinished := false
 	for _, b := range accepted {
 		if err := ctx.Err(); err != nil {
+			unfinished = true
 			errs = append(errs, err)
 			break
 		}
@@ -188,7 +224,8 @@ func (p *Programmer) Sync(ctx context.Context, desired []Bound) error {
 			continue
 		}
 		_, reinstall := lost[b.Service.Key]
-		if err := p.install(ctx, b, bridge, reinstall); err != nil {
+		if retry, err := p.install(ctx, b, bridge, reinstall); err != nil {
+			unfinished = unfinished || retry
 			errs = append(errs, fmt.Errorf("servicevip: service %s: %w", keyName(b.Service.Key), err))
 		}
 	}
@@ -196,6 +233,9 @@ func (p *Programmer) Sync(ctx context.Context, desired []Bound) error {
 		if _, ok := wanted[key]; !ok {
 			delete(p.services, key)
 		}
+	}
+	if !unfinished {
+		p.inherited = nil
 	}
 	if err := p.cleanup(ctx, bridge); err != nil {
 		errs = append(errs, err)
@@ -237,7 +277,7 @@ next:
 	for _, b := range ordered {
 		key := b.Service.Key
 		if _, dup := keys[key]; dup {
-			errs = append(errs, fmt.Errorf("%w: service %s is listed twice", ErrConflict, keyName(key)))
+			errs = append(errs, fmt.Errorf("%w: service %s is listed twice", errConflict, keyName(key)))
 			continue
 		}
 		keys[key] = struct{}{}
@@ -251,7 +291,7 @@ next:
 				}
 				if taken {
 					errs = append(errs, fmt.Errorf("%w: service %s: %s port %d of %s in VRF %d is taken by %s",
-						ErrConflict, keyName(key), port.Protocol, port.Port, s.address, b.VRF, keyName(owner)))
+						errConflict, keyName(key), port.Protocol, port.Port, s.address, b.VRF, keyName(owner)))
 					continue next
 				}
 				sockets[s] = key
@@ -328,36 +368,37 @@ func (p *Programmer) lostServices(bridge *bridgeState) map[Key]struct{} {
 // install puts one service on the bridge under a new cookie and new groups.
 // It does nothing when the service is there unchanged and reinstall is
 // false. When it fails, p.services still has what was there before, and
-// cleanup removes the rest.
-func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, reinstall bool) error {
+// cleanup removes the rest; retry tells whether the same service can succeed
+// in a later Sync.
+func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, reinstall bool) (retry bool, err error) {
 	cfg := p.deps.Config
 	zoneKey := fmt.Sprintf("vrf-%d", b.VRF)
 	zone, err := p.deps.Allocator.Allocate(ctx, AllocatorOwner, zoneKey)
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	if current, ok := p.services[b.Service.Key]; ok && !reinstall {
 		rules, groups, err := Rules(cfg, b.VRF, b.Service, zone, current.groupID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if reflect.DeepEqual(rules, current.rules) && sameGroups(groups, current.groups) {
-			return nil
+			return false, nil
 		}
 	}
 
 	groupID, err := freeGroupBlock(bridge.groups, len(b.Service.Ports))
 	if err != nil {
-		return err
+		return true, err
 	}
 	rules, groups, err := Rules(cfg, b.VRF, b.Service, zone, groupID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	generation, err := ovs.NewGenerationCookie(CookieServiceVIP)
 	if err != nil {
-		return err
+		return true, err
 	}
 	cookie := formatCookie(generation)
 
@@ -366,18 +407,21 @@ func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, 
 	for _, group := range groups {
 		bridge.groups[group.GroupID] = struct{}{}
 		if err := p.deps.Groups.AddGroup(ctx, cfg.Bridge, group); err != nil {
-			return fmt.Errorf("add group %#x: %w", group.GroupID, err)
+			return true, fmt.Errorf("add group %#x: %w", group.GroupID, err)
 		}
 	}
 
 	stamped := stamp(rules, cookie)
 	bridge.flows[cookie] += len(stamped)
-	if err := p.deps.Controller.InstallFlows(cfg.Bridge, stamped); err != nil {
+	if p.inherited != nil {
+		p.inherited.generations[cookie] = groups
+	}
+	if err := p.installInOrder(stamped); err != nil {
 		err = fmt.Errorf("install flows: %w", err)
 		if restoreErr := p.restore(stamped); restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore flows: %w", restoreErr))
 		}
-		return err
+		return true, err
 	}
 	for _, rule := range stamped {
 		p.table[idOf(rule)] = rule
@@ -385,7 +429,27 @@ func (p *Programmer) install(ctx context.Context, b Bound, bridge *bridgeState, 
 	p.services[b.Service.Key] = &programmed{
 		cookie: cookie, zoneKey: zoneKey, groupID: groupID, rules: rules, groups: groups,
 	}
-	return nil
+	return false, nil
+}
+
+// installInOrder installs the flows of one service. Those that send new
+// connections to a group go in a batch of their own, after the switch has
+// confirmed the others: the flows of a batch take effect one by one, and a
+// connection that reaches an endpoint before the endpoint's reply flow is
+// there gets its answer from the wrong address.
+func (p *Programmer) installInOrder(rules []zoneflows.FlowRule) error {
+	var first, last []zoneflows.FlowRule
+	for _, rule := range rules {
+		if strings.HasPrefix(rule.Actions, "group:") {
+			last = append(last, rule)
+		} else {
+			first = append(first, rule)
+		}
+	}
+	if err := p.deps.Controller.InstallFlows(p.deps.Config.Bridge, first); err != nil {
+		return err
+	}
+	return p.deps.Controller.InstallFlows(p.deps.Config.Bridge, last)
 }
 
 // restore puts back the flows a failed batch may have replaced.
@@ -404,10 +468,15 @@ func (p *Programmer) restore(failed []zoneflows.FlowRule) error {
 
 // cleanup removes every flow, group and zone of the package that no
 // programmed service uses. The flows go first: deleting a group deletes the
-// flows to it.
+// flows to it. While the programmer holds an inheritance only the groups of
+// failed installs go.
 func (p *Programmer) cleanup(ctx context.Context, bridge *bridgeState) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
+
+	if p.inherited != nil {
+		return p.deleteGroups(ctx, bridge, p.inherited.inUse(bridge))
+	}
 
 	cookies := make(map[string]struct{}, len(p.services))
 	groups := make(map[uint32]struct{})
@@ -438,17 +507,19 @@ func (p *Programmer) cleanup(ctx context.Context, bridge *bridgeState) error {
 	}
 
 	var errs []error
-	for id := range bridge.groups {
-		if _, used := groups[id]; used {
-			continue
-		}
-		if err := p.deps.Groups.DeleteGroup(ctx, p.deps.Config.Bridge, id); err != nil {
-			errs = append(errs, fmt.Errorf("servicevip: delete group %#x: %w", id, err))
-		}
+	if err := p.deleteGroups(ctx, bridge, groups); err != nil {
+		errs = append(errs, err)
 	}
-	for name := range p.deps.Allocator.Snapshot() {
+	for name, zone := range p.deps.Allocator.Snapshot() {
 		key, own := strings.CutPrefix(name, AllocatorOwner+"/")
 		if _, used := zones[name]; used || !own {
+			continue
+		}
+		// The next holder of the zone must not find the translations of
+		// this one. A zone that was not flushed stays reserved, and the
+		// next Sync tries again.
+		if err := p.deps.Conntrack.FlushConntrackZone(ctx, p.deps.Config.Bridge, zone); err != nil {
+			errs = append(errs, fmt.Errorf("servicevip: flush conntrack zone %d: %w", zone, err))
 			continue
 		}
 		if err := p.deps.Allocator.Release(ctx, AllocatorOwner, key); err != nil {
@@ -456,6 +527,37 @@ func (p *Programmer) cleanup(ctx context.Context, bridge *bridgeState) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// deleteGroups removes the package's groups that are not in used.
+func (p *Programmer) deleteGroups(ctx context.Context, bridge *bridgeState, used map[uint32]struct{}) error {
+	var errs []error
+	for id := range bridge.groups {
+		if _, ok := used[id]; ok {
+			continue
+		}
+		if err := p.deps.Groups.DeleteGroup(ctx, p.deps.Config.Bridge, id); err != nil {
+			errs = append(errs, fmt.Errorf("servicevip: delete group %#x: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// inUse returns the groups a flow on the bridge may name. It forgets the
+// installs of which later ones have replaced every flow, so a service that
+// fails again and again does not use up the group IDs.
+func (i *inheritance) inUse(bridge *bridgeState) map[uint32]struct{} {
+	used := maps.Clone(i.groups)
+	for cookie, groups := range i.generations {
+		if bridge.flows[cookie] == 0 {
+			delete(i.generations, cookie)
+			continue
+		}
+		for _, group := range groups {
+			used[group.GroupID] = struct{}{}
+		}
+	}
+	return used
 }
 
 // adoptSharedFlows moves the flows that a programmed service needs, but that
@@ -509,7 +611,7 @@ func freeGroupBlock(taken map[uint32]struct{}, n int) (uint32, error) {
 	if run >= n {
 		return GroupIDBase + groupIDSpace - uint32(n), nil
 	}
-	return 0, ErrGroupIDExhausted
+	return 0, errGroupIDExhausted
 }
 
 // sameGroups reports whether two lists hold the same groups. The client
