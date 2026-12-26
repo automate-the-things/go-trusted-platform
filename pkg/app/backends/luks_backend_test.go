@@ -486,6 +486,31 @@ func TestLUKSBackend_EnrollTPMErrors(t *testing.T) {
 	})
 }
 
+func TestLUKSBackend_EnrollTPM_NoTransportIsHardwareUnavailable(t *testing.T) {
+	device := newLUKSImage(t)
+	sealer, err := NewLUKSTPMHandler(nil, erroringOpener{err: ErrLUKSTPMNoTransport})
+	if err != nil {
+		t.Fatalf("construct TPM handler: %v", err)
+	}
+	b := newTestLUKSBackend(t, WithLUKSTPMHandler(sealer))
+
+	_, err = b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{
+		Device:             device,
+		ExistingPassphrase: testLUKSPassphrase,
+		Handle:             "0x81000001",
+		PCRs:               []int32{7},
+	})
+	if !errors.Is(err, ErrLUKSHardwareUnavailable) {
+		t.Fatalf("EnrollTPM error = %v, want ErrLUKSHardwareUnavailable", err)
+	}
+	if !errors.Is(err, ErrLUKSTPMNoTransport) {
+		t.Fatalf("EnrollTPM error = %v, want the transport cause preserved", err)
+	}
+	if got := keyslotIDs(t, device); len(got) != 1 {
+		t.Fatalf("keyslots = %v, want only slot 0", got)
+	}
+}
+
 func TestLUKSBackend_EnrollRecovery(t *testing.T) {
 	device := newLUKSImage(t)
 	res, err := newTestLUKSBackend(t).EnrollRecovery(context.Background(), &daemon.LUKSEnrollRecoveryRequest{
