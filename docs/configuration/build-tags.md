@@ -143,7 +143,7 @@ Security tags enable advanced cryptographic features.
 | `WITH_PKCS11` | 0 | PKCS#11 HSM support (`pkcs11`, requires CGO) |
 | `WITH_QUANTUM` | 0 | Post-quantum cryptography algorithms (`quantum`) |
 | `WITH_FROST` | 1 | FROST threshold signatures, RFC 9591 (`frost`) |
-| `WITH_FIPS` | 0 | FIPS 140-3 crypto implementations (`fips`; pair with `GODEBUG=fips140=only`). See [FIPS mode](../fips/engineering.md) |
+| `WITH_FIPS` | 0 | FIPS 140-3 crypto implementations (`fips`), linked with the Go Cryptographic Module `FIPS_MODULE` pins (default `v1.26.0`, exported as `GOFIPS140`; pair with `GODEBUG=fips140=only`). See [FIPS mode](../fips/engineering.md) |
 
 ## Messaging Protocol Tags
 
@@ -191,7 +191,7 @@ Platform-specific build tags used by the Makefile.
 | `platform_web` | `WITH_WEB=1` | Embed web frontend into binary |
 | `desktop` | `make build-desktop` | Build the desktop GUI into `platformctl` (requires Wails v2, CGO and the front end's build output in `cmd/platformctl/frontend/dist`); only `cmd/platformctl` reads it. `WITH_DESKTOP=1` adds the tag to `BUILD_TAGS` |
 | `tpm_simulator` | `WITH_TPM_SIMULATOR=1` | Compile go-xkms's in-process TPM simulator in. Development only; it requires CGO, so use `make build-no-web` |
-| `kubernetes` | `WITH_KUBERNETES=1` (default; a device or appliance build passes `WITH_KUBERNETES=0` to make, as no make target sets it for them; `make build-gatewayd` drops the tag) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster). Without it `platformctl kube` is a stub that fails with a descriptive error. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin. `kube assess` works; `kube import` and `kube cluster` stop with an error because they are not implemented |
+| `kubernetes` | `WITH_KUBERNETES=1` (default; a device or appliance build passes `WITH_KUBERNETES=0` to make, as no make target sets it for them; `make build-gatewayd` drops the tag) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster) and `pkg/kubecluster`, the tenant cluster's spec and its three-control-node rule. Without it `platformctl kube` is a stub that fails with a descriptive error and `pkg/kubecluster` is empty. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin. `kube assess` works; `kube import` and `kube cluster` stop with an error because they are not implemented |
 | `key_safety` | **Unavailable** | Would add the `platformctl kms` key-safety command (`pkg/cli/commands/kms/key_safety.go`), but a build with it fails: that file calls `SetKeySafety`, `GetKeySafety`, `ClearKeySafety`, `SafetyCheck` and `SafetyReport` on `KeyManagementServiceClient`, and that interface (`sdk/go/gen/kms_grpc.pb.go`) declares none of them. Do not pass `GO_BUILD_TAGS=key_safety`; no `WITH_*` variable sets it |
 
 Some files are selected by the **absence** of a tag (`!iam`, `!cluster`,

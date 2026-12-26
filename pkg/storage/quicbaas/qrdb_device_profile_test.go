@@ -113,6 +113,77 @@ func TestQRDBDeviceProfileDAO_EveryLookup(t *testing.T) {
 	}
 }
 
+// moveOnReReadStore runs move just before the second Get of key: the re-read
+// that follows the index query's own read.
+type moveOnReReadStore struct {
+	quicbaassdk.QRDBKVStore
+	key  string
+	gets int
+	move func()
+}
+
+func (s *moveOnReReadStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == s.key {
+		s.gets++
+		if s.gets == 2 {
+			s.move()
+		}
+	}
+	return s.QRDBKVStore.Get(ctx, key)
+}
+
+// A profile whose model or tenant changes between the index query and the
+// re-read is not answered: it no longer is what the caller asked for.
+func TestQRDBDeviceProfileDAO_IndexedLookupsDropProfileMovedDuringRead(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T, moved *entities.DeviceProfile) (*QRDBDeviceProfileDAO, *moveOnReReadStore) {
+		t.Helper()
+		base := newIndexServingStore()
+		writer := profileQRDBDAO(t, base)
+		for _, p := range []*entities.DeviceProfile{
+			{ID: 71, TenantID: "tenant-a", Model: "r650"},
+			{ID: 72, TenantID: "tenant-a", Model: "r650"},
+		} {
+			if err := writer.Save(ctx, p); err != nil {
+				t.Fatalf("save profile %d: %v", p.ID, err)
+			}
+		}
+		store := &moveOnReReadStore{QRDBKVStore: base, key: entityTypeDeviceProfile + "/71", move: func() {
+			if err := writer.Save(ctx, moved); err != nil {
+				t.Errorf("move profile: %v", err)
+			}
+		}}
+		return profileQRDBDAO(t, store), store
+	}
+
+	t.Run("GetByModel", func(t *testing.T) {
+		dao, store := setup(t, &entities.DeviceProfile{ID: 71, TenantID: "tenant-a", Model: "r750"})
+		got, err := dao.GetByModel(ctx, "r650")
+		if err != nil || got.ID != 72 || got.Model != "r650" {
+			t.Fatalf("GetByModel(r650) = %+v, %v; want profile 72", got, err)
+		}
+		if store.gets != 2 {
+			t.Fatalf("profile 71 read %d times; want the index query's read and the re-read", store.gets)
+		}
+	})
+	t.Run("ListByTenant", func(t *testing.T) {
+		dao, store := setup(t, &entities.DeviceProfile{ID: 71, TenantID: "tenant-b", Model: "r650"})
+		page, err := dao.ListByTenant(ctx, "tenant-a", quicbaassdk.QRDBPageQuery{Page: 1, PageSize: 10})
+		if err != nil {
+			t.Fatalf("ListByTenant: %v", err)
+		}
+		if len(page.Entities) != 1 {
+			t.Fatalf("ListByTenant(tenant-a) = %d profiles; want only 72", len(page.Entities))
+		}
+		if page.Entities[0].ID != 72 {
+			t.Fatalf("ListByTenant(tenant-a) = %+v; want profile 72", page.Entities[0])
+		}
+		if store.gets != 2 {
+			t.Fatalf("profile 71 read %d times; want the index query's read and the re-read", store.gets)
+		}
+	})
+}
+
 // failingScanStore is a store whose Scan fails.
 type failingScanStore struct {
 	quicbaassdk.QRDBKVStore

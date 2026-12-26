@@ -173,11 +173,15 @@ func (c *Client) CheckQuota(ctx context.Context, tenantID, resource string, amou
 
 // State Synchronization
 
-// Sync synchronizes tenant state.
+// Sync synchronizes tenant state. A reply that reports a failure, as when only
+// some tenants could be synchronized, is an error; one without a status is not.
 func (c *Client) Sync(ctx context.Context) error {
-	_, err := c.grpc.Sync(ctx, &platformv1.SyncTenantsRequest{})
+	resp, err := c.grpc.Sync(ctx, &platformv1.SyncTenantsRequest{})
 	if err != nil {
 		return &ErrSyncTenantsFailed{Cause: err}
+	}
+	if st := resp.GetStatus(); st != nil && !st.GetSuccess() {
+		return &ErrSyncTenantsFailed{Cause: syncIncompleteError(st.GetMessage())}
 	}
 	return nil
 }

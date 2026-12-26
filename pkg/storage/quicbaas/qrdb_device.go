@@ -54,21 +54,19 @@ func (d *QRDBDeviceDAO) FindByHostname(ctx context.Context, hostname string) (*e
 	return d.findOne(ctx, "Hostname", hostname)
 }
 
-// GetByModel returns every device of the given model, or ErrNotFoundByIndex
-// when there is none. An empty model is not found without a read.
+// GetByModel returns every device of the given model. A model no device has
+// answers an empty result and no error, as DeviceDAO.GetByModel does; an
+// empty model answers the devices that have no model, as DeviceDAO does.
 func (d *QRDBDeviceDAO) GetByModel(ctx context.Context, model string) ([]*entities.Device, error) {
-	if model == "" {
-		return nil, deviceNotFoundBy("Model", model)
-	}
 	devices, err := d.dao.QueryByIndex(ctx, "Model", model)
 	if err != nil {
 		if quicbaassdk.IsDAONotFound(err) {
-			return nil, deviceNotFoundBy("Model", model)
+			return nil, nil
 		}
 		return nil, fmt.Errorf("qrdb device dao: get by model: %w", err)
 	}
 	if len(devices) == 0 {
-		return nil, deviceNotFoundBy("Model", model)
+		return nil, nil
 	}
 	return devices, nil
 }
