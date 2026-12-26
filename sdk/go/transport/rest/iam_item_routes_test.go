@@ -297,3 +297,40 @@ func TestIAMItemOperations_MissingIdentifierRejectedBeforeTheWire(t *testing.T) 
 		})
 	}
 }
+
+// TestIAMListTenants_PageTravelsInTheQuery: the server reads the page of the
+// tenant list from the limit and offset query parameters and never reads a
+// GET body, so a page sent in the body listed the first tenants every time.
+func TestIAMListTenants_PageTravelsInTheQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		page *platformv1.PaginationRequest
+		want string
+	}{
+		{name: "no page", want: ""},
+		{name: "first page", page: &platformv1.PaginationRequest{Page: 1, PageSize: 20}, want: "limit=20"},
+		{name: "third page", page: &platformv1.PaginationRequest{Page: 3, PageSize: 20}, want: "limit=20&offset=40"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotMethod, gotPath, gotQuery string
+			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/health/live" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.RawQuery
+				_, _ = w.Write([]byte(`{"code":200,"success":true,"payload":{}}`))
+			})
+
+			_, err := platformv1.NewPlatformIAMServiceClient(a.Connection()).
+				ListTenants(context.Background(), &platformv1.ListIAMTenantsRequest{Pagination: tc.page})
+			if err != nil {
+				t.Fatalf("ListTenants: %v", err)
+			}
+			if gotMethod != http.MethodGet || gotPath != "/api/v1/iam/tenants" || gotQuery != tc.want {
+				t.Errorf("sent %s %s?%s, want GET /api/v1/iam/tenants?%s", gotMethod, gotPath, gotQuery, tc.want)
+			}
+		})
+	}
+}
