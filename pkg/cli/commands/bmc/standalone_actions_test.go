@@ -88,7 +88,7 @@ func TestStandaloneActions_TableOutput(t *testing.T) {
 		{
 			name: "get-boot-device",
 			args: []string{"get-boot-device"},
-			want: "Host:       192.0.2.10\nDevice:     disk\nPersistent: false\n",
+			want: "Host:       192.0.2.10\nDevice:     disk\n",
 		},
 		{
 			name: "mount-iso",
@@ -201,7 +201,7 @@ func TestStandaloneActions_JSONOutput(t *testing.T) {
 		{
 			name: "get-boot-device",
 			args: []string{"get-boot-device"},
-			want: bootDeviceResponse{ProfileID: "192.0.2.10", Device: "disk"},
+			want: standaloneBootDeviceResponse{ProfileID: "192.0.2.10", Device: "disk"},
 		},
 		{
 			name: "mount-iso",
@@ -253,6 +253,17 @@ func TestStandaloneActions_JSONOutput(t *testing.T) {
 			assert.Equal(t, tt.want, got.Elem().Interface())
 		})
 	}
+}
+
+// The BMC read does not return persistence, so the output must not claim it.
+func TestStandaloneGetBootDevice_DoesNotReportPersistence(t *testing.T) {
+	mock := bmc.NewMockClient()
+	mock.BootPersistent = true
+	defer withMockBMCClient(t, mock)()
+
+	out, err := runBMC(t, jsonGetFlags(), withArgs([]string{"get-boot-device"}, standaloneIPMIArgs...)...)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "persistent")
 }
 
 func TestStandaloneActions_ClientErrorsPropagate(t *testing.T) {

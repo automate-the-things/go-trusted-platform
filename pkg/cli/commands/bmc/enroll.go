@@ -16,6 +16,7 @@ package bmc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -278,46 +279,59 @@ func buildEnrollOptions(cmd *cobra.Command, flags *enrollFlags) (*bmcsvc.EnrollO
 // finishEnroll writes backup files when requested and prints the enrollment
 // summary.  Separated from runEnroll so it can be tested without a gRPC call.
 func finishEnroll(getFlags func() *cli.CommonFlags, result *bmcsvc.EnrollResult, backupsDir string) error {
-	resolvedDir := ""
+	// The BMC is enrolled by now, so the result is printed even when the
+	// backup fails; the backup error is returned after it.
+	backupDir, backupErr := writeEnrollBackup(result, backupsDir)
 
-	if backupsDir != "" && result.FactoryCertPEM != "" {
-		dir := filepath.Join(backupsDir, result.Hostname, "bmc")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return ErrBackupsDirCreateFailed{Path: dir, Cause: err}
-		}
-		resolvedDir = dir
-
-		if err := writeBackupFile(filepath.Join(dir, "factory-cert.pem"), []byte(result.FactoryCertPEM)); err != nil {
-			return err
-		}
-
-		metaBytes, err := json.MarshalIndent(result.FactoryCertMeta, "", "  ")
-		if err != nil {
-			return ErrBackupFileWriteFailed{Path: filepath.Join(dir, "factory-cert.json"), Cause: err}
-		}
-		if err := writeBackupFile(filepath.Join(dir, "factory-cert.json"), metaBytes); err != nil {
-			return err
-		}
-
-		enrollBytes, err := json.MarshalIndent(result, "", "  ")
-		if err != nil {
-			return ErrBackupFileWriteFailed{Path: filepath.Join(dir, "enrollment.json"), Cause: err}
-		}
-		if err := writeBackupFile(filepath.Join(dir, "enrollment.json"), enrollBytes); err != nil {
-			return err
-		}
-	} else if backupsDir == "" {
-		fmt.Fprintln(os.Stderr, "notice: --backups-dir not set; no client-side backup was written")
-	}
-
-	out := &enrollJSONOutput{EnrollResult: result, BackupDir: resolvedDir}
+	out := &enrollJSONOutput{EnrollResult: result, BackupDir: backupDir}
 	done, emitErr := emitJSON(getFlags, out)
-	if emitErr != nil || done {
-		return emitErr
+	if emitErr != nil {
+		return errors.Join(backupErr, emitErr)
+	}
+	if !done {
+		printEnrollSummary(result, backupDir)
+	}
+	return backupErr
+}
+
+// writeEnrollBackup writes the factory certificate and the enrollment result
+// below backupsDir and returns the directory it wrote to. It returns an empty
+// directory, and says why on stderr, when there is nothing to write.
+func writeEnrollBackup(result *bmcsvc.EnrollResult, backupsDir string) (string, error) {
+	if backupsDir == "" {
+		fmt.Fprintln(os.Stderr, "notice: --backups-dir not set; no client-side backup was written")
+		return "", nil
+	}
+	if result.FactoryCertPEM == "" {
+		fmt.Fprintln(os.Stderr, "notice: the server returned no factory certificate; no client-side backup was written")
+		return "", nil
 	}
 
-	printEnrollSummary(result, resolvedDir)
-	return nil
+	dir := filepath.Join(backupsDir, result.Hostname, "bmc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", ErrBackupsDirCreateFailed{Path: dir, Cause: err}
+	}
+
+	if err := writeBackupFile(filepath.Join(dir, "factory-cert.pem"), []byte(result.FactoryCertPEM)); err != nil {
+		return "", err
+	}
+
+	metaBytes, err := json.MarshalIndent(result.FactoryCertMeta, "", "  ")
+	if err != nil {
+		return "", ErrBackupFileWriteFailed{Path: filepath.Join(dir, "factory-cert.json"), Cause: err}
+	}
+	if err := writeBackupFile(filepath.Join(dir, "factory-cert.json"), metaBytes); err != nil {
+		return "", err
+	}
+
+	enrollBytes, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return "", ErrBackupFileWriteFailed{Path: filepath.Join(dir, "enrollment.json"), Cause: err}
+	}
+	if err := writeBackupFile(filepath.Join(dir, "enrollment.json"), enrollBytes); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // writeBackupFile writes data to path with mode 0600.
