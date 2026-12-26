@@ -194,9 +194,10 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		flow *FlowMod
-		want *openflow.FlowMod
+		name    string
+		flow    *FlowMod
+		printed string // the match as printed; empty: as written
+		want    *openflow.FlowMod
 	}{
 		{
 			name: "ct gate flow",
@@ -317,6 +318,135 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 					openflow.NewInstructionApplyActions(openflow.NewActionGroup(7)))
 			}),
 		},
+		// The numbers and the values of these fields are written out, so that a
+		// changed field number or length does not change both sides.
+		{
+			name: "ipv4 reply",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x0800,ct_state=+est+trk,ct_nw_proto=6,ct_nw_src=192.0.2.0/24,ct_nw_dst=198.51.100.7,ct_tp_dst=443",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x08, 0x00}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{6}, nil)
+				f.Match.AddField(0x0001, 120, []byte{192, 0, 2, 0}, []byte{255, 255, 255, 0})
+				f.Match.AddField(0x0001, 121, []byte{198, 51, 100, 7}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x01, 0xbb}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "ipv4 reply to a port range",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x0800,ct_state=+est+trk,ct_nw_proto=6,ct_nw_src=192.0.2.0/24,ct_nw_dst=198.51.100.7,ct_tp_dst=0x0400/0xfc00",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x08, 0x00}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{6}, nil)
+				f.Match.AddField(0x0001, 120, []byte{192, 0, 2, 0}, []byte{255, 255, 255, 0})
+				f.Match.AddField(0x0001, 121, []byte{198, 51, 100, 7}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x04, 0x00}, []byte{0xfc, 0x00})
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "ipv6 reply",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x86dd,ct_state=+est+trk,ct_nw_proto=17,ct_ipv6_src=2001:db8::/32,ct_ipv6_dst=2001:db8::7,ct_tp_dst=443",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{17}, nil)
+				f.Match.AddField(0x0001, 122, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+				f.Match.AddField(0x0001, 123, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x07}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x01, 0xbb}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "ipv6 reply to a port range",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x86dd,ct_state=+est+trk,ct_nw_proto=17,ct_ipv6_src=2001:db8::/32,ct_ipv6_dst=2001:db8::7,ct_tp_dst=0x0400/0xfc00",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{17}, nil)
+				f.Match.AddField(0x0001, 122, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+				f.Match.AddField(0x0001, 123, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x07}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x04, 0x00}, []byte{0xfc, 0x00})
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "arp reply",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 200,
+				Match:    "dl_type=0x0806,arp_op=2,arp_spa=192.0.2.5,arp_tpa=192.0.2.6,arp_sha=02:00:00:00:00:05",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 200, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x08, 0x06}, nil)
+				f.Match.AddField(0x8000, 21, []byte{0, 2}, nil)
+				f.Match.AddField(0x8000, 22, []byte{192, 0, 2, 5}, nil)
+				f.Match.AddField(0x8000, 23, []byte{192, 0, 2, 6}, nil)
+				f.Match.AddField(0x8000, 24, []byte{0x02, 0, 0, 0, 0, 0x05}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "neighbour advertisement",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 200,
+				Match:    "dl_type=0x86dd,nw_proto=58,icmpv6_type=136,icmpv6_code=0,nd_target=2001:db8::5,nd_tll=02:00:00:00:00:05",
+				Actions:  "goto_table:30",
+			},
+			printed: "dl_type=0x86dd,nw_proto=58,icmp_type=136,icmp_code=0,nd_target=2001:db8::5,nd_tll=02:00:00:00:00:05",
+			want: buildStructured(40, 200, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x8000, 10, []byte{58}, nil)
+				f.Match.AddField(0x8000, 29, []byte{136}, nil)
+				f.Match.AddField(0x8000, 30, []byte{0}, nil)
+				f.Match.AddField(0x8000, 31, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05}, nil)
+				f.Match.AddField(0x8000, 33, []byte{0x02, 0, 0, 0, 0, 0x05}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "neighbour solicitation",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 200,
+				Match:    "dl_type=0x86dd,nw_proto=58,icmpv6_type=135,icmpv6_code=0,nd_target=2001:db8::5,nd_sll=02:00:00:00:00:05",
+				Actions:  "goto_table:30",
+			},
+			printed: "dl_type=0x86dd,nw_proto=58,icmp_type=135,icmp_code=0,nd_target=2001:db8::5,nd_sll=02:00:00:00:00:05",
+			want: buildStructured(40, 200, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x8000, 10, []byte{58}, nil)
+				f.Match.AddField(0x8000, 29, []byte{135}, nil)
+				f.Match.AddField(0x8000, 30, []byte{0}, nil)
+				f.Match.AddField(0x8000, 31, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05}, nil)
+				f.Match.AddField(0x8000, 32, []byte{0x02, 0, 0, 0, 0, 0x05}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
 	}
 
 	for _, tt := range tests {
@@ -330,6 +460,19 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, wantBytes, gotBytes)
+
+			// And back: the match lies behind the 48 bytes of the header and
+			// the fixed body.
+			decoded := openflow.NewMatch()
+			require.NoError(t, decoded.UnmarshalBinary(gotBytes[48:]))
+			printed := tt.printed
+			if printed == "" {
+				printed = tt.flow.Match
+			}
+			assert.Equal(t, printed, formatMatchString(decoded))
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, printed))
+			assert.Equal(t, got.Match.Fields, again.Fields)
 		})
 	}
 }
