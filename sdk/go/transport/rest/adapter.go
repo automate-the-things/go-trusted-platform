@@ -1215,8 +1215,24 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.DeviceService/GetTemplate":    itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 	"/platform.v1.DeviceService/UpdateTemplate": itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "template.id"),
 	"/platform.v1.DeviceService/DeleteTemplate": itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
-	// The template list pages by query parameter; a zero page or size is
-	// omitted, so the server's defaults apply.
+	// The device, profile and template lists page by query parameter; a zero
+	// page or size is omitted, so the server's defaults apply.
+	"/platform.v1.DeviceService/ListDevices": {
+		path:   "/api/v1/devices",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+		},
+	},
+	"/platform.v1.DeviceService/ListProfiles": {
+		path:   "/api/v1/device/profiles",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+		},
+	},
 	"/platform.v1.DeviceService/ListTemplates": {
 		path:   "/api/v1/device/templates",
 		method: http.MethodGet,
@@ -1688,16 +1704,14 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.TPMService/DefineNVRAM":           {"/api/v1/tpm/nvram", http.MethodPost},
 	"/platform.v1.TPMService/GetRandom":             {"/api/v1/tpm/random", http.MethodPost},
 
-	// Device Service. The item, lookup and nested-action routes live in
-	// templatedRouteTable; these are the collection, count and match routes.
+	// Device Service. The item, lookup, list and nested-action routes live in
+	// templatedRouteTable; these are the create, count and match routes.
 	// ActivateDevice targets the admin JSON route: /device/activate is the
 	// machine-facing mTLS route a device calls for itself.
 	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/devices", http.MethodPost},
-	"/platform.v1.DeviceService/ListDevices":         {"/api/v1/devices", http.MethodGet},
 	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/devices/count", http.MethodGet},
 	"/platform.v1.DeviceService/ActivateDevice":      {"/api/v1/device/activate-json", http.MethodPost},
 	"/platform.v1.DeviceService/CreateProfile":       {"/api/v1/device/profiles", http.MethodPost},
-	"/platform.v1.DeviceService/ListProfiles":        {"/api/v1/device/profiles", http.MethodGet},
 	"/platform.v1.DeviceService/CountProfiles":       {"/api/v1/device/profiles/count", http.MethodGet},
 	"/platform.v1.DeviceService/FindMatchingProfile": {"/api/v1/device/profiles/match", http.MethodPost},
 	// A diskless node's per-boot routes. BootDelivery's identity is the
