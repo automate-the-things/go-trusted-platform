@@ -282,8 +282,10 @@ platformctl -o json version --client      # {"client_version": "..."}
 ```
 
 Without `--client` the JSON object has two keys: `client` with `version`, and
-`server` with `version`, `build_time`, `git_commit`, `go_version` and
-`components`.
+`server` with `version`, `build_time`, `git_commit`, `go_version`, `components`
+and `wire_version`. `wire_version` is the number of the server's gRPC contract:
+it rises by one with each breaking change and is not the release version. A
+server older than the field gives 0.
 
 ### 4.4 `service`
 

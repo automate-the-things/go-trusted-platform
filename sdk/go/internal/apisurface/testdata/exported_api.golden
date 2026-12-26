@@ -2243,6 +2243,7 @@ sdk/go/services/daemon.VersionInfo.Components field map[string]string
 sdk/go/services/daemon.VersionInfo.GitCommit field string
 sdk/go/services/daemon.VersionInfo.GoVersion field string
 sdk/go/services/daemon.VersionInfo.Version field string
+sdk/go/services/daemon.VersionInfo.WireVersion field uint32
 sdk/go/services/daemon.VersionInfoFromProto func(*platformv1.GetVersionResponse) *VersionInfo
 sdk/go/services/db.Client type struct
 sdk/go/services/db.Client.DumpEntityTypes method (*Client) func(context.Context, *DumpParams, func(*DumpEntry) error) error
