@@ -28,9 +28,11 @@ type Allocator struct {
 	plan  *netplan.Plan
 	store Store
 
-	// mu serialises Attach and Detach on this allocator, so each one's
-	// read of the records and its write are atomic with respect to the
-	// others: two tenants attached in parallel never get one number. The
+	// mu serialises every operation on this allocator, so each one's read
+	// of the records and its write are atomic with respect to the others:
+	// two tenants attached in parallel never get one number. Get and List
+	// hold it too: a read spans several pages of the store, and a record
+	// removed between two pages can shift another out of the read. The
 	// store has no compare-and-swap yet, so the allocator is single-writer:
 	// two allocators on one store may still race (qrdb CAS, #2735, lifts
 	// that).
@@ -116,6 +118,9 @@ func (a *Allocator) Get(ctx context.Context, tenantID string) (VRF, error) {
 	if tenantID == "" {
 		return VRF{}, ErrTenantID{}
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	records, err := a.records(ctx)
 	if err != nil {
 		return VRF{}, err
@@ -129,13 +134,15 @@ func (a *Allocator) Get(ctx context.Context, tenantID string) (VRF, error) {
 
 // List returns the records of the plan's environment, ordered by number.
 func (a *Allocator) List(ctx context.Context) ([]VRF, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.records(ctx)
 }
 
 // records returns the stored records of the plan's environment, ordered by
 // number. A record of another environment is left out; a record of this
 // environment that does not fit, or a second record of one tenant, is an
-// ErrRecord.
+// ErrRecord. The caller holds a.mu.
 func (a *Allocator) records(ctx context.Context) ([]VRF, error) {
 	all, err := a.store.List(ctx)
 	if err != nil {

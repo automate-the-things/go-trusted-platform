@@ -14,6 +14,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -30,7 +31,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,6 +199,110 @@ func TestSeederContract_CreateProfile_Idempotent(t *testing.T) {
 	count, err := cp.profiles.Count(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, 1, count)
+}
+
+// TestSeeder_WritesOnlyTemplatesAndProfiles records every request the real
+// seeder sends to the real device REST handlers and verifies that its only
+// writes are one template upload per role and one profile creation per node:
+// each upload names its role, and each creation its node's hostname and role
+// on the template of that role. Tenants, administrators, principals and
+// cluster-wide settings reach a control plane through the signed seed, never
+// through this phase.
+func TestSeeder_WritesOnlyTemplatesAndProfiles(t *testing.T) {
+	templateUpload := func(role string) string {
+		return "template upload: role " + role
+	}
+	profileCreation := func(templateID, hostname, role string) string {
+		return "profile creation: template " + templateID + ", hostname " + hostname + ", role " + role
+	}
+	createProfilePath := regexp.MustCompile(`^/api/v1/device/templates/([0-9]+)/create-profile$`)
+
+	root, templates, profiles := newSeederContractRouter(t)
+
+	var mu sync.Mutex
+	var writes []string
+	// The recorder is in front of the router, so a write to a route the
+	// device router does not serve is recorded as well.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+
+		// A body that does not decode leaves the write recorded by its
+		// method and path, which no expected write equals.
+		write := r.Method + " " + r.URL.Path
+		createProfile := createProfilePath.FindStringSubmatch(r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet || r.Method == http.MethodHead:
+			write = ""
+		case write == "POST /api/v1/devices/templates":
+			var upload templateRequest
+			if json.Unmarshal(body, &upload) == nil {
+				write = templateUpload(upload.Role)
+			}
+		case r.Method == http.MethodPost && createProfile != nil:
+			var creation createProfileRequest
+			if json.Unmarshal(body, &creation) == nil {
+				write = profileCreation(createProfile[1], creation.Overrides.Name, creation.Overrides.Role)
+			}
+		}
+		if write != "" {
+			mu.Lock()
+			writes = append(writes, write)
+			mu.Unlock()
+		}
+		root.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	cp := &seederContractServer{server: server, profiles: profiles}
+
+	cfg := minimalConfig()
+	cfg.Templates = map[string]string{
+		RoleControlPlane: writeSeederTemplate(t, "control-plane.yaml"),
+		RoleWorker:       writeSeederTemplate(t, "worker.yaml"),
+	}
+	s := cp.seeder(cfg, []DiscoveredNode{
+		{
+			NodeConfig:     NodeConfig{Hostname: "node-02", Role: RoleControlPlane, MACs: []string{"00:25:90:00:02:aa"}},
+			DiscoveredMACs: []string{"00:25:90:00:02:aa"},
+		},
+		{
+			NodeConfig:     NodeConfig{Hostname: "node-03", Role: RoleWorker, MACs: []string{"00:25:90:00:03:aa"}},
+			DiscoveredMACs: []string{"00:25:90:00:03:aa"},
+		},
+	})
+	require.NoError(t, s.Seed(context.Background()))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, writes, 4, "the seeder writes role templates and node profiles only")
+	// The seeder ranges over the template map, so the uploads come in any
+	// order; both precede the first profile.
+	assert.ElementsMatch(t, []string{
+		templateUpload(RoleControlPlane),
+		templateUpload(RoleWorker),
+	}, writes[:2], "one template upload per role")
+
+	// The control plane derives a role template's ID from the role.
+	templateIDs := make(map[string]string, len(cfg.Templates))
+	for _, role := range []string{RoleControlPlane, RoleWorker} {
+		id := util.NewID([]byte(role))
+		stored, err := templates.Get(context.Background(), id)
+		require.NoError(t, err, "template of role %s", role)
+		assert.Equal(t, entities.DeviceRole(role), stored.Role)
+		templateIDs[role] = strconv.FormatUint(id, 10)
+	}
+	assert.Equal(t, []string{
+		profileCreation(templateIDs[RoleControlPlane], "node-02", RoleControlPlane),
+		profileCreation(templateIDs[RoleWorker], "node-03", RoleWorker),
+	}, writes[2:], "one profile per node, from the template of its role")
+
+	count, err := cp.profiles.Count(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
 }
 
 // TestSeederContract_CreateProfile_EKCertRefused verifies that a node

@@ -801,6 +801,10 @@ platform-initrd recovery --device /dev/sda2 --interactive
 seconds with 5 retries (`pkg/boot/commands/recovery.go`). It does **not** honour
 a `--pcrs` flag — there isn't one.
 
+**Recovery does not need a TPM.** When no TPM is found, configured or opened (a
+failed TPM, a replaced board), recovery says so and goes on with the FIDO2 and
+passphrase unlocks. The menu's TPM options then answer *"no TPM available"*.
+
 **Recovery does not reseal.** The TPM-PCR unlock reads its seal from
 `tpm2/seal-platform.pub` / `.priv` on the ESP, which only first boot writes; the
 initrd has no writer for them. Option 4 of the `--interactive` menu ("Attempt to

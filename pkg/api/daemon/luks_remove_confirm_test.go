@@ -144,3 +144,65 @@ func TestLUKSMCP_RemoveKeyRequiresConfirm(t *testing.T) {
 		t.Errorf("backend reached %d times with confirm, want 1", n)
 	}
 }
+
+// TestLUKSMCP_SlotArgument requires a keyslot index from the caller: slot 0
+// is a real keyslot, so a missing or malformed argument must not name it.
+func TestLUKSMCP_SlotArgument(t *testing.T) {
+	ctx := context.Background()
+	backend := newRemoveCountBackend()
+	provider, _ := luksTwins(backend, true)
+
+	tools := map[string]func(map[string]interface{}) (interface{}, error){
+		"remove": func(args map[string]interface{}) (interface{}, error) {
+			return provider.LUKSRemoveKey(ctx, args)
+		},
+		"test": func(args map[string]interface{}) (interface{}, error) {
+			return provider.LUKSTestUnlock(ctx, args)
+		},
+		"change": func(args map[string]interface{}) (interface{}, error) {
+			return provider.LUKSChangePassphrase(ctx, args)
+		},
+	}
+	toolArgs := func() map[string]interface{} {
+		return map[string]interface{}{
+			"device": "/dev/sda", "confirm": true,
+			"old_passphrase": "old", "new_passphrase": "new",
+		}
+	}
+	bad := map[string]interface{}{
+		"missing":  nil,
+		"string":   "3",
+		"fraction": 1.5,
+		"negative": float64(-1),
+		"overflow": float64(1 << 40),
+	}
+
+	for tool, call := range tools {
+		for name, slot := range bad {
+			t.Run(tool+"/"+name, func(t *testing.T) {
+				args := toolArgs()
+				if slot != nil {
+					args["slot"] = slot
+				}
+				_, err := call(args)
+				if !errors.Is(err, ErrLUKSSlotRequired) || status.Code(err) != codes.InvalidArgument {
+					t.Errorf("err = %v (code %v), want ErrLUKSSlotRequired as InvalidArgument", err, status.Code(err))
+				}
+			})
+		}
+	}
+	if n := backend.calls(); n != 0 || backend.unlock != nil || backend.change != nil {
+		t.Fatalf("backend reached without a slot: %d removes, unlock %v, change %v", n, backend.unlock != nil, backend.change != nil)
+	}
+
+	for tool, call := range tools {
+		args := toolArgs()
+		args["slot"] = float64(0)
+		if _, err := call(args); err != nil {
+			t.Errorf("%s: explicit slot 0: %v", tool, err)
+		}
+	}
+	if n := backend.calls(); n != 1 || backend.unlock == nil || backend.change == nil {
+		t.Errorf("explicit slot 0: %d removes, unlock %v, change %v, want each backend call once", n, backend.unlock != nil, backend.change != nil)
+	}
+}

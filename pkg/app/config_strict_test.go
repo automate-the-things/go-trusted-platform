@@ -154,3 +154,58 @@ func TestCheckPlatformConfig_RetiredCAKey(t *testing.T) {
 		assert.Equal(t, []string{"certificate-authority.platform-ca"}, unknownPaths(t, err))
 	})
 }
+
+// TestCheckPlatformConfig_RetiredCAKeyRepresentations: both loader paths
+// give one answer for every way a file can carry, or not carry, the retired
+// key; the YAML path adds its line.
+func TestCheckPlatformConfig_RetiredCAKeyRepresentations(t *testing.T) {
+	const retiredPath = "certificate-authority.platform-ca"
+	for _, tc := range []struct {
+		name string
+		doc  string
+		line int // 0: accepted
+	}{
+		{name: "key in another case", doc: "certificate-authority:\n  Platform-CA: 1\n", line: 2},
+		{name: "section in another case", doc: "Certificate-Authority:\n  platform-ca: 1\n", line: 2},
+		{name: "null value", doc: "certificate-authority:\n  platform-ca:\n", line: 2},
+		{name: "tilde value", doc: "certificate-authority:\n  selected-ca: 1\n  platform-ca: ~\n", line: 3},
+		{name: "empty mapping", doc: "certificate-authority:\n  platform-ca: {}\n", line: 2},
+		{name: "mapping value", doc: "certificate-authority:\n  platform-ca: {index: 1}\n", line: 2},
+		{name: "quoted key", doc: "certificate-authority:\n  \"platform-ca\": 1\n", line: 2},
+		{name: "dotted key", doc: "certificate-authority.platform-ca: 1\n", line: 1},
+		{name: "section alias", doc: "x-ca: &ca\n  platform-ca: 1\ncertificate-authority: *ca\n", line: 2},
+		{name: "merge", doc: "x-ca: &ca\n  platform-ca: 1\ncertificate-authority:\n  <<: *ca\n  selected-ca: 1\n", line: 2},
+		{name: "merge of a null", doc: "x-ca: &ca\n  platform-ca:\ncertificate-authority:\n  <<: *ca\n", line: 2},
+		{name: "merge list", doc: "x-a: &a {default-validity: 1}\nx-b: &b\n  platform-ca: 1\ncertificate-authority:\n  <<: [*a, *b]\n", line: 3},
+		{name: "nested merge", doc: "x-a: &a\n  platform-ca: 1\nx-b: &b\n  <<: *a\ncertificate-authority:\n  <<: *b\n", line: 2},
+		{name: "section from a top-level merge", doc: "<<:\n  certificate-authority:\n    platform-ca: 1\nhostname: cp-01\n", line: 3},
+
+		{name: "empty document", doc: ""},
+		{name: "null section", doc: "certificate-authority:\n"},
+		{name: "same key in another section", doc: "x-ca:\n  platform-ca: 1\n"},
+		{name: "longer key", doc: "certificate-authority:\n  platform-ca-file: a.pem\n"},
+		{name: "merged section replaced by the file's own", doc: "<<:\n  certificate-authority:\n    platform-ca: 1\ncertificate-authority:\n  selected-ca: 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yamlErr := CheckPlatformConfigYAML([]byte(tc.doc))
+			viperErr := CheckPlatformConfigViper(platformViper(t, tc.doc))
+			if tc.line == 0 {
+				require.NoError(t, yamlErr)
+				require.NoError(t, viperErr)
+				return
+			}
+			assert.Equal(t, []string{retiredPath}, unknownPaths(t, viperErr))
+			assert.Equal(t, []string{retiredPath}, unknownPaths(t, yamlErr))
+			var target *config.ErrUnknownConfigKeys
+			require.ErrorAs(t, yamlErr, &target)
+			assert.Equal(t, tc.line, target.Keys[0].Line)
+		})
+	}
+}
+
+// TestCheckPlatformConfigYAML_UnreadableByViper: a document platformd could
+// not load is an error, not a file without the retired key.
+func TestCheckPlatformConfigYAML_UnreadableByViper(t *testing.T) {
+	err := CheckPlatformConfigYAML([]byte("certificate-authority: {platform-ca: 1}\ncertificate-authority: {selected-ca: 1}\n"))
+	require.ErrorAs(t, err, new(*WrappedError))
+}
