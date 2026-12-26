@@ -352,9 +352,6 @@ var goScopedJobs = map[string]bool{
 	"template-harness": true,
 }
 
-// mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge
-// group run whose preflight proved the job's result on the same tree lists
-// it in mq_skip.
 // docsPushScopedJobs are the jobs outside the docs tier that skip on a
 // documentation-only push to main (ci-template v1.87.0, #4069): their `if:`
 // ends in docsPushCondition. The toolchain job, outside the tiers, does too.
@@ -366,6 +363,9 @@ var docsPushScopedJobs = map[string]bool{
 	"fips":                   true,
 }
 
+// mqSkipExpr is ci-template v1.80's merge queue skip for one job: a merge
+// group run whose preflight proved the job's result on the same tree lists
+// it in mq_skip.
 func mqSkipExpr(job string) string {
 	return "contains(needs.preflight.outputs.mq_skip, '," + job + ",')"
 }
