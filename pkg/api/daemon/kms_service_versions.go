@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"strings"
 	"time"
@@ -382,6 +383,13 @@ func (a *SecretsServerAdapter) RollbackSecret(ctx context.Context, req *pb.Rollb
 		return nil, status.Error(codes.InvalidArgument, "target_version is required")
 	}
 
+	// The newest version ahead of the rollback tells the version it writes
+	// from the earlier ones; without it the newest one after is reported.
+	before := 0
+	if listed, listErr := a.client.ListVersions(ctx, req.GetSecretId()); listErr == nil {
+		before = newestSecretVersion(listed)
+	}
+
 	resp, err := a.client.Rollback(ctx, &secretsclient.RollbackSecretRequest{
 		SecretID:      req.GetSecretId(),
 		TargetVersion: int(req.GetTargetVersion()),
@@ -392,37 +400,76 @@ func (a *SecretsServerAdapter) RollbackSecret(ctx context.Context, req *pb.Rollb
 
 	return &pb.RollbackSecretResponse{
 		SecretId:   resp.SecretID,
-		NewVersion: a.rolledBackVersion(ctx, req.GetSecretId(), resp.NewVersion),
+		NewVersion: a.rolledBackVersion(ctx, req.GetSecretId(), int(req.GetTargetVersion()), before, resp.NewVersion),
 		Timestamp:  time.Now().Unix(),
 	}, nil
 }
 
-// rolledBackVersion answers the number of the version a rollback wrote.
-// The quicbaas secrets service answers the target version plus one, which
-// names an existing, older version whenever later versions exist: a
+// newestSecretVersion returns the highest version number listed, 0 for none.
+func newestSecretVersion(listed *secretsclient.ListSecretVersionsResponse) int {
+	newest := 0
+	if listed == nil {
+		return newest
+	}
+	for _, version := range listed.Versions {
+		newest = max(newest, version.Version)
+	}
+	return newest
+}
+
+// rolledBackVersion answers the number of the version a rollback to target
+// wrote. The quicbaas secrets service answers the target version plus one,
+// which names an existing, older version whenever later versions exist: a
 // rollback to version 1 of a three-version secret writes version 4, not 2.
-// The rollback writes the newest version, so the newest listed version is
-// the one it wrote. When the listing fails or is empty, the service's own
-// answer is kept: the rollback itself succeeded.
-func (a *SecretsServerAdapter) rolledBackVersion(ctx context.Context, secretID string, answered int) uint64 {
+// The version written is one listed after before, the newest version there was
+// ahead of the rollback (0 when unknown). When another write landed beside the
+// rollback there are several, and the one that carries the target's data is it.
+// When the listing fails or is empty, the service's own answer is kept: the
+// rollback itself succeeded.
+func (a *SecretsServerAdapter) rolledBackVersion(ctx context.Context, secretID string, target, before, answered int) uint64 {
 	listed, err := a.client.ListVersions(ctx, secretID)
-	if err != nil || listed == nil {
-		if err != nil {
-			a.logger.Warn("secret rollback: version listing failed, reporting the service's version",
-				"secret_id", secretID, "error", err)
-		}
+	if err != nil {
+		a.logger.Warn("secret rollback: version listing failed, reporting the service's version",
+			"secret_id", secretID, "error", err)
 		return uint64(answered)
 	}
-	newest := 0
-	for _, version := range listed.Versions {
-		if version.Version > newest {
-			newest = version.Version
-		}
-	}
+	newest := newestSecretVersion(listed)
 	if newest == 0 {
 		return uint64(answered)
 	}
-	return uint64(newest)
+	if before == 0 || newest <= before+1 {
+		return uint64(newest)
+	}
+	written, err := a.versionWithDataOf(ctx, secretID, target, before, listed.Versions)
+	if err != nil || written == 0 {
+		a.logger.Warn("secret rollback: the version written is not certain, reporting the newest",
+			"secret_id", secretID, "version", newest, "error", err)
+		return uint64(newest)
+	}
+	return uint64(written)
+}
+
+// versionWithDataOf returns the lowest listed version above before whose data
+// is that of version target, 0 when there is none.
+func (a *SecretsServerAdapter) versionWithDataOf(ctx context.Context, secretID string, target, before int, listed []secretsclient.SecretVersionInfo) (int, error) {
+	want, err := a.client.GetVersion(ctx, &secretsclient.GetSecretVersionRequest{SecretID: secretID, Version: target})
+	if err != nil {
+		return 0, err
+	}
+	written := 0
+	for _, candidate := range listed {
+		if candidate.Version <= before || (written != 0 && candidate.Version > written) {
+			continue
+		}
+		got, err := a.client.GetVersion(ctx, &secretsclient.GetSecretVersionRequest{SecretID: secretID, Version: candidate.Version})
+		if err != nil {
+			return 0, err
+		}
+		if subtle.ConstantTimeCompare(got.Data, want.Data) == 1 {
+			written = candidate.Version
+		}
+	}
+	return written, nil
 }
 
 // secretStatusFromPb maps the proto secret status to the SDK status.
