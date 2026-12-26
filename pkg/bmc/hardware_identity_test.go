@@ -328,6 +328,37 @@ func TestRedfishClient_Discovery_LatchesOnlyOnSuccess(t *testing.T) {
 	}
 }
 
+// TestRedfishClient_Discovery_CancelledCallerDoesNotPoisonTheCache pins that
+// one caller's cancellation is not remembered as a failure of the BMC: the
+// next caller inside the TTL reaches the healthy BMC.
+func TestRedfishClient_Discovery_CancelledCallerDoesNotPoisonTheCache(t *testing.T) {
+	server, _ := mockRedfishServer(t)
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var hits int32
+	inner := server.Config.Handler
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&hits, 1) == 1 {
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+
+	client := newTestRedfishClient(t, server)
+	t.Cleanup(func() { client.Close() })
+
+	if _, err := client.GetSystemInfo(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first call error = %v, want context.Canceled", err)
+	}
+	if _, err := client.GetSystemInfo(context.Background()); err != nil {
+		t.Fatalf("second call error = %v, want the healthy BMC to be asked", err)
+	}
+}
+
 // TestRedfishClient_Discovery_NegativeCacheBoundsPollingCost pins the cost
 // bound. Discovery gates eight operations, several called from polling loops
 // — waitForPowerOff polls PowerStatus 20 times at 5s intervals — so retrying
