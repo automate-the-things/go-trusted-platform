@@ -165,7 +165,7 @@ func mountRESTCoreRoutes(server *RESTServer, c *RESTCoreRoutes, guard *restapi.S
 		return err
 	}
 	if c.DeviceService != nil || c.DeviceProfiles != nil {
-		if err := server.SetDeviceRouterHandlers(c.Logger, c.DeviceService, c.DeviceProfiles, c.DeviceTemplates, c.DeviceAttest, guard, systemTenantID); err != nil {
+		if err := server.SetDeviceRouterHandlers(c.Logger, c.DeviceService, c.DeviceProfiles, c.DeviceTemplates, c.DeviceAttest, guard, systemTenantID, c.AuthFactorPEP); err != nil {
 			return err
 		}
 		if err := server.SetDeviceHandlers(c.Devices, c.Profiles, c.DeviceAttest, guard); err != nil {

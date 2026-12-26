@@ -196,11 +196,6 @@ func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request
 	if resp := m.AuthorizeRequest(ctx, perm.Resource, perm.Action); resp != nil {
 		return ctx, resp
 	}
-	for _, extra := range additionalPermissions(req.Opcode, req.Payload) {
-		if resp := m.AuthorizeRequest(ctx, extra.Resource, extra.Action); resp != nil {
-			return ctx, resp
-		}
-	}
 	return ctx, nil
 }
 

@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,41 +51,57 @@ func newCallerTestServices(t *testing.T, templateTenant string) (*TemplateServic
 	return templates, profiles
 }
 
+// errUndecided is the answer of an authorizer that cannot decide.
+var errUndecided = errors.New("no decision")
+
+func undecidedCaller(context.Context, string) error { return errUndecided }
+
+// boundCaller admits a caller of tenantID to its own tenant, and one of the
+// system tenant to every tenant.
+func boundCaller(tenantID string) TenantAuthorizer {
+	return func(_ context.Context, requested string) error {
+		if tenantID == callerTestSystemTenant || (tenantID != "" && tenantID == requested) {
+			return nil
+		}
+		return tenant.ErrTenantForbidden{Requested: requested}
+	}
+}
+
 // TestCreateProfileFromTemplate_CallerTenant verifies which templates and
 // destination tenants a caller may use, and that a refusal stores nothing.
 func TestCreateProfileFromTemplate_CallerTenant(t *testing.T) {
-	bound := func(tenantID string) TemplateCaller {
-		return NewTemplateCaller(tenantID, true, callerTestSystemTenant)
-	}
 	notFound := ErrTemplateNotFound{ID: callerTestTemplateID}
 	forbidden := tenant.ErrTenantForbidden{Requested: callerTestOtherTenant}
 	tests := map[string]struct {
-		caller         TemplateCaller
+		caller         TenantAuthorizer
 		templateTenant string
 		destination    string
 		want           error
 	}{
-		"own template":                       {bound(callerTestTenant), callerTestTenant, "", nil},
-		"own template, own destination":      {bound(callerTestTenant), callerTestTenant, callerTestTenant, nil},
-		"another tenant's template":          {bound(callerTestTenant), callerTestOtherTenant, "", notFound},
-		"another tenant's, own destination":  {bound(callerTestTenant), callerTestOtherTenant, callerTestTenant, notFound},
-		"template of no tenant":              {bound(callerTestTenant), "", "", notFound},
-		"another tenant as destination":      {bound(callerTestTenant), callerTestTenant, callerTestOtherTenant, forbidden},
-		"system tenant":                      {bound(callerTestSystemTenant), callerTestTenant, callerTestOtherTenant, nil},
-		"local caller":                       {NewTemplateCaller("", false, callerTestSystemTenant), callerTestTenant, "", nil},
-		"unknown tenant":                     {bound(""), callerTestTenant, "", notFound},
-		"unknown tenant, tenantless":         {bound(""), "", "", notFound},
-		"unknown tenant, no system tenant":   {NewTemplateCaller("", true, ""), "", "", notFound},
-		"zero caller":                        {TemplateCaller{}, callerTestTenant, "", notFound},
-		"zero caller, template of no tenant": {TemplateCaller{}, "", "", notFound},
+		"own template":                      {boundCaller(callerTestTenant), callerTestTenant, "", nil},
+		"own template, own destination":     {boundCaller(callerTestTenant), callerTestTenant, callerTestTenant, nil},
+		"another tenant's template":         {boundCaller(callerTestTenant), callerTestOtherTenant, "", notFound},
+		"another tenant's, own destination": {boundCaller(callerTestTenant), callerTestOtherTenant, callerTestTenant, notFound},
+		"template of no tenant":             {boundCaller(callerTestTenant), "", "", notFound},
+		"another tenant as destination":     {boundCaller(callerTestTenant), callerTestTenant, callerTestOtherTenant, forbidden},
+		"system tenant":                     {boundCaller(callerTestSystemTenant), callerTestTenant, callerTestOtherTenant, nil},
+		"platform's own call":               {nil, callerTestTenant, "", nil},
+		"unknown tenant":                    {boundCaller(""), callerTestTenant, "", notFound},
+		"unknown tenant, tenantless":        {boundCaller(""), "", "", notFound},
+		"undecided":                         {undecidedCaller, callerTestTenant, "", errUndecided},
+		"undecided, tenantless":             {undecidedCaller, "", "", errUndecided},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			templates, profiles := newCallerTestServices(t, tt.templateTenant)
 
-			profile, err := CreateProfileFromTemplate(ctx, tt.caller, templates, profiles, callerTestTemplateID,
-				&entities.DeviceProfile{Name: "node-01", TenantID: tt.destination})
+			var authorizers []TenantAuthorizer
+			if tt.caller != nil {
+				authorizers = append(authorizers, tt.caller)
+			}
+			profile, err := CreateProfileFromTemplate(ctx, templates, profiles, callerTestTemplateID,
+				&entities.DeviceProfile{Name: "node-01", TenantID: tt.destination}, authorizers...)
 			count, countErr := profiles.Count(ctx)
 			require.NoError(t, countErr)
 			if tt.want != nil {
@@ -105,12 +122,12 @@ func TestCreateProfileFromTemplate_CallerTenant(t *testing.T) {
 func TestCreateProfileFromTemplate_AbsentAndForeignTemplateAnswerAlike(t *testing.T) {
 	ctx := context.Background()
 	templates, profiles := newCallerTestServices(t, callerTestOtherTenant)
-	caller := NewTemplateCaller(callerTestTenant, true, callerTestSystemTenant)
+	caller := boundCaller(callerTestTenant)
 	const absent = uint64(2699)
 
-	_, err := CreateProfileFromTemplate(ctx, caller, templates, profiles, callerTestTemplateID, nil)
+	_, err := CreateProfileFromTemplate(ctx, templates, profiles, callerTestTemplateID, nil, caller)
 	require.ErrorIs(t, err, ErrTemplateNotFound{ID: callerTestTemplateID})
-	_, err = CreateProfileFromTemplate(ctx, caller, templates, profiles, absent, nil)
+	_, err = CreateProfileFromTemplate(ctx, templates, profiles, absent, nil, caller)
 	require.ErrorIs(t, err, ErrTemplateNotFound{ID: absent})
 }
 
@@ -120,8 +137,8 @@ func TestCreateProfileFromTemplate_ReplyLeavesOutTheBMCPassword(t *testing.T) {
 	ctx := context.Background()
 	templates, profiles := newCallerTestServices(t, callerTestTenant)
 
-	profile, err := CreateProfileFromTemplate(ctx, NewTemplateCaller(callerTestTenant, true, ""),
-		templates, profiles, callerTestTemplateID, &entities.DeviceProfile{Name: "node-01"})
+	profile, err := CreateProfileFromTemplate(ctx, templates, profiles, callerTestTemplateID,
+		&entities.DeviceProfile{Name: "node-01"}, boundCaller(callerTestTenant))
 	require.NoError(t, err)
 	require.NotNil(t, profile.BMC)
 	assert.Equal(t, "bmc.example.com", profile.BMC.Address)

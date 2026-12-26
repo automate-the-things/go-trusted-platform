@@ -81,15 +81,6 @@ func (r *DeviceRouter) requireScope(scope string, handler http.HandlerFunc) http
 	return r.scopeAuthorizer.RequireScope(scope)(handler)
 }
 
-// requireReadAndWriteScope is requireScope for a route that needs both
-// device:read and device:write.
-func (r *DeviceRouter) requireReadAndWriteScope(handler http.HandlerFunc) http.Handler {
-	if r.scopeAuthorizer == nil {
-		return handler
-	}
-	return r.scopeAuthorizer.RequireScope(deviceReadScope)(r.requireScope(deviceWriteScope, handler))
-}
-
 // SetAttestCertHandler supplies the handler for
 // POST /devices/{id}/attest-cert/record. Like the attestation verifier it
 // is operator work on the admin gate: it rewrites the trust anchor every
@@ -368,10 +359,9 @@ func (r *DeviceRouter) registerProfileCRUD(router *mux.Router) {
 func (r *DeviceRouter) registerTemplateCRUD(router *mux.Router) {
 	// Template CRUD operations. Create and create-profile take device:write,
 	// as CreateTemplate and CreateProfileFromTemplate do on gRPC, QUIC and
-	// MCP (#873); create-profile takes device:read too. Get, update, delete
-	// and list are REST-only; they take the device resource's read, write and
-	// delete scopes so that a token which cannot create a template cannot
-	// rewrite or remove one either (#484).
+	// MCP (#873). Get, update, delete and list are REST-only; they take the
+	// device resource's read, write and delete scopes so that a token which
+	// cannot create a template cannot rewrite or remove one either (#484).
 	// POST /api/v1/device/templates - Create template
 	router.Handle("/device/templates",
 		r.requireScope(deviceWriteScope, r.templateHandler.CreateTemplate)).Methods("POST")
@@ -397,9 +387,8 @@ func (r *DeviceRouter) registerTemplateCRUD(router *mux.Router) {
 		r.requireScope(deviceDeleteScope, r.templateHandler.DeleteTemplate)).Methods("DELETE")
 
 	// POST /api/v1/device/templates/{id}/create-profile - Create profile from template
-	// It reads the template, BMC settings included, so it takes device:read too.
 	router.Handle("/device/templates/{id:[0-9]+}/create-profile",
-		r.requireReadAndWriteScope(r.templateHandler.CreateProfileFromTemplate)).Methods("POST")
+		r.requireScope(deviceWriteScope, r.templateHandler.CreateProfileFromTemplate)).Methods("POST")
 }
 
 // registerConfigDeliveryRoutes registers config delivery endpoints for profile

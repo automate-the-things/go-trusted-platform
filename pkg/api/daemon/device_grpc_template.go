@@ -41,9 +41,10 @@ func WithDeviceTemplateService(templateService device.DeviceTemplateService) Dev
 
 // WithDeviceSystemTenant sets the platform's operating (system) tenant, the
 // only tenant whose callers may create profiles from any tenant's templates
-// and in any tenant. An empty ID holds every tenant-bound caller to its own.
-func WithDeviceSystemTenant(tenantID string) DeviceGRPCOption {
-	return func(s *DeviceGRPCService) { s.systemTenantID = tenantID }
+// and in any tenant, and the IAM decision point that must also allow it. An
+// empty ID or a nil decision point holds every tenant-bound caller to its own.
+func WithDeviceSystemTenant(tenantID string, pep permissionDecider) DeviceGRPCOption {
+	return func(s *DeviceGRPCService) { s.systemTenantID, s.pep = tenantID, pep }
 }
 
 // CreateTemplate stores a device template. A zero id is assigned here,
@@ -223,8 +224,8 @@ func (s *DeviceGRPCService) CreateProfileFromTemplate(
 		overrides = converted
 	}
 
-	profile, err := device.CreateProfileFromTemplate(ctx, templateCaller(ctx, s.systemTenantID),
-		s.templateService, s.profileService, req.GetTemplateId(), overrides)
+	profile, err := device.CreateProfileFromTemplate(ctx, s.templateService, s.profileService,
+		req.GetTemplateId(), overrides, templateAuthorizer(s.pep, s.systemTenantID))
 	if err != nil {
 		s.logger.Error("failed to create profile from template", "template_id", req.GetTemplateId(), "error", err)
 		return nil, s.toGRPCError(err)

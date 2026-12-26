@@ -291,9 +291,6 @@ func OIDCUnaryInterceptor(opts ...OIDCInterceptorOption) grpc.UnaryServerInterce
 			if aerr != nil {
 				return nil, mapClaimsAuthError(info.FullMethod, scope, aerr)
 			}
-			if err := requireAdditionalScopes(info.FullMethod, authCtx); err != nil {
-				return nil, err
-			}
 			ctx = ContextWithAuthorizedContext(ctx, authCtx)
 			ctx = ContextWithToken(ctx, token)
 			return handler(ctx, req)
@@ -390,9 +387,6 @@ func OIDCStreamInterceptor(opts ...OIDCInterceptorOption) grpc.StreamServerInter
 			if aerr != nil {
 				return mapClaimsAuthError(info.FullMethod, scope, aerr)
 			}
-			if err := requireAdditionalScopes(info.FullMethod, authCtx); err != nil {
-				return err
-			}
 			wrapped := &wrappedServerStream{
 				ServerStream: ss,
 				ctx:          ContextWithToken(ContextWithAuthorizedContext(ctx, authCtx), token),
@@ -486,27 +480,6 @@ func authorizeLegacyToken(ctx context.Context, checker AuthorizationChecker, met
 	if checker == nil {
 		return status.Error(codes.PermissionDenied, ErrAuthorizationCheckerRequired{Method: method}.Error())
 	}
-	for _, required := range append([]string{scope}, grpcAdditionalScopes[method]...) {
-		if err := checkLegacyScope(ctx, checker, method, required, token); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// requireAdditionalScopes refuses a validated token that lacks a scope the
-// method requires besides its catalog scope (grpcAdditionalScopes).
-func requireAdditionalScopes(method string, authCtx *platformtoken.AuthorizedContext) error {
-	for _, scope := range grpcAdditionalScopes[method] {
-		if err := authCtx.RequireScope(scope); err != nil {
-			return status.Error(codes.PermissionDenied, ErrScopeDenied{Method: method, Scope: scope}.Error())
-		}
-	}
-	return nil
-}
-
-// checkLegacyScope asks checker for one "resource:action" scope of method.
-func checkLegacyScope(ctx context.Context, checker AuthorizationChecker, method, scope, token string) error {
 	resource, action, ok := splitScope(scope)
 	if !ok {
 		return status.Error(codes.PermissionDenied, ErrMethodNotClassified{Method: method}.Error())

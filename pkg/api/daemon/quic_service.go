@@ -53,6 +53,8 @@ type QUICServiceHandler struct {
 	profileService device.DeviceProfileService
 	// deviceSystemTenantID is the operating tenant deviceGRPC is built with.
 	deviceSystemTenantID string
+	// devicePEP is the IAM decision point deviceGRPC is built with.
+	devicePEP permissionDecider
 	// templateService backs the device template sub-opcodes through
 	// deviceGRPC.
 	templateService device.DeviceTemplateService
@@ -437,10 +439,10 @@ func (h *QUICServiceHandler) SetDeviceTemplateService(svc device.DeviceTemplateS
 	h.rebuildDeviceGRPC()
 }
 
-// SetDeviceSystemTenant sets the platform's operating (system) tenant for the
-// device operations, see WithDeviceSystemTenant.
-func (h *QUICServiceHandler) SetDeviceSystemTenant(tenantID string) {
-	h.deviceSystemTenantID = tenantID
+// SetDeviceSystemTenant sets the platform's operating (system) tenant and the
+// IAM decision point for the device operations, see WithDeviceSystemTenant.
+func (h *QUICServiceHandler) SetDeviceSystemTenant(tenantID string, pep permissionDecider) {
+	h.deviceSystemTenantID, h.devicePEP = tenantID, pep
 	h.rebuildDeviceGRPC()
 }
 

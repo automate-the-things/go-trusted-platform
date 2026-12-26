@@ -21,10 +21,14 @@ import (
 	"strconv"
 
 	"github.com/gorilla/mux"
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
@@ -57,43 +61,86 @@ type TemplateHandler struct {
 	// deviceService resolves a registered device for assign-by-device_id;
 	// nil disables that path with a 500, never a silent fall-through.
 	deviceService device.DeviceService
-	// caller resolves who asks for a profile from a template.
-	caller func(context.Context) device.TemplateCaller
+	// caller decides the tenants a caller may act in.
+	caller device.TenantAuthorizer
 }
 
 // TemplateHandlerOption configures a TemplateHandler.
 type TemplateHandlerOption func(*TemplateHandler)
 
-// WithTemplateCaller sets how the handler resolves the caller of
-// CreateProfileFromTemplate. The default is SessionTemplateCaller with no
-// operating tenant, which holds every session to its own tenant.
-func WithTemplateCaller(caller func(context.Context) device.TemplateCaller) TemplateHandlerOption {
+// WithTemplateCaller sets what decides the tenants the caller of
+// CreateProfileFromTemplate may act in. The default is SessionTemplateCaller
+// with no operating tenant, which holds every session to its own tenant.
+func WithTemplateCaller(caller device.TenantAuthorizer) TemplateHandlerOption {
 	return func(h *TemplateHandler) { h.caller = caller }
 }
 
-// SessionTemplateCaller resolves the caller from the platform token or IAM
-// session the webservice middleware stored. systemTenantID is the platform's
-// operating tenant, whose callers may use any tenant's templates. A request
-// that carries neither token nor session may use no template.
-func SessionTemplateCaller(systemTenantID string) func(context.Context) device.TemplateCaller {
-	return func(ctx context.Context) device.TemplateCaller {
+// The permission a caller of the operating tenant needs in another tenant to
+// use that tenant's templates.
+const (
+	templateTenantResource = "device"
+	templateTenantAction   = "write"
+)
+
+// permissionDecider is the IAM decision point; the SDK's PEP client is one.
+type permissionDecider interface {
+	Check(ctx context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error)
+}
+
+// SessionTemplateCaller decides for the platform token or IAM session the
+// webservice middleware stored. A caller may act in its own tenant. Any other
+// tenant needs both systemTenantID, the platform's operating tenant, as the
+// caller's and device:write from pep, asked with that tenant as the
+// destination; a nil pep or a failed check refuses. A request that carries
+// neither token nor session may act in no tenant.
+func SessionTemplateCaller(systemTenantID string, pep permissionDecider) device.TenantAuthorizer {
+	return func(ctx context.Context, tenantID string) error {
+		var subject iamsdk.CheckSubject
 		if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
-			return device.NewTemplateCaller(authCtx.TenantID, true, systemTenantID)
+			subject = iamsdk.CheckSubject{ID: authCtx.Subject, TenantID: authCtx.TenantID, Roles: authCtx.Roles}
+		} else if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+			subject = iamsdk.CheckSubject{
+				ID: session.UserID(), TenantID: session.TenantID(), Roles: session.Roles(), Groups: session.Groups(),
+			}
 		}
-		if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
-			return device.NewTemplateCaller(session.TenantID(), true, systemTenantID)
+		forbidden := tenant.ErrTenantForbidden{Requested: tenantID}
+		if subject.TenantID == "" {
+			return forbidden
 		}
-		return device.TemplateCaller{}
+		if subject.TenantID == tenantID {
+			return nil
+		}
+		// The embedded decision point does not compare the two tenants, so its
+		// answer alone would let a tenant's administrator into every tenant.
+		if !tenant.IsSystemTenant(systemTenantID, subject.TenantID) || subject.ID == "" {
+			return forbidden
+		}
+		if pep == nil {
+			return status.Error(codes.Unavailable, "no IAM decision point is configured")
+		}
+		resp, err := pep.Check(ctx, &iamsdk.CheckRequest{
+			Subject:  subject,
+			TenantID: tenantID,
+			Resource: templateTenantResource,
+			Action:   templateTenantAction,
+		})
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "the IAM check for another tenant failed: %v", err)
+		}
+		if resp == nil || !resp.Allowed {
+			return forbidden
+		}
+		return nil
 	}
 }
 
-// templateCaller resolves the caller of the request. A handler with no
-// resolver answers the caller that may use no template.
-func (h *TemplateHandler) templateCaller(ctx context.Context) device.TemplateCaller {
+// authorizeTenant asks the handler's authorizer. A handler without one admits
+// its callers to no tenant.
+func (h *TemplateHandler) authorizeTenant(ctx context.Context, tenantID string) error {
 	if h.caller == nil {
-		return device.TemplateCaller{}
+		return tenant.ErrTenantForbidden{Requested: tenantID}
 	}
-	return h.caller(ctx)
+	return h.caller(ctx, tenantID)
 }
 
 // NewTemplateHandler creates a new TemplateHandler. deviceService may be nil
@@ -113,7 +160,7 @@ func NewTemplateHandler(
 		templateService: templateService,
 		profileService:  profileService,
 		deviceService:   deviceService,
-		caller:          SessionTemplateCaller(""),
+		caller:          SessionTemplateCaller("", nil),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -340,8 +387,8 @@ func (h *TemplateHandler) CreateProfileFromTemplate(w http.ResponseWriter, r *ht
 		}
 	}
 
-	profile, err := device.CreateProfileFromTemplate(r.Context(), h.templateCaller(r.Context()),
-		h.templateService, h.profileService, templateID, overrides)
+	profile, err := device.CreateProfileFromTemplate(r.Context(), h.templateService, h.profileService,
+		templateID, overrides, h.authorizeTenant)
 	if err != nil {
 		h.logger.Errorf("failed to create profile from template: template_id=%d error=%v", templateID, err)
 		handleServiceErr(h.responseWriter, w, r, err)

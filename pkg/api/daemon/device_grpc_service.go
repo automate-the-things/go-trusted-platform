@@ -46,6 +46,9 @@ type DeviceGRPCService struct {
 	// systemTenantID is the platform's operating tenant
 	// (WithDeviceSystemTenant).
 	systemTenantID string
+	// pep decides about a tenant other than the caller's
+	// (WithDeviceSystemTenant).
+	pep permissionDecider
 	// configFinder backs FindConfigForDevice. It is the profile service when
 	// that implements device.ConfigForDeviceFinder; nil answers
 	// FailedPrecondition.
@@ -1101,7 +1104,24 @@ func deviceStatusError(err error) error {
 		return nil
 	}
 
+	// The tenant decision answers with its own code. A status a store error
+	// wraps is not one, so the chain is not searched.
+	if _, ok := err.(interface{ GRPCStatus() *status.Status }); ok { //nolint:errorlint // only a status returned as is
+		return err
+	}
+
 	errStr := err.Error()
+
+	// A store that could not answer is not a missing template, whatever the
+	// store's own message says.
+	var lookup device.ErrTemplateLookup
+	if errors.As(err, &lookup) {
+		return status.Error(codes.Internal, errStr)
+	}
+	var idTaken device.ErrProfileIDTaken
+	if errors.As(err, &idTaken) {
+		return status.Error(codes.AlreadyExists, errStr)
+	}
 
 	// Typed validation failures from the service layer are client errors.
 	var (

@@ -628,25 +628,6 @@ template id on create is assigned by the server. Update replaces the stored
 template, so a field left unset is cleared. Finding a template by name is
 REST-only.
 
-**Creating a profile from a template is held to the caller's tenant.** The rules
-are the same on every transport, except the seeder's plural route (§4.3):
-
-- The call reads the template, so it needs `device:read` as well as
-  `device:write`. A caller that lacks either is refused before the template is
-  read.
-- A caller of one tenant uses only that tenant's templates. Another tenant's
-  template gets the answer of a template that does not exist: `NotFound`, REST
-  `404`.
-- The new profile belongs to `overrides.tenant_id`, or to the template's tenant
-  when that is not set. If it is not the caller's tenant the answer is
-  `PermissionDenied`, and nothing is stored. The REST body has no `tenant_id`.
-- A caller of the platform's operating tenant, and a local caller that is bound
-  to no tenant (the Unix socket operator), may use any template and create in
-  any tenant.
-- The profile gets its own copy of the template's BMC settings. The reply leaves
-  out the BMC password; the stored profile keeps it. The REST reply carries no
-  BMC settings at all.
-
 The Go SDK methods are `device.Client.CreateTemplate`, `GetTemplate`,
 `ListTemplates`, `UpdateTemplate`, `DeleteTemplate` and
 `CreateProfileFromTemplate`. The messages carry the `DeviceTemplate…` prefix
@@ -1390,7 +1371,7 @@ two boot RPCs are token-exempt (§4.6):
 
 | Action | RPCs |
 |---|---|
-| `device:read` | `GetDevice`, `ListDevices`, `CountDevices`, `FindDeviceBySerial`, `GetProfile`, `ListProfiles`, `CountProfiles`, `FindMatchingProfile`, `FindProfileByMACAddress`, `FindProfileBySerial`, `FindConfigForDevice`, `GetTemplate`, `ListTemplates`; also `CreateProfileFromTemplate`, with `device:write` |
+| `device:read` | `GetDevice`, `ListDevices`, `CountDevices`, `FindDeviceBySerial`, `GetProfile`, `ListProfiles`, `CountProfiles`, `FindMatchingProfile`, `FindProfileByMACAddress`, `FindProfileBySerial`, `FindConfigForDevice`, `GetTemplate`, `ListTemplates` |
 | `device:write` | `CreateDevice`, `UpdateDevice`, `ActivateDevice`, `AssignProfileToDevice`, `UnassignProfileFromDevice`, `CreateProfile`, `CreateProfileFromTemplate`, `CreateTemplate`, `UpdateTemplate`, `UpdateProfile`, `AttestDevice`, `IssueAttestationChallenge`, `RecordAttestationCertificate`, `DisableDevice`, `EnableDevice` |
 | `device:delete` | `DeleteDevice`, `DeleteProfile`, `DeleteTemplate` |
 
@@ -1442,8 +1423,7 @@ the daemon's REST listener `ScopeGuard` applies the scope of each device route:
 | `device:read` | `GET /device/templates`, `GET /device/templates/{id}`, `GET /device/templates/name/{name}` | `ListTemplates`, `GetTemplate`; the lookup by name is REST-only |
 | `device:write` | `POST /devices`, `PUT /devices/{id}`, `POST /device/activate-json` | `CreateDevice`, `UpdateDevice`, `ActivateDevice` |
 | `device:write` | `POST /device/profiles`, `PUT /device/profiles/{id}`, `POST /device/profiles/{id}/assign`, `POST /device/profiles/{id}/unassign` | `CreateProfile`, `UpdateProfile`, `AssignProfileToDevice`, `UnassignProfileFromDevice` |
-| `device:write` | `POST /device/templates`, `PUT /device/templates/{id}` | `CreateTemplate`, `UpdateTemplate` |
-| `device:read` and `device:write` | `POST /device/templates/{id}/create-profile` | `CreateProfileFromTemplate` |
+| `device:write` | `POST /device/templates`, `PUT /device/templates/{id}`, `POST /device/templates/{id}/create-profile` | `CreateTemplate`, `UpdateTemplate`, `CreateProfileFromTemplate` |
 | `device:write` | `POST /devices/{id}/attest`, `POST /devices/{id}/attest/challenge`, `POST /devices/{id}/attest-cert/record`, `POST /devices/{id}/disable`, `POST /devices/{id}/enable` | `AttestDevice`, `IssueAttestationChallenge`, `RecordAttestationCertificate`, `DisableDevice`, `EnableDevice` |
 | `device:delete` | `DELETE /devices/{id}`, `DELETE /device/profiles/{id}`, `DELETE /device/templates/{id}` | `DeleteDevice`, `DeleteProfile`, `DeleteTemplate` |
 | `provisioning:read` | `GET /provisioning/sessions`, `GET /provisioning/sessions/{sessionID}` (webservice only) | `ConfigDeliveryService/ListSessions`, `GetSession` |

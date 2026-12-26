@@ -105,12 +105,10 @@ func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService
 	return root, templates, profiles
 }
 
-// seederAdminCaller resolves every request to the operating tenant, the tenant
-// the firstboot admin certificate names in its subject OU.
+// seederAdminCaller admits every request to any tenant, as the operating
+// tenant's administrator, whom the firstboot admin certificate names, is.
 func seederAdminCaller() v1device.TemplateHandlerOption {
-	return v1device.WithTemplateCaller(func(context.Context) device.TemplateCaller {
-		return device.NewTemplateCaller("system", true, "system")
-	})
+	return v1device.WithTemplateCaller(func(context.Context, string) error { return nil })
 }
 
 // seeder returns a Seeder whose HTTP client trusts the test server's

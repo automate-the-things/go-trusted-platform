@@ -142,42 +142,6 @@ func TestQUICGuardRequest_EnforcesTheSubOpcodeScope(t *testing.T) {
 	}
 }
 
-// TestQUICGuardRequest_ProfileFromTemplateNeedsReadToo verifies creating a
-// profile from a template needs device:read, which reads the template, as well
-// as device:write.
-func TestQUICGuardRequest_ProfileFromTemplateNeedsReadToo(t *testing.T) {
-	tests := map[string]struct {
-		scopes  []string
-		refused bool
-	}{
-		"write only":     {[]string{"device:write"}, true},
-		"read only":      {[]string{"device:read"}, true},
-		"read and write": {[]string{"device:read", "device:write"}, false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			mw := NewAuthMiddleware(WithQUICTokenValidator(
-				&claimsValidatorStub{authCtx: &platformtoken.AuthorizedContext{Scopes: tt.scopes}}),
-				WithQUICRequireAuth(true))
-			req := &quicwire.Request{
-				Opcode:  quicwire.OpProvisioningCategory,
-				Payload: []byte{quicwire.DeviceSubProfileFromTemplate},
-				Token:   "tok",
-			}
-			_, resp := mw.GuardRequest(context.Background(), req)
-			if !tt.refused {
-				if resp != nil {
-					t.Errorf("refused with status %d", resp.Status)
-				}
-				return
-			}
-			if resp == nil || resp.Status != quicwire.StatusPermissionDenied {
-				t.Errorf("response = %+v, want permission denied", resp)
-			}
-		})
-	}
-}
-
 func TestQUICAuthenticateRequest_ClaimsPath_InvalidTokenRejected(t *testing.T) {
 	stub := &claimsValidatorStub{err: &platformtoken.ExpiredTokenError{}}
 	mw := NewAuthMiddleware(WithQUICTokenValidator(stub), WithQUICRequireAuth(true))

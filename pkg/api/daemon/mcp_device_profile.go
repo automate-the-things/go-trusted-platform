@@ -271,8 +271,8 @@ func (p *MCPServiceProvider) DeviceProfileFromTemplate(ctx context.Context, temp
 	if p.deviceProfileService == nil {
 		return nil, ErrServiceNotAvailable{Service: "device_profile"}
 	}
-	profile, err := device.CreateProfileFromTemplate(ctx, templateCaller(ctx, p.iam.systemTenantID),
-		p.deviceTemplateService, p.deviceProfileService, templateID, overrides)
+	profile, err := device.CreateProfileFromTemplate(ctx, p.deviceTemplateService, p.deviceProfileService,
+		templateID, overrides, templateAuthorizer(p.iam.pepClient, p.iam.systemTenantID))
 	if err != nil {
 		return nil, deviceStatusError(err)
 	}

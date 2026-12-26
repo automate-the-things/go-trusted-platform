@@ -15,6 +15,8 @@ package device
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -183,12 +185,21 @@ func (s *TemplateService) ToProfile(
 	overrides *entities.DeviceProfile,
 ) (*entities.DeviceProfile, error) {
 
-	return s.ToProfileWithConfigOverrides(ctx, templateID, overrides, nil)
+	if templateID == 0 {
+		return nil, ErrInvalidTemplateID{}
+	}
+	template, err := s.templateDAO.Get(ctx, templateID)
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to get template for profile conversion", Err: err}
+	}
+	return profileWithTemplateBMC(template, overrides)
 }
 
 // ToProfileWithConfigOverrides creates a profile from a template, applying both
 // structural overrides (name, role, networks, etc.) and config-level overrides
-// (deep-merged into the template's platform YAML config).
+// (deep-merged into the template's platform YAML config). The bootstrap
+// seeder's unauthenticated route calls it, so it leaves out the template's BMC
+// settings, which hold a management password; ToProfile copies them.
 func (s *TemplateService) ToProfileWithConfigOverrides(
 	ctx context.Context,
 	templateID uint64,
@@ -204,7 +215,31 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 	if err != nil {
 		return nil, &WrappedError{Msg: "failed to get template for profile conversion", Err: err}
 	}
+	return profileFromTemplate(template, overrides, configOverrides)
+}
 
+// profileWithTemplateBMC is profileFromTemplate plus the template's BMC
+// settings, unless the overrides name their own. The profile gets its own
+// copy, so changing the profile never changes the template.
+func profileWithTemplateBMC(template *entities.DeviceTemplate, overrides *entities.DeviceProfile) (*entities.DeviceProfile, error) {
+	profile, err := profileFromTemplate(template, overrides, nil)
+	if err != nil {
+		return nil, err
+	}
+	if profile.BMC == nil && template.BMC != nil {
+		bmc := *template.BMC
+		profile.BMC = &bmc
+	}
+	return profile, nil
+}
+
+// profileFromTemplate copies a loaded template into a new profile and applies
+// both kinds of overrides. The template's BMC settings are not copied.
+func profileFromTemplate(
+	template *entities.DeviceTemplate,
+	overrides *entities.DeviceProfile,
+	configOverrides map[string]interface{},
+) (*entities.DeviceProfile, error) {
 	profile := &entities.DeviceProfile{
 		TenantID: template.TenantID,
 		Role:     template.Role,
@@ -241,13 +276,6 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 			return nil, &WrappedError{Msg: "failed to deep copy match rules", Err: err}
 		}
 		profile.MatchRules = rulesCopy
-	}
-
-	// The profile inherits the template's BMC settings as its own copy, so
-	// changing the profile never changes the template.
-	if template.BMC != nil {
-		bmc := *template.BMC
-		profile.BMC = &bmc
 	}
 
 	// Apply overrides from the caller
@@ -352,55 +380,44 @@ func (s *TemplateService) ToProfileWithConfigOverrides(
 	return profile, nil
 }
 
-// TemplateCaller is who asks CreateProfileFromTemplate for a profile. The zero
-// value may use no template.
-type TemplateCaller struct {
-	// TenantID is the tenant the caller is bound to.
-	TenantID string
-	// Unrestricted is set for a caller that may use any tenant's templates and
-	// create in any tenant.
-	Unrestricted bool
+// TenantAuthorizer decides whether the caller may act in tenantID, the tenant
+// that owns a record. It answers tenant.ErrTenantForbidden to refuse; any other
+// error means it could not decide, and refuses too.
+type TenantAuthorizer func(ctx context.Context, tenantID string) error
+
+// ErrTemplateLookup is a template store that could not answer. It is not a
+// missing template, which is ErrTemplateNotFound.
+type ErrTemplateLookup struct {
+	ID  uint64
+	Err error
 }
 
-// NewTemplateCaller classifies a caller. bound reports whether the transport
-// authenticated a tenant for it: a local caller bound to none and a caller of
-// systemTenantID, the platform's operating tenant, are unrestricted; any other
-// caller is held to tenantID.
-func NewTemplateCaller(tenantID string, bound bool, systemTenantID string) TemplateCaller {
-	return TemplateCaller{
-		TenantID:     tenantID,
-		Unrestricted: !bound || tenant.IsSystemTenant(systemTenantID, tenantID),
-	}
+func (e ErrTemplateLookup) Error() string {
+	return "the template store could not read template " + strconv.FormatUint(e.ID, 10) + ": " + e.Err.Error()
 }
 
-// authorize refuses a caller that may not create a profile from the template,
-// before anything is copied. Another tenant's template gets the answer a
-// missing one gets, so the answer does not say which templates exist. A
-// destination tenant other than the caller's is tenant.ErrTenantForbidden.
-func (c TemplateCaller) authorize(
+func (e ErrTemplateLookup) Unwrap() error { return e.Err }
+
+// authorizeTemplate refuses a caller that may not use the loaded template or
+// may not create in the profile's tenant. Another tenant's template gets the
+// answer a missing one gets, so the answer does not say which templates exist.
+func authorizeTemplate(
 	ctx context.Context,
-	templates DeviceTemplateService,
+	authorize TenantAuthorizer,
 	templateID uint64,
-	overrides *entities.DeviceProfile,
+	templateTenant, profileTenant string,
 ) error {
-	if c.Unrestricted {
-		return nil
-	}
-	template, err := templates.Get(ctx, templateID)
-	if err != nil {
-		if isLookupMiss(err) || isNotFoundByIndex(err) {
+	if err := authorize(ctx, templateTenant); err != nil {
+		var forbidden tenant.ErrTenantForbidden
+		if errors.As(err, &forbidden) {
 			return ErrTemplateNotFound{ID: templateID}
 		}
 		return err
 	}
-	if tenant.AuthorizeTenantAccess(c.TenantID, false, template.TenantID) != nil {
-		return ErrTemplateNotFound{ID: templateID}
+	if profileTenant == templateTenant {
+		return nil
 	}
-	destination := template.TenantID
-	if overrides != nil && overrides.TenantID != "" {
-		destination = overrides.TenantID
-	}
-	return tenant.AuthorizeTenantAccess(c.TenantID, false, destination)
+	return authorize(ctx, profileTenant)
 }
 
 // withoutBMCPassword returns profile with the BMC password left out. It
@@ -417,18 +434,20 @@ func withoutBMCPassword(profile *entities.DeviceProfile) *entities.DeviceProfile
 }
 
 // CreateProfileFromTemplate builds a profile from a template and stores it.
-// It is the create-from-template path every transport uses: caller's tenant is
-// checked against the template's and the new profile's, ToProfile copies
-// the template and applies the overrides, an ID is minted unless the
-// overrides name one, and the profile service saves the result. The returned
-// profile leaves out the BMC password; the stored one keeps it.
+// It is the create-from-template path every transport uses: the template is
+// loaded once, every authorizer must admit the caller to that template's
+// tenant and to the new profile's, the loaded template is copied with the
+// overrides applied, an ID is minted unless the overrides name one, and the
+// profile service saves the result. The returned profile leaves out the BMC
+// password; the stored one keeps it. A call without an authorizer is the
+// platform's own and is not held to a tenant.
 func CreateProfileFromTemplate(
 	ctx context.Context,
-	caller TemplateCaller,
 	templates DeviceTemplateService,
 	profiles DeviceProfileService,
 	templateID uint64,
 	overrides *entities.DeviceProfile,
+	authorizers ...TenantAuthorizer,
 ) (*entities.DeviceProfile, error) {
 	if templates == nil {
 		return nil, ErrTemplateProfileDependency{Name: "template service"}
@@ -440,13 +459,21 @@ func CreateProfileFromTemplate(
 		return nil, ErrInvalidTemplateID{}
 	}
 
-	if err := caller.authorize(ctx, templates, templateID, overrides); err != nil {
-		return nil, err
+	template, err := templates.Get(ctx, templateID)
+	if err != nil {
+		if isLookupMiss(err) || IsProfileNotFound(err) {
+			return nil, ErrTemplateNotFound{ID: templateID}
+		}
+		return nil, ErrTemplateLookup{ID: templateID, Err: err}
 	}
-
-	profile, err := templates.ToProfile(ctx, templateID, overrides)
+	profile, err := profileWithTemplateBMC(template, overrides)
 	if err != nil {
 		return nil, err
+	}
+	for _, authorize := range authorizers {
+		if err := authorizeTemplate(ctx, authorize, templateID, template.TenantID, profile.TenantID); err != nil {
+			return nil, err
+		}
 	}
 	// ProfileService.Save requires a non-zero ID because it doubles as the
 	// update primitive; the template itself carries none.
