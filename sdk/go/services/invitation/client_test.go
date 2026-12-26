@@ -476,3 +476,30 @@ func TestClient_ContextCancellation(t *testing.T) {
 		}
 	})
 }
+
+// TestSetAuthTokenDuringCalls fails under the race detector when the token is
+// read without a lock.
+func TestSetAuthTokenDuringCalls(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client, err := NewRESTClient(server.URL, "first")
+	if err != nil {
+		t.Fatalf("NewRESTClient() error = %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			client.SetAuthToken("second")
+		}
+	}()
+	for range 50 {
+		if err := client.Revoke(context.Background(), 1); err != nil {
+			t.Errorf("Revoke() error = %v", err)
+		}
+	}
+	<-done
+}
