@@ -502,9 +502,24 @@ func (n *Node) ClaimShares(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		o.share = claimed.Share
+		if o.share, err = shareValue(claimed.Share); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// shareValue returns the part of a claimed share that the gate takes. The
+// ceremony releases the share as a JSON envelope, and the gate accepts only the
+// base64 value inside it.
+func shareValue(envelope string) (string, error) {
+	var share struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(envelope), &share); err != nil {
+		return "", fmt.Errorf("confidential_recovery: claimed share: %w", err)
+	}
+	return share.Value, nil
 }
 
 // writeOfficerConfig writes the officer's certificate and key and a platformctl
