@@ -42,7 +42,8 @@ func newServiceTemplateHandler(t *testing.T) (*TemplateHandler, *devicepkg.Templ
 	require.NoError(t, err)
 	profiles, err := devicepkg.NewProfileService(ds)
 	require.NoError(t, err)
-	handler := NewTemplateHandler(logging.DefaultLogger(), &mockResponseWriter{}, templates, profiles, nil)
+	handler := NewTemplateHandler(logging.DefaultLogger(), &mockResponseWriter{}, templates, profiles, nil,
+		WithTemplateCaller(anyTenantCaller))
 	return handler.(*TemplateHandler), templates, profiles
 }
 

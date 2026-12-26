@@ -40,9 +40,14 @@ func newTestTemplateHandler() (*TemplateHandler, *mockProfileService) {
 		logger:         logging.DefaultLogger(),
 		responseWriter: &mockResponseWriter{},
 		profileService: profileSvc,
+		caller:         anyTenantCaller,
 	}
 	return handler, profileSvc
 }
+
+// anyTenantCaller admits every request to any tenant, for the tests that are
+// not about the caller.
+func anyTenantCaller(context.Context, string) error { return nil }
 
 // assignRequest performs a POST against the assignment handler with the
 // profile ID injected as a mux var.
@@ -275,23 +280,28 @@ func TestTemplateHandler_CreateProfileFromTemplate_UnknownRole(t *testing.T) {
 	assert.Empty(t, profileSvc.profiles)
 }
 
-// overridesCaptureService records the overrides entity the handler hands to
-// ToProfile and returns it as the created profile, so a test can see both what
-// the request mapped to and what the 201 then carries. The real merge is
-// covered in pkg/device (TestTemplateService_ToProfile_*).
+// overridesCaptureService answers with an empty template and records that it
+// was read, so the profile the handler stores holds only what the request
+// mapped to. The real merge is covered in pkg/device
+// (TestTemplateService_ToProfile_*).
 type overridesCaptureService struct {
 	device.DeviceTemplateService
-	overrides *entities.DeviceProfile
+	read bool
 }
 
-func (c *overridesCaptureService) ToProfile(_ context.Context, _ uint64, overrides *entities.DeviceProfile) (*entities.DeviceProfile, error) {
-	c.overrides = overrides
-	if overrides == nil {
-		return &entities.DeviceProfile{ID: 42}, nil
+func (c *overridesCaptureService) Get(_ context.Context, id uint64) (*entities.DeviceTemplate, error) {
+	c.read = true
+	return &entities.DeviceTemplate{ID: id}, nil
+}
+
+// savedProfile returns the one profile the handler saved.
+func savedProfile(t *testing.T, svc *mockProfileService) *entities.DeviceProfile {
+	t.Helper()
+	require.Len(t, svc.profiles, 1)
+	for _, profile := range svc.profiles {
+		return profile
 	}
-	profile := *overrides
-	profile.ID = 42
-	return &profile, nil
+	return nil
 }
 
 func createProfileFromTemplateRequest(t *testing.T, handler *TemplateHandler, body string) *httptest.ResponseRecorder {
@@ -327,7 +337,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 	// Request → entity: what ToProfile received.
-	got := templateSvc.overrides
+	got := savedProfile(t, profileSvc)
 	require.NotNil(t, got)
 	assert.Equal(t, "lab", got.Zone)
 	assert.Equal(t, "EK-0001", got.EKSerial)
@@ -351,7 +361,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	// Entity → 201: the operator sees what was stored, networks and selectors included.
 	var resp ProfileFullResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, uint64(42), resp.ID.Uint64())
+	assert.Equal(t, got.ID, resp.ID.Uint64())
 	assert.Equal(t, "lab", resp.Zone)
 	assert.Equal(t, "EK-0001", resp.EKSerial)
 	assert.Equal(t, "52:54:00:aa:bb:cc", resp.MACAddress)
@@ -376,7 +386,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_MinimalOverrides(t *testing.T
 	rec := createProfileFromTemplateRequest(t, handler, `{"overrides":{"name":"bare"}}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
-	got := templateSvc.overrides
+	got := savedProfile(t, profileSvc)
 	require.NotNil(t, got)
 	assert.Equal(t, "bare", got.Name)
 	assert.Empty(t, got.Zone)
@@ -410,8 +420,8 @@ func TestTemplateHandler_CreateProfileFromTemplate_NoOverridesBody(t *testing.T)
 
 	rec := createProfileFromTemplateRequest(t, handler, `{}`)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	assert.Nil(t, templateSvc.overrides)
-	require.Len(t, profileSvc.profiles, 1)
+	got := savedProfile(t, profileSvc)
+	assert.Equal(t, &entities.DeviceProfile{ID: got.ID}, got)
 }
 
 func TestTemplateHandler_CreateProfileFromTemplate_EmptyBody(t *testing.T) {
@@ -421,8 +431,8 @@ func TestTemplateHandler_CreateProfileFromTemplate_EmptyBody(t *testing.T) {
 
 	rec := createProfileFromTemplateRequest(t, handler, ``)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	assert.Nil(t, templateSvc.overrides)
-	require.Len(t, profileSvc.profiles, 1)
+	got := savedProfile(t, profileSvc)
+	assert.Equal(t, &entities.DeviceProfile{ID: got.ID}, got)
 }
 
 // A body that does not decode must be refused: creating the profile
@@ -464,13 +474,11 @@ func TestTemplateHandler_CreateProfileFromTemplate_EKCertOverride(t *testing.T) 
 			rec := createProfileFromTemplateRequest(t, handler, string(body))
 			require.Equal(t, tc.want, rec.Code, rec.Body.String())
 			if tc.want != http.StatusCreated {
-				assert.Nil(t, templateSvc.overrides)
+				assert.False(t, templateSvc.read)
 				assert.Empty(t, profileSvc.profiles)
 				return
 			}
-			require.NotNil(t, templateSvc.overrides)
-			assert.Equal(t, tc.ekCert, templateSvc.overrides.EKCert)
-			require.Len(t, profileSvc.profiles, 1)
+			assert.Equal(t, tc.ekCert, savedProfile(t, profileSvc).EKCert)
 		})
 	}
 }

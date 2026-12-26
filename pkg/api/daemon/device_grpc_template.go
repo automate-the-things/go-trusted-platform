@@ -39,6 +39,14 @@ func WithDeviceTemplateService(templateService device.DeviceTemplateService) Dev
 	return func(s *DeviceGRPCService) { s.templateService = templateService }
 }
 
+// WithDeviceSystemTenant sets the platform's operating (system) tenant, the
+// only tenant whose callers may create profiles from any tenant's templates
+// and in any tenant, and the IAM decision point that must also allow it. An
+// empty ID or a nil decision point holds every tenant-bound caller to its own.
+func WithDeviceSystemTenant(tenantID string, pep permissionDecider) DeviceGRPCOption {
+	return func(s *DeviceGRPCService) { s.systemTenantID, s.pep = tenantID, pep }
+}
+
 // CreateTemplate stores a device template. A zero id is assigned here,
 // matching the REST handler; the template service rejects an unnamed
 // template.
@@ -57,10 +65,11 @@ func (s *DeviceGRPCService) CreateTemplate(
 	if template.ID == 0 {
 		template.ID = device.NewID()
 	}
+	defaultTemplateTenant(ctx, template)
 
 	if err := s.templateService.Save(ctx, template); err != nil {
 		s.logger.Error("failed to create device template", "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	s.logger.Info("device template created", "id", template.ID, "name", template.Name)
@@ -88,7 +97,7 @@ func (s *DeviceGRPCService) GetTemplate(
 
 	template, err := s.templateService.Get(ctx, req.GetId())
 	if err != nil {
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	return &platformv1.DeviceTemplateGetResponse{Template: s.templateToPb(template)}, nil
@@ -106,7 +115,7 @@ func (s *DeviceGRPCService) ListTemplates(
 	result, err := s.templateService.Page(ctx, s.paginationToQuery(req.GetPagination()))
 	if err != nil {
 		s.logger.Error("failed to list device templates", "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	templates := make([]*platformv1.DeviceTemplate, 0, len(result.Entities))
@@ -145,7 +154,7 @@ func (s *DeviceGRPCService) UpdateTemplate(
 	template := s.pbToTemplate(req.GetTemplate())
 	if err := s.templateService.Update(ctx, template); err != nil {
 		s.logger.Error("failed to update device template", "id", template.ID, "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	s.logger.Info("device template updated", "id", template.ID)
@@ -174,12 +183,12 @@ func (s *DeviceGRPCService) DeleteTemplate(
 
 	template, err := s.templateService.Get(ctx, req.GetId())
 	if err != nil {
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	if err := s.templateService.Delete(ctx, template); err != nil {
 		s.logger.Error("failed to delete device template", "id", req.GetId(), "error", err)
-		return nil, s.toGRPCError(err)
+		return nil, templateStatusError(err)
 	}
 
 	s.logger.Info("device template deleted", "id", req.GetId())
@@ -195,7 +204,8 @@ func (s *DeviceGRPCService) DeleteTemplate(
 // CreateProfileFromTemplate creates and stores a profile copied from a
 // template, with the request's overrides applied. It shares
 // device.CreateProfileFromTemplate with the REST route, so a zero profile
-// id is assigned there.
+// id is assigned there, the caller's tenant is checked there, and the reply
+// carries no BMC password.
 func (s *DeviceGRPCService) CreateProfileFromTemplate(
 	ctx context.Context,
 	req *platformv1.CreateProfileFromTemplateRequest,
@@ -215,7 +225,8 @@ func (s *DeviceGRPCService) CreateProfileFromTemplate(
 		overrides = converted
 	}
 
-	profile, err := device.CreateProfileFromTemplate(ctx, s.templateService, s.profileService, req.GetTemplateId(), overrides)
+	profile, err := device.CreateProfileFromTemplate(ctx, s.templateService, s.profileService,
+		req.GetTemplateId(), overrides, templateAuthorizer(s.pep, s.systemTenantID))
 	if err != nil {
 		s.logger.Error("failed to create profile from template", "template_id", req.GetTemplateId(), "error", err)
 		return nil, s.toGRPCError(err)

@@ -534,12 +534,14 @@ func (v1Router *Router) deviceRoutes() {
 	profileService := v1Router.restHandlerRegistry.DeviceProfileService()
 	deviceService := v1Router.restHandlerRegistry.DeviceService()
 	if templateService != nil && profileService != nil {
+		_, pep := v1Router.restHandlerRegistry.IAMClients()
 		templateHandler = device.NewTemplateHandler(
 			v1Router.logger,
 			v1Router.restHandlerRegistry.ResponseWriter(),
 			templateService,
 			profileService,
 			deviceService,
+			device.WithTemplateCaller(device.SessionTemplateCaller(v1Router.restHandlerRegistry.TenantID(), pep)),
 		)
 	}
 

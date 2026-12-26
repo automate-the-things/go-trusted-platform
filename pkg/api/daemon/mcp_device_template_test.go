@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // newMCPDeviceTemplateRegistry builds the MCP tool registry over the
@@ -98,6 +100,73 @@ func TestMCPDeviceTemplateCreate_Errors(t *testing.T) {
 	})
 }
 
+// TestMCPDeviceProfileFromTemplate_BMCOverride verifies BMC settings in the
+// overrides are refused by name and store nothing.
+func TestMCPDeviceProfileFromTemplate_BMCOverride(t *testing.T) {
+	registry, svcs := newMCPDeviceTemplateRegistry(t)
+	ctx := localOperatorContext()
+	template := storeTestTemplate(t, svcs, "bare-metal")
+
+	_, err := registry.ExecuteTool(ctx, "profile_create_from_template", map[string]interface{}{
+		"template_id": strconv.FormatUint(template.ID, 10),
+		"overrides":   map[string]interface{}{"name": "node-01", "bmc": map[string]interface{}{"address": "other.example.com"}},
+	})
+	require.ErrorContains(t, err, "overrides.bmc")
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	count, err := svcs.profiles.Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, count, "a refused create stores nothing")
+}
+
+// brokenTemplateStore is a template service whose store cannot answer, with a
+// message that reads like a miss.
+type brokenTemplateStore struct{ device.DeviceTemplateService }
+
+func (brokenTemplateStore) err() error { return errors.New("failed to get template: route not found") }
+
+func (b brokenTemplateStore) Get(context.Context, uint64) (*entities.DeviceTemplate, error) {
+	return nil, b.err()
+}
+
+func (b brokenTemplateStore) Update(context.Context, *entities.DeviceTemplate) error {
+	return b.err()
+}
+
+func (b brokenTemplateStore) Page(context.Context, datastore.PageQuery) (datastore.PageResult[*entities.DeviceTemplate], error) {
+	return datastore.PageResult[*entities.DeviceTemplate]{}, b.err()
+}
+
+// TestMCPDeviceTemplate_StoreCannotAnswer verifies a template store that
+// cannot answer is an internal error on every tool, and a missing template is
+// still not found.
+func TestMCPDeviceTemplate_StoreCannotAnswer(t *testing.T) {
+	svcs := newRealTemplateServices(t)
+	calls := map[string]map[string]interface{}{
+		"device_template_get":          {"id": "42"},
+		"device_template_list":         {},
+		"device_template_update":       {"id": "42", "name": "edge"},
+		"device_template_delete":       {"id": "42"},
+		"profile_create_from_template": {"template_id": "42"},
+	}
+	for tool, args := range calls {
+		t.Run(tool, func(t *testing.T) {
+			for templates, want := range map[device.DeviceTemplateService]codes.Code{
+				brokenTemplateStore{}: codes.Internal,
+				svcs.templates:        codes.NotFound,
+			} {
+				if tool == "device_template_list" && want == codes.NotFound {
+					continue // an empty list is not a miss
+				}
+				registry := mcp.NewToolRegistry(NewMCPServiceProvider(&MCPServiceProviderConfig{
+					DeviceProfileService: svcs.profiles, DeviceTemplateService: templates,
+				}), logging.DefaultLogger())
+				_, err := registry.ExecuteTool(localOperatorContext(), tool, args)
+				assert.Equal(t, want, status.Code(err), "%v", err)
+			}
+		})
+	}
+}
+
 func TestMCPDeviceTemplateGetListUpdateDelete(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
 	ctx := context.Background()
@@ -162,7 +231,7 @@ func TestMCPDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
 
 func TestMCPDeviceProfileFromTemplate(t *testing.T) {
 	registry, svcs := newMCPDeviceTemplateRegistry(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 	template := &entities.DeviceTemplate{
 		ID:     7101,
 		Name:   "gateway",

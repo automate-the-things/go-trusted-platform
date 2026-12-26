@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -42,6 +43,12 @@ type DeviceGRPCService struct {
 	// templateService backs CreateTemplate and CreateProfileFromTemplate;
 	// nil answers Unavailable.
 	templateService device.DeviceTemplateService
+	// systemTenantID is the platform's operating tenant
+	// (WithDeviceSystemTenant).
+	systemTenantID string
+	// pep decides about a tenant other than the caller's
+	// (WithDeviceSystemTenant).
+	pep permissionDecider
 	// configFinder backs FindConfigForDevice. It is the profile service when
 	// that implements device.ConfigForDeviceFinder; nil answers
 	// FailedPrecondition.
@@ -892,7 +899,9 @@ func (s *DeviceGRPCService) profileToPb(p *entities.DeviceProfile) *platformv1.D
 		profile.MatchRules = s.profileMatchRulesToPb(p.MatchRules)
 	}
 	if p.BMC != nil {
+		// The password is write-only: no reply that carries a profile has it.
 		profile.Bmc = s.bmcConfigToPb(p.BMC)
+		profile.Bmc.Password = ""
 	}
 
 	return profile
@@ -1097,7 +1106,24 @@ func deviceStatusError(err error) error {
 		return nil
 	}
 
+	// The tenant decision answers with its own code. A status a store error
+	// wraps is not one, so the chain is not searched.
+	if _, ok := err.(interface{ GRPCStatus() *status.Status }); ok { //nolint:errorlint // only a status returned as is
+		return err
+	}
+
 	errStr := err.Error()
+
+	// A store that could not answer is not a missing template, whatever the
+	// store's own message says.
+	var lookup device.ErrTemplateLookup
+	if errors.As(err, &lookup) {
+		return status.Error(codes.Internal, errStr)
+	}
+	var idTaken device.ErrProfileIDTaken
+	if errors.As(err, &idTaken) {
+		return status.Error(codes.AlreadyExists, errStr)
+	}
 
 	// Typed validation failures from the service layer are client errors.
 	var (
@@ -1122,6 +1148,10 @@ func deviceStatusError(err error) error {
 	var noConfig device.ErrNoMatchingConfig
 	if errors.As(err, &noConfig) {
 		return status.Error(codes.NotFound, errStr)
+	}
+	var foreignTenant tenant.ErrTenantForbidden
+	if errors.As(err, &foreignTenant) {
+		return status.Error(codes.PermissionDenied, errStr)
 	}
 	var serialTaken device.ErrDeviceSerialExists
 	if errors.As(err, &serialTaken) {

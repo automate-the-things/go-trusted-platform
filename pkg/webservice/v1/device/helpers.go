@@ -20,10 +20,15 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
 
 // decodeJSONBody decodes the JSON request body into the provided value.
@@ -80,6 +85,39 @@ func handleServiceErr(responseWriter response.HttpWriter, w http.ResponseWriter,
 	var noMatch device.ErrNoMatchingConfig
 	if errors.As(err, &noMatch) {
 		responseWriter.Error404(w, r, err)
+		return
+	}
+
+	// The request names a tenant that is not the caller's.
+	var foreignTenant tenant.ErrTenantForbidden
+	if errors.As(err, &foreignTenant) {
+		responseWriter.Error403(w, r, err, nil)
+		return
+	}
+
+	// A caller whose tenants could not be decided is refused, and a store that
+	// could not answer is not a missing record.
+	var lookup device.ErrTemplateLookup
+	var idTaken device.ErrProfileIDTaken
+	decision := codes.OK
+	if refused, ok := err.(interface{ GRPCStatus() *status.Status }); ok { //nolint:errorlint // only a status returned as is
+		decision = refused.GRPCStatus().Code()
+	}
+	switch {
+	case decision == codes.PermissionDenied:
+		responseWriter.Error403(w, r, err, nil)
+		return
+	case decision == codes.Unavailable:
+		responseWriter.Error503(w, r, err)
+		return
+	case errors.As(err, &idTaken):
+		responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
+			Code:  http.StatusConflict,
+			Error: err.Error(),
+		})
+		return
+	case errors.As(err, &lookup):
+		responseWriter.Error500(w, r, err)
 		return
 	}
 

@@ -628,6 +628,17 @@ template id on create is assigned by the server. Update replaces the stored
 template, so a field left unset is cleared. Finding a template by name is
 REST-only.
 
+**Tenants.** A template created without a tenant gets the caller's. Creating a
+profile from a template is held to the caller's tenant, for the template and
+for the new profile. A caller of the system tenant may use another tenant when
+the platform's policy check (`IAMPEPClient.Check`) allows it there. A
+template of another tenant is `NotFound`, as a missing one is; another tenant
+as destination is `PermissionDenied`; without a decision nothing is created.
+An ID that another tenant's profile holds is refused
+(`device.ErrProfileIDTaken`). A reply that carries a profile leaves out the BMC
+password. An update without one keeps the stored password while the BMC
+address, port, protocol and username stay the same.
+
 The Go SDK methods are `device.Client.CreateTemplate`, `GetTemplate`,
 `ListTemplates`, `UpdateTemplate`, `DeleteTemplate` and
 `CreateProfileFromTemplate`. The messages carry the `DeviceTemplate…` prefix
@@ -662,7 +673,7 @@ The Go SDK methods are `device.Client.CreateTemplate`, `GetTemplate`,
   as absent so the server's defaults apply.
 
 **Fields the REST and MCP SDK paths refuse.** The Go SDK translates the pb
-messages into the domain JSON those two transports take. Three pb fields have
+messages into the domain JSON those two transports take. These pb fields have
 no place in that shape, and the SDK refuses them before anything is sent
 (`provision.ErrFieldNotSupported`; MCP reports it as
 `mcp.ErrFieldNotSupported`, REST as `InvalidArgument`) rather than dropping
@@ -671,6 +682,7 @@ them with a `2xx`:
 | Field | Why |
 |---|---|
 | template `bmc` | the REST and MCP template shapes carry no BMC block |
+| `overrides.bmc` | the profile takes the template's BMC settings; both servers refuse it by name too |
 | `overrides.tenant_id` | the profile takes the template's tenant |
 | `overrides.networks`, `overrides.platformd_config` | not part of the MCP override arguments; refused on both paths so they agree |
 

@@ -168,7 +168,7 @@ func TestQUICDeviceTemplateGetListUpdateDelete_Errors(t *testing.T) {
 
 func TestQUICDeviceProfileFromTemplate(t *testing.T) {
 	handler, svcs := newQUICDeviceTemplateHandler(t)
-	ctx := context.Background()
+	ctx := localOperatorContext()
 	template := &entities.DeviceTemplate{
 		ID:     7001,
 		Name:   "gateway",

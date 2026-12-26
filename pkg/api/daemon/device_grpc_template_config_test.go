@@ -30,7 +30,7 @@ import (
 // from a saved template with the request's overrides applied. gRPC, Unix and
 // the embedded transport all reach this method.
 func TestDeviceGRPCService_CreateProfileFromTemplate(t *testing.T) {
-	ctx := context.Background()
+	ctx := localOperatorContext()
 	svcs := newRealTemplateServices(t)
 	templates, profiles := svcs.templates, svcs.profiles
 	require.NoError(t, templates.Save(ctx, &entities.DeviceTemplate{

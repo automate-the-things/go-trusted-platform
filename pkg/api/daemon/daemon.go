@@ -788,6 +788,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
 			WithDeviceLifecycle(config.DeviceLifecycle),
 			WithDeviceTemplateService(config.DeviceTemplateService),
+			WithDeviceSystemTenant(config.PlatformTenantID, iamPEP),
 			WithDeviceBootCA(caHolder),
 		)
 
@@ -1250,6 +1251,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if config.DeviceTemplateService != nil {
 			quicHandler.SetDeviceTemplateService(config.DeviceTemplateService)
+			quicHandler.SetDeviceSystemTenant(config.PlatformTenantID, iamPEP)
 		}
 		if config.DeviceService != nil {
 			quicHandler.SetDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, quicLogger.Slog()))

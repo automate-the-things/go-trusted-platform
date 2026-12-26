@@ -126,6 +126,7 @@ func TestEncodeProfileOverridesJSON_CarriesDICEFields(t *testing.T) {
 func TestEncodeProfileOverridesJSON_RefusesUnsupported(t *testing.T) {
 	cases := map[string]*platformv1.DeviceProfile{
 		"overrides.tenant_id":        {TenantId: "t-1"},
+		"overrides.bmc":              {Bmc: &platformv1.BMCConfig{Address: "bmc.example.com"}},
 		"overrides.networks":         {Networks: map[string]*platformv1.NetworkPhaseConfig{"admitted": {}}},
 		"overrides.platformd_config": {PlatformdConfig: &platformv1.PlatformdConfigRef{}},
 	}

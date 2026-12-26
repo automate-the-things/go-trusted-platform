@@ -100,11 +100,17 @@ func newSeederContractRouter(t *testing.T) (*mux.Router, *device.TemplateService
 	// The admin-gated route the seeder creates profiles through. The scope
 	// gate in front of it (router.DeviceRouter.requireScope) is not under
 	// test here; the handler and the profile it stores are.
-	admin := v1device.NewTemplateHandler(logger, writer, templates, profiles, nil)
+	admin := v1device.NewTemplateHandler(logger, writer, templates, profiles, nil, seederAdminCaller())
 	root.HandleFunc("/api/v1/device/templates/{id:[0-9]+}/create-profile",
 		admin.CreateProfileFromTemplate).Methods(http.MethodPost)
 
 	return root, templates, profiles
+}
+
+// seederAdminCaller admits every request to any tenant, as the operating
+// tenant's administrator, whom the firstboot admin certificate names, is.
+func seederAdminCaller() v1device.TemplateHandlerOption {
+	return v1device.WithTemplateCaller(func(context.Context, string) error { return nil })
 }
 
 // seeder returns a Seeder whose HTTP client trusts the test server's
@@ -864,7 +870,7 @@ func newSeederContractScopedRouter(t *testing.T, scopes []string) (*mux.Router, 
 
 	deviceRouter, err := webrouter.NewDeviceRouter(nil, nil,
 		v1device.NewCRUDHandler(logger, writer, nil, profiles),
-		v1device.NewTemplateHandler(logger, writer, templates, profiles, nil),
+		v1device.NewTemplateHandler(logger, writer, templates, profiles, nil, seederAdminCaller()),
 		nil, nil)
 	require.NoError(t, err)
 	guard := restapi.NewScopeGuard(nil, seederScopePeers{scopes: scopes}, logger.Slog())
