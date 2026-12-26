@@ -12,8 +12,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
-
-	tfw "github.com/jeremyhahn/trusted-firmware/sdk/go"
 )
 
 // renderFrame writes a parsed frame back at the offsets of the wire layout,
@@ -50,9 +48,9 @@ func FuzzParseFrame(f *testing.F) {
 	wrongVersion[offFrameVersion] = frameVersion + 1
 
 	f.Add(valid)
-	f.Add(make([]byte, tfw.EvidenceLen))
+	f.Add(make([]byte, len(valid)))
 	f.Add([]byte{})
-	f.Add(valid[:tfw.EvidenceLen-1])
+	f.Add(valid[:len(valid)-1])
 	f.Add(append(bytes.Clone(valid), 0))
 	f.Add(wrongVersion)
 
@@ -65,12 +63,12 @@ func FuzzParseFrame(f *testing.F) {
 			t.Fatalf("parseFrame changed its input: %x, want %x", raw, data)
 		}
 
-		if len(data) != tfw.EvidenceLen {
+		if len(data) != len(valid) {
 			var lengthErr ErrEvidenceLength
 			if !errors.As(err, &lengthErr) {
 				t.Fatalf("%d bytes: error %v, want ErrEvidenceLength", len(data), err)
 			}
-			if want := (ErrEvidenceLength{Got: len(data), Want: tfw.EvidenceLen}); lengthErr != want {
+			if want := (ErrEvidenceLength{Got: len(data), Want: len(valid)}); lengthErr != want {
 				t.Fatalf("length error %+v, want %+v", lengthErr, want)
 			}
 			if got != nil {

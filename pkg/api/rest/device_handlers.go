@@ -1397,9 +1397,9 @@ func (h *DeviceHandlers) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	if req.AssignedAt != nil {
 		existing.AssignedAt = *req.AssignedAt
 	}
-	if req.DeviceClass != "" {
-		existing.DeviceClass = entities.DeviceClass(req.DeviceClass)
-	}
+	// An omitted class goes to the service empty, which keeps the class stored
+	// when it saves. The class read above would undo a change made since.
+	existing.DeviceClass = entities.DeviceClass(req.DeviceClass)
 	// tls_server_name is tri-state too; "" clears it explicitly (#462).
 	opts := device.ApplyTLSServerName(existing, req.TLSServerName)
 
