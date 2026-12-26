@@ -541,8 +541,18 @@ Non-negotiable, and enforced by signature rather than convention:
 
 ## 9. Concurrency
 
-- `Service.clients` is a `sync.Map`; `clientFor` uses `LoadOrStore` and closes
-  the losing duplicate. No mutex is held across a network dial.
+- `Service.clients` is a map guarded by `cacheMu`. `clientFor` caches the first
+  client built for a profile and closes the losing duplicate. `Invalidate` and
+  `Close` take clients out under the mutex, so exactly one of them closes each
+  client; a replacement cached while `Close` runs stays cached. `Service.builds`
+  tracks the client builds in flight per profile, and only those: `Invalidate`
+  marks its own profile's builds stale, so their clients are closed and rebuilt
+  from the current configuration, and leaves other profiles' builds alone. An
+  operation holds its client from `clientFor` until `release`, and `Invalidate`
+  and `Close` wait for the operations on a client they removed before closing
+  it, so an operation overlapping an invalidation finishes on the client it
+  started with and never sees `ErrClientClosed`. No mutex is held across a
+  network dial, that wait or a client close.
 - `ipmiClient` is shared by every caller of a profile, so its lifecycle is
   locked in two layers. `openMu` serialises lazy establishment (`ensureOpen`,
   `ensureRedfishClient`), so concurrent first callers open exactly one RMCP+
@@ -699,7 +709,8 @@ Structured events emitted by this feature:
 | `bmc: autocert: primary backend unsupported, trying fallback` | `ReplaceWebCertificate` | `primary`, `fallback`, `error` |
 | `bmc: autocert: fallback backend succeeded` | same | `backend` |
 | `bmc: created Redfish fallback client for virtual media` | `ipmiClient.ensureRedfishClient` | `address` |
-| `bmc: failed to close duplicate client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close duplicate client`, `bmc: failed to close stale client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close invalidated client` | `Service.Invalidate` | `profile_id`, `error` (warn) |
 | `bmc: rotation: new password stored, applying to BMC` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: verified` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: apply or verify failed, attempting rollback` | `RotateOnce` | `name`, `slot`, `cause` |
