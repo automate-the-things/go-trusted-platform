@@ -187,6 +187,8 @@ func (m *AuthzMiddleware) checkAuthorization(
 	if subject == nil {
 		return m.handleDefaultDecision(), "", "", nil
 	}
+	// IAM decides on roles and attributes, on every transport.
+	subject.Groups = nil
 
 	req := &iamsdk.CheckRequest{
 		Subject:  *subject,
@@ -308,6 +310,8 @@ func (m *AuthzMiddleware) CheckBatch(
 		}
 		return results, nil
 	}
+	// IAM decides on roles and attributes, on every transport.
+	subject.Groups = nil
 
 	// Build individual check requests for the batch
 	checkRequests := make([]iamsdk.CheckRequest, 0, len(resources))

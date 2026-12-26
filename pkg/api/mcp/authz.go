@@ -197,13 +197,13 @@ func (c *AuthorizationChecker) AuthorizeTool(ctx context.Context, toolName strin
 	return ContextWithPEPTenant(ContextWithToken(ctx, token), subject.TenantID), nil
 }
 
-// pepSubjectFromClaims builds the PEP subject from a token's claims.
+// pepSubjectFromClaims builds the PEP subject from a token's claims. The
+// subject names no groups: IAM decides on roles, on every transport.
 func pepSubjectFromClaims(claims map[string]interface{}) iam.CheckSubject {
 	var s iam.CheckSubject
 	s.ID, _ = claims["sub"].(string)
 	s.TenantID, _ = claims["tenant_id"].(string)
 	s.Roles = claimStrings(claims["roles"])
-	s.Groups = claimStrings(claims["groups"])
 	return s
 }
 
