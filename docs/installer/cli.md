@@ -193,6 +193,7 @@ script chooses its target disk with it ([autoinstall.md](autoinstall.md) §1).
 | The file names a device | the device | 0 |
 | The file names no device; a default is never reported | nothing | 0 |
 | The file is missing, cannot be read or is not a valid configuration | nothing | 1 |
+| The device holds a control character, such as a newline | nothing | 1 |
 
 Logs and errors go to stderr. Environment variables in the file are not
 expanded, as in `install system`.

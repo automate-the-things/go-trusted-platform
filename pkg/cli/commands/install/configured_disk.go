@@ -15,6 +15,8 @@ package install
 
 import (
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -36,7 +38,8 @@ func newConfiguredDiskCommand(_ func() *cli.CommonFlags) *cobra.Command {
 Only the device goes to stdout; logs go to stderr. When the file names no
 device, nothing is printed and the command succeeds: a default device is never
 reported. The command fails when the file is missing, cannot be read or is not
-a valid configuration.`,
+a valid configuration, or when the device holds a control character such as a
+newline.`,
 		Example: `  platformctl install configured-disk --config /etc/platformd/install.yaml`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -46,6 +49,12 @@ a valid configuration.`,
 			}
 			if config.Disk == nil || config.Disk.Device == "" {
 				return nil
+			}
+			// The script reads this through a command substitution, which drops
+			// trailing newlines and NULs: such a device would reach it changed,
+			// or empty, and an empty one makes it scan for a disk to wipe.
+			if strings.ContainsFunc(config.Disk.Device, unicode.IsControl) {
+				return ErrInvalidDiskDevice{Device: config.Disk.Device}
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), config.Disk.Device)
 			return err
