@@ -15,7 +15,7 @@ The section and its process. Everything else in the row is planned.
 - An enabled section runs the backend that `HostRuntime.Inspection` builds (`pkg/sdn/gateway/inspection_service.go`). A backend that is missing, cannot be built or cannot start refuses the gateway's start.
 - Under `process.enabled: true` the section runs in the child process `inspection`, as the service account and with no capability ([supervisor.md](../gateway/supervisor.md)).
 
-`gatewayd` supplies no backend yet, so it refuses to start with the section enabled. The backend is go-quicbaas's inspection package; linking it is slice 2 of the plan.
+`gatewayd` supplies no backend yet, so it refuses to start with the section enabled. The backend is go-quicbaas's inspection package; linking it is the plan's slice `link`.
 
 ## Acceptance
 
