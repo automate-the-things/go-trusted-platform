@@ -24,10 +24,13 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/overlay"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -206,6 +209,252 @@ func TestGetNetworkTopology_Pages(t *testing.T) {
 		Pagination: &platformv1.PaginationRequest{SortBy: "color"},
 	})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// topologyTestStart is the time the clock of a topologyTestCluster starts at.
+var topologyTestStart = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+// signalledRecords tells the test of each record a publisher has written.
+type signalledRecords struct {
+	*cluster.TopologyDAO
+	written chan string
+}
+
+func (r signalledRecords) Put(ctx context.Context, host topology.Host) error {
+	err := r.TopologyDAO.Put(ctx, host)
+	r.written <- host.ID
+	return err
+}
+
+// topologyTestCluster is a cluster whose hosts have one store and one clock.
+type topologyTestCluster struct {
+	storage *quicbaas.MockStorage
+	records signalledRecords
+	nodes   *fakeClusterServicer
+	now     time.Time
+}
+
+func newTopologyTestCluster(t *testing.T, nodeIDs ...uint64) *topologyTestCluster {
+	t.Helper()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	c := &topologyTestCluster{
+		storage: storage,
+		records: signalledRecords{cluster.NewTopologyDAO(storage, logging.DefaultLogger()), make(chan string, 8)},
+		nodes:   &fakeClusterServicer{nodes: &ClusterNodesInfo{}},
+		now:     topologyTestStart,
+	}
+	for _, id := range nodeIDs {
+		c.nodes.nodes.Nodes = append(c.nodes.nodes.Nodes, ClusterNodeInfo{ID: id})
+	}
+	return c
+}
+
+// service is the SDN service of the host id with the tunnel local to remote.
+func (c *topologyTestCluster) service(id uint64, local, remote string) *SDNService {
+	backend := newClusterGRPCBackend()
+	backend.set(c.nodes)
+	svc := newTopologyTestService()
+	name := formatClusterNodeID(id)
+	svc.setTopologySource(topologySource{
+		host: func() topology.Identity { return topology.Identity{ID: name, Name: "host-" + name} },
+		tunnels: func() []topology.Tunnel {
+			return []topology.Tunnel{{
+				Local: netip.MustParseAddr(local), Remote: netip.MustParseAddr(remote),
+				Segment: 100012, State: topology.StateUp,
+			}}
+		},
+		clustered: func() bool { return true },
+		members: func(ctx context.Context) ([]topology.Identity, error) {
+			return clusterTopologyMembers(ctx, backend)
+		},
+		records: c.records,
+		now:     func() time.Time { return c.now },
+	})
+	return svc
+}
+
+// publish runs the publisher of svc until it has written one record.
+func (c *topologyTestCluster) publish(t *testing.T, svc *SDNService) {
+	t.Helper()
+	stop := svc.startTopologyPublisher(logging.DefaultLogger())
+	defer stop()
+	select {
+	case <-c.records.written:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher wrote no record")
+	}
+}
+
+func askTopology(t *testing.T, svc *SDNService, tenant string, page *platformv1.PaginationRequest) *platformv1.NetworkTopology {
+	t.Helper()
+	resp, err := svc.GetNetworkTopology(tenantCallerCtx(tenant), &platformv1.GetNetworkTopologyRequest{Pagination: page})
+	require.NoError(t, err)
+	return resp.GetTopology()
+}
+
+// overlayLink returns the one overlay link of topo.
+func overlayLink(t *testing.T, topo *platformv1.NetworkTopology) *platformv1.TopologyLink {
+	t.Helper()
+	var found []*platformv1.TopologyLink
+	for _, l := range topo.GetLinks() {
+		if l.GetKind() == platformv1.TopologyLinkKind_TOPOLOGY_LINK_KIND_OVERLAY {
+			found = append(found, l)
+		}
+	}
+	require.Len(t, found, 1)
+	return found[0]
+}
+
+func TestGetNetworkTopology_SilentHostIsListed(t *testing.T) {
+	c := newTopologyTestCluster(t, 7, 8)
+	seven, eight := c.service(7, "192.0.2.1", "192.0.2.2"), c.service(8, "192.0.2.2", "192.0.2.1")
+	c.publish(t, eight)
+
+	// The host that is asked is read at the call, the other from its record.
+	c.now = topologyTestStart.Add(90 * time.Second)
+	topo := askTopology(t, seven, "system", nil)
+	require.Len(t, topo.GetHosts(), 2)
+	asked, other := topo.GetHosts()[0], topo.GetHosts()[1]
+	assert.Equal(t, "7", asked.GetId())
+	assert.Equal(t, c.now, asked.GetReadAt().AsTime())
+	assert.Equal(t, "8", other.GetId())
+	assert.Equal(t, "host-8", other.GetName())
+	assert.Equal(t, topologyTestStart, other.GetReadAt().AsTime())
+	assert.Equal(t, platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_ANSWERING, other.GetState())
+	assert.Len(t, other.GetBridges(), 2)
+
+	link := overlayLink(t, topo)
+	assert.Equal(t, platformv1.TopologyLinkState_TOPOLOGY_LINK_STATE_UP, link.GetState())
+	assert.Equal(t, "7", link.GetA().GetHostId())
+	assert.Equal(t, "8", link.GetB().GetHostId())
+	assert.Equal(t, "vxlan0", link.GetB().GetPort())
+
+	// Host 8 stopped: past 90 seconds it does not answer, and has what it had.
+	c.now = c.now.Add(time.Second)
+	topo = askTopology(t, seven, "system", nil)
+	require.Len(t, topo.GetHosts(), 2)
+	assert.Equal(t, platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_ANSWERING, topo.GetHosts()[0].GetState())
+	assert.Equal(t, platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_NOT_ANSWERING, topo.GetHosts()[1].GetState())
+	assert.Len(t, topo.GetHosts()[1].GetBridges(), 2)
+	assert.Equal(t, "8", overlayLink(t, topo).GetB().GetHostId())
+}
+
+func TestGetNetworkTopology_MemberWithoutARecordIsListed(t *testing.T) {
+	c := newTopologyTestCluster(t, 7, 9)
+	topo := askTopology(t, c.service(7, "192.0.2.1", "192.0.2.2"), "system", nil)
+	require.Len(t, topo.GetHosts(), 2)
+	silent := topo.GetHosts()[1]
+	assert.Equal(t, "9", silent.GetId())
+	assert.Equal(t, platformv1.TopologyHostState_TOPOLOGY_HOST_STATE_NOT_ANSWERING, silent.GetState())
+	assert.Nil(t, silent.GetReadAt(), "it was never read")
+	assert.Empty(t, silent.GetBridges())
+	assert.Equal(t, platformv1.TopologyLinkState_TOPOLOGY_LINK_STATE_OPEN, overlayLink(t, topo).GetState())
+}
+
+func TestGetNetworkTopology_PagesByHost(t *testing.T) {
+	c := newTopologyTestCluster(t, 7, 8)
+	seven, eight := c.service(7, "192.0.2.1", "192.0.2.2"), c.service(8, "192.0.2.2", "192.0.2.1")
+	c.publish(t, eight)
+	for page, id := range []string{"7", "8"} {
+		topo := askTopology(t, seven, "system", &platformv1.PaginationRequest{Page: uint32(page + 1), PageSize: 1})
+		require.Len(t, topo.GetHosts(), 1)
+		assert.Equal(t, id, topo.GetHosts()[0].GetId())
+		assert.EqualValues(t, 2, topo.GetPagination().GetTotalItems())
+		require.Len(t, topo.GetLinks(), 2, "the host's patch and the link to the other page's host")
+		link := overlayLink(t, topo)
+		assert.Equal(t, "7", link.GetA().GetHostId())
+		assert.Equal(t, "8", link.GetB().GetHostId())
+	}
+}
+
+// A tenant gets no more of another host than of the one it asks, whether the
+// other host answers or not.
+func TestGetNetworkTopology_TenantCallerOfTwoHosts(t *testing.T) {
+	c := newTopologyTestCluster(t, 7, 8, 9)
+	seven, eight := c.service(7, "192.0.2.1", "192.0.2.2"), c.service(8, "192.0.2.2", "192.0.2.1")
+	c.publish(t, eight)
+	for _, age := range []time.Duration{0, time.Hour} {
+		c.now = topologyTestStart.Add(age)
+		topo := askTopology(t, seven, "tenant-a", nil)
+		require.Len(t, topo.GetHosts(), 2, "host 9 has nothing of the tenant")
+		assert.Empty(t, topo.GetLinks())
+		for _, host := range topo.GetHosts() {
+			assert.Empty(t, host.GetName())
+			require.Len(t, host.GetBridges(), 1)
+			assert.Nil(t, host.GetBridges()[0].PortCount)
+			assert.Nil(t, host.GetBridges()[0].FlowCount)
+			require.Len(t, host.GetBridges()[0].GetPorts(), 1)
+			assert.Equal(t, "tenant-a", host.GetBridges()[0].GetPorts()[0].GetTenantId())
+		}
+		assert.Empty(t, askTopology(t, seven, "tenant-b", nil).GetHosts())
+	}
+}
+
+// A part of the network is never given as the whole.
+func TestGetNetworkTopology_StoreNotRead(t *testing.T) {
+	c := newTopologyTestCluster(t, 7, 8)
+	svc := c.service(7, "192.0.2.1", "192.0.2.2")
+	refused := func(what string) {
+		t.Helper()
+		_, err := svc.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+		assert.Equal(t, codes.Unavailable, status.Code(err), what)
+	}
+	c.storage.GetError = assert.AnError
+	refused("the store")
+	c.storage.GetError = nil
+	c.nodes.nodesErr = assert.AnError
+	refused("the members")
+	c.nodes.nodes, c.nodes.nodesErr = nil, nil
+	refused("no list of members")
+	src := svc.topologySource
+	src.records = nil
+	svc.setTopologySource(src)
+	refused("no store")
+
+	// A host in no cluster is the whole network and needs no store.
+	src.clustered = func() bool { return false }
+	svc.setTopologySource(src)
+	assert.Len(t, askTopology(t, svc, "system", nil).GetHosts(), 1)
+}
+
+func TestStartTopologyPublisher(t *testing.T) {
+	c := newTopologyTestCluster(t, 7)
+	logger := logging.DefaultLogger()
+
+	// No switch, and no store.
+	(&SDNService{}).startTopologyPublisher(logger)()
+	newTopologyTestService().startTopologyPublisher(logger)()
+
+	// A host in no cluster keeps no record.
+	svc := c.service(7, "192.0.2.1", "192.0.2.2")
+	src := svc.topologySource
+	asked := make(chan struct{}, 8)
+	src.clustered = func() bool {
+		asked <- struct{}{}
+		return false
+	}
+	svc.setTopologySource(src)
+	stop := svc.startTopologyPublisher(logger)
+	<-asked
+	stop()
+	assert.Empty(t, c.records.written)
+}
+
+func TestClusterTopologyMembers(t *testing.T) {
+	backend := newClusterGRPCBackend()
+	_, err := clusterTopologyMembers(context.Background(), backend)
+	assert.Error(t, err)
+	_, clustered := clusterNodeID(backend)
+	assert.False(t, clustered)
+
+	backend.set(&fakeClusterServicer{nodeID: 7, nodes: &ClusterNodesInfo{Nodes: []ClusterNodeInfo{{ID: 7}, {ID: 8}}}})
+	members, err := clusterTopologyMembers(context.Background(), backend)
+	require.NoError(t, err)
+	assert.Equal(t, []topology.Identity{{ID: "7"}, {ID: "8"}}, members)
+	id, clustered := clusterNodeID(backend)
+	assert.True(t, clustered)
+	assert.EqualValues(t, 7, id)
 }
 
 // A host is named by its cluster node id once it is in a cluster.
