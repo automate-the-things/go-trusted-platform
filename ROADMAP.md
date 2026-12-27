@@ -60,6 +60,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **luks** — the LUKS service on a real backend — [#1692](../../issues/1692) — open
 - **tenant** — tenant VRFs and the platform-services VRF — [#301](../../issues/301) — open
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#1095](../../issues/1095) — open
+- **device-endpoint-tcp** — the TCP endpoint that trusted-firmware devices on Ethernet dial to enrol and attest, through the go-quicbaas SDK — [#4253](../../issues/4253) — blocked: waits on go-quicbaas `device-sdk-seam`, its listener included
 - **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
 - **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
 - **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
