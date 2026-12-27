@@ -15,6 +15,8 @@ package commands
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -231,6 +233,77 @@ func TestErrInvalidServiceTypeMessage(t *testing.T) {
 	}
 }
 
+// executeRoot runs the production root command, its persistent pre-run hook
+// included, with args and returns what it printed. The flag globals and the
+// command's streams are restored afterwards.
+func executeRoot(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetErr(&out)
+	rootCmd.SetArgs(args)
+	t.Cleanup(func() {
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+		configPath = ""
+		outputFormat = "table"
+		protocolOverride = ""
+		config = nil
+	})
+	err := rootCmd.Execute()
+	return out.String(), err
+}
+
+// TestBareServicePrintsHelpWithBrokenConfig proves `platformctl service`
+// with no verb prints its help and exits 0 even when the configuration
+// cannot be loaded (docs/daemon/cli.md §1, §4.4): the group's own pre-run
+// hook skips the root's config-loading hook for the bare group. A verb under the
+// same broken configuration is refused by that hook, so the configuration
+// here is one the hook does refuse.
+func TestBareServicePrintsHelpWithBrokenConfig(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(broken, []byte("current_context: [oops\n  : : bad\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	out, err := executeRoot(t, "--config", broken, "service")
+	if err != nil {
+		t.Fatalf("platformctl service: err = %v, want help and exit 0", err)
+	}
+	for _, verb := range []string{"list", "status"} {
+		if !strings.Contains(out, verb) {
+			t.Errorf("help does not list %q:\n%s", verb, out)
+		}
+	}
+	if !strings.Contains(out, "platformctl service [command]") {
+		t.Errorf("output is not the service help:\n%s", out)
+	}
+
+	_, err = executeRoot(t, "--config", broken, "service", "status", "dns")
+	if err == nil || !strings.Contains(err.Error(), "failed to load config") {
+		t.Fatalf("service status under the broken config: err = %v, want the pre-run hook's config refusal", err)
+	}
+
+	// The bare group skips only the config load: -o and --transport are
+	// still checked before any verb, so a bad value exits 1 (docs/daemon/cli.md).
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"output", []string{"--config", broken, "-o", "xml", "service"}, "xml"},
+		{"transport", []string{"--config", broken, "--transport", "foo", "service"}, "invalid --transport"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := executeRoot(t, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("platformctl %s: err = %v, want a refusal naming %q", strings.Join(tc.args, " "), err, tc.want)
+			}
+		})
+	}
+}
+
 // TestServiceCommandRejectsRemovedVerbs pins #3355: start, stop and restart
 // are gone, and asking for one fails, as an unknown verb does, while bare
 // `service` still prints help and succeeds.
@@ -270,5 +343,51 @@ func TestServiceCommandRejectsRemovedVerbs(t *testing.T) {
 	}
 	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "list") || !strings.Contains(out, "status") {
 		t.Errorf("bare service did not print help: %q", out)
+	}
+}
+
+// TestServiceCommandBareHelpSkipsConfig runs the production root command, with
+// its PersistentPreRunE, against a malformed config (#3384): bare `service`
+// still prints help and succeeds, a removed verb still fails as an unknown
+// command, and `service list` still loads the config and fails on it.
+func TestServiceCommandBareHelpSkipsConfig(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(bad, []byte("contexts: [unterminated\n\t: :"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	savedPath, savedFormat, savedConfig := configPath, outputFormat, config
+	t.Cleanup(func() {
+		configPath, outputFormat, config = savedPath, savedFormat, savedConfig
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	configPath, outputFormat = bad, "table"
+
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		rootCmd.SetOut(&out)
+		rootCmd.SetErr(&out)
+		rootCmd.SetArgs(args)
+		err := rootCmd.Execute()
+		return out.String(), err
+	}
+
+	out, err := run("service")
+	if err != nil {
+		t.Fatalf("bare service with a malformed config failed: %v", err)
+	}
+	if !strings.Contains(out, "Usage:") || !strings.Contains(out, "list") || !strings.Contains(out, "status") {
+		t.Errorf("bare service did not print help: %q", out)
+	}
+
+	if _, err := run("service", "restart", "webservice"); err == nil ||
+		!strings.Contains(err.Error(), `unknown command "restart" for "platformctl service"`) {
+		t.Errorf("service restart webservice: got %v, want unknown command", err)
+	}
+
+	if _, err := run("service", "list"); err == nil ||
+		!strings.Contains(err.Error(), "failed to load config") {
+		t.Errorf("service list with a malformed config: got %v, want a config error", err)
 	}
 }

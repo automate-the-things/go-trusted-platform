@@ -69,7 +69,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webserver/embed"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
-	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -1320,14 +1319,21 @@ func (server *WebServerV1) buildRoutes() {
 		server.restServiceRegistry,
 		responseWriter)
 
+	// MountSurface is the one route assembly every listener goes through,
+	// the one the route goldens in pkg/webservice/v1 walk.
+	mounted, err := v1Router.MountSurface(muxRouter, server.surface, server.baseURI)
+	if err != nil {
+		// A refused root mount (/v2) is a startup defect, not a degraded node.
+		server.logger.FatalError(err)
+	}
+
 	switch server.surface {
 	case v1.SurfaceEdge:
 		// A public edge listener carries the ACME routes, the virtual hosts
 		// above and the TLS redirect (plaintextHandler) — no console, no
 		// /api/v1, no /v2, no canonical root routes. A path it does not
 		// mount is 404 on a served host and 421 on any other.
-		acme := v1Router.RegisterEdgeRoutes(muxRouter, server.baseURI)
-		if !acme && !server.hasVirtualHosts() {
+		if !mounted && !server.hasVirtualHosts() {
 			// A public listener that would answer nothing but 404 and 421
 			// is a misconfiguration, not a quiet edge.
 			server.logger.FatalError(&ErrEdgeSurfaceEmpty{Name: server.config.Name})
@@ -1339,26 +1345,16 @@ func (server *WebServerV1) buildRoutes() {
 		// path is the same 404 an unknown route gets on any listener, and
 		// no other surface mounts the route, so a general listener answers
 		// it with that 404 too.
-		if !v1Router.RegisterProvisioningRoutes(muxRouter, server.baseURI) {
+		if !mounted {
 			server.logger.FatalError(&ErrProvisioningSurfaceEmpty{Name: server.config.Name})
 		}
 		muxRouter.PathPrefix("/").HandlerFunc(writeJSONNotFound)
 	default:
-		// The OCI Distribution-spec surface lives at /v2 on the ROOT router —
-		// the spec mandates "/v2/" at the host root; under /api/v1 `crane pull
-		// cp.example.com/foo:1` would fail. The v1 router mounts it behind the
-		// same caller gate and admin chain as its attestation quote routes
-		// (#549); a refused mount is a startup defect, not a degraded node.
-		if err := v1Router.RegisterRootRoutes(muxRouter); err != nil {
-			server.logger.FatalError(err)
-		}
-
-		server.registerCanonicalRoutes(muxRouter, responseWriter)
-
-		apiRouter := muxRouter.PathPrefix(server.baseURI).Subrouter()
-
-		v1Router.RegisterRoutes(apiRouter)
-
+		// MountSurface put the OCI Distribution-spec surface at /v2 on the
+		// ROOT router (the spec mandates "/v2/" at the host root; under
+		// /api/v1 `crane pull cp.example.com/foo:1` would fail) behind the
+		// caller gate and admin chain (#549), the canonical trust-bootstrap
+		// route, and the API under the base URI.
 		// Default handler for unmatched routes: the console.
 		muxRouter.PathPrefix("/").HandlerFunc(
 			server.serveStaticFiles(server.config.Home, server.config.Index, server.config.RewriteRules),
@@ -1439,23 +1435,6 @@ func (server *WebServerV1) registerVirtualHosts(root *mux.Router) {
 			server.logger.Infof("Virtual hosts %v mapped to directory %s with index %s", vhost.Hosts, vhostDir, indexFile)
 		}
 	}
-}
-
-// registerCanonicalRoutes mounts the unauthenticated trust-bootstrap bundle
-// at its canonical root-relative path, in addition to the /api/v1-prefixed
-// route the v1 router registers. The canonical path is defined by the go-xkms
-// trust fetcher (its DefaultBundlePath) and is what
-// `xkey trust import-platform <host:port>` fetches; a client making first
-// contact has no credential and no way to discover this platform's API
-// prefix. It goes on the ROOT router, alongside the OCI /v2 surface, because
-// both are contracts anchored at the host root.
-func (server *WebServerV1) registerCanonicalRoutes(
-	router *mux.Router, responseWriter response.HttpWriter) {
-
-	restca.NewCARouter(
-		server.logger,
-		server.ca,
-		responseWriter).RegisterCanonicalRoutes(router)
 }
 
 // DebugRoutes prints the routes to the log

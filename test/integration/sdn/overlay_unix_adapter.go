@@ -526,7 +526,6 @@ func (a *OverlayUnixAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 		Modes:   modes,
 		Tier:    resp.Status.Tier,
 		Healthy: resp.Status.Healthy,
-		Age:     time.Duration(resp.Status.UptimeSeconds) * time.Second,
 	}, nil
 }
 

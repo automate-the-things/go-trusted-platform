@@ -263,12 +263,16 @@ func (s *SDKClient) Close() error {
 		return nil
 	}
 
-	s.closed = true
-
+	// The client is marked closed only once its close succeeded: a close
+	// that failed leaves it open, so the next Close tries again instead of
+	// reporting a false success (#3466).
 	if s.client != nil {
-		return s.client.Close()
+		if err := s.client.Close(); err != nil {
+			return err
+		}
 	}
 
+	s.closed = true
 	return nil
 }
 

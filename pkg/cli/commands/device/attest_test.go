@@ -15,6 +15,7 @@ package device
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,22 +112,43 @@ func TestAttestCommand_Flags(t *testing.T) {
 // without --challenge-id, before it connects, and that its help shows no
 // example without one (docs/plans/2136.md, slice 8).
 func TestAttestCommand_RequiresAChallengeID(t *testing.T) {
-	srv, flags := startProfileServer(t)
 	path := writeEvidenceFile(t, testEvidence)
 
-	err := runAttest(flags(cli.OutputFormatJSON), "42", path, "")
+	// The refusal must come before connection setup: a GetContext that is
+	// reached fails the test, so a guard moved after NewBaseCommand is caught.
+	flags := &cli.CommonFlags{
+		OutputFormat: cli.OutputFormatJSON,
+		NoColor:      true,
+		GetContext: func() (*cli.Context, error) {
+			t.Error("attest with no --challenge-id resolved a context: it must refuse before connecting")
+			return nil, errors.New("connection setup must not run")
+		},
+	}
+	cmd := newAttestCommand(func() *cli.CommonFlags { return flags })
+	cmd.SetArgs([]string{"42", "--evidence-file", path})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	err := cmd.Execute()
 	var required *sdkdevice.ErrAttestChallengeIDRequired
 	require.True(t, errors.As(err, &required), "err = %v, want ErrAttestChallengeIDRequired", err)
 	assert.Equal(t, uint64(42), required.ID)
+
+	// runAttest itself refuses with a live server, which sees no attest.
+	srv, serverFlags := startProfileServer(t)
+	err = runAttest(serverFlags(cli.OutputFormatJSON), "42", path, "")
+	var runRequired *sdkdevice.ErrAttestChallengeIDRequired
+	require.True(t, errors.As(err, &runRequired), "err = %v, want ErrAttestChallengeIDRequired", err)
+	assert.Equal(t, uint64(42), runRequired.ID)
 	srv.mu.Lock()
 	assert.Nil(t, srv.lastAttest, "an attest with no challenge must not reach the server")
 	srv.mu.Unlock()
 
-	cmd := newAttestCommand(nil)
-	for _, line := range strings.Split(cmd.Long, "\n") {
+	help := newAttestCommand(nil)
+	for _, line := range strings.Split(help.Long, "\n") {
 		if strings.Contains(line, "platformctl device attest ") {
 			assert.Contains(t, line, "--challenge-id", "help example %q attests with no challenge", line)
 		}
 	}
-	assert.Contains(t, cmd.Flags().Lookup("challenge-id").Usage, "required")
+	assert.Contains(t, help.Flags().Lookup("challenge-id").Usage, "required")
 }

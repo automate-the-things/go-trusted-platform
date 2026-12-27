@@ -15,6 +15,11 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -418,6 +423,51 @@ func TestService_GetVersion(t *testing.T) {
 }
 
 func TestService_ListServices(t *testing.T) {
+	t.Run("filters by types and statuses", func(t *testing.T) {
+		svc, err := NewService(DefaultConfig())
+		if err != nil {
+			t.Fatalf("NewService() error: %v", err)
+		}
+		_ = svc.RegisterService(newMockService("tpm"))
+		_ = svc.RegisterService(newMockService("dns"))
+
+		names := func(req *platformv1.ListServicesRequest) []string {
+			t.Helper()
+			resp, err := svc.ListServices(context.Background(), req)
+			if err != nil {
+				t.Fatalf("ListServices(%v) error = %v", req, err)
+			}
+			var out []string
+			for _, s := range resp.GetServices() {
+				out = append(out, s.GetName())
+			}
+			sort.Strings(out)
+			return out
+		}
+		tpm, sdn := platformv1.ServiceType_SERVICE_TYPE_TPM, platformv1.ServiceType_SERVICE_TYPE_SDN
+		stopped, running := platformv1.ServiceStatus_SERVICE_STATUS_STOPPED, platformv1.ServiceStatus_SERVICE_STATUS_RUNNING
+		if got := names(&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm, sdn}}); fmt.Sprint(got) != "[tpm]" {
+			t.Errorf("types tpm,sdn = %v; want [tpm]", got)
+		}
+		if got := names(&platformv1.ListServicesRequest{Statuses: []platformv1.ServiceStatus{stopped}}); fmt.Sprint(got) != "[dns tpm]" {
+			t.Errorf("status stopped = %v; want [dns tpm]", got)
+		}
+		if got := names(&platformv1.ListServicesRequest{Types: []platformv1.ServiceType{tpm}, Statuses: []platformv1.ServiceStatus{running}}); len(got) != 0 {
+			t.Errorf("tpm running = %v; want none", got)
+		}
+
+		for _, req := range []*platformv1.ListServicesRequest{
+			{Types: []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED}},
+			{Types: []platformv1.ServiceType{platformv1.ServiceType(99)}},
+			{Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_UNSPECIFIED}},
+		} {
+			resp, err := svc.ListServices(context.Background(), req)
+			if status.Code(err) != codes.InvalidArgument || resp != nil {
+				t.Errorf("ListServices(%v) = %v, %v; want InvalidArgument", req, resp, err)
+			}
+		}
+	})
+
 	t.Run("empty list when no services", func(t *testing.T) {
 		svc, err := NewService(DefaultConfig())
 		if err != nil {
@@ -645,6 +695,67 @@ func startForTest(t *testing.T, svc *Service, name string) {
 	state.startedAt = svc.currentTime()
 	state.startCount.Add(1)
 	state.mu.Unlock()
+}
+
+// TestRESTListServices_Filter lists through the daemon's REST route with the
+// types and statuses query: a valid filter answers the filtered list, read
+// as the QUIC and MCP handlers read theirs, and a value naming no type or
+// status is 400 rather than the whole list (#3429).
+func TestRESTListServices_Filter(t *testing.T) {
+	server := newTestRESTServerForPhase35(t)
+	for _, name := range []string{"tpm", "dns", "sdn"} {
+		if err := server.service.RegisterService(&recordingManagedService{name: name}); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+	}
+	startForTest(t, server.service, "tpm")
+	allowServiceRoutes(t, server)
+
+	list := func(query string) (int, []string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		server.router.ServeHTTP(rec, servicesRequest(http.MethodGet, "/api/v1/services"+query, nil))
+		if rec.Code != http.StatusOK {
+			return rec.Code, nil
+		}
+		var resp ServicesListResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode %q: %v", query, err)
+		}
+		names := make([]string, 0, len(resp.Services))
+		for _, svc := range resp.Services {
+			names = append(names, svc.Name)
+		}
+		sort.Strings(names)
+		if resp.Count != len(names) {
+			t.Errorf("%q: count = %d, want %d", query, resp.Count, len(names))
+		}
+		return rec.Code, names
+	}
+
+	for query, want := range map[string][]string{
+		"":                                 {"dns", "sdn", "tpm"},
+		"?types=tpm,dns&statuses=stopped":  {"dns"},
+		"?types=tpm&types=sdn":             {"sdn", "tpm"},
+		"?statuses=running":                {"tpm"},
+		"?types=dns&statuses=running":      {},
+		"?statuses=stopped&statuses=error": {"dns", "sdn"},
+	} {
+		code, got := list(query)
+		if code != http.StatusOK {
+			t.Errorf("%q: status = %d, want 200", query, code)
+			continue
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: services = %v, want %v", query, got, want)
+		}
+	}
+
+	for _, query := range []string{"?types=bogus", "?types=tpm,", "?types=", "?statuses=unknown", "?statuses=running&types=tpm&types=nope"} {
+		if code, got := list(query); code != http.StatusBadRequest {
+			t.Errorf("%q: status = %d (%v), want 400", query, code, got)
+		}
+	}
 }
 
 func TestService_Shutdown(t *testing.T) {

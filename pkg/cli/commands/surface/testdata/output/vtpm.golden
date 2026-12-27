@@ -1,0 +1,161 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/vtpm.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print map literal in runExport
+print sdk/go/services/vtpm.CloneResponse
+print sdk/go/services/vtpm.CreateBundleResponse
+print sdk/go/services/vtpm.CreateTemplateResponse
+print sdk/go/services/vtpm.DeleteResponse
+print sdk/go/services/vtpm.ExtendPCRResponse
+print sdk/go/services/vtpm.GetBundleResponse
+print sdk/go/services/vtpm.ImportBundleResponse
+print sdk/go/services/vtpm.IsRunningResponse
+print sdk/go/services/vtpm.ListBundlesResponse
+print sdk/go/services/vtpm.ListTemplatesResponse
+print sdk/go/services/vtpm.QuoteResponse
+print sdk/go/services/vtpm.ReadPCRResponse
+print sdk/go/services/vtpm.SealResponse
+print sdk/go/services/vtpm.StartResponse
+print sdk/go/services/vtpm.StopResponse
+print sdk/go/services/vtpm.UnsealResponse
+
+result map literal in runExport: {bundle_id string, output string, size number}
+result sdk/go/services/vtpm.CloneResponse: sdk/go/services/vtpm.CloneResponse
+result sdk/go/services/vtpm.CreateBundleResponse: sdk/go/services/vtpm.CreateBundleResponse
+result sdk/go/services/vtpm.CreateTemplateResponse: sdk/go/services/vtpm.CreateTemplateResponse
+result sdk/go/services/vtpm.DeleteResponse: sdk/go/services/vtpm.DeleteResponse
+result sdk/go/services/vtpm.ExtendPCRResponse: sdk/go/services/vtpm.ExtendPCRResponse
+result sdk/go/services/vtpm.GetBundleResponse: sdk/go/services/vtpm.GetBundleResponse
+result sdk/go/services/vtpm.ImportBundleResponse: sdk/go/services/vtpm.ImportBundleResponse
+result sdk/go/services/vtpm.IsRunningResponse: sdk/go/services/vtpm.IsRunningResponse
+result sdk/go/services/vtpm.ListBundlesResponse: sdk/go/services/vtpm.ListBundlesResponse
+result sdk/go/services/vtpm.ListTemplatesResponse: sdk/go/services/vtpm.ListTemplatesResponse
+result sdk/go/services/vtpm.QuoteResponse: sdk/go/services/vtpm.QuoteResponse
+result sdk/go/services/vtpm.ReadPCRResponse: sdk/go/services/vtpm.ReadPCRResponse
+result sdk/go/services/vtpm.SealResponse: sdk/go/services/vtpm.SealResponse
+result sdk/go/services/vtpm.StartResponse: sdk/go/services/vtpm.StartResponse
+result sdk/go/services/vtpm.StopResponse: sdk/go/services/vtpm.StopResponse
+result sdk/go/services/vtpm.UnsealResponse: sdk/go/services/vtpm.UnsealResponse
+
+type sdk/go/services/vtpm.Bundle
+  id string
+  mode string
+  created_at string(time) omitempty
+  cloned_from string omitempty
+  manifest sdk/go/services/vtpm.BundleManifest omitempty
+  tpm_state sdk/go/services/vtpm.TPMState omitempty
+  ovmf_state sdk/go/services/vtpm.OVMFState omitempty
+  secure_boot_keys sdk/go/services/vtpm.SecureBootKeys omitempty
+
+type sdk/go/services/vtpm.BundleManifest
+  hostname string omitempty
+  ek_algorithm string
+  secure_boot_enabled bool
+  cloned_from string omitempty
+  created_at string(time) omitempty
+  labels object of string omitempty
+  checksums object of string omitempty
+  ek_certificate sdk/go/services/vtpm.EKCertificateInfo omitempty
+
+type sdk/go/services/vtpm.CloneResponse
+  status sdk/go/services/vtpm.Status omitempty
+  bundle sdk/go/services/vtpm.Bundle omitempty
+
+type sdk/go/services/vtpm.CreateBundleResponse
+  status sdk/go/services/vtpm.Status omitempty
+  bundle sdk/go/services/vtpm.Bundle omitempty
+
+type sdk/go/services/vtpm.CreateTemplateResponse
+  status sdk/go/services/vtpm.Status omitempty
+  template sdk/go/services/vtpm.Template omitempty
+
+type sdk/go/services/vtpm.DeleteResponse
+  status sdk/go/services/vtpm.Status
+
+type sdk/go/services/vtpm.EKCertificateInfo
+  fingerprint string omitempty
+
+type sdk/go/services/vtpm.ExtendPCRResponse
+  bundle_id string
+  pcr_index number
+  extended bool
+
+type sdk/go/services/vtpm.GetBundleResponse
+  bundle sdk/go/services/vtpm.Bundle omitempty
+
+type sdk/go/services/vtpm.ImportBundleResponse
+  status sdk/go/services/vtpm.Status omitempty
+  bundle sdk/go/services/vtpm.Bundle omitempty
+
+type sdk/go/services/vtpm.IsRunningResponse
+  bundle_id string
+  running bool
+
+type sdk/go/services/vtpm.ListBundlesResponse
+  bundles array of sdk/go/services/vtpm.Bundle
+  total number
+
+type sdk/go/services/vtpm.ListTemplatesResponse
+  templates array of sdk/go/services/vtpm.Template
+
+type sdk/go/services/vtpm.OVMFState
+  nvram_file string omitempty
+
+type sdk/go/services/vtpm.QuoteResponse
+  bundle_id string
+  hash_algorithm string
+  quote string(base64)
+  signature string(base64)
+  pcr_values object of string(base64) omitempty
+
+type sdk/go/services/vtpm.ReadPCRResponse
+  bundle_id string
+  pcr_index number
+  value string(base64)
+
+type sdk/go/services/vtpm.SealResponse
+  bundle_id string
+  sealed_data string(base64)
+
+type sdk/go/services/vtpm.SecureBootKeys
+  dir string omitempty
+  pk_key string omitempty
+  pk_crt string omitempty
+  kek_key string omitempty
+  kek_crt string omitempty
+  db_key string omitempty
+  db_crt string omitempty
+
+type sdk/go/services/vtpm.StartResponse
+  bundle_id string
+  running bool
+  socket_path string omitempty
+
+type sdk/go/services/vtpm.Status
+  success bool
+  message string omitempty
+
+type sdk/go/services/vtpm.StopResponse
+  bundle_id string
+  stopped bool
+
+type sdk/go/services/vtpm.TPMState
+  state_dir string omitempty
+  permall_file string omitempty
+  volatile_file string omitempty
+
+type sdk/go/services/vtpm.Template
+  id string
+  description string omitempty
+  ek_algorithm string
+  secure_boot_enabled bool
+  tpm_state_dir string omitempty
+  nvram_path string omitempty
+  secure_boot_keys_dir string omitempty
+  created_at string(time) omitempty
+
+type sdk/go/services/vtpm.UnsealResponse
+  bundle_id string
+  data string(base64)

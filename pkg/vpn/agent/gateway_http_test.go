@@ -126,7 +126,7 @@ func TestHTTPGateway_RunsTheAdmissionRoutesWithTheDeviceCertificate(t *testing.T
 			if err := gwvpn.DecodeRequest(r.Body, &admitted); err != nil {
 				return err
 			}
-			return writeJSON(w, gwvpn.LeaseWire{ID: "l-1", DataPlane: gwvpn.DataPlaneMASQUE, Address: "10.8.0.2/32"})
+			return writeJSON(w, gwvpn.LeaseWire{ID: "l-1", DataPlane: gwvpn.DataPlaneMASQUE, Address: "192.0.2.2/32"})
 		case "DELETE " + gwvpn.LeasePath("l-1"):
 			revoked = "l-1"
 			w.WriteHeader(http.StatusNoContent)

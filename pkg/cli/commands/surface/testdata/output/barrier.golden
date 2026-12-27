@@ -1,0 +1,51 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/barrier.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse
+print github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRekeyResponse
+print github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse
+print github.com/jeremyhahn/go-quicbaas/sdk/go.QRDBBarrierInitializeShamirResponse
+print map literal in dispatchRecoveryRecover
+print map literal in dispatchSeal
+print map literal in dispatchUnseal
+print map literal in dispatchUnsealShares
+print pkg/cli/commands/barrier.result
+
+result github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse: github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse
+result github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRekeyResponse: github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRekeyResponse
+result github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse: github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse
+result github.com/jeremyhahn/go-quicbaas/sdk/go.QRDBBarrierInitializeShamirResponse: github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse
+result map literal in dispatchRecoveryRecover: {ok bool, shares_submitted number}
+result map literal in dispatchSeal: {ok bool, sealed bool}
+result map literal in dispatchUnseal: {ok bool}
+result map literal in dispatchUnsealShares: {ok bool, shares_submitted number}
+result pkg/cli/commands/barrier.result: pkg/cli/commands/barrier.result
+
+type github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierInitializeShamirResponse
+  threshold number
+  total_shares number
+  share_count number
+
+type github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRecoveryKeysResponse
+  threshold number
+  total number
+  share_count number
+
+type github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierRekeyResponse
+  threshold number
+  total_shares number
+  share_count number
+
+type github.com/jeremyhahn/go-qrdb/sdk/go/transport.BarrierStatusResponse
+  sealed bool
+  strategy string
+  hardware_backed bool
+  initialized_at string omitempty
+  shamir_threshold number omitempty
+  shamir_total number omitempty
+
+type pkg/cli/commands/barrier.result
+  ok bool
+  strategy string

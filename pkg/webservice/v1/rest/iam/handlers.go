@@ -30,9 +30,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -524,6 +526,17 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 	if errors.As(err, &notConfigured) {
 		return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: notConfigured.Service, notConfigured: true}, false
 	}
+	// A bare store error of the embedded backend (#3435) is classified by
+	// its database code through errclass, the classifier every transport
+	// shares: ErrUnavailable is the fixed 503 of row 4, ErrTimeout a 504.
+	// The store's missing record (ErrNotFound) is the adapter's to decide
+	// (rows 6 and 8): it stays the uncoded 500 here, never a 404.
+	if code, ok := storeCodeOf(err); ok {
+		if code == codes.Unavailable {
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText}, false
+		}
+		return appReply{code: code, text: failText}, false
+	}
 	var unknownMethod *embedded.UnknownMethodError
 	if errors.As(err, &unknownMethod) {
 		return appReply{code: codes.Unimplemented, text: failText}, false
@@ -645,6 +658,19 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 		protorest.WriteError(w, r, h.respWriter, err)
 		return
 	}
+	// An explicit gRPC or SDK code decides the status before any text is
+	// read, so an Unavailable or DeadlineExceeded whose message holds
+	// "invalid", "required", "not found" or "permission denied" stays a 503
+	// or a 504 (#3408). Only an error with no explicit code, or an explicit
+	// Unknown, is read by its text.
+	if code, ok := explicitCodeOf(err); ok && code != codes.Unknown {
+		h.writeExplicitCode(w, r, err, code)
+		return
+	}
+	if code, ok := storeCodeOf(err); ok {
+		h.writeExplicitCode(w, r, status.Error(code, err.Error()), code)
+		return
+	}
 	errStr := err.Error()
 	switch {
 	case strings.Contains(errStr, "not found"):
@@ -667,22 +693,77 @@ func (h *IAMHandlers) mapError(w http.ResponseWriter, r *http.Request, err error
 
 // handleGRPCError maps gRPC status codes to HTTP error responses.
 func (h *IAMHandlers) handleGRPCError(w http.ResponseWriter, r *http.Request, err error) {
-	if st, ok := status.FromError(err); ok {
-		switch st.Code() {
-		case codes.NotFound:
-			h.respWriter.Error404(w, r, err)
-		case codes.InvalidArgument, codes.AlreadyExists, codes.OutOfRange:
-			h.respWriter.Error400(w, r, err)
-		case codes.FailedPrecondition:
-			protorest.WriteError(w, r, h.respWriter, err)
-		case codes.PermissionDenied, codes.Unauthenticated:
-			h.respWriter.Error401(w, r, err)
-		default:
-			h.respWriter.Error500(w, r, err)
-		}
+	if code, ok := explicitCodeOf(err); ok {
+		h.writeExplicitCode(w, r, err, code)
+		return
+	}
+	if code, ok := storeCodeOf(err); ok {
+		h.writeExplicitCode(w, r, status.Error(code, err.Error()), code)
 		return
 	}
 	h.respWriter.Error500(w, r, err)
+}
+
+// storeCodeOf classifies a bare store error of the embedded backend, the
+// SDK's *DatabaseError, by its database code through errclass, the
+// classifier every transport shares (#3435): ErrUnavailable is Unavailable,
+// ErrTimeout DeadlineExceeded. ok is false for any other error, for a code
+// errclass reads as Internal, and for the store's missing record
+// (ErrNotFound), which the caller decides: on an application route it is
+// the adapter's unconfirmed miss (docs/plans/3336.md rows 6 and 8), never a
+// 404 by its code alone.
+func storeCodeOf(err error) (code codes.Code, ok bool) {
+	var dbErr *quicbaassdk.DatabaseError
+	if !errors.As(err, &dbErr) || dbErr == nil || dbErr.Code == quicbaassdk.ErrNotFound {
+		return codes.Unknown, false
+	}
+	code = errclass.Code(dbErr)
+	return code, code != codes.Internal
+}
+
+// explicitCodeOf returns the code err carries explicitly: an SDK error's
+// code as its gRPC code, else a gRPC status code. ok is false for an error
+// with neither.
+func explicitCodeOf(err error) (code codes.Code, ok bool) {
+	var qb *sdkerrors.QBError
+	if errors.As(err, &qb) {
+		return grpcCodeOf(qb.Code), true
+	}
+	if st, isStatus := status.FromError(err); isStatus {
+		return st.Code(), true
+	}
+	return codes.Unknown, false
+}
+
+// writeExplicitCode writes err by code, the code it carries explicitly
+// (explicitCodeOf); its text never chooses the status (#3408). NotFound is
+// 404, InvalidArgument, AlreadyExists and OutOfRange 400, PermissionDenied
+// and Unauthenticated 401, as the general routes have always answered them;
+// every other code is written by protorest.WriteError, so Unavailable is 503
+// (with the SERVICE_NOT_CONFIGURED discriminator when the backend sent it),
+// DeadlineExceeded 504, ResourceExhausted 429, FailedPrecondition and Aborted
+// 409, Unimplemented 501, and the rest 500.
+func (h *IAMHandlers) writeExplicitCode(w http.ResponseWriter, r *http.Request, err error, code codes.Code) {
+	switch code {
+	case codes.NotFound:
+		h.respWriter.Error404(w, r, err)
+		return
+	case codes.InvalidArgument, codes.AlreadyExists, codes.OutOfRange:
+		h.respWriter.Error400(w, r, err)
+		return
+	case codes.PermissionDenied, codes.Unauthenticated:
+		h.respWriter.Error401(w, r, err)
+		return
+	}
+	var qb *sdkerrors.QBError
+	if errors.As(err, &qb) {
+		// An SDK error carries no gRPC status of its own: write its code
+		// (the one explicitCodeOf read) with its text, and the
+		// discriminator of the cause it wraps.
+		service, notConfigured := wrappedNotConfiguredService(qb.Err)
+		err = appReply{code: code, text: err.Error(), service: service, notConfigured: notConfigured && code == codes.Unavailable}
+	}
+	protorest.WriteError(w, r, h.respWriter, err)
 }
 
 // timeFromTimestamp converts a protobuf Timestamp to a *time.Time.

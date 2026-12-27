@@ -37,11 +37,40 @@ func NewServiceCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 			return cmd.Help()
 		},
 	}
+	// Bare `platformctl service` only prints help, so it needs no
+	// configuration: a runnable group would otherwise run the root's
+	// PersistentPreRunE and fail on a malformed config before printing help
+	// (docs/daemon/cli.md §1, §4.4). The group's own run still checks the
+	// global -o and --transport values. Cobra validates Args before this
+	// hook, so a removed verb still fails as an unknown command. Every
+	// subcommand runs the nearest ancestor hook as before.
+	cmd.PersistentPreRunE = func(c *cobra.Command, args []string) error {
+		if c == cmd {
+			return validateGlobalFlags()
+		}
+		return runParentPersistentPreRun(cmd, c, args)
+	}
 
 	cmd.AddCommand(newServiceListCommand(getFlags))
 	cmd.AddCommand(newServiceStatusCommand(getFlags))
 
 	return cmd
+}
+
+// runParentPersistentPreRun runs the persistent pre-run hook of the nearest
+// ancestor of group that has one, for the executing command c, as Cobra would
+// had group no hook of its own.
+func runParentPersistentPreRun(group, c *cobra.Command, args []string) error {
+	for p := group.Parent(); p != nil; p = p.Parent() {
+		if p.PersistentPreRunE != nil {
+			return p.PersistentPreRunE(c, args)
+		}
+		if p.PersistentPreRun != nil {
+			p.PersistentPreRun(c, args)
+			return nil
+		}
+	}
+	return nil
 }
 
 // newServiceListCommand creates the service list subcommand

@@ -5,12 +5,14 @@
 
 Feature: [README](README.md). Design: [architecture](../kubernetes/architecture.md#7-kubernetes-to-native-mapping). Plan: [#2966](../plans/2966.md).
 
+Ownership: the report, the rule table and the cluster reader below are plugin `quicbaas.kube`'s, a sandboxed plugin of go-quicbaas in its own repository. They are in this repository until the plugin serves the assess command, are not extended here, and this page moves with them (`kubernetes-assess`, `kubernetes-commands`).
+
 ## The report
 
 `platformctl kube assess` (`pkg/cli/commands/kube/assess.go`, `report.go`) classifies every object it read with the rule table below and prints one report in the root's `--output` format. It reads and reports; it changes nothing.
 
 - **Every object has a class, a field and a reason.** Its class is the worst class of its findings; JSON and YAML carry every finding (`path`, `class`, `rule`, `reason`, `note`). The table shows, per object, the findings that decide its class (for a native object, its kind) and every note, then a summary line. A table cell escapes control and format characters (`\x1b`, `\u202e`) from the manifest; JSON and YAML keep the original strings. A failed write of the table or the summary fails assess.
-- **A List is flattened**: each item is an object of its own, with the List's source and document number.
+- **A List is flattened**: each item is an object of its own, with the List's source and document number. A List is known by its exact API identity only: the generic `v1` `List`, a typed list a built-in API version serves (a version-aware catalog, `ServiceCIDRList` and removed versions included), or the `listKind` a CustomResourceDefinition in the manifest set declares for that group and version. Any other kind ending in `List` (an `AllowList` whose items are `Allow` objects) is the custom resource it is. A live cluster read applies the built-in identities only: the reader emits each resource on its own.
 - **An object another object made is not counted twice.** An object whose chain of controller owners (`metadata.ownerReferences` with `controller: true`) ends at an object of the same input is listed under that owner's `owned`, with its own class and findings, and is not counted in the summary or by `--fail-on`: import creates only the owner. The owner is matched by uid, kind and namespace: the same namespace, or none on an owner of a kind known to be cluster-scoped (an omitted namespace on a namespaced or unknown kind proves nothing); an owner that is absent, a namespace that does not match, a uid two objects share, a reference without a uid, or a chain that loops leaves the object listed and counted itself.
 - **`--fail-on <class>`** (`native`, `api-front`, `full-kubernetes`, `unsupported`) prints the report, then exits non-zero with a `FailOnError` when a listed object is of that class or worse. Without it the exit code is zero when the report is complete. An unknown class is refused before any input is read.
 - **The JSON and YAML report has a version** (`version: kube-assess/v1`); row `public-surface-stability` guards it.

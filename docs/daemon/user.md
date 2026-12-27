@@ -97,6 +97,8 @@ a feature "does not exist".
 
 ## Changing configuration without locking yourself out
 
+Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
+
 This is the most important operational habit on this platform. Configuration
 changes program a datapath and enforce attestation policy — a bad one is how you
 lose access.

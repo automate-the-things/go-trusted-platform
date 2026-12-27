@@ -185,6 +185,63 @@ func (v1Router *Router) RegisterProvisioningRoutes(root *mux.Router, baseURI str
 	return true
 }
 
+// RegisterCanonicalRoutes mounts on root the unauthenticated trust-bootstrap
+// bundle at its canonical root-relative path (GET /v1/ca/bootstrap), in
+// addition to the /api/v1-prefixed route RegisterRoutes mounts. The path is
+// the go-xkms trust fetcher's DefaultBundlePath, what
+// `xkey trust import-platform <host:port>` fetches: a client making first
+// contact has no credential and no way to discover the API prefix (#201).
+func (v1Router *Router) RegisterCanonicalRoutes(root *mux.Router) {
+	restca.NewCARouter(v1Router.logger, v1Router.ca, v1Router.responseWriter).RegisterCanonicalRoutes(root)
+}
+
+// ErrUnknownSurface is returned by MountSurface for a surface name that is
+// none of SurfaceFull, SurfaceEdge and SurfaceProvisioning; nothing is
+// mounted.
+type ErrUnknownSurface struct {
+	Surface string
+}
+
+func (e *ErrUnknownSurface) Error() string {
+	return fmt.Sprintf("webservice: unknown listener surface %q: no route mounted", e.Surface)
+}
+
+// MountSurface mounts on root the route table a listener of surface carries
+// from this router, the one assembly every listener goes through
+// (webserver_v1.go buildRoutes):
+//
+//   - SurfaceEdge: the ACME group under baseURI (RegisterEdgeRoutes);
+//   - SurfaceProvisioning: the boot-time config fetch
+//     (RegisterProvisioningRoutes);
+//   - SurfaceFull: the root routes (health probes and /v2), the canonical
+//     trust-bootstrap route, and every API group under baseURI.
+//
+// Any other surface name is refused with *ErrUnknownSurface and mounts
+// nothing: an unrecognised name never falls through to the full
+// administrative table.
+//
+// It reports whether it mounted any route; an edge without ACME or a
+// provisioning listener without the device profile service mounts none,
+// and the caller decides whether that is a misconfiguration. A root mount
+// that fails is returned as an error.
+func (v1Router *Router) MountSurface(root *mux.Router, surface, baseURI string) (bool, error) {
+	switch surface {
+	case SurfaceEdge:
+		return v1Router.RegisterEdgeRoutes(root, baseURI), nil
+	case SurfaceProvisioning:
+		return v1Router.RegisterProvisioningRoutes(root, baseURI), nil
+	case SurfaceFull:
+		if err := v1Router.RegisterRootRoutes(root); err != nil {
+			return false, err
+		}
+		v1Router.RegisterCanonicalRoutes(root)
+		v1Router.RegisterRoutes(root.PathPrefix(baseURI).Subrouter())
+		return true, nil
+	default:
+		return false, &ErrUnknownSurface{Surface: surface}
+	}
+}
+
 // callerGate builds the machine-caller gate from the node's caller-admission
 // policy. With no policy configured the gate hands every request to the
 // operator chain; the policy can only narrow who else gets in.

@@ -20,8 +20,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -779,5 +781,100 @@ func TestAppMutations_UncodedStoreMissStillListedIs500(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, verb)
 		assert.Contains(t, rec.Body.String(), appLookupUnconfirmedText, verb)
 		assert.NotContains(t, rec.Body.String(), "iam.kv.get", verb)
+	}
+}
+
+// misleadingTexts are backend messages whose words the text rules would read
+// as another status: an explicit code must decide before them (#3408).
+var misleadingTexts = []string{"invalid shard map", "replica id required", "leader not found", "permission denied by the raft log"}
+
+// transientErrors returns the explicitly coded transient failures, each
+// carrying text, with the status each must answer: gRPC and SDK Unavailable
+// 503, DeadlineExceeded and Timeout 504, ResourceExhausted 429, and a bare
+// store error (the SDK's *DatabaseError) with ErrUnavailable 503 and with
+// ErrTimeout 504 (#3435).
+func transientErrors(text string) map[string]struct {
+	err    error
+	status int
+} {
+	return map[string]struct {
+		err    error
+		status int
+	}{
+		"grpc unavailable":        {status.Error(codes.Unavailable, text), http.StatusServiceUnavailable},
+		"grpc deadline exceeded":  {status.Error(codes.DeadlineExceeded, text), http.StatusGatewayTimeout},
+		"grpc resource exhausted": {status.Error(codes.ResourceExhausted, text), http.StatusTooManyRequests},
+		"sdk unavailable":         {sdkerrors.NewUnavailable("iam.user", text), http.StatusServiceUnavailable},
+		"sdk timeout":             {sdkerrors.New(sdkerrors.CodeTimeout, "iam.user", text), http.StatusGatewayTimeout},
+		"store unavailable":       {quicbaassdk.NewDatabaseError(quicbaassdk.ErrUnavailable, "iam.kv.get", text), http.StatusServiceUnavailable},
+		"store timeout":           {quicbaassdk.NewDatabaseError(quicbaassdk.ErrTimeout, "iam.kv.get", text), http.StatusGatewayTimeout},
+	}
+}
+
+// TestGeneralErrors_ExplicitCodeDecidesBeforeText: on the general routes
+// (mapError, through handleError, and handleGRPCError) an explicit gRPC, SDK
+// or store code decides the status through the real REST writer, whatever
+// words the message holds (#3408, #3435).
+func TestGeneralErrors_ExplicitCodeDecidesBeforeText(t *testing.T) {
+	t.Parallel()
+	writers := map[string]func(h *IAMHandlers, w http.ResponseWriter, r *http.Request, err error){
+		"handleError":     (*IAMHandlers).handleError,
+		"handleGRPCError": (*IAMHandlers).handleGRPCError,
+	}
+	for _, text := range misleadingTexts {
+		for name, tc := range transientErrors(text) {
+			for writerName, write := range writers {
+				handlers := NewIAMHandlers(newTestLogger(), nil, &mockPEPClient{}, response.NewResponseWriter(newTestLogger(), nil))
+				rec := httptest.NewRecorder()
+				write(handlers, rec, httptest.NewRequest(http.MethodGet, "/api/v1/iam/tenants/tenant-a/users/u1", nil), tc.err)
+				assert.Equal(t, tc.status, rec.Code, "%s %q through %s", name, text, writerName)
+				var body restwire.WebServiceResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "%s %q through %s", name, text, writerName)
+				assert.Equal(t, tc.status, body.Code, "%s %q through %s", name, text, writerName)
+			}
+		}
+	}
+}
+
+// TestAppErrors_StoreErrorClassified: a bare store error of the embedded
+// backend on the ownership list answers its database class on every
+// application route through the real REST writer, never the 500 of an
+// unclassified failure (#3435): ErrUnavailable is row 4's fixed 503,
+// ErrTimeout the fixed list body under 504. The same on the Get or the
+// mutation after a held ID. No misleading word in the store's message
+// chooses another status, and the message never reaches the body.
+func TestAppErrors_StoreErrorClassified(t *testing.T) {
+	t.Parallel()
+	ownC1 := iamsdk.Application{ClientID: "c1", TenantID: "tenant-a"}
+	for _, text := range misleadingTexts {
+		for name, tc := range map[string]struct {
+			code     quicbaassdk.DatabaseErrorCode
+			status   int
+			listText string
+		}{
+			"unavailable": {quicbaassdk.ErrUnavailable, http.StatusServiceUnavailable, appBackendUnavailableText},
+			"timeout":     {quicbaassdk.ErrTimeout, http.StatusGatewayTimeout, appListFailedText},
+		} {
+			storeErr := quicbaassdk.NewDatabaseError(tc.code, "iam.kv.list", text)
+			for _, route := range []string{"get", "update", "delete", "rotate", "list"} {
+				apps := &outcomeApps{pages: []outcomePage{{err: storeErr}}}
+				assertReply(t, serveApp(t, route, "c1", apps), tc.status, tc.listText, "list %s %q on %s", name, text, route)
+				assert.Zero(t, apps.gets+apps.muts, "list %s %q on %s", name, text, route)
+			}
+			opErr := quicbaassdk.NewDatabaseError(tc.code, "iam.kv.get", text)
+			for route, op := range map[string]string{"get": appOpGet, "update": appOpUpdate, "delete": appOpDelete, "rotate": appOpRotate} {
+				apps := &outcomeApps{pages: listing(ownC1)}
+				if route == "get" {
+					apps.getErr = opErr
+				} else {
+					apps.mutErr = opErr
+				}
+				want := op + " failed"
+				if tc.status == http.StatusServiceUnavailable {
+					want = appBackendUnavailableText
+				}
+				assertReply(t, serveApp(t, route, "c1", apps), tc.status, want, "op %s %q on %s", name, text, route)
+			}
+		}
 	}
 }

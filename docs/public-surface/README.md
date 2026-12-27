@@ -29,14 +29,14 @@ Each entry under `surfaces:` has:
 | `name` | The surface's name, unique in the list. |
 | `description` | What the surface is, in one sentence. |
 | `version` | Its version. `release` means it is versioned with the platform release itself (`platformctl`'s commands and output). |
-| `version_source` | Where the code states the version, so the list cannot drift from it: `const:<dir>.<Name>` (a constant), `module:<dir>` (the major version of a Go module path) or `proto-package:<dir>` (the version suffix every `.proto` package in the directory shares). Required unless `version` is `release`. |
+| `version_source` | Where the code states the version, so the list cannot drift from it: `const:<dir>.<Name>` (a constant), `module:<dir>` (the major of the module's release, the version the repository's go.mod requires; the module path must also allow it) or `proto-package:<dir>` (the version suffix every `.proto` package in the directory shares). Required unless `version` is `release`. |
 | `level` | `preview` or `stable`. |
 | `owner` | The directory that owns the surface. |
 | `guard` | The `id` of the guard under `guards:`. |
 
 Each entry under `guards:` has an `id` and a `status`:
 
-- `built`: `test` names the guard test as `<dir>.<TestName>`, and that test's doc comment carries the line `Public surface guard: <id>.`
+- `built`: `test` names the guard test as `<dir>.<TestName>`, and that test's doc comment carries the line `Public surface guard: <id>.` The test must be one `go test` runs: named `Test` or `Test` followed by a character that is not a lower-case letter, with one `*testing.T` parameter and no result.
 - `planned`: `plan` names the plan slice or row that builds it.
 
 Each entry under `internal:` names a format version constant (`<dir>.<Name>`) whose writer and reader always ship in one release, with the `reason`.
@@ -46,8 +46,8 @@ Each entry under `internal:` names a format version constant (`<dir>.<Name>`) wh
 `pkg/arch/publicsurface_test.go`:
 
 - `TestPublicSurface_EveryEntryHasVersionLevelGuard`: an entry with no version, an unknown level, no owner directory, no guard, or a guard not under `guards:`; a version that differs from its `version_source`; a guard no surface uses; an internal entry that names no constant or gives no reason.
-- `TestPublicSurface_EveryGuardIsListed`: a test carrying a guard line whose id is not listed, is listed as `planned`, or is listed with another test; a guard listed as `built` that no test carries; a guard line outside a test function's doc comment.
-- `TestPublicSurface_VersionedFormatsAreListed`: a format version constant in `pkg/` or `sdk/go/` (a package-level constant whose name has a format word, such as manifest, envelope, store, config, record, seed, image or layer, before `Version`) that is neither a surface's `version_source` nor an internal entry. A new stored or exchanged format cannot be added unseen.
+- `TestPublicSurface_EveryGuardIsListed`: a test carrying a guard line whose id is not listed, is listed as `planned`, or is listed with another test; a guard listed as `built` that no test carries; a guard line outside a test function's doc comment, or on a function `go test` does not run.
+- `TestPublicSurface_VersionedFormatsAreListed`: a format version constant in `pkg/` or `sdk/go/` (a package-level constant whose name has a format word, such as manifest, envelope, store, config, record, seed, image or layer, before `Version`) that is neither a surface's `version_source` nor an internal entry, or whose value the scan cannot resolve (it resolves a literal, a conversion of one and the name of another constant of the package; iota or an expression is refused). A new stored or exchanged format cannot be added unseen.
 
 ## Accepting a change
 

@@ -62,6 +62,7 @@ import (
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 	restplatform "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
+	v1router "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -302,6 +303,21 @@ func adminClaimFixture(t *testing.T, logger *logging.Logger, respWriter response
 func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router {
 	t.Helper()
 
+	v1Router := newGatedTestV1Router(t, registry)
+
+	// Both halves, as webserver_v1.go mounts them: the root carries the
+	// health probes the SDK's PlatformDaemon claims resolve to.
+	root := mux.NewRouter()
+	require.NoError(t, v1Router.RegisterRootRoutes(root))
+	v1Router.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
+	return root
+}
+
+// newGatedTestV1Router fills registry with a stub for every route-producing
+// service and returns the v1 router over it, unmounted.
+func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.RootRouter {
+	t.Helper()
+
 	logger := testLogger()
 	respWriter := response.NewResponseWriter(logger, nil)
 	registry.responseWriter = respWriter
@@ -366,14 +382,7 @@ func newGatedTestRouter(t *testing.T, registry *testHandlerRegistry) *mux.Router
 	registry.adminClaim = adminClaimFixture(t, logger, respWriter)
 	registry.tenantID = "system"
 
-	v1Router := NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
-
-	// Both halves, as webserver_v1.go mounts them: the root carries the
-	// health probes the SDK's PlatformDaemon claims resolve to.
-	root := mux.NewRouter()
-	require.NoError(t, v1Router.RegisterRootRoutes(root))
-	v1Router.RegisterRoutes(root.PathPrefix("/api/v1").Subrouter())
-	return root
+	return NewRouter(logger, &stubCA{}, nil, nil, registry, respWriter)
 }
 
 // probe issues one credential-free request against a route template and

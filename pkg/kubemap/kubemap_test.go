@@ -18,9 +18,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -263,6 +265,7 @@ func TestWalk_UnknownKindIsNotNative(t *testing.T) {
 		"apiVersion: policy/v1\nkind: PodSecurityPolicy\n":                 Unsupported,
 		"apiVersion: networking.k8s.io/v1alpha1\nkind: ClusterCIDR\n":      Unsupported,
 		"apiVersion: resource.k8s.io/v1alpha2\nkind: ResourceClass\n":      Unsupported,
+		"apiVersion: apps/v1alpha1\nkind: PetSet\n":                        Unsupported,
 		"kind: Deployment\n": Unsupported,
 		"apiVersion: v1\n":   Unsupported,
 	}
@@ -339,18 +342,30 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	cases := []struct {
 		file string
 		want Class
+		// reported is the node ports that are findings; the others are
+		// the API server's.
+		reported []string
 	}{
-		{"manifest-lb.yaml", Native},
-		{"manifest-lb-nodeport.yaml", FullKubernetes},
-		{"live-lb.json", Native},
-		{"live-lb-nodeport.json", FullKubernetes},
+		{"manifest-lb.yaml", Native, nil},
+		{"manifest-lb-nodeport.yaml", FullKubernetes, []string{"http"}},
+		{"live-lb.json", Native, nil},
+		{"live-lb-nodeport.json", FullKubernetes, []string{"http"}},
 		// Field ownership reset, then a label update: no manager owns the
 		// port element, so its node port may be the workload's.
-		{"live-lb-reset.json", FullKubernetes},
+		{"live-lb-reset.json", FullKubernetes, []string{"http"}},
+		// Field ownership reset, then one manager reclaims spec.type and
+		// another the port entry, leaving the requested nodePort unowned:
+		// split claims do not establish an allocation (#3386).
+		{"live-lb-reset-split.json", FullKubernetes, []string{"http"}},
 		// A second manager added the https port without a nodePort to the
-		// LoadBalancer Service the first manager typed: both node ports are
-		// the API server's.
-		{"live-lb-second-manager.json", Native},
+		// LoadBalancer Service the first manager typed: the first manager's
+		// http port is the API server's; the https record is the same as a
+		// reset's split claims, so its port stays a finding.
+		{"live-lb-second-manager.json", FullKubernetes, []string{"https"}},
+		// Field ownership reset, then a partial server-side apply claims
+		// the port (port and protocol) but not its node port: owning the
+		// port since that apply does not prove the node port allocated.
+		{"live-lb-reset-apply.json", FullKubernetes, []string{"http"}},
 	}
 	for _, c := range cases {
 		b, err := os.ReadFile("testdata/services/" + c.file)
@@ -370,31 +385,66 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		if class != c.want {
 			t.Errorf("%s: class %s; want %s: %+v", c.file, class, c.want, findings)
 		}
-		f, ok := findingAt(findings, "spec.ports[http].nodePort")
-		if c.want == FullKubernetes && (!ok || f.Row != rNodePort.Name()) {
-			t.Errorf("%s: nodePort finding %+v (found %v)", c.file, f, ok)
-		}
-		if c.want == Native && ok {
-			t.Errorf("%s: allocated node port reported: %+v", c.file, f)
-		}
-		if f, ok := findingAt(findings, "spec.ports[https].nodePort"); c.want == Native && ok {
-			t.Errorf("%s: allocated node port of the second manager's port reported: %+v", c.file, f)
+		for _, port := range []string{"http", "https"} {
+			f, ok := findingAt(findings, "spec.ports["+port+"].nodePort")
+			if slices.Contains(c.reported, port) && (!ok || f.Row != rNodePort.Name()) {
+				t.Errorf("%s: %s nodePort finding %+v (found %v)", c.file, port, f, ok)
+			}
+			if !slices.Contains(c.reported, port) && ok {
+				t.Errorf("%s: allocated %s node port reported: %+v", c.file, port, f)
+			}
 		}
 		if f, ok := findingAt(findings, "spec.allocateLoadBalancerNodePorts"); ok {
 			t.Errorf("%s: the default allocateLoadBalancerNodePorts reported: %+v", c.file, f)
 		}
 	}
 
+	// The timestamps compare as instants however the document spells or
+	// decodes them: the YAML export of live-lb.json, whose unquoted
+	// timestamps yaml.v3 decodes to time.Time, and the JSON export with
+	// creationTimestamp written +00:00 give the JSON export's result.
+	b, err := os.ReadFile("testdata/services/live-lb.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spellings := map[string]func() (map[string]any, error){
+		"unquoted YAML timestamps": func() (map[string]any, error) {
+			var m map[string]any
+			y := strings.ReplaceAll(string(b), `"2026-12-01T00:00:00Z"`, `2026-12-01T00:00:00Z`)
+			y = strings.ReplaceAll(y, `"2026-12-01T00:00:05Z"`, `2026-12-01T00:00:05Z`)
+			err := yaml.Unmarshal([]byte(y), &m)
+			return m, err
+		},
+		"creationTimestamp +00:00": func() (map[string]any, error) {
+			var m map[string]any
+			js := strings.Replace(string(b), `"creationTimestamp":"2026-12-01T00:00:00Z"`, `"creationTimestamp":"2026-12-01T00:00:00+00:00"`, 1)
+			err := json.Unmarshal([]byte(js), &m)
+			return m, err
+		},
+	}
+	for name, decode := range spellings {
+		m, err := decode()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if name == "unquoted YAML timestamps" {
+			if _, ok := m["metadata"].(map[string]any)["creationTimestamp"].(time.Time); !ok {
+				t.Fatalf("%s: creationTimestamp decoded as %T, not time.Time", name, m["metadata"].(map[string]any)["creationTimestamp"])
+			}
+		}
+		class, findings := Classify(m)
+		if class != Native {
+			t.Errorf("%s: class %s; want native: %+v", name, class, findings)
+		}
+		if f, ok := findingAt(findings, "spec.ports[http].nodePort"); ok {
+			t.Errorf("%s: allocated http node port reported: %+v", name, f)
+		}
+	}
+
 	// The health-check node port externalTrafficPolicy Local allocates is the
 	// API server's too; an owned one is the workload's.
 	live := func(owner string) map[string]any {
-		var m map[string]any
-		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[{"manager":"m","fieldsV1":{"f:spec":{` + owner + `"f:type":{},"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
-			"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
-		if err := json.Unmarshal([]byte(js), &m); err != nil {
-			t.Fatal(err)
-		}
-		return m
+		return liveAt(t, owner, "2026-12-01T00:00:00Z")
 	}
 	if _, ok := findingAt(Walk(live("")), "spec.healthCheckNodePort"); ok {
 		t.Error("an allocated health-check node port is reported")
@@ -404,6 +454,35 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 	}
 	if _, ok := findingAt(Walk(live("")), "spec.ports[0].nodePort"); ok {
 		t.Error("an allocated node port is reported")
+	}
+	// Managed fields reset, then a partial server-side apply claims the
+	// port and externalTrafficPolicy but not the node ports: the anchors
+	// are owned only since that later write, so allocation is not
+	// established and both ports stay findings.
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		if f, ok := findingAt(Walk(liveAt(t, "", "2026-12-03T00:00:00Z")), p); !ok || f.Class != FullKubernetes {
+			t.Errorf("anchor owned after creation: %s %+v (found %v)", p, f, ok)
+		}
+	}
+	// An existing LoadBalancer Service updated by its original field
+	// manager: Kubernetes moved that manager's time past creationTimestamp,
+	// and no manager owns the node ports. Allocation is possible but not
+	// established, so each port is a finding whose reason names its
+	// provenance unknown, not a port the workload requested.
+	for _, p := range []string{"spec.healthCheckNodePort", "spec.ports[0].nodePort"} {
+		f, ok := findingAt(Walk(liveAt(t, "", "2026-12-01T00:10:00Z")), p)
+		if !ok || f.Class != rNodePort.Class || f.Row != rNodePort.Name() {
+			t.Errorf("updated by the original manager: %s %+v (found %v)", p, f, ok)
+			continue
+		}
+		if f.Reason == rNodePort.Concept || !strings.Contains(f.Reason, "unknown provenance") || !strings.Contains(f.Note, "manifest the Service was applied from") {
+			t.Errorf("updated by the original manager: %s reason %q note %q; want the unknown-provenance finding", p, f.Reason, f.Note)
+		}
+	}
+	// A manager that owns the node port requested it: the finding keeps the
+	// requested-port reason whenever the owner's entry was recorded.
+	if f, ok := findingAt(Walk(liveAt(t, `"f:healthCheckNodePort":{},`, "2026-12-01T00:10:00Z")), "spec.healthCheckNodePort"); !ok || f.Reason != rNodePort.Concept {
+		t.Errorf("an owned health-check node port updated later: %+v (found %v)", f, ok)
 	}
 	// Ownership reset: a later update owns only a label, so neither port's
 	// provenance is known and both stay findings.
@@ -438,32 +517,44 @@ func TestWalk_LoadBalancerNodePorts(t *testing.T) {
 		}
 	}
 	// Split ownership: one manager typed the Service, a second set
-	// externalTrafficPolicy and added a port. What the second did not
-	// request is allocated; what it did request (an owned nodePort) is a
-	// finding whichever manager owns spec.type.
+	// externalTrafficPolicy and added a port. The first manager's port is
+	// allocated; the second's is a finding whether or not it owns the
+	// nodePort: claims split between managers establish no allocation
+	// (#3386).
 	split := func(second string) map[string]any {
 		var m map[string]any
-		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","managedFields":[` +
-			`{"manager":"a","operation":"Apply","fieldsV1":{"f:spec":{"f:type":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}},` +
-			`{"manager":"b","operation":"Update","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":443,\"protocol\":\"TCP\"}":{` + second + `"f:port":{}}}}}}]},
+		js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","creationTimestamp":"2026-12-01T00:00:00Z","managedFields":[` +
+			`{"manager":"a","operation":"Apply","time":"2026-12-01T00:00:00Z","fieldsV1":{"f:spec":{"f:type":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}},` +
+			`{"manager":"b","operation":"Update","time":"2026-12-02T00:00:00Z","fieldsV1":{"f:spec":{"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":443,\"protocol\":\"TCP\"}":{` + second + `"f:port":{}}}}}}]},
 		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000},{"port":443,"protocol":"TCP","nodePort":31443}]}}`
 		if err := json.Unmarshal([]byte(js), &m); err != nil {
 			t.Fatal(err)
 		}
 		return m
 	}
-	for _, f := range Walk(split("")) {
-		if f.Row == rNodePort.Name() {
-			t.Errorf("split ownership, nothing requested: allocated port reported: %+v", f)
+	for _, second := range []string{"", `"f:nodePort":{},`} {
+		findings := Walk(split(second))
+		if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
+			t.Errorf("split ownership %q: second manager's node port: %+v (found %v)", second, f, ok)
+		}
+		if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
+			t.Errorf("split ownership %q: the first manager's allocated node port is reported", second)
 		}
 	}
-	findings := Walk(split(`"f:nodePort":{},`))
-	if f, ok := findingAt(findings, "spec.ports[1].nodePort"); !ok || f.Class != FullKubernetes {
-		t.Errorf("split ownership, second manager's requested node port: %+v (found %v)", f, ok)
+}
+
+// liveAt is a live LoadBalancer Service with externalTrafficPolicy Local,
+// created at 2026-12-01T00:00:00Z, whose one managed fields entry, recorded
+// at at, owns its type, externalTrafficPolicy, its port's port, and owner.
+func liveAt(t *testing.T, owner, at string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	js := `{"apiVersion":"v1","kind":"Service","metadata":{"name":"s","creationTimestamp":"2026-12-01T00:00:00Z","managedFields":[{"manager":"m","operation":"Apply","time":"` + at + `","fieldsV1":{"f:spec":{` + owner + `"f:type":{},"f:externalTrafficPolicy":{},"f:ports":{"k:{\"port\":80,\"protocol\":\"TCP\"}":{"f:port":{}}}}}}]},
+		"spec":{"type":"LoadBalancer","externalTrafficPolicy":"Local","healthCheckNodePort":32000,"ports":[{"port":80,"protocol":"TCP","nodePort":31000}]}}`
+	if err := json.Unmarshal([]byte(js), &m); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := findingAt(findings, "spec.ports[0].nodePort"); ok {
-		t.Error("split ownership: the first manager's allocated node port is reported")
-	}
+	return m
 }
 
 // A claim's data source is classified explicitly, whether the claim is
@@ -611,6 +702,14 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 		{"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\nspec:\n  replicas: \"2\"\n  selector: {matchLabels: {app: d}}\n  template:\n    metadata: {labels: {app: d}}\n    spec: {containers: [{name: c, image: i}]}\n", "spec.replicas"},
 		{"apiVersion: v1\nkind: Service\nmetadata: {name: s}\nspec:\n  ports: [{port: 80.5}]\n", "spec.ports[0].port"},
 		{`{"apiVersion":"v1","kind":"Service","metadata":{"name":"s"},"spec":{"ports":[{"port":80,"nodePort":30080.5}],"type":"NodePort"}}`, "spec.ports[0].nodePort"},
+		// The other mapped integer fields: Job, HPA and pod counts.
+		{"apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  parallelism: \"2\"\n  template:\n    spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n", "spec.parallelism"},
+		{"apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  completions: 1.5\n  template:\n    spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n", "spec.completions"},
+		{"apiVersion: batch/v1\nkind: Job\nmetadata: {name: j}\nspec:\n  ttlSecondsAfterFinished: \"60\"\n  template:\n    spec: {restartPolicy: Never, containers: [{name: c, image: i}]}\n", "spec.ttlSecondsAfterFinished"},
+		{"apiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec:\n  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: d}\n  maxReplicas: 3\n  minReplicas: \"1\"\n", "spec.minReplicas"},
+		{"apiVersion: autoscaling/v1\nkind: HorizontalPodAutoscaler\nmetadata: {name: h}\nspec:\n  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: d}\n  maxReplicas: 2.5\n  minReplicas: 1\n  targetCPUUtilizationPercentage: 50\n", "spec.maxReplicas"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  priority: \"10\"\n  containers: [{name: c, image: i}]\n", "spec.priority"},
+		{"apiVersion: v1\nkind: Pod\nmetadata: {name: p}\nspec:\n  securityContext: {runAsUser: \"1000\"}\n  containers: [{name: c, image: i}]\n", "spec.securityContext.runAsUser"},
 		// Every known integer field is checked, not only those with a rule
 		// of their own: Job counts, HPA replica bounds and the rest.
 		{job("  parallelism: 1.5\n"), "spec.parallelism"},
@@ -662,6 +761,35 @@ func TestWalk_MalformedValueIsUnsupported(t *testing.T) {
 			if f.Row == rMalformed.Name() {
 				t.Errorf("%q: in-range value reported malformed: %+v", y, f)
 			}
+		}
+	}
+	// A number kept as its token (json.Number) is checked by its exact
+	// value, not by the float64 it rounds to: -9223372036854775809 rounds
+	// to the int64 minimum but is below it (#3386).
+	for _, c := range []struct {
+		js        string
+		path      string
+		malformed bool
+	}{
+		{`{"securityContext":{"runAsUser":-9223372036854775809}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":9223372036854775808}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":-9223372036854775808}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":9223372036854775807}}`, "spec.securityContext.runAsUser", false},
+		{`{"securityContext":{"runAsUser":1000.5}}`, "spec.securityContext.runAsUser", true},
+		{`{"securityContext":{"runAsUser":1e3}}`, "spec.securityContext.runAsUser", false},
+		{`{"priority":2147483648}`, "spec.priority", true},
+		{`{"priority":-2147483648}`, "spec.priority", false},
+	} {
+		js := `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"i"}],` + c.js[1:] + `}`
+		dec := json.NewDecoder(strings.NewReader(js))
+		dec.UseNumber()
+		var m map[string]any
+		if err := dec.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		f, ok := findingAt(Walk(m), c.path)
+		if got := ok && f.Row == rMalformed.Name(); got != c.malformed {
+			t.Errorf("%s: malformed %v, want %v: %+v", c.js, got, c.malformed, f)
 		}
 	}
 }

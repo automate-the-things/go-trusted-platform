@@ -293,7 +293,8 @@ List and inspect the daemon's services. There is no start, stop or restart
 webservice` fails with `unknown command "restart" for "platformctl service"`
 (or `unknown flag` when the old `--force` or `--timeout` is given), reaches no
 daemon, changes nothing, and exits 1, never help and 0 (#3355). Bare
-`platformctl service` prints help and exits 0. Restart `platformd` instead
+`platformctl service` prints help and exits 0 without reading the
+configuration, so a malformed `--config` does not stop it. Restart `platformd` instead
 ([api.md](api.md) §2).
 
 With `-o json` (or `yaml`), `service list` prints a bare array, one object per

@@ -223,7 +223,7 @@ func TestService_ImportBundle_RootLevelEntriesPublishTheManifest(t *testing.T) {
 	for _, tc := range []struct{ name, prefix string }{{"bare", ""}, {"dot-slash", "./"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			archive := buildArchive(t, []tarEntry{
-				{name: tc.prefix + "manifest.json", typeflag: tar.TypeReg, body: `{"id":"rootlvl"}`},
+				{name: tc.prefix + "manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"rootlvl"}`},
 				{name: tc.prefix + "tpm/", typeflag: tar.TypeDir},
 				{name: tc.prefix + "tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
 			}, 0)
@@ -260,7 +260,7 @@ func TestService_ImportBundle_RootLevelEntriesPublishTheManifest(t *testing.T) {
 // that a stage with no manifest.json is never published.
 func TestArchiver_ImportFromFile_RefusesAnArchiveWithoutManifestJSON(t *testing.T) {
 	archive := buildArchive(t, []tarEntry{
-		{name: "p/old-manifest.json", typeflag: tar.TypeReg, body: `{"id":"nomani"}`},
+		{name: "p/old-manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"nomani"}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
 	}, 0)
 	archivePath := filepath.Join(t.TempDir(), "nomani.tar.gz")
@@ -283,7 +283,7 @@ func TestArchiver_ImportFromFile_RefusesAnArchiveWithoutManifestJSON(t *testing.
 
 func TestArchiver_ImportFromFile_RefusesTheStagingPrefix(t *testing.T) {
 	config, _, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":".import-backup","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("state") + `"}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":".import-backup","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("state") + `"}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
 	})
 	if !errors.As(err, &ErrInvalidManifest{}) {
@@ -335,7 +335,7 @@ func assertChecksumRefused(t *testing.T, config *Config, err error, id, file str
 // TPM state differs from the manifest checksum: nothing is published.
 func TestArchiver_ChecksumGate_RefusesAnAlteredFile(t *testing.T) {
 	config, _, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"altered","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("original-state") + `"}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"altered","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("original-state") + `"}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "altered-state"},
 	})
 	assertChecksumRefused(t, config, err, "altered", "tpm/tpm2-00.permall")
@@ -345,7 +345,7 @@ func TestArchiver_ChecksumGate_RefusesAnAlteredFile(t *testing.T) {
 // lacks a file the manifest checksums: nothing is published.
 func TestArchiver_ChecksumGate_RefusesAMissingFile(t *testing.T) {
 	config, _, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"missing","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("state") + `","ovmf/OVMF_VARS.fd":"` + checksumOf("nvram") + `"}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"missing","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("state") + `","ovmf/OVMF_VARS.fd":"` + checksumOf("nvram") + `"}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
 	})
 	assertChecksumRefused(t, config, err, "missing", "ovmf/OVMF_VARS.fd")
@@ -355,7 +355,7 @@ func TestArchiver_ChecksumGate_RefusesAMissingFile(t *testing.T) {
 // whose checksum path climbs out of the bundle directory.
 func TestArchiver_ChecksumGate_RefusesAPathOutsideTheBundle(t *testing.T) {
 	config, _, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"escape","checksums":{"../escape/tpm2-00.permall":"` + checksumOf("state") + `"}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"escape","checksums":{"../escape/tpm2-00.permall":"` + checksumOf("state") + `"}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
 	})
 	if !errors.As(err, &ErrInvalidManifest{}) {
@@ -371,7 +371,7 @@ func TestArchiver_ChecksumGate_RefusesAPathOutsideTheBundle(t *testing.T) {
 // files all match the manifest checksums.
 func TestArchiver_ChecksumGate_PublishesMatchingFiles(t *testing.T) {
 	_, bundle, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"matching","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("state") + `","ovmf/OVMF_VARS.fd":"` + checksumOf("nvram") + `"}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"matching","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("state") + `","ovmf/OVMF_VARS.fd":"` + checksumOf("nvram") + `"}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
 		{name: "p/ovmf/OVMF_VARS.fd", typeflag: tar.TypeReg, body: "nvram"},
 	})
@@ -448,8 +448,8 @@ func assertImportRefusedUnpublished(t *testing.T, config *Config, err error, ids
 // published (#2021 Codex round 5).
 func TestArchiver_ChecksumGate_RefusesADuplicateManifest(t *testing.T) {
 	config, _, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"dup","checksums":{}}`},
-		{name: "p/./manifest.json", typeflag: tar.TypeReg, body: `{"id":"dup","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("original-state") + `"}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"dup","checksums":{}}`},
+		{name: "p/./manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"dup","checksums":{"tpm/tpm2-00.permall":"` + checksumOf("original-state") + `"}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "altered-state"},
 	})
 	assertImportRefusedUnpublished(t, config, err, "dup")
@@ -460,9 +460,9 @@ func TestArchiver_ChecksumGate_RefusesADuplicateManifest(t *testing.T) {
 // validated: neither ID is published (#2021 Codex round 5).
 func TestArchiver_ChecksumGate_RefusesAStagedManifestWithAnotherID(t *testing.T) {
 	config, _, err := importChecksumArchive(t, []tarEntry{
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"first","checksums":{}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"first","checksums":{}}`},
 		{name: "p/tpm/tpm2-00.permall", typeflag: tar.TypeReg, body: "state"},
-		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"id":"second","checksums":{}}`},
+		{name: "p/manifest.json", typeflag: tar.TypeReg, body: `{"version":"1.0","id":"second","checksums":{}}`},
 	})
 	assertImportRefusedUnpublished(t, config, err, "first", "second")
 }
