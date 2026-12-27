@@ -496,9 +496,8 @@ what exists ([cli.md](cli.md) §3.0a).
 
 **A profile can contain a BMC password.** A profile's BMC settings carry a
 username and password for IPMI or Redfish. Anyone who can read a profile in
-full can read that credential: a profile read over gRPC returns it as stored.
-Config snapshots redact it, and the REST profile reply does not carry the BMC
-settings. Scope `device:read` accordingly.
+full can read that credential. Config snapshots redact it; a raw profile read
+does not. Scope `device:read` accordingly.
 
 **Profile lookup is a full scan.** Every find-by-MAC, find-by-serial and
 match iterates every stored profile. This is fine at operator scale and it is
