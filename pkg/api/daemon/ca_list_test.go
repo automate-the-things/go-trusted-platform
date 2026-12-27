@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
@@ -30,14 +29,15 @@ func caListService(f *certlisttest.Fixture) *CAGRPCService {
 // caListClient serves svc over a gRPC connection.
 func caListClient(t *testing.T, svc *CAGRPCService) platformv1.CAServiceClient {
 	t.Helper()
+	serverTLS, clientTLS := testGRPCTLSCredentials(t)
 	listener := bufconn.Listen(1 << 20)
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.Creds(serverTLS))
 	platformv1.RegisterCAServiceServer(server, svc)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	conn, err := grpc.NewClient("passthrough:///ca-list",
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+		grpc.WithTransportCredentials(clientTLS))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	return platformv1.NewCAServiceClient(conn)
