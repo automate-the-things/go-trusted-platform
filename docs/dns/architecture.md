@@ -1,6 +1,6 @@
 # DNS Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/dns/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/dns/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -59,8 +59,10 @@ the quicbaas KMS store.
    the private key: with the quicbaas KMS store every signature is a KMS call.
 3. **Resolver → forwarders.** Forwarded queries leave the platform. Forwarder
    choice is a privacy and integrity decision.
-4. **Zone transfer (AXFR).** A zone transfer discloses the full zone. Who may
-   perform one is configuration.
+4. **Zone transfer (AXFR).** A zone transfer discloses the full zone. It is
+   refused unless `dns.transfer` is enabled and the request comes over TCP,
+   signed with one of its configured TSIG keys
+   ([Zone transfer](engineering.md#zone-transfer-axfr)).
 
 ## What this feature deliberately does not do
 
