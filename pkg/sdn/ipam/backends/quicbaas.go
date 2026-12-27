@@ -363,7 +363,7 @@ func (d *QuicBaaSBackend) ListPoolsByZone(ctx context.Context, zone string) ([]*
 
 // UpdatePool updates an existing pool. The pool's VRF may change only while
 // the pool holds no address and only into a VRF where no pool overlaps it;
-// the records of its released addresses are dropped.
+// the records of its released addresses are dropped once the move is stored.
 func (d *QuicBaaSBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 	if d.closed.Load() {
 		return ipam.ErrBackendUnavailable
@@ -425,8 +425,9 @@ func (d *QuicBaaSBackend) updatePool(ctx context.Context, pool *ipam.Pool) error
 		return &ipam.ErrSerialization{EntityType: "pool", Operation: "marshal", Cause: err}
 	}
 
+	var released []*ipam.Allocation
 	if moved {
-		if err := d.dropReleasedForMove(ctx, existing); err != nil {
+		if released, err = d.releasedForMove(ctx, existing); err != nil {
 			return err
 		}
 	}
@@ -470,6 +471,7 @@ func (d *QuicBaaSBackend) updatePool(ctx context.Context, pool *ipam.Pool) error
 
 	// A row left behind here is stale and ignored by every reader.
 	d.undoIndexRows(ctx, pool.ID, oldIndexIDs...)
+	d.dropReleased(ctx, existing.VRF, released)
 
 	return nil
 }
@@ -1209,26 +1211,34 @@ func (d *QuicBaaSBackend) deleteOwnedIndexRow(ctx context.Context, poolID string
 	}
 }
 
-// dropReleasedForMove clears the allocation records of a pool that is about
-// to change its VRF, because their keys name the VRF it leaves. It refuses,
-// before it deletes anything, while an address of the pool is in use or
+// releasedForMove returns the allocation records of a pool that is about to
+// change its VRF. It refuses while an address of the pool is in use or
 // reserved. The caller holds poolMu.
-func (d *QuicBaaSBackend) dropReleasedForMove(ctx context.Context, pool *ipam.Pool) error {
+func (d *QuicBaaSBackend) releasedForMove(ctx context.Context, pool *ipam.Pool) ([]*ipam.Allocation, error) {
 	allocations, err := d.GetAllocationsByPool(ctx, pool.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, alloc := range allocations {
 		if holdsPoolVRF(alloc) {
-			return ipam.ErrPoolHasAllocations
+			return nil, ipam.ErrPoolHasAllocations
 		}
 	}
-	for _, alloc := range allocations {
-		if err := d.client.Delete(ctx, entityTypeAllocation, allocationKey(pool.VRF, alloc.IP)); err != nil {
-			return &ipam.ErrStorageOperation{Operation: "delete", Key: alloc.IP.String(), Cause: err}
+	return allocations, nil
+}
+
+// dropReleased deletes the records of released addresses of a pool that has
+// left vrf, because their keys name that VRF. The caller holds poolMu and
+// calls it only after the move is stored. A failure is logged: a record left
+// behind holds no address, and the next allocation of that address in vrf
+// replaces it.
+func (d *QuicBaaSBackend) dropReleased(ctx context.Context, vrf string, released []*ipam.Allocation) {
+	for _, alloc := range released {
+		if err := d.client.Delete(ctx, entityTypeAllocation, allocationKey(vrf, alloc.IP)); err != nil {
+			d.logger.Warn("failed to delete released allocation",
+				slog.String("ip", alloc.IP.String()), slog.Any("error", err))
 		}
 	}
-	return nil
 }
 
 // checkCIDROverlap checks if a CIDR overlaps with existing pools of one VRF.
