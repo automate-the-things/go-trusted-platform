@@ -152,3 +152,92 @@ func TestHandleError_ListRecordMissingIs500(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, "%v", err)
 	}
 }
+
+// vanishingApps reads every application as the caller's own, then answers
+// each mutating call with err: an application deleted between the
+// adapter's check and its mutation.
+type vanishingApps struct {
+	iamsdk.AppClient
+	err error
+}
+
+func (v vanishingApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	return &iamsdk.Application{ClientID: clientID, TenantID: tenantID, Name: "docs"}, nil
+}
+
+func (v vanishingApps) Update(context.Context, string, string, *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+	return nil, v.err
+}
+
+func (v vanishingApps) Delete(context.Context, string, string) error {
+	return v.err
+}
+
+func (v vanishingApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
+	return nil, v.err
+}
+
+// vanishingAppsClient is the cov964 upstream client with vanishingApps as
+// its app client.
+type vanishingAppsClient struct {
+	*cov964Client
+	apps vanishingApps
+}
+
+func (c *vanishingAppsClient) App() iamsdk.AppClient { return c.apps }
+
+// TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound proves an
+// application deleted between the GetApp check and the update, delete or
+// rotation answers the same ErrAppNotFound as one that was never there:
+// the mutating call's miss is mapped before any other reading of it
+// (#3336).
+func TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	want := ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}
+	for name, miss := range map[string]error{
+		"sdk not found":  sdkerrors.NewNotFound("iam.app", "no such application"),
+		"grpc not found": status.Error(codes.NotFound, "no such app"),
+		"store text":     errors.New(storeRecordNotFound),
+	} {
+		adapter := NewQuicBaaSIAMAdapter(&vanishingAppsClient{
+			cov964Client: cov964NewClient(),
+			apps:         vanishingApps{err: miss},
+		})
+		var appMiss ErrAppNotFound
+		_, err := adapter.UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
+		require.ErrorAs(t, err, &appMiss, "update: %s", name)
+		assert.Equal(t, want, appMiss, "update: %s", name)
+		err = adapter.DeleteApp(ctx, "tenant-a", "c1")
+		require.ErrorAs(t, err, &appMiss, "delete: %s", name)
+		assert.Equal(t, want, appMiss, "delete: %s", name)
+		_, err = adapter.RotateAppSecret(ctx, "tenant-a", "c1")
+		require.ErrorAs(t, err, &appMiss, "rotate: %s", name)
+		assert.Equal(t, want, appMiss, "rotate: %s", name)
+	}
+}
+
+// TestQuicBaaSIAMAdapter_SDKUnknownIsNeverAMiss proves an SDK error is
+// explicit whatever its code: a CodeUnknown that carries the embedded
+// store's missing-record text, or wraps a NotFound status, is never read as
+// an application miss on GetApp, nor as a tenant miss or a missing index
+// record on a list. It passes through as it is (#3336).
+func TestQuicBaaSIAMAdapter_SDKUnknownIsNeverAMiss(t *testing.T) {
+	t.Parallel()
+	for name, unknown := range map[string]*sdkerrors.QBError{
+		"sdk unknown with the store text": sdkerrors.New(sdkerrors.CodeUnknown, "iam.kv.get", "not_found"),
+		"sdk unknown of the store error":  sdkerrors.Wrap(errors.New(storeRecordNotFound), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
+		"sdk unknown of a grpc not found": sdkerrors.Wrap(status.Error(codes.NotFound, storeRecordNotFound), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
+		"sdk unknown of an sdk not found": sdkerrors.Wrap(sdkerrors.NewNotFound("iam.kv.get", "not_found"), sdkerrors.CodeUnknown, "iam.app.get", "lookup failed"),
+	} {
+		assert.False(t, isAppMiss(unknown), name)
+		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
+			cov964Client: cov964NewClient(),
+			apps:         failingGetApps{err: unknown},
+		})
+		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
+		assert.Same(t, unknown, err, "get: %s", name)
+		listErr := listAppsError("tenant-a", unknown)
+		assert.Same(t, unknown, listErr, "list: %s", name)
+	}
+}

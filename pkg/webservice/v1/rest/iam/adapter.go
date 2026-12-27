@@ -901,10 +901,13 @@ func isAppMiss(err error) bool {
 // explicitNotFound reads the explicit code err carries, the SDK's own
 // first, then a gRPC status: ok reports that err carries one, and notFound
 // that it is NotFound. An explicit code always decides: a failure such as
-// Unavailable is never read as a miss from its text (#3406).
+// Unavailable is never read as a miss from its text (#3406). An SDK error
+// is explicit whatever its code: CodeUnknown, too, decides over anything it
+// wraps and over its text, so an SDK Unknown is never an application or
+// tenant miss (#3336).
 func explicitNotFound(err error) (notFound, ok bool) {
 	var qb *sdkerrors.QBError
-	if errors.As(err, &qb) && qb.Code != sdkerrors.CodeUnknown {
+	if errors.As(err, &qb) {
 		return qb.Code == sdkerrors.CodeNotFound, true
 	}
 	if st, isStatus := status.FromError(err); isStatus {
@@ -914,9 +917,11 @@ func explicitNotFound(err error) (notFound, ok bool) {
 }
 
 // storeRecordNotFound is the error text the embedded IAM store answers for
-// an absent record (e.g. the read of a deleted application). It carries no
-// typed not-found error, so only this exact text, not any "not_found" in a
-// message, is read as a miss.
+// an absent record (e.g. the read of a deleted application). The pinned
+// embedded backend answers it as a bare store error (*errors.QRDBError,
+// wrapping nothing), never inside an SDK error: it carries no typed
+// not-found error, so only this exact text, on an error with no SDK or gRPC
+// code, is read as a miss, never any "not_found" in a message.
 const storeRecordNotFound = "iam.kv.get: not_found"
 
 // errAppListRecordMissing replaces the embedded store's missing-record
@@ -984,6 +989,11 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	}
 	app, err := a.client.App().Update(ctx, tenantID, clientID, req)
 	if err != nil {
+		// An application deleted after the check above answers the same
+		// miss as one that was never there.
+		if isAppMiss(err) {
+			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
 		a.noteUnsupported(opUpdateApp, err)
 		return nil, appOperationUnsupported("app update", err)
 	}
@@ -994,7 +1004,15 @@ func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID s
 	if _, err := a.GetApp(ctx, tenantID, clientID); err != nil {
 		return err
 	}
-	return a.client.App().Delete(ctx, tenantID, clientID)
+	if err := a.client.App().Delete(ctx, tenantID, clientID); err != nil {
+		// An application deleted after the check above answers the same
+		// miss as one that was never there.
+		if isAppMiss(err) {
+			return ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error) {
@@ -1006,6 +1024,11 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	}
 	resp, err := a.client.App().RotateSecret(ctx, tenantID, clientID)
 	if err != nil {
+		// An application deleted after the read above answers the same
+		// miss as one that was never there.
+		if isAppMiss(err) {
+			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		}
 		a.noteUnsupported(opRotateAppSecret, err)
 		return nil, appOperationUnsupported("app secret rotation", err)
 	}
