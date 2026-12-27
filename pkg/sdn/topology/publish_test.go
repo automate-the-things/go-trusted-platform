@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -131,26 +132,30 @@ func TestPublish_FailedReadWritesNothing(t *testing.T) {
 }
 
 func TestPublish_StopsWithItsContext(t *testing.T) {
-	f := newPublishFixture()
-	ctx, cancel := context.WithCancel(context.Background())
-	ticks, done := make(chan time.Time), make(chan struct{})
-	go func() {
-		defer close(done)
-		f.run(ctx, ticks)
-	}()
-	// Each tick is taken only when the check before it is over.
-	ticks <- time.Time{}
-	ticks <- time.Time{}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the publisher did not stop")
-	}
-	assert.Len(t, f.written, 1)
+	synctest.Test(t, func(t *testing.T) {
+		f := newPublishFixture()
+		ctx, cancel := context.WithCancel(t.Context())
+		ticks, done := make(chan time.Time), make(chan struct{})
+		go func() {
+			defer close(done)
+			f.run(ctx, ticks)
+		}()
+		// Each tick is taken only when the check before it is over.
+		ticks <- time.Time{}
+		ticks <- time.Time{}
+		// The publisher waits for its next tick when its context ends.
+		synctest.Wait()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the publisher did not stop")
+		}
+		assert.Len(t, f.written, 1)
 
-	// Run ends at once under a context that is over.
-	newPublishFixture().Run(ctx)
+		// Run ends at once under a context that is over.
+		newPublishFixture().Run(ctx)
+	})
 }
 
 func TestMembers(t *testing.T) {
