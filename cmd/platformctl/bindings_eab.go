@@ -96,6 +96,38 @@ func (b *EABBinding) GetCredentialByKeyID(keyID string) (*platformv1.EABCredenti
 	return resp.GetCredential(), nil
 }
 
+// GetEnrollmentURL returns the enrollment URL of the EAB credential with
+// the given ID. path, when set, is the enrollment path the server joins to
+// its base URL; empty means the server's default.
+func (b *EABBinding) GetEnrollmentURL(id uint64, path string) (string, error) {
+	eab, err := b.eabClient()
+	if err != nil {
+		return "", err
+	}
+	resp, err := eab.GetEnrollmentURL(b.conn.ctx, &platformv1.GetEABEnrollmentURLRequest{
+		CredentialId: id,
+		Path:         path,
+	})
+	if err != nil {
+		return "", err
+	}
+	if resp.GetUrl() == "" {
+		return "", &NoEnrollmentURLError{ID: id}
+	}
+	return resp.GetUrl(), nil
+}
+
+// NoEnrollmentURLError is returned when the EAB service answers an
+// enrollment URL request without a URL.
+type NoEnrollmentURLError struct {
+	ID uint64
+}
+
+// Error returns a human-readable description.
+func (e *NoEnrollmentURLError) Error() string {
+	return "platformctl: the EAB service returned no enrollment URL for credential " + strconv.FormatUint(e.ID, 10)
+}
+
 // ErrEABKeyIDRequired is returned when an EAB key ID lookup has no key ID.
 var ErrEABKeyIDRequired = errors.New("platformctl: an EAB key ID is required")
 
