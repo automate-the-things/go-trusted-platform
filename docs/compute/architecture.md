@@ -1,13 +1,9 @@
 # Compute Orchestrator Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/compute/`, `pkg/qemu/`, `pkg/swtpm/` · Last verified: 2026-10-21
+> **Status: NORMATIVE** · Scope: `pkg/compute/`, `pkg/qemu/`, `pkg/swtpm/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package layout, build tags, configuration keys, CLI
-> flags and the transport matrix were checked against code on 2026-08-18. The
-> narrative below predates the migration and was carried over.
 
 ## The problem
 
@@ -22,47 +18,43 @@ One `Orchestrator` interface over pluggable backends (QEMU/KVM for VMs, podman
 for containers, optionally AWS/Azure/GCP), with three platform-specific
 additions:
 
-1. **Per-VM virtual TPM.** A `--tpm` VM gets its own swtpm instance, so it
-   attests with its own identity rather than borrowing the host's.
-2. **Port authentication on the VNIC.** With `port_auth_enabled`, a VM's virtual
-   port goes through the same IDevID state machine as a physical device — a VM
-   is not on the network because it exists.
-3. **Placement then admission.** `placement.go` decides *where*; port auth and
-   tenant quota decide *whether*.
+1. **A virtual TPM for VMs.** A `--tpm` VM runs with a software TPM process, so it
+   attests with a virtual TPM rather than borrowing the host's.
+2. **Port authentication on the VNIC, as a library option.** With
+   `PortAuthEnabled` and a `PolicyEngine`, `AttachNetwork` puts a port through
+   the same policy engine as a physical device's port. The option is off by
+   default, `platformd` does not set it, and no API operation calls
+   `AttachNetwork`.
+3. **A measured container launch.** On a host with a TPM, a container is
+   measured before it runs, and a launch that cannot be measured is refused.
 
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Sharing the host TPM with guests** | Every VM would attest as the host, so per-workload attestation would mean nothing and one compromised guest could exercise the host's root of trust. Each attestable VM gets its own vTPM. `--tpm-access` on a *container* deliberately does the opposite and is why that flag needs a decision each time. |
-| **Giving VMs network access on creation** | A VM would be on the network before anything proved what it was, which is precisely the failure port authentication exists to prevent. `port_auth_enabled` routes VNICs through the same state machine as physical ports. |
-| **Compiling cloud providers in by default** | Three SDK dependency trees in every binary, on a platform whose gateway and worker binaries are attested and whose import closure is guarded. Cloud support is build-tag gated and `ErrComputeProviderNotCompiled` reports its absence as a first-class error rather than a panic. |
+| **Sharing the host TPM with guests** | Every VM would attest as the host, so per-workload attestation would mean nothing and one compromised guest could exercise the host's root of trust. An attestable VM gets a vTPM. A container spec with `TPMAccess` set does the opposite: it receives the host's `/dev/tpm0`. |
+| **Compiling cloud providers in by default** | Three SDK dependency trees in every binary, on a platform whose gateway and worker binaries are attested and whose import closure is guarded. Cloud support is build-tag gated and `ErrComputeProviderNotCompiled` reports its absence as a typed error. |
 | **One-shot migration only** | A migration that cannot be staged cannot be confirmed. `PrepareMigration` / `FinalizeMigration` exist alongside `MigrateVM` so the destination can be readied and the cutover verified. |
-| **Deleting disks with the VM by default** | Deletion would be unrecoverable by default. Disks survive unless `--delete-disks` is given — at the cost of storage that must be reclaimed deliberately. |
-| **Unary console and log-follow** | An interactive console is not a request/response operation. Console attach and log-follow are gRPC streams with no unary equivalent, and that is recorded in code as a decision rather than a gap. |
+| **Unary console and log-follow** | An interactive console is not a request/response operation. Console attach and log-follow are gRPC streams with no unary equivalent. |
 
 ## Component boundaries
 
 | Piece | Package | Owner |
 |---|---|---|
 | Orchestrator, provider, lifecycle | `pkg/compute/orchestrator.go`, `provider.go`, `lifecycle.go` | this repo |
-| Placement | `pkg/compute/placement.go` | this repo |
+| Placement (library; nothing calls it) | `pkg/compute/placement.go` | this repo |
 | VNIC port authentication | `pkg/compute/port_auth.go` | this repo |
 | QEMU/KVM backend | `pkg/compute/qemu*.go`, `pkg/qemu/` | this repo |
 | Container backend | `pkg/compute/container/`, `podman/` | this repo |
-| Network attachment | `pkg/compute/network/` | this repo |
+| Attestation-based network authorization (library; nothing imports it) | `pkg/compute/network/` | this repo |
 | Network boot | `pkg/compute/pxe/` | this repo |
 | Cloud backends | `pkg/compute/{aws,azure,gcp}/` — **build-tag gated** | this repo |
 | **Virtual TPM provisioning** | `pkg/vtpm/`, `pkg/swtpm/` — [`docs/vtpm/`](../vtpm/) | this repo |
 | **VM and container attestation** | `pkg/attestation/` — [`docs/attestation/`](../attestation/) | this repo |
 | **The datapath a VNIC attaches to** | `pkg/sdn/` — [`docs/sdn/`](../sdn/) | this repo |
-| **Quota admission** | `pkg/tenant/` — [`docs/tenant/`](../tenant/) | this repo |
 | **Container images** | `pkg/registry/` — [`docs/registry/`](../registry/) | this repo |
 | **Container trust tiers (pinned/attested/measured)** | consumed through the quicbaas SDK | **not this repo** |
 | **Storage, keys, identity** | consumed through the quicbaas SDK | **not this repo** |
-
-The §R capability row is *"Compute — VM and container orchestration, placement,
-lifecycle"*, Tier 1, reached through `services/compute`.
 
 Container trust tiers are go-quicbaas's. This repo registers the fleet attestor
 (`container.FleetContainerAttestor`) through `WithContainerAttestor`. The fleet
@@ -84,113 +76,104 @@ refuses with a typed error.
 
 ## Data flow — creating an attestable VM
 
-1. **Admission.** Tenant quota is checked before allocation.
-2. **Placement.** A host is selected; `ErrNoNetworkInZone` if the requested zone
-   has no network.
-3. **vTPM.** With `--tpm`, a virtual TPM instance is provisioned.
-4. **Firmware.** UEFI, optionally with Secure Boot.
-5. **VNIC.** Attached to the configured bridge; with `port_auth_enabled` it
-   enters the port state machine at `provisioning`.
-6. **Boot.** The VM measures into its own vTPM.
-7. **Attestation.** `AttestVM` produces a quote against the vTPM, bound to the
-   host's own attestation.
+`QEMUOrchestrator.CreateWithSpec`, then `Start`:
 
-Steps 1, 2 and 5 can each refuse. None of them can be bypassed by the workload.
+1. **Check.** A spec the orchestrator cannot honour (`checkVMSpec`) is refused
+   with `ErrInvalidVMSpec`, and a full orchestrator (`MaxInstances`) with
+   `ErrResourceExhausted`.
+2. **GPUs.** Requested GPUs are assigned, and their inventory is measured.
+3. **vTPM.** `provisionVTPM` takes the vTPM bundle of the device profile from
+   the vTPM service, or has one generated. Without a vTPM service the
+   create is refused with `ErrVTPMIdentityRequired` before anything is
+   allocated, unless the VM is created with its TPM disabled.
+4. **Firmware and disk.** The VM gets UEFI firmware, optionally with Secure
+   Boot, its own copy of the vars template, and a qcow2 boot disk. It is now
+   `stopped`.
+5. **Start.** swtpm starts first, then QEMU, with a NIC on the configured
+   bridge. The VM measures its boot into its vTPM.
+6. **Attestation.** `AttestVM` returns a quote signed by the vTPM's attestation
+   key over the caller's nonce. It is not bound to an attestation of the host.
 
 ## Trust boundaries
 
 1. **Guest → host.** A VM is untrusted. Its vTPM is the only channel through
    which it makes a claim the host can check.
-2. **Container → host.** `--privileged` removes the isolation on this boundary;
-   `--tpm-access` puts the **host's** TPM device on the guest side of it. Both
-   are deliberate escapes and neither should be routine.
+2. **Container → host.** `Privileged` in a container spec removes the isolation
+   on this boundary; `TPMAccess` puts the **host's** TPM device on the guest
+   side of it. Both are deliberate escapes. The create API sets neither.
 3. **VNIC → network.** Crossed only after port authentication when
-   `port_auth_enabled` is on. With it off, this boundary does not exist.
+   `PortAuthEnabled` is on. With it off, as in `platformd`, compute adds no
+   control on this boundary.
 4. **Node → node (migration).** Crossed over mTLS gRPC between daemons. Live
    migration additionally assumes shared storage, which is a shared trust
    domain for the disk.
-5. **Node → registry.** Image pulls are attestation-gated.
+5. **Node → registry.** The node pulls images as a client. The platform's own
+   registry can require attestation; see [`docs/registry/`](../registry/).
 
 ## What this feature deliberately does not do
 
-- **It does not attest anything itself.** It provisions the vTPM and calls the
-  attestation feature.
-- **It does not program the network.** It requests a VNIC; SDN decides whether
-  it is allowed.
-- **It does not enforce quota.** Tenancy does, ahead of allocation.
+- **It does not judge a device.** It provisions the vTPM and produces and checks
+  quotes; the attestation feature holds the device verdicts.
+- **It does not program the network.** It attaches a VNIC; SDN decides what the
+  port may reach.
+- **It does not enforce a tenant quota.** The only limit is `MaxInstances` per
+  orchestrator.
 - **It does not build or store images.** The registry does.
-- **It does not offer console or log-follow over REST or MCP**, and will not —
-  see the rejected alternatives.
-
-## Overview
-
-The compute orchestrator provides VM lifecycle management with integrated
-vTPM provisioning and 802.1X-style network access control.
+- **It does not offer console or log-follow over REST or MCP** — see the
+  rejected alternatives.
 
 ## Component Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                          Compute Orchestrator                           │
-│  (pkg/compute)                                                          │
-│                                                                         │
-│  ┌───────────────────┐   ┌───────────────────┐   ┌───────────────────┐  │
-│  │  QEMUOrchestrator │   │ LifecycleManager  │   │   PortAuth        │  │
-│  │                   │   │                   │   │                   │  │
-│  │  instances map    │   │  State Machine    │   │  Policy Engine    │  │
-│  │  ovsClient        │   │  Transitions      │   │  Enrollment Hook  │  │
-│  │  config           │   │  Validation       │   │  Port Mapping     │  │
-│  └────────┬──────────┘   └────────┬──────────┘   └────────┬──────────┘  │
-│           │                       │                       │             │
-├───────────┼───────────────────────┼───────────────────────┼─────────────┤
-│           │                       │                       │             │
-│   ┌───────▼───────┐       ┌───────▼───────┐       ┌───────▼───────┐     │
-│   │  qemuInstance │       │   Instance    │       │ SDN Policy    │     │
-│   │               │       │   States      │       │ Engine        │     │
-│   │  • QEMU proc  │       │               │       │               │     │
-│   │  • swtpm      │       │  unknown      │       │  SetPortState │     │
-│   │  • network    │       │  creating     │       │  ApplyPolicy  │     │
-│   │  • metadata   │       │  stopped      │       │  Flows        │     │
-│   └───────┬───────┘       │  starting     │       └───────────────┘     │
-│           │               │  running      │                             │
-│   ┌───────▼───────┐       │  stopping     │                             │
-│   │    swtpm      │       │  error        │                             │
-│   │    (vTPM)     │       │  deleting     │                             │
-│   │               │       │  suspended    │                             │
-│   │               │       └───────────────┘                             │
-│   │  • State dir  │                                                     │
-│   │  • Socket     │                                                     │
-│   │  • Lifecycle  │                                                     │
-│   └───────────────┘                                                     │
-└─────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                        pkg/compute                               │
+│                                                                  │
+│  ┌───────────────────┐  ┌───────────────────┐  ┌──────────────┐  │
+│  │  QEMUOrchestrator │  │ LifecycleManager  │  │ port_auth.go │  │
+│  │                   │  │                   │  │ (off by      │  │
+│  │  instances        │  │  states           │  │  default)    │  │
+│  │  ovsClient        │  │  transitions      │  │              │  │
+│  │  vtpmGenerator    │  │  validation       │  │              │  │
+│  └────────┬──────────┘  └───────────────────┘  └──────┬───────┘  │
+│           │                                           │          │
+│  ┌────────▼──────────┐                        ┌───────▼───────┐  │
+│  │  qemuInstance     │                        │ pkg/sdn/policy│  │
+│  │  • QEMU process   │                        │ PolicyEngine  │  │
+│  │  • swtpm process  │                        │  SetPortState │  │
+│  │  • OVS network    │                        │  ApplyPolicy  │  │
+│  └───────────────────┘                        └───────────────┘  │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ## Core Components
 
 ### QEMUOrchestrator
 
-The main orchestrator implementation for QEMU/KVM virtual machines.
+The `Orchestrator` for QEMU/KVM virtual machines. Its main fields:
 
 ```go
 type QEMUOrchestrator struct {
-    config    *OrchestratorConfig
-    logger    *logging.Logger
-    lifecycle *LifecycleManager
-    ovsClient *ovs.Client
-    mu        sync.RWMutex
-    instances map[string]*qemuInstance
+    config         *OrchestratorConfig
+    logger         *logging.Logger
+    lifecycle      *LifecycleManager
+    ovsClient      *ovs.Client
+    mu             sync.RWMutex
+    instances      map[string]*qemuInstance
+    instanceToPort map[string]string     // filled only with port authentication on
+    tpmProvider    *vtpm.TPMProvider
+    vtpmGenerator  vtpm.Generator        // nil: a VM with a TPM is refused
+    gpuAttestor    GPUAttestor
+    launchRegister launchRegisterBackend // GPU inventory measurement
+    // ... seams for tests
 }
 ```
 
-Key responsibilities:
-- Instance creation and deletion
-- VM process management
-- Network attachment/detachment
-- State synchronization
+It creates and deletes instances, runs their QEMU and swtpm processes, attaches
+and detaches networks, and keeps the state of each instance.
 
 ### qemuInstance
 
-Internal representation of a running VM instance.
+Internal representation of a VM instance.
 
 ```go
 type qemuInstance struct {
@@ -227,43 +210,28 @@ starting   ──▶ running, error
 running    ──▶ stopping, suspended, error
 suspended  ──▶ running, stopping, error
 stopping   ──▶ stopped, error
+error      ──▶ deleting
 ```
 
-`error` and `deleting` are terminal.
+An instance in `error` can only be deleted; nothing leaves `deleting`.
 
 ## QEMU Integration
 
 ### QMP Control Channel
 
-The compute orchestrator uses QEMU Machine Protocol (QMP) for runtime VM control
-via the go-qemu library (github.com/digitalocean/go-qemu).
+The compute orchestrator uses the QEMU Machine Protocol (QMP) for runtime VM
+control: JSON messages over a Unix socket per VM, through the go-qemu library
+(`github.com/digitalocean/go-qemu`).
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                          QMP Control Architecture                        │
-│                                                                         │
-│  ┌───────────────────┐                    ┌───────────────────┐         │
-│  │  QEMUOrchestrator │                    │   QEMU Process    │         │
-│  │                   │                    │                   │         │
-│  │  ┌─────────────┐  │   Unix Socket      │  ┌─────────────┐  │         │
-│  │  │ qemu.Monitor│◄─┼────────────────────┼─►│ QMP Server  │  │         │
-│  │  │             │  │  JSON-RPC 2.0      │  │             │  │         │
-│  │  │  • Status   │  │                    │  │ • Commands  │  │         │
-│  │  │  • Shutdown │  │                    │  │ • Events    │  │         │
-│  │  │  • Pause    │  │                    │  │ • Queries   │  │         │
-│  │  │  • Migrate  │  │                    │  │             │  │         │
-│  │  └─────────────┘  │                    │  └─────────────┘  │         │
-│  └───────────────────┘                    └───────────────────┘         │
-│                                                                         │
-│  QMP Operations:                                                        │
-│  • query-status      - Get VM state (running/paused/stopped)           │
-│  • system_powerdown  - ACPI graceful shutdown                          │
-│  • stop / cont       - Pause and resume VM                             │
-│  • savevm / loadvm   - Create and restore snapshots                    │
-│  • migrate           - Live migration to another host                  │
-│  • query-block       - Disk device information                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+| QMP command | Used for |
+|---|---|
+| `query-status` | the VM's run state |
+| `system_powerdown`, `system_reset` | graceful shutdown, reboot |
+| `stop`, `cont` | suspend and resume |
+| `savevm`, `loadvm` (through `human-monitor-command`) | internal snapshots |
+| `blockdev-add`, `blockdev-del`, `device_add`, `device_del` | disk hot-plug |
+| `query-block`, `query-blockstats` | disk information and metrics |
+| `migrate`, `migrate-incoming`, `query-migrate`, `migrate_cancel` | migration |
 
 ### VM Lifecycle with QMP
 
@@ -289,40 +257,43 @@ monitor never accepts, `Start` kills the process and fails with
 
 ### VM Configuration
 
+An x86_64 guest runs `qemu-system-x86_64` with:
+
 ```
-QEMU Command Structure:
-┌────────────────────────────────────────────────────────────────────┐
-│ qemu-system-x86_64                                                 │
-│   -name <instance-name>                                            │
-│   -enable-kvm                         ← KVM only (see below)       │
-│   -machine q35                                                     │
-│   -cpu host                           ← max under TCG              │
-│   -smp <cpus>                                                      │
-│   -m <memory>                                                      │
-│   -drive file=<disk>,format=qcow2,if=virtio                        │
-│   -drive if=pflash,format=raw,readonly=on,file=<OVMF_CODE>         │
-│   -drive if=pflash,format=raw,file=<OVMF_VARS>                     │
-│   -netdev tap,id=net0,ifname=<tap>,script=no,downscript=no         │
-│   -device virtio-net-pci,netdev=net0,mac=<mac>                     │
-│   -chardev socket,id=chrtpm,path=<swtpm.sock>                      │
-│   -tpmdev emulator,id=tpm0,chardev=chrtpm                          │
-│   -device tpm-tis,tpmdev=tpm0                                      │
-│   -qmp unix:<qmp.sock>,server,wait=off    ← QMP control socket     │
-└────────────────────────────────────────────────────────────────────┘
+-enable-kvm                                        KVM only (see below)
+-machine q35                                       q35,smm=on with Secure Boot
+-cpu host                                          max under TCG
+-smp cores=<n>,threads=1
+-m <memory>
+-drive file=<disk>,if=none,format=qcow2,cache=<mode>,id=hd0
+-device ahci,id=ahci0
+-device ide-hd,drive=hd0,bus=ahci0.0
+-netdev bridge,id=net0,br=<bridge>                 user mode if the bridge does not exist
+-drive if=pflash,unit=0,format=raw,readonly=on,file=<OVMF_CODE>
+-drive if=pflash,unit=1,format=<format>,file=<vars copy>
+-chardev socket,id=chrtpm,path=<swtpm socket>
+-tpmdev emulator,id=tpm0,chardev=chrtpm
+-device tpm-tis,tpmdev=tpm0
+-qmp unix:<qmp socket>,server,wait=off
 ```
 
-That is the x86_64 guest. An aarch64 guest, the default on an arm64 host such
-as the Raspberry Pi 4, runs `qemu-system-aarch64` with:
+With Secure Boot, `-global driver=cfi.pflash01,property=secure,value=on` locks
+the vars drive to the firmware. A VM attached through `AttachNetwork` uses
+`-netdev tap` on the attached TAP device instead of the bridge helper.
+
+An aarch64 guest, the default on an arm64 host such as the Raspberry Pi 4, runs
+`qemu-system-aarch64` with:
 
 - `-machine virt,gic-version=host` under KVM, so the guest gets the host's
   own GIC (the Raspberry Pi 4's GIC-400 is GICv2 only), and
   `virt,gic-version=3` without;
 - `-cpu host` under KVM, `cortex-a72` without;
+- a virtio boot disk (`virtio-blk-pci`);
 - the same two pflash drives, carrying AAVMF;
 - `-device tpm-tis-device` for the vTPM.
 
-KVM runs only when `enable_kvm` is set, the guest architecture matches the
-host's, and `/dev/kvm` opens read-write. When `enable_kvm` is set but
+KVM runs only when `enablekvm` is set, the guest architecture matches the
+host's, and `/dev/kvm` opens read-write. When `enablekvm` is set but
 `/dev/kvm` is missing or not accessible (a CI runner or container without
 the device), the VM runs TCG instead of failing to start: no `-enable-kvm`,
 `-cpu max` for x86_64 (TCG cannot take `-cpu host`), and `virt,gic-version=3`
@@ -336,154 +307,58 @@ The arch keys and their defaults are in
 ### UEFI Boot
 
 OVMF (x86_64) and AAVMF (aarch64) firmware provide UEFI boot with optional
-Secure Boot. Each instance gets its own copy of the vars template.
+Secure Boot. Each instance gets its own copy of the vars template. The defaults:
 
-```
-x86_64 standard boot:
-  OVMF_CODE_4M.fd - UEFI firmware
-  OVMF_VARS_4M.fd - NVRAM template
-
-x86_64 Secure Boot:
-  OVMF_CODE_4M.secboot.fd - Secure Boot firmware
-  OVMF_VARS_4M.fd - NVRAM with secure keys
-
-aarch64 (standard and Secure Boot):
-  /usr/share/AAVMF/AAVMF_CODE.fd - UEFI firmware
-  /usr/share/AAVMF/AAVMF_VARS.fd - NVRAM template
-```
+| Guest | Firmware | Secure Boot firmware | Vars template |
+|---|---|---|---|
+| x86_64 | `/usr/share/OVMF/OVMF_CODE_4M.fd` | `/usr/share/OVMF/OVMF_CODE_4M.secboot.fd` | `/usr/share/OVMF/OVMF_VARS_4M.fd` |
+| aarch64 | `/usr/share/AAVMF/AAVMF_CODE.fd` | the same | `/usr/share/AAVMF/AAVMF_VARS.fd` |
 
 ## swtpm Integration
 
-### Lifecycle Flow
-
 ```
-Create VM ──▶ Initialize swtpm ──▶ Create TPM State
-                    │
-Start VM ──▶ Start swtpm ──▶ Wait for Socket ──▶ Start QEMU
-                    │
-VM Running ──▶ swtpm Running
-                    │
-Stop VM ──▶ VM Exits ──▶ Auto-stop swtpm
-                    │
-Delete VM ──▶ Cleanup swtpm ──▶ Remove TPM State
+Create VM ──▶ provision the vTPM state
+Start VM  ──▶ start swtpm ──▶ wait for its socket ──▶ start QEMU
+Stop VM   ──▶ QEMU exits  ──▶ stop swtpm
+Delete VM ──▶ stop swtpm  ──▶ remove the work directory
 ```
 
-### TPM Configuration
+The vTPM state lives in the profile's bundle, in the vTPM service's storage, and
+stays when the VM is deleted.
+[swtpm integration](engineering.md#swtpm-integration) holds the state files, the socket
+path rules and the swtpm configuration.
 
-```go
-// pkg/swtpm
-type Config struct {
-    StateDir   string   // TPM state directory
-    SocketPath string   // Socket path for QEMU connection
-    PCRBanks   []string // PCR banks (e.g., ["sha256"])
-    LogLevel   int      // Log level (default: 20)
-    Debug      bool     // Enable debug mode
-    QEMUMode   bool     // Use --ctrl socket for QEMU
-}
-```
+## Network Integration
 
-### State Persistence
+A created VM gets one NIC on the configured bridge (`NetworkBridge`).
+`AttachNetwork` and `DetachNetwork` give an instance an OVS port instead. They
+are methods of `Orchestrator`; no API operation calls them.
 
-TPM state files in `{workDir}/tpm/`:
-- `tpm2-00.permall` - Permanent state
-- `.lock` - Lock file
-- `swtpm.sock` - Unix socket (ephemeral)
-- `swtpm.log` - Daemon logs
+`AttachNetwork`:
 
-A socket path at or past the Unix limit (`unixSocketPathMax`), or a state
-directory outside `/tmp` and `/var/run`, makes swtpm run from a short temp
-directory (`/tmp/swtpm-<n>/`) with a copy of the state. Start then points
-QEMU's `-chardev` and the instance's `tpm_socket` metadata at the socket swtpm
-actually listens on. Stop copies the state back, removes the temp directory
-and restores the configured socket path, so a restart or reboot relocates
-afresh instead of binding in the removed directory.
+1. create the TAP device and add it to the OVS bridge, with its VLAN tag;
+2. record the attachment on the instance;
+3. with port authentication on, set the port to `provisioning`
+   (`SetProvisioningState`), and remove the TAP device and OVS port again when
+   that fails.
 
-## TAP/Network Integration
-
-### TAP Device Creation
-
-```
-┌───────────────────┐          ┌───────────────────┐
-│   Platform        │          │  Linux Kernel     │
-│   (Compute Orch.) │          │                   │
-│                   │  Netlink │   ┌───────────┐   │
-│  ┌─────────────┐  │  Socket  │   │ TAP/TUN   │   │
-│  │ TAP Manager │──────┬──────┼───│ Driver    │   │
-│  └─────────────┘  │          │   └───────────┘   │
-│                   │          │         │         │
-└───────────────────┘          │   ┌─────▼─────┐   │
-                               │   │ tap-vm-X  │   │
-      VM (QEMU)                │   └───────────┘   │
-   ┌─────────────┐             │         │         │
-   │ virtio-net  │─────────────┼─────────┘         │
-   └─────────────┘             │                   │
-                               └───────────────────┘
-```
-
-### OVS Port Attachment
-
-```go
-// AttachNetwork flow
-1. Create TAP device via netlink
-2. Add TAP to OVS bridge
-3. Set VLAN (provisioning: 998)
-4. Register with policy engine
-5. Store attachment in instance
-
-// DetachNetwork flow
-1. Remove from policy engine
-2. Delete OVS port
-3. Delete TAP device
-4. Remove attachment from instance
-```
+`DetachNetwork` removes the port's authentication, then the OVS port and TAP
+device, then the attachment.
 
 ## 802.1X Port Authentication
 
-### Integration with Policy Engine
+With `PortAuthEnabled`, `compute` drives the SDN policy engine at three points:
 
-```
-┌───────────────────┐     ┌───────────────────┐     ┌───────────────────┐
-│   Orchestrator    │     │   Policy Engine   │     │   OVS Bridge      │
-│                   │     │                   │     │                   │
-│  AttachNetwork    │────▶│  SetPortState     │────▶│  SetPortVLAN      │
-│  (Provisioning)   │     │  (Provisioning)   │     │  (VLAN 998)       │
-│                   │     │                   │     │                   │
-└───────────────────┘     └───────────────────┘     └───────────────────┘
-         │                        │                        │
-         │                        │ OnEnrollmentComplete   │
-         │                        ▼                        │
-         │                ┌───────┴───────┐                │
-         │                │   Enrolled    │                │
-         │                └───────┬───────┘                │
-         │                        │                        │
-         │  ActivateInstance      │ ApplyPolicy            │
-         └───────────────────────▶┼───────────────────────▶│
-                                  │ (Authorized)           │
-                                  │                        │
-                                  └────────────────────────┘
-                                         VLAN 100
-```
+| Point | Call | Port state |
+|---|---|---|
+| `AttachNetwork` | `SetProvisioningState` | `provisioning`: attached, waiting for enrollment |
+| `ActivateInstance` | `ActivatePort` | policy applied; the instance records `port_state=authorized` and its VLAN |
+| `DetachNetwork`, `Delete` | `RemovePortAuth` | removed from the engine |
 
-### Port State Flow
-
-```
-VM Created
-    │
-    ▼
-AttachNetwork() ──▶ Port: Provisioning (VLAN 998)
-    │
-    ▼
-VM Enrolls (ACME) ──▶ Port: Enrolled (VLAN 998)
-    │
-    ▼
-ActivateInstance() ──▶ Port: Authorized (Production VLAN)
-    │
-    ▼
-Certificate Expires ──▶ Port: Quarantined (VLAN 666)
-    │
-    ▼
-Certificate Revoked ──▶ Port: Blocked (DROP)
-```
+`PolicyEngine` is required when `PortAuthEnabled` is set. The states, VLANs and
+flows belong to SDN: see
+[802.1X network attachment](engineering.md#8021x-network-attachment) and
+[`docs/sdn/engineering.md`](../sdn/engineering.md#8021x-port-authentication-in-the-policy-engine).
 
 ## Instance Configuration
 
@@ -498,63 +373,70 @@ type OrchestratorConfig struct {
     DefaultDiskSize string        // Default disk size
     MaxInstances    int           // Maximum instances
     EnableKVM       bool          // KVM acceleration
-    NetworkBridge   string        // OVS bridge name
+    NetworkBridge   string        // Bridge name
     OVSSocketPath   string        // OVSDB socket
+    Arch            qemu.Arch     // Guest architecture; empty: the host's
     QEMUBinary      string        // QEMU executable
     OVMFCode        string        // UEFI firmware
     OVMFCodeSecure  string        // Secure Boot firmware
     OVMFVars        string        // NVRAM template
+    AutoCleanup     bool
+    Debug           bool
 
     // Port authentication
-    PortAuthEnabled bool
     PolicyEngine    policy.PolicyEngine
+    PortAuthEnabled bool
+
+    // Migration
+    SharedStorage          *SharedStorageConfig
+    MigrationCoordinator   MigrationCoordinator
+    MigrationTLS           MigrationTLSProvider
+    MigrationListenAddress string
+
+    // Provider selection
+    Provider ProviderKind
+    AWS      *AWSProviderConfig
+    GCP      *GCPProviderConfig
+    Azure    *AzureProviderConfig
 }
 ```
+
+Which of these `platformd` reads from its configuration file is in
+[engineering.md §4](engineering.md#4-configuration).
 
 ### InstanceConfig
 
 ```go
 type InstanceConfig struct {
-    Memory      int               // RAM (MB)
-    CPUs        int               // CPU cores
-    DiskPath    string            // Disk image path
-    DiskSize    string            // Disk size
-    WorkDir     string            // Work directory
-    SecureBoot  bool              // UEFI Secure Boot
-    EnableKVM   bool              // KVM acceleration
-    TPMEnabled  bool              // vTPM
-    NetworkMode string            // bridge, user, none
-    MACAddress  string            // Network MAC
-    BootMode    string            // install, boot, pxe
-    ISOPath     string            // Installation ISO
+    Memory          int               // RAM (MB)
+    CPUs            int               // CPU cores
+    DiskPath        string            // Disk image path
+    DiskSize        string            // Disk size
+    WorkDir         string            // Work directory
+    SecureBoot      bool              // UEFI Secure Boot
+    EnableKVM       bool              // KVM acceleration
+    TPMEnabled      bool              // vTPM
+    NetworkMode     string            // "bridge" for a VM the orchestrator creates
+    MACAddress      string            // Network MAC
+    BootMode        string            // install, boot, pxe
+    ISOPath         string            // Installation ISO
+    AdditionalDisks []string          // Extra disk images
+    GPUs            []string          // Host GPUs to assign
+    Environment     map[string]string // Container environment
+    Description     string            // Operator's description
+    Labels          map[string]string // Operator's labels
+    Metadata        map[string]string // Additional key-value data
 }
 ```
 
+A create request (`VMSpec`) takes the boot modes `boot` and `pxe` only.
+
 ## Thread Safety
 
-### Locking Strategy
-
-```go
-// Orchestrator level - protects instances map
-orchestrator.mu.RLock()  // Read access to instances
-orchestrator.mu.Lock()   // Write access to instances
-
-// Instance level - protects instance state
-instance.mu.Lock()       // State changes
-
-// Lifecycle level - protects state transitions
-lifecycle.mu.Lock()      // State updates
-```
-
-### Concurrent Operations
-
-Safe for concurrent use:
-- Create multiple instances simultaneously
-- Start/Stop different instances in parallel
-- Query instances while others are modifying
-
-Not safe without orchestrator lock:
-- Modifying same instance from multiple goroutines
+- The orchestrator's `mu` guards the instances map, so instances can be created,
+  started, stopped and queried concurrently.
+- Each `qemuInstance` has a `mu` that guards its own state.
+- `LifecycleManager.mu` guards the state transitions.
 
 ## Error Handling
 
@@ -562,24 +444,35 @@ Not safe without orchestrator lock:
 
 ```go
 var (
-    ErrInstanceNotFound         = errors.New("instance not found")
-    ErrInstanceAlreadyExists    = errors.New("instance already exists")
-    ErrInstanceNotRunning       = errors.New("instance is not running")
-    ErrInstanceAlreadyRunning   = errors.New("instance is already running")
-    ErrInvalidConfiguration     = errors.New("invalid configuration")
-    ErrInvalidInstanceID        = errors.New("invalid instance ID")
-    ErrInvalidProfile           = errors.New("invalid device profile")
-    ErrNetworkAttachmentFailed  = errors.New("network attachment failed")
-    ErrNetworkDetachmentFailed  = errors.New("network detachment failed")
+    ErrInstanceNotFound           = errors.New("instance not found")
+    ErrInstanceAlreadyExists      = errors.New("instance already exists")
+    ErrInstanceNotRunning         = errors.New("instance is not running")
+    ErrInstanceNotSuspended       = errors.New("instance is not suspended")
+    ErrInstanceAlreadyRunning     = errors.New("instance is already running")
+    ErrInvalidConfiguration       = errors.New("invalid configuration")
+    ErrInvalidInstanceID          = errors.New("invalid instance ID")
+    ErrInvalidProfile             = errors.New("invalid device profile")
+    ErrNetworkAttachmentFailed    = errors.New("network attachment failed")
+    ErrNetworkDetachmentFailed    = errors.New("network detachment failed")
     ErrOrchestratorNotInitialized = errors.New("orchestrator not initialized")
-    ErrUnsupportedOperation     = errors.New("unsupported operation")
-    ErrInvalidState             = errors.New("invalid instance state")
-    ErrTimeout                  = errors.New("operation timeout")
-    ErrResourceExhausted        = errors.New("resource exhausted")
-    ErrVMExitedDuringStart      = errors.New("QEMU exited during start")
-    ErrMonitorNotReady          = errors.New("QMP monitor not ready")
+    ErrUnsupportedOperation       = errors.New("unsupported operation")
+    ErrUnsupportedHostArch        = errors.New("unsupported host architecture for compute VMs")
+    ErrUnsupportedDiskFormat      = errors.New("unsupported disk format: internal snapshots require qcow2")
+    ErrInvalidState               = errors.New("invalid instance state")
+    ErrInvalidSnapshotName        = errors.New("invalid snapshot name")
+    ErrSnapshotNotFound           = errors.New("snapshot not found")
+    ErrTimeout                    = errors.New("operation timeout")
+    ErrResourceExhausted          = errors.New("resource exhausted")
+    ErrVMExitedDuringStart        = errors.New("QEMU exited during start")
+    ErrMonitorNotReady            = errors.New("QMP monitor not ready")
+    ErrVTPMNotAvailable           = errors.New("vTPM not available for instance")
+    ErrInvalidAttestationEvidence = errors.New("invalid attestation evidence")
+    ErrVTPMIdentityRequired       = errors.New("device profile requires a CA-issued vTPM identity but no vTPM generator is configured")
 )
 ```
+
+Migration, disk and spec errors are in [api.md](api.md) and
+[VM migration](engineering.md#vm-migration).
 
 ### Rollback on Failure
 
@@ -602,227 +495,66 @@ if err := qemuInst.vm.Start(vmCtx, bootMode); err != nil {
 }
 ```
 
-## Performance Considerations
-
-### Instance Creation
-
-- Disk image creation: ~1-5 seconds (depending on size)
-- swtpm initialization: ~100-200ms
-- Network attachment: ~50-100ms
-- Total: ~2-6 seconds
-
-### Instance Startup
-
-- swtpm start: ~50ms
-- Socket ready: ~100-200ms
-- QEMU start: ~500ms-2s
-- Total: ~1-3 seconds
-
-### Recommendations
-
-1. **Pre-create disk images** - Use copy-on-write backing files
-2. **Warm start swtpm** - Keep state initialized
-3. **Pool TAP devices** - Pre-create TAP devices
-4. **Parallel operations** - Create instances concurrently
-
-## Security
-
-### Threat Vectors and Mitigations
-
-| Threat | Mitigation | Validation |
-|--------|------------|------------|
-| **Network Isolation Bypass** | OVS VLAN tagging enforced at hypervisor level, not guest-configurable | OpenFlow rules verified after creation, policy engine monitors state changes |
-| **TPM State Manipulation** | vTPM socket owned by QEMU process, filesystem permissions 0600 | swtpm state directory read-only to orchestrator, writable only to swtpm process |
-| **Resource Exhaustion (DoS)** | MaxInstances limit, disk quota enforcement, memory limits via cgroups | Pre-flight resource checks before instance creation |
-| **VM Escape** | QEMU sandboxing (seccomp, AppArmor/SELinux profiles), non-root execution | Security audits, CVE monitoring for QEMU updates |
-| **Privilege Escalation** | Orchestrator runs as non-root, uses capabilities for network operations (CAP_NET_ADMIN) | Least-privilege principle, no setuid binaries |
-
-### Security Patterns
-
-- **Defense in depth**: Multiple layers (VM isolation, network isolation, TPM sealing)
-- **Fail-safe defaults**: Quarantine network for attestation failures
-- **Least privilege**: Orchestrator process has minimal capabilities
-
-## Scalability
-
-### 10x Load Scenario (1000 Concurrent VMs)
-
-**Strategies**:
-1. **Resource Pooling**: Pre-allocated disk images and network ports
-2. **Horizontal Scaling**: Multiple orchestrator instances with shared state
-3. **Lazy Initialization**: Networks and vTPM sockets created on-demand
-4. **Cleanup Workers**: Background goroutines for stopped instance cleanup
-5. **Rate Limiting**: MaxInstances configuration enforced at orchestrator level
-
-**Bottlenecks**:
-- OVS OVSDB connection (single socket) - mitigated with connection pooling
-- Disk I/O for VM disk creation - use copy-on-write qcow2 backing files
-- vTPM socket file descriptors - increase ulimit and use cleanup workers
-
 ## Container Orchestrator
 
-The Container Orchestrator extends the compute subsystem with container lifecycle
-management, integrated attestation, and policy enforcement.
-
-### Container Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                       Container Orchestrator                             │
-│  (pkg/compute/container)                                                │
-│                                                                         │
-│  ┌───────────────────┐   ┌───────────────────┐   ┌───────────────────┐  │
-│  │  Orchestrator     │   │ Measurement Log   │   │   OPA Policy      │  │
-│  │                   │   │                   │   │   Engine          │  │
-│  │  • Create/Start   │   │  • Event entries  │   │  • Builtin rules  │  │
-│  │  • Stop/Remove    │   │  • PCR 14 extend  │   │  • Custom rules   │  │
-│  │  • Attest/Verify  │   │  • Log replay     │   │  • Policy bundles │  │
-│  └────────┬──────────┘   └────────┬──────────┘   └────────┬──────────┘  │
-│           │                       │                       │             │
-├───────────┼───────────────────────┼───────────────────────┼─────────────┤
-│           │                       │                       │             │
-│   ┌───────▼───────┐       ┌───────▼───────┐       ┌───────▼───────┐     │
-│   │ Podman Manager│       │   TPM 2.0     │       │   SDN/OVS     │     │
-│   │               │       │               │       │               │     │
-│   │  • Lifecycle  │       │  • PCR extend │       │  • VLAN       │     │
-│   │  • Images     │       │  • Quote      │       │  • OpenFlow   │     │
-│   │  • Networks   │       │  • Verify     │       │  • Policies   │     │
-│   └───────────────┘       └───────────────┘       └───────────────┘     │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Integration with Embedded Podman Runtime
-
-The Container Orchestrator uses the embedded `pkg/compute/podman.PodmanManager`
-which provides direct OCI runtime invocation without external daemon dependencies:
-
-- **Single trust boundary**: No external Podman daemon to attest
-- **Direct container control**: Full access to container internals for TPM measurements
-- **No IPC vulnerabilities**: No socket connections that could be compromised
-- **Attestation-aware lifecycle**: TPM measurements on container start/stop
-- **Policy enforcement**: OPA evaluation before container creation
-- **Unified networking**: Same SDN/OVS model as VMs
-
-See [Embedded Podman Runtime](embedded-podman.md) for detailed package documentation.
-
-### Consolidated Compute Orchestrator
-
 The daemon's compute-orchestrator slot is filled by
-`container.ComputeOrchestrator` (`pkg/compute/container/compute_orchestrator.go`),
-which wraps the rich container `Orchestrator` engine behind the platform-wide
-`compute.Orchestrator` interface. It carries the OVS network attach/detach and
-802.1X port-authentication logic formerly owned by the deleted thin
-`compute.ContainerOrchestrator`, and forwards the rich capability verbs
-(`Logs`, `Attest`, `VerifyAttestation`, `EvaluatePolicy`, `PullImage`,
-`VerifyImage`) for API-layer capability assertions. Container workload
-attestation uses `container.HostTPMProvider`, an adapter from the go-xkms SDK
-`TrustedPlatformModule` (the host TPM, `App.TPM`) to the
-`orchestration.HostTPM` interface (PCR extend, SHA-256 bank reads,
-IAK-signed quotes, quote signature verification). The interface names no
-register. Container launches are specified to be measured only through go-quicbaas `measured-launch`, into its one launch register (row `attestation`); the register and log described here are the platform's own container attestor, which is removed when that seam lands.
+`container.ComputeOrchestrator` (`pkg/compute/container/compute_orchestrator.go`)
+unless another provider is configured. It wraps the container `Orchestrator`
+engine behind the platform-wide `compute.Orchestrator` interface, carries the OVS
+network attach/detach and 802.1X port-authentication logic for containers, and
+forwards the container verbs (`Logs`, `Attest`, `VerifyAttestation`,
+`EvaluatePolicy`, `PullImage`, `VerifyImage`) for API-layer capability
+assertions.
 
-VM RPCs (snapshots, vTPM attestation) reach the daemon through the same
-single compute-orchestrator slot; because the container orchestrator does not
-implement `compute.VMSnapshotter` / `compute.VMAttester`, those RPCs return
-typed capability-not-supported errors unless a `QEMUOrchestrator` is wired.
+`platformd` gives the engine three parts: the embedded podman manager, the
+container attestor on a host with a TPM, and the image digest resolver. The
+engine also takes a policy evaluator, an SDN network manager and an image
+manager (`WithLifecyclePolicyEvaluator`, `WithLifecycleNetworkManager`,
+`WithImageManager`). `platformd` installs none of these: it evaluates no OPA
+policy on a create, programs no container flows, and `VerifyImage` returns
+`ErrImageManagerUnavailable`.
 
-```go
-type ContainerOrchestrator interface {
-    // Lifecycle
-    Create(ctx context.Context, spec *OrchestratorContainerSpec) (*Container, error)
-    Start(ctx context.Context, id string) error
-    Stop(ctx context.Context, id string, timeout time.Duration) error
-    Remove(ctx context.Context, id string, force bool) error
+VM RPCs (snapshots, vTPM attestation) reach the daemon through the same slot.
+The container orchestrator does not implement `compute.VMSnapshotter` or
+`compute.VMAttester`, so on a container node those RPCs return typed
+capability-not-supported errors.
 
-    // Status
-    Get(ctx context.Context, id string) (*Container, error)
-    List(ctx context.Context, opts ListOptions) ([]*Container, error)
-    Logs(ctx context.Context, id string, opts LogOptions) (io.ReadCloser, error)
+### Embedded runtime
 
-    // Attestation
-    Attest(ctx context.Context, id string) (*AttestationReport, error)
-    VerifyAttestation(ctx context.Context, id string, evidence []byte) error
-
-    // Policy
-    EvaluatePolicy(ctx context.Context, spec *OrchestratorContainerSpec) (*PolicyDecision, error)
-
-    // Images
-    PullImage(ctx context.Context, ref string, opts PullOptions) error
-    VerifyImage(ctx context.Context, ref string) (*ImageVerification, error)
-
-    Close() error
-}
-```
+Containers run through `pkg/compute/podman.PodmanManager`, inside the daemon: no
+Podman service and no Podman socket sits between the platform and the container.
+See [Embedded Podman Runtime](engineering.md#embedded-podman-runtime).
 
 ### Event-Log Based Attestation
 
-Unlike VMs which can have dedicated vTPM instances, containers share the host
-TPM. The Container Orchestrator uses an event-log based attestation approach:
+Containers share the host TPM, so they are attested through an event log:
 
-- **PCR 14** holds the aggregate hash of all container measurements
-- A **Measurement Log** tracks individual container events
-- Verification replays the log to reconstruct expected PCR value
+- **PCR 14** (`DefaultPCRIndex`) is extended with one hash per container event;
+- the **measurement log** records each event;
+- verification replays the log to reconstruct the expected PCR value.
 
-```
-Container Lifecycle Events → Measurement Log → PCR 14 Extension
-```
+`container.HostTPMProvider` adapts the go-xkms SDK `TrustedPlatformModule` (the
+host TPM, `App.TPM`) to the `orchestration.HostTPM` interface: PCR extend,
+SHA-256 bank reads, IAK-signed quotes and quote signature verification.
 
-| Event Type | Data Measured |
-|------------|---------------|
-| CREATE | Image digest + config digest (see [measured field list and gaps](../attestation/workload-attestation.md#container-configuration-included-in-measurement)) |
-| START | Container ID + timestamp |
-| STOP | Container ID + exit code |
-| REMOVE | Container ID + timestamp |
+Each hash covers the container ID, the image digest, the configuration digest
+and the event type (`ComputeEntryHash`):
 
-**Verification Flow:**
-1. Generate TPM quote over PCR 14
-2. Provide measurement log to verifier
-3. Verifier replays log to compute expected PCR
-4. Compare computed value with quoted value
-5. Extract individual container measurements from log
+| Event | Digests it carries |
+|---|---|
+| `container_create` | image and configuration digest (see [measured field list and gaps](../attestation/workload-attestation.md#container-configuration-included-in-measurement)) |
+| `container_start` | none |
+| `container_stop` | none |
+| `container_remove` | none |
 
-### Unified Network Model
-
-Containers share the same SDN/OVS/OpenFlow network model as VMs:
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                      OpenFlow Controller                             │
-│                   (Unified Policy Enforcement)                       │
-└───────────────────────────────┬─────────────────────────────────────┘
-                                │
-┌───────────────────────────────▼─────────────────────────────────────┐
-│                         OVS Bridge (br-platform)                     │
-├──────────┬──────────┬──────────┬──────────┬──────────┬──────────────┤
-│  eth0    │  eth1    │  vnet0   │  vnet1   │  ctr-xxx │  ctr-yyy     │
-│  (host)  │ (trunk)  │  (VM)    │  (VM)    │(container)│(container)  │
-│  VLAN 1  │ trunk    │ VLAN 100 │ VLAN 200 │ VLAN 100 │ VLAN 100     │
-└──────────┴──────────┴──────────┴──────────┴──────────┴──────────────┘
-```
-
-Network features:
-- Security groups apply to containers; the VM path has none
-- VLAN isolation per workload
-- OpenFlow policies control container traffic
-- Physical NICs can be managed under OVS for host traffic control
+A create or start whose event cannot be recorded fails. A stop or remove has
+already happened, so a failure there is logged, and a later replay fails closed.
 
 ### Service Modes
 
-Containers can run in two service modes:
+A container runs in `embedded` mode: `platformd` manages it directly.
+`standalone` is refused with `ErrStandaloneModeUnsupported`, because `platformd`
+generates no init-system unit.
 
-| Mode | Description | Use Case |
-|------|-------------|----------|
-| **Embedded** | platformd manages container directly | Sidecars, tightly-coupled services |
-| **Standalone** | Supervised by the go-quicbaas node agent | Databases, long-running services |
-
-**Embedded Mode:**
-- Container lifecycle tied to platformd
-- Shared TPM context for attestation
-- Lower overhead, simpler management
-
-**Standalone Mode:**
-- Container starts through the go-quicbaas node agent (ruling 1917);
-  platformd generates no systemd unit or OpenRC script
-- Container survives platformd restarts
-
-See [Container Orchestrator](container-orchestrator.md) for detailed documentation.
+See [Container Orchestrator](container-orchestrator.md) for the engine's types,
+measurement, networking and errors.

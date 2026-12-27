@@ -403,7 +403,12 @@ RUN mkdir -p \
     chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm && \
     echo -e "*\t-\tmemlock\tunlimited" >> /etc/security/limits.conf
 
+# A version inside "$(...)" of an echo cannot fail the build, so the tools are
+# looked up first.
 RUN echo "=== Installation Verification ===" && \
+    for tool in go swtpm qemu-system-x86_64 ovs-vsctl xorriso tpm2_startup cryptsetup; do \
+        command -v "$tool" > /dev/null || { echo "$tool is not installed" >&2; exit 1; }; \
+    done && \
     echo "Go: $(go version)" && \
     echo "swtpm: $(swtpm --version 2>&1 | head -1)" && \
     echo "QEMU: $(qemu-system-x86_64 --version | head -1)" && \

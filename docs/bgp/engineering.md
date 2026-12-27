@@ -1,6 +1,6 @@
 # BGP Speaker — Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/bgp/` and the gatewayd services that run it · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: `pkg/sdn/bgp/` and the gatewayd services that run it · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -12,212 +12,215 @@ All paths are relative to `pkg/sdn/bgp/` unless they say otherwise.
 
 ### Speaker (`speaker.go`)
 
-| Symbol | Line | Behaviour |
-|---|---|---|
-| `NewSpeaker(cfg, logger, opts...)` | 402 | Builds a speaker. The options are `WithPeerStateCallback`, `WithRouteReceivedCallback` and `WithBGPServer` |
-| `Start` | 434 | Starts GoBGP, then sets up the global config, graceful restart, keychains, policies and policy assignments. It adds no peers and originates no paths (434–522). A second call returns `ErrSpeakerAlreadyRunning` (435) |
-| `Stop` | 525 | Stops BGP and the server. On a stopped speaker it returns `ErrSpeakerNotStarted` (526). A `StopBgp` failure is logged, not returned (535–537) |
-| `AddPeer` / `DeletePeer` / `GetPeer` / `ListPeers` / `GetPeerState` | 550 / 663 / 691 / 725 / 746 | Neighbor management |
-| `ResetPeer` / `EnablePeer` / `DisablePeer` | 755 / 785 / 821 | Session control |
-| `AddPath` / `DeletePath` / `GetRIB` | 856 / 893 / 929 | RIB access |
-| `WatchEvent` | 964 | Best-path and peer event stream |
-| `GetServerInfo` / `IsStarted` / `Config` | 1027 / 1092 / 1097 | Introspection |
+| Symbol | Behaviour |
+|---|---|
+| `NewSpeaker(cfg, logger, opts...)` | Builds a speaker. The options are `WithPeerStateCallback`, `WithRouteReceivedCallback` and `WithBGPServer` |
+| `Start` | Starts GoBGP, then sets up the global config, graceful restart, keychains, policies and policy assignments. It adds no peers and originates no paths. A second call returns `ErrSpeakerAlreadyRunning` |
+| `Stop` | Stops BGP and the server. On a stopped speaker it returns `ErrSpeakerNotStarted`. A `StopBgp` failure is logged, not returned |
+| `AddPeer` / `DeletePeer` / `GetPeer` / `ListPeers` / `GetPeerState` | Neighbor management |
+| `ResetPeer` / `EnablePeer` / `DisablePeer` | Session control |
+| `AddPath` / `DeletePath` / `GetRIB` | RIB access |
+| `WatchEvent` | Best-path and peer event stream |
+| `GetServerInfo` / `IsStarted` / `Config` | Introspection |
 
 ### EVPN (`evpn.go`, `evpn_rt.go`)
 
-| Symbol | Line |
-|---|---|
-| `NewEVPNManager` / `Start` / `Stop` / `RegisterHandler` | 192 / 225 / 243 / 257 |
-| `JoinVNI` / `LeaveVNI` | 552 / 694 |
-| `AdvertiseMACIP` / `WithdrawMACIP` | 774 / 843 |
-| `AdvertisePrefix` / `WithdrawPrefix` | 976 / 1004 |
-| `LookupMACForIP` / `RemoteMAC` / `RemoteVTEPs` / `ReplayVTEP` / `ActiveVTEPs` / `RouteDistinguisher` | 1039 / 1047 / 1059 / 1078 / 1098 / 1131 |
-| `AutoRouteTarget` | `evpn_rt.go:107` |
-| `MinOverlayASN` / `MaxOverlayASN` (64512 / 65534) | `evpn_rt.go:35-36` |
+- `NewEVPNManager`, `Start`, `Stop`, `RegisterHandler`;
+- `JoinVNI`, `LeaveVNI`;
+- `AdvertiseMACIP`, `WithdrawMACIP`;
+- `AdvertisePrefix`, `WithdrawPrefix`;
+- `LookupMACForIP`, `RemoteMAC`, `RemoteVTEPs`, `ReplayVTEP`, `ActiveVTEPs`,
+  `RouteDistinguisher`;
+- `AutoRouteTarget` (`evpn_rt.go`);
+- `MinOverlayASN` / `MaxOverlayASN`: 64512 / 65534 (`evpn_rt.go`).
 
 ### Library code with no production caller
 
-- `NewDampeningManager` (`dampening.go:240`);
-- `NewRPKIValidator` (`rpki.go:204`);
-- `NewPeerManager` (`peer.go:244`);
-- `NewTransitManager` (`transit.go:198`).
+- `NewDampeningManager` (`dampening.go`);
+- `NewPeerManager` (`peer.go`);
+- `NewTransitManager` (`transit.go`).
 
 They are tested in the package but nothing in gatewayd or platformd builds
-them.
+them. `NewRPKIValidator` (`rpki.go`) is built by gatewayd's anycast owner
+(`startAnycast`) when the `anycast:` section has `rpki:`.
 
 ## 2. Invariants
 
 - **Policy rejects by default** (RFC 8212). Both global policies, `tp-import`
-  and `tp-export`, are assigned with a reject default (`policy.go:56-57`,
-  `:170`). A peer exchanges only what its allowlists admit
-  (`policy.go:110-135`).
+  and `tp-export`, are assigned with a reject default (`globalAssignments`).
+  A peer exchanges only what its allowlists admit (`Speaker.policySet`).
 - **Policy is global, conditioned on the neighbor.** GoBGP stores per-peer
   policy only for route-server clients, so a per-peer assignment would filter
-  nothing (`policy.go:34-39`, #717).
+  nothing.
 - **`announce:` is a default, not an origination.** When a peer has no
-  `export-allow`, the `announce` prefixes become its export allowlist
-  (`policy.go:118-121`). Nothing announces them.
+  `export-allow`, the `announce` prefixes become its export allowlist.
+  Nothing announces them.
+- **One owner originates a transit prefix.** With an `anycast:` section, only
+  the anycast owner calls `AddPath` and `DeletePath` for its prefix
+  (`anycast.SpeakerRouter`). An `announce` prefix that overlaps it is refused
+  with `ErrAnycastConfigInvalid`.
 - **An outbound-only speaker opens no listener.** `OutboundOnly` sets GoBGP's
-  listen port to -1 (`speaker.go:460-461`). A passive peer on such a speaker
-  is refused with `ErrPassivePeerWithoutListener` at validation (`types.go:696`)
-  and again at `AddPeer` (`speaker.go:572`).
-- **Secrets are references.** `AuthKey` and `MasterKey` carry `yaml:"-"`
-  (`types.go:735`, `:961`). They are filled only by `ResolveSecrets`
-  (`types.go:1050`) on a clone of the config (`pkg/sdn/gateway/handlers.go:1117-1128`).
+  listen port to -1. A passive peer on such a speaker is refused with
+  `ErrPassivePeerWithoutListener` by `BGPConfig.Validate` and again by
+  `AddPeer`.
+- **Secrets are references.** `AuthKey` and `MasterKey` carry `yaml:"-"`.
+  They are filled only by `BGPConfig.ResolveSecrets`. The transit service runs
+  it on a private copy (`cloneBGPConfig`), so the shared config keeps only the
+  references.
 - **A refused peer stops the speaker.** If one `AddPeer` fails, gatewayd stops
   the speaker it just started and returns the error. This holds for transit
-  (`pkg/sdn/gateway/handlers.go:1146-1153`) and overlay (`:1010-1017`).
+  (`transitBackend.Start`) and overlay (`overlayBackend.overlayEVPN`).
 
 ## 3. Errors
 
 All are typed values in `errors.go`.
 
-| Error | Line | Raised when |
-|---|---|---|
-| `ErrSpeakerNotStarted` | 27 | An operation runs on a stopped speaker |
-| `ErrSpeakerAlreadyRunning` | 30 | `Start` runs twice |
-| `ErrDampeningActive` | 75 | A local advertisement of a MAC frozen by MAC mobility (`evpn.go:796`, `:808`) |
-| `ErrPeerNotFound` | 48 | A peer operation names an unknown neighbor |
-| `ErrConfigurationInvalid` | 84 | Config validation |
-| `ErrRouteTargetInvalid` / `ErrInvalidVNI` | 379 / 392 | `AutoRouteTarget` input out of range |
-| `ErrPrefixInvalid` | 428 | A prefix does not parse |
-| `ErrRouteDecodingFailed` / `ErrTreatAsWithdraw` | 498 / 585 | Received EVPN path rejected or withdrawn (§7) |
-| `ErrRouteWithdrawalFailed` | 532 | A local withdrawal failed |
-| `ErrUnsupportedRouteType` | 574 | Received Type-1 or Type-4 |
-| `ErrVNINotJoined` | 606 | `LeaveVNI` / `AdvertiseMACIP` / `AdvertisePrefix` on a VNI not joined |
-| `ErrPeerOperationFailed` / `ErrServerOperationFailed` | 643 / 679 | A GoBGP call failed |
-| `ErrAuthTypeUnavailableInFIPS` | 913 | MD5 in a FIPS build (§4) |
-| `ErrAuthSecretRequired` | 925 | MD5 without `auth-key-ref` |
-| `ErrDuplicateKeychain` / `ErrKeychainNotFound` | 952 / 963 | Keychain validation |
-| `ErrPassivePeerWithoutListener` | 976 | Passive peer on an outbound-only speaker |
-| `ErrSecretResolverRequired` / `ErrSecretResolutionFailed` / `ErrSecretEmpty` | 987 / 998 / 1005 | Secret resolution |
-| `ErrBFDIntervalTooShort` | 1024 | A BFD interval below 50 ms |
-| `ErrTCPAOSessionBindingUnsupported` | 1037 | `AddPeer` of a `tcp-ao` peer (§4) |
-| `ErrLocalPrefInvalid` / `ErrPrependInvalid` / `ErrCommunityInvalid` / `ErrAttributeDirectionInvalid` | 1050 / 1062 / 1074 / 1119 | Attribute policy validation |
+| Error | Raised when |
+|---|---|
+| `ErrSpeakerNotStarted` | An operation runs on a stopped speaker |
+| `ErrSpeakerAlreadyRunning` | `Start` runs twice |
+| `ErrDampeningActive` | A local advertisement of a MAC frozen by MAC mobility |
+| `ErrPeerNotFound` | A peer operation names an unknown neighbor |
+| `ErrConfigurationInvalid` | Config validation |
+| `ErrRouteTargetInvalid` / `ErrInvalidVNI` | `AutoRouteTarget` input out of range; `ErrRouteTargetInvalid` also for a route target in a policy that does not parse |
+| `ErrPrefixInvalid` | A prefix does not parse |
+| `ErrRouteDecodingFailed` / `ErrTreatAsWithdraw` | Received EVPN path rejected or withdrawn (§7) |
+| `ErrRouteAdvertisementFailed` | A local advertisement failed |
+| `ErrRouteWithdrawalFailed` | A local withdrawal failed |
+| `ErrUnsupportedRouteType` | Received Type-1 or Type-4 |
+| `ErrVNINotJoined` | `LeaveVNI` / `AdvertiseMACIP` / `AdvertisePrefix` / `WithdrawPrefix` on a VNI not joined |
+| `ErrPeerOperationFailed` / `ErrServerOperationFailed` | A GoBGP call failed |
+| `ErrAuthTypeUnavailableInFIPS` | MD5 in a FIPS build (§4) |
+| `ErrAuthSecretRequired` | MD5 without `auth-key-ref`, or `tcp-ao` without `keychain` |
+| `ErrDuplicateKeychain` / `ErrKeychainNotFound` | Keychain validation |
+| `ErrPassivePeerWithoutListener` | Passive peer on an outbound-only speaker |
+| `ErrSecretResolverRequired` / `ErrSecretResolutionFailed` / `ErrSecretEmpty` | Secret resolution |
+| `ErrBFDIntervalTooShort` | A BFD interval below 50 ms |
+| `ErrTCPAOSessionBindingUnsupported` | `AddPeer` of a `tcp-ao` peer (§4) |
+| `ErrLocalPrefInvalid` / `ErrPrependInvalid` / `ErrCommunityInvalid` / `ErrAttributeDirectionInvalid` | Attribute policy validation |
 
 gatewayd wraps speaker failures in its own service errors:
 
-- `ErrServiceUnavailable`: no `bgp:` section (`pkg/sdn/gateway/handlers.go:1199`),
-  or an overlay ASN above 65535 (`:976-978`);
-- `ErrServiceAlreadyActive`: transit started twice (`:1115`);
-- `ErrServiceStartFailed`: any start error (`:116`);
-- `ErrServiceNotActive`: a health check on a stopped or unhealthy service
-  (`:148`).
+- `ErrServiceUnavailable`: no `bgp:` section, or an overlay ASN above 65535;
+- `ErrServiceAlreadyActive`: transit started twice;
+- `ErrServiceStartFailed`: any start error;
+- `ErrServiceNotActive`: a health check on a stopped or unhealthy service.
 
 ## 4. Authentication and secrets
 
 | `auth-type` | Behaviour |
 |---|---|
 | `none` | No authentication |
-| `md5` | RFC 2385. Requires `auth-key-ref` (`types.go:1108-1109`). Refused in FIPS builds with `ErrAuthTypeUnavailableInFIPS` (`types.go:1105-1106`; the build switch is `auth_fips.go:23` / `auth_nofips.go:22`) |
-| `tcp-ao` | RFC 5925. Requires `keychain`, naming a `keychains` entry (`types.go:1111-1113`, `:693`). **`AddPeer` refuses it** with `ErrTCPAOSessionBindingUnsupported` (`speaker.go:580`), because GoBGP v4.9.0 cannot bind a keychain to a neighbor. **Planned**, blocked upstream; no issue number is recorded |
+| `md5` | RFC 2385. Requires `auth-key-ref`. Refused in FIPS builds with `ErrAuthTypeUnavailableInFIPS` (`md5SessionAuthPermitted`, switched by `auth_fips.go` / `auth_nofips.go`) |
+| `tcp-ao` | RFC 5925. Requires `keychain`, naming a `keychains` entry. **`AddPeer` refuses it** with `ErrTCPAOSessionBindingUnsupported`, because GoBGP v4.9.0 cannot bind a keychain to a neighbor |
 
-`auth-type` also accepts `tcpao` and `tcp_ao` (`types.go:244-252`).
+`auth-type` also accepts `tcpao` and `tcp_ao`; an empty value is `none`.
 
-Secret flow in gatewayd:
+Secret flow in gatewayd's transit service (`transitBackend.Start`):
 
-1. The config is cloned (`pkg/sdn/gateway/handlers.go:1117`).
-2. `defer zeroizeBGPSecrets(cfg)` is armed before resolution (`:1127`).
-3. `ResolveSecrets` fills `AuthKey` and `MasterKey` from the references (`:1128`).
+1. The config is cloned (`cloneBGPConfig`).
+2. `defer zeroizeBGPSecrets(cfg)` is armed before resolution, so a resolution
+   that fails halfway still wipes the keys it filled.
+3. `ResolveSecrets` fills `AuthKey` and `MasterKey` from the references.
 
-The comment at `handlers.go:1124-1126` records the one limit: GoBGP takes an
-MD5 password as a Go string, which cannot be wiped. See also
-[protected memory](../security/protected-memory.md).
+The overlay speaker arms the same wipe before it resolves its secrets. One
+limit remains: GoBGP takes an MD5 password as a Go string, which cannot be
+wiped. See also [protected memory](../security/protected-memory.md).
 
 ## 5. Configuration
 
-The transit speaker reads `gateway.bgp:` (`pkg/sdn/gateway/types.go:1265`),
-decoded into `bgp.BGPConfig` (`types.go:549`). The overlay speaker is built
-from the overlay section's `overlay-asn` (`pkg/sdn/gateway/types.go:472`) and
-`rr-peers` (`:476`), each a `NeighborConfig`.
+The transit speaker reads `gateway.bgp:`, decoded into `bgp.BGPConfig`. The
+overlay speaker is built from the overlay section's `overlay-asn` and
+`rr-peers` (`OverlayServiceConfig`), each peer a `NeighborConfig`. The
+`anycast:` section is `AnycastConfig`; its keys are in
+[Originating an anycast prefix](../gateway/user.md#originating-an-anycast-prefix-anycast).
 
 ### `bgp:` (BGPConfig)
 
-| Key | Line | Default | Effect |
-|---|---|---|---|
-| `router-id` | 551 | — | Required, a valid non-unspecified IPv4 (`ErrInvalidRouterID`, 640–642) |
-| `asn` | 554 | — | 1–4294967295 (`ErrInvalidASN`, 643–645) |
-| `listen-port` | 557 | 179 | (646–648) |
-| `listen-addresses` | 560 | all | Programmed (`speaker.go:462-468`) |
-| `graceful-restart` | 582 | on | `*bool`; only an explicit `false` disables it (`types.go:624`). Programmed globally and per peer (`speaker.go:472-482`, `:1173-1178`) |
-| `graceful-restart-time` | 585 | 120 s | (699–701) |
-| `route-reflector` | 603 | false | Enables `cluster-id` on reflector-client peers (`speaker.go:1149-1155`) |
-| `cluster-id` | 606 | — | Required as an IPv4 dotted quad when `route-reflector` is set (663–669) |
-| `announce` | 610 | empty | `ipv4` / `ipv6` prefix lists. They are the default export allowlist only (§2) |
-| `peers` | 615 | — | The neighbor list (`Neighbors` field) |
-| `keychains` | 619 | — | TCP-AO keychains (§4) |
-| `tier` | 574 | — | **Validated only** (649–651) |
-| `capabilities` | 577 | — | **Decoded, not programmed.** Keys `evpn`, `ipv4-unicast`, `ipv6-unicast`, `rpki-validation`, `announce-ipv6-block`, `announce-ipv4-block` (511–526) |
-| `multipath` | 588 | — | **Decoded, not programmed** |
-| `families` | 591 | — | **Decoded, not programmed** globally; the per-peer `families` is what counts |
-| `dampening`, `dampening-half-life`, `dampening-max-suppress` | 594 / 597 / 600 | — | **Validated only** (652–662) |
+| Key | Default | Effect |
+|---|---|---|
+| `router-id` | — | Required, a valid non-unspecified IPv4 (`ErrInvalidRouterID`) |
+| `asn` | — | 1–4294967295 (`ErrInvalidASN`) |
+| `listen-port` | 179 | The listen port |
+| `listen-addresses` | all | Programmed |
+| `graceful-restart` | on | `*bool`; only an explicit `false` disables it. Programmed globally and per peer |
+| `graceful-restart-time` | 120 s | How long a peer keeps the routes of a restarting speaker |
+| `route-reflector` | false | Uses `cluster-id` on `route-reflector-client` peers; without it such a peer is reflected to under the router ID |
+| `cluster-id` | — | Required as an IPv4 dotted quad when `route-reflector` is set |
+| `announce` | empty | `ipv4` / `ipv6` prefix lists. They are the default export allowlist only (§2) |
+| `peers` | — | The neighbor list (`Neighbors` field) |
+| `keychains` | — | TCP-AO keychains (§4) |
+| `tier` | — | **Validated only** |
+| `capabilities` | — | **Decoded, not programmed.** Keys `evpn`, `ipv4-unicast`, `ipv6-unicast`, `rpki-validation`, `announce-ipv6-block`, `announce-ipv4-block` |
+| `multipath` | — | **Decoded, not programmed** |
+| `families` | — | **Decoded, not programmed** globally; the per-peer `families` is what counts |
+| `dampening`, `dampening-half-life`, `dampening-max-suppress` | — | **Validated only** |
 
-`OutboundOnly` and `SessionSource` have `yaml:"-"` (566, 571). Only the
+`OutboundOnly` and `SessionSource` have `yaml:"-"`. Only the
 overlay speaker sets them, in code.
 
-### `peers[]` and `rr-peers[]` (NeighborConfig, `types.go:712`)
+### `peers[]` and `rr-peers[]` (NeighborConfig)
 
-| Key | Line | Default |
-|---|---|---|
-| `name`, `description` | 714, 723 | — |
-| `address` | 717 | required (`ErrInvalidPeerAddress`) |
-| `asn` | 720 | required (`ErrInvalidPeerASN`) |
-| `auth-type`, `auth-key-ref`, `keychain` | 726, 731, 739 | `none` (§4) |
-| `hold-time` | 742 | 90 s; must be 0 or ≥ 3 (`ErrInvalidHoldTime`, 1116) |
-| `keepalive-interval` | 745 | 30 s |
-| `connect-retry` | 748 | 120 s |
-| `passive` | 751 | false |
-| `route-reflector-client` | 754 | false |
-| `ebgp-multihop` | 757 | — |
-| `families` | 761 | `ipv4-unicast`/`ipv4`, `ipv6-unicast`/`ipv6`, `evpn`/`l2vpn-evpn` (300–304); merged with the booleans `ipv4-unicast` 770, `ipv6-unicast` 773, `evpn` 776 (1142+) |
-| `remove-private-as` | 764 | false |
-| `admin-down` | 767 | false |
-| `bfd` | 780 | off (below) |
-| `max-prefixes` | 785 | 1000 per unicast family |
-| `max-evpn-prefixes` | 791 | 100000 |
-| `policy` | 795 | reject both ways (below) |
+| Key | Default |
+|---|---|
+| `name`, `description` | — |
+| `address` | required (`ErrInvalidPeerAddress`) |
+| `asn` | required (`ErrInvalidPeerASN`) |
+| `auth-type`, `auth-key-ref`, `keychain` | `none` (§4) |
+| `hold-time` | 90 s; must be 0 or ≥ 3 (`ErrInvalidHoldTime`) |
+| `keepalive-interval` | 30 s |
+| `connect-retry` | 120 s |
+| `passive` | false |
+| `route-reflector-client` | false |
+| `ebgp-multihop` | — |
+| `families` | `ipv4-unicast`/`ipv4`, `ipv6-unicast`/`ipv6`, `evpn`/`l2vpn-evpn`; merged with the booleans `ipv4-unicast`, `ipv6-unicast`, `evpn` |
+| `remove-private-as` | false |
+| `admin-down` | false |
+| `bfd` | off (below) |
+| `max-prefixes` | 1000 per unicast family |
+| `max-evpn-prefixes` | 100000 |
+| `policy` | reject both ways (below) |
 
-The defaults are applied in `NeighborConfig.Validate` (`types.go:1119-1132`).
+The defaults are applied in `NeighborConfig.Validate`.
 
 At the prefix limit GoBGP shuts the session down. It logs a warning at 80%
-(`speaker.go:1193-1196`, `prefixLimitWarnPct` at 1213).
+(`prefixLimitWarnPct`).
 
 ### `bfd:` (BFDConfig)
 
-| Key | Line | Default |
-|---|---|---|
-| `enabled` | 801 | false |
-| `port` | 804 | 3784 (`types.go:55`) |
-| `desired-min-tx-interval`, `required-min-rx-interval` | 807, 810 | 300 ms (`types.go:58`); minimum 50 ms (`ErrBFDIntervalTooShort`) |
-| `detection-multiplier` | 814 | 3 |
+| Key | Default |
+|---|---|
+| `enabled` | false |
+| `port` | 3784 |
+| `desired-min-tx-interval`, `required-min-rx-interval` | 300 ms; minimum 50 ms (`ErrBFDIntervalTooShort`) |
+| `detection-multiplier` | 3 |
 
 ### `policy:` (PeerPolicyConfig)
 
-| Key | Line | Effect |
-|---|---|---|
-| `import-allow`, `export-allow` | 851, 855 | Unicast `PrefixMatch` lists: `prefix` (888), `max-length` (892) |
-| `import-route-targets`, `export-route-targets` | 860, 864 | EVPN route-target allowlists in `as:value` form (§7) |
-| `import-default-accept`, `export-default-accept` | 868, 871 | Turn the default from reject to accept for that peer (`policy.go:127`, `:135`) |
-| `import`, `export` | 876, 881 | Attribute actions (`attributes.go`): `local-pref` 130, `med` 134, `prepend` 137 (`count` 115, `asn` 119), `communities` 140 and `large-communities` 143 (`action` 103, `values` 108). Direction rules are in `validateAttributeDirections` (`attributes.go:383`) |
+| Key | Effect |
+|---|---|
+| `import-allow`, `export-allow` | Unicast `PrefixMatch` lists: `prefix`, `max-length` |
+| `import-route-targets`, `export-route-targets` | EVPN route-target allowlists in `as:value` form (§7) |
+| `import-default-accept`, `export-default-accept` | Turn the default from reject to accept for that peer |
+| `import`, `export` | Attribute actions (`attributes.go`): `local-pref`, `med`, `prepend` (`count`, `asn`), `communities` and `large-communities` (`action`, `values`). Direction rules are in `validateAttributeDirections` |
 
-### `keychains:` (TCPAOKeychainConfig, `types.go:938`)
+### `keychains:` (TCPAOKeychainConfig)
 
-`name` (938), `keys` (941). Each key has `send-id` (947), `receive-id` (950),
-`algorithm` (954), `master-key-ref` (957) and `exclude-tcp-options` (964).
+`name`, `keys`. Each key has `send-id`, `receive-id`, `algorithm`
+(`hmac-sha256-128` by default, `hmac-sha256-96`, `aes-128-cmac-96` or
+`hmac-sha1-96`), `master-key-ref` and `exclude-tcp-options`.
 
 ### The overlay speaker
 
-`overlay-asn` must be 64512–65534 (`pkg/sdn/gateway/types.go:531-536`). A
-`passive` rr-peer is refused, because the speaker cannot listen
-(`types.go:540-544`). gatewayd builds the speaker with:
+`overlay-asn` must be 64512–65534. A `passive` rr-peer is refused, because the
+speaker does not listen. gatewayd builds the speaker
+(`overlayBackend.overlayEVPN`) with:
 
 - the router ID and session source set to the local VTEP;
 - the ASN set to `overlay-asn`;
 - `OutboundOnly`;
 - the `evpn` capability and family only;
 - the `rr-peers` as neighbors.
-
-See `pkg/sdn/gateway/handlers.go:986-994`.
 
 ## 6. Persistence
 
@@ -233,19 +236,18 @@ best-path watch delivers.
 | Type | Name | Status |
 |---|---|---|
 | 1 | Ethernet Auto-Discovery | Not used (single-homed VTEPs); dropped with `ErrUnsupportedRouteType` |
-| 2 | MAC/IP Advertisement | Symmetric IRB; originated from the overlay handler's learned MACs (`pkg/sdn/gateway/modes/overlay.go:911`) |
-| 3 | Inclusive Multicast Ethernet Tag | Ingress replication; originated per joined VNI (`overlay.go:777`) |
+| 2 | MAC/IP Advertisement | Symmetric IRB; originated from the overlay handler's learned MACs (`OverlayModeHandler.LearnMAC`) |
+| 3 | Inclusive Multicast Ethernet Tag | Ingress replication; originated per joined VNI (`OverlayModeHandler.AddVNI`) |
 | 4 | Ethernet Segment | Not used; dropped |
-| 5 | IP Prefix (RFC 9136) | Interface-less. Implemented (`evpn.go:976`) but not originated by any production caller |
+| 5 | IP Prefix (RFC 9136) | Interface-less. With an L3VNI, `OverlayModeHandler` originates each routed VNI's subnet through `AdvertisePrefix` |
 
 - **RD.** Type-1, `VTEP-IPv4:index`. Each EVI (L2VNI) and IP-VRF (L3VNI) gets
   an index in join order, reused after a leave. A received route with another
   RD type is dropped.
 - **RT.** Auto-derived (RFC 8365 §5.1.2.1) by `AutoRouteTarget`
-  (`evpn_rt.go:107`) as `ASN:value`, where
+  as `ASN:value`, where
   `value = 1<<28 | DomainID<<24 | VNI`. VNI 10100 in domain 0 under ASN 65000
-  is `65000:268445556`. The overlay ASN must fit two octets
-  (`pkg/sdn/gateway/handlers.go:976-978`).
+  is `65000:268445556`. The overlay ASN must fit two octets.
 - **Labels.** The VNI travels in the 24-bit label field unshifted
   (RFC 8365 §5.1.3). Every route carries the VXLAN encapsulation community.
 - **Import.** A Type-2 route is imported by its MAC-VRF route target. Its
@@ -254,9 +256,9 @@ best-path watch delivers.
 - **MAC mobility** (RFC 7432 §15).
   - A VTEP taking over a MAC uses the holder's sequence number plus one.
   - The highest sequence wins; a tie goes to the lowest VTEP address.
-  - A MAC that moves 5 times in 180 s is frozen for 180 s
-    (`evpn_mobility.go:28-32`). While frozen, received routes are ignored and
-    local advertisement fails with `ErrDampeningActive`.
+  - A MAC that moves 5 times in 180 s is frozen for 180 s. While frozen,
+    received routes are ignored and local advertisement fails with
+    `ErrDampeningActive`.
 - **RFC 7606.**
   - A path whose NLRI does not parse, is not EVPN, or has a non-Type-1 RD is
     dropped (`ErrRouteDecodingFailed`).
@@ -274,58 +276,61 @@ best-path watch delivers.
   as a withdrawal at the old VTEP followed by the add at the new one. A
   handler must not call `JoinVNI`, `LeaveVNI` or `WithdrawMACIP`. The overlay
   data plane's handler is `handleEVPNRoute`
-  (`pkg/sdn/gateway/modes/overlay_evpn.go:43`), described in
+  (`pkg/sdn/gateway/modes/overlay_evpn.go`), described in
   [the overlay handler](../gateway/engineering.md#the-overlay-handler-overlaymodehandler).
 - **Session policy.** An `evpn` peer exchanges only the routes that carry at
   least one route target in its `import-route-targets` /
   `export-route-targets`. An empty list exchanges nothing, with one exception:
   gatewayd fills an overlay rr-peer's empty list with the route target of
-  every configured VNI (`pkg/sdn/gateway/handlers.go:1033-1053`).
+  every configured VNI and of the L3VNI (`overlayRRPeers`).
 
 ## 8. Failure handling and restart
 
 | Event | Behaviour |
 |---|---|
-| A session drops | GoBGP retries every `connect-retry` (default 120 s, programmed at `speaker.go:1117`). With graceful restart, the peer keeps the routes for `graceful-restart-time` (default 120 s) |
+| A session drops | GoBGP retries every `connect-retry` (default 120 s). With graceful restart, the peer keeps the routes for `graceful-restart-time` (default 120 s) |
 | A peer exceeds `max-prefixes` / `max-evpn-prefixes` | GoBGP shuts the session down; warning at 80% (§5) |
 | BFD detection fails | Counted by `bfd_failure_transitions_total` (§9) |
 | A peer is refused at start | gatewayd stops the speaker and the service start fails (§2) |
-| The transit service starts twice | `ErrServiceAlreadyActive` (`pkg/sdn/gateway/handlers.go:1115`) |
-| Overlay handler or VNI join fails after the speaker started | The overlay EVPN speaker is stopped (`handlers.go:855`, `:859`, `:864`) |
-| Service stop | Transit `Stop` with no speaker returns nil (`handlers.go:1167`). Overlay `Stop` stops its speaker (`:924`) |
+| The transit service starts twice | `ErrServiceAlreadyActive` (`transitBackend.Start`) |
+| The anycast owner cannot start | gatewayd stops the speaker and the service start fails |
+| The anycast owner ends by itself | Its prefix is withdrawn and the transit service becomes unhealthy |
+| Overlay handler or VNI join fails after the speaker started | The overlay EVPN speaker is stopped (`stopOverlaySpeaker`) |
+| Service stop | Transit `Stop` with no speaker returns nil. Overlay `Stop` stops its speaker |
 
 **Supervised mode.** The gateway can run the transit service in a separate
-`routing` process class that holds `CAP_NET_BIND_SERVICE`
-(`pkg/sdn/gateway/process/class.go:99-102`). The supervisor restarts a child
+`routing` process class whose only capability is `CAP_NET_BIND_SERVICE`, and
+the overlay service in the `datapath` class (`definitions`,
+`pkg/sdn/gateway/process/class.go`). The supervisor restarts a child
 that exits:
 
 - with backoff from 500 ms to 30 s;
 - within a budget of 5 restarts per 5 minutes, after which
-  `ErrRestartBudgetExhausted` is raised (`supervisor.go:43-50`).
+  `ErrRestartBudgetExhausted` is raised (`DefaultRestartBudget`,
+  `DefaultRestartWindow`).
 
 The design is in [gateway architecture](../gateway/architecture.md); this
 folder does not repeat it.
 
 ## 9. Observability
 
-The gateway snapshot (`pkg/sdn/gateway/snapshot.go:151`) reports:
+The gateway snapshot (`Gateway.collectBGP`, `pkg/sdn/gateway/snapshot.go`) reports:
 
 - `LocalASN` and `RouterID` from the config;
-- for each transit peer, its state, `EstablishedPeers` and `ReceivedPrefixes`
-  (`snapshot.go:163-190`).
+- for each transit peer, its state, `EstablishedPeers` and `ReceivedPrefixes`.
 
 In supervised mode, the BGP section comes from the routing child
-(`snapshot.go:160-161`). **The overlay EVPN speaker is not in the snapshot.**
+(`collectSupervisedBGP`). **The overlay EVPN speaker is not in the snapshot.**
 
-Prometheus metrics, namespace `gatewayd` (`pkg/sdn/gateway/metrics.go:25`):
+Prometheus metrics, namespace `gatewayd` (`NewCollector`, `pkg/sdn/gateway/metrics.go`):
 
-| Metric | Labels | Line |
-|---|---|---|
-| `gatewayd_bgp_peer_established` | gateway, peer, asn | 72–73 |
-| `gatewayd_bgp_peer_uptime_seconds` | gateway, peer | 74–75 |
-| `gatewayd_bgp_peer_prefixes` | gateway, peer, direction | 76–77 |
-| `gatewayd_bfd_session_up` | gateway, peer | 78–79 |
-| `gatewayd_bfd_failure_transitions_total` | gateway, peer | 80–81 |
+| Metric | Labels |
+|---|---|
+| `gatewayd_bgp_peer_established` | gateway, peer, asn |
+| `gatewayd_bgp_peer_uptime_seconds` | gateway, peer |
+| `gatewayd_bgp_peer_prefixes` | gateway, peer, direction (`received`, `accepted`, `sent`) |
+| `gatewayd_bfd_session_up` | gateway, peer |
+| `gatewayd_bfd_failure_transitions_total` | gateway, peer |
 
 ## 10. Tests
 
@@ -341,7 +346,8 @@ Run them with `make test-pkg PKG=./pkg/sdn/bgp/`.
 | `v4_migration_test.go` | Config validation and defaults, `ResolveSecrets`, keychains and policy installed at start, the peer's policy, BFD and prefix limit, and the TCP-AO refusal (`TestSpeaker_TCPAOPeerIsRefusedUntilGoBGPBindsIt`) |
 | `attributes_test.go`, `announce_test.go`, `bfd_state_test.go` | Attribute actions, `announce` defaults, BFD state |
 | `evpn_test.go`, `evpn_rt_test.go`, `evpn_mobility_test.go` | EVPN manager, route-target derivation, MAC mobility |
-| `dampening_test.go`, `rpki_test.go`, `transit_test.go` | The library-only managers (§1) |
+| `dampening_test.go`, `rpki_test.go`, `transit_test.go` | Flap dampening, RPKI validation and the transit manager |
+| `policy_test.go`, `types_test.go`, `errors_test.go`, `speaker_source_test.go` | Policy sets and route-target patterns, config types and their validation, error values, path source IDs |
 
 The transport side is proved in `pkg/api/daemon`.
 `gateway_bgp_withdraw_rest_sdk_test.go` drives the SDK's REST client against

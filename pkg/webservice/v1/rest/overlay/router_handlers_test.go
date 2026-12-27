@@ -42,11 +42,11 @@ var (
 	seenAt = timestamppb.New(time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC))
 
 	cannedStatus = &platformv1.GetOverlayStatusResponse{Status: &platformv1.OverlayStatus{
-		NodeId: "node-01", VtepIp: "10.0.0.1", VtepCount: 3, VniCount: 2,
+		NodeId: "node-01", VtepIp: "192.0.2.1", VtepCount: 3, VniCount: 2,
 		TunnelCount: 4, RemoteMacCount: 9, Healthy: true, VxlanPort: 4789, UnderlayMtu: 9000,
 	}}
 	cannedVTEP = &platformv1.VTEPInfo{
-		NodeId: "node-02", Ip: "10.0.0.2", Healthy: true, LastSeen: seenAt,
+		NodeId: "node-02", Ip: "192.0.2.2", Healthy: true, LastSeen: seenAt,
 		Vnis: []uint32{1000100, 1000200}, MacCount: 5, BytesSent: 1 << 40, BytesRecv: 42,
 	}
 	cannedVNI = &platformv1.VNI{
@@ -54,11 +54,11 @@ var (
 		Config: &platformv1.VNIConfig{Vni: 1000100, Vlan: 100},
 	}
 	cannedTunnel = &platformv1.TunnelInfo{
-		LocalVtep: "10.0.0.1", RemoteVtep: "10.0.0.2", Vni: 1000100,
+		LocalVtep: "192.0.2.1", RemoteVtep: "192.0.2.2", Vni: 1000100,
 		State: "up", BytesTx: 7, BytesRx: 8,
 	}
 	cannedMAC = &platformv1.RemoteMACEntry{
-		Mac: "02:00:00:00:00:01", Vni: 1000100, RemoteVtep: "10.0.0.2", LearnedAt: seenAt,
+		Mac: "02:00:00:00:00:01", Vni: 1000100, RemoteVtep: "192.0.2.2", LearnedAt: seenAt,
 	}
 	okStatus = &platformv1.Status{Success: true}
 )
@@ -204,9 +204,9 @@ func overlayCalls() []overlayCall {
 		{
 			name: "GetTunnelStats",
 			call: func(ctx context.Context, c platformv1.OverlayServiceClient) (proto.Message, error) {
-				return c.GetTunnelStats(ctx, &platformv1.GetTunnelStatsRequest{RemoteVtep: "10.0.0.2", Vni: 1000100})
+				return c.GetTunnelStats(ctx, &platformv1.GetTunnelStatsRequest{RemoteVtep: "192.0.2.2", Vni: 1000100})
 			},
-			wantReq:  &platformv1.GetTunnelStatsRequest{RemoteVtep: "10.0.0.2", Vni: 1000100},
+			wantReq:  &platformv1.GetTunnelStatsRequest{RemoteVtep: "192.0.2.2", Vni: 1000100},
 			wantResp: &platformv1.GetTunnelStatsResponse{Tunnel: cannedTunnel},
 		},
 		{
@@ -276,7 +276,7 @@ func TestOverlayRouter_BadInputIsRefusedBeforeTheServer(t *testing.T) {
 		name, method, path, body string
 	}{
 		{"ListTunnels non-numeric vni", http.MethodGet, "/api/v1/overlay/tunnels?vni=abc", ""},
-		{"GetTunnelStats negative vni", http.MethodGet, "/api/v1/overlay/tunnels/stats?remote_vtep=10.0.0.2&vni=-1", ""},
+		{"GetTunnelStats negative vni", http.MethodGet, "/api/v1/overlay/tunnels/stats?remote_vtep=192.0.2.2&vni=-1", ""},
 		{"ListRemoteMACs vni overflows uint32", http.MethodGet, "/api/v1/overlay/macs?vni=4294967296", ""},
 		{"ForgetMAC non-numeric vni", http.MethodDelete, "/api/v1/overlay/macs?mac=02:00:00:00:00:01&vni=x", ""},
 		{"DeleteVNI overflows uint32", http.MethodDelete, "/api/v1/overlay/vnis/4294967296", ""},

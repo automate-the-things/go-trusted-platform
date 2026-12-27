@@ -247,8 +247,8 @@ func createTestContainer(orchestrator *mockContainerOrchestrator, id, name strin
 		Labels:    map[string]string{"env": "test"},
 		Platform:  "linux/amd64",
 		NetworkSettings: &container.NetworkSettings{
-			IPAddress:  "172.17.0.2",
-			Gateway:    "172.17.0.1",
+			IPAddress:  "203.0.113.2",
+			Gateway:    "203.0.113.1",
 			MACAddress: "02:42:ac:11:00:02",
 			Ports: map[string][]container.PortBinding{
 				"8080/tcp": {{HostIP: "0.0.0.0", HostPort: "80"}},
@@ -256,8 +256,8 @@ func createTestContainer(orchestrator *mockContainerOrchestrator, id, name strin
 			Networks: map[string]*container.NetworkInfo{
 				"bridge": {
 					NetworkID:  "bridge-id",
-					IPAddress:  "172.17.0.2",
-					Gateway:    "172.17.0.1",
+					IPAddress:  "203.0.113.2",
+					Gateway:    "203.0.113.1",
 					MACAddress: "02:42:ac:11:00:02",
 				},
 			},
@@ -882,7 +882,7 @@ func TestHandleGet(t *testing.T) {
 		assert.Equal(t, "container-1", getResp.Container.ID)
 		assert.Equal(t, "test-container", getResp.Container.Name)
 		assert.NotNil(t, getResp.Container.NetworkSettings)
-		assert.Equal(t, "172.17.0.2", getResp.Container.NetworkSettings.IPAddress)
+		assert.Equal(t, "203.0.113.2", getResp.Container.NetworkSettings.IPAddress)
 	})
 
 	t.Run("returns error when orchestrator unavailable", func(t *testing.T) {
@@ -1550,7 +1550,7 @@ func TestContainerToInfo(t *testing.T) {
 		assert.Equal(t, 12345, info.Pid)
 		assert.Equal(t, "linux/amd64", info.Platform)
 		assert.NotNil(t, info.NetworkSettings)
-		assert.Equal(t, "172.17.0.2", info.NetworkSettings.IPAddress)
+		assert.Equal(t, "203.0.113.2", info.NetworkSettings.IPAddress)
 		assert.NotNil(t, info.NetworkSettings.Ports)
 		assert.NotNil(t, info.NetworkSettings.Networks)
 	})

@@ -1,12 +1,8 @@
 # Linux IMA — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ima/`, plus `installer.IMAConfig` and the IMA provisioning path · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ima/`, plus `installer.IMAConfig` and the IMA provisioning path · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier below was grepped in this repository on 2026-08-18. Where a
-> declared field is never populated, this document says so — that is the whole
-> point of the file.
 
 ---
 
@@ -139,7 +135,7 @@ func (v *Verifier) FindDuplicateMeasurements(log *EventLog) map[string]int
 func (v *Verifier) FindModifiedFiles(log *EventLog) []string
 ```
 
-**`WithTPMSysPath` does not exist.** Custom TPM paths are per-call, §2.4.
+Custom TPM paths are passed per call, §2.4.
 
 **`AddToAllowlistWithAlg` writes to `allowlistByAlg`, which nothing reads.** It
 has no effect on any verification path today. `RemoveFromAllowlist` deletes
@@ -247,9 +243,8 @@ type Statistics struct {
 }
 ```
 
-The "NEVER SET" annotations are not editorial. An implementing agent that
-returns `Status.TPMAvailable` to a caller is returning `false` on a machine with
-a TPM. Use `Verifier.IsTPMAvailable()` and `Verifier.GetAvailablePCRBanks()`
+Code that returns `Status.TPMAvailable` to a caller returns `false` on a machine
+with a TPM. Use `Verifier.IsTPMAvailable()` and `Verifier.GetAvailablePCRBanks()`
 directly, and `Reader.ReadViolations()` for violations.
 
 ---
@@ -336,8 +331,7 @@ Trimmed, hex-decoded, and length-checked against the bank: sha1 → 20, sha256 �
 8. **Verification is fail-open on unknown files, fail-closed on known ones.**
    A path absent from the allowlist passes; a path present with a different hash
    fails with `ErrHashMismatch` and is appended to `ViolationFiles`. The
-   consequence — `UnexpectedFiles` is never populated — is stated in §2.5 and is
-   a gap, not a subtlety.
+   consequence — `UnexpectedFiles` is never populated — is stated in §2.5.
 9. **`verifyTemplateHash` validates length only.** It accepts 20, 32, 48 or 64
    bytes and rejects anything else with `ErrHashMismatch`. It does **not** verify
    that the template hash matches the event contents.
@@ -403,18 +397,18 @@ message still names the values.
 - Malformed policy rules are skipped silently.
 - A missing violations file counts as zero violations.
 
-### Paths that fail open, and should not
+### Not implemented
 
-- `VerifySignature` returning nil for any signature ≥ 9 bytes. Treat it as
-  unimplemented ([architecture.md](architecture.md) §8), not as a check.
+- `VerifySignature` returns nil for any signature of at least 9 bytes. It is not
+  a cryptographic check ([architecture.md](architecture.md) §8).
 
 ---
 
 ## 6. Configuration
 
 IMA is configured under the installer config's `os:` block —
-`installer.OSConfig.IMA`, type `*installer.IMAConfig`. **Not** a top-level
-`ima:` key ([architecture.md](architecture.md) §9).
+`installer.OSConfig.IMA`, type `*installer.IMAConfig`. It is **not** a top-level
+`ima:` key.
 
 ```yaml
 os:
@@ -433,14 +427,14 @@ os:
 | Key | Go field | Type | Default | Meaning |
 |---|---|---|---|---|
 | `os.ima.enabled` | `Enabled` | bool | `false` | Gates everything below |
-| `os.ima.policy` | `Policy` | string | `tcb` when empty at cmdline time | `tcb`, `appraise_tcb`, `secure_boot`, `critical_data`; any other value falls through to the TCB rules in the generator |
+| `os.ima.policy` | `Policy` | string | `tcb` when empty at cmdline time | `tcb`, `appraise_tcb`, `secure_boot`, `critical_data`; any other value, or an empty one, gets the three-rule policy below from the generator |
 | `os.ima.hash-algorithm` | `HashAlgorithm` | string | `sha256` when empty at cmdline time | `sha256`, `sha1`, `sha512` |
 | `os.ima.evm` | `EVM` | bool | `false` | Adds `evm=fix` to the kernel command line |
 | `os.ima.appraise-mode` | `AppraiseMode` | string | `""` | `off`, `log`, `enforce`, `fix`. Empty or `off` adds no `ima_appraise=` parameter |
 | `os.ima.audit-enabled` | `AuditEnabled` | bool | `false` | Adds `ima_audit=1`, installs `audit`/`audit-openrc`, and enables `auditd` only if `/etc/init.d/auditd` exists in the target root |
 | `os.ima.signing-key-path` | `SigningKeyPath` | string | `""` | Recorded only; the installer does not consume it |
 | `os.ima.public-key-path` | `PublicKeyPath` | string | `""` | Recorded only; the boot script loads a **hard-coded** `/etc/ima/ima-public-key.pem` regardless of this value |
-| `os.ima.monitor-paths` | `MonitorPaths` | []string | `[]` | Extra paths appended to the generated policy — but see the `obj_type=` defect in [architecture.md](architecture.md) §9 |
+| `os.ima.monitor-paths` | `MonitorPaths` | []string | `[]` | One rule per entry, `measure func=FILE_CHECK mask=MAY_READ uid=0 pcr=10 obj_type=<path>`, written before the noise-reduction rules |
 
 `installer.DefaultIMAMonitorPaths()` returns a 43-entry list of common
 system-binary, library, cron, init and network-config paths. **It is never
@@ -464,8 +458,9 @@ the IMA packages today.
 | `ima_appraise=<mode>` | `appraise-mode` set and not `off` |
 | `evm=fix` | `evm: true` |
 
-These are appended to the UKI command line and are therefore covered by the
-Authenticode signature on the boot image.
+These are part of the UKI command line, so they are covered by the Authenticode
+signature on the boot image when Secure Boot is enabled. The installer also
+writes the command line to `/etc/kernel/cmdline`.
 
 ### Environment variables
 
@@ -489,10 +484,10 @@ Directory `/etc/ima` is created `0755`. The OpenRC `local` service, which runs
 | `policy` | Rules emitted |
 |---|---|
 | `tcb` | `measure` on `BPRM_CHECK`/`MMAP_CHECK` with `mask=MAY_EXEC`, plus `MODULE_CHECK`, `FIRMWARE_CHECK`, `KEXEC_KERNEL_CHECK`, `KEXEC_INITRAMFS_CHECK`, all `pcr=10 template=ima-ng` |
-| `appraise_tcb` | The same measurements with `template=ima-sig`, plus `appraise … appraise_type=imasig` on `BPRM_CHECK`, `MMAP_CHECK` (both `fowner=0`) and `MODULE_CHECK` |
+| `appraise_tcb` | `measure` on `BPRM_CHECK`, `MMAP_CHECK` and `MODULE_CHECK` only, with `template=ima-sig`, plus `appraise … appraise_type=imasig` on `BPRM_CHECK`, `MMAP_CHECK` (both `fowner=0`) and `MODULE_CHECK` |
 | `secure_boot` | `measure` on `KEXEC_KERNEL_CHECK`, `KEXEC_INITRAMFS_CHECK`, `MODULE_CHECK` only |
 | `critical_data` | `measure func=CRITICAL_DATA pcr=10 template=ima-buf` |
-| anything else | Falls through to a three-rule TCB subset (`BPRM_CHECK`, `MMAP_CHECK`, `MODULE_CHECK`) |
+| empty or anything else | A three-rule TCB subset (`BPRM_CHECK`, `MMAP_CHECK`, `MODULE_CHECK`) |
 
 Every generated policy ends with noise-reduction rules:
 
@@ -543,11 +538,6 @@ layer and none is needed.
 verification, template-hash recomputation, binary-log parsing, per-bank PCR
 replay ([architecture.md](architecture.md) §8).
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide. It does not bind this
-feature in practice, which has no CLI verbs at all.
-
 ---
 
 ## 9. Observability
@@ -586,7 +576,7 @@ is a reconnaissance gift and it is large.
 ## 10. Related
 
 - [architecture.md](architecture.md) — trust boundaries, the PCR replay caveat,
-  rejected alternatives, and the full legacy-contradiction list
+  rejected alternatives and configuration facts
 - [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/firmware/engineering.md`](../firmware/engineering.md) — the boot-time
   half of measured boot

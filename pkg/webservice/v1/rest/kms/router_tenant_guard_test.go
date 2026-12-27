@@ -148,6 +148,7 @@ func TestKMSRouter_UnconfiguredRoutesPerClient(t *testing.T) {
 		"POST /kms/data-keys":             serviceCrypto,
 		"POST /kms/data-keys/wrapped":     serviceCrypto,
 		"POST /kms/encrypt/{name}":        serviceCrypto,
+		"POST /kms/rewrap":                serviceCrypto,
 		"GET /kms/deks":                   serviceDEK,
 		"GET /kms/secrets/{name}":         serviceSecrets,
 		"POST /kms/secrets/{name}/rotate": serviceSecrets,

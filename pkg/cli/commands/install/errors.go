@@ -62,6 +62,16 @@ func (e flagChoiceError) Error() string {
 	return fmt.Sprintf("invalid --%s %q: must be one of %s", e.flag, e.value, strings.Join(e.allowed, ", "))
 }
 
+// ErrInvalidDiskDevice is returned when the configured disk device holds a
+// control character, which no device path does.
+type ErrInvalidDiskDevice struct {
+	Device string
+}
+
+func (e ErrInvalidDiskDevice) Error() string {
+	return fmt.Sprintf("invalid disk.device %q: it holds a control character", e.Device)
+}
+
 // ErrPasswordRequired is returned when password is required but not provided
 type ErrPasswordRequired struct{}
 

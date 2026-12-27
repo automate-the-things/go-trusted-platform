@@ -18,6 +18,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"reflect"
 	"testing"
 	"time"
@@ -52,6 +55,22 @@ func TestACMETypes_AreUpstreamAliases(t *testing.T) {
 	if ACMEErrInvalidConfiguration != upstream.ACMEErrInvalidConfiguration {
 		t.Errorf("ACMEErrInvalidConfiguration is not the upstream sentinel")
 	}
+}
+
+// TestNewACMEClient_IsNotWritable proves NewACMEClient is a declared function
+// and not an exported variable, so no importing package can replace the
+// constructor for every caller in the process (#3569).
+func TestNewACMEClient_IsNotWritable(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "acme.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse acme.go: %v", err)
+	}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "NewACMEClient" {
+			return
+		}
+	}
+	t.Fatal("NewACMEClient is not declared as a function in acme.go")
 }
 
 // TestACMEChallengeTypes_MatchUpstream proves each challenge type and status

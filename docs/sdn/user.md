@@ -1,6 +1,6 @@
 # SDN — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > What an operator does with the platform's software-defined network, in the
 > order they do it. Internals are in [engineering.md](engineering.md).
 
@@ -12,21 +12,19 @@ The platform runs its own network rather than sitting on someone else's. It
 programs Open vSwitch bridges, decides which port a device may use, segments
 traffic into zones and VLANs, and — across hosts — builds a VXLAN overlay.
 
-The part that makes it a *trusted* network: **a port is authorised because the
-device on it presented a valid device certificate (IDevID)**, not because it was
-plugged into the right socket. A device that cannot prove what it is gets a
+The part that makes it a *trusted* network is the rule the port policy is built
+on: **a device certificate (IDevID) authorises a port**, not the socket the
+device was plugged into. A device that cannot prove what it is gets a
 provisioning-only path, or a quarantine VLAN, or nothing.
 
 This is not 802.1X. There is no RADIUS server in the picture.
 
 **Authenticating a port through the API is refused today.** `AuthenticatePort`
 and `RevokePortAuth` fail on every transport with `FailedPrecondition` ("port
-authentication is not enforced on the switch"; REST answers `400`) and change
+authentication is not enforced on the switch"; REST answers `409`) and change
 nothing. The policy engine is not yet wired to the API, and no validator yet
 checks a certificate's chain to the platform anchor and that it is an IDevID
-([api.md](api.md) §4). Until #304 these calls answered success for any
-certificate, a self-signed one included, while the switch never admitted or
-blocked the port.
+([api.md](api.md) §4).
 
 ---
 
@@ -35,15 +33,15 @@ blocked the port.
 1. **Open vSwitch running on the host**, with its socket reachable at the path
    in the platform config.
 2. **A valid SDN configuration.** The subsystem validates aggressively at
-   startup and refuses to start on an inconsistent one — see "When it will not
-   start" below.
+   startup and refuses to start on an inconsistent one — see
+   [Troubleshooting](#troubleshooting).
 3. **A zone plan.** Decide your zones before creating bridges. Almost every
    startup failure is a zone that refers to something that does not exist.
 4. For multi-host overlay: **reachability between hosts** on the VXLAN transport
    network, and BGP if you are using EVPN. With overlay IPsec on, the VTEP is
    `overlay.ipsec.local-address`, which must be an address of
    `overlay.ipsec.fabric-interface`; platformd refuses to start otherwise
-   (`OverlayVTEPError`, see [overlay configuration](overlay/configuration.md)).
+   (see [overlay configuration](overlay/configuration.md)).
 
 ---
 
@@ -85,7 +83,7 @@ rides `br-fabric` (`sdn.ovs.bridge`) and workloads attach to `br-int`.
 
 `provisioning` (x05) and `quarantine` (x04) are built in and cannot be
 removed. A device that has not yet enrolled reaches only the enrollment
-services on provisioning; a device that failed a check reaches only
+services on provisioning; a device that failed a check reaches only DHCP, DNS,
 authentication and remediation on quarantine. Once attested, a device's port
 carries the zones of its role's port class. A blocked port is
 administratively down.
@@ -95,10 +93,15 @@ administratively down.
 ## Understanding what state a port is in
 
 ```bash
-platformctl sdn port state p-01 --bridge br-tenant-a
+platformctl sdn port state vnet0 --bridge br-tenant-a
 ```
 
-Eight states, and they tell you different things:
+This prints the port's administrative state, operational state, link state,
+speed and rate limits. It does not print the authentication state: no command
+and no API response carries it.
+
+The authentication state is what the port policy keeps for each port. It has
+eight values:
 
 | State | What it means | What to do |
 |---|---|---|
@@ -112,7 +115,7 @@ Eight states, and they tell you different things:
 | `blocked` | Blocked on policy violation | **Administrative action required** — a blocked port does not recover on its own |
 
 `unconnected` is the zero value, so a port the control plane knows nothing about
-reads as `unconnected` rather than as authorised. That is intentional.
+reads as `unconnected` rather than as authorised.
 
 A device that needs re-enrollment can go from `enrolled` back to
 `provisioning` — that path exists so a re-provisioned device is recoverable
@@ -147,12 +150,12 @@ On platformd the tunnel and remote-MAC lists come back empty: nothing feeds
 the controller's VTEP and MAC tables yet ([cli.md](cli.md)). The gateway's
 overlay commands show the remote VTEPs.
 
-When a workload has moved between hosts and traffic still goes to the old place,
-the remote MAC table is stale:
+`mac forget` removes one learned remote MAC from one VNI. It has nothing to
+remove while the table is empty:
 
 ```bash
 platformctl sdn overlay mac list
-platformctl sdn overlay mac forget 52:54:00:12:34:56
+platformctl sdn overlay mac forget 52:54:00:12:34:56 --vni 10100
 ```
 
 ---
@@ -171,8 +174,8 @@ disable port. This is deliberately not a general switch-configuration tool.
 ## Troubleshooting
 
 **The SDN subsystem will not start, and the error names a zone.**
-A built-in zone was renumbered or re-classed (`ErrBuiltinIdentity`), an
-owner-defined zone is malformed (offset outside 9–99, no port class), or a path
+A built-in zone was renumbered or re-classed (`built-in zone "x" cannot change
+<field>; only its policy can be tuned`), an owner-defined zone is malformed (offset outside 9–99, no port class), or a path
 into the control plane has no `privileged_access`. Fix the zone set first; the
 numbering errors are downstream of it.
 
@@ -188,8 +191,8 @@ The datapath combination you asked for is one the kernel cannot honour. These
 are rejected at load rather than showing up later as packet loss.
 
 **A port sits in `unauthorized` forever.**
-Today no API call moves it: port authentication is refused (see the top of this
-page). Once it is enforced, check that the device has an IDevID, that the
+Today no API call moves it: port authentication is refused (see
+[What this is](#what-this-is)). Otherwise check that the device has an IDevID, that the
 issuing CA is trusted, and — if `encode_zone_in_cert` is on — that the zone in
 the certificate is a zone that exists.
 
@@ -204,7 +207,7 @@ reference does not open; a tuned entry replaces the built-in's whole policy, so
 leaving `isolate` out of a tuning entry opens traffic inside the zone. Tenants
 are not zones: tenant isolation is the tenant's VRF.
 
-**A bridge has no IP, and the node reports `sdn-addressing` degraded.**
+**A zone port (`zone<VLAN>`) has no IP, and the node reports `sdn-addressing` degraded.**
 platformd probed the segment before assigning that address and another station
 answered for it, so it refused to take it. This is the failure it exists to
 prevent: a node quietly stealing the address of the edge router strands every
@@ -212,7 +215,7 @@ host that resolves it. The bring-up log carries the refusal with both hardware
 addresses:
 
 ```
-sdn: refusing to assign 10.4.6.1/24 to bridge br-fabric: 00:00:0c:9f:f0:14
+sdn: refusing to assign 10.4.6.1/24 to bridge zone406: 00:00:0c:9f:f0:14
 already answers for that address on this segment (local 0c:c4:7a:xx:xx:xx)
 ```
 
@@ -223,7 +226,7 @@ platformctl health --detailed
 ```
 
 A degraded `sdn-addressing` component reports `address-conflict` and names the
-refused address, the bridge, and the responding MAC. The daemon also raises a
+refused address, the zone port (as `bridge`), and the responding MAC. The daemon also raises a
 critical platform event from source `sdn.addressing` on its event stream when
 it starts.
 
@@ -235,7 +238,7 @@ guard has no off switch, and nothing clears the degraded component but a
 restart with the conflict resolved.
 
 **The node reports `sdn-addressing` degraded with `probe-unavailable`, and
-the bridge does have its address.**
+the zone port does have its address.**
 The guard could not open a raw ARP socket — usually a missing `CAP_NET_RAW`,
 occasionally an interface that was not visible yet, or a non-Linux build. That
 failure says nothing about the segment, so the address was assigned rather
@@ -244,7 +247,7 @@ node says so rather than reporting healthy:
 
 ```
 SDN: duplicate-address probe unavailable, assigning address unguarded
-  bridge=br-fabric address=10.4.6.2/24
+  bridge=zone406 address=10.4.6.2/24
   error="arp: probe interface unavailable: operation not permitted"
 ```
 

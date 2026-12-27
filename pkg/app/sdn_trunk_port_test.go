@@ -212,6 +212,28 @@ func TestCreateOVSBond_EmptyOrNamelessMemberRefused(t *testing.T) {
 	assert.Empty(t, client.bonds)
 }
 
+// TestCreateOVSBond_OneMemberNotATrunkRefused: a one-member bond that does not
+// write out type ovs, or names no bridge, is not a trunk; it keeps the
+// two-member refusal and adds nothing to the bridge.
+func TestCreateOVSBond_OneMemberNotATrunkRefused(t *testing.T) {
+	for name, bond := range map[string]installer.BondConfig{
+		"no type":    {Name: "bond0", Bridge: "br-sdn", Interfaces: []string{"eth0"}},
+		"linux type": {Name: "bond0", Type: installer.BondTypeLinux, Bridge: "br-sdn", Interfaces: []string{"eth0"}},
+		"no bridge":  {Name: "bond0", Type: installer.BondTypeOVS, Interfaces: []string{"eth0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newDADTestApp(t)
+			client := newFakeTrunkOVS("br-sdn")
+			a.ovsClient = client
+			err := a.createOVSBond(context.Background(), "br-sdn", &bond)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "needs at least 2 member interfaces")
+			assert.Empty(t, client.ports)
+			assert.Empty(t, client.bonds)
+		})
+	}
+}
+
 // TestZoneAddresses_OneMemberTrunkBond: the zone VLANs of a one-member
 // trunk bond resolve to zone ports on its bridge exactly as a bond's do.
 func TestZoneAddresses_OneMemberTrunkBond(t *testing.T) {

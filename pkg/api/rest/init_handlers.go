@@ -32,6 +32,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -308,16 +309,27 @@ func NewInitHandlers(cfg InitHandlersConfig) *InitHandlers {
 }
 
 // initRoute is one route of the minimal pre-unseal surface: its path, the
-// methods its handler accepts and the handler. The handler checks the method
-// itself and answers 405 to any other.
+// methods it accepts and the handler. serve enforces the methods; the handler
+// does not check them.
 type initRoute struct {
 	path    string
 	methods []string
 	handler func(*InitHandlers, http.ResponseWriter, *http.Request)
 }
 
+// serve calls the route's handler when the route lists the request's method,
+// and answers a JSON 405 to any other method.
+func (route initRoute) serve(h *InitHandlers, w http.ResponseWriter, r *http.Request) {
+	if !slices.Contains(route.methods, r.Method) {
+		writeInitJSON(w, http.StatusMethodNotAllowed, errorBody("method not allowed"))
+		return
+	}
+	route.handler(h, w, r)
+}
+
 // initRoutes is the whole pre-unseal REST surface. Register binds exactly
-// these routes, and InitRouteLines reports them for the route golden.
+// these routes and methods, and InitRouteLines reports them for the route
+// golden.
 var initRoutes = []initRoute{
 	{path: "/healthz", methods: []string{http.MethodGet, http.MethodHead}, handler: (*InitHandlers).Healthz},
 	{path: "/init", methods: []string{http.MethodPost}, handler: (*InitHandlers).Init},
@@ -337,14 +349,14 @@ func InitRouteLines() []string {
 	return lines
 }
 
-// Register attaches the minimal pre-unseal routes to the supplied mux. A
+// Register attaches the minimal pre-unseal routes to the supplied mux; each
+// answers only the methods its initRoutes entry lists. A
 // ServeMux is used (rather than a third-party router) to keep the
 // init-only surface dependency-free.
 func (h *InitHandlers) Register(mux *http.ServeMux) {
 	for _, route := range initRoutes {
-		handler := route.handler
 		mux.HandleFunc(route.path, func(w http.ResponseWriter, r *http.Request) {
-			handler(h, w, r)
+			route.serve(h, w, r)
 		})
 	}
 }
@@ -352,10 +364,6 @@ func (h *InitHandlers) Register(mux *http.ServeMux) {
 // Healthz reports the current platform state. It is always callable, even
 // in init-only mode, so orchestrators can probe readiness.
 func (h *InitHandlers) Healthz(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeInitJSON(w, http.StatusMethodNotAllowed, errorBody("method not allowed"))
-		return
-	}
 	state := h.currentState(r.Context())
 	writeInitJSON(w, http.StatusOK, &BarrierHealthResponse{
 		State: state,
@@ -368,10 +376,6 @@ func (h *InitHandlers) Healthz(w http.ResponseWriter, r *http.Request) {
 // request it already issued (see BarrierInitReplayer). Every attempt is
 // rate limited, so the PINs cannot be guessed at speed.
 func (h *InitHandlers) Init(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeInitJSON(w, http.StatusMethodNotAllowed, errorBody("method not allowed"))
-		return
-	}
 	if h.initLimiter != nil && !h.initLimiter.Allow(initAttemptKey(r.Context())) {
 		writeInitJSON(w, http.StatusTooManyRequests, errorBody((&ErrInitRateLimited{}).Error()))
 		return
@@ -430,10 +434,6 @@ func (h *InitHandlers) replayOrConflict(w http.ResponseWriter, r *http.Request, 
 // Unseal submits a secret or share toward the unseal threshold. Returns 409
 // Conflict when the barrier is not in a sealed state.
 func (h *InitHandlers) Unseal(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeInitJSON(w, http.StatusMethodNotAllowed, errorBody("method not allowed"))
-		return
-	}
 	if h.unseal == nil {
 		writeInitJSON(w, http.StatusServiceUnavailable, errorBody((&ErrBarrierUnsealServiceUnavailable{}).Error()))
 		return

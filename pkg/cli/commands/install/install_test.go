@@ -59,7 +59,7 @@ func TestNewCommand(t *testing.T) {
 
 	// Verify subcommands are registered
 	subcommands := cmd.Commands()
-	assert.Len(t, subcommands, 3) // system, uki, uki-rebuild
+	assert.Len(t, subcommands, 4) // system, configured-disk, uki, uki-rebuild
 
 	// Verify key subcommands exist
 	expectedCommands := map[string]bool{

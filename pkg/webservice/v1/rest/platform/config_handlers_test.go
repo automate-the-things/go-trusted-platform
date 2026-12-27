@@ -234,3 +234,53 @@ func TestConfigSurfaces_UnwiredAre503(t *testing.T) {
 		})
 	}
 }
+
+// TestCreateSnapshot_Body covers the optional request body: an absent
+// reason gives "manual", and a body that does not decode is refused
+// before a snapshot is taken.
+func TestCreateSnapshot_Body(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set("ca.cn", "cp.example.com")
+
+	cases := []struct {
+		name, body string
+		wantStatus int
+		wantReason string
+	}{
+		{"truncated JSON", `{"reason": "before dns`, http.StatusBadRequest, ""},
+		{"reason is not a string", `{"reason": 7}`, http.StatusBadRequest, ""},
+		{"trailing text", `{} garbage`, http.StatusBadRequest, ""},
+		{"second JSON value", `{"reason": "a"} {"reason": "b"}`, http.StatusBadRequest, ""},
+		{"trailing whitespace", "{\"reason\": \"a\"} \n", http.StatusOK, "a"},
+		{"empty body", "", http.StatusOK, "manual"},
+		{"empty object", `{}`, http.StatusOK, "manual"},
+		{"reason given", `{"reason": "before dns change"}`, http.StatusOK, "before dns change"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemSnapshotStore()
+			pr, root := newMountedRouter(t)
+			pr.SetConfigReloader(&storeReloader{store: store})
+
+			rec := serve(root, http.MethodPost, "/api/v1/platform/config/snapshots", tc.body, nil)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d (body %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus != http.StatusOK {
+				if len(store.snaps) != 0 {
+					t.Errorf("store holds %d snapshots, want none", len(store.snaps))
+				}
+				return
+			}
+			if len(store.snaps) != 1 {
+				t.Fatalf("store holds %d snapshots, want 1", len(store.snaps))
+			}
+			for _, snap := range store.snaps {
+				if snap.Reason != tc.wantReason {
+					t.Errorf("stored reason = %q, want %q", snap.Reason, tc.wantReason)
+				}
+			}
+		})
+	}
+}

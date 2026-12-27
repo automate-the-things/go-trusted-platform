@@ -16,6 +16,7 @@ package vtpm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -106,6 +107,14 @@ func (h *VTPMHandlers) getPaginationParams(r *http.Request) (int, int) {
 }
 
 func (h *VTPMHandlers) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	// The typed error decides before any text match: its message holds none
+	// of the words below, and a wrapping message may hold the wrong ones.
+	var unsupported vtpm.ErrUnsupportedManifestVersion
+	if errors.As(err, &unsupported) {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+
 	errMsg := err.Error()
 
 	if containsAny(errMsg, "not found", "does not exist", "no such") {
