@@ -24,14 +24,8 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
-const (
-	// quotaEntityType is the KV entity type that holds the quota records.
-	quotaEntityType = "gtp_tenant_quotas"
-
-	// quotaUpdateAttempts bounds how often one update starts again because
-	// another writer changed the record first.
-	quotaUpdateAttempts = quota.UpdateAttempts
-)
+// quotaEntityType is the KV entity type that holds the quota records.
+const quotaEntityType = "gtp_tenant_quotas"
 
 // quotaWriteMu makes the compare and the write of a record one step within
 // this process. QuicBaaS evaluates a transaction's compares and then applies
