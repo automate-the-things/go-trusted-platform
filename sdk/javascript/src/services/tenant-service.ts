@@ -42,34 +42,74 @@ import type {
 } from '../types/tenant.js';
 
 /**
- * The served routes write the proto TenantIsolationClass enum by its protojson
- * name; this maps each name to the word the SDK type declares.
+ * The isolation class words of a served tenant: the web service writes the
+ * proto TenantIsolationClass enum by its protojson name, the daemon the word
+ * the SDK type declares.
  */
-const SERVED_ISOLATION_CLASS = new Map<string, TenantIsolationClass>([
+const SERVED_ISOLATION_CLASS: ReadonlyMap<unknown, TenantIsolationClass> = new Map<
+  unknown,
+  TenantIsolationClass
+>([
   ['TENANT_ISOLATION_CLASS_SHARED_NETWORK', 'shared-network'],
   ['TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER', 'dedicated-cluster'],
+  ['shared-network', 'shared-network'],
+  ['dedicated-cluster', 'dedicated-cluster'],
 ]);
 
-/**
- * Returns a copy of a served tenant whose isolation class is the SDK's word.
- * The unspecified class, and a name the SDK does not know, is left out.
- */
-function toTenant(served: Tenant): Tenant {
-  const { isolationClass: name, ...tenant } = served;
-  const isolationClass = name === undefined ? undefined : SERVED_ISOLATION_CLASS.get(name);
-  return isolationClass === undefined ? tenant : { ...tenant, isolationClass };
+const QUOTA_FIELDS = ['computeQuota', 'networkQuota', 'storageQuota'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Returns a copy whose own field names are camelCase; values are untouched. */
+function camelFields(served: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(served).map(([name, value]) => [
+      name.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase()),
+      value,
+    ])
+  );
 }
 
 /**
- * Applies toTenant to the tenant of a successful reply; any other reply is
- * returned as it is.
+ * Returns a served tenant under the SDK's field names, with the SDK's word for
+ * its isolation class. The daemon writes snake_case names, the web service
+ * camelCase ones. The unspecified class, and a name the SDK does not know, is
+ * left out.
+ */
+function toTenant(served: object): Tenant {
+  const { isolationClass: name, ...tenant } = camelFields(served as Record<string, unknown>);
+  for (const field of QUOTA_FIELDS) {
+    const quota = tenant[field];
+    if (isRecord(quota)) {
+      tenant[field] = camelFields(quota);
+    }
+  }
+  const isolationClass = SERVED_ISOLATION_CLASS.get(name);
+  if (isolationClass !== undefined) {
+    tenant.isolationClass = isolationClass;
+  }
+  return tenant as unknown as Tenant;
+}
+
+/**
+ * Applies toTenant to the tenant of a successful reply. The web service wraps
+ * it in `tenant`; the daemon answers with the bare tenant, which is wrapped
+ * here. Any other reply is returned as it is.
  */
 function withTenant<T extends { tenant?: Tenant }>(response: ApiResponse<T>): ApiResponse<T> {
-  const tenant = response.success ? response.data?.tenant : undefined;
-  if (!tenant) {
+  const data: unknown = response.data;
+  if (!response.success || !isRecord(data)) {
     return response;
   }
-  return { ...response, data: { ...response.data, tenant: toTenant(tenant) } as T };
+  if (isRecord(data.tenant)) {
+    return { ...response, data: { ...data, tenant: toTenant(data.tenant) } as unknown as T };
+  }
+  if (typeof data.id === 'string') {
+    return { ...response, data: { tenant: toTenant(data) } as unknown as T };
+  }
+  return response;
 }
 
 /**
