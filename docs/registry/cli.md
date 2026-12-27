@@ -1,6 +1,6 @@
 # Trusted Registry — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl registry` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl registry` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The verbs are in `pkg/cli/commands/registry/`.
 
@@ -57,6 +57,13 @@ List images in the registry.
 
 ```bash
 platformctl registry list --repository library/alpine --limit 20
+```
+
+Over REST the SDK refuses a request that carries a sort order, and the defaults
+carry one. Clear both there:
+
+```bash
+platformctl --transport rest registry list --sort-by "" --sort-desc
 ```
 
 The table has the columns `REFERENCE`, `DIGEST`, `SIZE`, `ENCRYPTED`, `SIGNED`
@@ -171,6 +178,9 @@ With `--output json` or `yaml` the document is `reference`, `digest`,
 deletion time in Unix seconds, the same field the other transports return.
 A dry run reports `deleted: false` and `timestamp: 0`. It does not check that the
 image exists.
+
+An image published over `/v2` is stored under its tag and under its digest.
+Deleting the tag leaves the digest copy, and that copy keeps the layers.
 
 ---
 
