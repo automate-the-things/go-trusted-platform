@@ -23,7 +23,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
@@ -35,24 +34,23 @@ import (
 // /perf/flows, which installs flows on a live bridge, is not served here.
 const perfBasePath = "/sdn/gateway/perf"
 
-// errInvalidZone is the 400 a ?zone= that is not a conntrack zone
+// ErrInvalidZone is the 400 a ?zone= that is not a conntrack zone
 // (0-65535) answers.
-type errInvalidZone struct {
+type ErrInvalidZone struct {
 	Value string
 }
 
-func (e *errInvalidZone) Error() string {
+func (e *ErrInvalidZone) Error() string {
 	return "zone must be 0-65535, got " + strconv.Quote(e.Value)
 }
 
 // PerfRouter wires the datapath and conntrack counters onto the
 // in-process GatewayServiceServer.
 type PerfRouter struct {
-	logger          *logging.Logger
-	server          platformv1.GatewayServiceServer
-	respWriter      response.HttpWriter
-	scopeAuthorizer middleware.ScopeAuthorizer
-	systemTenant    func(http.Handler) http.Handler
+	logger       *logging.Logger
+	server       platformv1.GatewayServiceServer
+	respWriter   response.HttpWriter
+	systemTenant func(http.Handler) http.Handler
 	router.WebServiceRouter
 }
 
@@ -66,31 +64,22 @@ func NewPerfRouter(
 }
 
 // SetSystemTenantGuard sets the guard that admits only callers in the
-// system tenant. Without one every route answers 403.
+// system tenant; the caller composes any further check into it, as the
+// web service does with the route's sdn scope. Without one every route
+// answers 403.
 func (r *PerfRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 	r.systemTenant = guard
 }
 
-// SetScopeAuthorizer sets the authorizer that enforces each route's scope.
-// Without one every route answers 403.
-func (r *PerfRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
-	r.scopeAuthorizer = authorizer
-}
-
-// requireScope admits a system tenant caller holding scope to handler.
-func (r *PerfRouter) requireScope(scope string, handler http.HandlerFunc) http.Handler {
-	return systemTenantScoped(r.systemTenant, r.scopeAuthorizer, scope, handler)
-}
-
 // RegisterRoutes mounts the perf routes. Both need the admin role (the
-// parent's gate), the system tenant, and sdn:read.
+// parent's gate) and the system tenant guard.
 //
 //	GET /api/v1/sdn/gateway/perf/datapath  - GetPerfDatapath (?bridge=)
 //	GET /api/v1/sdn/gateway/perf/conntrack - GetPerfConntrack (?zone=)
 func (r *PerfRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(perfBasePath).Subrouter()
-	sr.Handle("/datapath", r.requireScope(scopeSDNRead, r.datapath)).Methods(http.MethodGet)
-	sr.Handle("/conntrack", r.requireScope(scopeSDNRead, r.conntrack)).Methods(http.MethodGet)
+	sr.Handle("/datapath", systemTenantOnly(r.systemTenant, r.datapath)).Methods(http.MethodGet)
+	sr.Handle("/conntrack", systemTenantOnly(r.systemTenant, r.conntrack)).Methods(http.MethodGet)
 }
 
 func (r *PerfRouter) ensure(w http.ResponseWriter, req *http.Request) bool {
@@ -152,7 +141,7 @@ func (r *PerfRouter) conntrack(w http.ResponseWriter, req *http.Request) {
 		value := q.Get("zone")
 		parsed, err := strconv.ParseUint(value, 10, 16)
 		if err != nil {
-			r.respWriter.Error400(w, req, &errInvalidZone{Value: value})
+			r.respWriter.Error400(w, req, &ErrInvalidZone{Value: value})
 			return
 		}
 		zone := uint32(parsed)

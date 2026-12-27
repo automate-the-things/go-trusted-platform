@@ -215,8 +215,8 @@ func TestServices_AProcessHostingNoneRefusesNotActive(t *testing.T) {
 	_, checks[PerfService] = client.Conntrack(ctx, 0)
 	for service, err := range checks {
 		var notActive *gateway.ErrServiceNotActive
-		if !errors.As(err, &notActive) || notActive.Service != service {
-			t.Errorf("%s err = %v, want *gateway.ErrServiceNotActive{%s}", service, err, service)
+		if !errors.As(err, &notActive) || notActive.Service != service || !notActive.NotConfigured {
+			t.Errorf("%s err = %#v, want *gateway.ErrServiceNotActive{%s}, not configured", service, err, service)
 		}
 	}
 }
@@ -264,6 +264,9 @@ func TestServices_AnUnreachableChildIsServiceNotActive(t *testing.T) {
 	var notActive *gateway.ErrServiceNotActive
 	if !errors.As(err, &notActive) || notActive.Service != gateway.ServiceLoadBalancer {
 		t.Fatalf("LBStatus err = %v, want it to read as the load balancer not active", err)
+	}
+	if notActive.NotConfigured {
+		t.Fatal("an unreachable child reads as one without a load balancer")
 	}
 }
 
@@ -325,6 +328,14 @@ func TestRefusal_EveryClassRoundTrips(t *testing.T) {
 		got := errorForRefusal(refusalFor(sent))
 		if got == nil || got.Error() == "" {
 			t.Errorf("%s: rebuilt %v", name, got)
+		}
+	}
+
+	for _, notConfigured := range []bool{false, true} {
+		sent := &gateway.ErrServiceNotActive{Service: gateway.ServiceNAT64, NotConfigured: notConfigured}
+		var got *gateway.ErrServiceNotActive
+		if !errors.As(errorForRefusal(refusalFor(sent)), &got) || *got != *sent {
+			t.Errorf("not active refusal rebuilt as %+v, want %+v", got, sent)
 		}
 	}
 
