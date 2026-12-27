@@ -30,7 +30,6 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -170,7 +169,8 @@ func (c scopedCallers) ValidateToken(context.Context, string) (bool, error) { re
 func serveBGPOverGRPC(t *testing.T, svc *GatewayService) platformv1.GatewayServiceClient {
 	t.Helper()
 	listener := bufconn.Listen(1 << 16)
-	srv := grpc.NewServer(grpc.UnaryInterceptor(grpcapi.OIDCUnaryInterceptor(
+	serverTLS, clientTLS := testGRPCTLSCredentials(t)
+	srv := grpc.NewServer(grpc.Creds(serverTLS), grpc.UnaryInterceptor(grpcapi.OIDCUnaryInterceptor(
 		grpcapi.WithTokenValidator(scopedCallers{s6RESTCallers()}))))
 	platformv1.RegisterGatewayServiceServer(srv, svc)
 	served := make(chan error, 1)
@@ -181,7 +181,7 @@ func serveBGPOverGRPC(t *testing.T, svc *GatewayService) platformv1.GatewayServi
 	})
 	conn, err := grpc.NewClient("passthrough:///bgp",
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+		grpc.WithTransportCredentials(clientTLS))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
 	return platformv1.NewGatewayServiceClient(conn)
