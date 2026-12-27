@@ -683,8 +683,8 @@ no `rd.luks.*` or `rd.lvm.*`.
     pre-teardown gate and `bootstrap status` through `controlPlaneDialCandidates`
     (`registration.json` IP, declared static IPv4s, hostname), the post-install
     probe through `candidateHealthAddresses` (the same order, plus the BMC and
-    install-log addresses), the seeder at the first of registration IP, static
-    IPv4, hostname that resolves: every one of those verifies against the pinned
+    install-log addresses), the seeder at the registration IP, or at the first
+    static IPv4 when there is none: every one of those verifies against the pinned
     pool for the control plane's TLS name, so a redirected registration produces
     a TLS failure (and, where candidates are tried, the next candidate), never
     trust.
@@ -707,16 +707,19 @@ no `rd.luks.*` or `rd.lvm.*`.
     `nodeTLSName` and requires the challenge, and fails on any template file it
     cannot classify by role.
 
-14. **Teardown is gated on control-plane health.** A failed gate skips teardown.
-    A failed teardown is a warning.
+14. **Teardown is gated on control-plane health.** A failed gate is a warning
+    and skips teardown. A failed teardown is a warning. A boot node
+    (`deployer.boot_node`) runs neither: `Run` leaves its container serving.
 
 15. **BMC enrollment never aborts a run.** Every attempt appends a
     `BMCEnrollOutcome`, success or failure.
 
 16. **First boot is idempotent by artefact, not by flag.** The probe is
-    `installer.luks` present **and** `seal-platform.pub` absent. A second boot
-    with seal artefacts present skips TPM provisioning and sealing and unlocks
-    from the preserved key, reporting the degraded state.
+    `installer.luks` present **and** `seal-platform.pub` absent
+    (`CanUnlock`). With the seal present, `platformctl firstboot` reports that
+    sealing is not needed and exits 0. `Unlock` checks the seal again for itself:
+    if it finds one, it skips TPM provisioning and sealing, unlocks from the
+    preserved key and returns `ErrSealingFallbackUsed`.
 
 17. **The installer container is wiped only after the seal has proven itself.**
     First boot never wipes it, even when sealing succeeds: `Unlock` keeps
@@ -778,16 +781,18 @@ no `rd.luks.*` or `rd.lvm.*`.
     container that does not serve `/media/status` (404), or one that never
     answers it usefully within the window (outage, 5xx including the
     watcher's own "no fresh sample" 503, garbage), is the same fall-through
-    with "evidence unavailable" logged instead. Fast detection of a
+    with "evidence unavailable" logged instead. So is a window whose last
+    three or more probes all failed (`mediaReadStaleProbes` allows two): its
+    end, where a slow POST shows its first read, went unobserved. Fast detection of a
     POST halt must never rest on held-descriptor evidence alone; it needs
     evidence such as SMB session-level read counters or network byte
-    counters. **Every attempt records the host's serial
+    counters. **Every virtual-media attempt records the host's serial
     console.** Before the power cycle the orchestrator opens SOL through
     `bmc.Client.Console` on a BMC client of its own (the SOL receive loop
     takes over its client's RMCP+ socket, so it can never share the client
     the power commands go through) and streams it for the whole boot window;
-    when the attempt ends — never-read, install log found, or install log
-    missing — the transcript is uploaded to the sink as
+    when the install-log wait ends, with or without a log, a transcript that
+    is not empty is uploaded to the sink as
     `/installs/<host>/console-attempt<N>.log` and its URL plus the last 40
     lines (`ConsoleTranscript`, escape sequences stripped) ride in
     `ErrInstallLogNotFound`. The upload runs on a context of its own,
@@ -800,9 +805,11 @@ no `rd.luks.*` or `rd.lvm.*`.
     deadline and loses the transcript, while the install-log poller and the
     media-read probe, both in polling loops against the same sink, report it
     reachable. The upload keeps no idle
-    connections for the same reason. Every failed attempt logs the size
-    attempted and the phase it stalled in (`stalled_in=` — connecting,
-    sending the body, or awaiting the response), so a future stall says
+    connections for the same reason. Only a transport failure is retried: a
+    sink that answers with an error status ends the upload. Every transport
+    failure logs the size attempted and the phase it stalled in
+    (`stalled_in=` — connecting, sending the body, awaiting the response, or
+    reading its body), so a future stall says
     where the time went instead of only that a deadline passed. A console
     that cannot be opened is a WARN and the attempt continues without it. **A board may not
     redirect BIOS POST to SOL** (the ATEN BMC is silent on COM1 and COM2
@@ -1158,15 +1165,15 @@ that selection. At every later boot `platform-initrd` takes `--pcrs` >
 │                               #   the build had --fleet-key
 ├── <platform>.iso              # staged for virtual-media, served over SMB
 └── installs/                   # pxeboot's InstallsDir
-    ├── <key>/install.log       # forensic sink, key is a MAC or a hostname
+    ├── <key>/install.log       # forensic sink, key is mac/<mac> or a hostname
     ├── <key>/registration.json # PUT by platformd, MAC- or hostname-keyed
     └── config/mac/<mac>/{hostname,installer.yaml,ca-bundle.pem,bootstrap-spki-pin}
 ```
 
 The per-MAC config sits under `installs/` (`pkg/ipxe/http_server.go`
-`handleConfig`), though its URL is `/config/mac/<mac>/<key>`. An upload to
-`/installs/mac/<mac>/<file>` and one to `/installs/<host>/<file>` both land in
-`installs/<key>/<file>`.
+`handleConfig`), though its URL is `/config/mac/<mac>/<key>`. An upload lands at
+the path of its URL: `/installs/mac/<mac>/<file>` in `installs/mac/<mac>/`, and
+`/installs/<host>/<file>` in `installs/<host>/`.
 
 The MAC in a path is dash-separated and lower-cased. Staging is a PUT; reading is
 a GET. Nothing here is encrypted — see [architecture.md](architecture.md) trust
@@ -1179,10 +1186,10 @@ boundary 4.
 | `<efi>/tpm2/installer.luks` | installer | Encrypted container: LUKS key, recovery key, config |
 | `<efi>/tpm2/seal-platform.pub` / `.priv` | first boot | The production seal. **Presence is the "already provisioned" marker.** |
 | `<efi>/tpm2/seal-upgrade.pub` / `.priv` | nothing in production | Read by the `TPM-Upgrade` strategy every boot, which declines when the files are absent (`TPMUpgradeStrategy.CanUnlock`, `pkg/initrd/strategy_tpm_upgrade.go`). Both writers are unreached: `writeUpgradeSealedObjects` (`pkg/firstboot/executor.go`) is called only from `Executor.Run`, which nothing calls, and nothing calls `TPMUpgradeStrategy.CreateUpgradeSeal`. First boot deletes any it finds (`FirstbootSealStrategy.deleteUpgradeSeals`). |
-| `<efi>/tpm2/pcr-banks` | first boot | `seal-pcrs` (recorded only, by `formatPCRBanksContent` in `pkg/firstboot/strategy.go`; never applied to the seal, which uses the platform policy), `platform-pcr`, `platform-pcr-bank`, `golden-pcrs`, `keystore-srk-handle` (the seal parent — the **Platform KeyStore SRK**, default `0x81000002`; never the SSRK, which carries no platform binding: a seal under it makes platformd provision again destructively), `keystore-platform-policy` (HOW the seal authorized the parent SRK — the unseal replays this mode instead of assuming; absent defaults to `false`, the seal side's default), `ssrk-handle` |
-| `<efi>/tpm2/pcr-seal-values.txt` | first boot | PCR values at seal time, for debugging |
-| `<efi>/tpm2/swtpm-state/` | first boot | Software-TPM state, when a software TPM is in use |
-| `<efi>/tpm2/ppi-clear-attempted` | first boot | Loop guard for firmware-level TPM clear escalation |
+| `<efi>/tpm2/pcr-banks` | installer, then first boot | The installer writes a minimal file when `seal-pcrs` is configured; first boot replaces it with the full one after it seals. Keys: `seal-pcrs` (recorded only, by `formatPCRBanksContent` in `pkg/firstboot/strategy.go`; never applied to the seal, which uses the platform policy), `platform-pcr`, `platform-pcr-bank`, `golden-pcrs`, `keystore-srk-handle` (the seal parent — the **Platform KeyStore SRK**, default `0x81000002`; never the SSRK, which carries no platform binding: a seal under it makes platformd provision again destructively), `keystore-platform-policy` (HOW the seal authorized the parent SRK — the unseal replays this mode instead of assuming; absent defaults to `false`, the seal side's default), `ssrk-handle` |
+| `<efi>/tpm2/pcr-seal-values.txt` | nothing in production | PCR values at seal time, for debugging. Written only by `Executor.Run`, which nothing calls |
+| `<efi>/tpm2/swtpm-state/` | nothing in production | Software-TPM state. Written only by `Executor.Run` |
+| `<efi>/tpm2/ppi-clear-attempted` | first boot | Loop guard for firmware-level TPM clear escalation. The daemon keeps its own guard at `/var/lib/tpm2/ppi-clear-attempted` on the root filesystem |
 
 So a kernel or firmware change that moves the bound PCRs ends at the
 `Password` prompt, then `ErrTPMSealPolicyDrift` from platformd — see
@@ -1192,13 +1199,16 @@ and signed centrally and staged, not rebuilt on the device; the bound PCR set
 becomes configurable per board, default 7 and 11; the upgrade seal gets a
 named policy approved for the predicted PCR values.
 
-Seal blobs are written `0600`; the metadata files are `0644`. On the root
-filesystem, `/var/lib/trusted-platform/.initialized` is the platform-initialized
-marker and `/var/lib/trusted-platform/.seal-retry-needed` records a degraded
-first boot. `firstboot.RecoveryKeyPath` (`/root/luks-recovery.txt`) is where the
-executor writes the recovery key when it extracted one; the `escrow` strategy
-instead stages the passphrase at a tmpfs handoff path for the daemon to move
-into the tenant secret store, and shreds the tmpfs copy afterwards.
+Seal blobs are written `0600`, `pcr-banks` `0644`. On the root filesystem,
+`/var/lib/trusted-platform/.initialized` is the platform-initialized marker,
+which the installed `tpm-firstboot-seal` service creates, and
+`/var/lib/trusted-platform/.seal-retry-needed` records a degraded first boot.
+First boot never writes the recovery key to the root filesystem: the `destroy`
+strategy removes its LUKS key slot, and the `escrow` strategy stages the
+passphrase at `/run/platform/firstboot-handoff/recovery.key` (tmpfs). The daemon
+reads that file, stores the passphrase in the tenant secret store and shreds the
+file, also when the store failed. `firstboot.RecoveryKeyPath` (`/root/luks-recovery.txt`) is written only by
+code that nothing in production calls.
 
 ### Compatibility rules
 
@@ -1229,7 +1239,9 @@ Recorded because a reader will otherwise assume they are covered.
 3. **BMC TOFU pins are process-lifetime only.** A certificate change between runs
    is invisible. Publish BMC TLSA records instead of relying on TOFU.
 4. **The install-log poller has no internal deadline.** Callers pass a bounded
-   context (`bootProbeTimeout`, 15 minutes per node); unit tests that reach the
+   context (`bootProbeTimeout`, 15 minutes for each virtual-media attempt, of
+   which there are at most three, and once for a node on the PXE or unmanaged
+   path); unit tests that reach the
    poller must serve the install log from a fake sink (§9) or they wait that
    long. The poller is reached on every attempt — the media-read watch ahead
    of it is advisory (§3 invariant 20) — so a host that never boots the
@@ -1284,13 +1296,13 @@ Recorded because a reader will otherwise assume they are covered.
 ## 8. Observability
 
 **Log events.** Every orchestrator step logs under the `bootstrap:` prefix with
-`slog` attributes — `hostname`, `role`, `boot_method`, `phase`, `error`, plus
+`slog` attributes — `hostname`, `role`, `boot_method`, `error`, plus
 per-phase specifics (`smb_url`, `exit_code`, `profile_id`, `macs_total`,
 `config_bytes`, `spki_captured`). First boot writes a fixed `[FIRSTBOOT-SEAL]`
 banner sequence to stderr because in the initramfs the kernel console is often
 the only channel; `platform-initrd boot` additionally mirrors numbered
-breadcrumbs (`step01` … `step08`, with `step04a`/`step04b` for the PCR-selection
-fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
+breadcrumbs (`step01` … `step08`, with `step01a` for the diskless-nbd attach and
+`step04a`/`step04b` for the PCR-selection fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
 localised afterwards.
 
 **Forensics.** `dumpFirstbootForensics` runs deferred on every return from first
@@ -1334,7 +1346,7 @@ code logs only the first bytes of a key hash, never the key.
 |---|---|---|
 | Unit | `pkg/bootstrap/*_test.go` | Config load and validation, forbidden-override detection with line numbers, MAC union, merge precedence, dry-run planning and SEL pre-flight warnings, seeder profile-ID parsing, DANE record derivation, rollover phases, cert reloader, virtual-media retry, advisory media-read watch and console transcript (`virtual_media_never_read_test.go`, against a scripted sink, `bmc.MockClient` and a scripted console), trust capture, post-install health of a gateway and worker against an `httptest` server on `127.0.0.1:0` serving a DNS-only leaf from a test CA (`post_install_health_noncp_test.go`) |
 | Unit | `pkg/firstboot/*_test.go`, `pkg/boot/commands/*_test.go` | Types, executor helpers, PCR-bank and PCR-list parsing, the seal parent, the event log, closing the installer mapping, seal confirmation, TPM manager retry, the diskless boot path |
-| Integration | `test/integration/`, `make integration-test-bootstrap` | Real deploy host, real container, real BMC paths |
+| Integration | none | No suite under `test/integration/` drives the orchestrator, so a real deploy host, container and BMC are covered by no test. `make integration-test-bootstrap` exists, but the runner has no `bootstrap` target: it reads the word as a build tag and starts the whole integration run |
 
 **`pkg/bootstrap` runs in `make test`, `make test-race` and `make coverage`.**
 A `Run()` test reaches the unmanaged-node path, which talks to the bootstrap
@@ -1349,7 +1361,8 @@ successful `install.log`, and points the fixture's `deployer.host` and
 health checker and the deploy-phase serving gate all derive the same URL
 through the real config path. The sink is strict: unsanitized MACs, unknown
 config keys, or an `install.log` for a node the config does not declare fail
-the test, and so does any other request.
+the test, and so does any other request except one for `registration.json`,
+which gets a 404.
 `TEST_EXCLUDE` drops `pkg/firstboot`, `pkg/boot/commands` and the root
 `pkg/cli/commands` package from discovery. `TEST_UNIT_PKGS` adds `pkg/firstboot`
 back, so its tests run in `make test`; the tests of the other two do not. The
@@ -1389,8 +1402,9 @@ matching command definition; this repository has no `CommandDefinition` type.
 ## 10. Concurrency
 
 Discovery, node provisioning and the control-plane health gate each fan out one
-goroutine per node and write results by index or over a buffered channel, so
-completion order never reorders them. Discovery (`discovery.go`) and the health
+goroutine per node (discovery only for a node whose BMC it queries). Discovery
+and provisioning keep their results in node order; the health gate waits for
+every node and returns the first failure to arrive. Discovery (`discovery.go`) and the health
 gate (`controlPlaneHealthGate`) send into a channel sized to the node count,
 close it from a waiter goroutine, and drain; discovery stores each result into a
 pre-sized slice by index. `provisionNodes`, which provisions both the control
