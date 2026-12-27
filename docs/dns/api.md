@@ -126,7 +126,7 @@ Twenty-two DNS tool names exist for fourteen capabilities, in two families:
 | — | `dns_register` |
 
 **Both families are in the authorization map, under `dns:*` scopes.** The older
-family's permissions are listed in `pkg/api/mcp/authz.go` (`dns_add_record` →
+family's permissions are listed in `pkg/api/mcp/tool_permissions.go` (`dns_add_record` →
 `dns:write`, `dns_create_zone` → `dns:write`, `dns_delete_zone` →
 `dns:delete`, `dns_resolve` → `dns:read`, and four more).
 
@@ -238,7 +238,7 @@ start rather than answering requests badly.
 
 `Register` (`POST /api/v1/dns/register`, `DNSService.Register`) creates a zone
 after checking only that the name is not taken. Domain ownership verification is
-explicitly deferred in the code (`pkg/dns/service.go:493`, blocked on the IAM
+explicitly deferred in the code (`Service.register` in `pkg/dns/service.go`, blocked on the IAM
 domain-ownership model).
 
 **Before enabling `allow-external-registration`, read
@@ -338,8 +338,10 @@ A `Zone` is `id`, `name`, `ttl`, `description`, `internal` and `records`, a
 `RecordSet`: `soa` plus one list per type (`aRecords`, `aaaaRecords`,
 `cnameRecords`, `mxRecords`, `nsRecords`, `txtRecords`, `srvRecords`,
 `caaRecords`, `tlsaRecords`, `dnskeyRecords`, `dsRecords`, `rrsigRecords`,
-`nsecRecords`, `nsec3Records`, `nsec3paramRecords`). An unset message field
-(`records`, `soa`) is `null`. The zone carries no timestamps.
+`nsecRecords`, `nsec3Records`, `nsec3paramRecords`). `records` and `soa` are
+always present; a zone with no SOA has empty strings and zeros in `soa`. The
+three NSEC lists are always `[]`: the server does not fill them. The zone
+carries no timestamps.
 
 #### ListZones
 
@@ -367,7 +369,9 @@ GET /api/v1/dns/zones?internal=true&page=1&page_size=50
 `GET /api/v1/dns/zones/{zone}` returns `GetZoneResponse`, `{"zone": { ... }}`.
 
 `PUT /api/v1/dns/zones/{zone}` takes `UpdateZoneRequest`,
-`{"ttl": 7200, "description": "..."}`, and returns `{"status", "zone"}`.
+`{"ttl": 7200, "description": "..."}`, and returns `{"status", "zone"}`. A `ttl`
+of 0 or an empty `description` leaves the stored value as it is, so a
+description cannot be cleared.
 
 `DELETE /api/v1/dns/zones/{zone}` returns
 `{"status": {"success": true, "message": "zone deleted successfully"}}`.
@@ -441,6 +445,9 @@ nothing matches: `authoritative` is then `true` inside a managed zone and
 `POST /api/v1/dns/zones/{zone}/sign` signs the zone and returns
 `{"status", "zone"}`. `GET /api/v1/dns/zones/{zone}/dnssec` returns
 `{"status": {"enabled", "zoneSigned", "keys", "dsRecords", "algorithm", "keySize"}}`.
+`enabled` says whether DNSSEC is on in the configuration, and `zoneSigned`
+whether the zone holds a DNSKEY record. The server does not fill the top-level
+`algorithm` and `keySize`; read the algorithm from each entry of `keys`.
 
 ### Registration
 
@@ -467,7 +474,7 @@ status and `error` set to the message.
 | 401 | Not authenticated |
 | 403 | Caller lacks the `admin` role, or (daemon REST listener) is bound to a tenant other than the DNS backend's tenant; the request never reaches the DNS service, and with no backend tenant configured only an untenanted caller is served |
 | 404 | Unknown zone or record |
-| 409 | Registration of a zone name that is taken, or of a kind the configuration does not allow |
+| 409 | CreateZone or Register of a zone name that is taken, or a registration of a kind the configuration does not allow |
 | 500 | Store, signing or registration failure |
 | 503 | No DNS backend: the daemon has no `dns:` section. The body carries `reason` `SERVICE_NOT_CONFIGURED` and `service` `dns` |
 
@@ -698,7 +705,13 @@ register.
   `0x22` and `0x23` `name` is the record's FQDN: `zone` is required, but the
   record is looked up by `name` alone.
 - `0x2A` answers an empty `internal_domain` or `public_domain` when that
-  server is not configured (`dns.internal` / `dns.public` absent).
+  server is not configured (`dns.internal` / `dns.public` absent). Its
+  `allow_registration` is always `false`: the daemon does not fill it, so it
+  does not show the `allow-*registration` keys.
+- `0x2C` fills `zone_count` and `total_records` only. The other five counters
+  are always 0.
+- `0x23` returns A, AAAA, CNAME, MX, NS and TXT records. A stored record of
+  another type answers `StatusNotImplemented`.
 
 ### Status bytes
 
