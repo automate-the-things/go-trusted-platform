@@ -69,9 +69,19 @@ type failingGetApps struct {
 	err     error
 	listed  []iamsdk.Application
 	listErr error
+	// lists, when set, answers the n-th List call with lists[n] (the last
+	// one again after it), and calls counts the List and Get calls.
+	lists [][]iamsdk.Application
+	calls *failingGetAppsCalls
 }
 
+// failingGetAppsCalls counts the calls a failingGetApps answers.
+type failingGetAppsCalls struct{ list, get int }
+
 func (f failingGetApps) Get(context.Context, string, string) (*iamsdk.Application, error) {
+	if f.calls != nil {
+		f.calls.get++
+	}
 	return nil, f.err
 }
 
@@ -82,7 +92,18 @@ func (f failingGetApps) List(context.Context, string) (*iamsdk.ListAppsResponse,
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return &iamsdk.ListAppsResponse{Applications: f.listed, TotalCount: len(f.listed)}, nil
+	listed := f.listed
+	if len(f.lists) > 0 {
+		n := len(f.lists) - 1
+		if f.calls != nil && f.calls.list < n {
+			n = f.calls.list
+		}
+		listed = f.lists[n]
+	}
+	if f.calls != nil {
+		f.calls.list++
+	}
+	return &iamsdk.ListAppsResponse{Applications: listed, TotalCount: len(listed)}, nil
 }
 
 // appMissWith reports whether the adapter reads err on tenant-a's c1 as an
@@ -134,16 +155,45 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
 		return err
 	}
+	// Each miss case lists c1 on the first List, so Get runs and answers
+	// the miss, and the confirmation List omits c1: the answer comes from
+	// GetApp's reading of Get's miss, not from the first list.
+	heldThenGone := func(miss error) (error, *failingGetAppsCalls) {
+		calls := &failingGetAppsCalls{}
+		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
+			cov964Client: cov964NewClient(),
+			apps: failingGetApps{err: miss, calls: calls, lists: [][]iamsdk.Application{
+				{{ClientID: "c1", TenantID: "tenant-a"}},
+				{{ClientID: "c2", TenantID: "tenant-a"}},
+			}},
+		})
+		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
+		return err, calls
+	}
 	for name, miss := range map[string]error{
-		"sdk not found":      sdkerrors.NewNotFound("iam.app.get", "no such application"),
-		"grpc not found":     status.Error(codes.NotFound, "no such app"),
-		"store miss":         storeRecordMiss(),
-		"wrapped store miss": fmt.Errorf("replica sync: %w", storeRecordMiss()),
+		"sdk not found":  sdkerrors.NewNotFound("iam.app.get", "no such application"),
+		"grpc not found": status.Error(codes.NotFound, "no such app"),
 	} {
-		err := getApp(miss)
+		err, calls := heldThenGone(miss)
+		assert.Equal(t, 1, calls.get, name)
+		assert.Equal(t, 2, calls.list, name)
 		var appMiss ErrAppNotFound
 		require.ErrorAs(t, err, &appMiss, name)
 		assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, appMiss, name)
+	}
+	// The store's uncoded missing-record error on a held ID is never a 404
+	// (#3433): a second list that omits the ID answers the fixed
+	// errAppLookupIncomplete, never the store's error.
+	for name, miss := range map[string]error{
+		"store miss":         storeRecordMiss(),
+		"wrapped store miss": fmt.Errorf("replica sync: %w", storeRecordMiss()),
+	} {
+		err, calls := heldThenGone(miss)
+		assert.Equal(t, 1, calls.get, name)
+		assert.Equal(t, 2, calls.list, name)
+		var appMiss ErrAppNotFound
+		assert.False(t, errors.As(err, &appMiss), name)
+		assert.Equal(t, errAppLookupIncomplete{}, err, name)
 	}
 	for name, other := range map[string]error{
 		"store text":         errors.New(storeMissText),
