@@ -311,7 +311,7 @@ root dispersion (s)   0.001204811
 root delay (s)        0.004327118
 last sync             2030-01-15T09:12:40Z
 mode                  both
-reference             time.example.com
+reference             192.0.2.10
 sources               2/3 reachable
 anomaly               false
 ```
@@ -341,11 +341,14 @@ platformctl ntp sources
 ```
 
 ```
-ADDRESS               MODE    STATE        STRATUM  POLL  REACH  LAST RX  OFFSET
-time.example.com      server  selected     2        64s   255    21s      0.000114237
-pool.example.net      server  combined     2        64s   255    34s      0.000208441
-backup.example.org    server  unreachable  0        64s   0      0s       0.000000000
+ADDRESS        MODE    STATE        STRATUM  POLL  REACH  LAST RX  OFFSET
+192.0.2.10     server  selected     2        64s   255    21s      0.000114237
+198.51.100.20  server  combined     2        64s   255    34s      0.000208441
+203.0.113.30   server  unreachable  0        64s   0      0s       0.000000000
 ```
+
+Sources are listed by IP address, also when the configuration names a host. Run
+`chronyc -N sources` on the node to see the configured names.
 
 - **`STATE`** is chronyd's verdict on that source: `selected` (the one in use),
   `combined` (contributing), `excluded`, `unreachable`, `falseticker`,
