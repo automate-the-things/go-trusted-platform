@@ -1,6 +1,6 @@
 # Trusted Platform ISO
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Building the installer ISO with `platformctl iso create`; the full flag reference is [cli.md](cli.md) §3.
 
 The Trusted Platform ISO is built using the `platformctl iso` command, which provides a complete CLI for downloading, customizing, and building bootable Alpine Linux ISO images with platform-specific components.
@@ -58,7 +58,7 @@ platformctl iso create --secure-boot=false
 ### Secure Boot on the installer media
 
 **What is signed.** With `--secure-boot` and media signing, UEFI does not boot
-GRUB. The build turns the first entry of the ISO's `boot/grub/grub.cfg` (its
+GRUB. The build turns the entry the ISO's `boot/grub/grub.cfg` boots (its
 `linux` kernel and command line, and its `initrd` files, joined in order when
 there are several) into a unified kernel image. It signs that image with the
 staged DB key and installs it as `efi/boot/bootx64.efi` and as the copy inside
@@ -120,7 +120,7 @@ Selected flags; [cli.md](cli.md) §3.1 lists them all.
 | `--platform-config` | (none) | Path to platformd.yaml template (baked into ISO). When it and `--config-server` are both unset: `$PLATFORM_CONFIG_DIR/templates/single-node/default.yaml`; with `PLATFORM_CONFIG_DIR` unset, the in-tree public template `configs/platform/templates/single-node/default.yaml` |
 | `--overrides` | (none) | Path to override YAML (deep-merged onto `--platform-config` template before baking) |
 | `--config-server` | (none) | Base URL for dynamic config fetch at install time. Bakes `platform_config=<URL>` into kernel cmdline. See §Config Delivery Modes below |
-| `--secure-boot` | true | Enable Secure Boot support. SINGLE SOURCE OF TRUTH for the baked config: the customize step forces `secure-boot.enabled` in the baked platform config to match this flag (adding a media-staged DB signing reference when the config carries none — an existing `db` ref and `resign-mode`, e.g. remote/KMS signing, are preserved untouched), so the ISO can never generate-and-enroll keys while shipping an unsigned UKI, or the reverse. A baked `secure-boot.enforce: true` additionally makes the build fail-closed on enrollment material: the staged media must carry the PK/KEK enrollment certificates the installer will enroll (validated as X.509, named by the baked `pk`/`kek` media cert-uris or the `PK.crt`/`KEK.crt` convention) — the installer warns past their absence at install time, so the build is the only gate against an enforce-requested node without enforcement. The override pass also mirrors `SecureBootConfig.Validate` for enforcing configs — `pk`/`kek` `key-uri` present with a `kms://` or `file://` scheme — so a config the target would deterministically reject fails the build instead; staged enrollment certificates may be PEM or DER (the installer parses both). Staging always REPLACES the ISO's `secure-boot-keys` directory (a stale private key from a previous build can never survive a switch to remote signing; a `--keys-dir` overlapping the staging directory is rejected before anything is removed), a media-signing build validates the staged DB pair as usable signing material — parseable key + certificate with matching public keys (`authenticode.LoadSigningPair`, the same loader the installer uses), not merely present files — and a remote/KMS-signing build never runs local key generation — neither in staging nor in the `iso create` Step-3 orchestration, which classifies the platform config's db reference first (`SecureBootRemoteSigning`): no local private signing key is needed or produced. A media-signing build also **boots UEFI into a signed unified kernel image** built from the ISO's first GRUB entry and signed with the staged DB key, so firmware already enforcing Secure Boot loads the installer (instead of refusing it with `Access Denied`) and verifies its kernel, initrd and command line — see *Secure Boot on the installer media* above |
+| `--secure-boot` | true | Enable Secure Boot support. SINGLE SOURCE OF TRUTH for the baked config: the customize step forces `secure-boot.enabled` in the baked platform config to match this flag (adding a media-staged DB signing reference when the config carries none — an existing `db` ref and `resign-mode`, e.g. remote/KMS signing, are preserved untouched), so the ISO can never generate-and-enroll keys while shipping an unsigned UKI, or the reverse. A baked `secure-boot.enforce: true` additionally makes the build fail-closed on enrollment material: the staged media must carry the PK/KEK enrollment certificates the installer will enroll (validated as X.509, named by the baked `pk`/`kek` media cert-uris or the `PK.crt`/`KEK.crt` convention) — the installer warns past their absence at install time, so the build is the only gate against an enforce-requested node without enforcement. The override pass also mirrors `SecureBootConfig.Validate` for enforcing configs — `pk`/`kek` `key-uri` present with a `kms://` or `file://` scheme — so a config the target would deterministically reject fails the build instead; staged enrollment certificates may be PEM or DER (the installer parses both). Staging always REPLACES the ISO's `secure-boot-keys` directory (a stale private key from a previous build can never survive a switch to remote signing; a `--keys-dir` overlapping the staging directory is rejected before anything is removed), a media-signing build validates the staged DB pair as usable signing material — parseable key + certificate with matching public keys (`authenticode.LoadSigningPair`, the same loader the installer uses), not merely present files — and a remote/KMS-signing build never runs local key generation — neither in staging nor in the `iso create` Step-3 orchestration, which classifies the platform config's db reference first (`SecureBootRemoteSigning`): no local private signing key is needed or produced. A media-signing build also **boots UEFI into a signed unified kernel image** built from the entry the ISO's GRUB menu boots and signed with the staged DB key, so firmware already enforcing Secure Boot loads the installer (instead of refusing it with `Access Denied`) and verifies its kernel, initrd and command line — see *Secure Boot on the installer media* above |
 | `--tpm-unseal` | true | Enable TPM auto-unseal |
 | `--luks` | true | Enable LUKS encryption |
 | `--fips` | false | Enable FIPS mode |
@@ -134,7 +134,7 @@ Selected flags; [cli.md](cli.md) §3.1 lists them all.
 | `--force` | false | Force rebuild even if files exist |
 | `--debug` | false | Enable debug output |
 
-The output filename defaults to: `trusted-alpine-<version>-<arch>.iso` (or with `-fips` suffix if FIPS is enabled).
+The output filename defaults to `trusted-alpine-<version>-<arch>.iso`, or `trusted-alpine-<version>-<arch>-fips.iso` with `--fips`. `<version>` is the platform version, not Alpine's: `--platform-version`, else the `VERSION` file in the current directory, else `dev`.
 
 
 ## Individual Commands
@@ -195,6 +195,9 @@ platformctl iso build --iso-dir work/iso --output platform.iso
 # Build with custom volume label
 platformctl iso build --iso-dir work/iso --output platform.iso --label MY_PLATFORM
 ```
+
+The command also writes the ISO's SHA-256 to `<output>.sha256`;
+`--checksum=false` leaves that file out.
 
 The ISO boots through UEFI only (the El Torito `boot/grub/efi.img`); there
 is no legacy BIOS path. It is a GPT hybrid (`-isohybrid-gpt-basdat`), so the
