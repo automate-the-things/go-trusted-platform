@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/health"
@@ -395,11 +396,12 @@ func (s *Service) GetVersion(ctx context.Context, req *platformv1.GetVersionRequ
 	s.mu.RUnlock()
 
 	return &platformv1.GetVersionResponse{
-		Version:    appVersion.Version,
-		BuildTime:  appVersion.BuildDate,
-		GitCommit:  appVersion.GitHash,
-		GoVersion:  runtime.Version(),
-		Components: components,
+		Version:     appVersion.Version,
+		BuildTime:   appVersion.BuildDate,
+		GitCommit:   appVersion.GitHash,
+		GoVersion:   runtime.Version(),
+		Components:  components,
+		WireVersion: wireversion.WireVersion,
 	}, nil
 }
 
