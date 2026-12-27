@@ -397,6 +397,72 @@ test.describe('EAB credentials', () => {
     await expect(adminPage.getByText('bm90LWEtcmVhbC1rZXk')).toHaveCount(0);
   });
 
+  test('validate says a fresh credential is valid with the HMAC key Create showed once', async ({
+    adminPage,
+    sdk,
+    tenant,
+  }) => {
+    const sent = eabRequests(adminPage);
+    await adminPage.goto('/ca/eab');
+
+    const open = adminPage.getByRole('button', { name: 'Create', exact: true });
+    if (!(await assertGate(sdk, open, CREATE_OP))) {
+      await assertWithheld(adminPage, open, sent, 'POST /api/v1/eab/credentials');
+      return;
+    }
+    await open.click();
+    await adminPage.getByLabel('Profile ID').fill('1');
+    await adminPage.getByLabel('Tenant ID (optional)', { exact: true }).fill(tenant.id);
+    await adminPage.getByLabel('Expires in (seconds)').fill('3600');
+    const answered = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials$/);
+    await adminPage.getByRole('button', { name: 'Create credential' }).click();
+    const resp = await answered;
+    expect(resp.ok(), `CreateCredential answers ok: ${await refusalText(resp)}`).toBe(true);
+    const created = unwrapPayload<{ credential?: { id: number; keyId: string; hmacKey?: string } }>(
+      await resp.json(),
+    );
+    const id = created.credential?.id ?? 0;
+    const keyId = created.credential?.keyId ?? '';
+    const hmacKey = created.credential?.hmacKey ?? '';
+    expect(hmacKey, 'CreateCredential answers the HMAC key once').not.toBe('');
+    await expect(adminPage.getByTestId('eab-hmac-key')).toHaveText(hmacKey);
+    await adminPage.getByRole('button', { name: 'Done' }).click();
+    await expect(adminPage.getByTestId('eab-hmac-key')).toHaveCount(0);
+
+    const form = adminPage.getByTestId('eab-validate');
+    await form.getByLabel('Key ID').fill(keyId);
+    await form.getByLabel('HMAC key').fill(hmacKey);
+    const validate = adminPage.getByRole('button', { name: 'Validate', exact: true });
+    if (await assertGate(sdk, validate, VALIDATE_OP)) {
+      const checked = apiResponse(adminPage, 'POST', /^\/api\/v1\/eab\/credentials\/validate$/);
+      await validate.click();
+      const checkedResp = await checked;
+      expect(checkedResp.ok(), `ValidateCredential answers ok: ${await refusalText(checkedResp)}`).toBe(true);
+      const body = unwrapPayload<{ valid?: boolean; errorMessage?: string }>(await checkedResp.json());
+      expect(body.valid, `the fresh credential is valid: ${body.errorMessage ?? ''}`).toBe(true);
+      await expect(adminPage.getByTestId('eab-validate-result')).toHaveText('Valid');
+      // The key stays in the password field; the page never prints it.
+      await expect(adminPage.getByText(hmacKey)).toHaveCount(0);
+
+      // Validating does not use the credential up: the server still has it ACTIVE.
+      const after = await sdk.eab.get(id);
+      expect(after.success, 'GetCredential reads the validated credential back').toBe(true);
+      expect(String((after.data?.credential as { status?: unknown } | undefined)?.status ?? '')).toMatch(/ACTIVE$/);
+    } else {
+      await assertWithheld(adminPage, validate, sent, 'POST /api/v1/eab/credentials/validate');
+    }
+
+    // Leave nothing behind when Delete is offered.
+    const del = adminPage.getByRole('button', { name: `Delete ${keyId}` });
+    if (await assertGate(sdk, del, DELETE_OP)) {
+      adminPage.on('dialog', (d) => void d.accept());
+      const deleted = apiResponse(adminPage, 'DELETE', new RegExp(`^/api/v1/eab/credentials/${id}$`));
+      await del.click();
+      const deleteResp = await deleted;
+      expect(deleteResp.ok(), `DeleteCredential answers ok: ${await refusalText(deleteResp)}`).toBe(true);
+    }
+  });
+
   test('cleanup of expired credentials is gated, and shows the count the server answered', async ({
     adminPage,
     sdk,
