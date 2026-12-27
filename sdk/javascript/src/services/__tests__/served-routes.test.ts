@@ -105,6 +105,35 @@ function evalPart(e: ts.Expression, scope: Scope): string[] {
   }
 }
 
+function stripParentheses(e: ts.Expression): ts.Expression {
+  return ts.isParenthesizedExpression(e) ? stripParentheses(e.expression) : e;
+}
+
+/**
+ * The parts of the array that `array.join(...)` is called on, one entry for
+ * each element. The array is written in place or held in a local const, and is
+ * an array literal or a `.map(...)` of one; a mapped element is a hole, because
+ * the callback changes its value. Undefined for any other expression.
+ */
+function joinedParts(array: ts.Expression, scope: Scope): string[][] | undefined {
+  let value = stripParentheses(array);
+  if (ts.isIdentifier(value) && scope.fn) {
+    const name = value.text;
+    const local = find(scope.fn, ts.isVariableDeclaration).find(
+      (d) => d.name.getText() === name && (ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) !== 0
+    );
+    if (!local?.initializer) {return undefined;}
+    value = stripParentheses(local.initializer);
+  }
+  let mapped = false;
+  if (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) && value.expression.name.text === 'map') {
+    mapped = true;
+    value = stripParentheses(value.expression.expression);
+  }
+  if (!ts.isArrayLiteralExpression(value) || value.elements.some(ts.isSpreadElement)) {return undefined;}
+  return value.elements.map((element) => (mapped ? [HOLE] : evalPart(element, scope)));
+}
+
 function evalPath(e: ts.Expression, scope: Scope): string[] {
   if (ts.isStringLiteralLike(e)) {return [e.text];}
   if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e)) {return evalPath(e.expression, scope);}
@@ -135,6 +164,12 @@ function evalPath(e: ts.Expression, scope: Scope): string[] {
       for (const file of [scope.file, ...files]) {
         const fn = file.statements.filter(ts.isFunctionDeclaration).find((f) => f.name?.text === callee.text);
         if (fn) {return evalCall(fn, e.arguments, scope, file);}
+      }
+    }
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'join' && e.arguments.length === 1 && first && ts.isStringLiteralLike(first)) {
+      const parts = joinedParts(callee.expression, scope);
+      if (parts) {
+        return parts.reduce((acc, part, i) => join(i === 0 ? acc : join(acc, [first.text]), part), ['']);
       }
     }
   }
@@ -207,6 +242,13 @@ describe('the SDK calls served routes', () => {
     expect(isServed('PUT /v1/kms/keys/{}/status')).toBe(true);
     expect(isServed('PATCH /v1/kms/keys/{}/status')).toBe(false);
     expect(isServed('GET /v1/ca/crl/download')).toBe(false);
+  });
+
+  it('resolves a path joined from an array to one segment for each element', () => {
+    const vip = '/v1/sdn/gateway/lb/vips/{}/{}/{}';
+    expect(calls.get(`gateway-service.ts getVIP: GET ${vip}`)).toBe(`GET ${vip}`);
+    expect(calls.get(`gateway-service.ts removeVIP: DELETE ${vip}`)).toBe(`DELETE ${vip}`);
+    expect(calls.get(`gateway-service.ts setVIPBackends: PUT ${vip}/backends`)).toBe(`PUT ${vip}/backends`);
   });
 
   it('makes no unserved call beyond the known list, which holds no stale entry', () => {
