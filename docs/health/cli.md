@@ -1,6 +1,6 @@
 # Component Health — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl health` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl health` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -99,7 +99,8 @@ content (stratum, certificate expiry, listen address, connection counts), is
 `0` on success. Non-zero when the RPC fails or the output format is invalid,
 with the structured error rendered by the `platformctl` error path. There is no
 exit-code encoding of the health verdict: **`platformctl health` exits 0 on an
-unhealthy platform.** Script against `--output json` and the `status` field, not
+unhealthy platform**, on every transport: over REST the probe answers HTTP 503 with
+the verdict in the body, and the command prints that verdict. Script against `--output json` and the `status` field, not
 against `$?`.
 
 ## 5. Examples
@@ -130,6 +131,6 @@ test "$(platformctl --output json health | jq -r .status)" = "HEALTHY"
 |---|---|
 | A single named component | No CLI verb. Embedded Go (`Daemon.HealthCheckComponent`) only — [api.md](api.md) §3 |
 | `ComponentHealth.Details` | No transport carries it — [api.md](api.md) §5 |
-| Liveness / readiness probes | REST `GET /health/live` / `/health/ready`, gRPC `PlatformDaemon/Liveness` / `Readiness`, QUIC `OpLiveness` / `OpReadiness`, MCP `platform_liveness` / `platform_readiness` |
+| Liveness / readiness probes | REST `GET /health/live` / `/health/ready` (with a login, also `GET /api/v1/platform/liveness` / `readiness`), gRPC `PlatformDaemon/Liveness` / `Readiness`, QUIC `OpLiveness` / `OpReadiness`, MCP `platform_liveness` / `platform_readiness` |
 | Registering or removing a checker | Embedded Go only (`Daemon.RegisterHealthChecker`) |
 | Listing registered checker names | No verb of its own; `platformctl health --detailed` names every component. Embedded Go: `Registry.List` |
