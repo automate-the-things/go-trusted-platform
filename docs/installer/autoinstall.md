@@ -1,6 +1,6 @@
 # Autoinstall Script Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The embedded `autoinstall.sh`: config and hostname resolution, log upload and failure handling.
 
 Reference for `autoinstall.sh` — the shell script that runs inside the
@@ -16,7 +16,7 @@ script, change that function.
 
 For the bootstrap-level context in which autoinstall runs, see
 `docs/architecture/bootstrap-flow.md` and
-`docs/bootstrap/architecture.md` (Phase 3 · Control plane).
+`docs/bootstrap/architecture.md` (Data flow — day zero through first boot).
 
 ---
 
@@ -24,15 +24,19 @@ For the bootstrap-level context in which autoinstall runs, see
 
 In order of execution:
 
-1. Resolve device config (priority chain — §2)
-2. Resolve hostname (priority chain — §3)
+1. Bring up the network, mount the install CD and install the Alpine packages
+   the installer needs. On a network boot (`platform_bin_url`) the script
+   downloads the CD's payload instead
+2. Resolve device config (priority chain — §2)
 3. Pick the target: `/dev/nbd0` on a `diskless-nbd` node
    (`nbd_install_target`; no local disk is scanned), otherwise the
    `disk.device` of the resolved config, and only when that is empty the
-   first non-removable, writable disk of at least 8 GB.
+   first of `/dev/sda`, `/dev/sdb`, `/dev/sdc`, `/dev/nvme0n1` and `/dev/vda`
+   that is not removable, is writable and holds at least 8 GB.
    `platformctl install configured-disk` reads the config, with the loader
    `install system` uses
-4. Run `platformctl install system`, which:
+4. Resolve hostname (priority chain — §3)
+5. Run `platformctl install system`, which:
    - partitions the target disk (GPT, EFI + LUKS-wrapped root);
    - formats the filesystems (FAT32 EFI, ext4 root on LVM inside LUKS);
    - installs the UKI and tools;
@@ -40,8 +44,10 @@ In order of execution:
      first-boot sealing (§7);
    - creates a UEFI boot entry, keeping the fallback bootloader path
      if that fails.
-5. Upload install.log to the deployer (§5)
-6. Run the `after-install` action — `poweroff` by default, or `reboot`
+6. Add the deployer's CA bundle to the installed system's trust store, when
+   `http://<sink>/config/mac/<mac>/ca-bundle.pem` serves one
+7. Upload install.log to the deployer (§5)
+8. Run the `after-install` action — `poweroff` by default, or `reboot`
 
 ---
 
@@ -121,9 +127,12 @@ port 8080 on the DHCP server, else on the default gateway.
 
 PRIO 1 reads the first of these that exists: `/etc/platformd/install.yaml`,
 `/etc/platformd/config.yaml`, `/media/cdrom/configs/installer.yaml`,
-`/mnt/cdrom/configs/installer.yaml`. It does not read the config fetched in §2.
-If the chain ends in a live-environment name such as `localhost` or `alpine`,
-the node is named `trusted-platform`.
+`/mnt/cdrom/configs/installer.yaml`. On a network boot
+the third file is the config fetched in §2, because `stage_node_config` put it
+there; on a real CD it is the baked config, and the fetched one is not read.
+The name is lowercased, and a character other than a letter, a digit, a dot or a
+hyphen becomes a hyphen. If the chain ends in nothing, or in a live-environment
+name such as `localhost` or `alpine`, the node is named `trusted-platform`.
 
 Implementation: `resolve_platform_hostname()`, embedded shell in
 `pkg/iso/customize.go`.
@@ -141,6 +150,7 @@ by `autoinstall.sh`:
 | `platform_hostname=<name>` | Hostname override (PRIO 0 of hostname chain) |
 | `platform_debug_sink=<host:port>` | Deployer HTTP sink for install-log + /config/mac fetches |
 | `platform_apk_mirror=<url>` | Package mirror, passed to the installer as `--mirror` |
+| `platform_bin_url=<url>` | Media set of a network boot: the script downloads `payload.list` and every file it names, and checks each SHA-256 digest |
 | `platform_debug=1` | Selects the debug install settings |
 
 `pkg/iso` also bakes `bootstrap_strategy`, `bootstrap_dns`,
@@ -243,6 +253,8 @@ example `efi_size`. `install system` does not read that spelling.
 
 | Stage | Failure | Autoinstall behavior |
 |-------|---------|----------------------|
+| Packages | A package the installer needs cannot be installed | `error`: stops before the installer runs |
+| Payload | On a network boot, a payload file is missing or does not match its digest | `error`: stops before the installer runs |
 | Config resolve | No source has a config | Logs "No installer configuration found, using defaults" and installs with the built-in defaults |
 | Target | The resolved config cannot be read or is not a valid configuration | `error`: stops before the installer runs; no disk is scanned |
 | Target | The configured `disk.device` is not a block device | `error`: stops before the installer runs; no other disk is chosen |
@@ -293,7 +305,7 @@ generic hardware to watch over BMC serial-over-LAN.
 ## 10. See Also
 
 - `docs/architecture/bootstrap-flow.md` — overall bootstrap architecture
-- `docs/bootstrap/architecture.md` (Phase 3 · Control plane) — orchestrator side of config delivery
+- `docs/bootstrap/architecture.md` (Data flow — day zero through first boot) — orchestrator side of config delivery
 - `docs/installer/architecture.md` §5 (Phase B) — post-reboot boot path
 - `docs/installer/iso-building.md` — how the ISO was built
 - `docs/reference/kernel-cmdline.md` — all recognized cmdline params
