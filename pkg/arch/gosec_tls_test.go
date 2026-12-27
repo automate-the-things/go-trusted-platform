@@ -55,7 +55,7 @@ func unexplainedTLSLines(source string) []string {
 	for i, line := range strings.Split(source, "\n") {
 		trimmed := strings.TrimSpace(line)
 		annotation := nosecRe.FindStringSubmatch(line)
-		namesTLS := annotation != nil && strings.Contains(annotation[1], "G402")
+		namesTLS := len(annotation) > 1 && strings.Contains(annotation[1], "G402")
 		skips := !strings.HasPrefix(trimmed, "//") && skipVerifyRe.MatchString(line)
 		if (skips && !namesTLS) || (namesTLS && !nosecReasonRe.MatchString(annotation[1])) {
 			findings = append(findings, fmt.Sprintf("%d: %s", i+1, trimmed))
