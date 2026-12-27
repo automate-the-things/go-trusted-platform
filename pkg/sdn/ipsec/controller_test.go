@@ -1332,6 +1332,9 @@ func TestController_LeavesTheOtherProfileAlone(t *testing.T) {
 			if got := charon.loaded(); !slices.Equal(got, tt.attached) {
 				t.Fatalf("charon holds %v after the attach, want %v", got, tt.attached)
 			}
+			if got := ctl.Status().Unsynced; len(got) != 0 {
+				t.Fatalf("the attach left %v unsynced, want no work on the other profile's connections", got)
+			}
 			if !slices.Equal(charon.killed, tt.killed[:1]) {
 				t.Fatalf("the attach terminated %v, want %v", charon.killed, tt.killed[:1])
 			}
