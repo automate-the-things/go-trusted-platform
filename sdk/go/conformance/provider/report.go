@@ -31,29 +31,29 @@ const (
 
 // Result is the result of one check on one transport.
 type Result struct {
-	Check       string `json:"check"`
-	Description string `json:"description"`
-	Transport   string `json:"transport"`
-	Status      Status `json:"status"`
+	Check       string `json:"check" yaml:"check"`
+	Description string `json:"description" yaml:"description"`
+	Transport   string `json:"transport" yaml:"transport"`
+	Status      Status `json:"status" yaml:"status"`
 
 	// Reason says why the check failed or was skipped. For a check that passed
 	// it says what the node answered, when that needs a word, and may be empty.
-	Reason string `json:"reason"`
+	Reason string `json:"reason" yaml:"reason"`
 }
 
-// Report is the result of a run. Its JSON field names are part of the public
-// contract.
+// Report is the result of a run. Its JSON and YAML field names are part of
+// the public contract.
 type Report struct {
 	// Passed is true when at least one check passed and none failed.
-	Passed bool `json:"passed"`
+	Passed bool `json:"passed" yaml:"passed"`
 
-	PassedChecks int `json:"passed_checks"`
-	Failed       int `json:"failed_checks"`
-	Skipped      int `json:"skipped_checks"`
+	PassedChecks int `json:"passed_checks" yaml:"passed_checks"`
+	Failed       int `json:"failed_checks" yaml:"failed_checks"`
+	Skipped      int `json:"skipped_checks" yaml:"skipped_checks"`
 
 	// Results has one entry for each check on each transport, in the order in
 	// which they ran.
-	Results []Result `json:"results"`
+	Results []Result `json:"results" yaml:"results"`
 }
 
 // newReport returns a report without results. Results is not nil, so that its
