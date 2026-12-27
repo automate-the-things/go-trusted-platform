@@ -1169,9 +1169,9 @@ entrypoint consumes `BOOTSTRAP_INTERFACE`, `BOOTSTRAP_SERVER_IP`,
 `BOOTSTRAP_DHCP_START`, `BOOTSTRAP_DHCP_END`, `BOOTSTRAP_GATEWAY`,
 `BOOTSTRAP_NO_ROUTER`, `BOOTSTRAP_DNS`, `BOOTSTRAP_APK_MIRROR`, the optional
 `BOOTSTRAP_BIND_HOST`, and — for a netboot media build — `BOOTSTRAP_TFTP_DIR`,
-`BOOTSTRAP_ARM64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
+`BOOTSTRAP_ARM64_IPXE`, `BOOTSTRAP_X86_64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
 block. `BOOTSTRAP_ALPINE_VERSION` (default `3.22.2`) has no `bootstrap.yaml` key. The image's `pxeboot-env.sh`, sourced by the entrypoint, applies the
-defaults and assembles the gateway and the optional four into one
+defaults and assembles the gateway and the optional five into one
 `BOOTSTRAP_PXEBOOT_ARGS`, since an unset supervisord `%(ENV_*)s` would leave a
 bare flag; under `BOOTSTRAP_NO_ROUTER=true` it passes no `--dhcp-gateway`, and
 pxeboot then sends no router option. The NBD export server's `BOOTSTRAP_NBD_*` variables join
