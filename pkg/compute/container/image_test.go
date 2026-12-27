@@ -735,7 +735,7 @@ func TestParseRegistry(t *testing.T) {
 		{"quay.io/prometheus/node-exporter:latest", "quay.io"},
 		{"localhost:5000/myimage:tag", "localhost:5000"},
 		{"registry.example.com/image:tag", "registry.example.com"},
-		{"192.168.1.1:5000/image", "192.168.1.1:5000"},
+		{"192.0.2.1:5000/image", "192.0.2.1:5000"},
 		{"alpine@sha256:abc123", "docker.io"},
 	}
 

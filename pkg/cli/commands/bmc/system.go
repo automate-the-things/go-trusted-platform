@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
@@ -35,7 +36,7 @@ func newSystemInfoCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Query system information from a server's Baseboard Management Controller.
 
 Returns manufacturer, model, serial number, BIOS version, BMC version,
-power state, and overall health status.
+and power state.
 
 Examples:
   platformctl bmc system-info \
@@ -77,9 +78,18 @@ func runSystemInfo(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 
 	url := buildURL(flags.serverURL, flags.profileID, "system-info")
 
-	var resp systemInfoResponse
-	if err := doGet(ctx, client, url, &resp); err != nil {
+	var info bmc.SystemInfo
+	if err := doGet(ctx, client, url, &info); err != nil {
 		return err
+	}
+	resp := systemInfoResponse{
+		ProfileID:    flags.profileID,
+		Manufacturer: info.Manufacturer,
+		Model:        info.Product,
+		SerialNumber: info.SerialNumber,
+		BIOSVersion:  info.BIOSVersion,
+		BMCVersion:   info.FirmwareVersion,
+		PowerState:   string(info.PowerState),
 	}
 
 	commonFlags := getFlags()
@@ -94,6 +104,5 @@ func runSystemInfo(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	fmt.Fprintf(os.Stdout, "BIOS Version:  %s\n", resp.BIOSVersion)
 	fmt.Fprintf(os.Stdout, "BMC Version:   %s\n", resp.BMCVersion)
 	fmt.Fprintf(os.Stdout, "Power State:   %s\n", resp.PowerState)
-	fmt.Fprintf(os.Stdout, "Health:        %s\n", resp.Health)
 	return nil
 }

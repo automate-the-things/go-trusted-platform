@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 )
 
 // bmcBasePath is the base path for BMC API endpoints.
@@ -54,7 +56,8 @@ type webServiceEnvelope struct {
 // for verifying the platformd TLS certificate; otherwise the system trust
 // store is used. A client certificate (via --client-cert/--client-key or
 // $PLATFORM_CLIENT_CERT/$PLATFORM_CLIENT_KEY) is presented for mutual TLS when
-// platformd requires one. InsecureSkipVerify is never set.
+// platformd requires one. InsecureSkipVerify is never set, and the client
+// offers TLS 1.3 only.
 func newBMCHTTPClient(flags *bmcFlags) (*http.Client, error) {
 	var tlsConfig *tls.Config
 
@@ -71,7 +74,7 @@ func newBMCHTTPClient(flags *bmcFlags) (*http.Client, error) {
 		if !pool.AppendCertsFromPEM(pem) {
 			return nil, ErrCABundleLoadFailed{Path: caPath}
 		}
-		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, RootCAs: pool}
 	}
 
 	// Present a client certificate for mutual TLS when configured. platformd
@@ -90,17 +93,20 @@ func newBMCHTTPClient(flags *bmcFlags) (*http.Client, error) {
 			return nil, ErrClientCertLoadFailed{CertPath: clientCert, KeyPath: clientKey, Cause: certErr}
 		}
 		if tlsConfig == nil {
-			tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+			tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13}
 		}
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 
+	// Every HTTPS connection offers TLS 1.3 only; a peer without it fails
+	// the request with bmc.ErrTLS13Required.
+	transport := bmc.NewTLS13Transport(tlsConfig)
 	if tlsConfig == nil {
-		return &http.Client{}, nil
+		// No CA bundle and no client certificate: the system trust store,
+		// and the proxy settings of the environment, as before.
+		transport.Proxy = http.ProxyFromEnvironment
 	}
-	return &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsConfig},
-	}, nil
+	return &http.Client{Transport: transport}, nil
 }
 
 // validateBMCFlags validates that all required BMC flags are set.

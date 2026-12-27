@@ -160,6 +160,16 @@ func (e ErrInsecureDialer) Error() string {
 	return "attestation reporting: refusing to dial " + e.Endpoint + " with certificate verification disabled"
 }
 
+// ErrWeakTLSDialer reports a TLS configuration that would accept a version
+// below TLS 1.3 for a link between the platform's own parts.
+type ErrWeakTLSDialer struct {
+	Endpoint string
+}
+
+func (e ErrWeakTLSDialer) Error() string {
+	return "attestation reporting: refusing to dial " + e.Endpoint + " with a TLS version below 1.3"
+}
+
 // ErrChannelBinding reports a node connection that cannot yield a channel
 // binding (TLS 1.2 without the extended master secret). The collector refuses
 // to fall back to an unbound nonce: a quote it cannot tie to the session is
@@ -241,11 +251,16 @@ func itoa(n int) string {
 
 // ErrClockStateUnavailable reports that no candidate endpoint answered with
 // the device's clock state. The collector records the state as unknown; it
-// never records it as unsynced.
+// never records it as unsynced. Causes holds each endpoint's error, so a
+// caller can still tell a refused dialer (ErrWeakTLSDialer) from a node that
+// could not be reached.
 type ErrClockStateUnavailable struct {
 	DeviceID string
 	Attempts []string
+	Causes   []error
 }
+
+func (e ErrClockStateUnavailable) Unwrap() []error { return e.Causes }
 
 func (e ErrClockStateUnavailable) Error() string {
 	msg := "attestation reporting: no endpoint of device " + e.DeviceID + " reported clock state"

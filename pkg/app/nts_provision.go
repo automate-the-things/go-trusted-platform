@@ -32,6 +32,7 @@ import (
 	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
@@ -373,16 +374,20 @@ func ntsServedCertificate(ctx context.Context, addr string) (*x509.Certificate, 
 	dialer := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 5 * time.Second},
 		Config: &tls.Config{
+			// TLS 1.3 only: a time server without it is refused with
+			// bmc.ErrTLS13Required.
+			MinVersion: tls.VersionTLS13,
+			MaxVersion: tls.VersionTLS13,
 			// Inspection only: the sweep decides trust from the parsed
 			// certificate itself and no data is exchanged on this
 			// connection, so there is nothing for verification to protect.
-			InsecureSkipVerify: true, // #nosec G402
+			InsecureSkipVerify: true, // #nosec G402 -- certificate capture only: no application data is sent, and the sweep judges the captured certificate itself
 			NextProtos:         []string{ntsKEALPN},
 		},
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, &ErrNTSProvision{Stage: "read served certificate", Cause: err}
+		return nil, &ErrNTSProvision{Stage: "read served certificate", Cause: bmc.TLS13Refusal(addr, err)}
 	}
 	defer conn.Close()
 	certs := conn.(*tls.Conn).ConnectionState().PeerCertificates

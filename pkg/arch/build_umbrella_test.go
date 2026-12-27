@@ -154,3 +154,51 @@ func TestBuildUmbrellaCloudProviders(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildTagsStorageBackends drives each storage toggle alone: it adds its
+// own tag and objstore, and with every backend off neither is there.
+// WITH_OBJSTORE_MINIO is gone (company ruling 2209), so setting it adds no
+// tag and does not turn objstore on.
+func TestBuildTagsStorageBackends(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make is not on PATH")
+	}
+
+	backends := []struct{ toggle, tag string }{
+		{"WITH_OBJSTORE_LOCAL", "local"},
+		{"WITH_OBJSTORE_S3", "awss3"},
+		{"WITH_OBJSTORE_GCS", "gcpstorage"},
+		{"WITH_OBJSTORE_AZURE", "azureblob"},
+	}
+	// only returns the storage variables with on set to 1 and the rest to 0.
+	only := func(on string) []string {
+		vars := make([]string, 0, len(backends)+1)
+		for _, b := range backends {
+			value := "0"
+			if b.toggle == on {
+				value = "1"
+			}
+			vars = append(vars, b.toggle+"="+value)
+		}
+		return vars
+	}
+
+	allOff := printBuildTags(t, only("")...)
+	require.Contains(t, allOff, "iam", "the tag list was printed")
+	require.NotContains(t, allOff, "objstore", "no storage backend is on")
+	for _, b := range backends {
+		require.NotContains(t, allOff, b.tag)
+	}
+	require.Equal(t, allOff, printBuildTags(t, "WITH_OBJSTORE_LOCAL=0"), "the other backends default to off")
+
+	for _, b := range backends {
+		t.Run(b.toggle, func(t *testing.T) {
+			got := printBuildTags(t, only(b.toggle)...)
+			require.ElementsMatch(t, append(slices.Clone(allOff), b.tag, "objstore"), got)
+		})
+	}
+
+	t.Run("WITH_OBJSTORE_MINIO selects nothing", func(t *testing.T) {
+		require.Equal(t, allOff, printBuildTags(t, append(only(""), "WITH_OBJSTORE_MINIO=1")...))
+	})
+}

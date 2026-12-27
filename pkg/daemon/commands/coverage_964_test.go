@@ -104,7 +104,7 @@ func TestCollectorTLSDialer_BuildsTheClientConfig(t *testing.T) {
 	cfg, err := dial(context.Background(), reporting.Endpoint{Address: "192.0.2.5:9443", ServerName: "host-05.example.internal"})
 	require.NoError(t, err)
 	assert.Equal(t, "host-05.example.internal", cfg.ServerName)
-	assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion)
+	assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
 	assert.NotNil(t, cfg.RootCAs, "the node certificate must be verified against the platform anchor")
 	require.Len(t, cfg.Certificates, 1)
 }
@@ -193,9 +193,8 @@ func TestBuildChallengeMap_FollowsTheConfiguredChallenges(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, unregistered, err := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
+			got, err := buildChallengeMap(tc.in, nil, v1.ACMEDeviceAttestConfig{})
 			require.NoError(t, err)
-			assert.Empty(t, unregistered)
 			keys := make([]string, 0, len(got))
 			for k, verify := range got {
 				assert.NotNil(t, verify, k)

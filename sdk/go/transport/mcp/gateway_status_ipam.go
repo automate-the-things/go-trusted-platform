@@ -324,6 +324,7 @@ type ipAllocationWire struct {
 	Hostname    string    `json:"hostname"`
 	AllocatedAt time.Time `json:"allocated_at"`
 	ExpiresAt   time.Time `json:"expires_at"`
+	Status      string    `json:"status"`
 }
 
 func (w *ipAllocationWire) toPb() *platformv1.IPAllocation {
@@ -334,6 +335,7 @@ func (w *ipAllocationWire) toPb() *platformv1.IPAllocation {
 		Hostname:    w.Hostname,
 		AllocatedAt: timestampOrNil(w.AllocatedAt),
 		ExpiresAt:   timestampOrNil(w.ExpiresAt),
+		Status:      w.Status,
 	}
 }
 

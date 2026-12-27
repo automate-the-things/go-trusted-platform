@@ -43,18 +43,18 @@ const (
 	// Network configuration - Provisioning VLAN
 	ProvisioningVLAN     = 100
 	ProvisioningBridge   = "br-prov"
-	ProvisioningSubnet   = "10.100.0.0/24"
-	ProvisioningGateway  = "10.100.0.1"
-	ProvisioningServerIP = "10.100.0.10"
-	ProvisioningDNSIP    = "10.100.0.10"
+	ProvisioningSubnet   = "198.18.100.0/24"
+	ProvisioningGateway  = "198.18.100.1"
+	ProvisioningServerIP = "198.18.100.10"
+	ProvisioningDNSIP    = "198.18.100.10"
 
 	// Network configuration - Production VLAN
 	ProductionVLAN     = 200
 	ProductionBridge   = "br-prod"
-	ProductionSubnet   = "10.200.0.0/24"
-	ProductionGateway  = "10.200.0.1"
-	ProductionServerIP = "10.200.0.10"
-	ProductionDNSIP    = "10.200.0.10"
+	ProductionSubnet   = "198.18.200.0/24"
+	ProductionGateway  = "198.18.200.1"
+	ProductionServerIP = "198.18.200.10"
+	ProductionDNSIP    = "198.18.200.10"
 
 	// Service ports
 	ACMEServerPort = 8443

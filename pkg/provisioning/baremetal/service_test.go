@@ -151,7 +151,7 @@ func testConfig() *Config {
 func testProfiles() *mockProfiles {
 	return &mockProfiles{
 		configs: map[uint64]*bmc.Config{
-			1: {Address: "10.0.0.1", Port: 623, Protocol: bmc.ProtocolIPMI},
+			1: {Address: "192.0.2.1", Port: 623, Protocol: bmc.ProtocolIPMI},
 		},
 	}
 }

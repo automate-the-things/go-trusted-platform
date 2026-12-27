@@ -236,6 +236,7 @@ func profileEntity(p *wsdevice.ProfileFullResponse) *entities.DeviceProfile {
 		Name:                  p.Name,
 		Model:                 p.Model,
 		Role:                  entities.DeviceRole(p.Role),
+		DeviceClass:           entities.DeviceClass(p.DeviceClass),
 		EventLog:              p.EventLog,
 		Zone:                  p.Zone,
 		EnrollmentNetwork:     p.EnrollmentNetwork,
@@ -433,7 +434,7 @@ func (a *RESTAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptio
 
 	// The REST ProfileRequest carries the prefixes inside match_rules, as
 	// the MCP profile tools do (docs/device/api-reference-rest.md).
-	reqBody := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
+	reqBody := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	body, err := a.doRequest(ctx, http.MethodPost, path, reqBody)
 	if err != nil {
 		return nil, err
@@ -466,7 +467,7 @@ func (a *RESTAdapter) GetProfile(ctx context.Context, opts GetProfileOptions) (*
 func (a *RESTAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptions) (*UpdateProfileResult, error) {
 	path := fmt.Sprintf("/api/v1/devices/profiles/%s", opts.ProfileID)
 
-	reqBody := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
+	reqBody := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	body, err := a.doRequest(ctx, http.MethodPut, path, reqBody)
 	if err != nil {
 		return nil, err

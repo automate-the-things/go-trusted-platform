@@ -278,7 +278,7 @@ func (s *EmbeddedServer) waitForReadyWith(ctx context.Context, srv startedReport
 // abandonStart shuts down the server a failed Start built and returns the
 // start error. The server is dropped only once its shutdown succeeded: a
 // failed shutdown is returned with the start error, and the server is kept,
-// so HoldsServer reports it and Stop shuts it down again (#3466). s.mu is
+// so holdsServer reports it and Stop shuts it down again (#3466). s.mu is
 // held.
 func (s *EmbeddedServer) abandonStart(startErr error) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -291,12 +291,32 @@ func (s *EmbeddedServer) abandonStart(startErr error) error {
 	return startErr
 }
 
-// HoldsServer reports whether the embedded server still owes a shutdown: it
+// holdsServer reports whether the embedded server still owes a shutdown: it
 // started, or a failed start could not shut down the server it built.
-func (s *EmbeddedServer) HoldsServer() bool {
+func (s *EmbeddedServer) holdsServer() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.server != nil && !s.closed.Load()
+}
+
+// renew puts a fresh embedded server in place of one that Stop has closed:
+// the QuicBaaS server it shut down is dropped and the manager is open again,
+// so the next Start builds and starts a new server. The external CA, the
+// ceremony CA, the DANE publisher and the container attestor are kept, so
+// handles the platform took from this manager stay wired. It reports
+// whether it renewed anything: a server that is not closed is left as it is.
+// The factory calls it after a failed Start's rollback has stopped the
+// server (#3481).
+func (s *EmbeddedServer) renew() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed.Load() {
+		return false
+	}
+	s.server = nil
+	s.started.Store(false)
+	s.closed.Store(false)
+	return true
 }
 
 // errEmbeddedServerHeld refuses a Start while a server that a failed start

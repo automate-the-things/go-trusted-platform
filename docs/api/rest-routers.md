@@ -38,7 +38,7 @@ contract: protobuf request/response messages, decoded from JSON with
 |---|---|---|---|
 | ACME | `/api/v1/acme` | `trustedca.ACMERestServicer` | public — ACME account keys / EAB |
 | Images (curated) | `/api/v1/compute/images` | `grpcapi.RegistryService` | `admin`; the `/v2` OCI surface at the host root is separate and authenticates by TPM attestation |
-| Attestation | `/api/v1/attestation` | `platformv1.AttestationServiceServer` | **ungated** — held pending the node-push credential ruling (#165) |
+| Attestation | `/api/v1/attestation` | `platformv1.AttestationServiceServer` | **ungated** — held pending the node-push credential decision (#165) |
 | CA | `/api/v1/ca` | `trustedca.CACertificateAuthority` | split — see below |
 | Compute | `/api/v1/compute` | `platformv1.ComputeServiceServer` | `admin` |
 | Devices | `/api/v1/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for CRUD/templates/assignment and the provisioning session surface; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
@@ -51,7 +51,7 @@ contract: protobuf request/response messages, decoded from JSON with
 | KMS | `/api/v1/kms` | `proto.KeyManagementClient` | `admin` |
 | Overlay | `/api/v1/overlay` | `platformv1.OverlayServiceServer` | `admin` |
 | Platform | `/api/v1/platform` | `platform.ServicesManager` | `admin`; `/platform/service-registry` stays public |
-| PXE | `/api/v1/pxe` | `platformv1.PXEServiceServer` | `admin`; `POST /pxe/webhook/complete` is registered only when `pxe.ServiceConfig.WebhookEnabled` is true (default false, so 404) and then sits off the gate and admits only a report whose `X-PXE-Webhook-Signature` is the HMAC-SHA256 of the body under `pxe.ServiceConfig.WebhookSecret` (#240) and that arrives over a verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint recorded for the reported MAC's device (ruling 673); see [`docs/ipxe/api.md`](../ipxe/api.md) §4 |
+| PXE | `/api/v1/pxe` | `platformv1.PXEServiceServer` | `admin`; `POST /pxe/webhook/complete` is registered only when `pxe.ServiceConfig.WebhookEnabled` is true (default false, so 404) and then sits off the gate and admits only a report whose `X-PXE-Webhook-Signature` is the HMAC-SHA256 of the body under `pxe.ServiceConfig.WebhookSecret` (#240) and that arrives over a verified mTLS device client certificate whose SHA-256 is the IDevID fingerprint recorded for the reported MAC's device; see [`docs/ipxe/api.md`](../ipxe/api.md) §4 |
 | SDN | `/api/v1/sdn` | `platformv1.SDNServiceServer` | `admin` |
 | Switches | `/api/v1/switches` | `device.SwitchServiceProvider` | `admin` |
 | Tenants | `/api/v1/tenants` | `platformv1.TenantServiceServer` | `admin`, plus a within-tenant boundary: `/{id}/**` requires the caller's own tenant **or** the system tenant; list/create/sync are system-tenant only (#234); by-name resolves the caller's own tenant's name, or any name for the system tenant (#304) |
@@ -81,8 +81,8 @@ them:
 | `/api/v1/piv` | `SetPIVService` |
 | `/api/v1/proxy` | `SetProxyService` |
 | `/api/v1/version` | `registerRoutes` |
-| `/api/v1/sdn/gateway/{nat64,overlay,perf}` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/ipam`) |
-| `/api/v1/kms/{batch-encrypt,batch-decrypt,rewrap}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
+| `/api/v1/sdn/gateway/overlay`, `/api/v1/sdn/gateway/perf/flows` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/{ipam,lb,nat64}` and the `perf/datapath` and `perf/conntrack` reads, admin of the system tenant only) |
+| `/api/v1/kms/{batch-encrypt,batch-decrypt}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
 
 The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
 placeholder segment in an entry matches any one path segment. Two tests

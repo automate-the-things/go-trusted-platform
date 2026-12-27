@@ -14,11 +14,16 @@
 package registry
 
 import (
+	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestDefaultRegistryConfig(t *testing.T) {
@@ -63,12 +68,10 @@ func TestDefaultTLSConfig(t *testing.T) {
 		t.Error("expected client cert verification by default")
 	}
 
-	if cfg.MinVersion < tls.VersionTLS12 {
-		t.Error("min TLS version should be at least 1.2")
-	}
-
-	if len(cfg.CipherSuites) == 0 {
-		t.Error("expected default cipher suites")
+	// The registry speaks TLS 1.3 only: it carries no version setting and
+	// no TLS 1.2 cipher list, since TLS 1.3 has its own suites.
+	if len(cfg.CipherSuites) != 0 {
+		t.Errorf("expected no default cipher suites, got %v", cfg.CipherSuites)
 	}
 }
 
@@ -264,38 +267,25 @@ func TestTLSConfigValidate(t *testing.T) {
 		{
 			name: "valid enabled TLS",
 			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS12,
+				Enabled:  true,
+				CertFile: "/path/to/cert.pem",
+				KeyFile:  "/path/to/key.pem",
 			},
 			expectError: false,
 		},
 		{
 			name: "enabled TLS missing cert file",
 			cfg: TLSConfig{
-				Enabled:    true,
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS12,
+				Enabled: true,
+				KeyFile: "/path/to/key.pem",
 			},
 			expectError: true,
 		},
 		{
 			name: "enabled TLS missing key file",
 			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				MinVersion: tls.VersionTLS12,
-			},
-			expectError: true,
-		},
-		{
-			name: "TLS version too low",
-			cfg: TLSConfig{
-				Enabled:    true,
-				CertFile:   "/path/to/cert.pem",
-				KeyFile:    "/path/to/key.pem",
-				MinVersion: tls.VersionTLS10,
+				Enabled:  true,
+				CertFile: "/path/to/cert.pem",
 			},
 			expectError: true,
 		},
@@ -695,27 +685,189 @@ func TestStorageConfigNonEncrypted(t *testing.T) {
 	}
 }
 
-func TestTLSConfigMinVersionBoundary(t *testing.T) {
-	// TLS 1.2 should be valid
-	cfg := TLSConfig{
-		Enabled:    true,
-		CertFile:   "/path/to/cert.pem",
-		KeyFile:    "/path/to/key.pem",
-		MinVersion: tls.VersionTLS12,
+// An old configuration that still names min_version is refused with the key
+// named: the registry speaks TLS 1.3 only and has no version setting.
+func TestTLSConfig_RemovedMinVersionKeyIsRefused(t *testing.T) {
+	for name, d := range map[string]tlsDecoder{
+		"yaml": {
+			doc:    "tls:\n  enabled: true\n  cert_file: /path/to/cert.pem\n  min_version: 771\n",
+			decode: func(b []byte, c *RegistryConfig) error { return yaml.Unmarshal(b, c) },
+		},
+		"json": {
+			doc:    `{"tls":{"enabled":true,"cert_file":"/path/to/cert.pem","min_version":771}}`,
+			decode: func(b []byte, c *RegistryConfig) error { return json.Unmarshal(b, c) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			err := d.decode([]byte(d.doc), &cfg)
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+			if invalid.Field != "tls.min_version" {
+				t.Errorf("Field = %q, want tls.min_version", invalid.Field)
+			}
+			if !strings.Contains(err.Error(), "min_version") {
+				t.Errorf("error %q does not name the key", err)
+			}
+		})
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("TLS 1.2 should be valid: %v", err)
-	}
+}
 
-	// TLS 1.3 should also be valid
-	cfg.MinVersion = tls.VersionTLS13
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("TLS 1.3 should be valid: %v", err)
+// The removed key is refused however the decoder comes to it: through a YAML
+// merge, in another letter case that encoding/json accepts, or with no value.
+func TestTLSConfig_RemovedMinVersionKeyIsRefusedInEveryForm(t *testing.T) {
+	looseYAML := func(b []byte, c *RegistryConfig) error { return yaml.Unmarshal(b, c) }
+	looseJSON := func(b []byte, c *RegistryConfig) error { return json.Unmarshal(b, c) }
+	const merged = "tls:\n  <<: {cert_file: /c.pem, min_version: 771}\n  enabled: true\n"
+	const listMerged = "tls:\n  <<: [{cert_file: /c.pem}, {min_version: 771}]\n"
+	for name, d := range map[string]tlsDecoder{
+		"yaml merge":              {merged, looseYAML},
+		"yaml merge, strict":      {merged, strictYAML},
+		"yaml merge of a list":    {listMerged, looseYAML},
+		"yaml null":               {"tls:\n  min_version:\n", looseYAML},
+		"yaml wrong type":         {"tls:\n  min_version: [1]\n", looseYAML},
+		"json upper case":         {`{"tls":{"MIN_VERSION":771}}`, looseJSON},
+		"json upper case, strict": {`{"tls":{"MIN_VERSION":771}}`, strictJSON},
+		"json mixed case":         {`{"TLS":{"Min_Version":771}}`, looseJSON},
+		"json null":               {`{"tls":{"min_version":null}}`, looseJSON},
+		"json wrong type":         {`{"tls":{"min_version":"1.2"}}`, looseJSON},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			err := d.decode([]byte(d.doc), &cfg)
+			var invalid ErrInvalidConfig
+			if !errors.As(err, &invalid) || invalid.Field != "tls.min_version" {
+				t.Fatalf("got %v, want ErrInvalidConfig on tls.min_version", err)
+			}
+		})
 	}
+}
 
-	// TLS 1.1 should be invalid
-	cfg.MinVersion = tls.VersionTLS11
-	if err := cfg.Validate(); err == nil {
-		t.Error("TLS 1.1 should be invalid")
+// A YAML merge or anchor without the removed key decodes as before.
+func TestTLSConfig_DecodesAYAMLMerge(t *testing.T) {
+	cfg := DefaultRegistryConfig()
+	doc := "tls:\n  <<: {cert_file: /merged.pem, key_file: /k.pem}\n  cert_file: /own.pem\n"
+	if err := strictYAML([]byte(doc), &cfg); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if cfg.TLS.CertFile != "/own.pem" || cfg.TLS.KeyFile != "/k.pem" || !cfg.TLS.Enabled {
+		t.Errorf("merge not decoded: %+v", cfg.TLS)
+	}
+}
+
+// strictYAML and strictJSON decode the way a loader that refuses unknown keys
+// does.
+func strictYAML(b []byte, c *RegistryConfig) error {
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	return dec.Decode(c)
+}
+
+func strictJSON(b []byte, c *RegistryConfig) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(c)
+}
+
+// A strict decoder stays strict inside the tls section: a key it never had is
+// refused, and its own keys still decode over the defaults.
+func TestTLSConfig_StrictDecodersStayStrict(t *testing.T) {
+	for name, d := range map[string]struct {
+		decode         func([]byte, *RegistryConfig) error
+		unknown, known string
+	}{
+		"yaml": {strictYAML, "tls:\n  cert_flie: /c.pem\n", "tls:\n  cert_file: /c.pem\n"},
+		"json": {strictJSON, `{"tls":{"cert_flie":"/c.pem"}}`, `{"tls":{"cert_file":"/c.pem"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			err := d.decode([]byte(d.unknown), &cfg)
+			if err == nil || !strings.Contains(err.Error(), "cert_flie") {
+				t.Fatalf("unknown key: got %v, want an error that names cert_flie", err)
+			}
+
+			cfg = DefaultRegistryConfig()
+			if err := d.decode([]byte(d.known), &cfg); err != nil {
+				t.Fatalf("known key: %v", err)
+			}
+			if cfg.TLS.CertFile != "/c.pem" || !cfg.TLS.Enabled {
+				t.Errorf("not decoded over the defaults: %+v", cfg.TLS)
+			}
+		})
+	}
+}
+
+// An encoded configuration does not carry the removed key, so it reads back.
+func TestTLSConfig_EncodesWithoutTheRemovedKey(t *testing.T) {
+	want := DefaultRegistryConfig()
+	for name, codec := range map[string]struct {
+		encode func(any) ([]byte, error)
+		decode func([]byte, *RegistryConfig) error
+	}{
+		"yaml": {yaml.Marshal, strictYAML},
+		"json": {json.Marshal, strictJSON},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, err := codec.encode(want)
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if strings.Contains(string(doc), "min_version") {
+				t.Errorf("the removed key is encoded: %s", doc)
+			}
+			var got RegistryConfig
+			if err := codec.decode(doc, &got); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if got.TLS.ClientAuth != want.TLS.ClientAuth || got.TLS.Enabled != want.TLS.Enabled {
+				t.Errorf("read back %+v, want %+v", got.TLS, want.TLS)
+			}
+		})
+	}
+}
+
+// The removed setting is not reachable from Go either: TLSConfig has no
+// MinVersion, its own or promoted, that a caller could set.
+func TestTLSConfig_HasNoMinVersionField(t *testing.T) {
+	if f, ok := reflect.TypeFor[TLSConfig]().FieldByName("MinVersion"); ok {
+		t.Errorf("TLSConfig has the field %s %s", f.Name, f.Type)
+	}
+}
+
+// tlsDecoder is one encoding of a registry configuration document.
+type tlsDecoder struct {
+	doc    string
+	decode func([]byte, *RegistryConfig) error
+}
+
+// A tls section without the removed key decodes as before, over the defaults.
+func TestTLSConfig_DecodesItsKeys(t *testing.T) {
+	for name, d := range map[string]tlsDecoder{
+		"yaml": {
+			doc:    "tls:\n  cert_file: /path/to/cert.pem\n  key_file: /path/to/key.pem\n",
+			decode: func(b []byte, c *RegistryConfig) error { return yaml.Unmarshal(b, c) },
+		},
+		"json": {
+			doc:    `{"tls":{"cert_file":"/path/to/cert.pem","key_file":"/path/to/key.pem"}}`,
+			decode: func(b []byte, c *RegistryConfig) error { return json.Unmarshal(b, c) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := DefaultRegistryConfig()
+			if err := d.decode([]byte(d.doc), &cfg); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if cfg.TLS.CertFile != "/path/to/cert.pem" || cfg.TLS.KeyFile != "/path/to/key.pem" {
+				t.Errorf("files not decoded: %+v", cfg.TLS)
+			}
+			if !cfg.TLS.Enabled || cfg.TLS.ClientAuth != tls.RequireAndVerifyClientCert {
+				t.Errorf("defaults lost: %+v", cfg.TLS)
+			}
+			if err := cfg.TLS.Validate(); err != nil {
+				t.Errorf("Validate: %v", err)
+			}
+		})
 	}
 }

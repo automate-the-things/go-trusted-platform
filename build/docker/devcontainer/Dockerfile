@@ -177,11 +177,12 @@ ENV GOTOOLCHAIN=local \
 # default applies only to a build that passes nothing. A new key rebuilds this
 # layer and, through FROM base-os, every apt layer of toolchain and integration.
 ARG APT_REFRESH=2026-10-22
-# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
-# through when it is set: each RUN writes it to an apt.conf.d file and removes
-# it again, so the image keeps no proxy (#2859).
-ARG APT_PROXY
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     set -eu; \
     echo "apt refresh: ${APT_REFRESH}"; \
     apt-get update; \
@@ -244,11 +245,12 @@ ENV HOME=/tmp \
     GOTMPDIR=/gocache \
     TMPDIR=/var/tmp \
     TRIVY_CACHE_DIR=/gocache/trivy
-# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
-# through when it is set: each RUN writes it to an apt.conf.d file and removes
-# it again, so the image keeps no proxy (#2859).
-ARG APT_PROXY
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends bash curl jq shellcheck; \
@@ -274,14 +276,15 @@ ARG TARGETARCH
 ARG APK_INDEX_SUM
 SHELL ["/bin/bash", "-c"]
 
-# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
-# through when it is set: each RUN writes it to an apt.conf.d file and removes
-# it again, so the image keeps no proxy (#2859).
-ARG APT_PROXY
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
 # Networking and process tools the suites and the entrypoint call. Every
 # package in this stage is one a suite, the runner or a Makefile target run
 # here calls: each one more is attack surface the trivy image gate scans (#933).
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y \
     curl jq \
     iproute2 iputils-ping dnsutils netcat-openbsd \
@@ -293,13 +296,13 @@ RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT
 # chrony for the ntp suite: platformd renders chrony.conf from the
 # integration config's ntp: section and drives chronyc against the chronyd
 # the runner starts on it (run-integration-tests.sh start_chronyd).
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y chrony \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # TPM 2.0 software stack and swtpm (software TPM).
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y \
     tpm2-tools \
     libtss2-dev \
@@ -321,7 +324,7 @@ RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT
     && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # PKCS#11, HSM and smart card tooling; FIDO2 tooling.
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y \
     opensc \
     opensc-pkcs11 \
@@ -338,7 +341,7 @@ RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT
 # QEMU and OVMF for the VM-based suites. busybox-static populates the minimal
 # initramfs the Secure Boot FIPS-kernel insmod-rejection test uses
 # (test/integration/secureboot).
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y \
     qemu-system-x86 \
     qemu-utils \
@@ -353,14 +356,14 @@ RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT
 # (test/integration/pxe/platformd-pxe.yaml) sets firmware-dir to /usr/lib/ipxe
 # and firmware-offline, so the daemon loads ipxe.efi and undionly.kpxe from
 # here and never downloads them from boot.ipxe.org while it starts (#3130).
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y --no-install-recommends ipxe \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/apt/apt.conf.d/00apt-proxy \
     && test -s /usr/lib/ipxe/ipxe.efi && test -s /usr/lib/ipxe/undionly.kpxe
 
 # Network virtualization and SDN tooling (Open vSwitch).
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y \
     openvswitch-switch \
     openvswitch-common \
@@ -378,7 +381,7 @@ RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT
 
 # ISO building, initramfs and archive tools; LUKS2 for the suites that create
 # loopback-backed LUKS2 containers.
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y \
     xorriso \
     grub-efi-amd64-bin \
@@ -400,7 +403,12 @@ RUN mkdir -p \
     chmod 777 /var/run/swtpm /var/lib/swtpm /var/log/swtpm && \
     echo -e "*\t-\tmemlock\tunlimited" >> /etc/security/limits.conf
 
+# A version inside "$(...)" of an echo cannot fail the build, so the tools are
+# looked up first.
 RUN echo "=== Installation Verification ===" && \
+    for tool in go swtpm qemu-system-x86_64 ovs-vsctl xorriso tpm2_startup cryptsetup; do \
+        command -v "$tool" > /dev/null || { echo "$tool is not installed" >&2; exit 1; }; \
+    done && \
     echo "Go: $(go version)" && \
     echo "swtpm: $(swtpm --version 2>&1 | head -1)" && \
     echo "QEMU: $(qemu-system-x86_64 --version | head -1)" && \

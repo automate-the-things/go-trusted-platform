@@ -25,25 +25,39 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // TestQEMUOrchestrator_SWTPM creates a VM with the real swtpm_setup and
-// qemu-img and the host's OVMF firmware, then deletes it. The VM is never
-// booted. A missing binary or firmware file fails the test.
+// qemu-img and the host's OVMF firmware, then deletes it. Its TPM comes from a
+// vTPM generator. The VM is never booted. A missing binary or firmware file fails the test.
 func TestQEMUOrchestrator_SWTPM(t *testing.T) {
 	config := compute.DefaultOrchestratorConfig(compute.ComputeTypeVM)
 	config.WorkDir = t.TempDir()
 	orch, err := compute.NewQEMUOrchestrator(config, logging.DefaultLogger())
 	require.NoError(t, err)
 	defer orch.Close()
+
+	vtpmDir := t.TempDir()
+	service, err := vtpm.NewService(&vtpm.Config{BaseDir: vtpmDir}, logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	generator, err := vtpm.NewGenerator(nil, service, logging.DefaultLogger())
+	require.NoError(t, err)
+	orch.SetVTPMGenerator(generator)
 	ctx := context.Background()
 
 	instance, err := orch.Create(ctx, &entities.DeviceProfile{ID: 1, Name: "swtpm-vm"})
 	require.NoError(t, err)
 
-	tpmStateDir := filepath.Join(instance.Config.WorkDir, "tpm")
+	// The generator holds the only bundle, and the VM directory has no TPM state.
+	bundles, err := filepath.Glob(filepath.Join(vtpmDir, "bundles", "*"))
+	require.NoError(t, err)
+	require.Len(t, bundles, 1)
+	assert.NoDirExists(t, filepath.Join(instance.Config.WorkDir, "tpm"))
+
+	tpmStateDir := filepath.Join(bundles[0], "tpm")
 	assert.Equal(t, filepath.Join(tpmStateDir, "swtpm.sock"), instance.Metadata["tpm_socket"])
 	assert.FileExists(t, filepath.Join(tpmStateDir, "tpm2-00.permall"))
 	info, err := os.Stat(tpmStateDir)

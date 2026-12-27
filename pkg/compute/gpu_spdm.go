@@ -14,28 +14,35 @@
 package compute
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
+	"math/big"
 	"math/bits"
 	"os"
 	"strconv"
 	"time"
 )
 
-// GPUReportFormatSPDM is the format of a report PCIGPUAttestor collects:
-// Evidence is the JSON encoding of SPDMEvidence.
-const GPUReportFormatSPDM = "spdm-measurements+json"
+// gpuReportFormatSPDM is the format of a report PCIGPUAttestor collects:
+// Evidence is the JSON encoding of spdmEvidence.
+const gpuReportFormatSPDM = "spdm-measurements+json"
 
-// SPDMEvidence is a GPU's signed SPDM measurement report with what a
+// spdmEvidence is a GPU's signed SPDM measurement report with what a
 // verifier needs to check it: the negotiation transcript, the signed
 // GET_MEASUREMENTS exchange and the device's certificate chain. The
 // signature in MeasurementsResponse covers, for SPDM 1.2, VCA followed by
 // MeasurementsRequest and MeasurementsResponse less the signature; for
 // SPDM 1.1, the measurement exchange alone (DSP0274).
-type SPDMEvidence struct {
+type spdmEvidence struct {
 	// Version is the negotiated SPDM version (for example "1.2").
 	Version string `json:"version"`
 
@@ -122,41 +129,84 @@ func (m *doeMailbox) write32(reg int64, v uint32) error {
 	return err
 }
 
-// waitStatus polls the DOE status until done reports true, the mailbox
-// reports an error, or the DOE timeout passes.
-func (m *doeMailbox) waitStatus(ctx context.Context, done func(uint32) bool) error {
+// poll reads the DOE status every doePollInterval until done reports true
+// or fails, ctx ends or the DOE timeout passes.
+func (m *doeMailbox) poll(ctx context.Context, done func(uint32) (bool, error)) error {
 	deadline := time.Now().Add(doeTimeout)
 	for {
 		status, err := m.read32(doeStatus)
 		if err != nil {
 			return err
 		}
-		if status&doeStatusError != 0 {
-			_ = m.write32(doeControl, doeControlAbrt)
-			return &MessageError{Msg: "DOE mailbox reported an error"}
-		}
-		if done(status) {
-			return nil
+		if ok, err := done(status); ok || err != nil {
+			return err
 		}
 		if time.Now().After(deadline) {
-			_ = m.write32(doeControl, doeControlAbrt)
 			return &MessageError{Msg: "DOE mailbox timed out"}
 		}
 		select {
 		case <-ctx.Done():
-			_ = m.write32(doeControl, doeControlAbrt)
 			return ctx.Err()
 		case <-time.After(doePollInterval):
 		}
 	}
 }
 
-// exchange sends one data object of vendor and type and returns the
-// response object's payload (padded to a whole number of DWs).
-func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, payload []byte) ([]byte, error) {
-	if err := m.waitStatus(ctx, func(s uint32) bool { return s&doeStatusBusy == 0 }); err != nil {
-		return nil, err
+// waitStatus polls the DOE status until done reports true, the mailbox
+// reports an error, or the DOE timeout passes.
+func (m *doeMailbox) waitStatus(ctx context.Context, done func(uint32) bool) error {
+	return m.poll(ctx, func(status uint32) (bool, error) {
+		if status&doeStatusError != 0 {
+			return false, &MessageError{Msg: "DOE mailbox reported an error"}
+		}
+		return done(status), nil
+	})
+}
+
+// abort aborts the mailbox's exchange and waits, within the DOE timeout,
+// until the mailbox is idle: not busy, no error and no response left. The
+// end of ctx does not cut the wait short, as the abort has to complete
+// for the next exchange to start clean.
+func (m *doeMailbox) abort(ctx context.Context) error {
+	if err := m.write32(doeControl, doeControlAbrt); err != nil {
+		return &WrappedError{Msg: "failed to abort the DOE mailbox", Err: err}
 	}
+	err := m.poll(context.WithoutCancel(ctx), func(status uint32) (bool, error) {
+		return status&(doeStatusBusy|doeStatusError|doeStatusReady) == 0, nil
+	})
+	if err != nil {
+		return &WrappedError{Msg: "the DOE mailbox abort did not complete", Err: err}
+	}
+	return nil
+}
+
+// checkResponseStatus checks the mailbox status while a response object
+// is read: an error is a failure; so is Ready clear when more DWs are
+// due (a truncated object) or Ready still set after the declared length
+// (an overlong object).
+func (m *doeMailbox) checkResponseStatus(more bool) error {
+	status, err := m.read32(doeStatus)
+	if err != nil {
+		return err
+	}
+	switch {
+	case status&doeStatusError != 0:
+		return &MessageError{Msg: "DOE mailbox reported an error while its response was read"}
+	case more && status&doeStatusReady == 0:
+		return &MessageError{Msg: "DOE response object is shorter than its declared length"}
+	case !more && status&doeStatusReady != 0:
+		return &MessageError{Msg: "DOE response object is longer than its declared length"}
+	}
+	return nil
+}
+
+// exchange sends one data object of vendor and type and returns the
+// response object's payload (padded to a whole number of DWs). It checks
+// the mailbox status before every response DW it reads and after the
+// last (checkResponseStatus). Every failure on the mailbox aborts it, so
+// the next exchange starts clean; an abort that does not complete is
+// reported with the failure.
+func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, payload []byte) (resp []byte, err error) {
 	words := (len(payload) + 3) / 4
 	length := doeHeaderDW + words
 	if length > doeMaxLengthDW {
@@ -167,6 +217,14 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 	out := []uint32{uint32(vendor) | uint32(typ)<<16, uint32(length % doeMaxLengthDW)}
 	for i := 0; i < words; i++ {
 		out = append(out, binary.LittleEndian.Uint32(padded[i*4:]))
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, m.abort(ctx))
+		}
+	}()
+	if err := m.waitStatus(ctx, func(s uint32) bool { return s&doeStatusBusy == 0 }); err != nil {
+		return nil, err
 	}
 	for _, dw := range out {
 		if err := m.write32(doeWriteMbox, dw); err != nil {
@@ -180,6 +238,9 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 		return nil, err
 	}
 	next := func() (uint32, error) {
+		if err := m.checkResponseStatus(true); err != nil {
+			return 0, err
+		}
 		dw, err := m.read32(doeReadMbox)
 		if err != nil {
 			return 0, err
@@ -199,16 +260,18 @@ func (m *doeMailbox) exchange(ctx context.Context, vendor uint16, typ uint8, pay
 		n = doeMaxLengthDW
 	}
 	if header&0xffff != uint32(vendor) || (header>>16)&0xff != uint32(typ) || n < doeHeaderDW {
-		_ = m.write32(doeControl, doeControlAbrt)
 		return nil, &MessageError{Msg: "DOE response does not answer the request (header " + strconv.FormatUint(uint64(header), 16) + ")"}
 	}
-	resp := make([]byte, 0, (n-doeHeaderDW)*4)
+	resp = make([]byte, 0, (n-doeHeaderDW)*4)
 	for i := doeHeaderDW; i < n; i++ {
 		dw, err := next()
 		if err != nil {
 			return nil, err
 		}
 		resp = binary.LittleEndian.AppendUint32(resp, dw)
+	}
+	if err := m.checkResponseStatus(false); err != nil {
+		return nil, err
 	}
 	return resp, nil
 }
@@ -261,6 +324,10 @@ const (
 	spdmNonceSize        = 32
 	spdmCertChunk        = 0x400
 	spdmMaxMessage       = 0x10000
+
+	// spdmAlgorithmsMinLength is the length of an ALGORITHMS response
+	// without algorithm structure tables.
+	spdmAlgorithmsMinLength = 36
 
 	// The algorithms offered: RSASSA and RSAPSS 2048/3072/4096 and ECDSA
 	// P-256/P-384/P-521; SHA-256/384/512.
@@ -406,10 +473,14 @@ func (r *spdmRequester) negotiate(ctx context.Context) error {
 	if resp, err = r.call(ctx, req, spdmAlgorithms); err != nil {
 		return err
 	}
-	if _, err = need(resp, 36, "ALGORITHMS"); err != nil {
+	if _, err = need(resp, spdmAlgorithmsMinLength, "ALGORITHMS"); err != nil {
 		return err
 	}
-	if resp, err = need(resp, int(binary.LittleEndian.Uint16(resp[4:])), "ALGORITHMS"); err != nil {
+	declared := int(binary.LittleEndian.Uint16(resp[4:]))
+	if declared < spdmAlgorithmsMinLength {
+		return &MessageError{Msg: "SPDM ALGORITHMS response declares " + strconv.Itoa(declared) + " bytes, under " + strconv.Itoa(spdmAlgorithmsMinLength)}
+	}
+	if resp, err = need(resp, declared, "ALGORITHMS"); err != nil {
 		return err
 	}
 	r.vca = append(append(r.vca, req...), resp...)
@@ -467,7 +538,7 @@ func (r *spdmRequester) certificate(ctx context.Context) (uint8, []byte, error) 
 
 // collect runs the exchange and returns the device's signed measurement
 // report bound to nonce.
-func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*SPDMEvidence, error) {
+func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*spdmEvidence, error) {
 	if len(nonce) != spdmNonceSize {
 		return nil, &MessageError{Msg: "SPDM nonce must be " + strconv.Itoa(spdmNonceSize) + " bytes"}
 	}
@@ -496,7 +567,7 @@ func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*SPDMEvidenc
 	if resp, err = need(resp, total, "MEASUREMENTS"); err != nil {
 		return nil, err
 	}
-	return &SPDMEvidence{
+	evidence := &spdmEvidence{
 		Version:              strconv.Itoa(int(r.version>>4)) + "." + strconv.Itoa(int(r.version&0x0f)),
 		Slot:                 slot,
 		BaseAsymAlgo:         r.baseAsym,
@@ -506,5 +577,213 @@ func (r *spdmRequester) collect(ctx context.Context, nonce []byte) (*SPDMEvidenc
 		MeasurementsRequest:  req,
 		MeasurementsResponse: resp,
 		CertificateChain:     chain,
-	}, nil
+	}
+	if err := verifySPDMEvidence(r.version, evidence); err != nil {
+		return nil, &WrappedError{Msg: "the SPDM measurement report does not verify", Err: err}
+	}
+	return evidence, nil
+}
+
+// spdmMeasurementsContext is the signing context an SPDM 1.2 responder
+// binds a MEASUREMENTS signature to (DSP0274 sec. 15).
+const spdmMeasurementsContext = "responder-measurements signing"
+
+// spdmSigningPrefixSize is the length of the SPDM 1.2 signing prefix: the
+// version string four times, zero padding and the signing context.
+const spdmSigningPrefixSize = 100
+
+// spdmAsymKey is the leaf key a BaseAsymAlgo selection takes: an RSA key
+// of rsaBits (PSS or PKCS #1 v1.5 signatures) or an ECDSA key on curve.
+type spdmAsymKey struct {
+	rsaBits int
+	pss     bool
+	curve   elliptic.Curve
+}
+
+func spdmAsymKeyOf(algo uint32) (spdmAsymKey, bool) {
+	switch algo {
+	case 1 << 0:
+		return spdmAsymKey{rsaBits: 2048}, true
+	case 1 << 1:
+		return spdmAsymKey{rsaBits: 2048, pss: true}, true
+	case 1 << 2:
+		return spdmAsymKey{rsaBits: 3072}, true
+	case 1 << 3:
+		return spdmAsymKey{rsaBits: 3072, pss: true}, true
+	case 1 << 4:
+		return spdmAsymKey{curve: elliptic.P256()}, true
+	case 1 << 5:
+		return spdmAsymKey{rsaBits: 4096}, true
+	case 1 << 6:
+		return spdmAsymKey{rsaBits: 4096, pss: true}, true
+	case 1 << 7:
+		return spdmAsymKey{curve: elliptic.P384()}, true
+	case 1 << 8:
+		return spdmAsymKey{curve: elliptic.P521()}, true
+	}
+	return spdmAsymKey{}, false
+}
+
+func spdmHashOf(algo uint32) crypto.Hash {
+	switch algo {
+	case 1 << 0:
+		return crypto.SHA256
+	case 1 << 1:
+		return crypto.SHA384
+	case 1 << 2:
+		return crypto.SHA512
+	}
+	return 0
+}
+
+func spdmDigest(h crypto.Hash, data []byte) []byte {
+	d := h.New()
+	d.Write(data)
+	return d.Sum(nil)
+}
+
+// verifySPDMEvidence checks that the measurement report in evidence is
+// signed by the leaf of its certificate chain:
+//
+//   - the chain is a uint16 length (little endian, the chain's own), two
+//     reserved bytes, the root hash and DER certificates, each signed by
+//     the one before it, which must be authorized to issue it; a
+//     self-signed first certificate hashes to the root hash; the leaf's
+//     key fits BaseAsymAlgo;
+//   - the signature covers L1, the GET_MEASUREMENTS request and the
+//     MEASUREMENTS response less its signature, preceded at SPDM 1.2 by
+//     VCA. SPDM 1.1 signs hash(L1); 1.2 signs hash(M), M being the signing
+//     prefix and hash(L1).
+//
+// Whether the chain's root is the vendor's is not decided here: the
+// verifier of the report holds the vendor's root certificate and checks
+// it. A refusal never matches ErrGPUReportUnsupported.
+func verifySPDMEvidence(version byte, evidence *spdmEvidence) error {
+	h := spdmHashOf(evidence.BaseHashAlgo)
+	key, ok := spdmAsymKeyOf(evidence.BaseAsymAlgo)
+	sigSize := spdmSignatureSize(evidence.BaseAsymAlgo)
+	if h == 0 || !ok || sigSize == 0 {
+		return &MessageError{Msg: "SPDM evidence selects an algorithm this host does not verify"}
+	}
+	leaf, err := spdmChainLeaf(evidence.CertificateChain, h)
+	if err != nil {
+		return err
+	}
+	resp := evidence.MeasurementsResponse
+	if len(resp) < sigSize {
+		return &MessageError{Msg: "SPDM MEASUREMENTS response is shorter than its signature"}
+	}
+	split := len(resp) - sigSize
+	var l1 []byte
+	if version >= 0x12 {
+		l1 = append(l1, evidence.VCA...)
+	}
+	l1 = append(append(l1, evidence.MeasurementsRequest...), resp[:split]...)
+	digest := spdmDigest(h, l1)
+	if version >= 0x12 {
+		digest = spdmDigest(h, append(spdmSigningPrefix(version), digest...))
+	}
+	return spdmVerifySignature(leaf.PublicKey, key, h, digest, resp[split:])
+}
+
+// spdmSigningPrefix is the SPDM 1.2 combined signing prefix of a
+// MEASUREMENTS signature: "dmtf-spdm-v<major>.<minor>.*" four times, zero
+// bytes and the signing context, spdmSigningPrefixSize bytes in all.
+func spdmSigningPrefix(version byte) []byte {
+	tag := "dmtf-spdm-v" + strconv.Itoa(int(version>>4)) + "." + strconv.Itoa(int(version&0x0f)) + ".*"
+	prefix := make([]byte, 0, spdmSigningPrefixSize)
+	for range 4 {
+		prefix = append(prefix, tag...)
+	}
+	prefix = append(prefix, make([]byte, spdmSigningPrefixSize-len(prefix)-len(spdmMeasurementsContext))...)
+	return append(prefix, spdmMeasurementsContext...)
+}
+
+// spdmChainLeaf checks an SPDM certificate chain and returns its leaf.
+func spdmChainLeaf(chain []byte, h crypto.Hash) (*x509.Certificate, error) {
+	header := 4 + h.Size()
+	if len(chain) < header {
+		return nil, &MessageError{Msg: "SPDM certificate chain is shorter than its header"}
+	}
+	if declared := int(binary.LittleEndian.Uint16(chain)); declared != len(chain) {
+		return nil, &MessageError{Msg: "SPDM certificate chain declares " + strconv.Itoa(declared) + " bytes and holds " + strconv.Itoa(len(chain))}
+	}
+	certs, err := x509.ParseCertificates(chain[header:])
+	if err != nil {
+		return nil, &WrappedError{Msg: "SPDM certificate chain does not parse", Err: err}
+	}
+	if len(certs) == 0 {
+		return nil, &MessageError{Msg: "SPDM certificate chain holds no certificate"}
+	}
+	for i := 1; i < len(certs); i++ {
+		if err := spdmCheckIssuer(certs, i-1); err != nil {
+			return nil, &WrappedError{Msg: "SPDM certificate " + strconv.Itoa(i) + " is not issued by the one before it", Err: err}
+		}
+	}
+	first := certs[0]
+	if bytes.Equal(first.RawIssuer, first.RawSubject) && first.CheckSignature(first.SignatureAlgorithm, first.RawTBSCertificate, first.Signature) == nil {
+		if !bytes.Equal(spdmDigest(h, first.Raw), chain[4:header]) {
+			return nil, &MessageError{Msg: "SPDM certificate chain's root hash is not the digest of its root certificate"}
+		}
+	}
+	return certs[len(certs)-1], nil
+}
+
+// spdmCheckIssuer checks that certs[i] signed certs[i+1] and was authorized
+// to: it is a CA, its key usage (if it states one) allows signing
+// certificates, and no more intermediates follow it than its path length
+// constraint allows (RFC 5280 sec. 6.1.4; the last certificate and
+// self-issued ones do not count).
+func spdmCheckIssuer(certs []*x509.Certificate, i int) error {
+	issuer := certs[i]
+	if !issuer.BasicConstraintsValid || !issuer.IsCA {
+		return &MessageError{Msg: "the issuer is not a certificate authority"}
+	}
+	if err := certs[i+1].CheckSignatureFrom(issuer); err != nil {
+		return err
+	}
+	if issuer.MaxPathLen < 0 {
+		return nil
+	}
+	below := 0
+	for _, c := range certs[i+1 : len(certs)-1] {
+		if !bytes.Equal(c.RawIssuer, c.RawSubject) {
+			below++
+		}
+	}
+	if below > issuer.MaxPathLen {
+		return &MessageError{Msg: "the issuer's path length constraint is exceeded"}
+	}
+	return nil
+}
+
+// spdmVerifySignature checks sig over digest with the leaf key pub, which
+// must be of the kind and size key names.
+func spdmVerifySignature(pub any, key spdmAsymKey, h crypto.Hash, digest, sig []byte) error {
+	if key.curve != nil {
+		ec, ok := pub.(*ecdsa.PublicKey)
+		if !ok || ec.Curve != key.curve {
+			return &MessageError{Msg: "SPDM leaf key is not an ECDSA " + key.curve.Params().Name + " key"}
+		}
+		half := len(sig) / 2
+		r, s := new(big.Int).SetBytes(sig[:half]), new(big.Int).SetBytes(sig[half:])
+		if !ecdsa.Verify(ec, digest, r, s) {
+			return &MessageError{Msg: "SPDM measurement signature does not verify"}
+		}
+		return nil
+	}
+	rk, ok := pub.(*rsa.PublicKey)
+	if !ok || rk.N.BitLen() != key.rsaBits {
+		return &MessageError{Msg: "SPDM leaf key is not an RSA " + strconv.Itoa(key.rsaBits) + " key"}
+	}
+	var err error
+	if key.pss {
+		err = rsa.VerifyPSS(rk, h, digest, sig, &rsa.PSSOptions{SaltLength: h.Size(), Hash: h})
+	} else {
+		err = rsa.VerifyPKCS1v15(rk, h, digest, sig)
+	}
+	if err != nil {
+		return &WrappedError{Msg: "SPDM measurement signature does not verify", Err: err}
+	}
+	return nil
 }

@@ -1,11 +1,8 @@
 # Configuration Secret Resolution — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/cli/commands/bootstrap/secrets*.go` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/cli/commands/bootstrap/secrets*.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and flag below was read out of `pkg/cli/commands/bootstrap/` on
-> 2026-08-18.
 
 ---
 
@@ -19,8 +16,8 @@ Four verbs: `migrate`, `status`, `verify`, `resolve`.
 
 **Runtime resolution has no CLI.** The bootstrap walk happens inside `platformd`
 when `secrets.enabled` is true. These four verbs are operator tooling *around*
-that walk: they inspect a config file, migrate values into the KMS, and let you
-test a single URI.
+that walk: they inspect a config file, rewrite `env://` and `file://` references
+to `kms://` ones, and let you test a single URI.
 
 ### Global flags
 
@@ -42,11 +39,10 @@ Precedence is **flag > environment > config file > built-in default**.
 `status` and `verify` each declare a local `--config` marking the *file to
 operate on*, and each marks it required. Cobra resolves the local flag first.
 
-**Which verbs work without a server.** `migrate` needs a reachable daemon — it
-builds a KMS client (`kmssvc.NewClientFromGRPC(base.Client().KMS())`) to encrypt
-values. `status` is a pure text scan of a file. `resolve` and `verify` construct
-a base command (and therefore a client) but only actually resolve `env://`
-(§6).
+**Every verb needs a client context.** Each one checks its argument, then builds
+the `platformctl` client and fails if that fails. Only `migrate` then calls the daemon, for the KMS
+encryption; `status` scans the file as text, and `verify` and `resolve` read
+`env://` values locally (§6).
 
 ---
 
@@ -66,14 +62,22 @@ platformctl bootstrap secrets status --config /etc/trusted-platform/config.yaml 
 ```
 
 `--show-uris` prints **masked** URIs: the scheme plus the first two path
-segments, then `/***` (e.g. `kms://tenants/acme/***`). Nothing prints a
-resolved value.
+segments, then `/***` (e.g. `kms://tenants/acme/***`). A URI with one path
+segment becomes the scheme and `***`. Nothing prints a resolved value.
+
+**The scan sees four schemes**: `kms://`, `remote-kms://`, `env://` and
+`idevid://`. `status` and `verify` do not report any other reference, such as
+`file://` or `dynamic://`. A reference under a nested key is counted twice: once
+under its full path and once under its last key alone.
+
+With `--output json` or `yaml`, `--show-uris` adds the config paths per scheme
+instead of the URIs.
 
 **Availability is asserted, not measured.** `isResolverAvailable` hard-codes
 `true` for `kms`, `env`, `autogen`, `remote-kms` and `encrypted`, `false`
-otherwise, with the comment *"In a real implementation, this would check the
-resolver registry."* Read the column as "this scheme is known", not "this node
-can resolve it".
+otherwise. Read the column as "this scheme is known", not "this node can resolve
+it". `idevid://` references are reported as unavailable on every node, because
+the scan names their scheme `idevid`, which is not in that list.
 
 ---
 
@@ -94,11 +98,13 @@ platformctl bootstrap secrets verify --config /etc/trusted-platform/config.yaml 
 platformctl bootstrap secrets verify --config /etc/trusted-platform/config.yaml --fail-fast
 ```
 
-**`--show-secrets` prints plaintext to your terminal.** It exists for
-debugging. Do not use it on a shared or recorded session.
+**`--show-secrets` prints plaintext to your terminal** with `--output json` or
+`yaml`. The table output shows only `OK` or `FAILED` for each path, with or
+without the flag. It exists for debugging. Do not use it on a shared or recorded session.
 
-**A clean `verify` does not mean the node will boot.** See §6 — this verb
-resolves `env://` only.
+**A clean `verify` does not mean the node will boot.** This verb resolves
+`env://` only (§6), and `--dry-run` checks the fixed list described in §2, so it
+always fails on a file with `idevid://` references.
 
 ---
 
@@ -140,8 +146,22 @@ Failure modes:
 
 ## 5. `platformctl bootstrap secrets migrate`
 
-Move secrets out of environment variables and files into the KMS, and rewrite
-the configuration file to `kms://` references.
+Rewrite the `env://` and `file://` references of a configuration file to
+`kms://` references.
+
+**This verb does not store the secrets.** It encrypts each value with a KMS key,
+drops the result, and writes `kms://config/...` references that name nothing in
+the secret store. A `platformd` started with the rewritten file stops at secret
+resolution with "secret not found". Store each value first, under the path that
+`--dry-run --output json` gives in `new_uri` (the table masks it), and keep the environment variable or file until `platformd` has
+started with the new file.
+
+**Store the value as raw bytes.** A `kms://` reference returns the stored bytes
+unchanged. The MCP tool `secret_store` (`secret_id`, `data` in base64) stores the
+bytes as given. `platformctl kms secrets store`, REST, gRPC and QUIC store a JSON
+document that holds the value, so a `kms://` reference to such a secret puts that
+document in the field. For a value nobody needs to choose, use
+`?ensure=true` instead and let the store generate it.
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
@@ -149,10 +169,10 @@ the configuration file to `kms://` references.
 | `--dry-run` | bool | `false` | no | Preview changes without modifying files |
 | `--no-backup` | bool | `false` | no | Skip creating a backup of the original configuration |
 | `--force` | bool | `false` | no | Continue even if some secrets fail to resolve or store |
-| `--key-id` | string | `config-secrets` | no | KMS key ID used to encrypt migrated secrets |
+| `--key-id` | string | `config-secrets` | no | KMS key ID used for the encryption |
 
 ```bash
-# Always do this first.
+# Always do this first. It reads the secrets but changes nothing.
 platformctl bootstrap secrets migrate --config /etc/trusted-platform/config.yaml --dry-run
 
 # Then the real thing, with a backup.
@@ -167,28 +187,33 @@ platformctl bootstrap secrets migrate --config /etc/trusted-platform/config.yaml
 1. **Scan** the YAML text for `kms://`, `remote-kms://`, `env://`, `idevid://`
    (regex plus an indentation-aware nested scan), then separately for `file://`.
 2. **Resolve** each — `env://` and `file://` only; see §6.
-3. **Store** each resolved value with `kmsClient.EncryptDomain(ctx, keyID,
-   value, []byte(kmsPath), nil)`.
-4. **Back up** the config file unless `--no-backup`.
+3. **Encrypt** each resolved value with `kmsClient.EncryptDomain(ctx, keyID,
+   value, []byte(kmsPath), nil)`. The output calls this step "store"; the
+   ciphertext is discarded.
+4. **Back up** the config file unless `--no-backup`. The copy lies beside it as
+   `<name>.<YYYYMMDD-HHMMSS>.backup<ext>` (UTC), with mode `0600`.
 5. **Rewrite** the YAML nodes to `kms://config/<dotted.path.with.slashes>`,
    atomically. **If the rewrite fails and a backup exists, it is restored.**
-6. **Verify** by re-encrypting a probe value under each new path.
+6. **Verify** by encrypting a probe value for each new path.
 7. **Summarise**: total, resolved, stored, verified, skipped-already-KMS,
    failed, plus the backup path.
 
-`kms.backends.tpm2.srk-auth` becomes `kms://config/kms/backends/tpm2/srk-auth`.
+`bmc.password` becomes `kms://config/bmc/password`.
+
+**A reference inside a YAML list is not rewritten.** The scan does not record
+list indexes, so the rewrite does not find the field. It skips that entry without
+a message, and the output still counts it. Change those references by hand.
 
 Already-`kms://` entries are skipped and reported as `SKIP (already
 KMS-managed)`.
 
-Without `--force`, a resolution failure aborts before anything is written, and a
-store failure aborts before the config is rewritten. **`--force` continues past
+Without `--force`, the first resolution failure aborts before anything is
+written, and an encryption failure aborts before the config is rewritten. **`--force` continues past
 both.** Verification failures always surface as `ErrSecretVerificationFailed`
 at the end, `--force` or not.
 
-**Step 7's verification does not prove your secret round-trips.** It encrypts
-the literal string `verification-test` under each new path to confirm the key is
-usable. It does not decrypt what you stored.
+**Step 6 does not prove your secret can be read back.** It encrypts the literal
+string `verification-test` for each new path to confirm the key is usable.
 
 ---
 
@@ -196,15 +221,19 @@ usable. It does not decrypt what you stored.
 
 This is the thing to know before trusting a green `verify`.
 
-| Scheme | `resolve` / `verify` | `migrate` |
-|---|---|---|
-| `env://` | **resolves** | **resolves** |
-| `file://` | not a recognised scheme (`unknown or missing scheme`) | **resolves** |
-| `kms://` | `ErrSecretsNotImplemented` | skipped — already KMS-managed |
-| `remote-kms://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
-| `idevid://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
-| `dynamic://` | unknown scheme | unknown scheme |
-| `xkms://` | unknown scheme | unknown scheme |
+| Scheme | `resolve` | `verify` | `migrate` |
+|---|---|---|---|
+| `env://` | **resolves** | **resolves** | **resolves** |
+| `file://` | `unknown or missing scheme` | not seen | **resolves** |
+| `kms://` | `ErrSecretsNotImplemented` | `ErrSecretsNotImplemented` | skipped — already KMS-managed |
+| `remote-kms://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
+| `idevid://` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` | `ErrResolverNotAvailable` |
+| `dynamic://` | `unknown or missing scheme` | not seen | not seen |
+| `xkms://` | `unknown or missing scheme` | not seen | not seen |
+
+"Not seen" means that the verb skips the reference without a message. A file
+that holds only such references gives `No secret URIs found in configuration` and
+exit code `0`.
 
 The `kms://` message is explicit about the intent:
 
@@ -216,36 +245,26 @@ environment variables or kms://...?ensure=true for persistent auto-generation
 `remote-kms://` and `idevid://` cannot work from the CLI: one needs a remote
 client, the other needs the node's TPM.
 
-**`platformd` resolves all seven schemes** through the go-quicbaas registry at
-bootstrap ([engineering.md](engineering.md) §4–5). The CLI's resolution path is
-a separate, much smaller implementation. Do not read one as a proxy for the
-other.
+`platformd` uses a different resolver set ([engineering.md](engineering.md)
+§4–5): it resolves `kms://`, and `file://` or `dynamic://` when enabled, but
+**not `env://`**. A reference that `verify` resolves here is not one the daemon
+can resolve.
 
 ---
 
 ## 7. Exit codes and output
 
 `0` on success, non-zero on failure, with the typed error rendered.
-`--output json` / `--output yaml` are honoured by `resolve`, by `migrate
---dry-run`, and by the migrate summary; `table` is the default and its columns
-are not a stable interface. Parse JSON.
+`--output json` / `--output yaml` are honoured by `status`, `verify`, `resolve`,
+`migrate --dry-run` and the migrate summary; `table` is the default and its columns
+are not a stable interface. Parse JSON. `verify` and `migrate` also write
+progress lines to standard output before the JSON or YAML document, so skip to the
+start of the document first.
 
 ---
 
-## 8. Recorded gaps
-
-1. **The CLI resolvers are a parallel, smaller implementation** than the one
-   `platformd` uses, and they disagree about which schemes exist. Recorded, not
-   resolved here.
-2. **`isResolverAvailable` is hard-coded**, by its own admission.
-3. **CLI parity suite.** Every verb here should have a matching
-   `CommandDefinition`. **This repository defines no `CommandDefinition` type**
-   (grepped repo-wide, 2026-08-18), so the requirement is unmet repo-wide.
-
----
-
-## 9. Related
+## 8. Related
 
 - [architecture.md](architecture.md) · [engineering.md](engineering.md) · [api.md](api.md) · [user.md](user.md)
 - [`docs/daemon/cli.md`](../daemon/cli.md) §2 — the persistent flag set
-- [`docs/kms/cli.md`](../kms/cli.md) — the KMS verbs migration writes into
+- [`docs/kms/cli.md`](../kms/cli.md) — the KMS verbs

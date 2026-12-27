@@ -16,9 +16,14 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/local"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -285,6 +290,157 @@ func TestStop_WithGRPCServerRunning(t *testing.T) {
 	err = d.Stop(ctx)
 	if err != nil {
 		t.Errorf("Stop() failed: %v", err)
+	}
+}
+
+// TestStop_WithIdleStreamOpen pins that an open stream with nothing to send
+// does not hold Stop: the streams end before the gRPC servers drain.
+func TestStop_WithIdleStreamOpen(t *testing.T) {
+	config := testConfig(shortSocketDir(t) + "/d.sock")
+	d, err := New(config)
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
+	subscribed := make(chan struct{}, 1)
+	d.service.onSubscribe = func() { subscribed <- struct{}{} }
+	if err := d.Start(context.Background()); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	conn, err := grpc.NewClient("unix://"+config.GRPCSocketPath, grpc.WithTransportCredentials(local.NewCredentials()))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	streamCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := platformv1.NewPlatformDaemonClient(conn).StreamLogs(streamCtx, &platformv1.StreamLogsRequest{}); err != nil {
+		t.Fatalf("StreamLogs() failed: %v", err)
+	}
+	select {
+	case <-subscribed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream did not open")
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- d.Stop(context.Background()) }()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Errorf("Stop() failed: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		cancel() // let the held Stop finish
+		<-stopped
+		t.Fatal("Stop() waited for the idle stream")
+	}
+}
+
+// blockedSendServer serves one connection to a gRPC server whose only stream
+// sends until Send fails, to a client that never reads, so flow control blocks
+// the handler inside Send. It returns once the handler runs; ended is
+// closed when the handler returns.
+func blockedSendServer(t *testing.T) (server *grpc.Server, ended chan struct{}) {
+	t.Helper()
+	sending := make(chan struct{})
+	ended = make(chan struct{})
+	payload := &platformv1.Status{Message: strings.Repeat("x", 1<<20)}
+	server = grpc.NewServer()
+	server.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "test.BlockedSend",
+		Streams: []grpc.StreamDesc{{
+			StreamName:    "Send",
+			ServerStreams: true,
+			Handler: func(_ any, stream grpc.ServerStream) error {
+				defer close(ended)
+				close(sending)
+				for {
+					if err := stream.SendMsg(payload); err != nil {
+						return err
+					}
+				}
+			},
+		}},
+	}, nil)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen() failed: %v", err)
+	}
+	go func() { _ = server.Serve(lis) }()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(local.NewCredentials()))
+	if err != nil {
+		t.Fatalf("NewClient() failed: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	stream, err := conn.NewStream(ctx, &grpc.StreamDesc{StreamName: "Send", ServerStreams: true}, "/test.BlockedSend/Send")
+	if err != nil {
+		t.Fatalf("NewStream() failed: %v", err)
+	}
+	if err := stream.CloseSend(); err != nil {
+		t.Fatalf("CloseSend() failed: %v", err)
+	}
+	select {
+	case <-sending:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream did not open")
+	}
+	return server, ended
+}
+
+// TestStop_WithBlockedSend pins that a stream whose client stopped reading
+// does not hold Stop past the shutdown timeout, and that a ForceStop does not
+// wait for that timeout.
+func TestStop_WithBlockedSend(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		force   bool
+	}{
+		{"shutdown timeout", 200 * time.Millisecond, false},
+		{"forced stop", time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, ended := blockedSendServer(t)
+			config := testConfig(shortSocketDir(t) + "/d.sock")
+			config.ShutdownTimeout = tc.timeout
+			d, err := New(config, WithGRPCUDSServer(server))
+			if err != nil {
+				t.Fatalf("New() failed: %v", err)
+			}
+			if err := d.Start(context.Background()); err != nil {
+				t.Fatalf("Start() failed: %v", err)
+			}
+
+			stopped := make(chan error, 1)
+			go func() { stopped <- d.Stop(context.Background()) }()
+			if tc.force {
+				select {
+				case <-stopped:
+					t.Fatal("Stop() did not wait for the open stream")
+				case <-time.After(100 * time.Millisecond):
+				}
+				d.forceStop.fire()
+			}
+			select {
+			case err := <-stopped:
+				if err != nil {
+					t.Errorf("Stop() failed: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				server.Stop() // let the held Stop finish
+				<-stopped
+				t.Fatal("Stop() waited for the blocked send")
+			}
+			select {
+			case <-ended:
+			case <-time.After(10 * time.Second):
+				t.Error("the blocked send did not end")
+			}
+		})
 	}
 }
 

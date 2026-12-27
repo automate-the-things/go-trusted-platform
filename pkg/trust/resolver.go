@@ -158,6 +158,15 @@ func (r *resolver) TLSConfig(ctx context.Context, class Class, endpoint string) 
 	if err != nil {
 		return nil, r.wrapScopeErr(err, class, endpoint)
 	}
+	// The generic resolver allows TLS 1.2. Every class speaks TLS 1.3 only,
+	// a management controller included, so the floor is raised on a copy. A
+	// dial that captures a pin for this resolver offers TLS 1.3 only too, or
+	// the operator would confirm a pin the reconnect then refuses.
+	if tlsCfg != nil {
+		tlsCfg = tlsCfg.Clone()
+		tlsCfg.MinVersion = tls.VersionTLS13
+		tlsCfg.MaxVersion = 0
+	}
 	return tlsCfg, nil
 }
 

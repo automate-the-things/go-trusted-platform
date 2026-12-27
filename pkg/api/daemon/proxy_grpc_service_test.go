@@ -180,7 +180,7 @@ func TestNewProxyGRPCService_EndToEnd(t *testing.T) {
 		Pool: &platformv1.ProxyPool{
 			Id: "web-pool",
 			Backends: []*platformv1.ProxyBackend{
-				{Url: "https://10.0.0.10:8443", Weight: 1},
+				{Url: "https://198.18.0.10:8443", Weight: 1},
 			},
 		},
 	})

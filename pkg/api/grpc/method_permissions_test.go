@@ -138,6 +138,94 @@ func TestIsPreAuthMethod(t *testing.T) {
 	}
 }
 
+func TestPermissionForMethod_SplitsEveryCatalogScope(t *testing.T) {
+	for method, scope := range grpcMethodPermissions {
+		resource, action, ok := PermissionForMethod(method)
+		if !ok {
+			t.Errorf("PermissionForMethod(%q) ok = false for scope %q, want true", method, scope)
+			continue
+		}
+		if resource == "" || action == "" {
+			t.Errorf("PermissionForMethod(%q) = (%q, %q), want both non-empty", method, resource, action)
+		}
+		if got := resource + ":" + action; got != ScopeForMethod(method) {
+			t.Errorf("PermissionForMethod(%q) joins to %q, want %q", method, got, ScopeForMethod(method))
+		}
+	}
+}
+
+func TestPermissionForMethod_UnknownAndPreAuthAreNotOK(t *testing.T) {
+	methods := []string{"/platform.v1.NoSuchService/NoSuchMethod", ""}
+	for method := range preAuthMethods {
+		methods = append(methods, method)
+	}
+	for _, method := range methods {
+		resource, action, ok := PermissionForMethod(method)
+		if ok || resource != "" || action != "" {
+			t.Errorf("PermissionForMethod(%q) = (%q, %q, %v), want (\"\", \"\", false)", method, resource, action, ok)
+		}
+	}
+}
+
+func TestSplitScope_RefusesAnIncompleteScope(t *testing.T) {
+	for _, scope := range []string{"", "dns", ":write", "dns:"} {
+		resource, action, ok := splitScope(scope)
+		if ok || resource != "" || action != "" {
+			t.Errorf("splitScope(%q) = (%q, %q, %v), want (\"\", \"\", false)", scope, resource, action, ok)
+		}
+	}
+	resource, action, ok := splitScope("dns:write")
+	if !ok || resource != "dns" || action != "write" {
+		t.Errorf("splitScope(%q) = (%q, %q, %v), want (\"dns\", \"write\", true)", "dns:write", resource, action, ok)
+	}
+}
+
+// TestAuthorizeLegacyToken_RefusesAnIncompleteScope verifies a scope missing
+// its resource or action is refused before the checker is asked, even by a
+// checker that would grant it.
+func TestAuthorizeLegacyToken_RefusesAnIncompleteScope(t *testing.T) {
+	const method = "/platform.v1.DNSService/AddRecord"
+	cases := []struct {
+		name  string
+		scope string
+	}{
+		{name: "empty action", scope: "dns:"},
+		{name: "empty resource", scope: ":write"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := &mockAuthorizationChecker{allowed: true}
+			err := authorizeLegacyToken(context.Background(), checker, method, tc.scope, "tok")
+			if got := status.Code(err); got != codes.PermissionDenied {
+				t.Errorf("status code = %v, want PermissionDenied", got)
+			}
+			want := ErrMethodNotClassified{Method: method}.Error()
+			if got := status.Convert(err).Message(); got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+			if checker.calls != 0 {
+				t.Errorf("checker called %d times for scope %q, want 0", checker.calls, tc.scope)
+			}
+		})
+	}
+}
+
+func TestIsPreAuthMethod_Exported(t *testing.T) {
+	for method := range preAuthMethods {
+		if !IsPreAuthMethod(method) {
+			t.Errorf("IsPreAuthMethod(%q) = false, want true", method)
+		}
+	}
+	for method := range grpcMethodPermissions {
+		if IsPreAuthMethod(method) {
+			t.Errorf("IsPreAuthMethod(%q) = true, want false", method)
+		}
+	}
+	if IsPreAuthMethod("/platform.v1.NoSuchService/NoSuchMethod") {
+		t.Error("IsPreAuthMethod(unknown) = true, want false")
+	}
+}
+
 // TestScopeForMethod_EveryDeviceServiceMethodIsScoped walks the generated
 // DeviceService descriptor so an RPC added to device.proto cannot ship
 // unscoped (the catalog is default-deny, so it would be refused for every

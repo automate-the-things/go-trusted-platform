@@ -142,7 +142,7 @@ func TestFetchProfile_Success(t *testing.T) {
 		AdmittedNetwork: NetworkConfig{
 			VLAN:    100,
 			UseDHCP: true,
-			Gateway: "192.168.1.1",
+			Gateway: "192.0.2.1",
 			DNS:     []string{"8.8.8.8"},
 		},
 		ACLs: []ACLConfig{

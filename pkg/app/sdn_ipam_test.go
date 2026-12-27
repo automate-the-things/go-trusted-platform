@@ -51,7 +51,7 @@ func newSDNTestApp(t *testing.T, ipamCfg *sdn.IPAMConfig) *App {
 		Logger: logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard),
 		SDNConfig: &sdn.Config{
 			Enabled: true,
-			Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{
+			Environment: &netplan.Environment{ID: 18, Base: netip.MustParsePrefix("198.0.0.0/8"), Overrides: []netplan.Override{
 				{Zone: sdnzone.ZoneManagement, Subnet: netip.MustParsePrefix("198.51.100.0/24")},
 				{Zone: sdnzone.ZoneProvisioning, Subnet: netip.MustParsePrefix("192.0.2.0/24")},
 			}},
@@ -199,7 +199,7 @@ func TestInit_DHTBackendOpensNoDatastore(t *testing.T) {
 	a.Hostname = "node-1"
 	a.SDNConfig = &sdn.Config{
 		Enabled: true,
-		Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{
+		Environment: &netplan.Environment{ID: 18, Base: netip.MustParsePrefix("198.0.0.0/8"), Overrides: []netplan.Override{
 			{Zone: sdnzone.ZoneManagement, Subnet: netip.MustParsePrefix("198.51.100.0/24")},
 			{Zone: sdnzone.ZoneProvisioning, Subnet: netip.MustParsePrefix("192.0.2.0/24")},
 		}},
@@ -252,7 +252,7 @@ func secretsFileBackendApp(t *testing.T, backend string) *App {
 	a.SecretsConfig = &SecretsConfig{Enabled: true, File: true}
 	a.SDNConfig = &sdn.Config{
 		Enabled: true,
-		Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{
+		Environment: &netplan.Environment{ID: 18, Base: netip.MustParsePrefix("198.0.0.0/8"), Overrides: []netplan.Override{
 			{Zone: sdnzone.ZoneManagement, Subnet: netip.MustParsePrefix("198.51.100.0/24")},
 			{Zone: sdnzone.ZoneProvisioning, Subnet: netip.MustParsePrefix("192.0.2.0/24")},
 		}},
@@ -715,7 +715,7 @@ func TestInitIPAMPools_SeedsThePlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tunnel pool: %v", err)
 	}
-	if len(tun.Reserved) != 1 || tun.Reserved[0].String() != "10.4.128.0/31" {
+	if len(tun.Reserved) != 1 || tun.Reserved[0].String() != "198.18.128.0/31" {
 		t.Errorf("tunnel reserved = %v", tun.Reserved)
 	}
 	if _, err := app.ipamAllocator.GetPoolByName(ctx, "tenant-default"); err == nil {
@@ -827,11 +827,11 @@ func TestInitIPAMPools_ExistingPoolNotOverwritten(t *testing.T) {
 	if err := existingBackend.CreatePool(ctx, &ipam.Pool{
 		ID:         "control-plane",
 		Name:       "control-plane",
-		CIDR:       netip.MustParsePrefix("10.4.6.0/24"),
-		Gateway:    netip.MustParseAddr("10.4.6.1"),
-		Reserved:   []netip.Prefix{netip.MustParsePrefix("10.4.6.1/32")},
-		RangeStart: netip.MustParseAddr("10.4.6.50"),
-		RangeEnd:   netip.MustParseAddr("10.4.6.254"),
+		CIDR:       netip.MustParsePrefix("198.18.6.0/24"),
+		Gateway:    netip.MustParseAddr("198.18.6.1"),
+		Reserved:   []netip.Prefix{netip.MustParsePrefix("198.18.6.1/32")},
+		RangeStart: netip.MustParseAddr("198.18.6.50"),
+		RangeEnd:   netip.MustParseAddr("198.18.6.254"),
 		Zone:       "management", // set by a previous runtime write
 	}); err != nil {
 		t.Fatalf("pre-seed CreatePool: %v", err)
@@ -860,7 +860,7 @@ func TestSeedIPAMPools_RefusesDrift(t *testing.T) {
 	ctx := context.Background()
 	backend := backends.NewMemoryBackend()
 	if err := backend.CreatePool(ctx, &ipam.Pool{
-		ID: "provisioning", Name: "provisioning", CIDR: netip.MustParsePrefix("172.30.201.0/24"),
+		ID: "provisioning", Name: "provisioning", CIDR: netip.MustParsePrefix("203.0.113.0/24"),
 	}); err != nil {
 		t.Fatalf("CreatePool: %v", err)
 	}
@@ -870,7 +870,7 @@ func TestSeedIPAMPools_RefusesDrift(t *testing.T) {
 	if !errors.As(err, &target) || target.Pool != "provisioning" {
 		t.Fatalf("want ErrSDNIPAMPoolDrift{provisioning}, got %v", err)
 	}
-	for _, want := range []string{"172.30.201.0/24", "192.0.2.0/24", "re-bootstrap"} {
+	for _, want := range []string{"203.0.113.0/24", "192.0.2.0/24", "re-bootstrap"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("message %q lacks %q", err.Error(), want)
 		}
@@ -885,7 +885,7 @@ func TestSeedIPAMPools_CreateFailure(t *testing.T) {
 	ctx := context.Background()
 	backend := backends.NewMemoryBackend()
 	// An overlapping pool under another name makes CreatePool refuse.
-	if err := backend.CreatePool(ctx, &ipam.Pool{ID: "squatter", Name: "squatter", CIDR: netip.MustParsePrefix("10.4.0.0/16")}); err != nil {
+	if err := backend.CreatePool(ctx, &ipam.Pool{ID: "squatter", Name: "squatter", CIDR: netip.MustParsePrefix("198.18.0.0/16")}); err != nil {
 		t.Fatalf("CreatePool: %v", err)
 	}
 	app := newSDNTestApp(t, nil)
@@ -908,7 +908,7 @@ func TestDHCPZones(t *testing.T) {
 	app.NetworkConfig = &installer.NetworkConfig{Bonds: []installer.BondConfig{{
 		Name: "bond0",
 		VLANs: []installer.BondVLANConfig{
-			{Zone: "control-plane", IPv4Address: "10.4.6.10/24"},
+			{Zone: "control-plane", IPv4Address: "198.18.6.10/24"},
 		},
 	}}}
 	if got := app.dhcpZones(); len(got) != 0 {
@@ -917,7 +917,7 @@ func TestDHCPZones(t *testing.T) {
 
 	app.NetworkConfig.Bonds[0].VLANs = append(app.NetworkConfig.Bonds[0].VLANs,
 		installer.BondVLANConfig{Zone: "provisioning", IPv4Address: "192.0.2.2/24"},
-		installer.BondVLANConfig{Zone: "storage", IPv4Address: "10.4.7.2/24"},
+		installer.BondVLANConfig{Zone: "storage", IPv4Address: "198.18.7.2/24"},
 		installer.BondVLANConfig{Zone: "quarantine"}, // no address held
 	)
 	got := app.dhcpZones()
@@ -933,7 +933,7 @@ func TestLogDHCPStatus(t *testing.T) {
 	var buf bytes.Buffer
 	app := newSDNTestApp(t, nil)
 	app.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, &buf)
-	app.SDNConfig.DHCP = &sdn.DHCPConfig{Enabled: true, Interface: "zone405"}
+	app.SDNConfig.DHCP = &sdn.DHCPConfig{Enabled: true, Interface: "zone1805"}
 	app.logDHCPStatus()
 	if !strings.Contains(buf.String(), "serves no DHCP") {
 		t.Fatalf("log %q", buf.String())
@@ -941,7 +941,7 @@ func TestLogDHCPStatus(t *testing.T) {
 
 	buf.Reset()
 	app.NetworkConfig = &installer.NetworkConfig{Bonds: []installer.BondConfig{{
-		VLANs: []installer.BondVLANConfig{{Zone: "quarantine", IPv4Address: "10.4.4.2/24"}},
+		VLANs: []installer.BondVLANConfig{{Zone: "quarantine", IPv4Address: "198.18.4.2/24"}},
 	}}}
 	app.logDHCPStatus()
 	if !strings.Contains(buf.String(), `"zone":"quarantine"`) {
@@ -966,7 +966,7 @@ func TestPool_ZoneClone(t *testing.T) {
 	p := &ipam.Pool{
 		ID:   "test",
 		Name: "test",
-		CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "management",
 	}
 	clone := p.Clone()
@@ -985,7 +985,7 @@ func TestAllocation_ZoneClone(t *testing.T) {
 	if err := b.CreatePool(ctx, &ipam.Pool{
 		ID:   "z-pool",
 		Name: "z-pool",
-		CIDR: netip.MustParsePrefix("10.0.0.0/24"),
+		CIDR: netip.MustParsePrefix("192.0.2.0/24"),
 		Zone: "quarantine",
 	}); err != nil {
 		t.Fatalf("CreatePool: %v", err)

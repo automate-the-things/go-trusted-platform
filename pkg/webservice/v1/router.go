@@ -14,6 +14,7 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -55,6 +56,7 @@ import (
 	restvpn "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // Router mounts the versioned API and the host-root surfaces.
@@ -828,6 +830,8 @@ func (v1Router *Router) gatewayRoutes() {
 			server,
 			v1Router.responseWriter)
 		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+		v1Router.gatewayStatusRoutes(server)
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}
@@ -857,6 +861,98 @@ func (v1Router *Router) gatewayRoutes() {
 		cp.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	}
 }
+
+// gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
+// and the datapath and conntrack counters under /sdn/gateway/{lb,nat64,perf},
+// at the paths and with the JSON the daemon REST stack serves. Like the IPAM
+// routes they register before sdnRoutes, whose unconfigured-SDN 503 stub on
+// /sdn would otherwise hide them.
+//
+// The load balancer, NAT64 translator and datapath are one shared gateway
+// with no tenant filter: operator work behind the admin gate, then the
+// system tenant, so an admin of another tenant is refused, then the route's
+// scope as on gRPC (sdn:read for the reads, sdn:write to add a VIP or
+// replace its backends, sdn:delete to remove one), so an admin token
+// limited to sdn:read cannot change a VIP. A guard that cannot be built
+// mounts none of the routes. Without the platform token middleware no
+// scope authorizer is set and every route answers 403, so the capabilities
+// listing reports them unavailable. A backend absent on this node (load
+// balancer, NAT64 translator or perf counters) answers SERVICE_NOT_CONFIGURED
+// and the listing reports its routes not configured.
+func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServer) {
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"Gateway load balancer, NAT64 and perf routes not registered: the RBAC guard could not be built")
+		return
+	}
+	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+
+	// Each backend's status RPC answers SERVICE_NOT_CONFIGURED before any
+	// backend work when the backend is absent on this node, and the daemon
+	// fixes its backends before the routes are built, so one call with a
+	// cancelled context tells which are absent.
+	probe, cancel := context.WithCancel(context.Background())
+	cancel()
+	routers := []struct {
+		name   string
+		absent bool
+		routes interface {
+			SetSystemTenantGuard(func(http.Handler) http.Handler)
+			SetScopeAuthorizer(middleware.ScopeAuthorizer)
+			RegisterRoutes(*mux.Router)
+		}
+	}{
+		{
+			name:   gatewayLBService,
+			absent: isServiceNotConfigured(errOf(server.GetLBStatus(probe, &platformv1.GetLBStatusRequest{}))),
+			routes: restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter),
+		},
+		{
+			name:   gatewayNAT64Service,
+			absent: isServiceNotConfigured(errOf(server.GetNAT64Status(probe, &platformv1.GetNAT64StatusRequest{}))),
+			routes: restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter),
+		},
+		{
+			name:   gatewayPerfService,
+			absent: isServiceNotConfigured(errOf(server.GetPerfDatapath(probe, &platformv1.GetPerfDatapathRequest{}))),
+			routes: restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter),
+		},
+	}
+	for _, r := range routers {
+		r.routes.SetSystemTenantGuard(systemTenant)
+		if hasScopes {
+			r.routes.SetScopeAuthorizer(scoped)
+		}
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() { r.routes.RegisterRoutes(group) })
+		if v1Router.serviceRegistry == nil {
+			continue
+		}
+		// An absent backend is the more lasting cause, so it names the
+		// reason when the scope authorizer is missing too.
+		for route := range routes {
+			switch {
+			case r.absent:
+				v1Router.serviceRegistry.recordUnavailable(r.name, route)
+			case !hasScopes:
+				v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+			}
+		}
+	}
+}
+
+// The gateway backends the capabilities listing names when one is absent
+// on this node.
+const (
+	gatewayLBService    = "gateway-load-balancer"
+	gatewayNAT64Service = "gateway-nat64"
+	gatewayPerfService  = "gateway-perf"
+)
+
+// errOf drops the response of an RPC whose error alone is wanted.
+func errOf[T any](_ T, err error) error { return err }
 
 func (v1Router *Router) idevidRoutes() {
 	server := v1Router.restHandlerRegistry.IDevIDServiceServer()
