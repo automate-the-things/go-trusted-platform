@@ -103,6 +103,26 @@ type CreateTenantRequest struct {
 	DisplayName string            `json:"display_name,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// IsolationClass is the class the tenant asks for: its word, or the enum
+	// name the web service's API uses for it. Empty asks for none.
+	IsolationClass string `json:"isolation_class,omitempty"`
+}
+
+// isolationClassEnumNames maps the enum names of the isolation classes onto the
+// tenant package's classes.
+var isolationClassEnumNames = map[string]tenant.IsolationClass{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED.String():       "",
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK.String():    tenant.IsolationClassSharedNetwork,
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER.String(): tenant.IsolationClassDedicatedCluster,
+}
+
+// requestedIsolationClass reads the class of a creation. A word that names no
+// class is passed on, and the manager refuses it.
+func requestedIsolationClass(word string) tenant.IsolationClass {
+	if class, ok := isolationClassEnumNames[word]; ok {
+		return class
+	}
+	return tenant.IsolationClass(word)
 }
 
 // UpdateTenantRequest represents a request to update a tenant.
@@ -612,10 +632,11 @@ func (h *TenantHandlers) handleCreateTenant(w http.ResponseWriter, r *http.Reque
 	}
 
 	createReq := &tenant.CreateTenantRequest{
-		Name:        req.Name,
-		DisplayName: req.DisplayName,
-		Labels:      req.Labels,
-		Annotations: req.Annotations,
+		Name:           req.Name,
+		DisplayName:    req.DisplayName,
+		Labels:         req.Labels,
+		Annotations:    req.Annotations,
+		IsolationClass: requestedIsolationClass(req.IsolationClass),
 	}
 
 	entity, err := h.manager.CreateTenant(ctx, createReq)
@@ -1612,6 +1633,10 @@ func (h *TenantHandlers) writeTenantError(w http.ResponseWriter, operation strin
 		status = http.StatusConflict
 	case tenant.ErrInvalidRequest:
 		status = http.StatusBadRequest
+	case tenant.ErrInvalidIsolationClass:
+		status = http.StatusBadRequest
+	case tenant.ErrIsolationClassUnavailable:
+		status = http.StatusConflict
 	case tenant.ErrInvalidState:
 		status = http.StatusBadRequest
 	case tenant.ErrInvalidTransition:

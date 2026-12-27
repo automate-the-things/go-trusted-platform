@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -800,6 +801,91 @@ func TestHandleCreateTenant_ManagerError(t *testing.T) {
 
 	if rr.Code != http.StatusConflict {
 		t.Errorf("Expected status %d, got %d", http.StatusConflict, rr.Code)
+	}
+}
+
+// classRecordingTenantManager records the class of each creation it is asked
+// for, and answers as the mock does.
+type classRecordingTenantManager struct {
+	*mockTenantManager
+	classes []tenant.IsolationClass
+}
+
+func (m *classRecordingTenantManager) CreateTenant(ctx context.Context, req *tenant.CreateTenantRequest) (*tenant.TenantEntity, error) {
+	m.classes = append(m.classes, req.IsolationClass)
+	return m.mockTenantManager.CreateTenant(ctx, req)
+}
+
+// TestHandleCreateTenant_PassesIsolationClass checks that the class of the body
+// reaches the manager, as its word or as its enum name, and that a word that
+// names no class reaches it too, to be refused there.
+func TestHandleCreateTenant_PassesIsolationClass(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want tenant.IsolationClass
+	}{
+		{"no class", `{"name":"classed"}`, ""},
+		{"shared-network", `{"name":"classed","isolation_class":"shared-network"}`, tenant.IsolationClassSharedNetwork},
+		{"dedicated-cluster", `{"name":"classed","isolation_class":"dedicated-cluster"}`, tenant.IsolationClassDedicatedCluster},
+		{"enum name of shared-network", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_SHARED_NETWORK"}`, tenant.IsolationClassSharedNetwork},
+		{"enum name of dedicated-cluster", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}`, tenant.IsolationClassDedicatedCluster},
+		{"enum name of no class", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_UNSPECIFIED"}`, ""},
+		{"unknown word", `{"name":"classed","isolation_class":"shared"}`, tenant.IsolationClass("shared")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := &classRecordingTenantManager{mockTenantManager: newMockTenantManager()}
+			router := mux.NewRouter()
+			NewTenantHandlers(
+				WithTenantManager(mgr),
+				WithTenantLogger(slog.Default()),
+				WithTenantGuard(tenantTestGuard()),
+				WithTenantSystemTenant(tenantSystemID),
+			).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants", json.RawMessage(tt.body))
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, http.StatusCreated, rr.Body)
+			}
+			if len(mgr.classes) != 1 || mgr.classes[0] != tt.want {
+				t.Errorf("classes asked of the manager = %q, want one %q", mgr.classes, tt.want)
+			}
+		})
+	}
+}
+
+// TestHandleCreateTenant_IsolationClassRefused checks the status and the
+// message of the refusals of a class.
+func TestHandleCreateTenant_IsolationClassRefused(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"unknown word", tenant.ErrInvalidIsolationClass{Value: "shared"}, http.StatusBadRequest},
+		{"class not given", tenant.ErrIsolationClassUnavailable{Class: tenant.IsolationClassSharedNetwork}, http.StatusConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := newMockTenantManager()
+			mgr.createErr = tt.err
+			router := mux.NewRouter()
+			newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants",
+				CreateTenantRequest{Name: "classed", IsolationClass: "shared"})
+			if rr.Code != tt.status {
+				t.Errorf("status = %d, want %d", rr.Code, tt.status)
+			}
+			var reply TenantErrorResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &reply); err != nil {
+				t.Fatalf("decode the reply %s: %v", rr.Body, err)
+			}
+			if !strings.Contains(reply.Error, tt.err.Error()) {
+				t.Errorf("error = %q, want it to name %q", reply.Error, tt.err)
+			}
+		})
 	}
 }
 
