@@ -19,16 +19,20 @@ import (
 	sdkrest "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
 )
 
+// sdkRESTTimeout bounds one request of the test client. Registering an
+// application on the embedded QuicBaaS hashes the client secret with
+// PBKDF2, which under the race detector takes longer than the SDK's default
+// timeout of 5 s.
+const sdkRESTTimeout = 2 * time.Minute
+
 // sdkRESTConnection connects the SDK's REST transport to server and returns
-// the gRPC-shaped connection the generated clients invoke through. A request
-// may take a minute, not the SDK's default five seconds: the first write to an
-// embedded QuicBaaS passes them on a loaded runner under the race detector.
+// the gRPC-shaped connection the generated clients invoke through.
 func sdkRESTConnection(t *testing.T, server *httptest.Server) grpc.ClientConnInterface {
 	t.Helper()
 	tlsConfig := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	conn, err := sdkrest.Connect(context.Background(), platform.NewOptions(
 		platform.WithRESTAddr(server.URL), platform.WithTLSConfig(tlsConfig),
-		platform.WithTimeout(time.Minute)))
+		platform.WithTimeout(sdkRESTTimeout)))
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := conn.Close(); err != nil {

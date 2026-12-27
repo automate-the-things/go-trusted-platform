@@ -18,24 +18,37 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 )
+
+// oidEKCertificate is tcg-kp-EKCertificate, which marks an endorsement key
+// certificate in the TCG EK Credential Profile.
+var oidEKCertificate = asn1.ObjectIdentifier{2, 23, 133, 8, 1}
 
 // VMVerifier provides TPM quote verification capabilities.
 type VMVerifier interface {
 	// Initialize sets up the verifier with the given configuration.
 	Initialize(ctx context.Context, config *VerifierConfig) error
 
-	// VerifyQuote verifies a TPM quote and returns the verification result.
+	// VerifyQuote verifies a TPM quote and returns the verification result. It
+	// does not vouch for the VM ID of the request's identity, and it does not
+	// check that the quote key belongs to the EK certificate: see
+	// VerificationResult.
 	VerifyQuote(ctx context.Context, request *VerifyRequest) (*VerificationResult, error)
 
-	// VerifyAttestation verifies a complete VM attestation.
+	// VerifyAttestation verifies the quote and the EK certificate of a VM
+	// attestation. It does not vouch for the attestation's Identity.VMID: see
+	// VerificationResult.
 	VerifyAttestation(ctx context.Context, attestation *VMAttestation, expectedPCRs map[int][]byte, expectedNonce []byte) (*VerificationResult, error)
 
-	// VerifyEKCertificate verifies the EK certificate chain.
+	// VerifyEKCertificate verifies the EK certificate chain and that the
+	// certificate is marked as an EK certificate.
 	VerifyEKCertificate(ctx context.Context, identity *VMIdentity) error
 
 	// Close releases resources held by the verifier.
@@ -109,14 +122,16 @@ func (v *vmVerifier) Initialize(ctx context.Context, config *VerifierConfig) err
 
 	v.logger.Info("VM verifier initialized",
 		"max_quote_age", config.MaxQuoteAge,
-		"require_host_binding", config.RequireHostBinding,
-		"allowed_hosts", len(config.AllowedHostIDs),
 	)
 
 	return nil
 }
 
-// VerifyQuote verifies a TPM quote and returns the verification result.
+// VerifyQuote verifies a TPM quote and returns the verification result. The
+// quote signature is checked with the public key the quote itself carries;
+// nothing checks that this key belongs to the EK certificate, or that either
+// belongs to the VM that request.Identity.VMID names. The VM ID is only
+// required to be set.
 func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*VerificationResult, error) {
 	select {
 	case <-ctx.Done():
@@ -176,17 +191,6 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 		}
 	}
 
-	// Verify host binding if required
-	if v.config.RequireHostBinding && request.ExpectedHostID != "" {
-		hostValid := request.Identity.HostID == request.ExpectedHostID
-		result.HostBindingValid = hostValid
-		if !hostValid {
-			result.AddError("host binding mismatch: expected " + request.ExpectedHostID + ", got " + request.Identity.HostID)
-		}
-	} else {
-		result.HostBindingValid = true
-	}
-
 	// Verify timestamp if max age is configured
 	if request.MaxQuoteAge > 0 {
 		age := time.Since(request.Quote.Timestamp).Seconds()
@@ -201,26 +205,29 @@ func (v *vmVerifier) VerifyQuote(ctx context.Context, request *VerifyRequest) (*
 
 	// Determine overall status
 	if result.SignatureValid && result.CertificateChainValid && result.NonceValid &&
-		result.PCRsValid && result.HostBindingValid && result.TimestampValid {
+		result.PCRsValid && result.TimestampValid {
 		result.Status = VerificationStatusVerified
 	} else {
 		result.Status = VerificationStatusFailed
 	}
 
-	v.logger.Info("quote verified",
+	v.logger.Info("quote appraised",
 		"status", result.Status,
 		"signature_valid", result.SignatureValid,
 		"chain_valid", result.CertificateChainValid,
 		"nonce_valid", result.NonceValid,
 		"pcrs_valid", result.PCRsValid,
-		"host_binding_valid", result.HostBindingValid,
 		"timestamp_valid", result.TimestampValid,
 	)
 
 	return result, nil
 }
 
-// VerifyAttestation verifies a complete VM attestation.
+// VerifyAttestation verifies the quote and the EK certificate of a VM
+// attestation, with the limits of VerifyQuote: the attestation's Identity.VMID
+// is what the attesting side was configured with, and changing it does not
+// change the result. A caller must not select a policy, a baseline or a
+// credential by it.
 func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttestation, expectedPCRs map[int][]byte, expectedNonce []byte) (*VerificationResult, error) {
 	select {
 	case <-ctx.Done():
@@ -259,16 +266,16 @@ func (v *vmVerifier) VerifyAttestation(ctx context.Context, attestation *VMAttes
 	// Update attestation with verification result
 	attestation.VerificationResult = result
 
-	v.logger.Info("attestation verified",
-		"vm_id", attestation.Identity.VMID,
-		"host_id", attestation.Identity.HostID,
+	v.logger.Info("attestation appraised",
+		"claimed_vm_id", attestation.Identity.VMID,
 		"status", result.Status,
 	)
 
 	return result, nil
 }
 
-// VerifyEKCertificate verifies the EK certificate chain.
+// VerifyEKCertificate verifies the EK certificate chain and that the
+// certificate is marked as an EK certificate.
 func (v *vmVerifier) VerifyEKCertificate(ctx context.Context, identity *VMIdentity) error {
 	select {
 	case <-ctx.Done():
@@ -319,7 +326,9 @@ func (v *vmVerifier) verifySignature(ctx context.Context, quote *VMQuote) (bool,
 	return true, nil
 }
 
-// verifyCertificateChain verifies the EK certificate chain.
+// verifyCertificateChain verifies that the EK certificate chains to a trusted
+// root and is marked as an EK certificate. The certificate's subject takes no
+// part in the decision.
 func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIdentity) (bool, error) {
 	if identity.EKCertificate == nil {
 		return false, ErrEKCertificateInvalid{Reason: "EK certificate is nil"}
@@ -346,40 +355,22 @@ func (v *vmVerifier) verifyCertificateChain(ctx context.Context, identity *VMIde
 		}
 	}
 
-	// Verify the certificate CN contains valid VM identity
-	cn := identity.EKCertificate.Subject.CommonName
-	parsedIdentity, err := ParseCN(cn)
-	if err != nil {
-		return false, err
-	}
-
-	// Verify parsed identity matches provided identity
-	if parsedIdentity.VMID != identity.VMID || parsedIdentity.HostID != identity.HostID {
-		return false, ErrInvalidVMIdentity{
-			VMID:   identity.VMID,
-			HostID: identity.HostID,
-			Reason: "certificate CN does not match provided identity",
-		}
-	}
-
-	// Verify host is in allowed list if configured
-	if len(v.config.AllowedHostIDs) > 0 {
-		allowed := false
-		for _, hostID := range v.config.AllowedHostIDs {
-			if hostID == identity.HostID {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return false, ErrHostBindingInvalid{
-				ExpectedHostID: "one of allowed hosts",
-				ActualHostID:   identity.HostID,
-			}
-		}
+	// The CA behind the trusted root also issues TLS certificates.
+	if !isEKCertificate(identity.EKCertificate) {
+		return false, ErrEKCertificateInvalid{Reason: "certificate is not issued for an endorsement key"}
 	}
 
 	return true, nil
+}
+
+// isEKCertificate reports whether cert carries tcg-kp-EKCertificate. The TCG
+// profile puts it in the extended key usage; the pinned platform CA writes an
+// extension with that ID instead.
+func isEKCertificate(cert *x509.Certificate) bool {
+	return slices.ContainsFunc(cert.UnknownExtKeyUsage, oidEKCertificate.Equal) ||
+		slices.ContainsFunc(cert.Extensions, func(ext pkix.Extension) bool {
+			return ext.Id.Equal(oidEKCertificate)
+		})
 }
 
 // verifyPCRs verifies PCR values match expected values.

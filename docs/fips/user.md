@@ -24,12 +24,13 @@ why they are separate.
 ## 2. Build FIPS binaries
 
 ```sh
-GOFIPS140=latest make build WITH_FIPS=1
+make build WITH_FIPS=1
 ```
 
 - `WITH_FIPS=1` selects the FIPS implementations.
-- `GOFIPS140=latest` links in Go's FIPS 140-3 module. `make` does not set it for
-  you.
+- It also links in the Go Cryptographic Module the Makefile pins as
+  `FIPS_MODULE`, v1.26.0. `go version -m bin/platformd` shows it as
+  `GOFIPS140=v1.26.0-<hash>`. A `GOFIPS140` you set yourself is replaced.
 - Never pass the tag through `BUILD_TAGS=` on the command line. That drops every
   other tag. Use `WITH_FIPS=1`.
 

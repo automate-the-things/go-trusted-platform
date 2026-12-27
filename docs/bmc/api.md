@@ -238,9 +238,8 @@ A servicer refusal comes back as the QUIC status its gRPC code maps to
 `StatusUnauthorized`, `AlreadyExists` is `StatusAlreadyExists`,
 `DeadlineExceeded` is `StatusTimeout`, `Unimplemented` is
 `StatusNotImplemented`, `Unavailable` is `StatusUnavailable` and `Internal` is
-`StatusInternalError`. `FailedPrecondition` is `StatusInvalidRequest`, except
-for `EnableUser` and `DisableUser`, which answer `StatusFailedPrecondition`
-(`bmcQUICPreconditionCall`). The handler
+`StatusInternalError`. `FailedPrecondition` is `StatusFailedPrecondition`.
+The handler
 refuses three cases itself: a daemon with no BMC service is
 `StatusUnavailable` (`ErrQUICServiceUnavailable{Service: "bmc"}`), an empty
 payload (no sub-opcode) is `StatusInvalidRequest`, and an unknown sub-opcode
