@@ -863,7 +863,7 @@ failed rather than only that one did:
 {"device_id": "42", "serial": "SN-42", "verified": false,
  "ak_certificate_verified": true,
  "signature_valid": false, "nonce_valid": true, "pcrs_valid": false,
- "pcr_baseline_source": "", "pcr_baseline_captured": false,
+ "pcr_baseline_captured": false,
  "attestation_status": "failed", "message": "…", "attested_at": "…"}
 ```
 
