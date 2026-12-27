@@ -110,7 +110,7 @@ func (w *keyWalker) walk(t reflect.Type, v reflect.Value, key string, secret boo
 		}
 		var first reflect.Value
 		if v.IsValid() && v.Len() > 0 {
-			first = v.Index(0)
+			first = reflect.Indirect(v.Index(0))
 		}
 		w.walk(elem, first, key+"[]", secret)
 	case reflect.Map:

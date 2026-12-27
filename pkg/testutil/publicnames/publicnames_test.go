@@ -117,3 +117,10 @@ func TestConfigKeys_EveryShape(t *testing.T) {
 		require.NotContains(t, e.String(), hidden, "a secret's value never enters the file")
 	}
 }
+
+func TestConfigKeys_DefaultsOfTheFirstListElement(t *testing.T) {
+	got := ConfigKeys(TagMapstructure, "", struct {
+		Items []*embedded `mapstructure:"items"`
+	}{Items: []*embedded{{Shared: "s"}}})
+	require.Equal(t, []Entry{{Name: "items[].shared", Type: "string", Default: `"s"`}}, got)
+}
