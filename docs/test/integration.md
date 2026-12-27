@@ -264,7 +264,7 @@ protocols (CLI, REST, gRPC, QUIC, MCP and Unix socket):
 `attestation`, `bmc`, `ca`, `ceremony`, `cold_start`, `compute`, `container`,
 `daemon`, `device`, `dns`, `fido2`, `iam`, `kms`, `luks`, `ntp`,
 `objectstorage`, `piv`, `provision`, `proxy`, `pxe`, `registry`, `sdn`,
-`secrets`, `tenant`, `tpm`, `vpn`, `vtpm`.
+`secrets`, `tenant`, `tpm`, `vpn`, `vtpm`, `writerclass`.
 
 `acme`, `authenticode`, `cli` and `iso` drive the CLI only.
 
@@ -407,7 +407,9 @@ Under `make integration-test` the daemon-free keys of `ALL_TARGETS` (`helpers`,
 `ipxe`, `installer`, `e2e`, `p2p-legacy-removal`) run concurrently. Each writes
 its own log under `/tmp/integration-logs/`, and the runner prints that log
 whole when the suite ends, so the `-v` output of two suites never interleaves.
-The daemon-backed keys then run one at a time, in list order. The run fails if
+The daemon-backed keys then run one at a time, in list order. `writerclass` is
+the first of them: it checks what the daemon start alone wrote, so no other suite
+may have created a route, a pool, a VLAN or a zone before it. The run fails if
 any suite fails, and the closing summary lists every key with its `PASS` or
 `FAIL`.
 
@@ -425,7 +427,7 @@ without colliding.
 |-----|------|
 | 1 | `iso-vm` |
 | 2 | `compute` |
-| 3 | `acme`, `authenticode`, `ca`, `compute-vm` |
+| 3 | `writerclass`, `acme`, `authenticode`, `ca`, `compute-vm` |
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |

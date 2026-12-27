@@ -1650,6 +1650,11 @@ integration-test-piv: build-devcontainer
 integration-test-p2p-legacy-removal: build-devcontainer
 	$(call run-integration-suite,p2p-legacy-removal)
 
+## integration-test-writerclass: Prove the node config file manages no object the API also manages (platform-writer-class)
+.PHONY: integration-test-writerclass
+integration-test-writerclass: build-devcontainer
+	$(call run-integration-suite,writerclass)
+
 ## integration-test-luks: Run LUKS multi-protocol integration tests in devcontainer
 .PHONY: integration-test-luks
 integration-test-luks: build-devcontainer
