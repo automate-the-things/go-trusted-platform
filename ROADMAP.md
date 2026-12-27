@@ -62,6 +62,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#1095](../../issues/1095) — open
 - **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
 - **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
+- **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 - **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#92](../../issues/92) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [#2614](../../issues/2614) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; every extension contract of the platform stable at version 1 — [#2993](../../issues/2993) — open
@@ -184,7 +185,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdn-topology** — one read call for hosts, bridges, ports, links and counts, on every transport; the console's topology view draws from it — [#4116](../../issues/4116) — open
 - **compute-logs-rest** — the logs of a machine and of a container as a paged REST read; the console stays a gRPC stream — [#4117](../../issues/4117) — open
 - **relay-tunnel-ikev2** — the gateway's IPsec tunnels to its transit relays keyed by IKEv2, through the service the overlay has — [#4118](../../issues/4118) — open
-- **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 - **tenant-quota-store** — a tenant's platform quotas stored once for the cluster and checked in every create path — [#4112](../../issues/4112) — open
 - **reference-standards** — every pinned standard at its publisher's current version, and the implementing packages on that text — [#4104](../../issues/4104) — open
 
