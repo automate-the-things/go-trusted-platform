@@ -66,7 +66,8 @@ service VPNPlaneService {
 }
 
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -95,6 +96,65 @@ service GatewayServicesService {
   rpc PerfDatapath(PerfDatapathRequest) returns (PerfDatapathResponse);
   // PerfConntrack reads the conntrack entry counts.
   rpc PerfConntrack(PerfConntrackRequest) returns (PerfConntrackResponse);
+  // BGPStatus returns the transit speaker's bgp.SpeakerStatus. Every child
+  // holds the gateway's configuration, so any of them answers whether BGP is
+  // configured; only the routing child runs the speaker.
+  rpc BGPStatus(BGPStatusRequest) returns (BGPStatusResponse);
+  // BGPPeers returns the speaker's peers, a list of bgp.PeerInfo.
+  rpc BGPPeers(BGPPeersRequest) returns (BGPPeersResponse);
+  // BGPPrefixes returns the prefixes the speaker originates, a list of
+  // bgp.Path.
+  rpc BGPPrefixes(BGPPrefixesRequest) returns (BGPPrefixesResponse);
+  // BGPAnnounce originates a prefix from the speaker.
+  rpc BGPAnnounce(BGPAnnounceRequest) returns (BGPAnnounceResponse);
+  // BGPWithdraw withdraws a prefix the speaker originates.
+  rpc BGPWithdraw(BGPWithdrawRequest) returns (BGPWithdrawResponse);
+}
+
+message BGPStatusRequest {}
+
+message BGPStatusResponse {
+  // status_json is a bgp.SpeakerStatus.
+  bytes status_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+message BGPPeersRequest {}
+
+message BGPPeersResponse {
+  // peers_json is a list of bgp.PeerInfo.
+  bytes peers_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+message BGPPrefixesRequest {}
+
+message BGPPrefixesResponse {
+  // paths_json is a list of bgp.Path.
+  bytes paths_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+// BGPAnnounceRequest names the prefix to originate. An empty next_hop leaves
+// the speaker to announce its own.
+message BGPAnnounceRequest {
+  string prefix = 1;
+  string next_hop = 2;
+}
+
+message BGPAnnounceResponse {
+  // refusal is absent when the prefix was announced.
+  ServiceRefusal refusal = 1;
+}
+
+message BGPWithdrawRequest {
+  // prefix is in CIDR notation.
+  string prefix = 1;
+}
+
+message BGPWithdrawResponse {
+  // refusal is absent when the prefix was withdrawn.
+  ServiceRefusal refusal = 1;
 }
 
 message StatusRequest {}
@@ -403,6 +463,12 @@ enum ServiceRefusalClass {
   SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE = 18;
   // perf.ErrAppCtlUnavailable.
   SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE = 19;
+  // gateway.ErrBGPNotConfigured.
+  SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED = 20;
+  // gateway.ErrBGPSpeakerStopped.
+  SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED = 21;
+  // bgp.ErrInvalidPrefix.
+  SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX = 22;
 }
 
 message ServiceRefusal {

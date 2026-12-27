@@ -69,8 +69,9 @@ type Settings struct {
 	// explicit 0 leaves the watchdog off; a negative interval is refused. A pointer, like
 	// CgroupParent, so absent and 0 are distinguishable.
 	WatchdogInterval *time.Duration `yaml:"watchdog-interval" json:"watchdog_interval" mapstructure:"watchdog-interval"`
-	// PlatformUIDs are the platformd accounts the datapath child admits to
-	// its live load-balancer, NAT64 and perf calls (#660). A root platformd
+	// PlatformUIDs are the platformd accounts the datapath and routing
+	// children admit to their live calls: load balancer, NAT64 and perf on
+	// the first (#660), BGP on the second. A root platformd
 	// needs no entry: root is a control uid already.
 	PlatformUIDs []uint32 `yaml:"platform-uids" json:"platform_uids" mapstructure:"platform-uids"`
 }
