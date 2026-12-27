@@ -122,7 +122,8 @@ func TestGoCommand_Packages(t *testing.T) {
 		t.Helper()
 		t.Setenv("GOMODCACHE", t.TempDir())
 		t.Setenv("GOPROXY", "off")
-		t.Setenv("GOFLAGS", "")
+		// With GOFIPS140 set the go command unpacks a module here; t.TempDir must be able to remove it.
+		t.Setenv("GOFLAGS", "-modcacherw")
 		t.Setenv("GOWORK", "off")
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600))
