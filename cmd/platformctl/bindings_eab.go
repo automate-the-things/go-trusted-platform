@@ -157,6 +157,25 @@ func (b *EABBinding) RevokeCredential(id, revokerID uint64) error {
 	return nil
 }
 
+// DeleteCredential deletes credential id. A refused delete the server
+// reports in its status comes back as an EABStatusError.
+func (b *EABBinding) DeleteCredential(id uint64) error {
+	eab, err := b.eabClient()
+	if err != nil {
+		return err
+	}
+	resp, err := eab.DeleteCredential(b.conn.ctx, &platformv1.DeleteEABCredentialRequest{
+		CredentialId: id,
+	})
+	if err != nil {
+		return err
+	}
+	if status := resp.GetStatus(); status != nil && !status.GetSuccess() {
+		return &EABStatusError{ID: id, Message: status.GetMessage()}
+	}
+	return nil
+}
+
 // EABStatusError reports that the EAB service answered a write on a
 // credential with a failed status.
 type EABStatusError struct {
