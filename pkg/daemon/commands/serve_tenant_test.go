@@ -15,6 +15,7 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -204,6 +205,92 @@ func (k *vrfTestKV) List(ctx context.Context, req *service.ListRequest) (*servic
 		Entities:      []*service.Entity{{ID: next, EntityType: req.EntityType, Data: records[next]}},
 		NextPageToken: strconv.FormatUint(next, 10),
 	}, nil
+}
+
+// maxVRFListCalls ends a test whose caller keeps asking for pages.
+const maxVRFListCalls = 10
+
+// vrfPagingKV lists records 1 to total. With joined set it ignores the page
+// token and answers every record with the first page's token, as the
+// in-process transport does over a server that sends all pages; otherwise it
+// answers one page at a time.
+type vrfPagingKV struct {
+	quicbaassdk.KVClient
+	total  int
+	joined bool
+	calls  int
+}
+
+func (k *vrfPagingKV) List(_ context.Context, req *service.ListRequest) (*service.ListResponse, error) {
+	k.calls++
+	if k.calls > maxVRFListCalls {
+		return nil, fmt.Errorf("list called more than %d times", maxVRFListCalls)
+	}
+	start := 0
+	if req.PageToken != "" && !k.joined {
+		n, err := strconv.Atoi(req.PageToken)
+		if err != nil {
+			return nil, err
+		}
+		start = n
+	}
+	end := min(start+int(req.PageSize), k.total)
+	resp := &service.ListResponse{}
+	if end < k.total {
+		resp.NextPageToken = strconv.Itoa(end)
+	}
+	if k.joined {
+		end = k.total
+	}
+	for id := start + 1; id <= end; id++ {
+		resp.Entities = append(resp.Entities, &service.Entity{ID: uint64(id), EntityType: req.EntityType})
+	}
+	return resp, nil
+}
+
+type vrfPagingSDK struct {
+	quicbaassdk.Client
+	kv *vrfPagingKV
+}
+
+func (s vrfPagingSDK) KV() quicbaassdk.KVClient { return s.kv }
+
+// A caller that follows the page token until it is empty gets every record
+// once from both kinds of server.
+func TestVRFKVClient_List_FollowsTokenToTheEnd(t *testing.T) {
+	tests := []struct {
+		name  string
+		kv    vrfPagingKV
+		calls int
+	}{
+		{"joined pages, 101 records", vrfPagingKV{total: 101, joined: true}, 1},
+		{"joined pages, 250 records", vrfPagingKV{total: 250, joined: true}, 1},
+		{"real pages, 250 records", vrfPagingKV{total: 250}, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kv := tt.kv
+			c := vrfKVClient{sdk: vrfPagingSDK{kv: &kv}, systemTenant: "system"}
+			seen := map[uint64]int{}
+			token := ""
+			for {
+				entities, next, err := c.List(context.Background(), "sdn_tenant_vrf", 100, token)
+				require.NoError(t, err)
+				for _, e := range entities {
+					seen[e.ID]++
+				}
+				if next == "" {
+					break
+				}
+				token = next
+			}
+			assert.Len(t, seen, kv.total)
+			for id, n := range seen {
+				assert.Equal(t, 1, n, "record %d", id)
+			}
+			assert.Equal(t, tt.calls, kv.calls)
+		})
+	}
 }
 
 func TestPlatformTenantManager_WiresVRFAllocator(t *testing.T) {

@@ -164,7 +164,7 @@ func (s *SDKStorage) List(ctx context.Context, entityType string, pageSize uint6
 		return nil, "", err
 	}
 
-	return resp.Entities, resp.NextPageToken, nil
+	return resp.Entities, NextPageToken(pageSize, len(resp.Entities), resp.NextPageToken), nil
 }
 
 // Query searches for entities using secondary indexes via the SDK's Query client.
