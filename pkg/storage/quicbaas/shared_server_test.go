@@ -42,6 +42,7 @@ var sharedServerEntityTypes = []string{
 	entityTypeUser,
 	entityTypeRegistration,
 	entityTypeWebAuthn,
+	quotaEntityType,
 }
 
 // sharedServer is the package's single embedded server for the DAO tests.

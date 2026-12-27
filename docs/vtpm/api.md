@@ -1,6 +1,6 @@
 # Virtual TPM — API
 
-> **Status: NORMATIVE** · Scope: vTPM routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: vTPM routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -56,7 +56,12 @@ The SDK REST transport claims all five template routes and translates the domain
 
 Note the REST import route is `POST /api/v1/vtpm/bundles/import` and is
 registered **before** the `{id}` routes, so `import` is not swallowed as a
-bundle id.
+bundle id. The web service reads at most 100 MiB of an upload and answers 200;
+the daemon answers 201.
+
+Validate answers 200 with `valid: false` and the reason in `errors` for a bundle
+that fails its checks. For an absent bundle the web service does the same, and
+the daemon answers 404.
 
 `GET /api/v1/vtpm/bundles` filters on the query parameters `mode`, `labels`
 (repeated, each `key=value`), `limit`, `offset` and `device_profile_id`. `mode`
@@ -146,7 +151,7 @@ Nine bundle operations have two MCP names. The `vtpm_bundle_*` name keeps its
 documented argument names, and the dispatcher renames them to the twin's
 (`vtpmBundleAliases`, `pkg/api/mcp/vtpm_tools_exec.go`). The call then runs the
 twin's executor against the same `vtpm.VTPMService` backend, and it carries
-the twin's scope in `toolPermissionCatalog` (`pkg/api/mcp/authz.go`):
+the twin's scope in `platformToolTable` (`pkg/api/mcp/tool_permissions.go`):
 
 | `vtpm_bundle_*` tool | Twin | gRPC method | Scope | Arguments renamed for the twin |
 |---|---|---|---|---|
@@ -237,17 +242,23 @@ itself.
 | Error | gRPC / MCP | QUIC | Web service REST | Daemon REST |
 |---|---|---|---|---|
 | `ErrBundleNotFound`, `ErrTemplateNotFound` | `NotFound` | `StatusNotFound` (`0x02`) | 404 | 404 |
-| `ErrBundleAlreadyExists` | `AlreadyExists` | `StatusAlreadyExists` (`0x06`) | 500 | 409 |
+| `ErrBundleAlreadyExists`, `ErrTemplateAlreadyExists` | `AlreadyExists` | `StatusAlreadyExists` (`0x06`) | 500 | 409 |
 | `ErrInvalidEKAlgorithm`, `ErrInvalidConfig` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrInvalidNonce`, `ErrInvalidPCRIndex` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
+| `ErrInvalidManifest`, `ErrUnsupportedManifestVersion` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
 | `ErrVTPMNotRunning` | `FailedPrecondition` | `StatusUnavailable` (`0x0A`) | 409 | 409 |
 | `ErrVTPMAlreadyRunning` | `FailedPrecondition` | `StatusAlreadyExists` (`0x06`) | 409 | 409 |
+| `ErrChecksumMismatch` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 422 |
+| `ErrCAUnavailable` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 503 |
 | `ErrEKCertInjectionFailed`, `ErrSWTPMOperationFailed`, `ErrVTPMStartFailed` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 500 |
 
-An error that wraps a cause is classed by its text as well: a cause with "not
-found", "no such", "invalid" or "required" in its message can move a row of the
-last line to the not-found or invalid-argument class on every transport except
-the daemon's REST.
+Every transport except the daemon's REST also classes an error by its text. A
+message with "not found", "does not exist" or "no such" is in the not-found
+class, and one with "invalid", "required", "must be" or "cannot be" is in the
+invalid-argument class. So a cause or a detail in the message can move an error
+of the last three rows, and an `ErrInvalidManifest` for an archive without a
+`manifest.json` is not found. gRPC and MCP also answer `PermissionDenied` for a
+message with "permission", "denied", "unauthorized" or "forbidden".
 
 A missing token is `StatusUnauthorized` (`0x03`, 401) and a missing scope is
 `StatusPermissionDenied` (`0x07`, 403).
@@ -271,6 +282,7 @@ The REST runtime routes (§4) also return:
   never `Internal`.
 - 400 for `ErrInvalidNonce`, `ErrInvalidPCRIndex`, or a `pcr_index` query value
   that is not an integer.
+- 503 for `ErrSwtpmSocketUnavailable`, on the web service only.
 
 QUIC payloads are capped at `MaxPayloadSize` (16 MiB), which is why bundle
 export and import are streaming on gRPC.

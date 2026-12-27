@@ -78,6 +78,18 @@ func TestDeleteGroupValidation(t *testing.T) {
 	}
 }
 
+func TestFlushConntrackZoneValidation(t *testing.T) {
+	client := newDisconnectedClient(t)
+	ctx := context.Background()
+
+	if err := client.FlushConntrackZone(ctx, "", 1); !errors.Is(err, ErrInvalidBridgeName) {
+		t.Errorf("FlushConntrackZone empty bridge = %v", err)
+	}
+	if err := client.FlushConntrackZone(ctx, "br0", 1); err == nil {
+		t.Error("FlushConntrackZone succeeded without a connection")
+	}
+}
+
 func TestGetGroupDescValidation(t *testing.T) {
 	client := newDisconnectedClient(t)
 	ctx := context.Background()

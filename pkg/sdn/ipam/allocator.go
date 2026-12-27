@@ -196,8 +196,14 @@ type ReservationAllocator interface {
 	Reserve(ctx context.Context, poolID string, ip netip.Addr, description string) error
 
 	// Unreserve removes a reservation, making the IP available for allocation.
+	// The address is one of the empty VRF.
 	// Returns ErrAllocationNotFound if the IP is not reserved.
 	Unreserve(ctx context.Context, ip netip.Addr) error
+
+	// UnreserveInPool removes a reservation of one pool, whatever its VRF.
+	// Returns ErrPoolNotFound if the pool does not exist.
+	// Returns ErrAllocationNotFound if the pool holds no record of the IP.
+	UnreserveInPool(ctx context.Context, poolID string, ip netip.Addr) error
 
 	// ListReservations returns all reserved IPs in a pool.
 	ListReservations(ctx context.Context, poolID string) ([]*Allocation, error)

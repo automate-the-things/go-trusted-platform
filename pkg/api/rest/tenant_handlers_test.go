@@ -675,6 +675,30 @@ func TestHandleListTenants_WithPagination(t *testing.T) {
 	}
 }
 
+func TestHandleListTenants_NegativePagination(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-a", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants?limit=-5&offset=-1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+	}
+	var resp TenantListResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if resp.Limit != 100 || resp.Offset != 0 {
+		t.Errorf("limit, offset = %d, %d, want 100, 0", resp.Limit, resp.Offset)
+	}
+	if len(resp.Tenants) != 1 {
+		t.Errorf("got %d tenants, want 1", len(resp.Tenants))
+	}
+}
+
 func TestHandleListTenants_Error(t *testing.T) {
 	mgr := newMockTenantManager()
 	mgr.listErr = errors.New("database error")
@@ -807,7 +831,7 @@ func TestHandleGetTenant_Success(t *testing.T) {
 	}
 }
 
-// isolationClassWords are the classes a tenant can have and the value of
+// isolationClassWords are classes the manager can return and the value of
 // isolation_class each is shown with; nil means the field is left out.
 var isolationClassWords = []struct {
 	name  string
@@ -817,6 +841,7 @@ var isolationClassWords = []struct {
 	{"shared-network", tenant.IsolationClassSharedNetwork, "shared-network"},
 	{"dedicated-cluster", tenant.IsolationClassDedicatedCluster, "dedicated-cluster"},
 	{"no class", "", nil},
+	{"unknown word", tenant.IsolationClass("shared"), nil},
 }
 
 // assertIsolationClassField checks isolation_class in a tenant's JSON object.

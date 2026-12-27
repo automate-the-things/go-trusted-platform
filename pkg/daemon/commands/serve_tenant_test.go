@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 // stubTenantClient satisfies iam.TenantClient. Construction never calls it;
@@ -44,13 +45,13 @@ type stubTenantClient struct{ iam.TenantClient }
 type stubRoleClient struct{ iam.RoleClient }
 
 func TestNewIAMOnlyTenantManager_BuildsWithoutOptionalSubsystems(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, nil)
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, nil, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, mgr)
 }
 
 func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{}, nil)
+	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{}, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
 }
@@ -58,9 +59,34 @@ func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
 func TestNewIAMOnlyTenantManager_RefusesMissingRoleClient(t *testing.T) {
 	// Without a role client a new tenant would be created with no roles,
 	// and every user mirrored into it would fail (#641).
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil, nil)
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
+}
+
+// knownTenantClient answers a read for any tenant.
+type knownTenantClient struct{ iam.TenantClient }
+
+func (knownTenantClient) Get(_ context.Context, id string) (*iam.Tenant, error) {
+	return &iam.Tenant{ID: id, Name: id}, nil
+}
+
+// oneRecordStore holds the stored limits of every tenant asked for.
+type oneRecordStore struct{ quota.RecordStore }
+
+func (oneRecordStore) GetRecord(_ context.Context, tenantID string) (*quota.Record, error) {
+	return &quota.Record{
+		TenantID: tenantID,
+		Limits:   &quota.TenantQuotas{Compute: quota.ComputeQuota{MaxVMs: 3}},
+	}, nil
+}
+
+func TestNewIAMOnlyTenantManager_ReadsStoredQuotas(t *testing.T) {
+	mgr, err := newIAMOnlyTenantManager(knownTenantClient{}, stubRoleClient{}, nil, oneRecordStore{})
+	require.NoError(t, err)
+	quotas, err := mgr.GetQuotas(context.Background(), "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), quotas.Compute.MaxVMs)
 }
 
 func TestPlatformTenantManager_NilAppWiresNothing(t *testing.T) {
@@ -307,7 +333,7 @@ func TestPlatformTenantManager_WiresVRFAllocator(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sdk := newVRFTestSDK()
-			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "system-tenant", cfg)
+			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "system-tenant", cfg)
 			require.NotNil(t, mgr)
 
 			// The caller's tenant does not decide where the record is kept.
@@ -356,7 +382,7 @@ func TestPlatformTenantManager_NoNetworkPlanAttachesNoVRF(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, network == nil, "a nil interface, not a typed nil")
 
-			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "system-tenant", cfg)
+			mgr := tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "system-tenant", cfg)
 			require.NotNil(t, mgr)
 			created, err := mgr.CreateTenant(context.Background(), &tenant.CreateTenantRequest{Name: "acme"})
 			require.NoError(t, err)
@@ -368,7 +394,7 @@ func TestPlatformTenantManager_NoNetworkPlanAttachesNoVRF(t *testing.T) {
 
 func TestPlatformTenantManager_BadNetworkPlanServesNoTenants(t *testing.T) {
 	cfg := &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4, Overrides: []netplan.Override{{Zone: "no-such-zone", VLAN: 50}}}}
-	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), newVRFTestSDK(), "system-tenant", cfg))
+	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), newVRFTestSDK(), nil, "system-tenant", cfg))
 }
 
 func TestPlatformTenantManager_NoPlatformTenant(t *testing.T) {
@@ -379,13 +405,13 @@ func TestPlatformTenantManager_NoPlatformTenant(t *testing.T) {
 	network, err := tenantNetworkIdentity(sdk, "", planned)
 	require.ErrorIs(t, err, errPlatformTenantUnknown)
 	assert.Nil(t, network)
-	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "", planned))
+	assert.Nil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "", planned))
 
 	// Without a plan there are no records to keep.
 	network, err = tenantNetworkIdentity(sdk, "", nil)
 	require.NoError(t, err)
 	assert.Nil(t, network)
-	assert.NotNil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, "", nil))
+	assert.NotNil(t, tenantManagerOverSDK(logging.NewLogger(0, nil), sdk, nil, "", nil))
 }
 
 func TestTenantNetworkPlan_RefusesZonesThatDoNotValidate(t *testing.T) {
