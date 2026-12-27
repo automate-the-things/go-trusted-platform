@@ -247,7 +247,7 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 - **One workload identity**: an x509-SVID `spiffe://<tenant>/svc/<name>.<namespace>`, the tenant CA as trust bundle, issued to an instance only on evidence, valid for one hour by default and 24 hours at most, renewal re-appraised. Native units and Pods get the same certificate at the same path in the unit. The contract is workload identity (go-xkms `docs/attested-workload-identity/engineering.md`). On full Kubernetes, on minors that serve the stable pod certificate API, the same identity also reaches a Pod as a pod certificate issued by go-xkms as an outside signer (go-xkms `kubernetes-pod-certificates`).
 - **Pods also get** the Kubernetes projected token for API-server access, signed in go-xkms through the API server's external service-account signer. The token's subject and the SVID name the same service, so a relying party may accept either.
 - **Authorization.** Platform APIs: go-qrdb's RBAC and ABAC decision point, one decision point. Network level: the selector policy by identity. HTTP level, for workloads without their own authorization: the trusted reverse proxy. Kubernetes RBAC governs only the tenant's Kubernetes API and cannot widen launch, key-release or network policy set outside it.
-- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`.
+- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`. (`kubernetes-credential-plugin`)
 
 ## 6. The entry paths
 
