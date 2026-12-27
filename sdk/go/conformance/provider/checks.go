@@ -91,7 +91,7 @@ func PlatformChecks() []Check {
 		},
 		{
 			Name:        CheckNodeHealth,
-			Description: "the node and each of its components are healthy",
+			Description: "the node is healthy and no component of it is degraded or unhealthy",
 			Run:         checkNodeHealth,
 		},
 	}
@@ -141,17 +141,25 @@ func checkNodeHealth(ctx context.Context, node *Node) (string, error) {
 		return "", err
 	}
 	const good = platformv1.HealthStatus_HEALTH_STATUS_HEALTHY
-	var bad []string
+	failed := health.GetStatus() != good
+	var named []string
 	for _, component := range health.GetComponents() {
-		if component.GetStatus() != good {
-			bad = append(bad, strings.TrimSpace(fmt.Sprintf("%s is %s %s",
-				component.GetName(), healthName(component.GetStatus()), component.GetMessage())))
+		switch component.GetStatus() {
+		case good:
+			continue
+		case platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED:
+			// The node counts a component without a result as neither good nor
+			// bad, and so does the suite. The report names it.
+		default:
+			failed = true
 		}
+		named = append(named, strings.TrimSpace(fmt.Sprintf("%s is %s %s",
+			component.GetName(), healthName(component.GetStatus()), component.GetMessage())))
 	}
-	if health.GetStatus() != good || len(bad) > 0 {
-		return "", &UnhealthyError{Status: healthName(health.GetStatus()), Components: bad}
+	if failed {
+		return "", &UnhealthyError{Status: healthName(health.GetStatus()), Components: named}
 	}
-	return "", nil
+	return strings.Join(named, "; "), nil
 }
 
 // healthName returns the short name of a health status, such as "DEGRADED".
@@ -197,6 +205,11 @@ func judge(ctx context.Context, node *Node, service string, q question, required
 		return q.method + " was refused for lack of permission, so the service answers", nil
 	case codes.Unimplemented:
 		return "", &ServiceMissingError{Service: service, Err: err}
+	case codes.FailedPrecondition:
+		if !required {
+			return fmt.Sprintf("%s was refused in the node's present state (%s), so the service answers",
+				q.method, status.Convert(err).Message()), nil
+		}
 	case codes.InvalidArgument:
 		if q.sends != "" {
 			return fmt.Sprintf("%s was sent %s and refused it, so the service answers", q.method, q.sends), nil

@@ -183,6 +183,17 @@ func TestPlatformChecks_NodeHealth(t *testing.T) {
 	}
 }
 
+func TestPlatformChecks_UnknownComponentIsNamed(t *testing.T) {
+	node := newFakeNode()
+	node.health.Components = []*platformv1.ComponentHealth{
+		{Name: "disk", Status: platformv1.HealthStatus_HEALTH_STATUS_UNSPECIFIED, Message: "no result"},
+	}
+	got := find(t, node.run(t, "grpc"), CheckNodeHealth)
+	if got.Status != StatusPassed || got.Reason != "disk is UNSPECIFIED no result" {
+		t.Errorf("result = %+v", got)
+	}
+}
+
 func TestPlatformChecks_ServiceAnswers(t *testing.T) {
 	tests := []struct {
 		name, service, transport string
@@ -193,6 +204,8 @@ func TestPlatformChecks_ServiceAnswers(t *testing.T) {
 		{"hosting service not configured", "CAService", "grpc", notConfiguredError(t, "ca"), StatusFailed},
 		{"unavailable without the reason", "NTPService", "grpc", status.Error(codes.Unavailable, "service not configured"), StatusFailed},
 		{"no permission", "CAService", "grpc", status.Error(codes.PermissionDenied, "no"), StatusPassed},
+		{"optional service not ready", "IDevIDService", "grpc", status.Error(codes.FailedPrecondition, "no TPM"), StatusPassed},
+		{"hosting service not ready", "CAService", "grpc", status.Error(codes.FailedPrecondition, "no CA"), StatusFailed},
 		{"not signed in", "CAService", "grpc", status.Error(codes.Unauthenticated, "who"), StatusFailed},
 		{"not registered", "NTPService", "grpc", status.Error(codes.Unimplemented, "unknown service"), StatusFailed},
 		{"empty argument refused", "LUKSService", "grpc", status.Error(codes.InvalidArgument, "device"), StatusPassed},
