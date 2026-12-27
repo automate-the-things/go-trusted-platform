@@ -517,8 +517,10 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
     pool, err := d.GetPool(ctx, req.PoolID)
     allocations, err := d.GetAllocationsByPool(ctx, req.PoolID)
     ip := pool.NextDynamic(...) // lowest address not in allocations
+    // held: the allocations that are active or reserved. The counters of the
+    // pool record are set from it, not from their stored values.
 
-    if err := d.updatePool(ctx, pool); err != nil {
+    if err := d.storeHeldCount(ctx, pool, held+1); err != nil {
         return nil, &ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
     }
     if err := d.client.Put(ctx, entityTypeAllocation, ipID, data); err != nil {
