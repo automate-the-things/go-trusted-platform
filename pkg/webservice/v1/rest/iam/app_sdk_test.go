@@ -368,6 +368,17 @@ func TestAppMethodsOverSDKREST_SecretOnlyAtRegister(t *testing.T) {
 		updateAppFn: func(_ context.Context, tenantID, clientID string, req *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
 			return withSecret(tenantID, clientID, req.Name), nil
 		},
+		// A backend that hands back the secrets on a list: the platform
+		// still never answers them.
+		listAppsFn: func(_ context.Context, tenantID string, _, _ int32) (*ListAppsResponse, error) {
+			return &ListAppsResponse{
+				PaginatedResponse: PaginatedResponse{Total: 2},
+				Apps: []AppResponse{
+					{ClientID: "c1", TenantID: tenantID, Name: "app", ClientSecret: "s3cret"},
+					{ClientID: "c2", TenantID: tenantID, Name: "other", ClientSecret: "s3cret-2"},
+				},
+			}, nil
+		},
 	}
 	client := platformv1.NewPlatformIAMServiceClient(sdkRESTConnection(t, adminSessionIAMServer(t, iamClient, &mockPEPClient{})))
 	ctx := context.Background()
@@ -384,6 +395,14 @@ func TestAppMethodsOverSDKREST_SecretOnlyAtRegister(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", updated.GetApp().GetName())
 	assert.Empty(t, updated.GetApp().GetClientSecret(), "an update never answers the secret")
+
+	listed, err := client.ListApps(ctx, &platformv1.ListIAMAppsRequest{TenantId: tenant})
+	require.NoError(t, err)
+	require.Len(t, listed.GetApps(), 2, "the list answers every application")
+	for _, a := range listed.GetApps() {
+		assert.NotEmpty(t, a.GetClientId())
+		assert.Empty(t, a.GetClientSecret(), "a list never answers the secret of %s", a.GetClientId())
+	}
 }
 
 // unimplementedApps is the pinned go-quicbaas embedded transport as seen
