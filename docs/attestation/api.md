@@ -1,6 +1,6 @@
 # Attestation — API
 
-> **Status: NORMATIVE** · Scope: attestation routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: attestation routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -65,7 +65,7 @@ caller's nonce bind it to the HTTPS connection and are refused over stdio
 | Device reports (fleet) | `GET /api/v1/attestation/reports` | `ListDeviceReports` | `MISSING — docs/13 G7` | `attestation_device_reports` | yes |
 | Refresh a device report (enqueue) | `POST /api/v1/attestation/reports/{device_id}/refresh` | `RefreshDeviceReport` | `MISSING — docs/13 G7` | `attestation_device_refresh` | yes |
 | Device verdict feed (`attestation:read`, tenant-filtered — §5.5, [engineering §9](engineering.md#device-verdict-events)) | `GET /api/v1/attestation/verdicts?cursor=&wait_ms=` (long-poll) | `StreamDeviceVerdicts` (server stream), `PollDeviceVerdicts` | `OpAttestPollVerdicts` (`0x75`, long-poll) | `attestation_device_verdicts_poll` (long-poll) | yes (long-poll) |
-| Challenge / response | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` (`0x74` has no handler) | `MISSING — docs/13 G7` | — |
+| Issue a device challenge ([`docs/device/api.md`](../device/api.md)) | `POST /api/v1/devices/{id}/attest/challenge` | `DeviceService.IssueAttestationChallenge` | `MISSING — docs/13 G7` (`0x74` has no handler) | `device_attest_challenge` | yes |
 | Get AK | `MISSING` — served by the TPM surface, [`docs/tpm/`](../tpm/) | — | `MISSING` (`0x73` has no handler) | — | — |
 
 **Reading the gaps.** Manifests, quotes and the verdict feed are on every
@@ -91,7 +91,7 @@ The REST rows above are the whole surface, all under `/api/v1/attestation`:
 
 `GET /events` takes `host`, `kind`, `manifest`, `since`, `until` (RFC 3339) and
 `limit`, and answers newest first. A value that does not parse is `400`. The
-events are those of hosts in the session's tenant.
+route is mounted only when the node has an attestation event store.
 
 The REST adapter in `test/integration/attestation/rest_adapter.go` calls only
 these routes. The suite verbs no route serves — VM identity, a separate
@@ -160,7 +160,7 @@ Attestation gates workload admission and the OCI registry
 `attestation:delete` — building and deleting manifests — are the grants to
 guard.
 
-On MCP (`pkg/api/mcp/authz.go`), each classified tool asks the scope of its
+On MCP (`pkg/api/mcp/tool_permissions.go`), each tool asks the scope of its
 gRPC twin:
 
 | Permission | MCP tools |
@@ -197,15 +197,14 @@ quote, the node derives the channel binding from **its own end of the
 connection the request arrived on** — 32 bytes of TLS exporter output under
 `xkms.PeerChannelBindingExporterLabel` (`xkms.PeerChannelBinding`) — and the
 TPM quotes `QualifyingData(nonce, binding)` = SHA-256(nonce ‖ binding)
-(`xkms.PeerQualifyingData`), never the nonce as sent. The rule covers every
-operation that has the node's TPM sign a caller's nonce:
+(`xkms.PeerQualifyingData`), never the nonce as sent. The rule covers these
+operations:
 
 | Operation | Endpoints | The node returns |
 |---|---|---|
 | Collect host attestation | REST `POST /api/v1/attestation/host`; gRPC `CollectHostAttestation`; QUIC `0x72` (daemon), `0x7E` (`pkg/api/quic`); MCP `attestation_collect_host` | `attestation.nonce` = the value quoted |
 | Get quote | REST `POST /api/v1/attestation/quote`; gRPC and Unix `GetAttestationQuote`; QUIC `0x70`; MCP `attestation_get_quote` | `channel_binding` beside the quote |
 | TPM quote | REST `POST /api/v1/tpm/quote` (webservice and daemon REST); gRPC and Unix `TPMService.Quote`; QUIC `0x99`·`0x0F`; MCP `platform_tpm_quote` | `channel_binding` beside the quote |
-| TPM certify with a nonce | daemon REST `POST /api/v1/tpm/certify` | `channel_binding` beside the certify structure |
 
 The caller derives the binding from its own end of the same connection and
 accepts the quote only when its qualifying data (the TPMS_ATTEST `extraData`)
@@ -319,6 +318,9 @@ place itself in time?
   "anomaly": false
 }
 ```
+
+`leap_status` is omitted when it is empty. `anomaly_reason` is present when
+there is one.
 
 It is a read-only projection of the node's time-synchronization status
 ([`docs/ntp/`](../ntp/)). The privileged clock verbs — `GET /api/v1/ntp/status`,
@@ -476,7 +478,7 @@ that class.
 | Cause | gRPC | REST |
 |---|---|---|
 | Manifest not in the store, `ErrAKNotFound`, `ErrHostNotAttested` | `NotFound` | 404 |
-| `ErrInvalidManifest`, `ErrEmptyManifest`, `ErrInvalidConfig`, `ErrInvalidHashAlgorithm`, `ErrNonceMismatch`, `ErrSignatureInvalid`, `ErrMerkleRootMismatch`, `ErrManifestVerifyFailed` | `InvalidArgument` | 400 |
+| `ErrInvalidManifest`, `ErrEmptyManifest`, `ErrUnsupportedManifestVersion`, `ErrInvalidConfig`, `ErrInvalidHashAlgorithm`, `ErrNonceMismatch`, `ErrSignatureInvalid`, `ErrMerkleRootMismatch`, `ErrManifestVerifyFailed` | `InvalidArgument` | 400 |
 | `ErrBuilderNotInitialized`, `ErrSignerNotInitialized`, `ErrVerifierNotInitialized`, `ErrTPMNotAvailable`, `ErrManifestExpired`, `ErrAttestationManifestSignatureUnchecked`, `ErrChannelBindingRequired`, no attestation service on the node | `FailedPrecondition` | 409 |
 | `ErrTPMSessionNotConfigured`, `ErrAttestationFailed`, `ErrManifestBuildFailed`, `ErrManifestSignFailed` | `Internal` | 500 |
 
