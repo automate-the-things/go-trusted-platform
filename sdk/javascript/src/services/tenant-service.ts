@@ -33,12 +33,85 @@ import type {
   RotateTenantDEKRequest,
   RotateTenantDEKResponse,
   GetTenantDEKStatusResponse,
+  Tenant,
+  TenantIsolationClass,
   InitTenantBarrierRequest,
   InitTenantBarrierResponse,
   UnsealTenantBarrierRequest,
   UnsealTenantBarrierResponse,
   SealTenantBarrierResponse,
 } from '../types/tenant.js';
+
+/**
+ * The isolation class words of a served tenant: the web service writes the
+ * proto TenantIsolationClass enum by its protojson name, the daemon the word
+ * the SDK type declares.
+ */
+const SERVED_ISOLATION_CLASS: ReadonlyMap<unknown, TenantIsolationClass> = new Map<
+  unknown,
+  TenantIsolationClass
+>([
+  ['TENANT_ISOLATION_CLASS_SHARED_NETWORK', 'shared-network'],
+  ['TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER', 'dedicated-cluster'],
+  ['shared-network', 'shared-network'],
+  ['dedicated-cluster', 'dedicated-cluster'],
+]);
+
+const QUOTA_FIELDS = ['computeQuota', 'networkQuota', 'storageQuota'];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Returns a copy whose own field names are camelCase; values are untouched. */
+function camelFields(served: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(served).map(([name, value]) => [
+      name.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase()),
+      value,
+    ])
+  );
+}
+
+/**
+ * Returns a served tenant under the SDK's field names, with the SDK's word for
+ * its isolation class. The daemon writes snake_case names, the web service
+ * camelCase ones. The unspecified class, and a name the SDK does not know, is
+ * left out.
+ */
+function toTenant(served: object): Tenant {
+  const { isolationClass: name, ...tenant } = camelFields(served as Record<string, unknown>);
+  for (const field of QUOTA_FIELDS) {
+    const quota = tenant[field];
+    if (isRecord(quota)) {
+      tenant[field] = camelFields(quota);
+    }
+  }
+  const isolationClass = SERVED_ISOLATION_CLASS.get(name);
+  if (isolationClass !== undefined) {
+    tenant.isolationClass = isolationClass;
+  }
+  return tenant as unknown as Tenant;
+}
+
+/**
+ * Applies toTenant to the tenant of a successful reply. The web service wraps
+ * it in `tenant`; the daemon answers with the bare tenant, which is wrapped
+ * here. Any other reply is returned as it is.
+ */
+function withTenant<T extends { tenant?: Tenant }>(response: ApiResponse<T>): ApiResponse<T> {
+  const data: unknown = response.data;
+  if (!response.success || !isRecord(data)) {
+    return response;
+  }
+  if (isRecord(data.tenant)) {
+    return { ...response, data: { ...data, tenant: toTenant(data.tenant) } as unknown as T };
+  }
+  if (typeof data.id === 'string') {
+    return { ...response, data: { tenant: toTenant(data) } as unknown as T };
+  }
+  return response;
+}
 
 /**
  * Tenant Service class
@@ -83,7 +156,8 @@ export class TenantService extends BaseService {
    * @returns Created tenant
    */
   async createTenant(request: CreateTenantRequest): Promise<ApiResponse<CreateTenantResponse>> {
-    return this.client.post<CreateTenantResponse>(this.buildUrl(''), request);
+    const response = await this.client.post<CreateTenantResponse>(this.buildUrl(''), request);
+    return withTenant(response);
   }
 
   /**
@@ -93,9 +167,10 @@ export class TenantService extends BaseService {
    * @returns Tenant information
    */
   async getTenant(tenantId: string): Promise<ApiResponse<GetTenantResponse>> {
-    return this.client.get<GetTenantResponse>(
+    const response = await this.client.get<GetTenantResponse>(
       this.buildUrl(`/${this.encodePathSegment(tenantId)}`)
     );
+    return withTenant(response);
   }
 
   /**
@@ -105,9 +180,10 @@ export class TenantService extends BaseService {
    * @returns Tenant information
    */
   async getTenantByName(name: string): Promise<ApiResponse<GetTenantByNameResponse>> {
-    return this.client.get<GetTenantByNameResponse>(
+    const response = await this.client.get<GetTenantByNameResponse>(
       this.buildUrl(`/by-name/${this.encodePathSegment(name)}`)
     );
+    return withTenant(response);
   }
 
   /**
@@ -123,13 +199,18 @@ export class TenantService extends BaseService {
         filters[`label_${k}`] = v;
       });
     }
-    return this.client.get<ListTenantsResponse>(this.buildUrl('', {
+    const response = await this.client.get<ListTenantsResponse>(this.buildUrl('', {
       page: request?.offset !== undefined && request?.limit !== undefined
         ? Math.floor(request.offset / request.limit) + 1
         : undefined,
       limit: request?.limit,
       filters,
     }));
+    const tenants = response.success ? response.data?.tenants : undefined;
+    if (!tenants) {
+      return response;
+    }
+    return { ...response, data: { ...response.data, tenants: tenants.map(toTenant) } as ListTenantsResponse };
   }
 
   /**
@@ -139,10 +220,11 @@ export class TenantService extends BaseService {
    * @returns Updated tenant
    */
   async updateTenant(request: UpdateTenantRequest): Promise<ApiResponse<UpdateTenantResponse>> {
-    return this.client.put<UpdateTenantResponse>(
+    const response = await this.client.put<UpdateTenantResponse>(
       this.buildUrl(`/${this.encodePathSegment(request.tenantId)}`),
       request
     );
+    return withTenant(response);
   }
 
   /**

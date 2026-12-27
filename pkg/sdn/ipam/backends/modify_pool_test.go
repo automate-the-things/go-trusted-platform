@@ -194,16 +194,28 @@ func TestQuicBaaSBackend_AllocationKeepsConcurrentPoolUpdate(t *testing.T) {
 	} {
 		want := fmt.Sprintf("update %d", i)
 		ran := false
+		updated := make(chan error, 1)
 		client.hook = func() {
 			ran = true
-			_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
-				p.Description = want
-				return nil
-			})
-			assert.NoError(t, err)
+			stored := make(chan struct{})
+			go func() {
+				defer close(stored)
+				_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+					p.Description = want
+					return nil
+				})
+				updated <- err
+			}()
+			// The update waits for the call's pool lock. Without that lock it
+			// is stored here, before the call writes the pool.
+			select {
+			case <-stored:
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
 		require.NoError(t, step.call(), step.name)
 		require.True(t, ran, "%s never read the pool", step.name)
+		require.NoError(t, <-updated, step.name)
 		got, err := backend.GetPool(ctx, "p1")
 		require.NoError(t, err)
 		assert.Equal(t, want, got.Description, "%s undid a concurrent update", step.name)

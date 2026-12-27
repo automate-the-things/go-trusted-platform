@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
@@ -285,8 +286,8 @@ type DeviceStateResponse struct {
 	DeviceID      uint64    `json:"device_id"`
 	Serial        string    `json:"serial"`
 	State         string    `json:"state"`
-	LastAttested  time.Time `json:"last_attested,omitempty"`
-	LastHeartbeat time.Time `json:"last_heartbeat,omitempty"`
+	LastAttested  time.Time `json:"last_attested,omitzero"`
+	LastHeartbeat time.Time `json:"last_heartbeat,omitzero"`
 	Timestamp     time.Time `json:"timestamp"`
 }
 
@@ -1601,54 +1602,37 @@ func (h *DeviceHandlers) writeError(w http.ResponseWriter, status int, err error
 	})
 }
 
-// writeDeviceError maps device errors to appropriate HTTP status codes.
+// writeDeviceError maps device errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeDeviceError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	switch {
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrDeviceOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrDeviceOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
 }
 
-// writeProfileError maps profile errors to appropriate HTTP status codes.
+// writeProfileError maps profile errors to appropriate HTTP status codes. The
+// error's type decides the status, never its text.
 func (h *DeviceHandlers) writeProfileError(w http.ResponseWriter, operation string, err error) {
-	var status int
-
-	var (
-		vlans       device.ErrProfileVLANsNotDistinct
-		deviceClass entities.ErrInvalidDeviceClass
-	)
-
-	switch {
-	// Typed validation failures from the service layer are client errors.
-	case errors.As(err, &vlans), errors.As(err, &deviceClass):
-		status = http.StatusBadRequest
-	case isNotFoundError(err):
-		status = http.StatusNotFound
-	case isAlreadyExistsError(err):
-		status = http.StatusConflict
-	case isInvalidIDError(err):
-		status = http.StatusBadRequest
-	default:
-		status = http.StatusInternalServerError
-	}
-
-	h.writeError(w, status, ErrProfileOperationFailed{
+	h.writeError(w, deviceErrorStatus(err), ErrProfileOperationFailed{
 		Operation: operation,
 		Cause:     err,
 	})
+}
+
+// deviceErrorStatus returns the HTTP status of a device or profile service
+// error, by the classification the webservice device router shares.
+func deviceErrorStatus(err error) int {
+	switch deviceclass.Code(err) {
+	case codes.InvalidArgument:
+		return http.StatusBadRequest
+	case codes.NotFound:
+		return http.StatusNotFound
+	case codes.AlreadyExists:
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 // =============================================================================
@@ -1718,37 +1702,6 @@ func calculateTotalPages(total, pageSize int) int {
 		pages++
 	}
 	return pages
-}
-
-// isNotFoundError checks if an error indicates a resource was not found.
-func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "not found") || contains(errStr, "record not found")
-}
-
-// isAlreadyExistsError checks if an error indicates a resource already exists.
-func isAlreadyExistsError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var serialTaken device.ErrDeviceSerialExists
-	if errors.As(err, &serialTaken) {
-		return true
-	}
-	errStr := err.Error()
-	return contains(errStr, "already exists") || contains(errStr, "duplicate")
-}
-
-// isInvalidIDError checks if an error indicates an invalid ID.
-func isInvalidIDError(err error) bool {
-	if err == nil {
-		return false
-	}
-	errStr := err.Error()
-	return contains(errStr, "invalid") && contains(errStr, "ID")
 }
 
 // contains checks if a string contains a substring (case-insensitive).

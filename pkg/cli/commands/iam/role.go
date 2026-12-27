@@ -376,19 +376,22 @@ func runRoleDelete(flags *cli.CommonFlags, tenantID, roleID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Role deleted successfully: %s", roleID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete role: %s", roleID))
+			printer.PrintError(fmt.Sprintf("Failed to delete role: %s: %s", roleID, refusalReason(status)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus(flags.OutputFormat, "failed to delete role", status)
 }
 
 // printRoleDetails prints detailed information about a role
