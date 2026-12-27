@@ -92,7 +92,7 @@ handlers.
 | `CreateProfile`, `UpdateProfile` | the profile **flat** — the `ProfileRequest` fields at the top level, never `{"profile": {...}}` | bare `ProfileFullResponse` → `reply.profile` |
 | `CreateProfileFromTemplate` | `{"overrides": {...}}`, the overrides as a flat `ProfileRequest`; `{}` when there are none | bare `ProfileFullResponse` → `reply.profile` |
 | `CreateDevice`, `GetDevice`, `UpdateDevice`, `FindDeviceBySerial` | unchanged | bare `DeviceResponse` → `reply.device` |
-| the other single-profile RPCs (find, match, assign, config) | unchanged | bare `ProfileFullResponse` → `reply.profile` |
+| the other single-profile RPCs (get, find, match, assign, unassign, config) | unchanged | bare `ProfileFullResponse` → `reply.profile` |
 | `ListDevices`, `ListProfiles` | unchanged | `pagination.total` → `pagination.total_items` |
 | `ActivateDevice` | unchanged | `status` → `activation_status` |
 
@@ -107,9 +107,10 @@ Field mapping on profiles, both directions:
 - a zero `assigned_at` in a reply (`0001-01-01T00:00:00Z`) is dropped rather
   than decoded as a timestamp.
 
-REST does not carry `tenant_id` or `bmc` on a profile, nor `pcr_baseline` on a
-write, so those fields are lost on a round trip over REST and survive one over
-gRPC, Unix, QUIC and embedded.
+REST does not carry `tenant_id` or `bmc` on a profile: a REST reply leaves them
+out, and a REST write ignores them, so the stored values stay as they are
+(§3.6). gRPC, Unix, QUIC and embedded carry both. No transport accepts
+`pcr_baseline` on a write (§3.6).
 
 ## 2. Devices
 
@@ -543,11 +544,12 @@ verified quote or by a signed manifest, never by a caller:
   Baseline` in the table; a `pcr_baseline` object in `--output json`) and
   have no flag to set it.
 
-The update route is otherwise a full replace, but the baseline is
-server-owned: `ProfileService.Update` restores `PCRBaseline` (and
-`Assigned` / `AssignedAt`, which only the assign/unassign flows may change,
-and `tls_server_name` unless the update carries the explicit clear)
-from the stored record when the incoming entity carries none, the same way
+An update replaces the stored profile, except for the fields that
+`ProfileService.Update` restores from the stored record when the incoming entity
+carries none: the PCR baseline, `assigned` / `assigned_at` (only unassign clears
+them), `tls_server_name` (unless the update carries the explicit clear),
+`dice_device_id`, `device_class`, `golden_fw_hash`, `tenant_id`, `bmc` and the
+workload PCR. This is the same way
 `device.Service.Update` restores a device's enrollment material (§3.3). A `PUT`
 that edits a profile's name or networks cannot erase the baseline the verifier
 captured, and a pb `UpdateProfile` that supplies a different baseline does not
@@ -579,7 +581,8 @@ payloads are the `platform.v1` messages named below in the build's payload codec
 The remaining operations travel under `OpProvisioningCategory` (`0xCF`):
 `payload[0]` is the sub-opcode and the rest is the request message.
 `handleDeviceProfileCategorySub` (`pkg/api/daemon/quic_device_handlers.go`)
-routes `0x20`–`0x2E`; the EAB and config-delivery sub-opcodes share the category.
+routes `0x20`–`0x2E`; the EAB, PXE and config-delivery sub-opcodes share the
+category.
 
 | Sub-opcode | Constant | Request → response |
 |---|---|---|
@@ -798,10 +801,14 @@ minutes. A request without `challenge_id` is evaluated against the nonce in its
 evidence. A challenge is consumed on the first attempt, whether or not the
 quote verifies:
 
-| Cause | gRPC code |
-|---|---|
-| Unknown, used or expired challenge, a challenge issued for another device, or a nonce that is not the challenge's | `FailedPrecondition` |
-| A challenge issued for another tenant | `PermissionDenied` |
+| Cause | gRPC code | REST |
+|---|---|---|
+| Unknown, used or expired challenge, a challenge issued for another device, or a nonce that is not the challenge's | `FailedPrecondition` | 409 |
+| A challenge issued for another tenant | `PermissionDenied` | 403 |
+
+The Go SDK always needs a challenge. `AttestDeviceWithChallenge` with an empty
+challenge id returns `ErrAttestChallengeIDRequired` and sends nothing.
+`AttestDevice` takes no challenge id, so it always returns that error.
 
 The checks, in order, and what each one means:
 
@@ -859,6 +866,11 @@ failed rather than only that one did:
  "pcr_baseline_source": "", "pcr_baseline_captured": false,
  "attestation_status": "failed", "message": "…", "attested_at": "…"}
 ```
+
+Empty fields such as `serial`, `message` and `pcr_baseline_source` are left out
+of the REST body. `pcr_baseline_recorded_at` is there when a baseline was
+compared. The MCP tool returns the verifier's own result: it names the verdict
+`status` instead of `attestation_status` and adds `cryptographic_failure`.
 
 **Gating.** The REST route is on the admin gate — it reads a device's
 enrolled key and reports a security verdict about that machine, so it is
@@ -1020,8 +1032,8 @@ under that serial and Common Name, and registration refuses either unless it is
 the identity of the enrollment's proven EK certificate. The delivery route takes the identity from the
 verified client certificate, like the heartbeat, and its body is
 `{"evidence":"<base64 vm.QuoteEvidence JSON>"}` — the evidence shape
-`POST /api/v1/device/attest` takes. The control plane serves it only when all
-of these hold:
+`POST /api/v1/devices/{id}/attest` takes (§4.4). The control plane serves it
+only when all of these hold:
 
 1. the presented leaf is byte-for-byte the recorded IDevID, and it chains to
    the platform CA bundle with the client-auth usage;
@@ -1031,10 +1043,15 @@ of these hold:
    valid only on the connection that produced it, and a TLS 1.2 connection
    cannot be bound and is refused;
 3. the device quote verifier (§4.4) returns a verified verdict for that
-   device; and
+   device;
 4. the device is not `revoked` or `suspended`. A `quarantined` device may
    boot, because quarantine is enforced on its port and remediation needs it
-   up.
+   up;
+5. it is the first delivery on this connection. A second one is refused,
+   whatever the first one's outcome, so a retry needs a new connection; and
+6. the quote is verified within the delivery window, counted from the TLS
+   handshake. The window is `boot-deliver-window` of the webservice
+   configuration, 60 seconds by default.
 
 ```json
 {"serial":"SN0042","idevidChain":"-----BEGIN CERTIFICATE-----…",
@@ -1050,7 +1067,7 @@ boot proved freshness and IAK possession, not the expected boot state.
 | Status | Cause |
 |---|---|
 | 400 | no identity, or a body that is not the JSON above |
-| 403 | certificate: any request that does not prove the recorded IDevID key, one body for all of them. Delivery: wrong or unchained certificate, a quote nonce that is not this connection's, failed or unevaluable attestation, revoked or suspended device |
+| 403 | certificate: any request that does not prove the recorded IDevID key, one body for all of them. Delivery: wrong or unchained certificate, a quote nonce that is not this connection's, failed or unevaluable attestation, revoked or suspended device, a second delivery on one connection, or a delivery past its window |
 | 404 | delivery: identity unknown, or no profile bound to the device |
 | 409 | a connection with no TLS 1.3 exporter to bind to (`ErrBootChannelRequired`, `FailedPrecondition`) |
 | 500 | recorded chain unparseable, CA bundle, storage or verifier fault |
