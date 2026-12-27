@@ -63,7 +63,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
 - **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
 - **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
-- **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#92](../../issues/92) — open
+- **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring and a state volume for a diskless node — [#92](../../issues/92) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [#2614](../../issues/2614) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; every extension contract of the platform stable at version 1 — [#2993](../../issues/2993) — open
 - **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
