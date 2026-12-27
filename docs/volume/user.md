@@ -1,6 +1,6 @@
 # Volumes — User Guide
 
-> **Status: PARTLY BUILT** · Scope: `pkg/storage/volume/` · Last verified: 2026-12-23
+> **Status: PARTLY BUILT** · Scope: `pkg/storage/volume/` · Last verified: 2026-12-27
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [user.md](user.md).
 
 ---
@@ -17,10 +17,16 @@ class, where they live:
 | `--nbd-storage-class` | `BOOTSTRAP_NBD_STORAGE_CLASS` | `general` |
 | `--nbd-volume-dir` | `BOOTSTRAP_NBD_VOLUME_DIR` | `<data-dir>/nbd` |
 
+Both settings are read only when the boot manifest names a `diskless-nbd`
+machine. Such a manifest also needs `--nbd-volume-size`
+(`BOOTSTRAP_NBD_VOLUME_SIZE`), the size of a new root volume in bytes.
+
 The built-in classes are `general` (local files on the boot node, the
 default), `replicated` and `object`. Only `general` works:
 
-- `general`: one file per machine under the NBD volume directory.
+- `general`: one sparse file per machine, `<hostname>.img`, under the NBD
+  volume directory. It is made when the machine first attaches. A volume that
+  exists keeps its size when you change `--nbd-volume-size`.
 - `replicated`: start-up stops, because the platform has no replicated
   block provider yet.
 - `object`: start-up stops, because object storage is not a block volume.
