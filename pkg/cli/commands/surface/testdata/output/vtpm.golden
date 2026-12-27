@@ -132,6 +132,7 @@ type sdk/go/services/vtpm.StartResponse
   bundle_id string
   running bool
   socket_path string omitempty
+  status sdk/go/services/vtpm.Status omitempty
 
 type sdk/go/services/vtpm.Status
   success bool
@@ -140,6 +141,7 @@ type sdk/go/services/vtpm.Status
 type sdk/go/services/vtpm.StopResponse
   bundle_id string
   stopped bool
+  status sdk/go/services/vtpm.Status omitempty
 
 type sdk/go/services/vtpm.TPMState
   state_dir string omitempty

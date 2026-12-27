@@ -129,12 +129,13 @@ the smart-card slot. If both are present it fails and asks for `--method`. Be
 explicit when it matters:
 
 ```bash
-platformctl auth login --method fido2
+platformctl auth login --method fido2 --tenant acme
 platformctl auth login --method piv --reader pkcs11 --slot 9a
 platformctl auth login --method mtls --client-cert ./client.pem
 ```
 
-With more than one security key attached, name one with `--device`. `--reader`
+A security-key login needs `--tenant`, the ID of the tenant your account belongs
+to. With more than one security key attached, name one with `--device`. `--reader`
 is the name of the PIV backend on the server, not the name of a card reader; it
 defaults to `software`.
 

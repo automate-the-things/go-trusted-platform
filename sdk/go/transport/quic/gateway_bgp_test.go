@@ -377,7 +377,7 @@ func TestInvoke_BGPListPagingFailures(t *testing.T) {
 	})
 }
 
-func TestGatewayBGPPagers_RefuseTheWrongTypes(t *testing.T) {
+func TestGatewayPagers_RefuseTheWrongTypes(t *testing.T) {
 	cases := map[string]struct {
 		request proto.Message
 		reply   proto.Message
@@ -386,6 +386,10 @@ func TestGatewayBGPPagers_RefuseTheWrongTypes(t *testing.T) {
 			&platformv1.ListBGPPeersRequest{}, &platformv1.ListBGPPeersResponse{}},
 		platformv1.GatewayService_ListAnnouncedPrefixes_FullMethodName: {
 			&platformv1.ListAnnouncedPrefixesRequest{}, &platformv1.ListAnnouncedPrefixesResponse{}},
+		platformv1.GatewayService_ListIPAMPools_FullMethodName: {
+			&platformv1.ListIPAMPoolsRequest{}, &platformv1.ListIPAMPoolsResponse{}},
+		platformv1.GatewayService_ListAllocations_FullMethodName: {
+			&platformv1.ListAllocationsRequest{}, &platformv1.ListAllocationsResponse{}},
 	}
 	for method, tc := range cases {
 		pager, ok := categoryPagers[method]
