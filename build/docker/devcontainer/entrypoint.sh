@@ -14,6 +14,8 @@ set -e
 source /usr/local/lib/devcontainer/swtpm-provision.sh
 # shellcheck source=build/docker/devcontainer/wait-for.sh
 source /usr/local/lib/devcontainer/wait-for.sh
+# shellcheck source=build/docker/devcontainer/swtpm-instance.sh
+source /usr/local/lib/devcontainer/swtpm-instance.sh
 
 # =============================================================================
 # Environment Setup
@@ -124,146 +126,10 @@ setup_devices() {
 }
 
 # =============================================================================
-# Web Frontend Setup
-# =============================================================================
-
-setup_web() {
-    echo "=== Setting Up Web Frontend ==="
-
-    if [ ! -d /workspace/web ]; then
-        echo "WARNING: /workspace/web directory not found, skipping web setup"
-        return 1
-    fi
-
-    cd /workspace/web
-
-    # Install npm dependencies if package.json exists and node_modules doesn't
-    if [ -f package.json ]; then
-        if [ ! -d node_modules ] || [ ! -f node_modules/.package-lock.json ]; then
-            echo "Installing npm dependencies..."
-            npm install
-        else
-            echo "npm dependencies already installed"
-        fi
-
-        # Install Playwright browsers if configured and not already installed
-        if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && ! compgen -G "${PLAYWRIGHT_BROWSERS_PATH}/chromium-*" >/dev/null; then
-            echo "Installing Playwright browsers to ${PLAYWRIGHT_BROWSERS_PATH}..."
-            npx playwright install chromium firefox webkit
-            echo "Playwright browsers installed"
-        elif [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ]; then
-            echo "Playwright browsers already installed at ${PLAYWRIGHT_BROWSERS_PATH}"
-        fi
-    else
-        echo "WARNING: package.json not found in /workspace/web"
-        return 1
-    fi
-
-    cd /workspace
-    echo "=== Web Frontend Setup Complete ==="
-}
-
-start_web_dev() {
-    echo "=== Starting Next.js Development Server ==="
-
-    if [ ! -d /workspace/web ]; then
-        echo "ERROR: /workspace/web directory not found"
-        return 1
-    fi
-
-    # Ensure dependencies are installed
-    setup_web
-
-    # Start Next.js dev server in background
-    cd /workspace/web
-    echo "Starting Next.js on port 3000..."
-    npm run dev > /var/log/nextjs-dev.log 2>&1 &
-
-    NEXTJS_PID=$!
-    echo $NEXTJS_PID > /run/nextjs.pid
-
-    # Wait for server to be ready
-    echo "Waiting for Next.js dev server to be ready..."
-    if wait_for 120 "Next.js dev server on http://localhost:3000" curl -s http://localhost:3000; then
-        echo "Next.js dev server started successfully (PID: $NEXTJS_PID)"
-        echo "=== Next.js Development Server Started ==="
-        cd /workspace
-        return 0
-    fi
-
-    echo "WARNING: Next.js dev server not ready after 120 seconds"
-    echo "Check logs at /var/log/nextjs-dev.log"
-    cd /workspace
-    return 1
-}
-
-stop_web_dev() {
-    echo "=== Stopping Next.js Development Server ==="
-    if [ -f /run/nextjs.pid ]; then
-        PID=$(cat /run/nextjs.pid)
-        if kill -0 "$PID" 2>/dev/null; then
-            kill "$PID" 2>/dev/null || true
-            # Force kill if still running
-            if ! wait_for 2 "PID $PID to exit after SIGTERM" process_gone "$PID"; then
-                kill -9 "$PID" 2>/dev/null || true
-            fi
-        fi
-        rm -f /run/nextjs.pid
-    fi
-    echo "=== Next.js Development Server Stopped ==="
-}
-
-# =============================================================================
 # swtpm (Software TPM) Management
 # =============================================================================
 
-start_swtpm() {
-    echo "=== Starting Software TPM (swtpm) ==="
-
-    # Kill any existing swtpm
-    pkill -9 -f 'swtpm socket' 2>/dev/null || true
-    wait_for 5 "the old swtpm to exit" no_process_matching 'swtpm socket' || return 1
-
-    # Setup swtpm directories
-    rm -rf /tmp/swtpm
-    mkdir -p /tmp/swtpm
-
-    # Provision it like shipped hardware, with an EK and an EK certificate
-    echo "Initializing swtpm state..."
-    if ! provision_swtpm_state /tmp/swtpm; then
-        echo "ERROR: the swtpm has no EK and EK certificate"
-        return 1
-    fi
-
-    # Start swtpm daemon
-    echo "Starting swtpm daemon..."
-    swtpm socket --tpm2 \
-        --tpmstate dir=/tmp/swtpm \
-        --server type=unixio,path=/tmp/swtpm/swtpm.sock \
-        --ctrl type=unixio,path=/tmp/swtpm/swtpm.sock.ctrl \
-        --flags startup-clear,not-need-init \
-        --log level=1,file=/tmp/swtpm/swtpm.log &
-
-    SWTPM_PID=$!
-    echo $SWTPM_PID > /run/swtpm.pid
-
-    # Verify swtpm is running
-    if wait_for 10 "swtpm socket /tmp/swtpm/swtpm.sock" test -S /tmp/swtpm/swtpm.sock; then
-        echo "swtpm started successfully (PID: $SWTPM_PID)"
-        echo "=== Software TPM Started ==="
-        return 0
-    else
-        echo "ERROR: swtpm socket not found"
-        return 1
-    fi
-}
-
-stop_swtpm() {
-    echo "=== Stopping Software TPM ==="
-    pkill -9 -f 'swtpm socket' 2>/dev/null || true
-    rm -f /run/swtpm.pid
-    echo "=== Software TPM Stopped ==="
-}
+# start_swtpm and stop_swtpm are in swtpm-instance.sh, sourced above.
 
 # =============================================================================
 # Platform Daemon Management
@@ -272,11 +138,14 @@ stop_swtpm() {
 start_platformd() {
     echo "=== Starting Platform Daemon ==="
 
-    # Build platformd if not already built
-    if [ ! -f /workspace/bin/platformd ]; then
-        echo "Building platformd..."
-        cd /workspace && go build -o bin/platformd ./cmd/platformd/
-    fi
+    # Built on every start, with the tags `make build` uses: a binary left in
+    # the workspace may be older than the source mounted over it. The output
+    # stays out of the workspace, where it would be a file of root's. With an
+    # unchanged source the build cache makes this a link at most.
+    echo "Building platformd..."
+    local tags
+    tags=$(make -s -C /workspace print-build-tags) || return 1
+    (cd /workspace && go build -buildvcs=false -tags "$tags" -o /tmp/platformd ./cmd/platformd/) || return 1
 
     # Create socket directory
     mkdir -p /run
@@ -287,7 +156,7 @@ start_platformd() {
     # interfaces, so the sandbox names them explicitly (PLATFORM_BIND_HOST
     # narrows it back).
     echo "Starting platformd with multi-protocol API..."
-    /workspace/bin/platformd serve \
+    /tmp/platformd serve \
         --socket-path="${PLATFORM_SOCKET_PATH:-/run/platformd.sock}" \
         --rest-bind-host="${PLATFORM_BIND_HOST:-0.0.0.0}" \
         --rest-port="${PLATFORM_REST_PORT:-8443}" \
@@ -338,29 +207,35 @@ stop_platformd() {
 # Helper Functions
 # =============================================================================
 
-verify_tools() {
-    echo "=== Development Environment Verification ==="
-    echo "Go:           $(go version 2>/dev/null || echo 'NOT FOUND')"
-    echo "swtpm:        $(swtpm --version 2>&1 | head -1 || echo 'NOT FOUND')"
-    echo "QEMU:         $(qemu-system-x86_64 --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
-    echo "OVS:          $(ovs-vsctl --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
-    echo "xorriso:      $(xorriso --version 2>&1 | head -1 || echo 'NOT FOUND')"
-    echo "Node:         $(node -v 2>/dev/null || echo 'NOT FOUND')"
-    echo "npm:          $(npm -v 2>/dev/null || echo 'NOT FOUND')"
-    echo ""
-    echo "Playwright Status:"
-    if [ -n "${PLAYWRIGHT_BROWSERS_PATH}" ] && [ -d "${PLAYWRIGHT_BROWSERS_PATH}" ]; then
-        CHROMIUM_COUNT=$(find "${PLAYWRIGHT_BROWSERS_PATH}" -maxdepth 1 -type d -name "chromium-*" 2>/dev/null | wc -l)
-        FIREFOX_COUNT=$(find "${PLAYWRIGHT_BROWSERS_PATH}" -maxdepth 1 -type d -name "firefox-*" 2>/dev/null | wc -l)
-        WEBKIT_COUNT=$(find "${PLAYWRIGHT_BROWSERS_PATH}" -maxdepth 1 -type d -name "webkit-*" 2>/dev/null | wc -l)
-        echo "Browser Path: ${PLAYWRIGHT_BROWSERS_PATH}"
-        echo "  Chromium:   $([ $CHROMIUM_COUNT -gt 0 ] && echo 'installed' || echo 'NOT INSTALLED')"
-        echo "  Firefox:    $([ $FIREFOX_COUNT -gt 0 ] && echo 'installed' || echo 'NOT INSTALLED')"
-        echo "  WebKit:     $([ $WEBKIT_COUNT -gt 0 ] && echo 'installed' || echo 'NOT INSTALLED')"
-    else
-        echo "Browser Path: not configured"
+# verify_tool <label> <cmd...> prints the first line cmd writes. It returns 1
+# when the tool is not installed, or cannot run: a missing shared library ends
+# with 127, a signal with 128 and more.
+verify_tool() {
+    local label="$1" out rc=0
+    shift
+    if ! command -v "$1" > /dev/null; then
+        printf '%-13s NOT FOUND\n' "$label"
+        return 1
     fi
-    echo ""
+    out=$("$@" 2>&1) || rc=$?
+    if [ "$rc" -ge 126 ]; then
+        printf '%-13s CANNOT RUN (exit %s): %s\n' "$label" "$rc" "${out%%$'\n'*}"
+        return 1
+    fi
+    printf '%-13s %s\n' "$label" "${out%%$'\n'*}"
+}
+
+# verify_tools reports the environment and returns 1 when a tool is missing.
+# Devices and services depend on how the container was started, so they are
+# reported only.
+verify_tools() {
+    local missing=0
+    echo "=== Development Environment Verification ==="
+    verify_tool "Go:" go version || missing=$((missing + 1))
+    verify_tool "swtpm:" swtpm --version || missing=$((missing + 1))
+    verify_tool "QEMU:" qemu-system-x86_64 --version || missing=$((missing + 1))
+    verify_tool "OVS:" ovs-vsctl --version || missing=$((missing + 1))
+    verify_tool "xorriso:" xorriso --version || missing=$((missing + 1))
     echo "Device Status:"
     echo "/dev/net/tun: $([ -e /dev/net/tun ] && echo 'available' || echo 'NOT AVAILABLE')"
     echo "/dev/kvm:     $([ -e /dev/kvm ] && echo 'available' || echo 'NOT AVAILABLE')"
@@ -388,16 +263,11 @@ verify_tools() {
     else
         echo "platformd: not running"
     fi
-    echo ""
-    echo "Next.js Dev Server Status:"
-    if [ -f /run/nextjs.pid ] && kill -0 "$(cat /run/nextjs.pid)" 2>/dev/null; then
-        echo "Next.js: running (PID: $(cat /run/nextjs.pid))"
-        echo "  URL: http://localhost:3000"
-        echo "  Log: /var/log/nextjs-dev.log"
-    else
-        echo "Next.js: not running"
-    fi
     echo "============================================="
+    if [ "$missing" -gt 0 ]; then
+        echo "verify: ${missing} tool(s) missing or not able to run" >&2
+        return 1
+    fi
 }
 
 show_help() {
@@ -415,9 +285,8 @@ Available Commands:
     platformd-start     Start platform daemon with all API servers
     platformd-stop      Stop platform daemon
     platformd-shell     Start platform daemon with OVS and drop to shell
-    web-setup           Install web dependencies and Playwright browsers
-    web-start           Start Next.js development server
-    web-stop            Stop Next.js development server
+    swtpm-start         Provision and start swtpm at /tmp/swtpm/swtpm.sock
+    swtpm-stop          Stop swtpm
     integration-shell   Start all services and drop to shell for integration tests
     bash|sh             Start interactive bash shell
     <any command>       Execute custom command
@@ -425,14 +294,11 @@ Available Commands:
 Environment Variables:
     AUTO_START_OVS        Set to "true" to automatically start OVS on container start
     AUTO_START_PLATFORMD  Set to "true" to automatically start platformd on container start
-    AUTO_START_WEB        Set to "true" to automatically start Next.js dev server
     PLATFORM_REST_PORT    REST/HTTPS port (default: 8443)
     PLATFORM_GRPC_PORT    gRPC TCP port (default: 10443)
     PLATFORM_QUIC_PORT    QUIC UDP port (default: 9444)
     PLATFORM_MCP_PORT     MCP port (default: 9445)
     PLATFORM_SOCKET_PATH  Unix socket path (default: /run/platformd.sock)
-    NEXT_PUBLIC_API_URL   Frontend API URL (default: https://localhost:8443)
-    PLAYWRIGHT_BROWSERS_PATH  Playwright browsers location (default: /ms-playwright)
 
 Examples:
     # Verify environment
@@ -457,7 +323,6 @@ Required Docker Options for Full Functionality:
     --device /dev/kvm           Enable KVM acceleration for QEMU
     --cap-add=NET_ADMIN         Network administration capability
     --cap-add=SYS_MODULE        Kernel module loading capability
-    -p 3000:3000                Expose Next.js dev server port
     -p 8443:8443                Expose REST API port
 
 EOF
@@ -470,7 +335,6 @@ EOF
 cleanup() {
     echo ""
     echo "Received shutdown signal, cleaning up..."
-    stop_web_dev
     stop_platformd
     stop_swtpm
     stop_ovs
@@ -491,11 +355,6 @@ fi
 
 if [ "${AUTO_START_PLATFORMD}" = "true" ]; then
     start_platformd
-fi
-
-if [ "${AUTO_START_WEB}" = "true" ]; then
-    setup_web
-    start_web_dev
 fi
 
 case "${1:-bash}" in
@@ -529,15 +388,14 @@ case "${1:-bash}" in
         start_platformd
         exec /bin/bash
         ;;
-    web-setup)
-        setup_web
+    swtpm-start)
+        # The provisioned swtpm at /tmp/swtpm/swtpm.sock that
+        # standalone/web-test.example.yaml (make config) names; returns once
+        # its socket exists.
+        start_swtpm
         ;;
-    web-start)
-        setup_web
-        start_web_dev
-        ;;
-    web-stop)
-        stop_web_dev
+    swtpm-stop)
+        stop_swtpm
         ;;
     integration-shell)
         # Start all services for integration testing

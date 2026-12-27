@@ -29,11 +29,11 @@ func TestNewQuarantineFlowGenerator(t *testing.T) {
 			name: "valid configuration",
 			config: &QuarantineFlowConfig{
 				QuarantineVLAN:       100,
-				ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.10")},
-				RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.20")},
-				DNSServerIP:          net.ParseIP("10.0.0.1"),
-				NotificationServerIP: net.ParseIP("10.0.0.30"),
-				Gateway:              net.ParseIP("10.0.0.254"),
+				ScanningServerIPs:    []net.IP{net.ParseIP("198.51.100.10")},
+				RemediationServerIPs: []net.IP{net.ParseIP("198.51.100.20")},
+				DNSServerIP:          net.ParseIP("198.51.100.1"),
+				NotificationServerIP: net.ParseIP("198.51.100.30"),
+				Gateway:              net.ParseIP("198.51.100.254"),
 				AllowedPorts:         []uint16{443, 8443},
 			},
 			want: true,
@@ -42,8 +42,8 @@ func TestNewQuarantineFlowGenerator(t *testing.T) {
 			name: "minimal configuration",
 			config: &QuarantineFlowConfig{
 				QuarantineVLAN: 200,
-				DNSServerIP:    net.ParseIP("192.168.1.1"),
-				Gateway:        net.ParseIP("192.168.1.254"),
+				DNSServerIP:    net.ParseIP("192.0.2.1"),
+				Gateway:        net.ParseIP("192.0.2.254"),
 			},
 			want: true,
 		},
@@ -80,11 +80,11 @@ func TestQuarantineFlowGenerator_GenerateFlows(t *testing.T) {
 			name: "full configuration",
 			config: &QuarantineFlowConfig{
 				QuarantineVLAN:       100,
-				ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.10"), net.ParseIP("10.0.0.11")},
-				RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.20"), net.ParseIP("10.0.0.21")},
-				DNSServerIP:          net.ParseIP("10.0.0.1"),
-				NotificationServerIP: net.ParseIP("10.0.0.30"),
-				Gateway:              net.ParseIP("10.0.0.254"),
+				ScanningServerIPs:    []net.IP{net.ParseIP("198.51.100.10"), net.ParseIP("198.51.100.11")},
+				RemediationServerIPs: []net.IP{net.ParseIP("198.51.100.20"), net.ParseIP("198.51.100.21")},
+				DNSServerIP:          net.ParseIP("198.51.100.1"),
+				NotificationServerIP: net.ParseIP("198.51.100.30"),
+				Gateway:              net.ParseIP("198.51.100.254"),
 				AllowedPorts:         []uint16{443, 8443},
 			},
 			portID:     "eth0",
@@ -95,8 +95,8 @@ func TestQuarantineFlowGenerator_GenerateFlows(t *testing.T) {
 			name: "minimal configuration",
 			config: &QuarantineFlowConfig{
 				QuarantineVLAN: 200,
-				DNSServerIP:    net.ParseIP("192.168.1.1"),
-				Gateway:        net.ParseIP("192.168.1.254"),
+				DNSServerIP:    net.ParseIP("192.0.2.1"),
+				Gateway:        net.ParseIP("192.0.2.254"),
 			},
 			portID:     "eth1",
 			portMAC:    "AA:BB:CC:DD:EE:FF",
@@ -139,7 +139,7 @@ func TestQuarantineFlowGenerator_GenerateFlows(t *testing.T) {
 func TestQuarantineFlowGenerator_generateARPRules(t *testing.T) {
 	config := &QuarantineFlowConfig{
 		QuarantineVLAN: 100,
-		Gateway:        net.ParseIP("10.0.0.254"),
+		Gateway:        net.ParseIP("198.51.100.254"),
 	}
 
 	gen := NewQuarantineFlowGenerator(config)
@@ -198,7 +198,7 @@ func TestQuarantineFlowGenerator_generateDNSRules(t *testing.T) {
 	}{
 		{
 			name:     "with DNS server",
-			dnsIP:    net.ParseIP("10.0.0.1"),
+			dnsIP:    net.ParseIP("198.51.100.1"),
 			wantZero: false,
 		},
 		{
@@ -244,15 +244,15 @@ func TestQuarantineFlowGenerator_generateScanningRules(t *testing.T) {
 	}{
 		{
 			name:            "single scanning server",
-			scanningServers: []net.IP{net.ParseIP("10.0.0.10")},
+			scanningServers: []net.IP{net.ParseIP("198.51.100.10")},
 			wantRules:       2, // to and from server
 		},
 		{
 			name: "multiple scanning servers",
 			scanningServers: []net.IP{
-				net.ParseIP("10.0.0.10"),
-				net.ParseIP("10.0.0.11"),
-				net.ParseIP("10.0.0.12"),
+				net.ParseIP("198.51.100.10"),
+				net.ParseIP("198.51.100.11"),
+				net.ParseIP("198.51.100.12"),
 			},
 			wantRules: 6, // 2 rules per server (to and from)
 		},
@@ -296,15 +296,15 @@ func TestQuarantineFlowGenerator_generateRemediationRules(t *testing.T) {
 	}{
 		{
 			name:               "single remediation server with ports",
-			remediationServers: []net.IP{net.ParseIP("10.0.0.20")},
+			remediationServers: []net.IP{net.ParseIP("198.51.100.20")},
 			allowedPorts:       []uint16{443, 8443},
 			wantMin:            1,
 		},
 		{
 			name: "multiple remediation servers",
 			remediationServers: []net.IP{
-				net.ParseIP("10.0.0.20"),
-				net.ParseIP("10.0.0.21"),
+				net.ParseIP("198.51.100.20"),
+				net.ParseIP("198.51.100.21"),
 			},
 			allowedPorts: []uint16{443},
 			wantMin:      2,
@@ -350,7 +350,7 @@ func TestQuarantineFlowGenerator_generateNotificationRules(t *testing.T) {
 	}{
 		{
 			name:           "with notification server",
-			notificationIP: net.ParseIP("10.0.0.30"),
+			notificationIP: net.ParseIP("198.51.100.30"),
 			wantRules:      true,
 		},
 		{
@@ -419,11 +419,11 @@ func TestQuarantineFlowGenerator_generateDefaultDropRule(t *testing.T) {
 func TestQuarantineFlowGenerator_VLANIsolation(t *testing.T) {
 	config := &QuarantineFlowConfig{
 		QuarantineVLAN:       999,
-		ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.10")},
-		RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.20")},
-		DNSServerIP:          net.ParseIP("10.0.0.1"),
-		NotificationServerIP: net.ParseIP("10.0.0.30"),
-		Gateway:              net.ParseIP("10.0.0.254"),
+		ScanningServerIPs:    []net.IP{net.ParseIP("198.51.100.10")},
+		RemediationServerIPs: []net.IP{net.ParseIP("198.51.100.20")},
+		DNSServerIP:          net.ParseIP("198.51.100.1"),
+		NotificationServerIP: net.ParseIP("198.51.100.30"),
+		Gateway:              net.ParseIP("198.51.100.254"),
 	}
 
 	gen := NewQuarantineFlowGenerator(config)
@@ -448,11 +448,11 @@ func TestQuarantineFlowGenerator_VLANIsolation(t *testing.T) {
 func TestQuarantineFlowGenerator_RulePriorities(t *testing.T) {
 	config := &QuarantineFlowConfig{
 		QuarantineVLAN:       100,
-		ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.10")},
-		RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.20")},
-		DNSServerIP:          net.ParseIP("10.0.0.1"),
-		NotificationServerIP: net.ParseIP("10.0.0.30"),
-		Gateway:              net.ParseIP("10.0.0.254"),
+		ScanningServerIPs:    []net.IP{net.ParseIP("198.51.100.10")},
+		RemediationServerIPs: []net.IP{net.ParseIP("198.51.100.20")},
+		DNSServerIP:          net.ParseIP("198.51.100.1"),
+		NotificationServerIP: net.ParseIP("198.51.100.30"),
+		Gateway:              net.ParseIP("198.51.100.254"),
 	}
 
 	gen := NewQuarantineFlowGenerator(config)
@@ -482,8 +482,8 @@ func TestQuarantineFlowGenerator_RulePriorities(t *testing.T) {
 func TestQuarantineFlowGenerator_EmptyPortID(t *testing.T) {
 	config := &QuarantineFlowConfig{
 		QuarantineVLAN: 100,
-		DNSServerIP:    net.ParseIP("10.0.0.1"),
-		Gateway:        net.ParseIP("10.0.0.254"),
+		DNSServerIP:    net.ParseIP("198.51.100.1"),
+		Gateway:        net.ParseIP("198.51.100.254"),
 	}
 
 	gen := NewQuarantineFlowGenerator(config)
@@ -509,11 +509,11 @@ func TestQuarantineFlowGenerator_EmptyPortID(t *testing.T) {
 func TestQuarantineFlowGenerator_IPv4Only(t *testing.T) {
 	config := &QuarantineFlowConfig{
 		QuarantineVLAN:       100,
-		ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.10")},
-		RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.20")},
-		DNSServerIP:          net.ParseIP("10.0.0.1"),
-		NotificationServerIP: net.ParseIP("10.0.0.30"),
-		Gateway:              net.ParseIP("10.0.0.254"),
+		ScanningServerIPs:    []net.IP{net.ParseIP("198.51.100.10")},
+		RemediationServerIPs: []net.IP{net.ParseIP("198.51.100.20")},
+		DNSServerIP:          net.ParseIP("198.51.100.1"),
+		NotificationServerIP: net.ParseIP("198.51.100.30"),
+		Gateway:              net.ParseIP("198.51.100.254"),
 	}
 
 	gen := NewQuarantineFlowGenerator(config)

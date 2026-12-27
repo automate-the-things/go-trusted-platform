@@ -22,9 +22,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/volume"
 )
+
+// defaultNBDPort is nbd.DefaultPort, the IANA NBD port, named here so the
+// config builds without the nbd tag; a tagged test holds the two equal.
+const defaultNBDPort = 10809
 
 const (
 	// DefaultHTTPPort is the default HTTP server port.
@@ -189,27 +192,6 @@ type NBDConfig struct {
 // nbdVolumeSubdir is where volumes live under DataDir by default.
 const nbdVolumeSubdir = "nbd"
 
-// validate checks the settings the export server cannot start without.
-// The volume size and identities are checked again by nbd.Config.
-func (c NBDConfig) validate() error {
-	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
-		return ErrInvalidServerConfig{Field: "nbd.listen_addr", Reason: "must be host:port"}
-	}
-	if c.VolumeSize <= 0 {
-		return ErrInvalidServerConfig{Field: "nbd.volume_size", Reason: "must be set when the manifest has a diskless-nbd node"}
-	}
-	if c.CAFile == "" {
-		return ErrInvalidServerConfig{Field: "nbd.ca_file", Reason: "must name the platform CA bundle"}
-	}
-	if c.CertFile == "" {
-		return ErrInvalidServerConfig{Field: "nbd.cert_file", Reason: "must not be empty"}
-	}
-	if c.KeyFile == "" {
-		return ErrInvalidServerConfig{Field: "nbd.key_file", Reason: "must not be empty"}
-	}
-	return nil
-}
-
 // DHCPConfig holds DHCP server settings for the bootstrap container.
 type DHCPConfig struct {
 	ServerIP   string        `yaml:"server_ip" json:"server_ip"`
@@ -317,7 +299,7 @@ func (c *ServerConfig) ApplyDefaults() {
 		c.APKMirror = DefaultAPKMirror
 	}
 	if c.NBD.ListenAddr == "" && c.DHCPConfig.ServerIP != "" {
-		c.NBD.ListenAddr = net.JoinHostPort(c.DHCPConfig.ServerIP, strconv.Itoa(nbd.DefaultPort))
+		c.NBD.ListenAddr = net.JoinHostPort(c.DHCPConfig.ServerIP, strconv.Itoa(defaultNBDPort))
 	}
 	if c.NBD.VolumeDir == "" {
 		c.NBD.VolumeDir = filepath.Join(c.DataDir, nbdVolumeSubdir)

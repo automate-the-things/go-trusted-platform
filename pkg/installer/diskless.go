@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 )
@@ -45,13 +44,13 @@ const disklessBaseURLParam = "platform_bin_url="
 // (nbdCmdlineParams). The installer is the one that signs the server address
 // into the UKI; the node reads it from there, never from a live line.
 func (i *installer) disklessCmdlineParams(ctx context.Context, liveCmdline string) ([]string, error) {
-	server, isNBD, err := nbd.ServerFromCmdline(liveCmdline)
+	nbdParams, server, isNBD, err := nbdRootFromCmdline(liveCmdline)
 	if err != nil {
 		return nil, ErrUKIBuild("diskless-nbd root: reading the NBD server", err)
 	}
 	if isNBD {
-		i.logger.Info("[UKI] diskless-nbd root on the NBD export", "server", server.String())
-		return nbdCmdlineParams(server), nil
+		i.logger.Info("[UKI] diskless-nbd root on the NBD export", "server", server)
+		return nbdParams, nil
 	}
 	model, err := disklessroot.BootModelFromCmdline(liveCmdline)
 	if err != nil {
@@ -97,12 +96,15 @@ func (i *installer) liveCmdline() string {
 // platform_nbd_server must be present and well formed; anything else fails
 // here, before Install clears the TPM or touches a disk.
 func checkBootModel(liveCmdline string) (string, error) {
-	_, isNBD, err := nbd.ServerFromCmdline(liveCmdline)
+	_, _, isNBD, err := nbdRootFromCmdline(liveCmdline)
+	if errors.Is(err, disklessroot.ErrNBDNotBuilt) {
+		return "", ErrBootModel("refusing to install: unsupported boot model", err)
+	}
 	if err != nil {
-		return "", ErrBootModel("refusing to install: invalid "+nbd.BootModel+" command line", err)
+		return "", ErrBootModel("refusing to install: invalid "+disklessroot.BootModelNBD+" command line", err)
 	}
 	if isNBD {
-		return nbd.BootModel, nil
+		return disklessroot.BootModelNBD, nil
 	}
 	model, err := disklessroot.BootModelFromCmdline(liveCmdline)
 	if err != nil {

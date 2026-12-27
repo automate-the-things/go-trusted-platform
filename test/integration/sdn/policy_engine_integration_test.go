@@ -189,7 +189,10 @@ func TestPolicyEngineIntegration(t *testing.T) {
 
 	// Create policy engine with OVS flow controller
 	flowController := NewOVSFlowController(client)
+	decider, err := policy.NewEmbeddedPortDecider(ctx)
+	require.NoError(t, err)
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:        decider,
 		BridgeName:     bridgeName,
 		FlowController: flowController,
 	})
@@ -475,7 +478,10 @@ func TestPolicyEngineWithCertificate(t *testing.T) {
 
 	// Create engine with custom extractor
 	flowController := NewOVSFlowController(client)
+	decider, err := policy.NewEmbeddedPortDecider(ctx)
+	require.NoError(t, err)
 	engine, err := policy.NewEngine(policy.Config{
+		Decider:         decider,
 		BridgeName:      bridgeName,
 		FlowController:  flowController,
 		PolicyExtractor: extractor,

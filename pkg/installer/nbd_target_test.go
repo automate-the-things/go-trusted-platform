@@ -11,6 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build nbd
+
 package installer
 
 import (
@@ -26,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const nbdLiveCmdline = "console=ttyS0 alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809"
+const nbdLiveCmdline = "console=ttyS0 alpine_start=autoinstall platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1:10809"
 
 // fakeNBDSysfs builds a sysfs root holding block/nbd0 with the given files;
 // a nil map leaves nbd0 out entirely, as when the nbd module is not loaded.
@@ -42,6 +44,15 @@ func fakeNBDSysfs(t *testing.T, files map[string]string) string {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644))
 	}
 	return root
+}
+
+// setNBDSysfsRoot points the diskless-nbd attachment check at root for
+// the test and restores the default when it ends.
+func setNBDSysfsRoot(t *testing.T, root string) {
+	t.Helper()
+	prev := nbdSysfsRoot
+	nbdSysfsRoot = root
+	t.Cleanup(func() { nbdSysfsRoot = prev })
 }
 
 func attachedNBDSysfs(t *testing.T) string {
@@ -80,7 +91,7 @@ func TestCheckNBDAttached_Refused(t *testing.T) {
 // installer writes the seal artifacts. The OS step then sees the export.
 func TestInstall_DisklessNBDInstallsOntoTheExport(t *testing.T) {
 	r := newInstallRecorder(t, nbdLiveCmdline)
-	r.installer.sysfsRoot = attachedNBDSysfs(t)
+	setNBDSysfsRoot(t, attachedNBDSysfs(t))
 	enroller := enrolledNode(t)
 	r.installer.enroller = enroller
 	// A Pi profile partitions its local disk MBR; the export is GPT anyway.
@@ -134,7 +145,7 @@ func TestInstall_RefusesAnUnusableNBDTargetBeforeAnythingDestructive(t *testing.
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newInstallRecorder(t, nbdLiveCmdline)
-			r.installer.sysfsRoot = fakeNBDSysfs(t, tc.files)
+			setNBDSysfsRoot(t, fakeNBDSysfs(t, tc.files))
 			r.installer.enroller = enrolledNode(t)
 			r.installer.config.Disk.PartitionTable = PartitionTableMBR
 			if tc.unencrypted {
@@ -161,8 +172,8 @@ func TestInstall_RefusesAnUnusableNBDTargetBeforeAnythingDestructive(t *testing.
 // TestInstall_DiskNodeIgnoresNBD: a disk node never looks at nbd0,
 // so an absent one does not stop it and its configured device is kept.
 func TestInstall_DiskNodeIgnoresNBD(t *testing.T) {
-	r := newInstallRecorder(t, "console=ttyS0 alpine_start=autoinstall platform_nbd_server=10.0.0.1:10809")
-	r.installer.sysfsRoot = fakeNBDSysfs(t, nil)
+	r := newInstallRecorder(t, "console=ttyS0 alpine_start=autoinstall platform_nbd_server=192.0.2.1:10809")
+	setNBDSysfsRoot(t, fakeNBDSysfs(t, nil))
 	enroller := &recordingEnroller{err: errors.New("a disk node does not enrol in the installer")}
 	r.installer.enroller = enroller
 	r.disk.On("CreatePartitionTable", mock.Anything, PartitionTableGPT).Return(errors.New("disk error"))
@@ -179,11 +190,11 @@ func TestDisklessCmdlineParams_NBDNodeSignsOnlyTheServer(t *testing.T) {
 	inst := &installer{config: createTestConfig(), logger: createTestLogger()}
 	// Everything here but the model and the server is the live line's own,
 	// and none of it may reach the signed command line.
-	live := nbdLiveCmdline + " root=/dev/sda2 rd.luks.uuid=attacker platform_rootfs_url=http://evil/root.sqfs platform_debug_sink=http://10.0.0.1:8080"
+	live := nbdLiveCmdline + " root=/dev/sda2 rd.luks.uuid=attacker platform_rootfs_url=http://evil/root.sqfs platform_debug_sink=http://192.0.2.1:8080"
 
 	params, err := inst.disklessCmdlineParams(context.Background(), live)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"platform_boot_model=diskless-nbd", "platform_nbd_server=10.0.0.1:10809"}, params)
+	assert.Equal(t, []string{"platform_boot_model=diskless-nbd", "platform_nbd_server=192.0.2.1:10809"}, params)
 
 	args := inst.ukiRootCmdlineParams(encryptedLVMDisk, params)
 	assert.Equal(t, params, args)
@@ -197,8 +208,8 @@ func TestDisklessCmdlineParams_NBDServerRefused(t *testing.T) {
 	inst := &installer{config: createTestConfig(), logger: createTestLogger()}
 	for name, live := range map[string]string{
 		"no server":    "platform_boot_model=diskless-nbd",
-		"no port":      "platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1",
-		"server twice": "platform_boot_model=diskless-nbd platform_nbd_server=10.0.0.1:10809 platform_nbd_server=10.0.0.2:10809",
+		"no port":      "platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1",
+		"server twice": "platform_boot_model=diskless-nbd platform_nbd_server=192.0.2.1:10809 platform_nbd_server=192.0.2.2:10809",
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, err := inst.disklessCmdlineParams(context.Background(), live)

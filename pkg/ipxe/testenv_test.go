@@ -20,6 +20,7 @@ package ipxe
 import (
 	"context"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -33,11 +34,11 @@ func TestDefaultTestEnvConfig(t *testing.T) {
 
 	assert.Equal(t, "pxe-br", cfg.BridgeName)
 	assert.Equal(t, "tap-pxe-client", cfg.TapName)
-	assert.Equal(t, "10.99.99.1", cfg.ServerIP.String())
+	assert.Equal(t, "198.51.100.1", cfg.ServerIP.String())
 	assert.NotNil(t, cfg.Subnet)
-	assert.Equal(t, "10.99.99.100", cfg.DHCPStart.String())
-	assert.Equal(t, "10.99.99.200", cfg.DHCPEnd.String())
-	assert.Equal(t, "10.99.99.1", cfg.Gateway.String())
+	assert.Equal(t, "198.51.100.100", cfg.DHCPStart.String())
+	assert.Equal(t, "198.51.100.200", cfg.DHCPEnd.String())
+	assert.Equal(t, "198.51.100.1", cfg.Gateway.String())
 	assert.Equal(t, "8.8.8.8", cfg.DNS)
 	assert.Equal(t, DefaultHTTPPort, cfg.HTTPPort)
 	assert.Equal(t, DefaultTFTPPort, cfg.TFTPPort)
@@ -100,7 +101,7 @@ func TestTestEnvConfig_Validate(t *testing.T) {
 		{
 			name: "server IP outside subnet",
 			setup: func(c *TestEnvConfig) {
-				c.ServerIP = net.ParseIP("192.168.1.1")
+				c.ServerIP = net.ParseIP("192.0.2.1")
 			},
 			wantErr: true,
 			errType: ErrInvalidConfig,
@@ -108,7 +109,7 @@ func TestTestEnvConfig_Validate(t *testing.T) {
 		{
 			name: "DHCP start IP outside subnet",
 			setup: func(c *TestEnvConfig) {
-				c.DHCPStart = net.ParseIP("192.168.1.100")
+				c.DHCPStart = net.ParseIP("192.0.2.100")
 			},
 			wantErr: true,
 			errType: ErrInvalidConfig,
@@ -279,6 +280,13 @@ func TestTestEnv_Lifecycle(t *testing.T) {
 	cfg := DefaultTestEnvConfig()
 	cfg.BridgeName = "test-pxe-br"
 	cfg.TapName = "test-pxe-tap"
+	// Fixture firmware for every startup binary, so Start never downloads
+	// (#3121).
+	firmwareDir := writeStartupFirmware(t, nil)
+	cfg.FirmwareOverrides = make(map[string]string, len(startupFirmware))
+	for _, name := range startupFirmware {
+		cfg.FirmwareOverrides[name] = filepath.Join(firmwareDir, name)
+	}
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "test-alpine",

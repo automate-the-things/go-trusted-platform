@@ -83,19 +83,19 @@ func compatTestProfile() *platformv1.DeviceProfile {
 		Networks: map[string]*platformv1.NetworkPhaseConfig{
 			"provisioning": {
 				Vlan:       100,
-				StaticIp:   "10.0.100.2",
-				Gateway:    "10.0.100.1",
-				Dns:        []string{"10.0.100.1"},
+				StaticIp:   "198.18.100.2",
+				Gateway:    "198.18.100.1",
+				Dns:        []string{"198.18.100.1"},
 				AuthMethod: platformv1.AuthMethod_AUTH_METHOD_NONE,
 				Zone:       "provisioning",
 				DhcpPool: &platformv1.DHCPPoolConfig{
-					Network:    "10.0.100.0/24",
-					RangeStart: "10.0.100.10",
-					RangeEnd:   "10.0.100.200",
+					Network:    "198.18.100.0/24",
+					RangeStart: "198.18.100.10",
+					RangeEnd:   "198.18.100.200",
 					LeaseTime:  3600,
 				},
 				Acls: []*platformv1.ACLConfig{
-					{Priority: 10, Protocol: "tcp", SrcIp: "0.0.0.0/0", DstIp: "10.0.100.2", DstPort: 443, Action: "allow"},
+					{Priority: 10, Protocol: "tcp", SrcIp: "0.0.0.0/0", DstIp: "198.18.100.2", DstPort: 443, Action: "allow"},
 				},
 			},
 		},
@@ -112,7 +112,7 @@ func compatTestProfile() *platformv1.DeviceProfile {
 			CustomAttributes: map[string]string{"rack": "r1"},
 		},
 		Bmc: &platformv1.BMCConfig{
-			Address:  "10.4.6.103",
+			Address:  "198.18.6.103",
 			Port:     623,
 			Username: "admin",
 			Protocol: "ipmi",

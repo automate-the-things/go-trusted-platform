@@ -52,18 +52,8 @@ const (
 	serviceProxyBody = `{"origin":"ipxe-service-proxy-upstream"}`
 )
 
-// serviceFirmwarePaths maps each path the TFTP server requests from its
-// firmware upstream (boot.ipxe.org's layout, tftp_server.go) to the TFTP
-// name it serves the binary under.
-var serviceFirmwarePaths = map[string]string{
-	"/x86_64-efi/ipxe.efi":   "ipxe.efi",
-	"/i386-efi/ipxe.efi":     "ipxe32.efi",
-	"/undionly.kpxe":         "undionly.kpxe",
-	"/arm64-efi/snponly.efi": FirmwareSNPOnlyAArch64,
-}
-
-// serviceFirmware returns the bytes the firmware upstream serves for the
-// TFTP name: a PE "MZ" header and a body unique to the name.
+// serviceFirmware returns the fixture bytes the firmware directory holds
+// for the TFTP name: a PE "MZ" header and a body unique to the name.
 func serviceFirmware(name string) []byte {
 	seed := sha256.Sum256([]byte(name))
 	data := make([]byte, serviceFirmwareSize)
@@ -82,20 +72,11 @@ type runningService struct {
 	proxyURL string
 }
 
-// startService starts the PXE service with the firmware upstream and the
-// HTTPS proxy origin as httptest servers, and stops all of it at cleanup.
+// startService starts the PXE service with fixture firmware, downloads
+// forbidden (#3121), and the HTTPS proxy origin as an httptest server, and
+// stops all of it at cleanup.
 func startService(t *testing.T) runningService {
 	t.Helper()
-
-	firmwareUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, ok := serviceFirmwarePaths[r.URL.Path]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(serviceFirmware(name)))
-	}))
-	t.Cleanup(firmwareUpstream.Close)
 
 	proxyUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != serviceProxyPath {
@@ -110,18 +91,11 @@ func startService(t *testing.T) runningService {
 	proxyCAs := x509.NewCertPool()
 	proxyCAs.AddCert(proxyUpstream.Certificate())
 
-	httpPort := freeTCPPort(t)
-	tftpPort := freeUDPPort(t)
-	baseURL := fmt.Sprintf("http://127.0.0.1:%d", httpPort)
-
-	server, err := NewServer(&ServerConfig{
-		BindHost:         "127.0.0.1",
-		HTTPPort:         httpPort,
-		TFTPPort:         tftpPort,
-		ExternalURL:      baseURL,
-		FirmwareDir:      t.TempDir(),
-		FirmwareUpstream: firmwareUpstream.URL,
-		ProxyCACertPool:  proxyCAs,
+	config := &ServerConfig{
+		FirmwareDir:                   writeStartupFirmware(t, serviceFirmware),
+		FirmwareOffline:               true,
+		ProxyCACertPool:               proxyCAs,
+		proxyAllowPrivateDestinations: true,
 		BootEntries: []BootEntry{
 			{
 				Name:        "alpine-test",
@@ -136,12 +110,17 @@ func startService(t *testing.T) runningService {
 				Args:        "console=ttyS0",
 			},
 		},
-	}, logging.DefaultLogger())
+	}
+	held := holdLoopback(t, config)
+	baseURL := "http://" + held.httpAddr()
+	config.ExternalURL = baseURL
+
+	server, err := NewServer(config, logging.DefaultLogger())
 	require.NoError(t, err)
+	held.into(server)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- server.Start(ctx) }()
+	done := startServer(ctx, server)
 	t.Cleanup(func() {
 		cancel()
 		require.NoError(t, server.Stop())
@@ -163,7 +142,7 @@ func startService(t *testing.T) runningService {
 
 	return runningService{
 		baseURL:  baseURL,
-		tftpAddr: fmt.Sprintf("127.0.0.1:%d", tftpPort),
+		tftpAddr: held.tftpAddr(),
 		proxyURL: fmt.Sprintf("%s/proxy/https/%s%s", baseURL, proxyUpstream.Listener.Addr(), serviceProxyPath),
 	}
 }
@@ -222,7 +201,7 @@ func TestService_TFTPServesUpstreamFirmware(t *testing.T) {
 			first, size, err := tftpReceive(svc.tftpAddr, name)
 			require.NoError(t, err)
 			assert.True(t, bytes.Equal(want, first),
-				"%s should be the bytes the firmware upstream served", name)
+				"%s should be the bytes the firmware directory holds", name)
 			assert.Equal(t, int64(len(want)), size,
 				"the announced tsize should be the firmware size")
 
@@ -420,7 +399,7 @@ type dhcpExchange struct {
 	addr   net.Addr
 }
 
-// startDHCPExchange starts a DHCP server for 192.168.1.100-200 on a
+// startDHCPExchange starts a DHCP server for 192.0.2.100-200 on a
 // loopback socket and stops it at cleanup.
 func startDHCPExchange(t *testing.T) dhcpExchange {
 	t.Helper()
@@ -433,14 +412,14 @@ func startDHCPExchange(t *testing.T) dhcpExchange {
 	require.NoError(t, err)
 
 	server, err := NewDHCPServer(&DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.200"),
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.200"),
 		LeaseTime:      time.Hour,
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
-		IPXEScript:     "http://192.168.1.1:8080/boot.ipxe",
+		IPXEScript:     "http://192.0.2.1:8080/boot.ipxe",
 		TFTPServerName: "pxeserver",
 	}, logging.DefaultLogger(), WithPacketConnFactory(&loopbackConnFactory{
 		conn: &loopbackReplyConn{PacketConn: serverConn, client: client.LocalAddr()},
@@ -505,8 +484,8 @@ func (x dhcpExchange) receive(t *testing.T) *dhcpv4.DHCPv4 {
 
 func TestDHCPServer_DiscoverRequestExchange(t *testing.T) {
 	x := startDHCPExchange(t)
-	rangeStart := net.ParseIP("192.168.1.100").To4()
-	rangeEnd := net.ParseIP("192.168.1.200").To4()
+	rangeStart := net.ParseIP("192.0.2.100").To4()
+	rangeEnd := net.ParseIP("192.0.2.200").To4()
 
 	t.Run("NonPXEAndZeroMACAreIgnored", func(t *testing.T) {
 		plain, err := dhcpv4.New(
@@ -538,7 +517,7 @@ func TestDHCPServer_DiscoverRequestExchange(t *testing.T) {
 		require.NotNil(t, ip, "the offer should carry an IPv4 address")
 		assert.True(t, compareIPs(ip, rangeStart) >= 0 && compareIPs(ip, rangeEnd) <= 0,
 			"offered %s should be in the range", ip)
-		assert.Equal(t, "192.168.1.1", offer.ServerIPAddr.String(),
+		assert.Equal(t, "192.0.2.1", offer.ServerIPAddr.String(),
 			"the TFTP server IP should be set")
 		assert.Contains(t, offer.BootFileName, "ipxe.efi",
 			"an EFI x64 PXE client should get ipxe.efi")
@@ -554,7 +533,7 @@ func TestDHCPServer_DiscoverRequestExchange(t *testing.T) {
 		for _, step := range []string{"request", "renewal"} {
 			x.send(t, pxePacket(t, dhcpv4.MessageTypeRequest, mac, "",
 				dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(offer.YourIPAddr)),
-				dhcpv4.WithOption(dhcpv4.OptServerIdentifier(net.ParseIP("192.168.1.1")))))
+				dhcpv4.WithOption(dhcpv4.OptServerIdentifier(net.ParseIP("192.0.2.1")))))
 			ack := x.receive(t)
 			assert.Equal(t, dhcpv4.MessageTypeAck, ack.MessageType(), step)
 			assert.Equal(t, offer.YourIPAddr.String(), ack.YourIPAddr.String(), step)

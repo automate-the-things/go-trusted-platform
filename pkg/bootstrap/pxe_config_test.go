@@ -54,7 +54,7 @@ templates:
 nodes:
   - hostname: cp-0
     role: control-plane
-    bmc_address: 10.200.0.10
+    bmc_address: 203.0.113.10
     bmc_user: admin
     bmc_password: secret
     bmc_protocol: redfish
@@ -122,9 +122,9 @@ func TestValidate_Valid_3CP_2GW_2Worker(t *testing.T) {
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "example.com"},
 		Nodes: []NodeConfig{
-			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "10.200.0.10", BMCUser: "admin", BMCPassword: "secret"},
-			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "10.200.0.11", BMCUser: "admin", BMCPassword: "secret"},
-			{Hostname: "cp-2", Role: RoleControlPlane, BMCAddress: "10.200.0.12", BMCUser: "admin", BMCPassword: "secret"},
+			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "203.0.113.10", BMCUser: "admin", BMCPassword: "secret"},
+			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "203.0.113.11", BMCUser: "admin", BMCPassword: "secret"},
+			{Hostname: "cp-2", Role: RoleControlPlane, BMCAddress: "203.0.113.12", BMCUser: "admin", BMCPassword: "secret"},
 			{Hostname: "gw-0", Role: RoleGateway, MACs: []string{"AA:BB:CC:DD:00:01"}},
 			{Hostname: "gw-1", Role: RoleGateway, MACs: []string{"AA:BB:CC:DD:00:02"}},
 			{Hostname: "w-0", Role: RoleWorker, MACs: []string{"AA:BB:CC:DD:01:01"}},
@@ -143,8 +143,8 @@ func TestValidate_EvenControlPlane(t *testing.T) {
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "example.com"},
 		Nodes: []NodeConfig{
-			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "10.200.0.10"},
-			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "10.200.0.11"},
+			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "203.0.113.10"},
+			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "203.0.113.11"},
 		},
 	}
 
@@ -186,7 +186,7 @@ func TestValidate_SingleControlPlane(t *testing.T) {
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "example.com"},
 		Nodes: []NodeConfig{
-			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "10.200.0.10"},
+			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "203.0.113.10"},
 		},
 	}
 
@@ -222,8 +222,8 @@ func TestValidate_DuplicateBMCAddress(t *testing.T) {
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "example.com"},
 		Nodes: []NodeConfig{
-			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "10.200.0.10"},
-			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "10.200.0.10"},
+			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "203.0.113.10"},
+			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "203.0.113.10"},
 		},
 	}
 
@@ -383,11 +383,11 @@ func TestValidate_FiveControlPlane(t *testing.T) {
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "example.com"},
 		Nodes: []NodeConfig{
-			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "10.200.0.10"},
-			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "10.200.0.11"},
-			{Hostname: "cp-2", Role: RoleControlPlane, BMCAddress: "10.200.0.12"},
-			{Hostname: "cp-3", Role: RoleControlPlane, BMCAddress: "10.200.0.13"},
-			{Hostname: "cp-4", Role: RoleControlPlane, BMCAddress: "10.200.0.14"},
+			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "203.0.113.10"},
+			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "203.0.113.11"},
+			{Hostname: "cp-2", Role: RoleControlPlane, BMCAddress: "203.0.113.12"},
+			{Hostname: "cp-3", Role: RoleControlPlane, BMCAddress: "203.0.113.13"},
+			{Hostname: "cp-4", Role: RoleControlPlane, BMCAddress: "203.0.113.14"},
 		},
 	}
 
@@ -402,10 +402,10 @@ func TestValidate_FourControlPlane(t *testing.T) {
 		Environment: testEnvironment(),
 		Platform:    PlatformGlobalConfig{Domain: "example.com"},
 		Nodes: []NodeConfig{
-			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "10.200.0.10"},
-			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "10.200.0.11"},
-			{Hostname: "cp-2", Role: RoleControlPlane, BMCAddress: "10.200.0.12"},
-			{Hostname: "cp-3", Role: RoleControlPlane, BMCAddress: "10.200.0.13"},
+			{Hostname: "cp-0", Role: RoleControlPlane, BMCAddress: "203.0.113.10"},
+			{Hostname: "cp-1", Role: RoleControlPlane, BMCAddress: "203.0.113.11"},
+			{Hostname: "cp-2", Role: RoleControlPlane, BMCAddress: "203.0.113.12"},
+			{Hostname: "cp-3", Role: RoleControlPlane, BMCAddress: "203.0.113.13"},
 		},
 	}
 
@@ -425,7 +425,7 @@ func TestNodeConfig_IsBMCManaged(t *testing.T) {
 		node     NodeConfig
 		expected bool
 	}{
-		{"with BMC address", NodeConfig{BMCAddress: "10.200.0.10"}, true},
+		{"with BMC address", NodeConfig{BMCAddress: "203.0.113.10"}, true},
 		{"without BMC address", NodeConfig{MACs: []string{"AA:BB:CC:DD:EE:FF"}}, false},
 		{"empty", NodeConfig{}, false},
 	}
@@ -445,8 +445,8 @@ func TestNodeConfig_HasBoardManagement(t *testing.T) {
 		node     NodeConfig
 		expected bool
 	}{
-		{"BMC block present", NodeConfig{BMCAddress: "10.200.0.10"}, true},
-		{"BMC block present with redfish protocol", NodeConfig{BMCAddress: "10.200.0.10", BMCProtocol: "redfish"}, true},
+		{"BMC block present", NodeConfig{BMCAddress: "203.0.113.10"}, true},
+		{"BMC block present with redfish protocol", NodeConfig{BMCAddress: "203.0.113.10", BMCProtocol: "redfish"}, true},
 		{"unmanaged PXE node (MAC only)", NodeConfig{MACs: []string{"AA:BB:CC:DD:EE:FF"}}, false},
 		{"unmanaged headless node (no BMC, no MAC)", NodeConfig{Hostname: "rpi-01"}, false},
 		{"empty", NodeConfig{}, false},
@@ -479,7 +479,7 @@ func TestNodeConfig_IsManual(t *testing.T) {
 		expected bool
 	}{
 		{"manual with MAC only", NodeConfig{MACs: []string{"AA:BB:CC:DD:EE:FF"}}, true},
-		{"BMC managed", NodeConfig{BMCAddress: "10.200.0.10", MACs: []string{"AA:BB:CC:DD:EE:FF"}}, false},
+		{"BMC managed", NodeConfig{BMCAddress: "203.0.113.10", MACs: []string{"AA:BB:CC:DD:EE:FF"}}, false},
 		{"empty", NodeConfig{}, false},
 	}
 
@@ -537,7 +537,7 @@ func TestValidate_SkipInstallDoesNotRequireISO(t *testing.T) {
 			{
 				Hostname:    "cp-0",
 				Role:        RoleControlPlane,
-				BMCAddress:  "10.200.0.10",
+				BMCAddress:  "203.0.113.10",
 				BootMethod:  BootMethodVirtualMedia,
 				SkipInstall: true,
 			},
@@ -634,7 +634,7 @@ platform:
 nodes:
   - hostname: cp-0
     role: control-plane
-    bmc_address: 10.200.0.10
+    bmc_address: 203.0.113.10
     interfaces:
       - name: eth0
         type: static
@@ -694,32 +694,32 @@ func TestNodeConfig_StaticIPv4s(t *testing.T) {
 		{
 			name: "plain address preserved",
 			node: NodeConfig{Interfaces: []installer.InterfaceConfig{
-				{Name: "eth0", Type: installer.InterfaceTypeStatic, IPv4Address: "10.0.0.9"},
+				{Name: "eth0", Type: installer.InterfaceTypeStatic, IPv4Address: "192.0.2.9"},
 			}},
-			want: []string{"10.0.0.9"},
+			want: []string{"192.0.2.9"},
 		},
 		{
 			name: "interface without address filtered",
 			node: NodeConfig{Interfaces: []installer.InterfaceConfig{
 				{Name: "eth0", Type: installer.InterfaceTypeDHCP},
-				{Name: "eth1", Type: installer.InterfaceTypeStatic, IPv4Address: "10.0.0.9/16"},
+				{Name: "eth1", Type: installer.InterfaceTypeStatic, IPv4Address: "192.0.2.9/16"},
 			}},
-			want: []string{"10.0.0.9"},
+			want: []string{"192.0.2.9"},
 		},
 		{
 			name: "declared address counts regardless of type (historical semantics)",
 			node: NodeConfig{Interfaces: []installer.InterfaceConfig{
-				{Name: "eth0", Type: installer.InterfaceTypeDHCP, IPv4Address: "172.16.0.5/24"},
+				{Name: "eth0", Type: installer.InterfaceTypeDHCP, IPv4Address: "203.0.113.5/24"},
 			}},
-			want: []string{"172.16.0.5"},
+			want: []string{"203.0.113.5"},
 		},
 		{
 			name: "multiple static interfaces preserve order",
 			node: NodeConfig{Interfaces: []installer.InterfaceConfig{
-				{Name: "eth0", Type: installer.InterfaceTypeStatic, IPv4Address: "10.0.0.1/24"},
-				{Name: "eth1", Type: installer.InterfaceTypeStatic, IPv4Address: "10.0.1.1/24"},
+				{Name: "eth0", Type: installer.InterfaceTypeStatic, IPv4Address: "192.0.2.1/24"},
+				{Name: "eth1", Type: installer.InterfaceTypeStatic, IPv4Address: "198.51.100.1/24"},
 			}},
-			want: []string{"10.0.0.1", "10.0.1.1"},
+			want: []string{"192.0.2.1", "198.51.100.1"},
 		},
 	}
 	for _, tt := range tests {
@@ -755,7 +755,7 @@ func forbiddenTestConfig(overrides map[string]interface{}) *BootstrapConfig {
 			{
 				Hostname:   "cp-0",
 				Role:       RoleControlPlane,
-				BMCAddress: "10.200.0.10",
+				BMCAddress: "203.0.113.10",
 				Overrides:  overrides,
 			},
 		},
@@ -783,7 +783,7 @@ func TestValidate_ForbiddenOverrideKeys_ClassA(t *testing.T) {
 		},
 		{
 			name:      "bmc.address",
-			overrides: map[string]interface{}{"bmc": map[string]interface{}{"address": "10.0.0.1"}},
+			overrides: map[string]interface{}{"bmc": map[string]interface{}{"address": "192.0.2.1"}},
 			keyPath:   "bmc.address",
 			useField:  "nodes[].bmc_address",
 		},
@@ -914,7 +914,7 @@ func TestLoadBootstrapConfig_ForbiddenKeyInOverridesFile(t *testing.T) {
 network:
   interfaces:
     - name: eth0
-      ipv4-address: 10.0.0.5/24
+      ipv4-address: 192.0.2.5/24
 `
 	if err := os.WriteFile(overridesPath, []byte(overridesContent), 0600); err != nil {
 		t.Fatalf("write overrides: %v", err)
@@ -929,7 +929,7 @@ platform:
 nodes:
   - hostname: cp-0
     role: control-plane
-    bmc_address: 10.200.0.10
+    bmc_address: 203.0.113.10
     overrides_file: cp-0.yaml
 `
 	bootstrapPath := filepath.Join(dir, "bootstrap.yaml")
@@ -970,7 +970,7 @@ platform:
 nodes:
   - hostname: cp-0
     role: control-plane
-    bmc_address: 10.200.0.10
+    bmc_address: 203.0.113.10
     overrides:
       os:
         hostname: sneaky-host
@@ -1015,12 +1015,12 @@ platform:
 nodes:
   - hostname: cp-0
     role: control-plane
-    bmc_address: 10.200.0.10
+    bmc_address: 203.0.113.10
     overrides_file: cp-0.yaml
     interfaces:
       - name: eth0
         type: static
-        ipv4-address: 10.0.0.5/24
+        ipv4-address: 192.0.2.5/24
     overrides:
       os:
         timezone: UTC
@@ -1039,8 +1039,8 @@ nodes:
 		t.Fatalf("Validate returned error for legal overrides: %v", err)
 	}
 	// The typed interfaces and merged overrides must both survive.
-	if got := config.Nodes[0].StaticIPv4s(); len(got) != 1 || got[0] != "10.0.0.5" {
-		t.Errorf("StaticIPv4s = %v, want [10.0.0.5]", got)
+	if got := config.Nodes[0].StaticIPv4s(); len(got) != 1 || got[0] != "192.0.2.5" {
+		t.Errorf("StaticIPv4s = %v, want [192.0.2.5]", got)
 	}
 	tpm, ok := config.Nodes[0].Overrides["tpm"].(map[string]interface{})
 	if !ok {

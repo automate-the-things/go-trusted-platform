@@ -5,65 +5,6 @@
 # on `expired_at`, after which the finding fails the gate again until someone
 # re-checks it (handbook devops.md §8: a written reason and a date).
 #
-# Added 2026-10-16 (#933). All three are in the dependencies npm itself bundles
-# under /usr/local/lib/node_modules/npm, installed with the pinned Node.js
-# release (scripts/tool-pins.sh). npm 11.19.1 (Node v24.22.0) and the newest
-# npm, 12.2.0, both still bundle the affected versions, so no Node or npm
-# release fixes them yet. npm runs in this image only on the repository's own
-# web/ lockfile (`make build-public-html`, the web Playwright suite): no
-# untrusted brace pattern reaches its brace-expansion, and its undici talks
-# only to the npm registry, which never offers a WebSocket. Remove these
-# entries when a Node release bundles brace-expansion >= 5.0.11 and
-# undici >= 6.28.1.
-vulnerabilities:
-  - id: CVE-2026-102276
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/brace-expansion/package.json"
-    statement: "GHSA-6j4f-fj2g-mc7p, brace-expansion 5.0.9 bundled by npm: stack exhaustion on hostile brace patterns; npm expands only its own and the repo's patterns; no npm release bundles 5.0.10+"
-    expired_at: 2027-01-16
-  - id: GHSA-6j4f-fj2g-mc7p
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/brace-expansion/package.json"
-    statement: "Alias of CVE-2026-102276; see that entry"
-    expired_at: 2027-01-16
-  - id: CVE-2026-102278
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/brace-expansion/package.json"
-    statement: "GHSA-qhr7-859c-m2p7, brace-expansion 5.0.9 bundled by npm: stack exhaustion on nested brace groups; npm expands only its own and the repo's patterns; no npm release bundles 5.0.11+"
-    expired_at: 2027-01-16
-  - id: GHSA-qhr7-859c-m2p7
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/brace-expansion/package.json"
-    statement: "Alias of CVE-2026-102278; see that entry"
-    expired_at: 2027-01-16
-  - id: CVE-2026-19534
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/undici/package.json"
-    statement: "GHSA-rfgv-xxqx-mfg5, undici 6.28.0 bundled by npm: DoS via an unrequested WebSocket subprotocol; npm opens no WebSocket and talks only to the npm registry; no npm release bundles 6.28.1+"
-    expired_at: 2027-01-16
-  - id: GHSA-rfgv-xxqx-mfg5
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/undici/package.json"
-    statement: "Alias of CVE-2026-19534; see that entry"
-    expired_at: 2027-01-16
-  - id: CVE-2026-109869
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/undici/package.json"
-    statement: "undici 6.28.0 bundled by npm in the dev/CI devcontainer, not a shipped artifact: DoS in npm's HTTP client; waits for npm 12.2.2 or 11.21.2 (bundling undici >= 6.29.1; 12.2.1 and 11.21.1 bundle 6.29.0); the npm pin lands and this entry is removed in the same PR when the fix ships (#1025; CA m1115, ruling 125); re-checked 2026-10-31: no npm 11.21.2 or 12.2.2 published, Node v24.22.2 ships npm 11.19.1 (main run 73338)"
-    expired_at: 2026-11-30
-  # Added 2026-10-28 (#1140, main red at 37987ec06, CI run 69995). Fixed in
-  # undici 6.29.1, but no Node 24 release bundles it: v24.22.1, the newest on
-  # nodejs.org/dist/index.json, ships npm 11.19.1 with undici 6.28.0, and the
-  # newest npm 11 (11.21.1) bundles 6.29.0. Remove both entries and bump
-  # NODE_VERSION in scripts/tool-pins.sh when a Node 24 release bundles undici
-  # >= 6.29.1.
-  - id: CVE-2026-109383
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/undici/package.json"
-    statement: "undici 6.28.0 bundled by npm in the dev/CI devcontainer, not a shipped artifact: certificate validation bypass via TLS options dropped in Agent; npm is a build-time tool not reachable from any shipped binary and talks only to the npm registry; no Node 24 release bundles undici >= 6.29.1 (#1140)"
-    expired_at: 2026-11-30
-  - id: CVE-2026-87018
-    paths:
-      - "usr/local/lib/node_modules/npm/node_modules/undici/package.json"
-    statement: "undici 6.28.0 bundled by npm in the dev/CI devcontainer, not a shipped artifact: DoS via TLS renegotiation; npm is a build-time tool not reachable from any shipped binary and talks only to the npm registry; no Node 24 release bundles undici >= 6.29.1 (#1140)"
-    expired_at: 2026-11-30
+# Empty: the image carries no Node.js or npm since the web console moved to
+# the trusted-platform-console repository (#3124).
+vulnerabilities: []

@@ -33,7 +33,7 @@ func TestAdditionalFlowCoverage(t *testing.T) {
 		}
 
 		// Test not connected
-		err := client.DeleteFlow(ctx, "br0", "in_port=1,dl_type=0x0800,nw_src=192.168.1.1")
+		err := client.DeleteFlow(ctx, "br0", "in_port=1,dl_type=0x0800,nw_src=198.51.100.1")
 		assert.ErrorIs(t, err, ErrConnectionFailed)
 	})
 

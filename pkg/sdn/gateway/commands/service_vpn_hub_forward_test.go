@@ -32,9 +32,9 @@ import (
 // rule tests: management dual-stack, control-plane and storage IPv4 only.
 func hubForwardNetworks() map[zone.Zone]zoneflows.NetworkSummary {
 	return map[zone.Zone]zoneflows.NetworkSummary{
-		zone.ZoneManagement:   zoneflows.NewNetworkSummary(10, netip.MustParsePrefix("10.4.10.0/24"), netip.MustParsePrefix("fd00:10::/64")),
-		zone.ZoneControlPlane: zoneflows.NewNetworkSummary(20, netip.MustParsePrefix("10.4.20.0/24")),
-		zone.ZoneStorage:      zoneflows.NewNetworkSummary(30, netip.MustParsePrefix("10.4.30.0/24")),
+		zone.ZoneManagement:   zoneflows.NewNetworkSummary(10, netip.MustParsePrefix("198.18.10.0/24"), netip.MustParsePrefix("fd00:10::/64")),
+		zone.ZoneControlPlane: zoneflows.NewNetworkSummary(20, netip.MustParsePrefix("198.18.20.0/24")),
+		zone.ZoneStorage:      zoneflows.NewNetworkSummary(30, netip.MustParsePrefix("198.18.30.0/24")),
 	}
 }
 
@@ -49,7 +49,7 @@ func hubForwardTexts(rules []vpnHubForwardRule) []string {
 func TestVPNHubForward_AcceptsOnlyTheLeasesOpenedZones(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
 	lease := &vpn.Lease{
-		Address: netip.MustParsePrefix("10.99.0.7/32"),
+		Address: netip.MustParsePrefix("192.0.2.7/32"),
 		Zones:   []string{string(zone.ZoneManagement), string(zone.ZoneStorage)},
 	}
 	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{lease})
@@ -62,10 +62,10 @@ func TestVPNHubForward_AcceptsOnlyTheLeasesOpenedZones(t *testing.T) {
 			assert.Contains(t, s, "ct direction reply", "only reply-direction state is accepted: %s", s)
 		}
 	}
-	assert.Contains(t, texts, `iifname "vpn-hub0" ip saddr 10.99.0.7/32 ip daddr 10.4.10.0/24 accept comment "vpn lease to management"`)
+	assert.Contains(t, texts, `iifname "vpn-hub0" ip saddr 192.0.2.7/32 ip daddr 198.18.10.0/24 accept comment "vpn lease to management"`)
 	for _, s := range texts {
-		assert.NotContains(t, s, "10.4.30.0/24", "the matrix does not open storage, so no rule reaches it")
-		assert.NotContains(t, s, "10.4.20.0/24", "control-plane is not in the lease")
+		assert.NotContains(t, s, "198.18.30.0/24", "the matrix does not open storage, so no rule reaches it")
+		assert.NotContains(t, s, "198.18.20.0/24", "control-plane is not in the lease")
 		assert.NotContains(t, s, "fd00:10::/64", "an IPv4 lease gets only IPv4 destinations")
 	}
 
@@ -82,7 +82,7 @@ func TestVPNHubForward_ServiceScopedCellOpensOnlyItsPorts(t *testing.T) {
 		}},
 		{Name: zone.ZoneControlPlane},
 	}))
-	lease := &vpn.Lease{Address: netip.MustParsePrefix("10.99.0.8/32"), Zones: []string{string(zone.ZoneControlPlane)}}
+	lease := &vpn.Lease{Address: netip.MustParsePrefix("192.0.2.8/32"), Zones: []string{string(zone.ZoneControlPlane)}}
 	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{lease})
 	require.NoError(t, err)
 
@@ -91,20 +91,20 @@ func TestVPNHubForward_ServiceScopedCellOpensOnlyItsPorts(t *testing.T) {
 		if r.Drop || r.Reply || !r.Source.IsValid() {
 			continue
 		}
-		assert.Equal(t, netip.MustParsePrefix("10.4.20.0/24"), r.Destination)
+		assert.Equal(t, netip.MustParsePrefix("198.18.20.0/24"), r.Destination)
 		require.NotZero(t, r.Port, "a service-scoped cell never gets a whole-zone accept")
 		ports = append(ports, r.Protocol+"/"+strconv.Itoa(int(r.Port)))
 	}
 	assert.ElementsMatch(t, []string{"tcp/53", "udp/53", "tcp/8053", "udp/8053", "tcp/9053", "udp/9053"}, ports,
 		"dns opens its ports; https has no port table entry, so it opens nothing")
-	assert.Contains(t, hubForwardTexts(rules), `iifname "vpn-hub0" ip saddr 10.99.0.8/32 ip daddr 10.4.20.0/24 udp dport 53 accept comment "vpn lease to control-plane dns"`)
+	assert.Contains(t, hubForwardTexts(rules), `iifname "vpn-hub0" ip saddr 192.0.2.8/32 ip daddr 198.18.20.0/24 udp dport 53 accept comment "vpn lease to control-plane dns"`)
 }
 
 func TestVPNHubForward_EndsInADropForTheHubInterface(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
 	for _, leases := range [][]*vpn.Lease{
 		nil,
-		{{Address: netip.MustParsePrefix("10.99.0.7/32"), Zones: []string{string(zone.ZoneManagement)}}},
+		{{Address: netip.MustParsePrefix("192.0.2.7/32"), Zones: []string{string(zone.ZoneManagement)}}},
 	} {
 		rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), leases)
 		require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestVPNHubForward_RefusesALeaseZoneWithNoSubnet(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
 	nets := hubForwardNetworks()
 	delete(nets, zone.ZoneManagement)
-	lease := &vpn.Lease{Address: netip.MustParsePrefix("10.99.0.7/32"), Zones: []string{string(zone.ZoneManagement)}}
+	lease := &vpn.Lease{Address: netip.MustParsePrefix("192.0.2.7/32"), Zones: []string{string(zone.ZoneManagement)}}
 	_, err := compileVPNHubForwardRules(e, nets, []*vpn.Lease{lease})
 	require.Error(t, err, "a lease zone with no network summary cannot be enforced")
 

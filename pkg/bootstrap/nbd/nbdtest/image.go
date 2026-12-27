@@ -11,11 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package nbdtest builds NBD export volumes for tests, byte by byte, as
-// parted and mkfs.vfat lay out a diskless-nbd node's metadata area: a
-// protective MBR, a GPT whose partition 1 starts at 1 MiB, and a FAT32 file
-// system in it with long names. It writes the formats independently of the
-// reader in package nbd, so a test of one checks the other.
+//go:build nbd
+
 package nbdtest
 
 import (

@@ -31,8 +31,8 @@ import (
 // shippedTemplateRoot is the tree of shipped platformd templates.
 const shippedTemplateRoot = "../../../configs/platform/templates"
 
-// templatePublicIPv4 stands in for the public IPv4 platformd detects at
-// startup; a template that leaves vtep-address unset falls back to it.
+// templatePublicIPv4 stands in for the platform public-ipv4 key; a template
+// that leaves vtep-address unset falls back to it.
 var templatePublicIPv4 = net.ParseIP("203.0.113.7")
 
 // loadShippedTemplate decodes a platformd template the way platformd does:

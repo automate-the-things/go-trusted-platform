@@ -274,7 +274,6 @@ func TestFHRPSweepsVIPsOfRemovedGroups(t *testing.T) {
 		cfg.Host = &HostRuntime{FHRPProgrammer: programmer, FHRPInventory: path}
 		gw, err := NewGateway(cfg)
 		require.NoError(t, err)
-		gw.SetNodeMetrics(validNodeMetrics())
 
 		err = gw.Start(context.Background())
 		var startup *ErrStartupFailed
@@ -497,7 +496,7 @@ func TestBackedFHRPHandler_FailedRollbackIsCleanedUpOnRestartAndStop(t *testing.
 func TestEnabledServices_TunnelsStartBeforeFHRP(t *testing.T) {
 	cfg := baseGatewayConfig("fhrp-gw")
 	cfg.FHRP = ownerFHRPConfig()
-	cfg.Tunnels = []TunnelConfig{{Name: "gre-a", Type: "gre", Local: "198.51.100.6", Remote: "203.0.113.100", TunnelIP: "10.4.128.2/31"}}
+	cfg.Tunnels = []TunnelConfig{{Name: "gre-a", Type: "gre", Local: "198.51.100.6", Remote: "203.0.113.100", TunnelIP: "192.0.2.2/31"}}
 
 	before := func(t *testing.T, order []string) {
 		t.Helper()

@@ -4,9 +4,11 @@
 package v1
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -103,7 +105,12 @@ func registerCapabilitiesEndpoint(
 		if rootRoutes != nil {
 			root = rootRoutes()
 		}
-		writer.Success200(w, req, buildCapabilities(router, base, services, stubs,
+		// One deadline for the whole request: every gated route waits on
+		// its backend check under it, so the listing answers in bounded
+		// time however many routes are gated.
+		ctx, cancel := context.WithTimeout(req.Context(), capabilitiesCheckDeadline)
+		defer cancel()
+		writer.Success200(w, req, buildCapabilities(ctx, router, base, services, stubs,
 			services.unavailableRoutes(), root))
 	})
 }
@@ -112,6 +119,7 @@ func registerCapabilitiesEndpoint(
 // method + path template in router's table, and the root routes the caller
 // recorded (the OCI Distribution surface, #2063).
 func buildCapabilities(
+	ctx context.Context,
 	router *mux.Router,
 	base string,
 	services *ServiceRegistry,
@@ -167,6 +175,8 @@ func buildCapabilities(
 			case notConfigured:
 				c.Service = missing
 				c.Enabled, c.Reason = false, CapabilityReasonNotConfigured+missing
+			case backendUnimplemented(ctx, route):
+				c.Enabled, c.Reason = false, CapabilityReasonUnimplemented
 			}
 			routes = append(routes, c)
 		}
@@ -190,6 +200,21 @@ func buildCapabilities(
 	}
 	return CapabilitiesResponse{Capabilities: caps, Total: len(caps), Enabled: enabled}
 }
+
+// backendUnimplemented reports whether a route's handler says its backend
+// does not serve the operation (e.g. an IAM verb the pinned embedded
+// transport does not dispatch), so the route is advertised as disabled.
+// ctx carries the capabilities request's deadline.
+func backendUnimplemented(ctx context.Context, route *mux.Route) bool {
+	gate, ok := route.GetHandler().(interface {
+		CapabilityUnimplemented(context.Context) bool
+	})
+	return ok && gate.CapabilityUnimplemented(ctx)
+}
+
+// capabilitiesCheckDeadline bounds the backend checks of one capabilities
+// request as a whole (the IAM router's per-check timeout is the same 5 s).
+var capabilitiesCheckDeadline = 5 * time.Second
 
 func serviceCapability(e *ServiceEntry) Capability {
 	c := Capability{Op: e.Name, Kind: CapabilityKindService, Service: e.Name, Enabled: e.Configured}

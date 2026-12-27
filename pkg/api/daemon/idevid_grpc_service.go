@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -98,6 +99,14 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 		return nil, s.mapTPM2Error(err, "get EK attributes")
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := s.tpm2Service.EKCertificate()
+	if err != nil {
+		s.logger.Error(err, "Failed to read EK certificate")
+		return nil, s.mapTPM2Error(err, "read EK certificate")
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := s.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -106,7 +115,7 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		s.logger.Error(err, "Failed to create IDevID")
 		return nil, s.mapTPM2Error(err, "create IDevID")
@@ -140,11 +149,11 @@ func (s *IDevIDGRPCService) GetIDevIDInfo(ctx context.Context, req *platformv1.G
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -205,6 +214,13 @@ func (s *IDevIDGRPCService) GenerateIAK(ctx context.Context, req *platformv1.Gen
 	}
 	defer unlock()
 
+	// An IAK the daemon already holds (the platform provisions one at
+	// start-up) is not created twice: the caller is told it exists, the
+	// same test HasIAK answers with.
+	if _, heldErr := s.tpm2Service.IAKAttributes(); heldErr == nil {
+		return nil, status.Error(codes.AlreadyExists, "IAK already exists")
+	}
+
 	// Get EK attributes for IAK creation
 	ekAttrs, err := s.tpm2Service.EKAttributes()
 	if err != nil {
@@ -247,11 +263,11 @@ func (s *IDevIDGRPCService) GetIAKInfo(ctx context.Context, req *platformv1.GetI
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -822,6 +838,14 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 
 	errStr := err.Error()
 
+	// A typed TPM response code decides the status before any message text.
+	if code, ok := tpm2ResponseCodeStatus(err); ok {
+		if code == codes.Internal {
+			return status.Error(code, operation+" failed: "+errStr)
+		}
+		return status.Error(code, operation+": "+errStr)
+	}
+
 	// Check for common TPM2 error patterns
 	switch {
 	case strings.Contains(errStr, "not found") || strings.Contains(errStr, "does not exist") || strings.Contains(errStr, "no such"):
@@ -839,4 +863,43 @@ func (s *IDevIDGRPCService) mapTPM2Error(err error, operation string) error {
 	default:
 		return status.Error(codes.Internal, operation+" failed: "+errStr)
 	}
+}
+
+// tpm2ResponseCodeStatus maps a typed TPM response code carried by err (a
+// go-tpm TPMRC, wrapped or not) to the gRPC code both transports answer
+// with. ok is false when err carries no TPM response code this mapping
+// knows, and the caller falls back to its message patterns.
+func tpm2ResponseCodeStatus(err error) (codes.Code, bool) {
+	var rc tpmgo.TPMRC
+	if !errors.As(err, &rc) {
+		return codes.Unknown, false
+	}
+	is := func(targets ...tpmgo.TPMRC) bool {
+		for _, target := range targets {
+			if errors.Is(err, target) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case is(tpmgo.TPMRCNVDefined):
+		return codes.AlreadyExists, true
+	case is(tpmgo.TPMRCInitialize, tpmgo.TPMRCNVUninitialized, tpmgo.TPMRCNVLocked,
+		tpmgo.TPMRCHierarchy, tpmgo.TPMRCDisabled, tpmgo.TPMRCReboot,
+		tpmgo.TPMRCNeedsTest, tpmgo.TPMRCUpgrade):
+		return codes.FailedPrecondition, true
+	case is(tpmgo.TPMRCBadAuth, tpmgo.TPMRCAuthFail, tpmgo.TPMRCNVAuthorization):
+		return codes.PermissionDenied, true
+	case is(tpmgo.TPMRCLockout, tpmgo.TPMRCRetry, tpmgo.TPMRCYielded,
+		tpmgo.TPMRCTesting, tpmgo.TPMRCNVRate, tpmgo.TPMRCNVUnavailable,
+		tpmgo.TPMRCCanceled):
+		return codes.Unavailable, true
+	case is(tpmgo.TPMRCObjectMemory, tpmgo.TPMRCSessionMemory, tpmgo.TPMRCMemory,
+		tpmgo.TPMRCNVSpace, tpmgo.TPMRCObjectHandles, tpmgo.TPMRCSessionHandles):
+		return codes.ResourceExhausted, true
+	case is(tpmgo.TPMRCFailure):
+		return codes.Internal, true
+	}
+	return codes.Unknown, false
 }

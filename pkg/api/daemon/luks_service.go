@@ -29,6 +29,10 @@ var ErrLUKSNotConfigured = errors.New("luks: backend not configured")
 // ErrLUKSDeviceRequired indicates the caller omitted the device path.
 var ErrLUKSDeviceRequired = errors.New("luks: device path is required")
 
+// ErrLUKSConfirmRequired is returned when remove-key is asked for
+// without an explicit confirm; the backend is never called.
+var ErrLUKSConfirmRequired = errors.New("luks: remove-key requires confirm")
+
 // ErrLUKSPassphraseRequired indicates a required passphrase was missing.
 var ErrLUKSPassphraseRequired = errors.New("luks: passphrase is required")
 
@@ -54,6 +58,18 @@ var ErrLUKSMalformedBody = errors.New("luks: malformed request body")
 // "PIN-required" keyslot would be protected by user presence alone. The
 // refusal stands until the SDK seam for a PIN-capable handler ships (#584).
 var ErrLUKSFIDO2PINUnsupported = errors.New("luks: fido2 require-pin is refused: the SDK has no PIN-capable fido2 handler yet (SDK seam #584)")
+
+// ErrLUKSFIDO2NotWired indicates the LUKS backend has no FIDO2 handler, so a
+// FIDO2 enrolment cannot start.
+var ErrLUKSFIDO2NotWired = errors.New("luks backend: fido2 handler not configured")
+
+// ErrLUKSTPMNotWired indicates the LUKS backend has no TPM handler, so a TPM
+// enrolment cannot start.
+var ErrLUKSTPMNotWired = errors.New("luks backend: tpm handler not configured")
+
+// ErrLUKSHardwareUnavailable indicates a handler is configured but its
+// hardware (TPM device, FIDO2 authenticator) could not be reached.
+var ErrLUKSHardwareUnavailable = errors.New("luks backend: hardware unavailable")
 
 // LUKSKeyType enumerates the LUKS2 keyslot backends.
 type LUKSKeyType string
@@ -167,6 +183,9 @@ type LUKSEnrollRecoveryResult struct {
 type LUKSRemoveKeyRequest struct {
 	Device string `json:"device"`
 	Slot   int32  `json:"slot"`
+	// Confirm must be true; RemoveKey refuses with ErrLUKSConfirmRequired
+	// otherwise, because removing a keyslot can lock the volume.
+	Confirm bool `json:"confirm"`
 }
 
 // LUKSTestUnlockRequest tests a keyslot.
@@ -376,6 +395,9 @@ func (s *LUKSService) RemoveKey(ctx context.Context, req *LUKSRemoveKeyRequest) 
 	}
 	if req == nil || req.Device == "" {
 		return ErrLUKSDeviceRequired
+	}
+	if !req.Confirm {
+		return ErrLUKSConfirmRequired
 	}
 	b := s.Backend()
 	if b == nil {

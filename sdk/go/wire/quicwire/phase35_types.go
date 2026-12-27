@@ -333,8 +333,9 @@ type LUKSEnrollRecoveryResp struct {
 
 // LUKSRemoveKeyReq is the QUIC remove-key request payload.
 type LUKSRemoveKeyReq struct {
-	Device string `codec:"device"`
-	Slot   int32  `codec:"slot"`
+	Device  string `codec:"device"`
+	Slot    int32  `codec:"slot"`
+	Confirm bool   `codec:"confirm"`
 }
 
 // LUKSRemoveKeyResp is the QUIC remove-key response payload.

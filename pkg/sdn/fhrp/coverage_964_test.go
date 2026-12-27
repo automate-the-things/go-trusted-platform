@@ -136,7 +136,7 @@ func peerAdvert(t *testing.T, addrs ...string) []byte {
 	for _, a := range addrs {
 		adv.Addresses = append(adv.Addresses, netip.MustParseAddr(a))
 	}
-	payload, err := adv.Marshal(netip.MustParseAddr("10.4.200.9"), FamilyIPv4.MulticastAddr())
+	payload, err := adv.Marshal(netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr())
 	require.NoError(t, err)
 	return payload
 }
@@ -144,11 +144,11 @@ func peerAdvert(t *testing.T, addrs ...string) []byte {
 // ---- packet ----------------------------------------------------------------
 
 func TestUnmarshal_RejectsZeroAdvertInterval(t *testing.T) {
-	src, dst := netip.MustParseAddr("10.4.200.9"), FamilyIPv4.MulticastAddr()
+	src, dst := netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr()
 	buf := make([]byte, headerLen+4)
 	buf[0] = Version<<4 | TypeAdvertisement
 	buf[1], buf[2], buf[3] = 20, 100, 1
-	copy(buf[headerLen:], netip.MustParseAddr("10.4.200.1").AsSlice())
+	copy(buf[headerLen:], netip.MustParseAddr("192.0.2.1").AsSlice())
 	binary.BigEndian.PutUint16(buf[6:8], checksum(buf, src, dst))
 
 	_, err := Unmarshal(buf, src, dst)
@@ -158,7 +158,7 @@ func TestUnmarshal_RejectsZeroAdvertInterval(t *testing.T) {
 }
 
 func TestChecksum_PadsAnOddLengthMessage(t *testing.T) {
-	src, dst := netip.MustParseAddr("10.4.200.9"), FamilyIPv4.MulticastAddr()
+	src, dst := netip.MustParseAddr("192.0.2.9"), FamilyIPv4.MulticastAddr()
 	odd := []byte{0x31, 0x14, 0x64}
 	// RFC 1071 §4.1: an odd trailing byte is summed as if padded with zero;
 	// the pseudo-header length still counts the unpadded message.
@@ -231,7 +231,7 @@ func TestGroup_BecomeMasterClaimsDespiteAnAdvertFailure(t *testing.T) {
 // ---- speaker ---------------------------------------------------------------
 
 func TestNew_DefaultsLoggerAndClock(t *testing.T) {
-	s, err := New(speakerConfig(100, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: newFakeProgrammer()})
+	s, err := New(speakerConfig(100, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: newFakeProgrammer()})
 	require.NoError(t, err)
 	assert.Same(t, slog.Default(), s.logger)
 	assert.Equal(t, wallClock{}, s.clock)
@@ -239,7 +239,7 @@ func TestNew_DefaultsLoggerAndClock(t *testing.T) {
 
 func TestSpeaker_StopReportsAFailedRelease(t *testing.T) {
 	prog := newFakeProgrammer()
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: newSegment()}, Programmer: prog, Clock: newFakeClock(t0), Logger: quietLogger()})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
 	prog.mu.Lock()
@@ -257,7 +257,7 @@ func TestSpeaker_TickFailureIsLogged(t *testing.T) {
 	seg := newSegment()
 	clock := newFakeClock(t0)
 	logs := &recordHandler{ch: make(chan slog.Record, 64)}
-	s, err := New(speakerConfig(PriorityOwner, "10.4.200.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: newFakeProgrammer(), Clock: clock, Logger: slog.New(logs)})
+	s, err := New(speakerConfig(PriorityOwner, "192.0.2.2"), Deps{Transport: &fakeTransport{seg: seg}, Programmer: newFakeProgrammer(), Clock: clock, Logger: slog.New(logs)})
 	require.NoError(t, err)
 	require.NoError(t, s.Start(context.Background()))
 
@@ -289,7 +289,7 @@ func TestRunner_Wait(t *testing.T) {
 func TestRunner_ReceiveSurvivesATransientError(t *testing.T) {
 	conn := &scriptedConn{results: make(chan delivery, 1), errs: make(chan error, 1)}
 	conn.errs <- errInjected{op: "receive"}
-	conn.results <- delivery{payload: peerAdvert(t, "10.4.200.1"), src: netip.MustParseAddr("10.4.200.9"), ttl: RequiredTTL}
+	conn.results <- delivery{payload: peerAdvert(t, "192.0.2.1"), src: netip.MustParseAddr("192.0.2.9"), ttl: RequiredTTL}
 	r := testRunner(t, conn, newFakeProgrammer())
 
 	r.recvWG.Add(1)
@@ -315,7 +315,7 @@ func TestRunner_ReceiveEndsOnStop(t *testing.T) {
 		{
 			name: "a full event queue after stop",
 			script: func(c *scriptedConn) {
-				c.results <- delivery{payload: peerAdvert(t, "10.4.200.1"), src: netip.MustParseAddr("10.4.200.9"), ttl: RequiredTTL}
+				c.results <- delivery{payload: peerAdvert(t, "192.0.2.1"), src: netip.MustParseAddr("192.0.2.9"), ttl: RequiredTTL}
 			},
 			events: make(chan event),
 		},
@@ -325,7 +325,7 @@ func TestRunner_ReceiveEndsOnStop(t *testing.T) {
 			conn := &scriptedConn{results: make(chan delivery, 2), errs: make(chan error, 1)}
 			tc.script(conn)
 			// A second result proves receive returned rather than read on.
-			conn.results <- delivery{payload: peerAdvert(t, "10.4.200.1"), src: netip.MustParseAddr("10.4.200.9"), ttl: RequiredTTL}
+			conn.results <- delivery{payload: peerAdvert(t, "192.0.2.1"), src: netip.MustParseAddr("192.0.2.9"), ttl: RequiredTTL}
 			r := testRunner(t, conn, newFakeProgrammer())
 			r.events = tc.events
 			close(r.stopCh)
@@ -339,17 +339,17 @@ func TestRunner_ReceiveEndsOnStop(t *testing.T) {
 
 func TestRunner_AcceptRejectsForeignAddresses(t *testing.T) {
 	r := testRunner(t, &scriptedConn{}, newFakeProgrammer())
-	src := netip.MustParseAddr("10.4.200.9")
+	src := netip.MustParseAddr("192.0.2.9")
 
-	_, ok := r.accept(peerAdvert(t, "10.4.200.1"), src, RequiredTTL)
+	_, ok := r.accept(peerAdvert(t, "192.0.2.1"), src, RequiredTTL)
 	assert.True(t, ok)
-	_, ok = r.accept(peerAdvert(t, "10.4.200.77"), src, RequiredTTL)
+	_, ok = r.accept(peerAdvert(t, "192.0.2.77"), src, RequiredTTL)
 	assert.False(t, ok, "same count, different address is a misconfiguration (§7.1)")
 }
 
 func TestRunner_AdvertiseWrapsASendFailure(t *testing.T) {
 	seg := newSegment()
-	conn, err := (&fakeTransport{seg: seg}).Open("br-int", FamilyIPv4, netip.MustParseAddr("10.4.200.2"))
+	conn, err := (&fakeTransport{seg: seg}).Open("br-int", FamilyIPv4, netip.MustParseAddr("192.0.2.2"))
 	require.NoError(t, err)
 	conn.(*fakeConn).sendErr = errInjected{op: "send"}
 	r := testRunner(t, conn, newFakeProgrammer())
@@ -370,7 +370,7 @@ func TestRunner_ClaimReportsAFailedAnnouncement(t *testing.T) {
 	var aof *ErrAddressOperationFailed
 	require.ErrorAs(t, err, &aof)
 	assert.Equal(t, "announce", aof.Operation)
-	assert.Equal(t, netip.MustParsePrefix("10.4.200.1/24"), aof.Address)
+	assert.Equal(t, netip.MustParsePrefix("192.0.2.1/24"), aof.Address)
 	assert.Equal(t, 1, prog.added, "the address is programmed before it is announced")
 }
 

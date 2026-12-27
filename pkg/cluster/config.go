@@ -45,7 +45,7 @@ type Config struct {
 	ListenAddress string
 
 	// AdvertiseAddress is the address advertised to other nodes for communication.
-	// Format: "host:port" (e.g., "192.168.1.10:7000")
+	// Format: "host:port" (e.g., "192.0.2.10:7000")
 	// If empty, ListenAddress is used.
 	AdvertiseAddress string
 

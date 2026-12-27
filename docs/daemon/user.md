@@ -1,6 +1,6 @@
 # Platform Daemon — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Running and operating the platform daemon. Internals are in
 > [engineering.md](engineering.md).
 
@@ -8,45 +8,56 @@
 
 ## What this is
 
-`platformd` is the platform. It runs as a **control-plane** node or a **worker**
-— that is configuration, not a different binary — and serves every capability
-over six transports at once.
+`platformd` is the platform. One binary serves every kind of node: its
+configuration decides which subsystems it runs. It serves every capability it
+runs over six transports at once.
 
-`gatewayd` is the same idea for the **edge** role, and has its own feature
+`gatewayd` does the same for the **edge** role, and has its own feature
 folder ([`docs/gateway/`](../gateway/)).
 
 ---
 
-## The six binaries, and which ones you run
+## The binaries, and which ones you run
 
 | Binary | You run it |
 |---|---|
 | `platformd` | As a service. This is the platform. |
 | `gatewayd` | As a service, on edge nodes. |
-| `platformctl` | Interactively. It is also the desktop GUI. |
+| `deploy-agent` | As a service, on a host that receives remote deployments ([guide](../bootstrap/remote-deploy.md)). |
+| `platformctl` | Interactively. A build with the desktop GUI opens it when run with no arguments. |
+| `deployer-pin` | Interactively, to pin the SSH host key of a machine. |
 | `pxeboot` | As a container, for network boot. |
 | `platform-initrd` | **Never directly.** Dracut calls it during early boot. |
-| `deployer-pin` | Interactively, for deployer pin management. |
 
 ---
 
 ## First contact
 
 ```bash
-platformctl status
-platformctl health
-platformctl version
+platformctl status                 # the daemon and its services
+platformctl health                 # overall health; --detailed lists every component
+platformctl version                # client and server version
+platformctl service list           # one line per service
 platformctl --output json status
 ```
+
+`platformctl status` is the verb for the state of the daemon; there is no
+`daemon` command group.
 
 Then find out what is actually serving:
 
 ```bash
-curl -s https://platform.example.com/api/v1/platform/protocols
+curl -s -H "Authorization: Bearer $TOKEN" \
+  https://platform.example.com/api/v1/platform/protocols
 ```
 
 **`/protocols` answers "is QUIC even on".** It is the fastest way to explain why
 a client cannot connect on a transport you assumed was running.
+
+**Every `/api/v1/platform/` route except the health probes needs a credential.**
+The examples on this page send a bearer token from `$TOKEN`. A daemon that runs
+without webservices accepts only connections with a client certificate: use
+`--cert client.pem --key client-key.pem --cacert ca.pem` there.
 
 ---
 
@@ -74,67 +85,80 @@ overrides it for one command.
 ## Managing services
 
 ```bash
-platformctl service --help
+platformctl service list
+platformctl service status dns
 
-curl -s        https://platform.example.com/api/v1/platform/services
-curl -s        https://platform.example.com/api/v1/platform/services/dns
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/start
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/stop
-curl -s -X POST https://platform.example.com/api/v1/platform/services/dns/restart
+curl -s -H "Authorization: Bearer $TOKEN" https://platform.example.com/api/v1/platform/services
+curl -s -H "Authorization: Bearer $TOKEN" https://platform.example.com/api/v1/platform/services/dns
 ```
 
-**Start, stop and restart are refused for every service today.** `tpm`, `sdn`,
-`compute`, `dns`, `acme`, `webservice` and `attestation` are built once by
-`platformd serve` and live as long as the process, so each verb answers
-`service <name> cannot be started or stopped at runtime: <reason>` and changes
-nothing (409 on REST, `FailedPrecondition` on gRPC and the Unix socket,
-`StatusInvalidRequest` on QUIC, `-32007` on MCP). Restart the daemon instead:
-`systemctl restart platformd`. `list` and `get` report what is actually
-running, read from the subsystem itself. The reasons per service are in
+Every REST route under `/api/v1/platform` needs a token whose user holds the role
+`admin`.
+
+**Services are listed, not started or stopped.** `tpm`, `sdn`, `compute`,
+`dns`, `acme`, `webservice` and `attestation` are built once by
+`platformd serve` and live as long as the process, so the daemon offers no
+start, stop or restart. Restart the daemon instead:
+`systemctl restart platformd`. `service list` and `service status` report what
+is actually running, read from the subsystem itself. The reasons per service are in
 [api.md](api.md) §2.
 
-**A service that is off answers 503, not 404.** Across the whole platform, 503
-means "this capability exists and is not running or not wired in" — configuration,
-not a crash. That distinction is deliberate and is the first thing to check when
-a feature "does not exist".
+**The routes of a capability that is off answer 503, not 404.** 503 means "this
+capability exists and is not running": check the configuration first.
 
 ---
 
 ## Changing configuration without locking yourself out
 
-This is the most important operational habit on this platform. Configuration
-changes program a datapath and enforce attestation policy — a bad one is how you
-lose access.
+A bad configuration change can cost you access to the node, because the
+configuration programs the network and the attestation policy. Take these steps
+in order. They exist on REST only.
 
 ```bash
-# 1. Snapshot first
-curl -s -X POST https://platform.example.com/api/v1/platform/config/snapshots
+API=https://platform.example.com/api/v1/platform
+AUTH="Authorization: Bearer $TOKEN"
 
-# 2. Validate the change before applying it
-curl -s -X POST https://platform.example.com/api/v1/platform/config/validate -d @new-config.yaml
+# 1. Take a snapshot
+curl -s -X POST -H "$AUTH" $API/config/snapshots -d '{"reason": "before dns change"}'
 
-# 3. Apply, then reload
-curl -s -X POST https://platform.example.com/api/v1/platform/config/reload
+# 2. Check that the new file parses
+curl -s -X POST -H "$AUTH" $API/config/validate --data-binary @new-config.yaml
+
+# 3. Install the file at the path platformd reads, then reload it
+curl -s -X POST -H "$AUTH" $API/config/reload
 
 # 4. If it went wrong
-curl -s        https://platform.example.com/api/v1/platform/config/snapshots
-curl -s -X POST https://platform.example.com/api/v1/platform/config/snapshots/<id>/rollback
+curl -s         -H "$AUTH" $API/config/snapshots
+curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
 ```
 
-**Snapshots and rollback exist only on REST.** There is no gRPC, QUIC or CLI
-equivalent. If your operational tooling is gRPC-based, this is the one thing you
-have to reach for over HTTP.
+- **`validate` checks only that the body is YAML with at least one top-level
+  key.** It does not check key names or values, and it changes nothing.
+- **`reload` reads the daemon's own configuration file**, not the body you
+  validated. It takes a snapshot first and returns its ID as
+  `pre_reload_snapshot`.
+- **`rollback` writes the snapshot back to the configuration file** and reads it
+  again. It returns the ID of a snapshot of the state before the rollback, so a
+  rollback can be undone.
+- A listener reads its address when it starts. Restart `platformd` after a change
+  to a bind host or port.
+
+To change single keys, use `platformctl config set` ([cli.md](cli.md) §4.5).
+
+Reload is also on gRPC and in `platformctl config reload`; both take the same
+snapshot. Snapshot listing, rollback and `validate` have no gRPC, QUIC, MCP or
+CLI form.
 
 ---
 
 ## Logs, metrics and events
 
 ```bash
-curl -s https://platform.example.com/api/v1/platform/logs
-curl -s https://platform.example.com/api/v1/platform/logs/services
-curl -s https://platform.example.com/api/v1/platform/logs/stream
-curl -s https://platform.example.com/api/v1/platform/metrics
-curl -s https://platform.example.com/api/v1/platform/system
+curl -s -H "$AUTH" $API/logs
+curl -s -H "$AUTH" $API/logs/services
+curl -s -H "$AUTH" $API/logs/stream
+curl -s -H "$AUTH" $API/metrics
+curl -s -H "$AUTH" $API/system
 ```
 
 `StreamEvents`, `StreamLogs` and `StreamMetrics` are the gRPC streaming
@@ -175,61 +199,59 @@ the right probe.
 ## Troubleshooting
 
 **A capability returns 503.**
-Not wired in, or the service is stopped. `GET /api/v1/platform/services`.
+It is not enabled on this node. `platformctl service list` shows what runs.
 
 **A client cannot connect on a transport.**
 `GET /api/v1/platform/protocols` — that transport may not be serving.
 
 **A QUIC client gets a liveness response when it asked for something else.**
-It sent a sub-opcode at top level. The QUIC opcode space has category opcodes
-whose sub-opcodes are carried in the payload, so `0x01` at top level is
-`OpLiveness` regardless of what you meant. See [api.md](api.md) §4.
+It sent a sub-opcode at top level. Category opcodes carry their sub-opcode in
+the payload; at top level `0x01` is always liveness. See [api.md](api.md) §4.
 
-**A QUIC log line names an operation that does not match what happened.**
-Two opcode names are dead but still in the name table, so manifest and report
-fetches are mislabelled. Trust the handler, not the label.
+**A QUIC log line names a different attestation operation.**
+Two operations share their numbers with older names, so fetching a manifest or a
+report can be logged under the old name. See [api.md](api.md) §4.
 
 **A connection dropped with no error.**
-It should not — panicking handlers are recovered into an internal-error response
-on both QUIC and gRPC specifically so a client never sees a bare EOF. A genuine
-bare EOF is a different problem.
+A handler that panics still sends an internal-error response on QUIC and gRPC,
+so look for the cause in the network or in a daemon restart.
 
 **`platformd` refuses to start with a log error.**
 It could not use `--log-dir`. "invalid log directory" means the value is
 empty or contains a NUL byte; "failed to create log directory" or "failed to
 open log file" carries the operating system's reason, usually a permission
 problem or a file where a directory should be. `platformd serve` prints the
-error and exits non-zero; it no longer panics with a stack trace.
+error and exits with code 1.
 
 **`platformd` refuses to start with "failed to read the local hostname".**
 No hostname is configured and the operating system could not supply one. Set
 the hostname in the configuration.
 
 **`platformd serve` refuses to start: "tokens without scope claims are authorized by the IAM policy enforcement point".**
-gRPC TCP is on with neither mTLS nor platform tokens, and quicbaas is embedded.
-The embedded SDK cannot answer the policy check that plain tokens need, so
-every gRPC call would fail. Start with `--enable-mtls` (the shipped units do),
-or, with webservices configured, set `jwt.platform-token.enabled: true`. See
+The gRPC TCP or QUIC listener is on with neither mTLS nor platform tokens, and
+quicbaas is embedded. The embedded SDK cannot answer the policy check that plain
+tokens need, so every call would fail. Start with `--enable-mtls` (the shipped
+units do), or, with webservices configured, set
+`jwt.platform-token.enabled: true`. See
 [configuration.md](configuration.md#grpc-tcp-needs-mtls-or-platform-tokens-under-embedded-quicbaas).
 
 **Configuration changed and something broke.**
-Roll back to a snapshot. If you did not take one, that is the lesson.
+Roll back to a snapshot. Every reload takes one, so list them first.
 
 ---
 
-## One thing to be aware of
+## Permissions
 
-Both scope catalogs **refuse anything unlisted**. Every gRPC RPC carries a
-required scope: the `PlatformDaemon` observers need `platform:read`,
-`UpdateConfig`, `ReloadConfig` and the service start/stop/restart calls need
-`platform:write`, and `Shutdown` and `DumpEntityType` need `platform:admin`.
+gRPC, QUIC and MCP each **refuse an operation that has no declared scope**.
+Every gRPC RPC carries a required scope: the `PlatformDaemon` observers need
+`platform:read`, `UpdateConfig` and `ReloadConfig` need `platform:write`, and `Shutdown` and `DumpEntityType` need `platform:admin`.
 Only the probes answer without a token: `grpc.health.v1.Health/Check` and
 `PlatformDaemon/Liveness` and `/Readiness`, which an orchestrator calls before
 it holds a credential.
 
 On MCP every tool is classified. `platform_daemon_status`, `_version`,
-`_list_services` and `_get_service` need `platform:read`, and the service
-start, stop and restart tools need `platform:write`, as on gRPC.
+`_list_services` and `_get_service` need `platform:read`, as on gRPC. There
+are no service start, stop or restart tools.
 `platform_daemon_list_protocols` needs `platform:read`, as on QUIC. The full
 picture is in [api.md](api.md) §5.
 
@@ -237,7 +259,7 @@ picture is in [api.md](api.md) §5.
 
 ## Where to go next
 
-- [cli.md](cli.md) — global flags, the 50 top-level commands, the six binaries
+- [cli.md](cli.md) — global flags, the command tree, the binaries
 - [api.md](api.md) — the transport model and the **canonical QUIC
   category-opcode table**
 - [architecture.md](architecture.md) — how one daemon serves six transports

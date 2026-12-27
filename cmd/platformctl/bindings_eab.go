@@ -34,6 +34,52 @@ func NewEABBinding(logger *slog.Logger, conn *ConnectionBinding) *EABBinding {
 	return &EABBinding{logger: logger, conn: conn}
 }
 
+// EABCapability says whether the desktop view enables one EAB operation and,
+// when it does not, why. Enabled follows whether the connection and its EAB
+// client exist; the desktop has no capabilities client, so the server's
+// per-operation answer (not-configured, blocked) is not read here and a
+// server-side refusal appears when the call is made. Op carries the
+// operation names the web page's capability gate uses.
+type EABCapability struct {
+	Op      string `json:"op"`
+	Enabled bool   `json:"enabled"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// eabOps are the EAB operations the desktop view offers, by capability name.
+var eabOps = []string{
+	"GET /api/v1/eab/credentials",
+	"POST /api/v1/eab/credentials",
+	"GET /api/v1/eab/credentials/{id:[0-9]+}",
+	"POST /api/v1/eab/credentials/{id:[0-9]+}/revoke",
+	"DELETE /api/v1/eab/credentials/{id:[0-9]+}",
+	"GET /api/v1/eab/credentials/key/{key}",
+	"POST /api/v1/eab/credentials/validate",
+	"GET /api/v1/eab/credentials/{id:[0-9]+}/qrcode",
+	"GET /api/v1/eab/credentials/{id:[0-9]+}/url",
+	"POST /api/v1/eab/credentials/{id:[0-9]+}/used",
+	"POST /api/v1/eab/credentials/cleanup",
+}
+
+// Capabilities reports, per EAB operation, the connection-level gate: every
+// operation is enabled when the connection and its EAB client exist, and
+// refused with that error (no connection, or no EAB service on it) when
+// they do not. The desktop has no capabilities client, so the server's
+// per-operation answer (not-configured, blocked) is not read here; a
+// server-side refusal appears when the call is made.
+func (b *EABBinding) Capabilities() []EABCapability {
+	_, err := b.eabClient()
+	caps := make([]EABCapability, 0, len(eabOps))
+	for _, op := range eabOps {
+		c := EABCapability{Op: op, Enabled: err == nil}
+		if err != nil {
+			c.Reason = err.Error()
+		}
+		caps = append(caps, c)
+	}
+	return caps
+}
+
 // eabClient returns the connection's EAB service client, or an error when
 // there is no connection or the connection does not serve EAB.
 func (b *EABBinding) eabClient() (platformv1.EABServiceClient, error) {
@@ -185,15 +231,13 @@ func (b *EABBinding) ValidateCredential(keyID, hmacKey string) (*platformv1.Vali
 }
 
 // CreateCredential creates an EAB credential for a profile and tenant
-// (EABService.CreateCredential). expiresInSeconds 0 means no expiry and
+// (EABService.CreateCredential). The tenant is optional, as on the server
+// and the web form: empty leaves it to the server. expiresInSeconds 0 means no expiry and
 // hmacKeyLength 0 takes the server's default. The returned credential carries
 // its HMAC key, which the server shows only at creation.
 func (b *EABBinding) CreateCredential(profileID uint64, tenantID string, expiresInSeconds int64, hmacKeyLength int32) (*platformv1.EABCredential, error) {
 	if profileID == 0 {
 		return nil, ErrEABProfileRequired
-	}
-	if tenantID == "" {
-		return nil, ErrEABTenantRequired
 	}
 	if expiresInSeconds < 0 {
 		return nil, ErrEABNegativeExpiry
@@ -346,10 +390,6 @@ var ErrEABValidWithoutCredential = errors.New("platformctl: the EAB service repo
 // ErrEABProfileRequired is returned when a credential is created with no
 // profile ID.
 var ErrEABProfileRequired = errors.New("platformctl: an EAB profile ID is required")
-
-// ErrEABTenantRequired is returned when a credential is created with no
-// tenant ID.
-var ErrEABTenantRequired = errors.New("platformctl: an EAB tenant ID is required")
 
 // ErrEABNegativeExpiry is returned when a credential is created with a
 // negative expiry.

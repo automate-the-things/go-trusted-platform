@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // =============================================================================
@@ -183,6 +184,10 @@ type TenantResponse struct {
 	Annotations  map[string]string `json:"annotations,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
+
+	// IsolationClass is left out for a tenant that has neither of the two
+	// classes.
+	IsolationClass string `json:"isolation_class,omitempty"`
 }
 
 // ComputeQuotaResp represents compute quota in API responses.
@@ -474,6 +479,8 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 
 	// Get by name (before {id} to prevent conflict)
 	router.HandleFunc("/api/v1/tenants/name/{name}", h.guard.RequireCaller(scopeTenantRead, h.handleGetTenantByName)).Methods(http.MethodGet)
+	// The SDK's REST transport and the web service use /by-name/{name}.
+	router.HandleFunc("/api/v1/tenants/by-name/{name}", h.guard.RequireCaller(scopeTenantRead, h.handleGetTenantByName)).Methods(http.MethodGet)
 
 	// Individual tenant operations
 	router.HandleFunc("/api/v1/tenants/{id}", h.ownOrSystem(scopeTenantRead, h.handleGetTenant)).Methods(http.MethodGet)
@@ -493,8 +500,9 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 	// DEK operations
 	router.HandleFunc("/api/v1/tenants/{id}/dek/rotate", h.ownOrSystem(scopeTenantWrite, h.handleRotateTenantDEK)).Methods(http.MethodPost)
 	router.HandleFunc("/api/v1/tenants/{id}/dek/status", h.ownOrSystem(scopeTenantRead, h.handleGetTenantDEKStatus)).Methods(http.MethodGet)
-	// The SDK's getDEKStatus calls /dek; keep /dek/status for older clients.
-	router.HandleFunc("/api/v1/tenants/{id}/dek", h.ownOrSystem(scopeTenantRead, h.handleGetTenantDEKStatus)).Methods(http.MethodGet)
+	// The SDK's GetTenantDEKStatus calls /dek and decodes the protobuf
+	// GetTenantDEKStatusResponse; /dek/status keeps the flat form for older clients.
+	router.HandleFunc("/api/v1/tenants/{id}/dek", h.ownOrSystem(scopeTenantRead, h.handleGetTenantDEKStatusProto)).Methods(http.MethodGet)
 
 	// Per-tenant barrier operations
 	router.HandleFunc("/api/v1/tenants/{id}/barrier/init", h.ownOrSystem(scopeTenantWrite, h.handleInitTenantBarrier)).Methods(http.MethodPost)
@@ -555,7 +563,10 @@ func (h *TenantHandlers) handleListTenants(w http.ResponseWriter, r *http.Reques
 	}
 
 	limit := ParseIntParam(r, "limit", 100)
-	offset := ParseIntParam(r, "offset", 0)
+	if limit <= 0 {
+		limit = 100
+	}
+	offset := max(ParseIntParam(r, "offset", 0), 0)
 
 	tenants, total, err := h.manager.ListTenants(ctx, limit, offset)
 	if err != nil {
@@ -1134,24 +1145,8 @@ func (h *TenantHandlers) handleRotateTenantDEK(w http.ResponseWriter, r *http.Re
 
 // handleGetTenantDEKStatus handles GET /api/v1/tenants/{id}/dek/status
 func (h *TenantHandlers) handleGetTenantDEKStatus(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	if h.manager == nil {
-		h.writeError(w, http.StatusServiceUnavailable, ErrTenantManagerNotAvailable{})
-		return
-	}
-
-	vars := mux.Vars(r)
-	tenantID := vars["id"]
-	if tenantID == "" {
-		h.writeError(w, http.StatusBadRequest, ErrInvalidTenantID{})
-		return
-	}
-
-	status, err := h.manager.GetTenantDEKStatus(ctx, tenantID)
-	if err != nil {
-		h.logger.Error("Failed to get tenant DEK status", "error", err, "tenant_id", tenantID)
-		h.writeTenantError(w, "get_dek_status", err)
+	tenantID, status, ok := h.readTenantDEKStatus(w, r)
+	if !ok {
 		return
 	}
 
@@ -1186,6 +1181,95 @@ func (h *TenantHandlers) handleGetTenantDEKStatus(w http.ResponseWriter, r *http
 	}
 
 	h.writeJSON(w, http.StatusOK, resp)
+}
+
+// handleGetTenantDEKStatusProto handles GET /api/v1/tenants/{id}/dek, the
+// path the Go SDK's GetTenantDEKStatus calls. It answers with the protojson
+// form of platform.v1.GetTenantDEKStatusResponse ({"dekStatus": {...}}),
+// which is what the SDK decodes; the flat DEKStatusResponse stays on
+// /dek/status for older clients.
+func (h *TenantHandlers) handleGetTenantDEKStatusProto(w http.ResponseWriter, r *http.Request) {
+	tenantID, status, ok := h.readTenantDEKStatus(w, r)
+	if !ok {
+		return
+	}
+
+	resp := &platformv1.GetTenantDEKStatusResponse{
+		DekStatus: &platformv1.TenantDEKStatus{
+			TenantId:       tenantID,
+			Path:           status.Path,
+			Version:        status.Version,
+			Algorithm:      status.Algorithm,
+			Status:         status.Status,
+			IsDefault:      status.IsDefault,
+			CreatedAt:      protoTime(status.CreatedAt),
+			RotatedAt:      protoTime(status.RotatedAt),
+			UsageCount:     status.UsageCount,
+			BytesUsed:      status.BytesUsed,
+			MaxUsageCount:  status.MaxUsageCount,
+			MaxBytesUsed:   status.MaxBytesUsed,
+			WarningPercent: status.WarningPercent,
+			UsagePercent:   status.UsagePercent,
+			NeedsRotation:  status.NeedsRotation,
+		},
+	}
+	if p := status.ReencryptProgress; p != nil {
+		resp.DekStatus.ReencryptProgress = &platformv1.DEKReencryptionProgress{
+			InProgress:          p.InProgress,
+			TotalKeys:           p.TotalKeys,
+			ProcessedKeys:       p.ProcessedKeys,
+			FailedKeys:          p.FailedKeys,
+			StartedAt:           protoTime(p.StartedAt),
+			EstimatedCompletion: protoTime(p.EstimatedCompletion),
+		}
+	}
+
+	out, err := protojson.Marshal(resp)
+	if err != nil {
+		h.logger.Error("Failed to encode tenant DEK status", "error", err, "tenant_id", tenantID)
+		h.writeError(w, http.StatusInternalServerError, fmt.Errorf("encode DEK status of tenant %s: %w", tenantID, err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(out); err != nil {
+		h.logger.Error("Failed to write tenant DEK status response", "error", err, "tenant_id", tenantID)
+	}
+}
+
+// readTenantDEKStatus reads the DEK status of the tenant named in the path.
+// On any failure it writes the error response and returns ok=false.
+func (h *TenantHandlers) readTenantDEKStatus(w http.ResponseWriter, r *http.Request) (string, *tenant.DEKStatus, bool) {
+	if h.manager == nil {
+		h.writeError(w, http.StatusServiceUnavailable, ErrTenantManagerNotAvailable{})
+		return "", nil, false
+	}
+
+	tenantID := mux.Vars(r)["id"]
+	if tenantID == "" {
+		h.writeError(w, http.StatusBadRequest, ErrInvalidTenantID{})
+		return "", nil, false
+	}
+
+	status, err := h.manager.GetTenantDEKStatus(r.Context(), tenantID)
+	if err != nil {
+		h.logger.Error("Failed to get tenant DEK status", "error", err, "tenant_id", tenantID)
+		h.writeTenantError(w, "get_dek_status", err)
+		return "", nil, false
+	}
+	if status == nil {
+		h.writeTenantError(w, "get_dek_status", fmt.Errorf("tenant %s: manager returned no DEK status", tenantID))
+		return "", nil, false
+	}
+	return tenantID, status, true
+}
+
+// protoTime converts t to a protobuf timestamp, leaving a zero time unset.
+func protoTime(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
 }
 
 // =============================================================================
@@ -1472,6 +1556,9 @@ func (h *TenantHandlers) tenantToResponse(entity *tenant.TenantEntity) TenantRes
 		Annotations: entity.Annotations,
 		CreatedAt:   entity.CreatedAt,
 		UpdatedAt:   entity.UpdatedAt,
+	}
+	if entity.IsolationClass.Valid() {
+		resp.IsolationClass = string(entity.IsolationClass)
 	}
 
 	resp.ComputeQuota = &ComputeQuotaResp{

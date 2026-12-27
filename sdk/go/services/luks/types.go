@@ -190,6 +190,8 @@ type RemoveKeyRequest struct {
 	Device string `json:"device" yaml:"device"`
 	// Slot is the 0-based keyslot index to remove.
 	Slot int32 `json:"slot" yaml:"slot"`
+	// Confirm must be true; the daemon refuses remove-key without it.
+	Confirm bool `json:"confirm" yaml:"confirm"`
 }
 
 // RemoveKeyResponse returns the outcome of a slot removal.

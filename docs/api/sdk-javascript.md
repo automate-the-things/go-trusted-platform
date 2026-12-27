@@ -1,36 +1,47 @@
 # JavaScript SDK Guide
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Using the `trusted-platform-sdk` JavaScript/TypeScript SDK in `sdk/javascript`.
 
 The JavaScript SDK provides a TypeScript-first client for the Trusted Platform, designed for browser and Node.js environments with built-in React integration.
 
 ## Installation
 
+The package is not on the npm registry. Each GitHub release `v<version>`
+carries it as the file `go-trusted-platform-sdk-<version>.tgz`, with a
+`.sha256` file beside it. Install that file, with the version in place of
+`<version>`:
+
 ```bash
-npm install trusted-platform-sdk
+npm install https://github.com/automate-the-things/go-trusted-platform/releases/download/v<version>/go-trusted-platform-sdk-<version>.tgz
 ```
 
 Or with yarn:
 
 ```bash
-yarn add trusted-platform-sdk
+yarn add https://github.com/automate-the-things/go-trusted-platform/releases/download/v<version>/go-trusted-platform-sdk-<version>.tgz
 ```
 
+The package needs Node.js 18 or later. The hooks in
+`trusted-platform-sdk/react` need React 18 or later.
+
 ## Quick Start
+
+`baseUrl` ends in `/api`: the client adds paths that start with `/v1`, and the
+platform's web service serves them under `/api/v1`.
 
 ```typescript
 import { PlatformClient } from 'trusted-platform-sdk';
 
 // Create client instance
 const client = new PlatformClient({
-  baseUrl: 'https://platform.example.com',
+  baseUrl: 'https://platform.example.com/api',
 });
 
 // Get platform health
 const health = await client.platform.getHealth({ includeServices: true });
 if (health.data) {
-  console.log('Platform status:', health.data.status);
+  console.log('Platform healthy:', health.data.health.healthy);
 }
 
 // Issue a certificate
@@ -39,7 +50,7 @@ const cert = await client.ca.issueCertificate({
   validDays: 365,
 });
 if (cert.data) {
-  console.log('Certificate serial:', cert.data.serial);
+  console.log('Certificate serial:', cert.data.certificate?.serial);
 }
 ```
 
@@ -56,7 +67,7 @@ function App() {
   return (
     <PlatformProvider
       config={{
-        baseUrl: 'https://platform.example.com',
+        baseUrl: 'https://platform.example.com/api',
         credentials: 'include',
       }}
     >
@@ -127,6 +138,8 @@ function CertificateList() {
 Handle POST/PUT/DELETE operations with loading states:
 
 ```tsx
+import { useState, type FormEvent } from 'react';
+import type { CertificateRequest } from 'trusted-platform-sdk';
 import { useMutation, useCA } from 'trusted-platform-sdk/react';
 
 function IssueCertificateForm() {
@@ -137,11 +150,11 @@ function IssueCertificateForm() {
     (request: CertificateRequest) => ca.issueCertificate(request),
     {
       onSuccess: (cert, variables) => {
-        toast.success(`Certificate ${cert.certificate?.serial} issued`);
+        console.log(`Certificate ${cert.certificate?.serial} issued`);
         setCommonName('');
       },
       onError: (error) => {
-        toast.error(`Failed: ${error.message}`);
+        console.error(`Failed: ${error.message}`);
       },
     }
   );
@@ -179,17 +192,24 @@ import {
   useCA,
   useCompute,
   useDevice,
+  useDeviceTemplates,
   useDNS,
+  useEAB,
+  useEABList,
   useGateway,
   useIAM,
   useIDevID,
+  useInvitation,
+  useInvitationList,
   useKMS,
   useOverlay,
   usePlatform,
+  useProvisioningSessions,
   usePXE,
   useSDN,
   useTenant,
   useTPM,
+  useVPN,
   useVTPM,
 } from 'trusted-platform-sdk/react';
 
@@ -211,7 +231,17 @@ function TPMOperations() {
 
 ## Data Platform Services
 
-The JavaScript SDK provides access to data, AI/ML, security, and infrastructure platform services through a unified interface.
+The client also has service clients for the data platform: data, AI/ML,
+security, infrastructure and identity. They call routes under
+`/v1/quicbaas/`.
+
+**The platform's web service does not store data on these routes.** It has
+placeholder routes for storage buckets and objects, KV, time series metrics,
+vector collections and namespaces, and backups. A read there answers an empty
+list, a write echoes the request and stores nothing, and a delete answers
+`deleted: true`. The other data platform routes do not exist on that server and
+answer an error. Point `baseUrl` at a server that implements the routes before
+you use the examples below.
 
 ### Service Categories
 
@@ -306,7 +336,7 @@ await client.secrets.create({
 // Get a secret
 const secret = await client.secrets.get({ path: 'apps/myapp/database' });
 if (secret.data) {
-  console.log('DB Host:', secret.data.data.host);
+  console.log('DB Host:', secret.data.data?.host);
 }
 
 // List secrets
@@ -332,7 +362,7 @@ const encrypted = await client.dataKms.encrypt({
 // Decrypt data
 const decrypted = await client.dataKms.decrypt({
   keyId,
-  ciphertext: encrypted.data!.ciphertext,
+  ciphertext: encrypted.data!.ciphertext!,
 });
 ```
 
@@ -373,15 +403,16 @@ const readiness = await client.health.readiness();
 // Create a scheduled job
 const job = await client.scheduler.createJob({
   name: 'daily-backup',
-  schedule: '0 2 * * *',
-  payload: JSON.stringify({ type: 'backup', target: 'all' }),
+  type: 'backup',
+  schedule: { type: 'cron', cronExpression: '0 2 * * *' },
+  payload: { target: 'all' },
 });
 
 // List jobs
 const jobs = await client.scheduler.listJobs();
 
 // Delete a job
-await client.scheduler.deleteJob({ jobId: job.data!.id });
+await client.scheduler.deleteJob({ jobId: job.data!.job.id });
 ```
 
 ### Data IAM
@@ -429,7 +460,10 @@ import {
   useQuicBaaSSecrets,
   useQuicBaaSCache,
   useQuicBaaSHealth,
+  useApi,
+  useMutation,
 } from 'trusted-platform-sdk/react';
+import type { CreateSecretRequest } from 'trusted-platform-sdk';
 
 function DataManager() {
   const kv = useQuicBaaSKV();
@@ -448,13 +482,13 @@ function DataManager() {
 
   // Use with useMutation for write operations
   const storeSecret = useMutation(
-    (req) => secrets.create(req),
+    (req: CreateSecretRequest) => secrets.create(req),
     { onSuccess: () => console.log('Secret stored') }
   );
 
   return (
     <div>
-      <p>Platform Status: {healthStatus?.status}</p>
+      <p>Ping: {healthStatus?.message}</p>
       <button onClick={() => storeSecret.mutate({
         path: 'app/config',
         data: { key: 'value' }
@@ -469,13 +503,15 @@ function DataManager() {
 ### Vector Search with Embedding Generation
 
 ```tsx
-import { useQuicBaaSVector, useQuicBaaSEmbedding, useApi, useMutation } from 'trusted-platform-sdk/react';
+import { useState } from 'react';
+import type { VectorSearchResult } from 'trusted-platform-sdk';
+import { useQuicBaaSVector, useQuicBaaSEmbedding, useMutation } from 'trusted-platform-sdk/react';
 
 function SemanticSearch() {
   const vector = useQuicBaaSVector();
   const embeddingSvc = useQuicBaaSEmbedding();
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState([]);
+  const [results, setResults] = useState<VectorSearchResult[]>([]);
 
   const search = useMutation(
     async (searchQuery: string) => {
@@ -514,6 +550,17 @@ function SemanticSearch() {
 ```
 
 ## Service Client Usage
+
+`PlatformClient` has one property per service
+(`sdk/javascript/src/client/platform-client.ts`):
+
+| Group | Properties |
+|---|---|
+| Platform | `platform`, `capabilities`, `attestation`, `ca`, `tpm`, `vtpm`, `idevid`, `kms`, `eab`, `invitation`, `iam`, `tenant` |
+| Infrastructure | `compute`, `device`, `bmc`, `pxe`, `dns`, `ntp`, `sdn`, `switches`, `gateway`, `overlay`, `vpn`, `proxy` |
+| Data | `kv`, `transaction`, `query`, `cache`, `scheduler`, `parameterStore`, `quicBaaSTimeSeries`, `quicBaaSBackup`, `quicBaaSObjectStorage`, `quicBaaSObjectStorageAdmin`, `objectTransfer`, `vector`, `embedding`, `ollama` |
+| Data security | `auth`, `dataKms`, `dataIam`, `secrets`, `dynamicSecrets`, `crypto`, `certificate`, `seal`, `rbac`, `clusterDek` |
+| Data cluster | `cluster`, `health`, `operations` |
 
 ### Platform Service
 
@@ -616,7 +663,7 @@ await client.vtpm.deleteBundle(bundleId);
 
 ```typescript
 // Create user
-const user = await client.iam.createUser({
+await client.iam.createUser({
   tenantId: 'default',
   email: 'user@example.com',
   name: 'New User',
@@ -631,17 +678,17 @@ const users = await client.iam.listUsers({
 });
 
 // Create role
-const role = await client.iam.createRole({
+await client.iam.createRole({
+  tenantId: 'default',
   name: 'custom-role',
   permissions: ['certificates:read', 'devices:read'],
 });
-
-// Assign role to user
-await client.iam.assignRole({
-  userId: user.data!.user.id,
-  roleId: role.data!.role.id,
-});
 ```
+
+The web service answers `createUser` and `createRole` with the user or the role
+itself, not inside a `user` or `role` field as the TypeScript types say. Its
+JSON names are snake_case (`tenant_id`). It has no route for
+`client.iam.authenticate` or `client.iam.assignRole`.
 
 ### KMS Service
 
@@ -652,20 +699,55 @@ const key = await client.kms.generateKey({
   keySpec: { algorithm: 'AES_256', usage: ['ENCRYPT', 'DECRYPT'] },
 });
 
-// Encrypt data
-const encrypted = await client.kms.encrypt({
-  keyId: 'my-encryption-key',
-  plaintext: btoa('sensitive data'),
-});
-
-// Decrypt data
-const decrypted = await client.kms.decrypt({
-  keyId: 'my-encryption-key',
-  ciphertext: encrypted.data!.ciphertext,
-});
-
 // Generate random bytes
 const random = await client.kms.generateRandom({ numBytes: 32 });
+```
+
+`client.kms.encrypt`, `decrypt` and `sign` send the key name in the body. The
+web service takes it in the path (`POST /api/v1/kms/encrypt/{name}`), so these
+calls fail against it.
+
+### SDN Network Zones
+
+`client.sdn` manages the underlay network zones of the reference network
+(see [SDN API §5](../sdn/api.md#5-network-zones)). The request and response
+types come from `sdk/javascript/src/types/sdn-zones.ts`; their fields are the
+handler's snake_case JSON names.
+
+| Method | Route | Request | Response |
+|---|---|---|---|
+| `listNetworkZones(request?)` | `GET /api/v1/sdn/zones` (`?lifecycle_role=`) | `ListNetworkZonesRequest` (`lifecycleRole`) | `ListNetworkZonesResponse` (`zones`, `count`, `timestamp`) |
+| `createNetworkZone(zone)` | `POST /api/v1/sdn/zones` | `CreateNetworkZoneRequest` (`NetworkZoneSpec` with a required `name`) | `NetworkZone` |
+| `updateNetworkZone(name, zone)` | `PUT /api/v1/sdn/zones/{name}` | `UpdateNetworkZoneRequest` (`NetworkZoneSpec`; the path names the zone) | `NetworkZone` |
+| `deleteNetworkZone(name)` | `DELETE /api/v1/sdn/zones/{name}` | zone name | `NetworkZoneDeleteResponse` (`deleted`, `restart_required`) |
+
+`NetworkZoneSpec` carries `offset`, `port_classes`, `internet_ingress`,
+`isolate_from`, `allow_to` (`NetworkZonePathSpec`: `zone`, `services`),
+`services`, `isolate`, `oob`, `lifecycle_role` and `privileged_access`
+(`NetworkZonePrivilegedAccess`: `reason`, `approved_by`). A `NetworkZone`
+adds `name`, `numbering` (`NetworkZoneNumbering`: `vlan`, `subnet4`,
+`subnet6`, `gateway`, present when the node has an `sdn.environment`),
+`restart_required`, `created_at` and `updated_at`. Every accepted mutation
+returns `restart_required: true`: the network plan is derived at daemon
+startup.
+
+```typescript
+// List zones, optionally by lifecycle role
+const zones = await client.sdn.listNetworkZones({ lifecycleRole: 'provisioning' });
+
+// Create an owner-defined zone (offset 9-99)
+const lab = await client.sdn.createNetworkZone({
+  name: 'lab',
+  offset: 12,
+  port_classes: ['hypervisor'],
+  isolate: true,
+});
+
+// Tune or replace a zone
+await client.sdn.updateNetworkZone('lab', { offset: 12, port_classes: ['hypervisor'], isolate: false });
+
+// Delete a zone (deleting an optional built-in omits it)
+const removed = await client.sdn.deleteNetworkZone('lab');
 ```
 
 ## Authentication
@@ -679,7 +761,7 @@ import {
 } from 'trusted-platform-sdk';
 
 const client = new PlatformClient({
-  baseUrl: 'https://platform.example.com',
+  baseUrl: 'https://platform.example.com/api',
 });
 
 // Add auth interceptor
@@ -689,41 +771,47 @@ client.addRequestInterceptor(
   createAuthInterceptor(() => authToken)
 );
 
-// Login and store token
-const loginResponse = await client.iam.authenticate({
-  username: 'admin',
-  password: 'password',
+// Log in and store the token. The route authenticates the TLS client
+// certificate of the connection; it takes no user name or password.
+const login = await fetch('https://platform.example.com/api/v1/login', {
+  method: 'POST',
 });
-authToken = loginResponse.data!.accessToken;
+authToken = (await login.json()).payload.bearer;
 
 // Subsequent requests include the token automatically
 ```
 
+The login answer holds `bearer` and `expiresAt`.
+
 ### Custom Token Refresh
+
+`createAuthInterceptor` also takes an async function. `GET
+/api/v1/login/refresh` exchanges a token that is still valid for a new one.
+Call it with `fetch`, not with the same client: that client runs the
+interceptor on every request, so the refresh would call itself.
 
 ```typescript
 import { createAuthInterceptor } from 'trusted-platform-sdk';
 
-let tokenData = {
-  accessToken: '',
-  refreshToken: '',
-  expiresAt: 0,
-};
+// Set both from the login answer
+let token = '';
+let expiresAt = 0; // milliseconds
 
 async function getToken(): Promise<string> {
-  // Check if token is expired
-  if (Date.now() >= tokenData.expiresAt - 60000) {
-    // Refresh token
-    const response = await client.auth.refreshToken({
-      refreshToken: tokenData.refreshToken,
+  // Refresh in the last minute before the token expires
+  if (Date.now() >= expiresAt - 60000) {
+    const response = await fetch('https://platform.example.com/api/v1/login/refresh', {
+      headers: { Authorization: `Bearer ${token}` },
     });
-    tokenData = {
-      accessToken: response.data!.accessToken!,
-      refreshToken: response.data!.refreshToken ?? tokenData.refreshToken,
-      expiresAt: response.data!.expiresAt! * 1000,
-    };
+    if (!response.ok) {
+      throw new Error('log in again');
+    }
+    token = (await response.json()).payload;
+    // The token is a JWT; its exp claim is in seconds
+    const claims = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    expiresAt = JSON.parse(atob(claims)).exp * 1000;
   }
-  return tokenData.accessToken;
+  return token;
 }
 
 client.addRequestInterceptor(createAuthInterceptor(getToken));
@@ -733,7 +821,7 @@ client.addRequestInterceptor(createAuthInterceptor(getToken));
 
 ```typescript
 const client = new PlatformClient({
-  baseUrl: 'https://platform.example.com',
+  baseUrl: 'https://platform.example.com/api',
   credentials: 'include', // Send cookies with requests
 });
 ```
@@ -800,19 +888,20 @@ client.addErrorInterceptor((error, context) => {
 
 ```typescript
 interface ApiClientConfig {
-  // Base URL for API requests
+  // Base URL for API requests. Default: the first of VITE_API_URL,
+  // NEXT_PUBLIC_API_URL and API_URL that is set, else '/api'
   baseUrl?: string;
 
   // Default headers
   headers?: Record<string, string>;
 
   // Credentials mode: 'omit' | 'same-origin' | 'include'
-  credentials?: CredentialsMode;
+  credentials?: CredentialsMode; // Default: 'include'
 
   // Timeout configuration
   timeout?: {
     requestTimeoutMs?: number; // Default: 30000
-    connectionTimeoutMs?: number; // Default: 10000
+    connectionTimeoutMs?: number; // Accepted, has no effect
   };
 
   // Retry configuration
@@ -833,6 +922,9 @@ interface ApiClientConfig {
 }
 ```
 
+A response with a retryable status is retried only for `GET` and `HEAD`
+requests. A network error is retried for every method.
+
 ## TypeScript Types
 
 The SDK exports comprehensive TypeScript types:
@@ -841,7 +933,6 @@ The SDK exports comprehensive TypeScript types:
 import type {
   // API Response types
   ApiResponse,
-  ApiError,
 
   // Certificate types
   Certificate,
@@ -878,8 +969,8 @@ import type {
 const response = await client.ca.issueCertificate(request);
 
 if (response.error) {
-  // The REST envelope carries the HTTP status as an integer, so the client
-  // reports the error code as HTTP_<status> (client/api-client.ts).
+  // For a JSON error answer the code is HTTP_<status>. A request that got no
+  // answer has the code NETWORK_ERROR or TIMEOUT.
   switch (response.error.code) {
     case 'HTTP_400':
       console.error('Invalid request:', response.error.message);
@@ -937,7 +1028,6 @@ try {
 import React, { useState } from 'react';
 import {
   PlatformProvider,
-  usePlatformClient,
   useApi,
   useMutation,
   useCA,
@@ -948,7 +1038,7 @@ function App() {
   return (
     <PlatformProvider
       config={{
-        baseUrl: process.env.REACT_APP_API_URL,
+        baseUrl: 'https://platform.example.com/api',
         credentials: 'include',
         retry: { maxRetries: 3 },
       }}

@@ -223,6 +223,14 @@ func (s *FileSnapshotStore) Delete(id string) error {
 // CaptureCurrent snaps Viper's current AllSettings into a new
 // Snapshot and persists it via the supplied store.
 func CaptureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return captureCurrent(store, reason, actor)
+}
+
+// captureCurrent is CaptureCurrent without the lock; the caller holds
+// configFileMu.
+func captureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error) {
 	if store == nil {
 		return nil, ErrInvalidSnapshotConfig{Field: "store", Reason: "cannot be nil"}
 	}
@@ -254,6 +262,14 @@ func CaptureCurrent(store SnapshotStore, reason, actor string) (*Snapshot, error
 // target is forwarded to viper.Unmarshal so the running daemon's
 // *app.App picks up the rolled-back values.
 func RollbackTo(store SnapshotStore, id string, actor string, target interface{}) (string, error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return rollbackTo(store, id, actor, target)
+}
+
+// rollbackTo is RollbackTo without the lock; the caller holds
+// configFileMu.
+func rollbackTo(store SnapshotStore, id string, actor string, target interface{}) (string, error) {
 	if store == nil {
 		return "", ErrInvalidSnapshotConfig{Field: "store", Reason: "cannot be nil"}
 	}
@@ -265,7 +281,7 @@ func RollbackTo(store SnapshotStore, id string, actor string, target interface{}
 		return "", ErrInvalidSnapshotConfig{Field: "snapshot.source_path", Reason: "snapshot does not record a source path; cannot rollback safely"}
 	}
 	// Capture the current state first so the rollback is undoable.
-	preRollback, err := CaptureCurrent(store, "pre-rollback to "+id, actor)
+	preRollback, err := captureCurrent(store, "pre-rollback to "+id, actor)
 	if err != nil {
 		return "", err
 	}
@@ -282,7 +298,7 @@ func RollbackTo(store SnapshotStore, id string, actor string, target interface{}
 		return preRollback.ID, &WrappedError{Msg: "config: write rollback yaml", Err: err}
 	}
 	// Re-read into Viper + the app struct.
-	if _, err := ReloadFromDisk(target); err != nil {
+	if _, err := reloadFromDisk(target); err != nil {
 		return preRollback.ID, err
 	}
 	return preRollback.ID, nil

@@ -19,44 +19,23 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/ipxehook/ipxetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 )
 
-const lifecycleBindHost = "127.0.0.1"
-
-// lifecyclePort asks the OS for a loopback TCP port nothing listens on.
-func lifecyclePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", net.JoinHostPort(lifecycleBindHost, "0"))
-	require.NoError(t, err)
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-// lifecycleUDPPort asks the OS for a loopback UDP port nothing listens on.
-func lifecycleUDPPort(t *testing.T) int {
-	t.Helper()
-	c, err := net.ListenPacket("udp", net.JoinHostPort(lifecycleBindHost, "0"))
-	require.NoError(t, err)
-	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).Port
-}
-
-// lifecycleService returns an initialized service whose iPXE server binds
-// HTTP on httpPort and TFTP on a free port, both on loopback.
-func lifecycleService(t *testing.T, httpPort int) Service {
+// lifecycleService returns an initialized service and the loopback listeners
+// its iPXE servers open: HTTP and TFTP bind ports the kernel chooses at Start.
+func lifecycleService(t *testing.T) (Service, *ipxetest.Listeners) {
 	t.Helper()
 	ipxeCfg := ipxe.DefaultServerConfig()
-	ipxeCfg.BindHost = lifecycleBindHost
-	ipxeCfg.HTTPPort = httpPort
-	ipxeCfg.TFTPPort = lifecycleUDPPort(t)
+	listeners := ipxetest.Attach(t, ipxeCfg)
 	ipxeCfg.LocalFilesDir = t.TempDir()
 	ipxeCfg.InstallsDir = t.TempDir()
 	// Hermetic firmware: the required ipxe.efi is seeded in a temp dir and
@@ -75,34 +54,26 @@ func lifecycleService(t *testing.T, httpPort int) Service {
 	svc := NewService(WithVLANIntegration(NewNoopVLANIntegration(testNetPlan)))
 	require.NoError(t, svc.Initialize(context.Background(), cfg))
 	t.Cleanup(func() { assert.NoError(t, svc.Close()) })
-	return svc
-}
-
-// dialHTTP requires the iPXE HTTP listener on port to accept a connection.
-func dialHTTP(t *testing.T, port int) {
-	t.Helper()
-	conn, err := net.Dial("tcp", net.JoinHostPort(lifecycleBindHost, strconv.Itoa(port)))
-	require.NoError(t, err, "the iPXE HTTP listener must accept connections")
-	require.NoError(t, conn.Close())
+	return svc, listeners
 }
 
 // TestService_StartStopStart requires a stopped service to start again: an
 // ipxe.Server is single-use, so the second Start must run a fresh one.
 func TestService_StartStopStart(t *testing.T) {
-	port := lifecyclePort(t)
-	svc := lifecycleService(t, port)
+	svc, listeners := lifecycleService(t)
 	ctx := context.Background()
 
 	require.NoError(t, svc.Start(ctx))
 	require.True(t, svc.IsRunning())
-	dialHTTP(t, port)
+	listeners.RequireHTTPServing(t)
 
 	require.NoError(t, svc.Stop(ctx))
 	require.False(t, svc.IsRunning())
+	listeners.RequireHTTPClosed(t)
 
 	require.NoError(t, svc.Start(ctx), "Start after Stop must run a fresh iPXE server")
 	require.True(t, svc.IsRunning())
-	dialHTTP(t, port)
+	listeners.RequireHTTPServing(t)
 	require.NoError(t, svc.Stop(ctx))
 }
 
@@ -110,8 +81,7 @@ func TestService_StartStopStart(t *testing.T) {
 // request to keep serving after that request's context ends: it runs until
 // Stop or Close.
 func TestService_StartOutlivesRequestContext(t *testing.T) {
-	port := lifecyclePort(t)
-	svc := lifecycleService(t, port)
+	svc, listeners := lifecycleService(t)
 	request, endRequest := context.WithCancel(context.Background())
 
 	require.NoError(t, svc.Start(request))
@@ -124,20 +94,69 @@ func TestService_StartOutlivesRequestContext(t *testing.T) {
 	default:
 	}
 	require.True(t, svc.IsRunning())
-	dialHTTP(t, port)
+	listeners.RequireHTTPServing(t)
 
 	require.NoError(t, svc.Stop(context.Background()))
 	<-run.exited
 }
 
+// TestService_Close_StopsStartInFlight: a Close that begins while a Start
+// is still to finish (here gated behind a device operation in flight)
+// must stop the run that Start leaves, not clear it while it listens on.
+// Daemon shutdown calls Close while StartService may be running (#1896
+// Codex).
+func TestService_Close_StopsStartInFlight(t *testing.T) {
+	svc, listeners := lifecycleService(t)
+	s := svc.(*service)
+
+	// A device operation in flight holds ops: Close queues behind it.
+	require.True(t, s.beginOp())
+	closed := make(chan error, 1)
+	go func() { closed <- svc.Close() }()
+	require.Eventually(t, func() bool {
+		if s.ops.TryRLock() {
+			s.ops.RUnlock()
+			return false
+		}
+		return true // Close is waiting for ops
+	}, 5*time.Second, time.Millisecond)
+
+	// Start completes while Close waits.
+	require.NoError(t, svc.Start(context.Background()))
+	s.lifecycle.Lock()
+	run := s.ipxeRun
+	s.lifecycle.Unlock()
+	require.NotNil(t, run)
+
+	s.ops.RUnlock()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not return")
+	}
+
+	select {
+	case <-run.exited:
+	case <-time.After(5 * time.Second):
+		run.cancel()
+		t.Fatal("the iPXE server Start left running outlived Close")
+	}
+	listeners.RequireHTTPClosed(t)
+	require.False(t, svc.IsRunning())
+	var notInit ErrServiceNotInitialized
+	require.ErrorAs(t, svc.Start(context.Background()), &notInit)
+}
+
 // TestService_Start_ListenerBindFails requires Start to report a listener
 // that cannot bind as ErrProvisioningFailed, leave the service stopped, and
-// start a fresh server once the port is free.
+// start a fresh server once it can.
 func TestService_Start_ListenerBindFails(t *testing.T) {
-	taken, err := net.Listen("tcp", net.JoinHostPort(lifecycleBindHost, "0"))
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	port := taken.Addr().(*net.TCPAddr).Port
-	svc := lifecycleService(t, port)
+	t.Cleanup(func() { _ = taken.Close() })
+	svc, listeners := lifecycleService(t)
+	listeners.BindHTTPTo(taken.Addr().String())
 	ctx := context.Background()
 
 	err = svc.Start(ctx)
@@ -147,9 +166,9 @@ func TestService_Start_ListenerBindFails(t *testing.T) {
 	assert.ErrorIs(t, err, syscall.EADDRINUSE, "Start must fail for the taken HTTP port, not another reason")
 	require.False(t, svc.IsRunning())
 
-	require.NoError(t, taken.Close())
+	listeners.BindHTTPToAnyPort()
 	require.NoError(t, svc.Start(ctx))
-	dialHTTP(t, port)
+	listeners.RequireHTTPServing(t)
 	require.NoError(t, svc.Stop(ctx))
 }
 
@@ -157,7 +176,7 @@ func TestService_Start_ListenerBindFails(t *testing.T) {
 // whose context has ended with ErrProvisioningFailed carrying
 // context.Canceled, and to start no server.
 func TestService_Start_RequestAlreadyEnded(t *testing.T) {
-	svc := lifecycleService(t, lifecyclePort(t))
+	svc, _ := lifecycleService(t)
 	request, endRequest := context.WithCancel(context.Background())
 	endRequest()
 

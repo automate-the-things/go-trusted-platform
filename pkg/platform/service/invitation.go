@@ -174,6 +174,17 @@ func (s *InvitationService) checkRoleListed(ctx context.Context, tenantID, role 
 	if s.roleLister == nil {
 		return ErrInvitationRolesUnavailable{TenantID: tenantID}
 	}
+	if finder, ok := s.roleLister.(InvitationRoleFinder); ok {
+		found, err := finder.HasRole(ctx, tenantID, role)
+		if err != nil {
+			s.logger.Error(err, "failed to look up IAM role for invitation", "tenant_id", tenantID)
+			return ErrInvitationRolesUnavailable{TenantID: tenantID, Cause: err}
+		}
+		if found {
+			return nil
+		}
+		return ErrInvalidInvitation{Reason: fmt.Sprintf("role %q is not an IAM role of the tenant", role)}
+	}
 	names, err := s.roleLister.RoleNames(ctx, tenantID)
 	if err != nil {
 		s.logger.Error(err, "failed to list IAM roles for invitation", "tenant_id", tenantID)
@@ -190,6 +201,14 @@ func (s *InvitationService) checkRoleListed(ctx context.Context, tenantID, role 
 // InvitationRoleLister names the roles in a tenant's IAM role list (#1992).
 type InvitationRoleLister interface {
 	RoleNames(ctx context.Context, tenantID string) ([]string, error)
+}
+
+// InvitationRoleFinder is an InvitationRoleLister that can also look one role
+// up by name. When the lister wired in satisfies it, the invitation role check
+// asks HasRole instead of scanning RoleNames, so a tenant whose role list is
+// capped at one page still accepts a role past that page (#2427).
+type InvitationRoleFinder interface {
+	HasRole(ctx context.Context, tenantID, name string) (bool, error)
 }
 
 // ErrInvitationRolesUnavailable is returned when the tenant's IAM role list
@@ -336,7 +355,10 @@ func (s *InvitationService) GetByToken(ctx context.Context, token string) (*enti
 	s.logger.Debug("retrieving invitation by token")
 
 	invitation, err := s.invitationDAO.GetByToken(ctx, token)
-	if err != nil {
+	if err != nil && !invitationAbsent(err) {
+		return nil, s.lookupFailed("retrieve invitation by token", err)
+	}
+	if err != nil || !holdsToken(invitation, token) {
 		s.logger.Debug("invitation not found by token")
 		return nil, ErrInvitationNotFound{Token: token}
 	}
@@ -358,6 +380,9 @@ func (s *InvitationService) GetByID(ctx context.Context, id uint64) (*entities.I
 	s.logger.Debug("retrieving invitation by ID", "invitation_id", id)
 
 	invitation, err := s.invitationDAO.Get(ctx, id)
+	if err != nil && !invitationAbsent(err) {
+		return nil, s.lookupFailed("retrieve invitation", err)
+	}
 	if err != nil {
 		s.logger.Debug("invitation not found by ID", "invitation_id", id)
 		return nil, ErrInvitationNotFound{ID: id}
@@ -381,7 +406,10 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	s.logger.Debug("accepting invitation", "user_id", userID)
 
 	invitation, err := s.invitationDAO.GetByToken(ctx, token)
-	if err != nil {
+	if err != nil && !invitationAbsent(err) {
+		return s.lookupFailed("accept invitation", err)
+	}
+	if err != nil || !holdsToken(invitation, token) {
 		s.logger.Debug("invitation not found for acceptance")
 		return ErrInvitationNotFound{Token: token}
 	}
@@ -442,6 +470,9 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 	s.logger.Debug("revoking invitation", "invitation_id", id, "revoker_id", revokerID)
 
 	invitation, err := s.invitationDAO.Get(ctx, id)
+	if err != nil && !invitationAbsent(err) {
+		return s.lookupFailed("revoke invitation", err)
+	}
 	if err != nil {
 		s.logger.Debug("invitation not found for revocation", "invitation_id", id)
 		return ErrInvitationNotFound{ID: id}
@@ -568,6 +599,9 @@ func (s *InvitationService) Delete(ctx context.Context, id uint64) error {
 	s.logger.Debug("deleting invitation", "invitation_id", id)
 
 	invitation, err := s.invitationDAO.Get(ctx, id)
+	if err != nil && !invitationAbsent(err) {
+		return s.lookupFailed("delete invitation", err)
+	}
 	if err != nil {
 		s.logger.Debug("invitation not found for deletion", "invitation_id", id)
 		return ErrInvitationNotFound{ID: id}
@@ -608,5 +642,37 @@ func (s *InvitationService) emailExistsInTenant(ctx context.Context, email, tena
 		return false, err
 	}
 
+	return found, nil
+}
+
+// holdsToken reports whether the record a token lookup returned still holds
+// that token. A tenant's owner invitation is one record (its id is the
+// tenant's, entities.OwnerInvitationID), so a re-issue overwrites the record
+// with a new token; an index entry left for the old token must not redeem it.
+func holdsToken(inv *entities.Invitation, token string) bool {
+	return inv != nil && inv.Token == token
+}
+
+// TenantHasOwner reports whether the tenant has an owner: a stored user of the
+// tenant marked its owner. It is the tenant's ownership state, whichever way
+// the owner came to be (an accepted owner invitation, or registration), and
+// independent of the tenant's invitations.
+func (s *InvitationService) TenantHasOwner(ctx context.Context, tenantID string) (bool, error) {
+	pageQuery := datastore.NewPageQuery()
+	pageQuery.PageSize = 100
+
+	var found bool
+	err := s.userDAO.ForEachPage(ctx, pageQuery, func(result datastore.PageResult[*entities.User]) error {
+		for _, user := range result.Entities {
+			if user != nil && user.TenantID == tenantID && user.IsTenantOwner {
+				found = true
+				return datastore.ErrStopIteration
+			}
+		}
+		return nil
+	})
+	if err != nil && err != datastore.ErrStopIteration {
+		return false, err
+	}
 	return found, nil
 }

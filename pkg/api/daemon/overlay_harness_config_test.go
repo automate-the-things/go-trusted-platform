@@ -17,7 +17,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 
@@ -33,17 +32,26 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-// TestRealServerHarness_OverlayBlockStartsALoopbackController reads the
-// `sdn:` block of the Playwright real-server config and starts the overlay
-// the way the daemon does: a loopback VTEP with no OVS, no plan and no
-// IPsec, whose OverlayService answers the VTEP detail route with the local
-// node and the tunnel stats route with its own "tunnel not found".
+// overlayHarnessYAML is the `sdn:` block the Web Console's real-server
+// harness served (it moved to trusted-platform-console with the console).
+const overlayHarnessYAML = `
+sdn:
+  enabled: false
+  overlay:
+    enabled: true
+    vtep-address: 127.0.0.1
+    underlay-interface: lo
+`
+
+// TestRealServerHarness_OverlayBlockStartsALoopbackController reads that
+// `sdn:` block and starts the overlay the way the daemon does: a loopback
+// VTEP with no OVS, no plan and no IPsec, whose OverlayService answers the
+// VTEP detail route with the local node and the tunnel stats route with its
+// own "tunnel not found".
 func TestRealServerHarness_OverlayBlockStartsALoopbackController(t *testing.T) {
-	raw, err := os.ReadFile("../../../web/e2e/real-server/platformd.test.yaml")
-	require.NoError(t, err)
 	v := viper.New()
 	v.SetConfigType("yaml")
-	require.NoError(t, v.ReadConfig(strings.NewReader(string(raw))))
+	require.NoError(t, v.ReadConfig(strings.NewReader(overlayHarnessYAML)))
 	require.True(t, v.IsSet("sdn"), "the real-server harness configures an sdn block")
 	var cfg sdn.Config
 	require.NoError(t, v.UnmarshalKey("sdn", &cfg, config.DecodeHook()))

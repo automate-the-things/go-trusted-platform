@@ -2,6 +2,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 )
 
@@ -60,7 +62,7 @@ func TestAuthFactorAPIRest_MTLSProbeWithCA(t *testing.T) {
 
 func TestAuthFactorAPIRest_IssueCertErrors(t *testing.T) {
 	t.Run("malformed body", func(t *testing.T) {
-		router := registerRoutes(newHandlerWithCA(newAuthTestCA(t)))
+		router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(newAuthTestCA(t))))
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{"csr_pem":`))
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -72,7 +74,7 @@ func TestAuthFactorAPIRest_IssueCertErrors(t *testing.T) {
 	t.Run("CA refuses the CSR", func(t *testing.T) {
 		testCA := newAuthTestCA(t)
 		testCA.signErr = errors.New("profile client disabled")
-		router := registerRoutes(newHandlerWithCA(testCA))
+		router := registerRoutes(allowAuthFactorIssuance(newHandlerWithCA(testCA)))
 		body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", bytes.NewReader(body))
@@ -104,28 +106,207 @@ func TestAuthFactorAPIRest_EmptyID(t *testing.T) {
 }
 
 func TestAuthFactorAPIRest_CallerAuthorized(t *testing.T) {
-	h := NewAuthFactorHandlers(nil, nil)
+	alice := &AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"user"}}
 	cases := []struct {
-		name    string
-		subject *pkix.Name
-		want    bool
+		name      string
+		pep       *stubAuthFactorPEP // nil: no PEP wired
+		principal *AuthFactorPrincipal
+		subject   *pkix.Name // client certificate subject, nil: no certificate
+		want      bool
 	}{
-		{"no client certificate", nil, true},
-		{"the user themselves", &pkix.Name{CommonName: "alice"}, true},
-		{"admin common name", &pkix.Name{CommonName: "admin"}, true},
-		{"admin-prefixed common name", &pkix.Name{CommonName: "admin-ops"}, true},
-		{"admin organizational unit", &pkix.Name{CommonName: "carol", OrganizationalUnit: []string{"eng", "ADMIN"}}, true},
-		{"another user", &pkix.Name{CommonName: "bob", OrganizationalUnit: []string{"eng"}}, false},
+		{"PEP allows", &stubAuthFactorPEP{allowed: true}, alice, nil, true},
+		{"PEP allows, any certificate", &stubAuthFactorPEP{allowed: true}, alice, &pkix.Name{CommonName: "bob"}, true},
+		{"PEP denies", &stubAuthFactorPEP{allowed: false}, alice, nil, false},
+		{"PEP error", &stubAuthFactorPEP{allowed: true, err: errors.New("iam unavailable")}, alice, nil, false},
+		{"PEP nil response", &stubAuthFactorPEP{nilResponse: true}, alice, nil, false},
+		{"no PEP", nil, alice, nil, false},
+		{"no principal", &stubAuthFactorPEP{allowed: true}, nil, nil, false},
+		{"no principal, no certificate", nil, nil, nil, false},
+		{"admin common name grants nothing", &stubAuthFactorPEP{allowed: false}, alice, &pkix.Name{CommonName: "admin"}, false},
+		{"admin common name without principal", &stubAuthFactorPEP{allowed: true}, nil, &pkix.Name{CommonName: "admin"}, false},
+		{"admin-prefixed common name grants nothing", nil, nil, &pkix.Name{CommonName: "admin-ops"}, false},
+		{"user id common name grants nothing", &stubAuthFactorPEP{allowed: false}, alice, &pkix.Name{CommonName: "alice"}, false},
+		{"user id common name without PEP", nil, alice, &pkix.Name{CommonName: "alice"}, false},
+		{"admin organizational unit grants nothing", &stubAuthFactorPEP{allowed: false}, alice, &pkix.Name{CommonName: "carol", OrganizationalUnit: []string{"eng", "ADMIN"}}, false},
+		{"admin organizational unit without principal", &stubAuthFactorPEP{allowed: true}, nil, &pkix.Name{CommonName: "carol", OrganizationalUnit: []string{"ADMIN"}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			h := NewAuthFactorHandlers(nil, nil)
+			var pep AuthFactorPEP
+			if tc.pep != nil {
+				pep = tc.pep
+			}
+			h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
+				if tc.principal == nil {
+					return AuthFactorPrincipal{}, false
+				}
+				return *tc.principal, true
+			})
 			req := httptest.NewRequest(http.MethodPost, "/", nil)
 			if tc.subject != nil {
 				req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: *tc.subject}}}
 			}
 			assert.Equal(t, tc.want, h.callerAuthorized(req, "alice"))
+			if tc.pep != nil && tc.principal != nil {
+				require.NotNil(t, tc.pep.last, "the PEP is asked")
+				assert.Equal(t, tc.principal.Subject, tc.pep.last.Subject.ID)
+				assert.Equal(t, tc.principal.TenantID, tc.pep.last.Subject.TenantID)
+				assert.Equal(t, tc.principal.Roles, tc.pep.last.Subject.Roles)
+				assert.Equal(t, tc.principal.TenantID, tc.pep.last.TenantID)
+				assert.Equal(t, AuthFactorEnrollAction, tc.pep.last.Action)
+				assert.Equal(t, AuthFactorResource, tc.pep.last.Resource)
+			}
+			if tc.pep != nil && tc.principal == nil {
+				assert.Nil(t, tc.pep.last, "no principal: the PEP is not asked")
+			}
 		})
 	}
+}
+
+// TestAuthFactorAPIRest_IssueCertRefusedWithoutPEPGrant drives the route:
+// a request whose client certificate names the user or an admin is refused
+// with 403 unless the PEP allows the principal.
+func TestAuthFactorAPIRest_IssueCertRefusedWithoutPEPGrant(t *testing.T) {
+	for _, subject := range []pkix.Name{
+		{CommonName: "admin"},
+		{CommonName: "alice"},
+		{CommonName: "carol", OrganizationalUnit: []string{"ADMIN"}},
+	} {
+		t.Run(subject.CommonName, func(t *testing.T) {
+			h := newHandlerWithCA(newAuthTestCA(t))
+			h.SetAuthorization(&stubAuthFactorPEP{allowed: false}, func(*http.Request) (AuthFactorPrincipal, bool) {
+				return AuthFactorPrincipal{Subject: "alice", TenantID: "t1"}, true
+			})
+			router := mux.NewRouter()
+			h.RegisterRoutes(router)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/users/alice/factors/mtls/issue-cert", strings.NewReader(`{}`))
+			req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: subject}}}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+		})
+	}
+}
+
+// stubAuthFactorPEP is an AuthFactorPEP that answers every Check with
+// allowed (or err) and records the last request.
+type stubAuthFactorPEP struct {
+	allowed     bool
+	err         error
+	nilResponse bool
+	last        *sdkiam.CheckRequest
+}
+
+func (s *stubAuthFactorPEP) Check(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	s.last = req
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.nilResponse {
+		return nil, nil
+	}
+	return &sdkiam.CheckResponse{Allowed: s.allowed}, nil
+}
+
+// rolePEP is an AuthFactorPEP that allows a subject holding one of the
+// roles that carry authfactor:enroll (go-qrdb's user, admin and so) and
+// records every request it is asked.
+type rolePEP struct {
+	asked []*sdkiam.CheckRequest
+}
+
+func (p *rolePEP) Check(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+	p.asked = append(p.asked, req)
+	for _, role := range req.Subject.Roles {
+		switch role {
+		case "user", "admin", "so":
+			return &sdkiam.CheckResponse{Allowed: true}, nil
+		}
+	}
+	return &sdkiam.CheckResponse{Allowed: false}, nil
+}
+
+// TestAuthFactorAPIRest_IssueCertEnrollGrant drives the issuance route
+// (row authfactor-enroll-grant): a principal with a role carrying
+// authfactor:enroll is allowed, one without it refused, and a caller that
+// holds it through user alone is refused for any user id but its own.
+func TestAuthFactorAPIRest_IssueCertEnrollGrant(t *testing.T) {
+	cases := []struct {
+		name      string
+		subject   string
+		roles     []string
+		target    string
+		want      int
+		wantRoles []string // roles the PEP is asked with; nil: not asked
+	}{
+		{"user enrolls itself", "alice", []string{"user"}, "alice", http.StatusCreated, []string{"user"}},
+		{"user alone refused for another user", "alice", []string{"user"}, "bob", http.StatusForbidden, nil},
+		{"user with empty role refused for another user", "alice", []string{"user", ""}, "bob", http.StatusForbidden, nil},
+		{"user and a non-carrying role refused for another user", "alice", []string{"user", "viewer"}, "bob", http.StatusForbidden, []string{"viewer"}},
+		{"admin enrolls another user", "carol", []string{"admin"}, "bob", http.StatusCreated, []string{"admin"}},
+		{"admin also user enrolls another user", "carol", []string{"user", "admin"}, "bob", http.StatusCreated, []string{"admin"}},
+		{"so enrolls another user", "sam", []string{"so"}, "bob", http.StatusCreated, []string{"so"}},
+		{"no carrying role refused for itself", "dave", []string{"viewer"}, "dave", http.StatusForbidden, []string{"viewer"}},
+		{"no role refused for itself", "dave", nil, "dave", http.StatusForbidden, nil},
+		{"no role refused for another user", "dave", nil, "bob", http.StatusForbidden, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pep := &rolePEP{}
+			h := newHandlerWithCA(newAuthTestCA(t))
+			h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
+				return AuthFactorPrincipal{Subject: tc.subject, TenantID: "t1", Roles: tc.roles}, true
+			})
+			body, err := json.Marshal(IssueMTLSCertRequest{CSRPEM: generateAuthTestCSRPEM(t)})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/users/"+tc.target+"/factors/mtls/issue-cert", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			registerRoutes(h).ServeHTTP(rec, req)
+
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want == http.StatusForbidden {
+				assert.Equal(t, ErrForbiddenUserID{}.Error(), authFactorErrorMessage(t, rec))
+			}
+			if tc.wantRoles == nil && tc.subject != tc.target {
+				assert.Empty(t, pep.asked, "no role but user for another user: the PEP is not asked")
+				return
+			}
+			if tc.wantRoles != nil {
+				require.Len(t, pep.asked, 1)
+				assert.Equal(t, tc.wantRoles, pep.asked[0].Subject.Roles)
+				assert.Equal(t, tc.subject, pep.asked[0].Subject.ID)
+				assert.Equal(t, "t1", pep.asked[0].TenantID)
+			}
+		})
+	}
+}
+
+func TestAuthFactorAPIRest_CallerAuthorizedEmptyUserID(t *testing.T) {
+	pep := &stubAuthFactorPEP{allowed: true}
+	h := NewAuthFactorHandlers(nil, nil)
+	h.SetAuthorization(pep, func(*http.Request) (AuthFactorPrincipal, bool) {
+		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
+	})
+	assert.False(t, h.callerAuthorized(httptest.NewRequest(http.MethodPost, "/", nil), ""))
+	assert.Nil(t, pep.last, "an empty user id: the PEP is not asked")
+}
+
+func TestAuthFactorAPIRest_WithoutRole(t *testing.T) {
+	roles := []string{"user", "", "admin", "user", "so"}
+	assert.Equal(t, []string{"admin", "so"}, withoutRole(roles, "user"))
+	assert.Equal(t, []string{"user", "", "admin", "user", "so"}, roles, "the input is not changed")
+	assert.Empty(t, withoutRole(nil, "user"))
+}
+
+// allowAuthFactorIssuance wires h with a PEP that allows and a resolver
+// that returns principal alice with role admin, for tests of what issuance
+// does once it is authorized, for any user id.
+func allowAuthFactorIssuance(h *AuthFactorHandlers) *AuthFactorHandlers {
+	h.SetAuthorization(&stubAuthFactorPEP{allowed: true}, func(*http.Request) (AuthFactorPrincipal, bool) {
+		return AuthFactorPrincipal{Subject: "alice", TenantID: "t1", Roles: []string{"admin"}}, true
+	})
+	return h
 }
 
 func TestAuthFactorAPIRest_NewWiresCA(t *testing.T) {

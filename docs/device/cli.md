@@ -1,13 +1,8 @@
 # Device Identity, Profiles and Inventory — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl device`, `platformctl profile` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Scope: `platformctl device`, `platformctl profile` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and every flag below was read out of `pkg/cli/commands/device/`
-> and `pkg/cli/commands/profile/` on 2026-08-18; the profile read, delete and
-> match verbs were re-read on 2026-10-13 (#460); `device update`, `device
-template` and the match-rule flags were added on 2026-10-17 (#949).
 
 ---
 
@@ -18,23 +13,25 @@ platformctl device            Device management operations
 platformctl device profile    Device profile management
 platformctl device template   Device template management (§2.11)
 platformctl device attest-cert  The attestation certificate on a device record (§2.7)
-platformctl profile           Device profile get/list/delete/match (§4)
+platformctl device boot       A diskless node's per-boot requests (§2.8)
+platformctl profile           Device profile get/list/delete/match/find-config (§4)
 ```
 
-Both groups are registered on the root command
-(`pkg/cli/commands/root.go:186` and `:200`). `device profile` is canonical; the
-top-level `profile` group mounts the same `get`, `list`, `delete` and `match`
-commands (`device.NewProfileLookupCommands`), so the two trees run one
+`device` and the top-level `profile` are registered on the root command by
+`init` in `pkg/cli/commands/root.go`. `device profile` is canonical; the
+top-level group mounts the same `get`, `list`, `delete`, `match` and
+`find-config` commands (`device.NewProfileLookupCommands`), so the two trees run one
 implementation and behave identically (§4).
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135`). Precedence is
+`platformctl` persistent flags, registered in `pkg/cli/commands/root.go` and
+described in full in [daemon/cli.md §2](../daemon/cli.md#2-global-flags-contexts-and-transports). Precedence is
 **flag > environment > config file > built-in default**.
 
 | Flag | Short | Type | Default | Environment | Meaning |
 |---|---|---|---|---|---|
-| `--config` | `-c` | string | platform default config path | `PLATFORMCTL_CONFIG` | Config file |
+| `--config` | `-c` | string | `~/.platformctl/config.yaml` | `PLATFORMCTL_CONFIG` | Config file |
 | `--context` | | string | current-context | `PLATFORMCTL_CONTEXT` | Named context to use |
 | `--transport` | | string | from context | `PLATFORMCTL_TRANSPORT` | `unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded` |
 | `--server` | | string | from context | `PLATFORMCTL_SERVER` | Server address; implies a remote context |
@@ -47,9 +44,10 @@ An invalid `--transport` is rejected before any command runs, with
 `invalid --transport %q: must be one of unix, grpc, rest, quic, mcp, embedded`.
 
 **Which verbs work without a server.** None of them, except through the
-embedded transport. Every implemented verb builds a `cli.BaseCommand` and
-speaks to a `DeviceServiceClient`. `--transport embedded` runs the services
-in-process and is the only way to use them with no daemon listening.
+embedded transport. Every verb builds a `cli.BaseCommand` and speaks to a
+`DeviceServiceClient`. `--transport embedded` runs the services in-process and
+is the only way to use them with no daemon listening; the two `device boot`
+verbs have no embedded route (§2.8).
 `device register` uses the selected context like every other verb.
 
 ---
@@ -95,8 +93,12 @@ No local flags. `<id>` must parse as an unsigned decimal integer or the command
 fails with `invalid device ID: <id>` before connecting.
 
 Table output prints `ID`, `Serial`, `Model`, `Hash Algo`, and — when present —
-truncated `EK Cert`, `Attest Pub` and `Signing`. JSON output omits the three
-key fields entirely when empty.
+truncated `EK Cert`, `Attest Pub`, `Attest Cert` and `Signing`. JSON output is
+`{id, serial, model, hash_algo_id}` with `id` a number, plus `ek_cert`,
+`attest_pub`, `attest_cert` and `signing_pub` in full, each omitted when empty.
+The device's lifecycle state, switch port and heartbeat are not printed; read
+them over [another transport](api.md). An unknown id fails with
+`failed to get device <id>: <reason>`.
 
 ```bash
 platformctl device get 4398046511105 --output json
@@ -104,9 +106,9 @@ platformctl device get 4398046511105 --output json
 
 ### 2.3 `device find-serial <serial>`
 
-No local flags. An empty serial fails with `serial number is required`. A
-lookup that returns no device fails with
-`device not found with serial: <serial>`. Output format is identical to
+No local flags. An empty serial fails with `serial number is required` before
+connecting. A serial no device carries fails with
+`failed to find device by serial <serial>: <reason>`. Output format is identical to
 `device get`.
 
 ```bash
@@ -149,21 +151,29 @@ platformctl device register --serial SN-0002 --ek-cert /var/lib/platform/ek.pem 
 ### 2.5 `device delete <id>`
 
 No local flags — **there is no `--force` and no confirmation prompt.** The help
-text warns that the operation is irreversible; the command does not ask.
+text warns that the operation is irreversible; the command does not ask. It
+prints `Device <id> deleted successfully`; JSON output is
+`{id, success, message}` with `id` a number. A failure is
+`failed to delete device <id>: <reason>`.
 
 ```bash
 platformctl device delete 4398046511105
 ```
 
-### 2.6 `device attest <id> --evidence-file <path>`
+### 2.6 `device attest <id> --evidence-file <path> --challenge-id <challenge_id>`
 
 Verifies TPM quote evidence the caller supplies against a registered device
 (`AttestDevice`, [api.md](api.md)). It does not ask the device for a fresh
 quote. `--evidence-file` is the JSON `DeviceQuoteEvidence` document
 (`quote`, `signature`, `nonce`, `pcrs`, base64 values) every transport carries.
 
+| Flag | Type | Default | Required | Meaning |
+|---|---|---|---|---|
+| `--evidence-file` | string | | **yes** | Path to the JSON evidence document |
+| `--challenge-id` | string | | **yes** | The `challenge_id` of a server-issued challenge (§2.6.1); the evidence's `nonce` must be that challenge's nonce |
+
 ```bash
-platformctl device attest 123 --evidence-file quote.json --output json
+platformctl device attest 123 --evidence-file quote.json --challenge-id <challenge_id> --output json
 ```
 
 **A failed verification is not an error**: the command exits 0 and prints
@@ -171,18 +181,11 @@ platformctl device attest 123 --evidence-file quote.json --output json
 `pcrs_valid`, `ak_certificate_verified`), `attestation_status` and `message`.
 Checked before connecting: a non-numeric or zero id, `device attest:
 --evidence-file is required`, an unreadable file (`device attest: failed to
-read evidence file <path>: <reason>`) and an empty one (`device attest:
-evidence file <path> is empty`). An unknown device fails with the `NOT_FOUND`
-error of §2; evidence that cannot be evaluated fails with `device attest:
+read evidence file <path>: <reason>`), an empty one (`device attest:
+evidence file <path> is empty`) and a missing `--challenge-id` (`attest device
+<id>: a challenge ID is required: issue an attestation challenge and quote its
+nonce`). An unknown device fails with `device not found: <id>`; evidence that cannot be evaluated fails with `device attest:
 failed to attest device <id>: <reason>`.
-
-`--challenge-id <challenge_id>` sends a server-issued challenge (§2.6.1): the
-evidence's `nonce` must be that challenge's nonce. Without it no challenge is
-sent.
-
-```bash
-platformctl device attest 123 --evidence-file quote.json --challenge-id <challenge_id>
-```
 
 #### 2.6.1 `device attest-challenge <id>`
 
@@ -200,17 +203,21 @@ The output keys are `device_id`, `challenge_id`, `nonce` (base64) and
 names it consumes it, whatever the result. It expires at `expires_at`, and an
 attest after that is refused. A non-numeric or zero id fails before
 connecting. The server looks the device up before it issues a challenge, so
-an unknown device gets no nonce and fails with the `NOT_FOUND` error of §2; any other
-server failure fails with `device attest-challenge: failed to issue a challenge
+an unknown device gets no nonce and fails with `device not found: <id>`; any
+other server failure fails with `device attest-challenge: failed to issue a challenge
 for device <id>: <reason>`.
 
 ### 2.7 `device attest-cert record <id> [--reissue] [--clear-on-refusal]`
 
 Records — or re-records — the device's attestation (IAK/AK) certificate on
 its platform record without re-enrolling the device ([api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling-473)).
-It is the operator's step after the CA upgrade for a device enrolled before
-the control plane recorded certificates (#447): the device's quotes are denied
-until one is recorded.
+It is the operator's step for a device whose record holds no attestation
+certificate: the device's quotes are denied until one is recorded.
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--reissue` | bool | `false` | When no stored certificate passes, let the platform CA issue a fresh one |
+| `--clear-on-refusal` | bool | `false` | When every candidate is refused, clear the certificate on the record |
 
 The control plane fails closed and **the CLI has no override flag**: a
 certificate is recorded only if it parses, chains to the platform CA, carries
@@ -221,8 +228,8 @@ certificate would quarantine the device on its next quote.
 
 `--reissue` lets the platform CA issue a fresh certificate over the device's
 enrolled attestation public key when nothing stored passes. The device is not
-involved. Whether the CA stamps the attribute depends on the CA's own profile
-(go-xkms ≥ 0.9.3 through go-quicbaas); a re-issued certificate without it is
+involved. Whether the CA stamps the attribute depends on the CA's own profile;
+a re-issued certificate without it is
 refused like any other and the control plane revokes it in the same call so
 the CA does not accumulate non-compliant attestation certificates. If that
 revocation fails, the error names the serial and subject to revoke by hand.
@@ -263,7 +270,7 @@ quote against the new certificate and the device's report changes state
 
 ### 2.8 `device boot certificate` and `device boot delivery`
 
-Send a diskless node's two per-boot requests ([api.md §4.6](api.md#46-diskless-boot-delivery-690))
+Send a diskless node's two per-boot requests ([api.md §4.6](api.md#46-diskless-boot-delivery))
 over whichever SDK transport `--transport` selects. The control plane
 authenticates both itself; the proof of possession and the attestation
 evidence are bound to a nonce exported from the TLS session of the connection
@@ -276,25 +283,26 @@ platformctl device boot certificate --identity node-1.example --key idevid.key
 platformctl device boot delivery --quote-command /usr/libexec/node-quote
 ```
 
-| Flag | Command | Meaning |
-|---|---|---|
-| `--identity` | certificate | The claimed device identity (serial or enrollment hostname) |
-| `--key` | certificate | PEM private key of that identity's IDevID: PKCS#8 (`PRIVATE KEY`), SEC 1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`). The proof is RSA-PSS or ECDSA, so any other key type is refused |
-| `--quote-command` | delivery | A program run once connected, with the connection's nonce, base64-encoded, as its only argument. It prints the `vm.QuoteEvidence` JSON over that nonce on stdout |
+| Flag | Command | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--identity` | certificate | string | | The claimed device identity (serial or enrollment hostname) |
+| `--key` | certificate | string | | PEM private key of that identity's IDevID: PKCS#8 (`PRIVATE KEY`), SEC 1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`). The proof is RSA-PSS or ECDSA, so any other key type is refused |
+| `--quote-command` | delivery | string | | A program run once connected, with the connection's nonce, base64-encoded, as its only argument. It prints the `vm.QuoteEvidence` JSON over that nonce on stdout |
 
 All three flags are required. The key is read and parsed before any connection
 is made; an unreadable or non-key file exits non-zero naming the path
 (`ErrBootKeyUnreadable`). A quote program that exits non-zero or prints
 nothing fails the command with its stderr (`ErrBootQuoteCommandFailed`).
-`--transport unix` and `--transport mcp` exit non-zero without sending anything:
-those transports carry no TLS connection to bind to. A refusal from the
+`--transport unix`, `--transport mcp` and `--transport embedded` exit non-zero
+without sending anything: none of them gives the boot service a TLS connection
+to bind the proof to. A refusal from the
 control plane exits non-zero with its reason. A diskless node makes the real
 requests itself; the commands exist to exercise the same path by hand.
 
 ### 2.9 `device disable <id> [--reason]` and `device enable <id>`
 
-The operator's two lifecycle transitions (#250,
-[architecture.md §4.6](architecture.md#46-operator-disable-and-enable-250)).
+The operator's two lifecycle transitions
+([architecture.md §4.6](architecture.md#46-operator-disable-and-enable)).
 Each is its own control-plane call — `DisableDevice` / `EnableDevice` — and
 never a device update.
 
@@ -305,8 +313,7 @@ never a device update.
 `disable` blocks the device's switch port and records it `suspended`. `enable`
 re-admits the port to the quarantine zone, records the device `quarantined` and
 asks the attestation collector to quote it now; only a passing verdict restores
-its previous state. `enable` asks for no confirmation; neither does `disable`
-— the console confirms, the CLI does not.
+its previous state. Neither verb asks for confirmation.
 
 ```bash
 platformctl device disable 4398046511105 --reason "decommissioning rack 3"
@@ -321,7 +328,7 @@ a number. A refusal exits non-zero with `device <id> not disabled: <control
 plane message>` (or `not enabled`); the control plane refuses on a daemon with
 no SDN policy engine, for a device with no switch port, and for a transition
 the lifecycle does not allow — the refusals are tabled in [user.md](user.md)
-and [api.md §4.7](api.md#47-operator-disable-and-enable-250).
+and [api.md §4.7](api.md#47-operator-disable-and-enable).
 
 ### 2.10 `device update <id>`
 
@@ -330,14 +337,14 @@ platformctl device update 123 --model r650
 platformctl device update 123 --ek-cert /var/lib/platform/ek.pem --hash-algo 11
 ```
 
-| Flag | Type | Meaning |
-|---|---|---|
-| `--model` | string | Device model |
-| `--ek-cert` | string | TPM EK certificate: a PEM file path or inline PEM (read as §3.1 `--ek-cert`) |
-| `--attest-pub` | string | Attestation public key |
-| `--attest-cert` | string | PEM attestation (IAK/AK) certificate |
-| `--signing-pub` | string | Signing public key |
-| `--hash-algo` | uint32 | TPM hash algorithm id (`11` = SHA-256); `0` is a value, applied when the flag is given |
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--model` | string | | Device model |
+| `--ek-cert` | string | | TPM EK certificate: a PEM file path or inline PEM (read as §3.1 `--ek-cert`) |
+| `--attest-pub` | string | | Attestation public key |
+| `--attest-cert` | string | | PEM attestation (IAK/AK) certificate |
+| `--signing-pub` | string | | Signing public key |
+| `--hash-algo` | uint32 | `0` | TPM hash algorithm id (`11` = SHA-256); `0` is a value, applied when the flag is given |
 
 The command reads the device (`GetDevice`), changes only the fields whose
 flags are given and stores it (`UpdateDevice`); every other field keeps its
@@ -361,9 +368,17 @@ platformctl device template delete 456
 platformctl device template create-profile 456 --name r650-01 --ek-serial 0A1B2C
 ```
 
-- `create` and `update` take `--name` (**required on `create`**:
-  `device template: --name is required`), `--description`, `--role`,
-  `--config-file` and the match-rule flags, all read as in §3.1.
+| Flag | Verbs | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--name` | `create`, `update`, `create-profile` | string | | Template name, or the profile's name on `create-profile`. **Required on `create`**: `device template: --name is required` |
+| `--description` | `create`, `update` | string | | Template description |
+| `--role` | `create`, `update`, `create-profile` | string | | Device role, the values of §3.1; on `create-profile` it overrides the template's |
+| `--config-file` | `create`, `update` | string | | Platform config (YAML or JSON) every profile built from the template starts from |
+| `--model`, `--zone`, `--ek-serial`, `--mac`, `--ek-cert` | `create-profile` | string | | The profile's own fields, as §3.1 |
+| `--match-*` (seven flags, §3.1) | `create`, `update`, `create-profile` | string | | Match rules; on `create-profile` they replace the template's whole rule set |
+| `--page` | `list` | int | `1` | Page number, 1-based |
+| `--page-size` | `list` | int | `20` | Templates per page |
+
 - `update` reads the template, changes only the flagged fields and stores it;
   `UpdateTemplate` replaces the whole template, so the read keeps the rest.
   Profiles already built from the template are not changed, nor by `delete`.
@@ -383,8 +398,8 @@ platformctl device template create-profile 456 --name r650-01 --ek-serial 0A1B2C
 
 ## 3. `platformctl device profile`
 
-Eight verbs: `get`, `list`, `delete`, `match`, `create`, `update`, `assign`,
-`unassign`; a profile is also built from a template with `device template
+Nine verbs: `get`, `list`, `delete`, `match`, `find-config`, `create`,
+`update`, `assign`, `unassign`; a profile is also built from a template with `device template
 create-profile` (§2.11). All ride the SDK device client over whichever transport the active
 context selects — `unix`, `grpc`, `rest`, `quic`, `mcp` or `embedded` — so the
 read verbs confirm a write over the transport that made it.
@@ -394,9 +409,14 @@ read verbs confirm a write over the transport that made it.
 ```bash
 platformctl device profile get 123
 platformctl device profile get 123 --output json
-platformctl device profile list                       # --page 1 --page-size 20
+platformctl device profile list
 platformctl device profile list --page 2 --page-size 50 --output json
 ```
+
+| Flag | Verb | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--page` | `list` | int | `1` | Page number, 1-based |
+| `--page-size` | `list` | int | `20` | Profiles per page |
 
 `get` renders the profile exactly as the write verbs do (§3.6). `list` prints
 `ID`, `NAME`, `ROLE`, `ZONE`, `TLS SERVER NAME`, `ASSIGNED` and a page footer;
@@ -416,6 +436,12 @@ platformctl device profile match --mac 00:25:90:ff:aa:02
 platformctl device profile match --serial SN100-XYZ --output json
 platformctl device profile match --model R640
 ```
+
+| Flag | Verb | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--mac` | `match` | string | | Device MAC address |
+| `--serial` | `match` | string | | Device serial number |
+| `--model` | `match` | string | | Device model |
 
 `delete` removes the profile and prints `Profile <id> deleted`; in
 `--output json` it is `{"id": "<id>", "deleted": true}`. A non-numeric id fails
@@ -446,9 +472,16 @@ platformctl device profile find-config --ek-serial EK-0001
 platformctl device profile find-config --mac 52:54:00:aa:bb:02 --output json
 ```
 
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--ek-serial` | string | | Device EK certificate serial |
+| `--mac` | string | | Device MAC address |
+
 `find-config` returns the provisioning profile for a device's identity: the
 profile whose `ek_serial` equals `--ek-serial`, else the one whose MAC address
-equals `--mac` (`FindConfigForDevice`, [api.md](api.md) §3.7). It renders the
+equals `--mac`, else the first one whose MAC-prefix rule covers `--mac`
+(`FindConfigForDevice`, [api.md](api.md) §3.7). Serial and model rules are not
+consulted; use `match` for those. It renders the
 profile as §3.6. **At least one of `--ek-serial` or `--mac` is required**,
 checked before connecting: `device profile: at least one of --ek-serial or
 --mac is required`. No profile for the identity fails with `device profile: no
@@ -468,10 +501,11 @@ failed to find config: <reason>`.
 | `--mac` | string | | Exact MAC address for non-TPM identification |
 | `--ek-cert` | string | | Prestaged EK certificate: a PEM **file path** or an inline PEM string |
 | `--config-file` | string | | Device platform config, YAML or JSON; converted to JSON on the wire |
-| `--tls-server-name` | string | | Certificate name the attestation collector verifies nodes of this profile against when it dials them for a quote (e.g. `compute.example.internal`); empty means the device's own FQDN (`docs/attestation/user.md`) |
+| `--tls-server-name` | string | | Certificate name the attestation collector verifies nodes of this profile against when it dials them for a quote (e.g. `compute.example.internal`); empty means the device's own FQDN ([attestation/user.md](../attestation/user.md)) |
 | `--clear-tls-server-name` | bool | `false` | **`update` only.** Clears the stored TLS server name, so the collector verifies nodes against their own FQDN again (§3.3). Mutually exclusive with `--tls-server-name` |
-| `--dice-device-id` | string | | Hex DICE device identifier (1 to 64 bytes) the registry resolves this profile by (`docs/firmware/avr-attestation.md`); lookups match it case-insensitively. An update that omits it keeps the stored value |
+| `--dice-device-id` | string | | Hex DICE device identifier (1 to 64 bytes) the registry resolves this profile by ([firmware/avr-attestation.md](../firmware/avr-attestation.md)); lookups match it case-insensitively. An update that omits it keeps the stored value |
 | `--golden-fw-hash` | string | | Hex golden firmware hash (`FWHash`, exactly 32 bytes) the device is expected to measure. An update that omits it keeps the stored value |
+| `--device-class` | string | | MCU device class the profile enrolls as: `avr`, `rp2350`, `esp32-c6`, `nrf54l15` or `stm32h5` (exact, lower case); empty means the profile is not an MCU device. Any other value is refused (`InvalidArgument`). An update that omits it keeps the stored value, and unassigning the DICE device id keeps the class |
 | `--match-mac-prefix` | string | | Match rule: MAC address prefix (e.g. `52:54:00`) |
 | `--match-serial-prefix` | string | | Match rule: serial number prefix |
 | `--match-model` | string | | Match rule: exact device model |
@@ -527,12 +561,12 @@ command writes back the fetched profile with only the named flags changed,
 and the server restores the stored name when an update carries none. Only
 `--clear-tls-server-name` removes it: the command blanks the name and sets
 `clear_tls_server_name` on the pb `UpdateProfileRequest`, the one signal the
-server treats as a clear (`docs/device/api.md` §3.2). Passing it with
+server treats as a clear ([api.md](api.md) §3.2). Passing it with
 `--tls-server-name` fails before connecting, with cobra's mutually-exclusive
 flag error naming both flags. The
 same holds for the read-only `pcr_baseline` the fetched profile carries: it
 travels back unchanged and the server ignores it on the way in
-(`docs/device/api.md` §3.6).
+([api.md](api.md) §3.6).
 
 ### 3.4 `device profile assign <profile-id>`
 
@@ -540,7 +574,7 @@ Binds a profile to a device identity.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--device` | string | | Registered device id to bind to; the **control plane** derives the EK serial from the device's stored EK certificate and prestages that certificate (#463) |
+| `--device` | string | | Registered device id to bind to; the **control plane** derives the EK serial from the device's stored EK certificate and prestages that certificate |
 | `--ek-serial` | string | | EK certificate serial identifying the device |
 | `--mac` | string | | Exact MAC address identifying the device |
 | `--ek-cert` | string | | Prestaged EK certificate: PEM path or inline PEM |
@@ -561,7 +595,7 @@ the other way round.
 
 Binding is what makes the attestation collector and the quote verifier find
 the profile for an enrolled device: their shared resolver prefers the bound
-profile, then match rules (`docs/attestation/architecture.md`). Installer
+profile, then match rules ([attestation/architecture.md](../attestation/architecture.md)). Installer
 profiles have neither, so assign each enrolled device once.
 
 ```bash
@@ -574,7 +608,9 @@ platformctl device profile assign 123 \
 
 ### 3.5 `device profile unassign <profile-id>`
 
-No flags. Clears EK serial, MAC, prestaged EK certificate and assignment state.
+No flags. Clears the EK serial, the MAC, the prestaged EK certificate, the DICE
+device id and the assignment state. The device class and the golden firmware
+hash stay.
 
 ```bash
 platformctl device profile unassign 123
@@ -586,13 +622,19 @@ Every verb but `list` renders one profile. Table output prints `Profile ID`,
 `Name`, and — when non-empty — `Model`, `Role`, `Zone`, `EK Serial`, `MAC`,
 `EK Cert` (as `prestaged (PEM, N bytes)`), `Config` (as `N bytes (JSON)`),
 `TLS Server Name`, `Match Rules`, `PCR Baseline` (as `<source> (N registers, recorded
-<RFC3339>)`), and always `Assigned`. In `--output json` the same two appear as
-`tls_server_name` and a `pcr_baseline` object (`values` hex by register index,
-`source`, `recorded_at`, `recorded_from_device_id` as a decimal string).
+<RFC3339>)`), and always `Assigned`.
 
-**In `--output json` the profile `id` is a decimal string, not a number** —
-`"id": "4398046511105"` — per the repo-wide convention for uint64 ids on the
-wire. Parse it as a string.
+`--output json` is `{id, name, model, role, zone, ek_serial, mac_address,
+ek_cert, config_bytes, tls_server_name, dice_device_id, device_class,
+golden_fw_hash, match_rules, pcr_baseline, assigned}`. Only `id`, `name` and
+`assigned` are always present. `ek_cert` is the full PEM; `config_bytes` is the
+size of the config, not its content; the three MCU fields are in the JSON only,
+not in the table. `pcr_baseline` holds `values` (hex by register index),
+`source`, `recorded_at` and `recorded_from_device_id` (a decimal string).
+
+**In `--output json` the profile and template `id` is a decimal string, not a
+number** — `"id": "4398046511105"`. The device verbs of §2 print the device
+`id` as a JSON number.
 
 ---
 
@@ -622,24 +664,19 @@ platformctl profile match --mac 00:25:90:ff:aa:02
 
 ## 5. Exit codes and output
 
-Verbs follow the `platformctl` conventions: `0` on success, non-zero on
-failure, with the structured error rendered in the selected `--output` format.
-`--output json` is the form to parse; the `table` renderer is for humans and
+Verbs follow the `platformctl` conventions
+([daemon/cli.md §1](../daemon/cli.md#1-exit-codes-and-output)): `0` on success,
+`1` on any error, printed as `Error: <message>` on stderr whatever `--output`
+is. `--output json` is the form to parse; the `table` renderer is for humans and
 its columns are not a stable interface.
 
 ---
 
-## 6. Defects and gaps in this surface
+## 6. What this surface does not cover
 
-**No CLI verb covers**: the separate by-MAC / by-serial profile lookups
-(`match` covers both) or device activation. Reach those
+No CLI verb covers the separate by-MAC and by-serial profile lookups (`match`
+covers both), the template lookup by name, or device activation. Reach those
 through the transports in [api.md](api.md).
-
-**Parity gap.** `conventions/feature-docs.md` §4 requires every verb here to
-have a matching `CommandDefinition` in the integration parity suite. **This
-repository defines no `CommandDefinition` type** (grepped repo-wide,
-2026-08-18), so the requirement is unmet repo-wide, not only for this feature.
-It is recorded here rather than quietly marked satisfied.
 
 ---
 

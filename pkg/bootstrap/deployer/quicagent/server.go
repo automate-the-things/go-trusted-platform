@@ -50,6 +50,10 @@ const streamRefused quic.StreamErrorCode = 2
 // the client leaf names no deployer the agent serves.
 const deployerRefused quic.ApplicationErrorCode = 3
 
+// cipherSuiteRefused is the connection error code either end closes with
+// when the handshake negotiated a suite approvedCipherSuite refuses.
+const cipherSuiteRefused quic.ApplicationErrorCode = 4
+
 // Server is the deploy-target side of the QUIC deploy agent. It accepts
 // only clients whose certificate verifies against the configured ClientCAs.
 type Server struct {
@@ -138,14 +142,30 @@ func (s *Server) checkDeployer(certs []*x509.Certificate) error {
 
 // hardenServerConfig forces the agent's TLS policy on conf: TLS 1.3 only,
 // a client certificate verified against clientCAs, the agent ALPN and the
-// FIPS curves. A per-client configuration gets the same policy.
+// FIPS curves, and no session tickets, so every connection proves its
+// certificate in a full handshake. A per-client configuration gets the same
+// policy.
 func hardenServerConfig(conf *tls.Config, clientCAs *x509.CertPool) {
 	conf.MinVersion = tls.VersionTLS13
 	conf.MaxVersion = tls.VersionTLS13
 	conf.ClientAuth = tls.RequireAndVerifyClientCert
 	conf.ClientCAs = clientCAs
+	conf.SessionTicketsDisabled = true
 	conf.NextProtos = []string{ALPN}
 	conf.CurvePreferences = fipsCurves
+}
+
+// approvedCipherSuite returns ErrCipherSuite unless suite is one of the two
+// AES-GCM TLS 1.3 suites. crypto/tls takes no TLS 1.3 suite setting, so the
+// agent and the client both call it after the handshake, before any stream:
+// a peer that negotiated TLS_CHACHA20_POLY1305_SHA256 is refused in every
+// build, not only under fips140=only.
+func approvedCipherSuite(suite uint16) error {
+	switch suite {
+	case tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384:
+		return nil
+	}
+	return ErrCipherSuite{Suite: suite}
 }
 
 // Serve accepts deployer connections on pc until ctx ends or Close is
@@ -216,7 +236,13 @@ func (s *Server) handleConn(conn *quic.Conn) {
 		s.mu.Unlock()
 	}()
 	peer := conn.RemoteAddr().String()
-	certs := conn.ConnectionState().TLS.PeerCertificates
+	state := conn.ConnectionState().TLS
+	if err := approvedCipherSuite(state.CipherSuite); err != nil {
+		s.logger.Warn("deploy agent: cipher suite refused", "peer", peer, "error", err)
+		_ = conn.CloseWithError(cipherSuiteRefused, err.Error())
+		return
+	}
+	certs := state.PeerCertificates
 	if err := s.checkDeployer(certs); err != nil {
 		s.logger.Warn("deploy agent: deployer refused", "peer", peer, "error", err)
 		_ = conn.CloseWithError(deployerRefused, err.Error())

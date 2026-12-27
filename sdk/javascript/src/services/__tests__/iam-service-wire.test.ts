@@ -137,6 +137,30 @@ describe('IAMService wire shapes', () => {
     expect(res.data?.allowed).toBe(false);
   });
 
+  it('checkPermission leaves timestamp absent when the server answers none', async () => {
+    // The REST CheckPermissionResponse carries no timestamp: the field is
+    // absent, never '' (new Date('') is an Invalid Date).
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { allowed: true } } as never);
+
+    const res = await service.checkPermission({ tenantId: 't1', subjectId: 'u-1', action: 'read', resource: 'r' });
+
+    expect(res.success).toBe(true);
+    expect(res.data).toBeDefined();
+    expect('timestamp' in (res.data as object)).toBe(false);
+  });
+
+  it('checkPermission keeps a timestamp the server answers', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { allowed: true, timestamp: '2026-12-15T10:00:00Z' },
+    } as never);
+
+    const res = await service.checkPermission({ tenantId: 't1', subjectId: 'u-1', action: 'read', resource: 'r' });
+
+    expect(res.data?.timestamp).toBe('2026-12-15T10:00:00Z');
+    expect(Number.isNaN(new Date(res.data?.timestamp ?? '').getTime())).toBe(false);
+  });
+
   it('checkPermission answers an empty payload as an error, not a denial', async () => {
     // ApiClient unwraps a success envelope with a null payload to {}.
     vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} } as never);

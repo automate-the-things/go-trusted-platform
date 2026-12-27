@@ -59,8 +59,8 @@ shared `platformd`; `TARGET_RUN` narrows a slice with `-run`, and `TARGET_ENV`
 sets the environment a suite needs (`ipxe` and `ipxe-dhcp` get
 `IPXE_DHCP_ENABLED=1`, so their DHCP tests run against a real server instead
 of failing). `docs/test/integration.md` lists the targets, what
-`make integration-test` leaves out, and the four directories no container
-runs (`secureboot/hardware`, `compute-aws`, `diskimage/userspace`, `web`).
+`make integration-test` leaves out, and the three directories no container
+runs (`secureboot/hardware`, `compute-aws`, `diskimage/userspace`).
 
 The `run-tests.sh` scripts beside some suites predate the runner. No target
 calls them; they derive their tags from `make -s print-build-tags` the same

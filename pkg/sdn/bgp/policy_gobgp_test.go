@@ -56,7 +56,7 @@ func TestRealGoBGP_AcceptsDualStackPolicySet(t *testing.T) {
 	cfg := baseConfig() // announces both 203.0.113.0/24 and 2001:db8::/36
 	cfg.Neighbors = []NeighborConfig{{
 		Name:            "pop-a-isp-a",
-		Address:         netip.MustParseAddr("10.255.0.34"),
+		Address:         netip.MustParseAddr("198.51.100.34"),
 		ASN:             64512,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast, AFamilyIPv6Unicast},
 		Policy: PeerPolicyConfig{
@@ -83,7 +83,7 @@ func TestRealGoBGP_AcceptsTrafficEngineering(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Neighbors = []NeighborConfig{{
 		Name:            "pop-a-isp-a",
-		Address:         netip.MustParseAddr("10.255.0.34"),
+		Address:         netip.MustParseAddr("198.51.100.34"),
 		ASN:             64512,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast, AFamilyIPv6Unicast},
 		Policy: PeerPolicyConfig{
@@ -116,7 +116,7 @@ func TestRealGoBGP_AcceptsTheEmptyPolicySet(t *testing.T) {
 	cfg.Announce = &AnnounceConfig{}
 	cfg.Neighbors = []NeighborConfig{{
 		Name:            "bring-up",
-		Address:         netip.MustParseAddr("10.255.0.34"),
+		Address:         netip.MustParseAddr("198.51.100.34"),
 		ASN:             64512,
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast},
 	}}
@@ -198,7 +198,7 @@ func TestRealGoBGP_AcceptsRouteTargetsAndGlobalAssignment(t *testing.T) {
 	cfg := baseConfig()
 	cfg.Neighbors = []NeighborConfig{
 		{
-			Name: "rr", Address: netip.MustParseAddr("10.255.0.1"), ASN: cfg.ASN,
+			Name: "rr", Address: netip.MustParseAddr("198.51.100.1"), ASN: cfg.ASN,
 			EnabledFamilies: []AddressFamily{AFamilyEVPN},
 			Policy: PeerPolicyConfig{
 				ImportRouteTargets: []string{"65000:100", "192.0.2.1:7"},

@@ -1,12 +1,14 @@
 # SDN Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `sdn:` configuration section.
 
 ## Overview
 
-This document provides a comprehensive reference for configuring the SDN subsystem,
-including OVSDB client, OpenFlow client, policy engine, and network VLANs.
+The first half of this page covers the Go options of the OVSDB client, the
+OpenFlow client and the policy engine. The second half covers the `sdn:` section
+of platformd's configuration file, from
+[Zone-Based Network Configuration](#zone-based-network-configuration) on.
 
 ## OVSDB Client Configuration
 
@@ -83,11 +85,17 @@ config := policy.Config{
     // used when it implements OVSPortController; otherwise NewEngine fails.
     PortController: ovsClient,
 
+    // Required: decides whether a port is admitted
+    Decider: decider,
+
     // Optional: Logger (uses slog.Default() if nil)
     Logger: slog.Default(),
 
-    // Optional: Certificate policy extractor (NewX509PolicyExtractor() if nil)
-    PolicyExtractor: policy.NewX509PolicyExtractor(),
+    // Optional: Certificate policy extractor (an X509PolicyExtractor that
+    // uses the Decider if nil)
+    PolicyExtractor: policy.NewX509PolicyExtractor(
+        policy.WithPolicyExtractorDecider(decider),
+    ),
 
     // Optional: Certificate validator (revocation checks)
     CertificateValidator: certValidator,
@@ -123,14 +131,24 @@ engine, err := policy.NewEngine(config)
 | BridgeName | string | Required | OVS bridge to manage |
 | FlowController | FlowController | Required | OpenFlow operations interface |
 | PortController | OVSPortController | FlowController | OVSDB port operations; defaults to FlowController when it implements OVSPortController, otherwise NewEngine returns an error |
+| Decider | PortDecider | Required | Decides whether a port is admitted; nil returns `ErrPortDeciderRequired` |
 | Logger | *slog.Logger | slog.Default() | Structured logger |
-| PolicyExtractor | PolicyExtractor | NewX509PolicyExtractor() | Certificate policy extraction |
+| PolicyExtractor | PolicyExtractor | X509PolicyExtractor with the Decider | Certificate policy extraction |
 | CertificateValidator | CertificateValidator | nil | Certificate validation |
 | ZoneFlowManager | *ZoneFlowManager | nil | Zone-keyed flow installation; required for a quarantine policy |
 | Terminal | zoneflows.Terminal | normal | How per-port allow rules end (`normal` or `goto_table:10`) |
-| Zones | []zone.ZoneConfig | nil | Resolved zone set; identifies the quarantine zone |
+| Zones | []zone.ZoneConfig | nil | Resolved zone set; identifies the quarantine zone. With nil the built-in name `quarantine` is used |
 | EnableMonitoring | bool | false | Enable certificate monitoring; the monitor is created only when true |
 | MonitorConfig | MonitorConfig | - | Monitor settings |
+
+Two constructors build a `PortDecider`:
+
+- `policy.NewPortDecider(ctx, src)` reads the stored `sdn_port` policy module
+  from `src` over the embedded one. With a nil `src` it uses the embedded one
+  only.
+- `policy.NewEmbeddedPortDecider(ctx)` uses the embedded module only.
+
+`NewEngine` also gives the decider to a `ZoneFlowManager` that has none.
 
 ### Monitor Configuration
 
@@ -238,14 +256,25 @@ these priorities:
 | 1700 | ACME (provisioning), scanning servers (quarantine) |
 | 1650 | Package repositories (provisioning), remediation servers (quarantine) |
 | 1600 | Notification portal (quarantine), ICMP (provisioning, when allowed) |
+| 1400 | Conntrack gate of the provisioning and quarantine templates |
+| 1350 | Their conntrack drop of invalid packets |
+| 1300 | Their conntrack permit of established and related packets |
 | 1100 | Quarantine default drop |
 | 900 | Provisioning default drop |
+| 230 | Conntrack gate of a service-scoped zone pair |
+| 225 | Its drop of invalid packets |
+| 220 | Its permit of established and related packets |
+| 215 | Commit of all traffic of a pair whose reverse is service-scoped |
+| 210 | Service-scoped matrix allow |
 | 200 | Inter-zone matrix deny |
 | 100 | Inter-zone matrix allow, east-west, management |
 
-Conntrack uses table 20 (the gate: IP at 100, neighbour discovery at 200) and
-table 21 (the verdict: invalid 400, established/related 300, miss 0);
-accepted traffic continues in table 30.
+The 1400–1300 rules exist only when a return conntrack zone is set.
+
+The gateway firewall has its own conntrack pipeline, compiled by
+`CompileStatefulMatrixRules`. It uses table 20 (the gate: IP at 100, neighbour
+discovery at 200) and table 21 (the verdict: invalid 400, established/related
+300, miss 0). Accepted traffic continues in table 30.
 
 ### Building a Flow
 
@@ -418,9 +447,8 @@ The inter-zone matrix rules follow the same split: one shared set keyed on
 native zone) gets the same verdicts keyed on its own untagged ingress, removed
 with the port's other rules.
 
-With environment 4, on a hypervisor trunk (provisioning is the native zone):
-
-IP rules are shown for IPv4; each has an IPv6 twin (`dl_type=0x86dd`,
+The rules below are for environment 4, on a hypervisor trunk whose native zone is
+provisioning. IP rules are shown for IPv4; each has an IPv6 twin (`dl_type=0x86dd`,
 `ipv6_dst`, DHCPv6 ports 546/547), and ARP has neighbour-discovery twins.
 
 **provisioning** (VLAN 405, native, untagged) — DHCP, DNS, TFTP, network boot,
@@ -434,7 +462,7 @@ listener moved with `--nbd-listen` is dropped in the provisioning zone:
 ```
 priority=1900 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0806                                  actions=normal  # ARP
 priority=1850 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,tp_src=68,tp_dst=67  actions=normal  # DHCP
-priority=1800 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,nw_dst=<DNS server>,tp_dst=53     actions=normal  # DNS; also 8053, 9053
+priority=1800 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,nw_dst=<DNS server>,tp_dst=53     actions=normal  # DNS; also 8053, 9053, and TCP
 priority=1750 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=17,nw_dst=<boot server>,tp_dst=69    actions=normal  # TFTP
 priority=1750 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,nw_dst=<boot server>,tp_dst=8080   actions=normal  # network boot; also 8081, 10809
 priority=1700 in_port=<port>,vlan_tci=0x0000/0x1fff,dl_type=0x0800,nw_proto=6,nw_dst=<ACME server>,tp_dst=443    actions=normal  # ACME; also 8443, 9443
@@ -445,7 +473,8 @@ priority=900  in_port=<port>,vlan_tci=0x0000/0x1fff                             
 
 With a return conntrack zone set, each server permit above is
 `actions=ct(commit,zone=<zone>),normal` and the port gets the conntrack
-return-path rules; without one it is `actions=normal` as shown.
+return-path rules; without one it is `actions=normal` as shown. platformd sets
+the zone to `zoneflows.PlatformReturnCTZone` (65000).
 
 **quarantine** (VLAN 404, tagged on the trunk) — DHCP, DNS, scanning,
 remediation and the notification portal only, default drop:
@@ -453,12 +482,16 @@ remediation and the notification portal only, default drop:
 ```
 priority=1900 in_port=<port>,dl_vlan=404,dl_type=0x0806                                  actions=normal  # ARP
 priority=1850 in_port=<port>,dl_vlan=404,dl_type=0x0800,nw_proto=17,tp_src=68,tp_dst=67  actions=normal  # DHCP
-priority=1800 in_port=<port>,dl_vlan=404,dl_type=0x0800,nw_proto=17,tp_dst=53            actions=normal  # DNS (nw_dst=<DNS server> when set)
+priority=1800 in_port=<port>,dl_vlan=404,dl_type=0x0800,nw_proto=17,nw_dst=<DNS server>,tp_dst=53 actions=normal # DNS, per DNS server
 priority=1700 in_port=<port>,dl_vlan=404,dl_type=0x0800,nw_dst=<scanner>                 actions=normal  # per scanning server
 priority=1650 in_port=<port>,dl_vlan=404,dl_type=0x0800,nw_proto=6,nw_dst=<rem>,tp_dst=443 actions=normal # per remediation server and allowed port (default 443)
 priority=1600 in_port=<port>,dl_vlan=404,dl_type=0x0800,nw_proto=6,nw_dst=<portal>,tp_dst=80 actions=normal # notification portal; also 443
 priority=1100 in_port=<port>,dl_vlan=404                                                 actions=drop    # cookie quarantine:<port>
 ```
+
+With no DNS server configured, the DNS rule is absent and quarantine opens no DNS.
+With a return conntrack zone set, the DNS rule commits the connection as the
+provisioning permits do; the other quarantine permits keep `actions=normal`.
 
 When a gatewayd pipeline owns the bridge, every `actions=normal` above is
 written as `actions=goto_table:10` instead.
@@ -477,12 +510,15 @@ when a profile needs exactly one.
 
 ## Environment Variables
 
-No environment variable configures the `sdn:` section: the OVSDB socket,
-bridge and every VLAN come only from the configuration file.
+`PLATFORMD_<KEY>` overrides a scalar key that the configuration file sets. `<KEY>`
+is the key's path in upper case, with `_` for each `.` and `-`:
+`PLATFORMD_SDN_OVS_BRIDGE` overrides `sdn.ovs.bridge`. A key that the file does
+not set is not read from the environment.
 
 ## Platform Configuration (YAML)
 
-All VLAN assignments are configurable. See [Reference Network Architecture](../architecture/reference-network.md) for the complete configuration schema.
+The numbering and the zones are described in
+[Reference Network Architecture](../architecture/reference-network.md).
 
 ### A complete `sdn:` section
 
@@ -527,7 +563,31 @@ sdn:
       - {switch-id: switch-01, port: Ethernet1/25, class: hypervisor, description: cp-01}
 ```
 
+### Other keys
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `enabled` | `false` | Turns the SDN on |
+| `controller` | `false` | This node seeds the IPAM pools. A node with an `ipam:` block seeds them too |
+| `ipam.backend` | `memory` | `memory` or `quicbaas`; any other value returns `ErrIPAMBackendUnknown` |
+| `ipam.asn` | none | Accepted; nothing reads it |
+| `ipam.pools[]` | none | Explicit pools, see [below](#ipampools--explicit-pools) |
+| `dhcp.enabled`, `dhcp.interface` | `false`, none | platformd logs the zones this node would serve DHCP on, or a warning when there is none. See [dhcp/](dhcp/) |
+| `overlay.enabled` | `false` | Turns on the VXLAN/EVPN overlay |
+| `overlay.vxlan-port` | `4789` | UDP port of the VXLAN tunnels |
+| `overlay.underlay-interface` | none | Interface that carries the tunnels; required without IPsec |
+| `overlay.vtep-address` | the platform's public IPv4 address | Local tunnel endpoint address |
+| `overlay.ipsec` | none | See [overlay/configuration.md](overlay/configuration.md) |
+| `gateway.enabled` | `false` | Accepted; nothing reads it |
+| `gateway.datapath-socket` | none | gatewayd's datapath socket, normally `/run/gatewayd/datapath.sock`. When empty, the load-balancer and NAT64 operations are unavailable |
+| `fabric` | none | Physical switches, see [fabric/configuration.md](fabric/configuration.md) |
+
 ### `ipam.pools:` — explicit pools
+
+A pool takes `name`, `cidr`, `gateway`, `zone`, `dns`, `range-start`,
+`range-end`, `lease-duration` and `dhcp`. Startup fails on an empty name
+(`ErrInvalidPoolName`), a missing or invalid CIDR (`ErrInvalidPoolCIDR`) and a
+name used twice (`ErrDuplicatePoolName`).
 
 The plan's pools are derived: one per zone (named after it) and one per IPAM
 range except the tenant default range (`tunnel-p2p`, `loopbacks`,
@@ -548,8 +608,10 @@ allowed. A pool's `zone`, when set, must be a declared zone
 | `ovs.dpdk.socket-mem` | string | `""` | `other_config:dpdk-socket-mem` — hugepage MB per NUMA socket, e.g. `"1024,1024"`. |
 | `ovs.dpdk.lcore-mask` | string | `""` | `other_config:dpdk-lcore-mask` — CPU bitmask for DPDK lcore threads. |
 | `ovs.dpdk.pmd-cpu-mask` | string | `""` | `other_config:pmd-cpu-mask` — CPU bitmask for poll-mode-driver threads. |
-| `ovs.dpdk.n-rxq` | int | `0` | Receive queues for DPDK ports; applied per-interface (`options:n_rxq`) when DPDK ports are created. |
+| `ovs.dpdk.n-rxq` | int | `0` | Accepted; nothing reads it. Set `options:n_rxq` on the DPDK interface with `ovs-vsctl`. |
 | `ovs.dpdk.extra` | map | `{}` | Additional `other_config` keys merged verbatim after the derived `dpdk-*` keys (extras win on conflict). |
+
+The `ovs.dpdk` keys are written only when `ovs.dpdk.init` is `true`.
 
 Semantics:
 
@@ -650,14 +712,14 @@ sdn:
 | `encode_zone_in_cert` | bool | `false` | When `true`, IDevID issuance and ACME device-enrollment paths embed the network zone in the issued certificate using the `OIDTPNetworkZone` extension (`1.3.6.1.4.1.29377.101.21`). |
 | `platform_zone` | string | `"control-plane"` | The zone name embedded in the platform's own self-IDevID certificate when `encode_zone_in_cert` is `true`. Defaults to `"control-plane"` when empty: the platform lives on the control-plane zone, and management carries BMCs only. |
 
-### Zone-in-Certificate (Z3) Overview
+### Zone in the Certificate
 
 When `encode_zone_in_cert: true`:
 
 1. **Device enrollment (IDevID / ACME)** — the zone is taken from the device
    profile's `post-enrollment` `NetworkPhaseConfig.Zone`, falling back to
-   `DeviceProfile.Zone`. If neither is set, issuance fails with a typed error
-   (`ErrEncodeZoneEmpty`).
+   `DeviceProfile.Zone`. If neither is set, issuance fails with
+   `ErrDeviceZoneUnresolvable`. Other ACME certificates carry the platform zone.
 
 2. **Platform self-IDevID** — the zone is taken from `platform_zone` (default:
    `"control-plane"`). If `platform_zone` is empty and encoding is enabled, the
@@ -666,17 +728,20 @@ When `encode_zone_in_cert: true`:
 3. **Policy enforcement** — the `X509PolicyExtractor` reads the zone from the
    `OIDTPNetworkZone` extension via the quicbaas SDK re-export
    (`github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca`). A certificate
-   carrying a zone that is not present in the resolved zone set triggers
-   fail-closed quarantine: the port is placed in the quarantine zone and
-   `ErrZoneNotDeclared` is returned for audit logging.
+   carrying a zone that is not in the resolved zone set is not admitted: the
+   `PortDecider` refuses it, the port is placed in the quarantine zone and
+   `ErrZoneNotDeclared` is returned.
 
 4. **Enrollment hook cross-check** — when a device activates via
    `ActivateDevice`, the `buildPortPolicy` function cross-checks the zone
    embedded in the issued certificate against the profile zone. A mismatch
-   places the device in quarantine and returns `ErrZoneMismatch`. Certificates
-   without a zone extension fall back to the profile zone (backward-compatible
-   with pre-Z3 deployments); an extension that is present but unreadable fails
-   closed with `ErrZoneExtensionInvalid`.
+   returns `ErrZoneMismatch` and places the port on the profile's
+   failure-network VLAN, or on its provisioning VLAN when it has none. With
+   neither, it returns `ErrQuarantineVLANUnavailable`; when that VLAN is the one
+   the device would be admitted to, `ErrQuarantinePolicyContradiction`. A
+   certificate without a zone extension uses the profile zone. An extension that
+   is present but unreadable fails with `ErrZoneExtensionInvalid`. A certificate
+   without an organizational unit gets no port policy (`ErrMissingTenantID`).
 
 ### Example
 
@@ -691,7 +756,6 @@ sdn:
     encode_zone_in_cert: true
     platform_zone: control-plane
 ```
-
 
 ## DNS Zone Subdomains
 
@@ -708,8 +772,7 @@ subsystem at startup.
   - `<host>.<domain>` (standard, always)
   - `<host>.<networkzone>.<domain>` (zone-qualified, when enabled and the device
     profile declares a network zone)
-- BMC names (`<host>-bmc.<domain>`) are **never** zone-qualified. The management
-  zone naming convention (`<host>-bmc.<domain>`) is preserved unchanged.
+- BMC names (`<host>-bmc.<domain>`) are **never** zone-qualified.
 - DNS **reflects** zone membership for readability and discovery but is **never
   the security boundary**; all enforcement lives in the SDN/identity layer.
 
@@ -719,24 +782,23 @@ subsystem at startup.
   startup so that `ResolvedZones()` returns the full zone list.
 - `dns.zone-subdomains: true` in the DNS configuration.
 
-Startup fails with `ErrZoneSubdomainsNoInternalServer` when zone subdomains
-are on without an internal DNS server, and with
-`ErrZoneSubdomainsNoNetworkZones` when the zone list is empty.
+Startup fails with `ErrZoneSubdomainsNoNetworkZones` when zone subdomains are on
+and the zone list is empty. Without an internal DNS server, no zone subdomain is
+created and startup continues.
 
 **Example — resulting DNS names for host `cp-01` in zone `control-plane`:**
 
 ```
 cp-01.example.internal.                # standard record
 cp-01.control-plane.example.internal.  # zone-qualified record
-cp-01-bmc.example.internal.            # BMC — not zone-qualified (unchanged)
+cp-01-bmc.example.internal.            # BMC — not zone-qualified
 ```
 
 ## Management VPN Configuration (`management_vpn:`)
 
 The `sdn.management_vpn` block declares which zones a management VPN may
 reach. platformd only validates it; nothing in platformd starts a VPN from it.
-The management VPN service itself is gatewayd's: it reads its own
-`management_vpn` section (`pkg/sdn/gateway/vpn_service.go`), described in
+gatewayd has a section of its own, `gateway.management_vpn`, described in
 [Gateway architecture](../gateway/architecture.md).
 
 ```yaml

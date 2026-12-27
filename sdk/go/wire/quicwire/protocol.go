@@ -249,16 +249,16 @@ const (
 	OpCertGetCRL   byte = 0x87
 	OpCertGetOCSP  byte = 0x88
 
-	// Daemon Management Operations (0x89-0x8F, 0x98)
+	// Daemon Management Operations (0x89-0x8C, 0x98)
 	// Uses the gap between Certificate/PKI and JWT/Auth operation ranges.
-	OpDaemonStatus         byte = 0x89
-	OpDaemonVersion        byte = 0x8A
-	OpDaemonListServices   byte = 0x8B
-	OpDaemonGetService     byte = 0x8C
-	OpDaemonStartService   byte = 0x8D
-	OpDaemonStopService    byte = 0x8E
-	OpDaemonRestartService byte = 0x8F
-	OpDaemonListProtocols  byte = 0x98
+	// 0x8D-0x8F were the service verbs Start, Stop and RestartService,
+	// removed by row daemon (#3329) because each one always refused. They
+	// stay reserved: never reuse them for another operation.
+	OpDaemonStatus        byte = 0x89
+	OpDaemonVersion       byte = 0x8A
+	OpDaemonListServices  byte = 0x8B
+	OpDaemonGetService    byte = 0x8C
+	OpDaemonListProtocols byte = 0x98
 
 	// TPM2 Category Opcode (0x99)
 	// Category opcode that multiplexes physical TPM2 sub-operations.
@@ -917,14 +917,11 @@ var opcodeNames = map[byte]string{
 	OpCertGetOCSP:  "CertGetOCSP",
 
 	// Daemon Management
-	OpDaemonStatus:         "DaemonStatus",
-	OpDaemonVersion:        "DaemonVersion",
-	OpDaemonListServices:   "DaemonListServices",
-	OpDaemonGetService:     "DaemonGetService",
-	OpDaemonStartService:   "DaemonStartService",
-	OpDaemonStopService:    "DaemonStopService",
-	OpDaemonRestartService: "DaemonRestartService",
-	OpDaemonListProtocols:  "DaemonListProtocols",
+	OpDaemonStatus:        "DaemonStatus",
+	OpDaemonVersion:       "DaemonVersion",
+	OpDaemonListServices:  "DaemonListServices",
+	OpDaemonGetService:    "DaemonGetService",
+	OpDaemonListProtocols: "DaemonListProtocols",
 
 	// TPM2 Category
 	OpTPM2Category:    "TPM2Category",

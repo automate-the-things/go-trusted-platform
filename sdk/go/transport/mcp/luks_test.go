@@ -142,8 +142,8 @@ func luksMCPCases() []luksMCPCase {
 		},
 		{
 			method:   platformv1.LUKSService_RemoveKey_FullMethodName,
-			request:  &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Slot: 3},
-			wantArgs: map[string]interface{}{"device": "/dev/sda2", "slot": float64(3)},
+			request:  &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Slot: 3, Confirm: true},
+			wantArgs: map[string]interface{}{"device": "/dev/sda2", "slot": float64(3), "confirm": true},
 			result:   map[string]interface{}{"removed": true},
 			reply:    &platformv1.LUKSRemoveKeyResponse{},
 			check: func(t *testing.T, r interface{}) {

@@ -259,11 +259,11 @@ func luksRESTCases() []luksRESTCase {
 			}},
 		{"RemoveKey", true,
 			func(ctx context.Context, c *lukssdk.GRPCClient, device string) (any, error) {
-				return c.RemoveKey(ctx, &lukssdk.RemoveKeyRequest{Device: device, Slot: 5})
+				return c.RemoveKey(ctx, &lukssdk.RemoveKeyRequest{Device: device, Slot: 5, Confirm: true})
 			},
 			isLUKSError[*lukssdk.ErrRemoveKeyFailed],
 			func(t *testing.T, reply any, b *luksWireBackend) {
-				if b.remove == nil || *b.remove != (LUKSRemoveKeyRequest{Device: "/dev/sda", Slot: 5}) {
+				if b.remove == nil || *b.remove != (LUKSRemoveKeyRequest{Device: "/dev/sda", Slot: 5, Confirm: true}) {
 					t.Errorf("backend got %+v", b.remove)
 				}
 				if !reply.(*lukssdk.RemoveKeyResponse).Removed {

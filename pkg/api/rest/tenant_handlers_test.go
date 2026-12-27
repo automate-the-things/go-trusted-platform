@@ -675,6 +675,30 @@ func TestHandleListTenants_WithPagination(t *testing.T) {
 	}
 }
 
+func TestHandleListTenants_NegativePagination(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-a", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants?limit=-5&offset=-1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+	}
+	var resp TenantListResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if resp.Limit != 100 || resp.Offset != 0 {
+		t.Errorf("limit, offset = %d, %d, want 100, 0", resp.Limit, resp.Offset)
+	}
+	if len(resp.Tenants) != 1 {
+		t.Errorf("got %d tenants, want 1", len(resp.Tenants))
+	}
+}
+
 func TestHandleListTenants_Error(t *testing.T) {
 	mgr := newMockTenantManager()
 	mgr.listErr = errors.New("database error")
@@ -807,6 +831,84 @@ func TestHandleGetTenant_Success(t *testing.T) {
 	}
 }
 
+// isolationClassWords are classes the manager can return and the value of
+// isolation_class each is shown with; nil means the field is left out.
+var isolationClassWords = []struct {
+	name  string
+	class tenant.IsolationClass
+	want  interface{}
+}{
+	{"shared-network", tenant.IsolationClassSharedNetwork, "shared-network"},
+	{"dedicated-cluster", tenant.IsolationClassDedicatedCluster, "dedicated-cluster"},
+	{"no class", "", nil},
+	{"unknown word", tenant.IsolationClass("shared"), nil},
+}
+
+// assertIsolationClassField checks isolation_class in a tenant's JSON object.
+func assertIsolationClassField(t *testing.T, got map[string]interface{}, want interface{}) {
+	t.Helper()
+	value, present := got["isolation_class"]
+	if present != (want != nil) {
+		t.Fatalf("isolation_class present = %v (value %v), want value %v", present, value, want)
+	}
+	if value != want {
+		t.Errorf("isolation_class = %v, want %v", value, want)
+	}
+}
+
+func TestHandleGetTenant_ShowsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassWords {
+		t.Run(tt.name, func(t *testing.T) {
+			entity := createTestTenantEntity("tenant-123", "test-tenant")
+			entity.IsolationClass = tt.class
+			mgr := newMockTenantManager()
+			mgr.addTenant(entity)
+			router := mux.NewRouter()
+			newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants/tenant-123", nil)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+			}
+
+			var resp map[string]interface{}
+			if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+				t.Fatalf("Failed to decode response: %v", err)
+			}
+			assertIsolationClassField(t, resp, tt.want)
+		})
+	}
+}
+
+func TestHandleListTenants_ShowsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassWords {
+		t.Run(tt.name, func(t *testing.T) {
+			entity := createTestTenantEntity("tenant-1", "test-tenant-1")
+			entity.IsolationClass = tt.class
+			mgr := newMockTenantManager()
+			mgr.addTenant(entity)
+			router := mux.NewRouter()
+			newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants", nil)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+			}
+
+			var resp struct {
+				Tenants []map[string]interface{} `json:"tenants"`
+			}
+			if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+				t.Fatalf("Failed to decode response: %v", err)
+			}
+			if len(resp.Tenants) != 1 {
+				t.Fatalf("Expected 1 tenant, got %d", len(resp.Tenants))
+			}
+			assertIsolationClassField(t, resp.Tenants[0], tt.want)
+		})
+	}
+}
+
 func TestHandleGetTenant_NotFound(t *testing.T) {
 	mgr := newMockTenantManager()
 
@@ -860,6 +962,34 @@ func TestHandleGetTenantByName_NotFound(t *testing.T) {
 
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Expected status %d, got %d", http.StatusNotFound, rr.Code)
+	}
+}
+
+// The SDK's GetTenantByName routes to /by-name/{name}; it must answer as
+// /name/{name} does, not fall through to GET /{id} with id "by-name".
+func TestHandleGetTenantByName_ByNameRoute(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "my-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants/by-name/my-tenant", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+	}
+	var resp TenantResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if resp.ID != "tenant-123" || resp.Name != "my-tenant" {
+		t.Errorf("Expected tenant-123/my-tenant, got %q/%q", resp.ID, resp.Name)
+	}
+
+	rr = executeTenantRequest(router, http.MethodGet, "/api/v1/tenants/by-name/nonexistent", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("Expected status %d for an unknown name, got %d", http.StatusNotFound, rr.Code)
 	}
 }
 

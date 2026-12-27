@@ -143,6 +143,15 @@ The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
 the reduced `/gateway/ipam` surface keeps its protojson payloads.
 
+QUIC alone pages the two lists, with `limit` and `offset`; each reply carries
+the page's `count` and the `total`. Pools are sorted by ID, allocations by pool
+then address, both as text. A `limit` of zero, or none, is every entry from `offset` on;
+a negative one is 100, and the cap is 1000. A reply larger than the 16 MiB a
+frame carries is refused with `StatusResourceExhausted`: ask for pages. The Go
+SDK's QUIC client pages until it holds the `total`, so it returns the whole
+list on every transport. The pages are separate reads, so a list that changes
+while it is paged can repeat or miss an entry.
+
 **Every IPAM verb is served from the allocator `platformd` owns**, on every
 transport; the MCP tools live in `pkg/api/daemon/gateway_ipam_tools.go`.
 A pool update changes only what it names on REST, QUIC and MCP. The gRPC
@@ -197,6 +206,30 @@ and port on every transport. The add body is
 set-backends takes `{backends: [...]}` and replaces the whole set. A VIP read
 returns its `ct_zone`, `group_id` and per-backend `healthy` flag.
 
+The web service serves the same six paths, with the same JSON, through
+`NewLBRouter` (`pkg/webservice/v1/rest/gateway/lb.go`) (#2052). Only an
+administrator of the system tenant reaches them there: the load balancer is
+one gateway that every tenant shares, with no tenant filter. A path or body
+port outside 1-65535 is answered 400 and never reaches the service. An add or
+set-backends body over 8 MiB is answered 400 unread: the limit admits the
+largest VIP the 4 MiB gRPC message to the service can carry.
+
+Each web route also needs the scope of its RPC, the same scope gRPC requires
+(§10):
+
+| Route | Scope |
+|---|---|
+| LB status, Get VIP, List VIPs | `sdn:read` |
+| Add VIP, Set VIP backends | `sdn:write` |
+| Remove VIP | `sdn:delete` |
+
+The checks run in this order, and each refusal is 403 with no call to the
+service: the `admin` role, then the system tenant, then the scope. A web
+service built without a scope authorizer refuses every gateway route with 403.
+An administrator holding only `sdn:read` can read VIPs but not change them.
+On a node with no load balancer the web routes answer the not-configured 503
+of §11.
+
 On a live platform these verbs reach the load balancer in `gatewayd` over
 live IPC (see §5a); without a datapath socket they answer "not configured".
 
@@ -208,6 +241,10 @@ live IPC (see §5a); without a datapath socket they answer "not configured".
 |---|---|---|---|---|---|
 | NAT64 status | `GET /api/v1/sdn/gateway/nat64/status` | `GetNAT64Status` | `0x39` (`sdk/go/wire/quicwire/gateway_nat64.go`) | `gateway_nat64_status` | ✅ |
 
+The web service serves the status path too, admin of the system tenant only,
+with `sdn:read` (`pkg/webservice/v1/rest/gateway/nat64.go`, #2052); the order of
+the checks and the not-configured answer are as for the load balancer (§5).
+
 > **Production status: served over live IPC (#660).** The translator, the
 > load balancer (§5) and perf (§6) run in `gatewayd`'s datapath child.
 > `platformd` reaches them by dialling that child's control socket directly,
@@ -218,12 +255,14 @@ live IPC (see §5a); without a datapath socket they answer "not configured".
 > nothing is served from the telemetry snapshot, which stays telemetry.
 >
 > - **Child unreachable.** The dial is lazy, so `platformd` starts before
->   `gatewayd`. A call that cannot reach the child answers "not configured"
->   on every transport: `Unavailable` on gRPC and Unix, 503 on REST,
->   `StatusUnavailable` on QUIC, and "service not available" from MCP.
+>   `gatewayd`. A call that cannot reach the child answers unavailable on
+>   every transport: `Unavailable` on gRPC and Unix, 503 on REST,
+>   `StatusUnavailable` on QUIC, and "service not available" from MCP. The
+>   backend is configured, so the answer carries no `SERVICE_NOT_CONFIGURED`
+>   detail (§11).
 > - **No datapath socket (single-process mode).** The load balancer and
->   NAT64 answer "not configured"; perf falls back to `platformd`'s local OVS
->   perf service.
+>   NAT64 answer `SERVICE_NOT_CONFIGURED` (§11); perf falls back to
+>   `platformd`'s local OVS perf service.
 > - **Access.** The child admits `platformd`'s uid to these methods only
 >   through `process.platform-uids` (`pkg/sdn/gateway/ipc/policy.go`).
 >
@@ -299,6 +338,15 @@ and removes them with one cookie-scoped delete
 (`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
 `sdn:read` (`pkg/api/mcp/authz.go`).
+
+The web service serves the two read paths, `perf/datapath` (`?bridge=`) and
+`perf/conntrack` (`?zone=`, an unsigned 16-bit zone; absent means every zone,
+any other value is 400), admin of the system tenant only, with `sdn:read`
+(`pkg/webservice/v1/rest/gateway/perf.go`, #2052). A query string that does not
+parse is 400 and never reaches the service, so a malformed `?zone=` cannot read
+every zone. The order of the checks and the not-configured answer are as for
+the load balancer (§5). The flow measurement stays on the daemon's REST server
+alone.
 
 The perf sub-opcodes are served by the same shared perf service as the other
 transports; when the perf backend is not wired, they return
@@ -503,6 +551,48 @@ positions described above are unchanged. See
 
 ---
 
+## 10a. Edge onboarding exchange
+
+The `edge` section's onboarding listener is not one of the six transports: a
+device that is not yet trusted has no platform credential to call them with.
+It is a plain TCP listener on the section's `listen` address
+(`pkg/sdn/gateway/services/edge`), opened in the process that runs `edge` and
+admitted through the host filter on that port only.
+
+The exchange is newline-delimited JSON, one message per line, on one
+connection. `[]byte` fields are base64 (Go's `encoding/json`).
+
+| Step | Sender | Message |
+|---|---|---|
+| 1 | device | `{"device_id": <uint64, not 0>}` |
+| 2 | gateway | `{"challenge_id": "<id>", "nonce": "<base64>"}` — issued by platformd (`IssueAttestationChallenge`) |
+| 3 | device | `{"evidence": "<base64>"}` — the EK, quote and IDevID as one blob platformd appraises |
+| 4 | gateway | `{"admitted": true}` or `{"admitted": false, "reason": "<text>"}` |
+
+After step 4 with `admitted: true` the gateway holds the session open; the
+admission lasts as long as the connection, and anything more the device sends
+is discarded. A refusal closes the connection.
+
+**Admission fails closed.** The gateway passes the challenge and the evidence
+to platformd's device service (`AttestDeviceWithChallenge`) and admits the
+device only when the verdict is `verified`. Every other outcome is a refusal
+with `admitted: false`:
+
+| Cause | `reason` |
+|---|---|
+| `max-devices` sessions already open (refused before any read) | `max-devices sessions are open` |
+| Step 1 not JSON, longer than 64 KiB, or `device_id` 0 | `malformed hello` |
+| platformd unreachable, or no challenge id or nonce | `no attestation challenge` |
+| Step 3 not JSON, longer than 64 KiB, or empty evidence | `malformed or empty evidence` |
+| platformd error or no verdict | `attestation could not be verified` |
+| Verdict not verified | `attestation not verified: <platformd's message>` |
+| The device is already admitted on another session | `device already admitted on another session` |
+
+Steps 1 to 4 share one deadline (30 s); a device that is slower is dropped.
+`reason` is operator-facing text, not a contract; a device reads `admitted`.
+
+---
+
 ## 11. Status and error mapping
 
 | QUIC byte | Name | REST | Gateway cause |
@@ -528,6 +618,18 @@ Two conditions share that 503, and they are told apart by a
 |---|---|---|
 | No gateway service on this node (a control plane) | `ErrorInfo{reason: SERVICE_NOT_CONFIGURED, domain: go-trusted-platform, metadata.service: gateway}` | topology — render the role state |
 | Configured but stopped, or a transient backend failure | none | an error to surface |
+
+The load balancer, NAT64 translator and perf backends are each optional
+inside a gateway service. A call to one the service was built without
+answers `Unavailable` with the same `SERVICE_NOT_CONFIGURED` detail
+(`metadata.service: gateway`); a backend that is configured but fails, for
+example an unreachable datapath child, answers plain `Unavailable` with no
+detail. On the web service, that call answers 503 with `reason`
+`SERVICE_NOT_CONFIGURED`. `/capabilities` lists the routes of each absent
+backend as disabled, separately for each one, with the reason
+`not-configured: gateway-load-balancer`, `not-configured: gateway-nat64` or
+`not-configured: gateway-perf`; the routes of the backends that are present
+stay enabled.
 
 REST lifts the detail into the error body's `reason`/`service` fields, so the
 same rule holds on every transport. The `error` prose is operator-facing and is

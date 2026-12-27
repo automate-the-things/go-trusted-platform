@@ -14,7 +14,6 @@
 package installer
 
 import (
-	"fmt"
 	"os"
 	"strings"
 
@@ -32,15 +31,22 @@ func LoadInstallConfig(path string) (*Config, error) {
 	// Expand environment variables in YAML content
 	expanded := os.ExpandEnv(string(data))
 
+	// The version is read on its own first, so a config of another version
+	// whose fields have a different shape is refused by its version.
+	var head struct {
+		Version string `yaml:"version"`
+	}
+	if err := yaml.Unmarshal([]byte(expanded), &head); err != nil {
+		return nil, &WrappedError{Msg: "failed to parse YAML config", Err: err}
+	}
+	if head.Version != ConfigVersion {
+		return nil, &ErrUnsupportedConfigVersion{Found: head.Version, Want: ConfigVersion}
+	}
+
 	// Parse YAML
 	var yamlConfig InstallConfig
 	if err := yaml.Unmarshal([]byte(expanded), &yamlConfig); err != nil {
 		return nil, &WrappedError{Msg: "failed to parse YAML config", Err: err}
-	}
-
-	// Validate version
-	if yamlConfig.Version != ConfigVersion {
-		return nil, &MessageError{Msg: fmt.Sprintf("unsupported config version: %s (expected %s)", yamlConfig.Version, ConfigVersion)}
 	}
 
 	// Convert to internal Config structure

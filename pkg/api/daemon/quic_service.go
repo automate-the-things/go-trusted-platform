@@ -36,6 +36,8 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // QUICServiceHandler implements quic.Handler interface and delegates to daemon services.
@@ -687,8 +689,9 @@ func (h *QUICServiceHandler) HandleRequest(ctx context.Context, req *quicwire.Re
 	case req.Opcode >= quicwire.OpCertIssue && req.Opcode <= quicwire.OpCertGetOCSP:
 		return h.handleCertificate(ctx, req)
 
-	// Daemon Management Operations (0x89-0x8F)
-	case req.Opcode >= quicwire.OpDaemonStatus && req.Opcode <= quicwire.OpDaemonRestartService:
+	// Daemon Management Operations (0x89-0x8C; 0x8D-0x8F, the removed
+	// service verbs, stay reserved and unanswered)
+	case req.Opcode >= quicwire.OpDaemonStatus && req.Opcode <= quicwire.OpDaemonGetService:
 		return h.handleDaemonOperation(ctx, req)
 
 	// Daemon ListProtocols (0x98)
@@ -1054,6 +1057,9 @@ type QUICDaemonServiceInfo struct {
 	StartCount uint64 `codec:"start_count"`
 	StopCount  uint64 `codec:"stop_count"`
 	LastError  string `codec:"last_error"`
+	// StartedAtNanos is the sub-second part of the start time, so a client
+	// rebuilds the full timestamp the gRPC handlers answer (#3429).
+	StartedAtNanos int32 `codec:"started_at_nanos"`
 }
 
 // QUICDaemonListServicesResponse is the QUIC wire format for listing services
@@ -1063,17 +1069,18 @@ type QUICDaemonListServicesResponse struct {
 	Timestamp int64                   `codec:"timestamp"`
 }
 
+// quicDaemonListServicesRequest is the QUIC wire format for the list
+// filter: service names ("tpm") and lower-case status names ("running"),
+// carried into the shared ListServices; an empty payload lists every
+// service (#3429).
+type quicDaemonListServicesRequest struct {
+	Types    []string `codec:"types"`
+	Statuses []string `codec:"statuses"`
+}
+
 // QUICDaemonServiceRequest is the QUIC wire format for service action requests
 type QUICDaemonServiceRequest struct {
 	Name string `codec:"name"`
-}
-
-// QUICDaemonServiceActionResponse is the QUIC wire format for service action results
-type QUICDaemonServiceActionResponse struct {
-	Service string `codec:"service"`
-	Action  string `codec:"action"`
-	Success bool   `codec:"success"`
-	Message string `codec:"message"`
 }
 
 // QUICDaemonProtocolInfo is the QUIC wire format for protocol information
@@ -1111,12 +1118,6 @@ func (h *QUICServiceHandler) handleDaemonOperation(ctx context.Context, req *qui
 		return h.handleDaemonListServices(ctx, req)
 	case quicwire.OpDaemonGetService:
 		return h.handleDaemonGetService(ctx, req)
-	case quicwire.OpDaemonStartService:
-		return h.handleDaemonStartService(ctx, req)
-	case quicwire.OpDaemonStopService:
-		return h.handleDaemonStopService(ctx, req)
-	case quicwire.OpDaemonRestartService:
-		return h.handleDaemonRestartService(ctx, req)
 	case quicwire.OpDaemonListProtocols:
 		return h.handleDaemonListProtocols(ctx, req)
 	default:
@@ -1204,9 +1205,18 @@ func (h *QUICServiceHandler) handleDaemonVersion(ctx context.Context, req *quicw
 
 // handleDaemonListServices lists all managed services
 func (h *QUICServiceHandler) handleDaemonListServices(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	listResp, err := h.daemonService.ListServices(ctx, &platformv1.ListServicesRequest{})
+	var listReq quicDaemonListServicesRequest
+	if len(req.Payload) > 0 {
+		if err := quicwire.DecodePayload(req.Payload, &listReq); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		}
+	}
+	listResp, err := h.daemonService.ListServices(ctx, &platformv1.ListServicesRequest{
+		Types:    serviceTypesFromNames(listReq.Types),
+		Statuses: serviceStatusesFromNames(listReq.Statuses),
+	})
 	if err != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "DaemonListServices", Cause: err})
+		return h.daemonServiceErrorToQUIC("DaemonListServices", err)
 	}
 
 	services := make([]QUICDaemonServiceInfo, 0, len(listResp.Services))
@@ -1243,12 +1253,17 @@ func (h *QUICServiceHandler) handleDaemonGetService(ctx context.Context, req *qu
 		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
 	}
 
+	// A name the daemon does not know is refused naming it, as REST
+	// refuses GET /api/v1/services/{service} (#3381).
 	svcType := serviceTypeFromName(svcReq.Name)
+	if svcType == platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED {
+		return h.errorResponse(quicwire.StatusNotFound, ErrServiceNotFound{ServiceName: svcReq.Name})
+	}
 	statusResp, err := h.daemonService.GetServiceStatus(ctx, &platformv1.GetServiceStatusRequest{
 		Service: svcType,
 	})
 	if err != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "DaemonGetService", Cause: err})
+		return h.daemonServiceErrorToQUIC("DaemonGetService", err)
 	}
 
 	info := convertServiceInfoToQUIC(statusResp.Service)
@@ -1264,115 +1279,19 @@ func (h *QUICServiceHandler) handleDaemonGetService(ctx context.Context, req *qu
 	}
 }
 
-// handleDaemonStartService starts a managed service
-func (h *QUICServiceHandler) handleDaemonStartService(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	var svcReq QUICDaemonServiceRequest
-	if err := quicwire.DecodePayload(req.Payload, &svcReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+// daemonServiceErrorToQUIC converts a gRPC status error from the shared
+// daemon Service into a QUIC error response, so QUIC answers the status
+// gRPC answers: NotFound to StatusNotFound, InvalidArgument to
+// StatusInvalidRequest, anything else StatusInternalError.
+func (h *QUICServiceHandler) daemonServiceErrorToQUIC(op string, err error) *quicwire.Response {
+	quicStatus := quicwire.StatusInternalError
+	switch status.Code(err) {
+	case codes.NotFound:
+		quicStatus = quicwire.StatusNotFound
+	case codes.InvalidArgument:
+		quicStatus = quicwire.StatusInvalidRequest
 	}
-
-	if svcReq.Name == "" {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
-	}
-
-	svcType := serviceTypeFromName(svcReq.Name)
-	_, err := h.daemonService.StartService(ctx, &platformv1.StartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return h.grpcDelegateErrorToQUIC("DaemonStartService", err)
-	}
-
-	resp := &QUICDaemonServiceActionResponse{
-		Service: svcReq.Name,
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	}
-
-	payload, encErr := quicwire.EncodePayload(resp)
-	if encErr != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
-	}
-
-	return &quicwire.Response{
-		Status:  quicwire.StatusOK,
-		Payload: payload,
-	}
-}
-
-// handleDaemonStopService stops a managed service
-func (h *QUICServiceHandler) handleDaemonStopService(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	var svcReq QUICDaemonServiceRequest
-	if err := quicwire.DecodePayload(req.Payload, &svcReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
-	}
-
-	if svcReq.Name == "" {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
-	}
-
-	svcType := serviceTypeFromName(svcReq.Name)
-	_, err := h.daemonService.StopService(ctx, &platformv1.StopServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return h.grpcDelegateErrorToQUIC("DaemonStopService", err)
-	}
-
-	resp := &QUICDaemonServiceActionResponse{
-		Service: svcReq.Name,
-		Action:  "stop",
-		Success: true,
-		Message: "service stopped successfully",
-	}
-
-	payload, encErr := quicwire.EncodePayload(resp)
-	if encErr != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
-	}
-
-	return &quicwire.Response{
-		Status:  quicwire.StatusOK,
-		Payload: payload,
-	}
-}
-
-// handleDaemonRestartService restarts a managed service
-func (h *QUICServiceHandler) handleDaemonRestartService(ctx context.Context, req *quicwire.Request) *quicwire.Response {
-	var svcReq QUICDaemonServiceRequest
-	if err := quicwire.DecodePayload(req.Payload, &svcReq); err != nil {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
-	}
-
-	if svcReq.Name == "" {
-		return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICMissingField{Field: "name"})
-	}
-
-	svcType := serviceTypeFromName(svcReq.Name)
-	_, err := h.daemonService.RestartService(ctx, &platformv1.RestartServiceRequest{
-		Service: svcType,
-	})
-	if err != nil {
-		return h.grpcDelegateErrorToQUIC("DaemonRestartService", err)
-	}
-
-	resp := &QUICDaemonServiceActionResponse{
-		Service: svcReq.Name,
-		Action:  "restart",
-		Success: true,
-		Message: "service restarted successfully",
-	}
-
-	payload, encErr := quicwire.EncodePayload(resp)
-	if encErr != nil {
-		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: encErr})
-	}
-
-	return &quicwire.Response{
-		Status:  quicwire.StatusOK,
-		Payload: payload,
-	}
+	return h.errorResponse(quicStatus, ErrQUICOperationFailed{Op: op, Cause: err})
 }
 
 // handleDaemonListProtocols lists all configured protocols
@@ -1441,8 +1360,10 @@ func convertServiceInfoToQUIC(svc *platformv1.ServiceInfo) QUICDaemonServiceInfo
 	uptimeDuration := time.Duration(svc.UptimeSeconds) * time.Second
 
 	var startedAt int64
+	var startedAtNanos int32
 	if svc.StartedAt != nil {
 		startedAt = svc.StartedAt.Seconds
+		startedAtNanos = svc.StartedAt.Nanos
 	}
 
 	var startCount, stopCount uint64
@@ -1458,13 +1379,14 @@ func convertServiceInfoToQUIC(svc *platformv1.ServiceInfo) QUICDaemonServiceInfo
 	}
 
 	return QUICDaemonServiceInfo{
-		Name:       svc.Name,
-		Status:     normalizedStatus,
-		StartedAt:  startedAt,
-		Uptime:     uptimeDuration.String(),
-		StartCount: startCount,
-		StopCount:  stopCount,
-		LastError:  lastError,
+		Name:           svc.Name,
+		Status:         normalizedStatus,
+		StartedAt:      startedAt,
+		StartedAtNanos: startedAtNanos,
+		Uptime:         uptimeDuration.String(),
+		StartCount:     startCount,
+		StopCount:      stopCount,
+		LastError:      lastError,
 	}
 }
 

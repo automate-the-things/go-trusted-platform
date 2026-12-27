@@ -40,12 +40,35 @@ var GatewaydConfigSections = []string{
 
 // GatewaydPackages are the Alpine packages a gateway-role node needs beyond
 // the gatewayd binary: the Jool NAT64 kernel translator that the `nat64:`
-// section drives (ruling R6, #603). jool-modules-lts is built against one
-// exact linux-lts version, so the module follows the kernel package; a kernel
+// section drives (ruling R6, #603), for the stock linux-lts kernel
+// (GatewaydPackagesFor gives the list for another kernel package).
+// jool-modules-lts is built against one exact linux-lts version, so the
+// module follows the kernel package; a kernel
 // upgrade that outruns it leaves the module unloadable and gatewayd refuses
 // the section. The gateway templates list these in os.packages, and an ISO
 // whose bundled config enables the gateway role prefetches them.
 var GatewaydPackages = []string{"jool-modules-lts", "jool-tools", "jool-tools-openrc"}
+
+// gatewaydModulePackages maps a kernel package to the Jool module package
+// Alpine builds against it. jool-modules-rpi is in the community repository
+// for aarch64 and depends on one exact linux-rpi build, as jool-modules-lts
+// does on linux-lts.
+var gatewaydModulePackages = map[string]string{
+	"linux-lts": "jool-modules-lts",
+	"linux-rpi": "jool-modules-rpi",
+}
+
+// GatewaydPackagesFor returns the gateway's Jool packages for a node that
+// runs kernelPackage: the module built for that kernel plus the tools. A
+// kernel flavour with no module package gets nil, so the module never drags
+// a second kernel onto the node. The returned slice is the caller's.
+func GatewaydPackagesFor(kernelPackage string) []string {
+	module, ok := gatewaydModulePackages[kernelPackage]
+	if !ok {
+		return nil
+	}
+	return append([]string{module}, GatewaydPackages[1:]...)
+}
 
 // gatewayRoleProbe is the minimal shape of the `gateway:` section a role
 // decision needs. The rest of the section belongs to gatewayd.

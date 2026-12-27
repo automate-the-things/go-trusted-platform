@@ -312,6 +312,10 @@ func TestService_CloneTemplate_RealSWTPMKeepsCertifiedEK(t *testing.T) {
 	ctx := context.Background()
 
 	config := createTestConfig(t)
+	// The bundles root must be short: swtpm's run-dir socket sits beside
+	// the bundles, and t.TempDir() (the long test name plus a random
+	// suffix) can reach the Unix socket path limit.
+	config.BaseDir = shortSocketDir(t)
 	ca := &recordingCA{}
 	service, err := NewService(config, nil, ca)
 	require.NoError(t, err)

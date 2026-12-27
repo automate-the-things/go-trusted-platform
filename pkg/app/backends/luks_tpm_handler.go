@@ -14,6 +14,14 @@
 package backends
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/google/go-tpm/tpm2/transport/linuxtpm"
 	luks "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/luks"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -86,4 +94,72 @@ func NewLUKSTPMHandler(logger *logging.Logger, opener TPMOpener) (*luks.TPMSeale
 		logger = logging.DefaultLogger()
 	}
 	return luks.NewTPMSealer(logger.Slog(), opener)
+}
+
+// openLinuxTPM opens a TPM character device; tests swap it so the platform
+// opener is exercised without a TPM on the host.
+var openLinuxTPM = linuxtpm.Open
+
+// platformTPMDevicePath maps the platform's resolved TPM device to the path
+// the LUKS sealer opens. A raw /dev/tpmN is opened exclusively by platformd,
+// so its resource-manager sibling /dev/tpmrmN is used when present; a device
+// that is not under /dev (a swtpm socket, the simulator, none) yields "".
+func platformTPMDevicePath(device string) string {
+	if !strings.HasPrefix(device, "/dev/") {
+		return ""
+	}
+	base := filepath.Base(device)
+	if strings.HasPrefix(base, "tpm") && !strings.HasPrefix(base, "tpmrm") {
+		rm := filepath.Join(filepath.Dir(device), "tpmrm"+strings.TrimPrefix(base, "tpm"))
+		if _, err := os.Stat(rm); err == nil {
+			return rm
+		}
+	}
+	return device
+}
+
+// PlatformLUKSTPMOpener returns a TPMOpener on the TPM device the platform
+// resolved (the app's TPM config device after OpenTPM). Every seal and unseal
+// opens and closes its own transport on that device. It returns nil when the
+// platform TPM is not a character device under /dev, so the backend keeps
+// answering ErrLUKSTPMNotWired rather than sealing to a different TPM.
+func PlatformLUKSTPMOpener(device string) TPMOpener {
+	path := platformTPMDevicePath(device)
+	if path == "" {
+		return nil
+	}
+	return TPMOpenerFunc(func(context.Context) (transport.TPMCloser, error) {
+		t, err := openLinuxTPM(path)
+		if err != nil {
+			return nil, errors.Join(ErrLUKSTPMNoTransport, err)
+		}
+		return t, nil
+	})
+}
+
+// WithPlatformLUKSTPMHandler wires the TPM sealing handler on the platform's
+// TPM device, so `luks enroll-tpm` seals a keyslot passphrase the initrd TPM
+// strategies unseal at boot (unattended unlock). A device the opener refuses
+// leaves the handler unset; a handler set earlier is kept.
+func WithPlatformLUKSTPMHandler(device string) LUKSBackendOption {
+	return func(b *LUKSBackend) {
+		if b.tpm != nil {
+			return
+		}
+		opener := PlatformLUKSTPMOpener(device)
+		if opener == nil {
+			if b.logger != nil {
+				b.logger.Debug("luks tpm handler unwired: platform tpm is not a device", "device", device)
+			}
+			return
+		}
+		h, err := NewLUKSTPMHandler(b.logger, opener)
+		if err != nil || h == nil {
+			if b.logger != nil && err != nil {
+				b.logger.Debug("luks tpm handler unavailable", "err", err.Error())
+			}
+			return
+		}
+		b.tpm = h
+	}
 }

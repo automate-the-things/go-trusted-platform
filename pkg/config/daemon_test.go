@@ -57,7 +57,7 @@ func TestDaemonListener_Address(t *testing.T) {
 		l    Listener
 		want string
 	}{
-		"ipv4":        {Listener{BindHost: "10.0.0.5", Port: 8443}, "10.0.0.5:8443"},
+		"ipv4":        {Listener{BindHost: "192.0.2.5", Port: 8443}, "192.0.2.5:8443"},
 		"ipv6":        {Listener{BindHost: "::1", Port: 8443}, "[::1]:8443"},
 		"hostname":    {Listener{BindHost: "cp.example", Port: 1}, "cp.example:1"},
 		"unspecified": {Listener{BindHost: "", Port: 8443}, ":8443"},
@@ -151,25 +151,25 @@ daemon:
 		v, _ := newDaemonViper(t)
 		v.SetConfigType("yaml")
 		require.NoError(t, v.ReadConfig(strings.NewReader("daemon:\n  rest:\n    bind-host: 0.0.0.0\n    port: 18443\n")))
-		t.Setenv("PLATFORMD_DAEMON_REST_BIND_HOST", "10.1.1.1")
+		t.Setenv("PLATFORMD_DAEMON_REST_BIND_HOST", "198.51.100.1")
 		t.Setenv("PLATFORMD_DAEMON_REST_PORT", "28443")
-		t.Setenv("PLATFORMD_DAEMON_MCP_BIND_HOST", "10.1.1.2")
+		t.Setenv("PLATFORMD_DAEMON_MCP_BIND_HOST", "198.51.100.2")
 		got, err := ResolveDaemonListeners(v)
 		require.NoError(t, err)
-		assert.Equal(t, "10.1.1.1:28443", got.REST.Address())
-		assert.Equal(t, "10.1.1.2:9445", got.MCP.Address())
+		assert.Equal(t, "198.51.100.1:28443", got.REST.Address())
+		assert.Equal(t, "198.51.100.2:9445", got.MCP.Address())
 	})
 
 	t.Run("flag overrides env and file", func(t *testing.T) {
 		v, flags := newDaemonViper(t)
 		v.SetConfigType("yaml")
 		require.NoError(t, v.ReadConfig(strings.NewReader("daemon:\n  quic:\n    bind-host: 0.0.0.0\n    port: 19444\n")))
-		t.Setenv("PLATFORMD_DAEMON_QUIC_BIND_HOST", "10.1.1.1")
+		t.Setenv("PLATFORMD_DAEMON_QUIC_BIND_HOST", "198.51.100.1")
 		t.Setenv("PLATFORMD_DAEMON_QUIC_PORT", "29444")
-		require.NoError(t, flags.Parse([]string{"--quic-bind-host=10.9.9.9", "--quic-port=39444", "--grpc-port=31043"}))
+		require.NoError(t, flags.Parse([]string{"--quic-bind-host=203.0.113.9", "--quic-port=39444", "--grpc-port=31043"}))
 		got, err := ResolveDaemonListeners(v)
 		require.NoError(t, err)
-		assert.Equal(t, "10.9.9.9:39444", got.QUIC.Address())
+		assert.Equal(t, "203.0.113.9:39444", got.QUIC.Address())
 		assert.Equal(t, "127.0.0.1:31043", got.GRPC.Address(), "a flag changes only what it names")
 	})
 
@@ -204,9 +204,9 @@ func TestResolveDaemonListeners_PrecedencePerAddress(t *testing.T) {
 		host string
 		port int
 	}{
-		{"file", "10.0.0.1", 21000},
-		{"env", "10.0.0.2", 22000},
-		{"flag", "10.0.0.3", 23000},
+		{"file", "192.0.2.1", 21000},
+		{"env", "192.0.2.2", 22000},
+		{"flag", "192.0.2.3", 23000},
 	}
 
 	for top := range layers {

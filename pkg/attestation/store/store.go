@@ -18,9 +18,8 @@
 // FileStore is the single-node file-backed store under
 // <PlatformDir>/attestation/{manifests,events}/<id>.json. DAOStore is
 // the replicated implementation on the platform's QuicBaaS GenericDAO
-// seam, so every HA node reads the same manifests and events;
-// ImportFileStore copies a FileStore into it once. The
-// AttestationService consumes the Store interface directly.
+// seam, so every HA node reads the same manifests and events; no
+// node-local files are imported into it. The AttestationService consumes the Store interface directly.
 package store
 
 import (
@@ -229,6 +228,11 @@ func (s *FileStore) PutManifest(m *manifest.HostManifest) error {
 	if m.ID == "" {
 		return errInvalidStoreConfig{Field: "manifest.id", Reason: "empty"}
 	}
+	// A manifest of a version this build does not read is never written:
+	// the stored record it would replace stays readable.
+	if err := m.CheckVersion(); err != nil {
+		return err
+	}
 	body, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -261,9 +265,45 @@ func (s *FileStore) GetManifest(id string) (*manifest.HostManifest, error) {
 		}
 		return nil, err
 	}
+	m, err := decodeManifestFile(id, data)
+	if undecodable := (errUndecodableManifest{}); errors.As(err, &undecodable) {
+		return nil, undecodable.err
+	}
+	return m, err
+}
+
+// errUndecodableManifest marks a stored manifest file that is not JSON or
+// does not match the schema of its version.
+type errUndecodableManifest struct{ err error }
+
+func (e errUndecodableManifest) Error() string { return e.err.Error() }
+
+func (e errUndecodableManifest) Unwrap() error { return e.err }
+
+// errNullManifest is the reason a stored file that holds JSON null is not a
+// manifest: null decodes into any struct without an error.
+type errNullManifest struct{}
+
+func (errNullManifest) Error() string { return "the file holds JSON null" }
+
+// decodeManifestFile decodes a stored manifest file. It reads the Version
+// field first, so a manifest of a version this build does not read is
+// ErrUnsupportedManifestVersion whatever shape its other fields have, and
+// then the full schema of the current version.
+func decodeManifestFile(id string, data []byte) (*manifest.HostManifest, error) {
+	var head *struct{ Version string }
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
+	}
+	if head == nil {
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: errNullManifest{}}}
+	}
+	if err := (&manifest.HostManifest{Version: head.Version}).CheckVersion(); err != nil {
+		return nil, err
+	}
 	var m manifest.HostManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}
+		return nil, errUndecodableManifest{&WrappedError{Msg: fmt.Sprintf("attestation/store: decode manifest %s", id), Err: err}}
 	}
 	return &m, nil
 }
@@ -290,14 +330,22 @@ func (s *FileStore) ListManifests(filter ListFilter) ([]*manifest.HostManifest, 
 		if err != nil {
 			continue
 		}
-		var m manifest.HostManifest
-		if err := json.Unmarshal(data, &m); err != nil {
+		// A file that does not decode is skipped; a manifest of a version
+		// this build does not read fails the listing with
+		// ErrUnsupportedManifestVersion rather than vanish from it.
+		id := strings.TrimSuffix(e.Name(), ".json")
+		m, err := decodeManifestFile(id, data)
+		if err != nil {
+			var undecodable errUndecodableManifest
+			if errors.As(err, &undecodable) {
+				continue
+			}
+			return nil, &WrappedError{Msg: "attestation/store: list manifests: manifest " + id, Err: err}
+		}
+		if !matchesManifest(filter, m) {
 			continue
 		}
-		if !matchesManifest(filter, &m) {
-			continue
-		}
-		out = append(out, &m)
+		out = append(out, m)
 	}
 	return sortLimitManifests(out, filter.Limit), nil
 }
@@ -414,81 +462,6 @@ func sortLimitEvents(out []*Event, limit int) []*Event {
 		out = out[:limit]
 	}
 	return out
-}
-
-// readAllManifestsStrict returns every manifest file, newest first. Unlike
-// ListManifests it skips nothing: the first file it cannot read or decode
-// fails the call with an error naming that path. ImportFileStore uses it so
-// an import never reports success over a record it dropped.
-func (s *FileStore) readAllManifestsStrict() ([]*manifest.HostManifest, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out, err := readJSONDirStrict[manifest.HostManifest](s.manifests, nil)
-	if err != nil {
-		return nil, err
-	}
-	return sortLimitManifests(out, 0), nil
-}
-
-// readAllEventsStrict is readAllManifestsStrict for events.
-func (s *FileStore) readAllEventsStrict() ([]*Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out, err := readJSONDirStrict[Event](s.events, checkImportedEvent)
-	if err != nil {
-		return nil, err
-	}
-	return sortLimitEvents(out, 0), nil
-}
-
-// readJSONDirStrict decodes every *.json file in dir. A missing dir is
-// empty; any file that cannot be read or decoded fails with its path.
-//
-// check, when not nil, vets each decoded record; its error fails the read
-// with the record's path.
-func readJSONDirStrict[T any](dir string, check func(*T) error) ([]*T, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	out := make([]*T, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(dir, e.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: read %s", path), Err: err}
-		}
-		var v T
-		if err := json.Unmarshal(data, &v); err != nil {
-			return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: decode %s", path), Err: err}
-		}
-		if check != nil {
-			if err := check(&v); err != nil {
-				return nil, &WrappedError{Msg: fmt.Sprintf("attestation/store: invalid %s", path), Err: err}
-			}
-		}
-		out = append(out, &v)
-	}
-	return out, nil
-}
-
-// checkImportedEvent refuses a stored event that lacks an ID or a
-// timestamp ({} or null decode to one). PutEvent would give it a fresh ID
-// and time, so each import would add another audit event.
-func checkImportedEvent(e *Event) error {
-	if e.ID == "" {
-		return errors.New("event has no id")
-	}
-	if e.Timestamp.IsZero() {
-		return fmt.Errorf("event %s has no timestamp", e.ID)
-	}
-	return nil
 }
 
 func matchesManifest(f ListFilter, m *manifest.HostManifest) bool {

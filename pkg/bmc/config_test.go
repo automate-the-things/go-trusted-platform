@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -42,7 +41,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "valid config",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     623,
 				Username: "admin",
 				Password: "pass",
@@ -62,7 +61,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "port too low",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     0,
 				Protocol: ProtocolIPMI,
 			},
@@ -72,7 +71,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "port too high",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     70000,
 				Protocol: ProtocolIPMI,
 			},
@@ -82,7 +81,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "invalid protocol",
 			config: &Config{
-				Address:  "192.168.1.100",
+				Address:  "192.0.2.100",
 				Port:     623,
 				Protocol: Protocol("telnet"),
 			},
@@ -92,7 +91,7 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "valid redfish config",
 			config: &Config{
-				Address:  "10.0.0.1",
+				Address:  "198.51.100.1",
 				Port:     443,
 				Username: "root",
 				Password: "secret",
@@ -128,7 +127,7 @@ func TestConfig_Validate(t *testing.T) {
 // Address/Port/Protocol so tests can focus on the cert-block branches.
 func baseValidCfg() *Config {
 	return &Config{
-		Address:  "192.168.1.100",
+		Address:  "192.0.2.100",
 		Port:     623,
 		Username: "admin",
 		Password: "pass",
@@ -138,16 +137,16 @@ func baseValidCfg() *Config {
 
 // certBlockWithChallenge returns a minimal Identity + KeyConfig pair
 // using the given challenge type.
-func certBlockWithChallenge(challenge string) (*common.Identity, *common.KeyConfig) {
-	id := &common.Identity{
-		ACME: &common.ACMEIdentityConfig{
+func certBlockWithChallenge(challenge string) (*Identity, *KeyConfig) {
+	id := &Identity{
+		ACME: &ACMEConfig{
 			Challenge:  challenge,
 			AuthzType:  "dns",
 			AuthzValue: "bmc01.internal",
 		},
 		Subject: trustedca.CASubject{CommonName: "bmc01.internal"},
 	}
-	key := &common.KeyConfig{
+	key := &KeyConfig{
 		CN:           "bmc01.internal",
 		KeyAlgorithm: "ECDSA",
 	}
@@ -219,8 +218,8 @@ func TestConfig_Validate_InvalidBackendName(t *testing.T) {
 
 func TestConfig_Validate_MissingACMEChallenge(t *testing.T) {
 	cfg := baseValidCfg()
-	cfg.Key = &common.KeyConfig{CN: "x"}
-	cfg.Certificate = &common.Identity{
+	cfg.Key = &KeyConfig{CN: "x"}
+	cfg.Certificate = &Identity{
 		// ACME nil → missing Challenge branch.
 	}
 	err := cfg.Validate()
@@ -235,9 +234,9 @@ func TestConfig_Validate_MissingACMEChallenge(t *testing.T) {
 
 func TestConfig_Validate_MissingACMEChallengeInner(t *testing.T) {
 	cfg := baseValidCfg()
-	cfg.Key = &common.KeyConfig{CN: "x"}
-	cfg.Certificate = &common.Identity{
-		ACME: &common.ACMEIdentityConfig{
+	cfg.Key = &KeyConfig{CN: "x"}
+	cfg.Certificate = &Identity{
+		ACME: &ACMEConfig{
 			// Challenge empty.
 		},
 	}
@@ -309,8 +308,8 @@ func TestConfig_Endpoint(t *testing.T) {
 	}{
 		{
 			name:   "standard IPMI endpoint",
-			config: &Config{Address: "192.168.1.100", Port: 623},
-			want:   "192.168.1.100:623",
+			config: &Config{Address: "192.0.2.100", Port: 623},
+			want:   "192.0.2.100:623",
 		},
 		{
 			name:   "redfish endpoint",

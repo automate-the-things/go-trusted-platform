@@ -199,6 +199,11 @@ func TestSDKRouteClaims_NoGetResolvesToList(t *testing.T) {
 		if !strings.HasPrefix(method, "Get") || !strings.HasPrefix(handler, "List") {
 			continue
 		}
+		// A Get* that names the collection itself (GetKeyVersions ->
+		// ListKeyVersions) asks for the list; it is not a singular fetch.
+		if handler == "List"+strings.TrimPrefix(method, "Get") {
+			continue
+		}
 		if _, known := getListDefects[claim.GRPCMethod]; known {
 			continue
 		}

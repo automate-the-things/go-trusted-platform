@@ -1,0 +1,20 @@
+title = "go-trusted-platform gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "the sdk/go API golden file names the public algorithm ChaCha20-Poly1305, not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^sdk/go/internal/apisurface/testdata/exported_api\.golden$''']
+regexTarget = "secret"
+regexes = ['''^ChaCha20-Poly1305$''']
+
+[[allowlists]]
+description = "a unit-test fixture of sdk/javascript: the base64 text of the words secret-key, sent to a mocked client"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^sdk/javascript/src/services/__tests__/tenant-service-routes\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^c2VjcmV0LWtleQ==$''']

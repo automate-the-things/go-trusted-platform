@@ -1,32 +1,30 @@
 # Attestation — CLI
 
-> **Status: NORMATIVE** · Scope: attestation verbs in `platformctl` · Last verified: 2026-09-05
+> **Status: NORMATIVE** · Scope: attestation verbs in `platformctl` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-
-Replaces `docs/man/attestor.md` and `docs/man/verifier.md`, removed in 3ddd4fa19 (`git show 3ddd4fa19^:<path>`).
 
 ---
 
 ## 1. What `platformctl attestation` covers
 
 `platformctl attestation` (`pkg/cli/commands/attestation/`, registered in
-`pkg/cli/commands/root.go`) is the **reporting** surface only: the control
-plane's cached device verdicts, the out-of-cycle refresh trigger, and a node's
-caller-admission policy (#226, #429). None of its verbs reaches a device; they
-read the reporting cache or enqueue work with the collector, exactly like the
-REST, gRPC/Unix and MCP routes they sit on ([api.md](api.md) §5.3).
+`pkg/cli/commands/root.go`) covers the control plane's cached device verdicts,
+the live verdict feed, a node's caller-admission policy and the stored host
+manifests. None of its verbs reaches a device.
 
-`platformctl attestation manifests list [--host-id] [--limit] [--offset]`,
-`manifests get <id>` and `manifests delete <id>` (#1686) read and remove the
-stored attestation manifests through the Go SDK client (`ListManifests`,
-`GetManifest`, `DeleteManifest`), with table, json and yaml output. An empty
-id is refused before any connection is made.
+| Verb | Purpose | Section |
+|---|---|---|
+| `attestation reports list` | every cached device report | §3.1 |
+| `attestation reports get <device-id>` | one device's report | §3.2 |
+| `attestation reports refresh <device-id>` | ask the collector for a new collection | §3.3 |
+| `attestation callers` | the node's caller-admission policy | §3.4 |
+| `attestation verdicts follow` | device verdicts as they are recorded | §3.5 |
+| `attestation manifests list` | stored host manifests | §3.8 |
+| `attestation manifests get <manifest-id>` | one stored manifest | §3.8 |
+| `attestation manifests delete <manifest-id>` | delete one stored manifest | §3.8 |
 
-Everything else in the feature (building and verifying manifests, quotes, host
-and VM attestation, workload reports, policies, events) still has no verb beyond
-`platformctl container attest` (§4). That remains a gap, not a design decision:
-attestation is a Tier 1 capability, and a capability with no CLI cannot be
-exercised or debugged by an operator at a shell. §6 lists what is missing.
+Only `manifests list` has flags of its own. Every verb takes the global flags
+of §2. §6 lists the attestation capabilities that have no verb.
 
 ---
 
@@ -36,23 +34,23 @@ exercised or debugged by an operator at a shell. §6 lists what is missing.
 verb below. Precedence is **flag > environment > config file > built-in
 default**.
 
-| Flag | Short | Default | Environment |
-|---|---|---|---|
-| `--config` | `-c` | platform default | `PLATFORMCTL_CONFIG` |
-| `--context` | | current-context | `PLATFORMCTL_CONTEXT` |
-| `--transport` | | from context | `PLATFORMCTL_TRANSPORT` (`unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded`) |
-| `--server` | | from context | `PLATFORMCTL_SERVER` |
-| `--server-name` | | | `PLATFORMCTL_SERVER_NAME` |
-| `--output` | `-o` | `table` | `PLATFORMCTL_OUTPUT` (`table`, `json`, `yaml`) |
-| `--verbose` | `-v` | `false` | |
-| `--no-color` | | `false` | `NO_COLOR` |
+| Flag | Short | Type | Default | Environment |
+|---|---|---|---|---|
+| `--config` | `-c` | string | platform default | `PLATFORMCTL_CONFIG` |
+| `--context` | | string | current-context | `PLATFORMCTL_CONTEXT` |
+| `--transport` | | string | from context | `PLATFORMCTL_TRANSPORT` (`unix`, `grpc`, `rest`, `quic`, `mcp`, `embedded`) |
+| `--server` | | string | from context | `PLATFORMCTL_SERVER` |
+| `--server-name` | | string | | `PLATFORMCTL_SERVER_NAME` |
+| `--output` | `-o` | string | `table` | `PLATFORMCTL_OUTPUT` (`table`, `json`, `yaml`) |
+| `--verbose` | `-v` | bool | `false` | |
+| `--no-color` | | bool | `false` | `NO_COLOR` |
 
-The reporting verbs work over the Unix socket as root on a node (no token; the
-socket is the credential) and over REST or gRPC with a context whose token
-carries the admin role (REST) or `attestation:read` / `attestation:write`
-(MCP). **QUIC does not carry them** (#386): `--transport quic` fails with
-`Unimplemented` rather than pretending. `verdicts follow` is the exception: it
-works on every transport, QUIC included (§3.5).
+The verbs work over the Unix socket as root on a node (no token; the socket is
+the credential) and over the other transports with a context whose token carries
+the admin role (REST) or the permission of the operation ([api.md](api.md) §5).
+
+QUIC carries `verdicts follow` and the `manifests` verbs. It does not carry
+`reports` and `callers`: `--transport quic` fails with `Unimplemented`.
 
 ---
 
@@ -63,10 +61,10 @@ works on every transport, QUIC included (§3.5).
 Every cached device report, ordered by device id. One row per device:
 
 ```
-DEVICE   SERIAL   VERDICT        FRESH   AGE      BASELINE   COLLECTED
-9        SN-9     verified       fresh   42s      signed     2026-09-05T12:00:01Z
-12       SN-12    failed         stale   1h2m5s   tofu       2026-09-05T12:00:01Z
-15       SN-15    not verified   fresh   42s      -          2026-09-05T12:00:01Z
+DEVICE   SERIAL   VERDICT        FRESH   AGE      CLOCK      BASELINE   COLLECTED
+9        SN-9     verified       fresh   42s      synced     signed     2026-09-05T12:00:01Z
+12       SN-12    failed         stale   1h2m5s   UNSYNCED   tofu       2026-09-05T12:00:01Z
+15       SN-15    not verified   fresh   42s      unknown    -          2026-09-05T12:00:01Z
 ```
 
 `VERDICT` is never printed without `FRESH` and `AGE` beside it: a verified
@@ -120,7 +118,7 @@ did not report one. `unknown` is not an accusation — the collector could not
 read the state, which says nothing about the clock. In `-o json|yaml` the
 field is `time_synced` and it is **omitted entirely** in the unknown case, so
 a script must test for presence rather than truthiness. The fleet table
-carries the same value in a `CLOCK` column (#509).
+carries the same value in a `CLOCK` column.
 
 **Never collected is its own state.** A device the collector has never reached
 has no report. The verb prints nothing on stdout in any format and exits
@@ -163,10 +161,10 @@ The node's compiled caller-admission policy: which callers this node lets
 collect its quotes through `POST /api/v1/attestation/host`.
 
 ```
-Strategy: identity-list
+Strategy: reporting-servers
 Admits nobody: no
 Identities: cp.example.internal
-Identities source: attestation.callers.identities
+Identities source: configured:attestation.reporting.callers.reporting-servers
 Identity list valid: yes
 Trust anchors configured: yes
 Anchor source: platform-anchor
@@ -179,12 +177,20 @@ list (`Invalid entries` names the offenders), no trust anchors, or
 `any-attested` on a node with no attested-peer evidence. `-o json|yaml` print
 the wire shape (`calleradmission.Description`) unchanged.
 
+`Strategy` is `reporting-servers`, `any-attested` or `allowlist`
+(`attestation.reporting.callers.strategy`). `Identities source` is
+`configured:attestation.reporting.callers.reporting-servers`,
+`derived:acme.client.directory` (the host of the node's ACME directory URL,
+used when no list is configured) or `configured` (the `allowlist` strategy).
+`Anchor source` is `attestation.reporting.callers.ca-file`, `heartbeat.ca-file`
+or `platform-anchor`, the first one that is available, in that order.
+
 ### 3.5 `platformctl attestation verdicts follow`
 
 Prints every device verdict platformd records **from now on**, one per line,
 until interrupted (Ctrl-C or SIGTERM end it cleanly, exit 0) or the stream
-ends. It is the operator's view of the feed an overlay gateway follows (#709);
-read `reports` for the current state, since nothing recorded before the follow
+ends. It is the operator's view of the feed an overlay gateway follows; read
+`reports` for the current state, since nothing recorded before the follow
 started is replayed.
 
 ```
@@ -217,6 +223,9 @@ Every failure is a typed error in `pkg/cli/commands/attestation/errors.go`:
 | `ErrInvalidDeviceID` | the argument is not a positive decimal integer; raised before connecting |
 | `ErrNeverCollected` | `reports get` on a device with no report (`NotFound`); not a verdict |
 | `ErrListReportsFailed`, `ErrGetReportFailed`, `ErrRefreshFailed`, `ErrDescribeCallersFailed` | the transport or server refused; the message carries the server's reason (admin role required, reporting not configured on this node, collector stopped, …) |
+| `ErrInvalidManifestID` | the manifest id is empty, `.` or `..`, or contains `/` or `\`; raised before connecting |
+| `ErrListManifestsFailed`, `ErrGetManifestFailed`, `ErrDeleteManifestFailed` | the transport or server refused; the message carries the server's reason |
+| `ErrManifestEncodeFailed` | a stored manifest could not be rendered as JSON or YAML |
 | `ErrFollowVerdictsFailed` | `verdicts follow` could not open the feed, or the feed broke (missed verdicts, feed closed, permission denied); an interrupt is not an error |
 
 Nothing is printed on stdout when a verb fails, so `-o json` output is either
@@ -225,18 +234,16 @@ verdicts received before a failure have already been printed.
 
 ### 3.7 Go SDK
 
-The verbs are thin: `sdk/go/services/attestation.Client` gained
-`ListDeviceReports`, `GetDeviceReport`, `RefreshDeviceReport` and
-`DescribeCallerPolicy` (#429), returning the pb messages from
-`pkg/api/grpc/proto/attestation.proto`. `GetDeviceReport` returns
-`*ErrNoDeviceReport` for the never-collected state on every transport. The
+The verbs are thin over `sdk/go/services/attestation.Client`:
+`ListDeviceReports`, `GetDeviceReport`, `RefreshDeviceReport`,
+`DescribeCallerPolicy`, `StreamDeviceVerdicts`, `ListManifests`, `GetManifest`
+and `DeleteManifest`. `GetDeviceReport` returns `*ErrNoDeviceReport` for the
+never-collected state on every transport. The
 REST adapter (`sdk/go/transport/rest/attestation_reports.go`) routes the four
-methods to their `/api/v1/attestation/...` paths and decodes the webservice's
+report and policy methods to their `/api/v1/attestation/...` paths and decodes the webservice's
 bare `reporting.View` / `Description` payloads onto the pb replies; the MCP
-adapter (`sdk/go/transport/mcp/attestation_reports.go`) maps them to the four
-`attestation_*` tools and does the same. Consumers that want the wire shape as
-a Go value convert with the CLI's `viewFromProto` pattern (the inverse of the
-daemon's `viewToProto`).
+adapter (`sdk/go/transport/mcp/attestation_reports.go`) maps the methods to the
+`attestation_*` tools.
 
 `StreamDeviceVerdicts` is one call on every transport. gRPC and Unix carry the
 server stream; the REST, QUIC, MCP and embedded connections answer
@@ -244,40 +251,62 @@ server stream; the REST, QUIC, MCP and embedded connections answer
 `PollDeviceVerdicts` with the reply's cursor and hands the verdicts to `Recv`
 in order ([api.md](api.md) §5.5).
 
+### 3.8 `platformctl attestation manifests`
+
+These verbs read and remove the host attestation manifests a node has stored.
+They never build or verify one.
+
+`manifests list` takes three flags:
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--host-id` | string | `""` | only manifests of this host; empty lists every host |
+| `--limit` | uint32 | `0` | maximum number of manifests to return; `0` is the server's default |
+| `--offset` | uint32 | `0` | number of manifests to skip |
+
+```bash
+platformctl attestation manifests list
+platformctl attestation manifests list --host-id host-a --limit 20
+platformctl attestation manifests get m-1
+platformctl attestation manifests delete m-1
+```
+
+```
+ID    HOST     TIMESTAMP              VERSION   SIGNATURE           VMS   CONTAINERS
+m-1   host-a   2026-11-12T10:00:00Z   1         ECDSA-P256-SHA256   2     1
+```
+
+`-o json` prints `{"manifests": [...], "count": n, "total": n}`: `count` is this
+page, `total` is every matching manifest. An empty store prints an informational
+line in table mode.
+
+`manifests get <manifest-id>` prints the id, host, timestamp, version, signature
+algorithm, Merkle root and the number of VM and container attestations. `-o json`
+and `-o yaml` print the whole stored manifest with its proto field names.
+
+`manifests delete <manifest-id>` prints the id and `Deleted: yes`; `-o json`
+prints `{"id": "m-1", "deleted": true}`. It asks for no confirmation.
+
 ---
 
 ## 4. `platformctl container attest <container-id>`
 
-Attest container integrity. This is the whole non-reporting attestation CLI
-surface.
+Reads one container and prints its id, name, image, image digest and state,
+together with a nonce and the PCR indices given. It requests no quote and
+verifies nothing: the output is the container's record, not evidence.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--nonce` | string | generated | Hex-encoded nonce for anti-replay. Generated if not provided. |
-| `--pcrs` | string | all configured | Comma-separated PCR indices to include |
+| `--nonce` | string | `""` | hex-encoded nonce; 32 random bytes when empty |
+| `--pcrs` | string | `""` | comma-separated PCR indices, 0–23 |
 
 ```bash
-# Let the CLI generate the nonce — the normal case.
 platformctl container attest 7f3a9c21b804 --output json
 
-# Supply your own nonce when a remote verifier issued it.
 platformctl container attest 7f3a9c21b804 \
     --nonce 9f86d081884c7d659a2feaa0c55ad015 \
     --pcrs 0,1,7,14
 ```
-
-**Supply `--nonce` only when something else issued it.** The generated nonce is
-fresh per invocation, which is what you want for a local check. Reusing a nonce
-across invocations defeats the replay control the attestation depends on
-(`ErrNonceMismatch`, [engineering.md](engineering.md) §3).
-
-`--pcrs` narrows the quote. Omit it to get the platform's configured
-`attestation.quote-pcrs` set. PCR **14** is the platform's default workload PCR;
-PCR **10** is the kernel IMA log PCR. They are different things — see
-[engineering.md](engineering.md) §8.
-
-Requires a reachable daemon on the selected transport. `--transport embedded`
-runs the services in-process.
 
 ---
 
@@ -289,7 +318,7 @@ but they are what you reach for when an attestation result needs explaining:
 | Verb | Why it matters here |
 |---|---|
 | `platformctl tpm eventlog` | The measured-boot event log behind a host manifest |
-| `platformctl tpm extend` | Extends a PCR — the operation workload measurement performs |
+| `platformctl tpm extend` | Extends a PCR, the operation workload measurement performs |
 | `platformctl tpm seal` / `unseal` | PCR-bound sealing; the same PCR policy attestation checks |
 | `platformctl tpm status` / `info` | Whether the TPM is present and provisioned at all |
 | `platformctl tpm ek` / `srk` / `iak` / `idevid` | The key hierarchy an attestation identity is rooted in |
@@ -305,43 +334,29 @@ measure), then `attestation reports refresh` and read again.
 
 ## 6. What has no CLI
 
-Recorded explicitly so the next agent does not go looking:
-
 | Capability | Reachable via |
 |---|---|
-| Build / verify manifests | REST, gRPC, QUIC, MCP, SDK |
-| Get / verify a quote | REST, gRPC, QUIC, SDK — getting one is over TLS only; the quote is bound to the connection ([api.md](api.md) §5.1a) |
-| Collect host attestation | REST, gRPC, QUIC, SDK — over TLS only; the quote is bound to the connection ([api.md](api.md) §5.1a) |
-| Collect VM attestation | REST, gRPC, QUIC, SDK |
-| Attestation reports (workload) | QUIC, MCP |
-| Attestation policies | QUIC, MCP |
+| Build / verify manifests | REST, gRPC, QUIC, MCP, SDK. The build is refused on every transport ([api.md](api.md) §2) |
+| Get / verify a quote | REST, gRPC, QUIC, MCP, SDK. Getting one is over TLS only; the quote is bound to the connection ([api.md](api.md) §5.1a) |
+| Collect host attestation | REST, gRPC, QUIC, MCP, SDK. Over TLS only; the quote is bound to the connection ([api.md](api.md) §5.1a) |
+| Collect VM or container attestation | [api.md](api.md) §2; refused on every transport |
 | Attestation events | REST |
-
-Device attestation reports, the refresh trigger and the caller policy (#226)
-left this table with #429 (§3). Listing, getting and deleting manifests left
-it with #1686 (§1).
 
 ---
 
-## 7. Parity gap
+## 7. Tests
 
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **This repository defines no
-`CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the requirement is
-unmet repo-wide. Raised as an owner question in the migration report rather than
-marked satisfied. The reporting verbs' behaviour is pinned by the unit suite in
-`pkg/cli/commands/attestation/` (success and failure per verb against a fake SDK
-client, table goldens under `testdata/`, and the never-collected mutation check).
+The unit suite in `pkg/cli/commands/attestation/` covers success and failure per
+verb against a fake SDK client, with table goldens under `testdata/`.
 
-End to end, `test/integration/attestation/` drives the same four operations on
-every transport: the CLI adapter runs these verbs with `--output json` against a
-local context on the daemon's socket, beside REST, gRPC, MCP and Unix
-(`reporting_test.go`). Each adapter maps its transport's spelling of the two
-non-result states onto one typed error — `ErrReportingUnavailable` (gRPC
-`FailedPrecondition`/`Unavailable`, REST 503, the "reporting service is not
-configured" text on MCP and the CLI) and `ErrReportNotCollected` (gRPC
-`NotFound`, REST 404, MCP `-32005` `NotFound`, the never-collected text on the
-CLI) — so the suite asserts states, not wire formats. It checks:
+`test/integration/attestation/` drives the four reporting operations on every
+transport; the CLI adapter runs these verbs with `--output json` against a local
+context on the daemon's socket (`reporting_test.go`). Each adapter maps its
+transport's spelling of the two non-result states onto one typed error:
+`ErrReportingUnavailable` (gRPC `FailedPrecondition`/`Unavailable`, REST 503, the
+"reporting service is not configured" text on MCP and the CLI) and
+`ErrReportNotCollected` (gRPC `NotFound`, REST 404, MCP `-32005`, the
+never-collected text on the CLI). The suite checks:
 
 - `callers` always answers, and never describes a policy with no strategy, no
   trust anchor or an unparseable list as admitting anyone;
@@ -352,5 +367,4 @@ CLI) — so the suite asserts states, not wire formats. It checks:
   `get` of an unknown device is never collected, and `refresh` echoes the
   device, enqueued, with a note and no verdict;
 - every transport describes the same caller policy and the same reporting state
-  (`TestAttestationReporting_TransportsAgree`);
-- QUIC declares the #386 gap (`ErrQUICNoSurface`) for all four.
+  (`TestAttestationReporting_TransportsAgree`).

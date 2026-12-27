@@ -264,7 +264,7 @@ func (m *mockBGPServer) ListPath(ctx context.Context, req *api.ListPathRequest, 
 	// Return mock destinations
 	if len(m.paths) > 0 {
 		dest := &api.Destination{
-			Prefix: "10.0.0.0/24",
+			Prefix: "198.51.100.0/24",
 			Paths:  m.paths,
 		}
 		fn(dest)
@@ -325,7 +325,7 @@ func (m *mockBGPServer) addMockPeer(addr string, asn uint32, state api.PeerState
 		},
 		State: &api.PeerState{
 			SessionState: state,
-			RouterId:     "192.168.1.1",
+			RouterId:     "192.0.2.1",
 			Messages: &api.Messages{
 				Received: &api.Message{Total: 100},
 				Sent:     &api.Message{Total: 50},
@@ -338,7 +338,7 @@ func (m *mockBGPServer) addMockPeer(addr string, asn uint32, state api.PeerState
 			},
 		},
 		Transport: &api.Transport{
-			LocalAddress: "10.0.0.1",
+			LocalAddress: "198.51.100.1",
 		},
 		AfiSafis: []*api.AfiSafi{
 			{
@@ -357,7 +357,7 @@ func (m *mockBGPServer) addMockPeer(addr string, asn uint32, state api.PeerState
 // Test helper functions
 func speakerTestConfig() *BGPConfig {
 	return &BGPConfig{
-		RouterID:        netip.MustParseAddr("10.0.0.1"),
+		RouterID:        netip.MustParseAddr("198.51.100.1"),
 		ASN:             65001,
 		ListenPort:      1179, // Non-privileged port for testing
 		EnabledFamilies: []AddressFamily{AFamilyIPv4Unicast},
@@ -366,7 +366,7 @@ func speakerTestConfig() *BGPConfig {
 
 func testNeighborConfig() *NeighborConfig {
 	return &NeighborConfig{
-		Address:           netip.MustParseAddr("10.0.0.2"),
+		Address:           netip.MustParseAddr("198.51.100.2"),
 		ASN:               65002,
 		Description:       "Test peer",
 		HoldTime:          90,
@@ -388,9 +388,9 @@ func TestSpeaker_OutboundOnlyOpensNoListener(t *testing.T) {
 	ctx := context.Background()
 	mock := newMockBGPServer()
 	config := speakerTestConfig()
-	config.ListenAddresses = []netip.Addr{netip.MustParseAddr("10.0.0.1")}
+	config.ListenAddresses = []netip.Addr{netip.MustParseAddr("198.51.100.1")}
 	config.OutboundOnly = true
-	config.SessionSource = netip.MustParseAddr("10.0.0.1")
+	config.SessionSource = netip.MustParseAddr("198.51.100.1")
 	speaker, err := NewSpeaker(config, speakerTestLogger(), WithBGPServer(mock))
 	require.NoError(t, err)
 	require.NoError(t, speaker.Start(ctx))
@@ -399,7 +399,7 @@ func TestSpeaker_OutboundOnlyOpensNoListener(t *testing.T) {
 	require.Empty(t, mock.global.ListenAddresses)
 
 	require.NoError(t, speaker.AddPeer(ctx, testNeighborConfig()))
-	require.Equal(t, "10.0.0.1", mock.peers["10.0.0.2"].Transport.LocalAddress)
+	require.Equal(t, "198.51.100.1", mock.peers["198.51.100.2"].Transport.LocalAddress)
 
 	info, err := speaker.GetServerInfo(ctx)
 	require.NoError(t, err)
@@ -417,7 +417,7 @@ func TestSpeaker_OutboundOnlyRefusesPassivePeers(t *testing.T) {
 	config.Neighbors = []NeighborConfig{*passive}
 	var refused ErrPassivePeerWithoutListener
 	require.ErrorAs(t, config.Validate(), &refused)
-	require.Equal(t, "10.0.0.2", refused.Peer)
+	require.Equal(t, "198.51.100.2", refused.Peer)
 
 	config = speakerTestConfig()
 	config.OutboundOnly = true
@@ -474,7 +474,7 @@ func TestNewSpeaker(t *testing.T) {
 		{
 			name: "invalid ASN - zero",
 			config: &BGPConfig{
-				RouterID:   netip.MustParseAddr("10.0.0.1"),
+				RouterID:   netip.MustParseAddr("198.51.100.1"),
 				ASN:        0,
 				ListenPort: 179,
 			},
@@ -713,7 +713,7 @@ func TestDeletePeer(t *testing.T) {
 		t.Fatalf("failed to create speaker: %v", err)
 	}
 
-	peerAddr := netip.MustParseAddr("10.0.0.2")
+	peerAddr := netip.MustParseAddr("198.51.100.2")
 
 	// Test delete peer when not started
 	err = speaker.DeletePeer(ctx, peerAddr)
@@ -767,7 +767,7 @@ func TestSpeakerGetPeer(t *testing.T) {
 		t.Fatalf("failed to create speaker: %v", err)
 	}
 
-	peerAddr := netip.MustParseAddr("10.0.0.2")
+	peerAddr := netip.MustParseAddr("198.51.100.2")
 
 	// Test get peer when not started
 	_, err = speaker.GetPeer(ctx, peerAddr)
@@ -800,7 +800,7 @@ func TestSpeakerGetPeer(t *testing.T) {
 	}
 
 	// Add mock peer and test get
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
 
 	info, err := speaker.GetPeer(ctx, peerAddr)
 	if err != nil {
@@ -858,8 +858,8 @@ func TestSpeakerListPeers(t *testing.T) {
 	}
 
 	// Add mock peers
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
-	mock.addMockPeer("10.0.0.3", 65003, api.PeerState_SESSION_STATE_ACTIVE)
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	mock.addMockPeer("198.51.100.3", 65003, api.PeerState_SESSION_STATE_ACTIVE)
 
 	peers, err = speaker.ListPeers(ctx)
 	if err != nil {
@@ -893,8 +893,8 @@ func TestGetPeerState(t *testing.T) {
 		}
 	}()
 
-	peerAddr := netip.MustParseAddr("10.0.0.2")
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	peerAddr := netip.MustParseAddr("198.51.100.2")
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
 
 	state, err := speaker.GetPeerState(ctx, peerAddr)
 	if err != nil {
@@ -918,7 +918,7 @@ func TestResetPeer(t *testing.T) {
 		t.Fatalf("failed to create speaker: %v", err)
 	}
 
-	peerAddr := netip.MustParseAddr("10.0.0.2")
+	peerAddr := netip.MustParseAddr("198.51.100.2")
 
 	// Test reset when not started
 	err = speaker.ResetPeer(ctx, peerAddr, false)
@@ -945,7 +945,7 @@ func TestResetPeer(t *testing.T) {
 	}
 
 	// Add peer and test reset
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
 
 	// Test hard reset
 	err = speaker.ResetPeer(ctx, peerAddr, false)
@@ -972,7 +972,7 @@ func TestSpeakerEnableDisablePeer(t *testing.T) {
 		t.Fatalf("failed to create speaker: %v", err)
 	}
 
-	peerAddr := netip.MustParseAddr("10.0.0.2")
+	peerAddr := netip.MustParseAddr("198.51.100.2")
 
 	// Test when not started
 	err = speaker.EnablePeer(ctx, peerAddr)
@@ -998,7 +998,7 @@ func TestSpeakerEnableDisablePeer(t *testing.T) {
 	}()
 
 	// Add peer
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
 
 	// Test with invalid address
 	err = speaker.EnablePeer(ctx, netip.Addr{})
@@ -1038,8 +1038,8 @@ func TestAddPath(t *testing.T) {
 
 	path := &Path{
 		Family:    AFamilyIPv4Unicast,
-		Prefix:    netip.MustParsePrefix("192.168.1.0/24"),
-		NextHop:   netip.MustParseAddr("10.0.0.1"),
+		Prefix:    netip.MustParsePrefix("192.0.2.0/24"),
+		NextHop:   netip.MustParseAddr("198.51.100.1"),
 		Origin:    OriginIGP,
 		LocalPref: 100,
 	}
@@ -1093,8 +1093,8 @@ func TestDeletePath(t *testing.T) {
 
 	path := &Path{
 		Family:  AFamilyIPv4Unicast,
-		Prefix:  netip.MustParsePrefix("192.168.1.0/24"),
-		NextHop: netip.MustParseAddr("10.0.0.1"),
+		Prefix:  netip.MustParsePrefix("192.0.2.0/24"),
+		NextHop: netip.MustParseAddr("198.51.100.1"),
 	}
 
 	// Test when not started
@@ -1283,8 +1283,8 @@ func TestGetServerInfo(t *testing.T) {
 	}()
 
 	// Add some mock peers
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
-	mock.addMockPeer("10.0.0.3", 65003, api.PeerState_SESSION_STATE_ACTIVE)
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	mock.addMockPeer("198.51.100.3", 65003, api.PeerState_SESSION_STATE_ACTIVE)
 
 	info, err := speaker.GetServerInfo(ctx)
 	if err != nil {
@@ -1337,7 +1337,7 @@ func TestSpeakerCallbacks(t *testing.T) {
 	}
 
 	// Simulate callback invocation
-	speaker.onPeerStateChange(netip.MustParseAddr("10.0.0.1"), PeerStateEstablished)
+	speaker.onPeerStateChange(netip.MustParseAddr("198.51.100.1"), PeerStateEstablished)
 	if !peerStateCallbackCalled {
 		t.Error("peer state callback not invoked")
 	}
@@ -1362,7 +1362,7 @@ func TestNeighborConfigWithAllOptions(t *testing.T) {
 	// peer must be refused whole, and the remaining options are then proven
 	// on the same peer without it.
 	neighborCfg := &NeighborConfig{
-		Address:              netip.MustParseAddr("10.0.0.2"),
+		Address:              netip.MustParseAddr("198.51.100.2"),
 		ASN:                  65002,
 		Description:          "Full config peer",
 		HoldTime:             180,
@@ -1383,7 +1383,7 @@ func TestNeighborConfigWithAllOptions(t *testing.T) {
 	if !md5SessionAuthPermitted() {
 		var refused ErrAuthTypeUnavailableInFIPS
 		require.ErrorAs(t, err, &refused, "a FIPS build must refuse an md5 peer")
-		assert.Equal(t, "10.0.0.2", refused.Peer)
+		assert.Equal(t, "198.51.100.2", refused.Peer)
 		assert.Empty(t, mock.peers, "a refused peer creates no session")
 
 		neighborCfg.AuthType, neighborCfg.AuthKey = AuthTypeNone, ""
@@ -1392,7 +1392,7 @@ func TestNeighborConfigWithAllOptions(t *testing.T) {
 	}
 	require.NoError(t, err)
 
-	peer := mock.peers["10.0.0.2"]
+	peer := mock.peers["198.51.100.2"]
 	require.NotNil(t, peer, "peer not found")
 	assert.Equal(t, "Full config peer", peer.Conf.Description)
 	assert.Equal(t, wantPassword, peer.Conf.AuthPassword)
@@ -1438,8 +1438,8 @@ func TestPathWithCommunities(t *testing.T) {
 
 	path := &Path{
 		Family:      AFamilyIPv4Unicast,
-		Prefix:      netip.MustParsePrefix("192.168.1.0/24"),
-		NextHop:     netip.MustParseAddr("10.0.0.1"),
+		Prefix:      netip.MustParsePrefix("192.0.2.0/24"),
+		NextHop:     netip.MustParseAddr("198.51.100.1"),
 		Origin:      OriginIGP,
 		ASPath:      []uint32{65001, 65002, 65003},
 		LocalPref:   100,
@@ -1496,8 +1496,8 @@ func TestAddPathError(t *testing.T) {
 
 	path := &Path{
 		Family:  AFamilyIPv4Unicast,
-		Prefix:  netip.MustParsePrefix("192.168.1.0/24"),
-		NextHop: netip.MustParseAddr("10.0.0.1"),
+		Prefix:  netip.MustParsePrefix("192.0.2.0/24"),
+		NextHop: netip.MustParseAddr("198.51.100.1"),
 	}
 
 	err = speaker.AddPath(ctx, path)
@@ -1537,8 +1537,8 @@ func TestDeletePathError(t *testing.T) {
 
 	path := &Path{
 		Family:  AFamilyIPv4Unicast,
-		Prefix:  netip.MustParsePrefix("192.168.1.0/24"),
-		NextHop: netip.MustParseAddr("10.0.0.1"),
+		Prefix:  netip.MustParsePrefix("192.0.2.0/24"),
+		NextHop: netip.MustParseAddr("198.51.100.1"),
 	}
 
 	err = speaker.DeletePath(ctx, path)
@@ -1579,14 +1579,14 @@ func TestPeerInfoConversion(t *testing.T) {
 	// Test full peer conversion
 	peer = &api.Peer{
 		Conf: &api.PeerConf{
-			NeighborAddress: "10.0.0.2",
+			NeighborAddress: "198.51.100.2",
 			PeerAsn:         65002,
 			Description:     "Test peer",
 		},
 		State: &api.PeerState{
 			SessionState: api.PeerState_SESSION_STATE_ESTABLISHED,
 			AdminState:   api.PeerState_ADMIN_STATE_UP,
-			RouterId:     "192.168.1.1",
+			RouterId:     "192.0.2.1",
 			Messages: &api.Messages{
 				Received: &api.Message{Total: 100},
 				Sent:     &api.Message{Total: 50},
@@ -1599,7 +1599,7 @@ func TestPeerInfoConversion(t *testing.T) {
 			},
 		},
 		Transport: &api.Transport{
-			LocalAddress: "10.0.0.1",
+			LocalAddress: "198.51.100.1",
 		},
 		AfiSafis: []*api.AfiSafi{
 			{
@@ -1619,7 +1619,7 @@ func TestPeerInfoConversion(t *testing.T) {
 		t.Fatal("expected non-nil peer info")
 	}
 
-	if info.Address != netip.MustParseAddr("10.0.0.2") {
+	if info.Address != netip.MustParseAddr("198.51.100.2") {
 		t.Errorf("unexpected address: %s", info.Address)
 	}
 	if info.ASN != 65002 {
@@ -1637,7 +1637,7 @@ func TestPeerInfoConversion(t *testing.T) {
 	if info.NegotiatedHoldTime != 90 {
 		t.Errorf("unexpected hold time: %d", info.NegotiatedHoldTime)
 	}
-	if info.LocalAddress != netip.MustParseAddr("10.0.0.1") {
+	if info.LocalAddress != netip.MustParseAddr("198.51.100.1") {
 		t.Errorf("unexpected local address: %s", info.LocalAddress)
 	}
 }
@@ -1856,7 +1856,7 @@ func TestPathWithInvalidPrefix(t *testing.T) {
 	path := &Path{
 		Family:  AFamilyIPv4Unicast,
 		Prefix:  netip.Prefix{}, // Invalid prefix
-		NextHop: netip.MustParseAddr("10.0.0.1"),
+		NextHop: netip.MustParseAddr("198.51.100.1"),
 	}
 
 	err = speaker.AddPath(ctx, path)
@@ -1872,10 +1872,10 @@ func TestGracefulRestartConfig(t *testing.T) {
 	logger := speakerTestLogger()
 
 	config := &BGPConfig{
-		RouterID:            netip.MustParseAddr("10.0.0.1"),
+		RouterID:            netip.MustParseAddr("198.51.100.1"),
 		ASN:                 65001,
 		ListenPort:          1179,
-		ListenAddresses:     []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+		ListenAddresses:     []netip.Addr{netip.MustParseAddr("198.51.100.1")},
 		GracefulRestart:     boolPtr(true),
 		GracefulRestartTime: 120,
 		EnabledFamilies:     []AddressFamily{AFamilyIPv4Unicast},
@@ -1938,8 +1938,8 @@ func TestUpdatePeerError(t *testing.T) {
 		}
 	}()
 
-	peerAddr := netip.MustParseAddr("10.0.0.2")
-	mock.addMockPeer("10.0.0.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
+	peerAddr := netip.MustParseAddr("198.51.100.2")
+	mock.addMockPeer("198.51.100.2", 65002, api.PeerState_SESSION_STATE_ESTABLISHED)
 
 	err = speaker.EnablePeer(ctx, peerAddr)
 	if err == nil {
@@ -2009,7 +2009,7 @@ func TestSpeaker_ConcurrentRouteChurn(t *testing.T) {
 	ctx := context.Background()
 	mock := newMockBGPServer()
 	speaker := startConcurrencySpeaker(t, mock)
-	nextHop := netip.MustParseAddr("10.0.0.1")
+	nextHop := netip.MustParseAddr("198.51.100.1")
 
 	errs := runConcurrently(workers, ops, func(worker, op int) error {
 		path := &Path{
@@ -2103,7 +2103,7 @@ func TestSpeaker_ConcurrentAddPathFailuresAreTypedAndRecoverable(t *testing.T) {
 		return speaker.AddPath(ctx, &Path{
 			Family:  AFamilyIPv4Unicast,
 			Prefix:  concurrencyPrefix(172, 16, worker, op),
-			NextHop: netip.MustParseAddr("10.0.0.1"),
+			NextHop: netip.MustParseAddr("198.51.100.1"),
 			Origin:  OriginIGP,
 		})
 	}

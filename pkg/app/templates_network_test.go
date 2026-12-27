@@ -82,7 +82,8 @@ func loadTemplate(t *testing.T, path string) *App {
 // TestShippedTemplates_FollowTheReferenceNetwork loads every platform
 // template and checks it against the reference network (a plan-free template
 // is checked for having no plan instead): the SDN section
-// validates and derives a plan on environment 4 (fabric included), the host
+// validates and derives a plan on example environment 18 over 198.0.0.0/8
+// (RFC 2544 198.18.0.0/16, #2350 row 2; fabric included), the host
 // network validates by role against that plan, the trunk rides br-fabric,
 // and no template carries the retired model (zone trusted, br-int,
 // 172.16.x).
@@ -112,7 +113,8 @@ func TestShippedTemplates_FollowTheReferenceNetwork(t *testing.T) {
 			require.NoError(t, a.SDNConfig.Validate(), "sdn section must validate (zones, plan, fabric)")
 			plan := a.SDNConfig.Plan()
 			require.NotNil(t, plan)
-			assert.Equal(t, uint16(4), plan.Environment().ID, "templates use the reference block 4")
+			assert.Equal(t, uint16(18), plan.Environment().ID, "templates use the example environment 18")
+			assert.Equal(t, "198.0.0.0/8", plan.Environment().Base.String(), "templates number on the 198.0.0.0/8 base (RFC 2544 198.18/16)")
 			require.NotNil(t, a.SDNConfig.OVS)
 			assert.Equal(t, "br-fabric", a.SDNConfig.OVS.Bridge, "the trunk rides br-fabric")
 
@@ -230,7 +232,7 @@ func TestShippedTemplates_JoinWithoutRaftAddressRefused(t *testing.T) {
 	for _, path := range shippedPlatformTemplates(t) {
 		a := loadTemplate(t, path)
 		require.NotNil(t, a.QuicBaaSConfig, "%s: quicbaas section", path)
-		a.QuicBaaSConfig.JoinAddresses = []string{"10.4.6.10:63000"}
+		a.QuicBaaSConfig.JoinAddresses = []string{"198.18.6.10:63000"}
 		a.QuicBaaSConfig.RaftAddress = "127.0.0.1:63000"
 		var target quicbaas.ErrRaftAdvertiseAddress
 		require.ErrorAs(t, a.QuicBaaSConfig.Validate(), &target, path)
@@ -297,6 +299,53 @@ func TestShippedHATemplates_FormOneCluster(t *testing.T) {
 		assert.Equal(t, first.DeploymentID, c.DeploymentID, path)
 		assert.Equal(t, first.RaftTLSCAFile, c.RaftTLSCAFile, path)
 	}
+}
+
+// TestShippedHATemplates_OneClusteredDatastore proves each HA member names
+// one datastore, the clustered one: no member configures a second,
+// standalone store for DNS zones, and none describes itself as a dedicated
+// node without Raft consensus (row ha-raft-template, #2615).
+func TestShippedHATemplates_OneClusteredDatastore(t *testing.T) {
+	for id := 1; id <= 3; id++ {
+		path := filepath.Join(haTemplateRoot, fmt.Sprintf("cp%d", id), "control-plane.yaml")
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		// loadTemplate may fill DNSConfig.QuicBaaS from defaults, so the
+		// "absent from the file" check reads the raw keys.
+		v := viper.New()
+		v.SetConfigType("yaml")
+		require.NoError(t, v.ReadConfig(bytes.NewReader(raw)), path)
+		if v.IsSet("dns.quicbaas") {
+			a := loadTemplate(t, path)
+			top, dnsStore := a.QuicBaaSConfig, a.DNSConfig.QuicBaaS
+			require.NotNil(t, top, "%s: quicbaas section", path)
+			require.NotNil(t, dnsStore, path)
+			assert.True(t, dnsStore.IsClustered(), "%s: dns.quicbaas is a standalone store", path)
+			assert.Equal(t, top.NodeID, dnsStore.NodeID, path)
+			assert.Equal(t, top.DeploymentID, dnsStore.DeploymentID, path)
+			assert.Equal(t, top.JoinAddresses, dnsStore.JoinAddresses, path)
+		}
+
+		header := leadingCommentBlock(string(raw))
+		assert.NotContains(t, header, "DEPLOYMENT PROFILE: dedicated", path)
+		assert.NotContains(t, header, "no Raft consensus", path)
+	}
+}
+
+// leadingCommentBlock returns the comment lines at the top of a YAML file,
+// up to the first line that is neither a comment nor blank.
+func leadingCommentBlock(src string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(src, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			break
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // TestShippedClusterExamples_ServersForwardToTheirInternalDNS pins the

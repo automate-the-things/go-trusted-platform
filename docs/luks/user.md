@@ -1,17 +1,14 @@
 # LUKS Key-Slot Management — User Guide
 
-> **Status: NORMATIVE** · Scope: managing who and what can open a host's LUKS2 volume · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Scope: managing who and what can open a host's LUKS2 volume · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ---
 
 ## Before you start
 
-- **The verbs below do not work yet.** `platformctl luks` validates its input
-  and reaches platformd over the active transport, but platformd has no LUKS
-  backend wired, so every verb ends with a *backend not configured* or *root
-  required* error. The tasks show the intended use. [cli.md](cli.md) §1 has the
-  details.
+- platformd must run as root for a verb that changes a keyslot; otherwise it
+  refuses with a *root required* error. [cli.md](cli.md) §1 has the details.
 - Run as root, on the host that holds the volume. The CLI checks root and
   auto-detects the device on the host it runs on.
 - Pass `--device /dev/<device>` explicitly unless the volume is on one of the
@@ -32,7 +29,8 @@ platformctl luks info       --device /dev/<device> -o json
 ```
 
 `list-slots` reports each slot's type: `passphrase`, `fido2`, `tpm` or
-`recovery`.
+`recovery`. A recovery key you add with `enroll-recovery` is listed as
+`passphrase`, so note its slot number when you create it.
 
 ---
 
@@ -56,9 +54,9 @@ platformctl luks enroll-fido2 --device /dev/<device> \
     --existing-passphrase '<existing>' --credential-id '<base64url-id>' --require-uv
 ```
 
-`--require-pin` is refused, and no keyslot is written, until the SDK ships a
-PIN-capable fido2 handler (SDK seam #584): today the slot would be guarded by a
-touch alone. Use `--require-uv` for user verification.
+`--require-pin` is refused and no keyslot is written: PIN entry is not
+supported, and the slot would be guarded by a touch alone. Use `--require-uv`
+for user verification.
 
 ---
 
@@ -66,8 +64,13 @@ touch alone. Use `--require-uv` for user verification.
 
 ```
 platformctl luks enroll-tpm --device /dev/<device> \
-    --existing-passphrase '<existing>' --pcrs 7,9 --handle 0x81000003
+    --existing-passphrase '<existing>' --pcrs 7,9
 ```
+
+The slot opens only while the chosen PCRs have the values they had at
+enrollment. Without `--pcrs` the TPM opens the slot whatever was booted.
+`--handle` selects the existing TPM key to seal under; leave it out to use
+`0x81000001`.
 
 Choose PCRs that change only when you want unlock to stop working; after a
 firmware or boot-chain change that moves them, the TPM slot no longer opens the
@@ -79,12 +82,17 @@ volume and another slot must be used.
 
 ```
 platformctl luks enroll-recovery --device /dev/<device> \
-    --existing-passphrase '<existing>' --output ./recovery.key
+    --existing-passphrase '<existing>' --key-file ./recovery.key
 ```
 
-The key is written to `./recovery.key` with mode `0600` **and also printed to
-the terminal**. Move the file offline and clear the terminal scroll-back. The
-platform keeps no copy.
+The key is written to `./recovery.key` **and also printed to the terminal**.
+Name a file that does not exist yet: a new file gets mode `0600`, an existing
+one keeps its own mode. Move the file offline and clear the terminal
+scroll-back. The platform keeps no copy.
+
+Note the slot number the command prints. If it fails with `failed to write
+recovery key`, the slot exists but its key is lost: find the extra slot with
+`list-slots`, remove it and run the command again.
 
 ---
 
@@ -97,23 +105,20 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
     --old-passphrase '<old>' --new-passphrase '<new>'
 ```
 
+On a host in FIPS mode this is refused for a slot whose key derivation is not
+approved (Argon2). Add a new passphrase with `enroll-passphrase` and remove the
+old slot.
+
 ---
 
 ## Retire a slot
 
 ```
 platformctl luks test-unlock --device /dev/<device> --slot 3
-platformctl luks remove-key  --device /dev/<device> --slot 3
+platformctl luks remove-key  --device /dev/<device> --slot 3 --confirm
 ```
 
 `remove-key` wipes the slot and cannot be undone. Make sure another slot you
-can use still exists first. `test-unlock` confirms only that the slot exists;
-it does not prove a credential opens it. Every transport, MCP included, gives
-that same answer.
-
----
-
-## Moving from `platformctl fido2`
-
-The old LUKS verbs under `platformctl fido2` are gone; [cli.md](cli.md) §2 maps
-each one to its `platformctl luks` replacement.
+can use still exists first; the last usable slot of a volume cannot be removed.
+`test-unlock` confirms only that the slot exists; it does not prove a
+credential opens it. Every transport, MCP included, gives that same answer.

@@ -58,6 +58,12 @@ type Config struct {
 	// PolicyExtractor extracts policy from certificates
 	PolicyExtractor PolicyExtractor
 
+	// Decider makes the port admission decision on the evidence engine
+	// (#2612). Required: NewEngine refuses a nil one. It is handed to the
+	// default extractor, to an X509PolicyExtractor and to the
+	// ZoneFlowManager when they have none of their own.
+	Decider PortDecider
+
 	// CertificateValidator validates certificates
 	CertificateValidator CertificateValidator
 
@@ -125,9 +131,18 @@ func NewEngine(config Config) (*Engine, error) {
 		return nil, &MessageError{Msg: "flow controller is required"}
 	}
 
+	if config.Decider == nil {
+		return nil, &WrappedError{Msg: "port decider is required", Err: ErrPortDeciderRequired}
+	}
+
 	// Use defaults if not provided
 	if config.PolicyExtractor == nil {
-		config.PolicyExtractor = NewX509PolicyExtractor()
+		config.PolicyExtractor = NewX509PolicyExtractor(WithPolicyExtractorDecider(config.Decider))
+	} else if x, ok := config.PolicyExtractor.(*X509PolicyExtractor); ok {
+		x.setDecider(config.Decider)
+	}
+	if config.ZoneFlowManager != nil && config.ZoneFlowManager.portDecider() == nil {
+		config.ZoneFlowManager.SetPortDecider(config.Decider)
 	}
 
 	logger := config.Logger

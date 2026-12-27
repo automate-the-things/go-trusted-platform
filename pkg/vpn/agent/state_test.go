@@ -29,7 +29,7 @@ func testState() *State {
 	return &State{
 		Gateway: "gw.example:4433",
 		Lease: gwvpn.LeaseWire{
-			ID: "l-1", DeviceID: "laptop-1", TenantID: "acme", Address: "10.8.0.2/32",
+			ID: "l-1", DeviceID: "laptop-1", TenantID: "acme", Address: "192.0.2.2/32",
 			DataPlane: gwvpn.DataPlaneMASQUE, ExpiresAtUnix: 1760328800, RenewAtUnix: 1760325200,
 		},
 		Session:     Session{Interface: "vpn0"},

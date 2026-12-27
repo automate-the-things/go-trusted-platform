@@ -16,6 +16,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -31,6 +32,15 @@ type PortDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only, which is enough
+	// in-process because NewQuicBaaSStateManager builds the only production
+	// instance and every SDN cluster write goes through it; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // PortDAOOption is a functional option for configuring PortDAO.
@@ -90,6 +100,9 @@ func (d *PortDAO) Create(ctx context.Context, port *PortState) error {
 	defer cancel()
 
 	entityID := port.EntityID()
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Check if port already exists
 	existing, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
@@ -178,6 +191,9 @@ func (d *PortDAO) Update(
 
 	entityID := hashString(portID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
 	if err != nil {
@@ -236,6 +252,9 @@ func (d *PortDAO) Delete(ctx context.Context, portID string, expectedVersion uin
 	defer cancel()
 
 	entityID := hashString(portID)
+
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
 
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)

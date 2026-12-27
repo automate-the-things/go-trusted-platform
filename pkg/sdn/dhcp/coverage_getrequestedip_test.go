@@ -40,15 +40,15 @@ func TestIPAMPlugin_GetRequestedIP_PureIPv6Ciaddr(t *testing.T) {
 	err := allocator.CreatePool(ctx, &ipam.Pool{
 		ID:                   poolID,
 		Name:                 "test-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.1.0/24"),
-		Gateway:              netip.MustParseAddr("192.168.1.1"),
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
 		DefaultLeaseDuration: 24 * time.Hour,
 	})
 	require.NoError(t, err)
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -79,7 +79,7 @@ func TestIPAMPlugin_GetRequestedIP_PureIPv6Ciaddr(t *testing.T) {
 		requestReq.ClientIPAddr = pureIPv6
 
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		// The request will be NAK'd because the IPv6 address isn't in the pool
 		// but this exercises the To16 path in getRequestedIP
@@ -105,7 +105,7 @@ func TestIPAMPlugin_GetRequestedIP_PureIPv6Ciaddr(t *testing.T) {
 		requestReq.ClientIPAddr = ipv6Loopback
 
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		// The request will be NAK'd but exercises the To16 path
 		result, stop := handler(requestReq, requestResp)
@@ -130,7 +130,7 @@ func TestIPAMPlugin_GetRequestedIP_PureIPv6Ciaddr(t *testing.T) {
 		requestReq.ClientIPAddr = linkLocal
 
 		requestResp, _ := dhcpv4.NewReplyFromRequest(requestReq)
-		requestResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		requestResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		result, stop := handler(requestReq, requestResp)
 		require.NotNil(t, result)
@@ -150,15 +150,15 @@ func TestIPAMPlugin_HandleRelease_RemoveError(t *testing.T) {
 	err := allocator.CreatePool(ctx, &ipam.Pool{
 		ID:                   poolID,
 		Name:                 "test-pool",
-		CIDR:                 netip.MustParsePrefix("192.168.1.0/24"),
-		Gateway:              netip.MustParseAddr("192.168.1.1"),
+		CIDR:                 netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:              netip.MustParseAddr("192.0.2.1"),
 		DefaultLeaseDuration: 24 * time.Hour,
 	})
 	require.NoError(t, err)
 
 	opts := DHCPOptions{
 		SubnetMask: net.CIDRMask(24, 32),
-		Router:     netip.MustParseAddr("192.168.1.1"),
+		Router:     netip.MustParseAddr("192.0.2.1"),
 		LeaseTime:  time.Hour,
 	}
 
@@ -178,7 +178,7 @@ func TestIPAMPlugin_HandleRelease_RemoveError(t *testing.T) {
 			dhcpv4.WithMessageType(dhcpv4.MessageTypeDiscover),
 		)
 		discoverResp, _ := dhcpv4.NewReplyFromRequest(discoverReq)
-		discoverResp.ServerIPAddr = net.ParseIP("192.168.1.1")
+		discoverResp.ServerIPAddr = net.ParseIP("192.0.2.1")
 
 		offerResult, _ := handler(discoverReq, discoverResp)
 		require.NotNil(t, offerResult)

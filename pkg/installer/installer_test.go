@@ -23,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/nbd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
@@ -762,8 +761,8 @@ func TestHostUKICmdlineParamsDropsTheNBDServer(t *testing.T) {
 	live := strings.Join([]string{
 		"BOOT_IMAGE=/vmlinuz-lts",
 		"platform_debug_sink=192.0.2.10:514",
-		disklessroot.ParamBootModel + "=" + nbd.BootModel,
-		nbd.ParamServer + "=192.0.2.66:10809",
+		disklessroot.ParamBootModel + "=" + disklessroot.BootModelNBD,
+		"platform_nbd_server=192.0.2.66:10809",
 	}, " ")
 
 	assert.Equal(t, []string{"platform_debug=1", "platform_debug_sink=192.0.2.10:514"}, hostUKICmdlineParams(live, true),

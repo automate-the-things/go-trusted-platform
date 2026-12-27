@@ -21,7 +21,7 @@ import (
 // TestRMCPSession is a test-only wrapper exposing a minimal view over
 // the unexported rmcpSession so external test packages (e.g.
 // pkg/bmc_test, which has to live outside package bmc to break the
-// import cycle with test/integration/bmc/rmcpsim) can exercise
+// import cycle with pkg/bmc/rmcpsim) can exercise
 // handshake internals.
 type TestRMCPSession struct {
 	inner *rmcpSession

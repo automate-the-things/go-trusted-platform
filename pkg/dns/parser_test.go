@@ -28,8 +28,8 @@ func TestParseQueriedRecord_ARecord(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
-				{Name: "mail", Value: "192.168.1.2", TTL: 7200},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
+				{Name: "mail", Value: "192.0.2.2", TTL: 7200},
 			},
 		},
 	}
@@ -41,7 +41,7 @@ func TestParseQueriedRecord_ARecord(t *testing.T) {
 	aRecord := rrs[0].(*dns.A)
 	assert.Equal(t, "www.example.com.", aRecord.Hdr.Name)
 	assert.Equal(t, uint32(3600), aRecord.Hdr.Ttl)
-	assert.True(t, aRecord.A.Equal(net.ParseIP("192.168.1.1")))
+	assert.True(t, aRecord.A.Equal(net.ParseIP("192.0.2.1")))
 }
 
 // TestParseQueriedRecord_ARecord_ApexQuery tests A record lookup at zone apex.
@@ -50,8 +50,8 @@ func TestParseQueriedRecord_ARecord_ApexQuery(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "@", Value: "192.168.1.1", TTL: 3600},
-				{Name: "www", Value: "192.168.1.2", TTL: 3600},
+				{Name: "@", Value: "192.0.2.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.2", TTL: 3600},
 			},
 		},
 	}
@@ -62,7 +62,7 @@ func TestParseQueriedRecord_ARecord_ApexQuery(t *testing.T) {
 
 	aRecord := rrs[0].(*dns.A)
 	assert.Equal(t, "example.com.", aRecord.Hdr.Name)
-	assert.True(t, aRecord.A.Equal(net.ParseIP("192.168.1.1")))
+	assert.True(t, aRecord.A.Equal(net.ParseIP("192.0.2.1")))
 }
 
 func TestParseQueriedRecord_AAAARecord(t *testing.T) {
@@ -377,7 +377,7 @@ func TestParseQueriedRecord_NoMatchingRecords(t *testing.T) {
 		Name: "example.com.",
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.1", TTL: 3600},
+				{Name: "www", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}
@@ -954,7 +954,7 @@ func TestValidateQuery(t *testing.T) {
 		},
 		{
 			name:    "IPv4 address",
-			query:   "192.168.1.1",
+			query:   "192.0.2.1",
 			wantErr: true,
 			errMsg:  "IP address",
 		},
@@ -1021,7 +1021,7 @@ func TestIsIPAddress(t *testing.T) {
 	}{
 		{
 			name:  "Valid IPv4",
-			query: "192.168.1.1",
+			query: "192.0.2.1",
 			want:  true,
 		},
 		{
@@ -1046,7 +1046,7 @@ func TestIsIPAddress(t *testing.T) {
 		},
 		{
 			name:  "Not an IP - partial IPv4",
-			query: "192.168.1",
+			query: "192.0.2",
 			want:  false,
 		},
 	}

@@ -13,14 +13,16 @@
 
 package app
 
+// The build stamps, set with -ldflags -X by the Makefile. Each is a function
+// of the commit alone (reproducible-builds): BuildDate is the commit's time in
+// UTC (RFC 3339), GitTag the commit's tag or, untagged, the commit. No stamp
+// names the build user or the checkout's branch.
 var (
 	Name,
 	Repository,
 	Package,
 	Version,
 	BuildDate,
-	BuildUser,
-	GitBranch,
 	GitTag,
 	GitHash,
 	Image string
@@ -31,11 +33,9 @@ type AppVersion struct {
 	Repository string `json:"repository"`
 	Package    string `json:"package"`
 	Version    string `json:"version"`
-	GitBranch  string `json:"gitBranch"`
 	GitTag     string `json:"gitTag"`
 	GitHash    string `json:"gitHash"`
 	BuildDate  string `json:"buildDate"`
-	BuildUser  string `json:"buildUser"`
 }
 
 func GetVersion() *AppVersion {
@@ -44,9 +44,7 @@ func GetVersion() *AppVersion {
 		Repository: Repository,
 		Package:    Package,
 		Version:    Version,
-		GitBranch:  GitBranch,
 		GitTag:     GitTag,
 		GitHash:    GitHash,
-		BuildDate:  BuildDate,
-		BuildUser:  BuildUser}
+		BuildDate:  BuildDate}
 }

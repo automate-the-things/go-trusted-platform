@@ -566,19 +566,18 @@ func (r *OverlayRESTAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 	}
 
 	var result struct {
-		ID             string  `json:"id"`
-		NodeID         string  `json:"node_id"`
-		Modes          uint32  `json:"modes"`
-		Tier           string  `json:"tier"`
-		Reputation     float64 `json:"reputation"`
-		UptimeSeconds  uint64  `json:"uptime_seconds"`
-		Healthy        bool    `json:"healthy"`
-		StartedAt      string  `json:"started_at"`
-		IPv6Pool       string  `json:"ipv6_pool"`
-		IPv4Pool       string  `json:"ipv4_pool"`
-		BGPEnabled     bool    `json:"bgp_enabled"`
-		EVPNEnabled    bool    `json:"evpn_enabled"`
-		TransitEnabled bool    `json:"transit_enabled"`
+		ID             string `json:"id"`
+		NodeID         string `json:"node_id"`
+		Modes          uint32 `json:"modes"`
+		Tier           string `json:"tier"`
+		UptimeSeconds  uint64 `json:"uptime_seconds"`
+		Healthy        bool   `json:"healthy"`
+		StartedAt      string `json:"started_at"`
+		IPv6Pool       string `json:"ipv6_pool"`
+		IPv4Pool       string `json:"ipv4_pool"`
+		BGPEnabled     bool   `json:"bgp_enabled"`
+		EVPNEnabled    bool   `json:"evpn_enabled"`
+		TransitEnabled bool   `json:"transit_enabled"`
 	}
 
 	if err := json.Unmarshal(respBody, &result); err != nil {
@@ -602,9 +601,6 @@ func (r *OverlayRESTAdapter) GatewayStatus(ctx context.Context) (*GatewayStatusR
 		Modes:          modes,
 		Tier:           result.Tier,
 		Healthy:        result.Healthy,
-		Reputation:     result.Reputation,
-		Age:            time.Duration(result.UptimeSeconds) * time.Second,
-		UptimePct:      100.0, // REST API doesn't return this directly
 		IPv6Pool:       result.IPv6Pool,
 		IPv4Pool:       result.IPv4Pool,
 		BGPEnabled:     result.BGPEnabled,

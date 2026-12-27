@@ -297,7 +297,9 @@ message GatewayStatus {
   string node_id = 2;
   uint32 modes = 3; // Bitmask of GatewayModeEnum
   string tier = 4;  // backbone, datacenter, coordinator
-  double reputation = 5;
+  // 5 was a self-reported reputation score, removed by p2p-legacy-removal.
+  reserved 5;
+  reserved "reputation";
   uint64 uptime_seconds = 6;
   bool healthy = 7;
   google.protobuf.Timestamp started_at = 8;

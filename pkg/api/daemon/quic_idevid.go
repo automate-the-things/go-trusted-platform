@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/tpmlock"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
+	"google.golang.org/grpc/codes"
 )
 
 // =============================================================================
@@ -355,6 +356,14 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 		return h.mapTPM2Error(err)
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := h.tpm2Service.EKCertificate()
+	if err != nil {
+		h.logger.Error(err, "failed to read EK certificate")
+		return h.mapTPM2Error(err)
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := h.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -363,14 +372,14 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := h.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := h.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		h.logger.Error(err, "failed to create IDevID")
 		return h.mapTPM2Error(err)
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(idevidAttrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(idevidAttrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -378,7 +387,7 @@ func (h *QUICServiceHandler) handleIDevIDGenerate(ctx context.Context, req *quic
 
 	resp := &IDevIDGenerateResponse{
 		Handle:    uint32(idevidAttrs.TPMAttributes.Handle),
-		Algorithm: normalizeKeyAlgorithm(genReq.Algorithm),
+		Algorithm: devicePublicKeyAlgorithm(idevidAttrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -415,7 +424,7 @@ func (h *QUICServiceHandler) handleIDevIDInfo(ctx context.Context, req *quicwire
 		}
 	}
 
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -424,7 +433,7 @@ func (h *QUICServiceHandler) handleIDevIDInfo(ctx context.Context, req *quicwire
 	resp := &IDevIDInfoResponse{
 		Exists:    true,
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: "ECDSA-P256", // Default, could be determined from attrs
+		Algorithm: devicePublicKeyAlgorithm(attrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -713,6 +722,12 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 		}
 	}
 
+	// A held IAK is refused before the TPM is asked to create another, as
+	// the gRPC path does (idevid_grpc_service.go GenerateIAK).
+	if _, heldErr := h.tpm2Service.IAKAttributes(); heldErr == nil {
+		return h.errorResponse(quicwire.StatusAlreadyExists, errors.New("IAK already exists"))
+	}
+
 	// Get EK attributes
 	ekAttrs, err := h.tpm2Service.EKAttributes()
 	if err != nil {
@@ -727,7 +742,7 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 		return h.mapTPM2Error(err)
 	}
 
-	pubKeyPEM, err := encodePublicKeyPEM(iakAttrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(iakAttrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -735,7 +750,7 @@ func (h *QUICServiceHandler) handleIAKGenerate(ctx context.Context, req *quicwir
 
 	resp := &IAKGenerateResponse{
 		Handle:    uint32(iakAttrs.TPMAttributes.Handle),
-		Algorithm: normalizeKeyAlgorithm(genReq.Algorithm),
+		Algorithm: devicePublicKeyAlgorithm(iakAttrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -772,7 +787,7 @@ func (h *QUICServiceHandler) handleIAKInfo(ctx context.Context, req *quicwire.Re
 		}
 	}
 
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err != nil {
 		h.logger.Error(err, "failed to encode public key")
 		return h.errorResponse(quicwire.StatusInternalError, ErrQUICEncodingFailed{Cause: err})
@@ -781,7 +796,7 @@ func (h *QUICServiceHandler) handleIAKInfo(ctx context.Context, req *quicwire.Re
 	resp := &IAKInfoResponse{
 		Exists:    true,
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: "ECDSA-P256",
+		Algorithm: devicePublicKeyAlgorithm(attrs),
 		PublicKey: pubKeyPEM,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -1044,6 +1059,12 @@ func (h *QUICServiceHandler) mapTPM2Error(err error) *quicwire.Response {
 
 	errMsg := err.Error()
 
+	// A typed TPM response code decides the status before any message
+	// text, the same mapping the gRPC service uses.
+	if code, ok := tpm2ResponseCodeStatus(err); ok {
+		return h.errorResponse(quicStatusForTPM2Code(code), ErrQUICOperationFailed{Op: "tpm2", Cause: err})
+	}
+
 	// Check for not found errors
 	if containsIDevIDErrorPattern(errMsg, "not found", "does not exist") {
 		return h.errorResponse(quicwire.StatusNotFound, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
@@ -1066,6 +1087,25 @@ func (h *QUICServiceHandler) mapTPM2Error(err error) *quicwire.Response {
 
 	// Default to internal error
 	return h.errorResponse(quicwire.StatusInternalError, ErrQUICOperationFailed{Op: "tpm2", Cause: err})
+}
+
+// quicStatusForTPM2Code turns a code from tpm2ResponseCodeStatus into the
+// QUIC wire status carrying the same meaning.
+func quicStatusForTPM2Code(code codes.Code) byte {
+	switch code {
+	case codes.AlreadyExists:
+		return quicwire.StatusAlreadyExists
+	case codes.FailedPrecondition:
+		return quicwire.StatusFailedPrecondition
+	case codes.PermissionDenied:
+		return quicwire.StatusPermissionDenied
+	case codes.Unavailable:
+		return quicwire.StatusUnavailable
+	case codes.ResourceExhausted:
+		return quicwire.StatusResourceExhausted
+	default:
+		return quicwire.StatusInternalError
+	}
 }
 
 // containsIDevIDErrorPattern checks if the error message contains any of the patterns.
@@ -1103,11 +1143,4 @@ func certToQUIC(cert *x509.Certificate) *IDevIDCertificateQUIC {
 		Fingerprint:  hex.EncodeToString(fingerprint[:]),
 		PEM:          string(certPEM),
 	}
-}
-
-// encodePublicKeyPEM encodes a TPM public key to PEM format.
-func encodePublicKeyPEM(pub interface{}) (string, error) {
-	// For TPMTPublic, we need to extract the actual public key
-	// This is a simplified version - in practice you'd use the TPM library's conversion
-	return "", nil // Placeholder - actual implementation depends on TPM public key type
 }

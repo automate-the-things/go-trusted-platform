@@ -129,6 +129,20 @@ func (e ErrInvalidArgsType) Error() string {
 	return fmt.Sprintf("unexpected request message type for gRPC method %s", e.Method)
 }
 
+// errUnknownDaemonService indicates a GetServiceStatus request names a
+// ServiceType the daemon has no service name for (UNSPECIFIED included),
+// so the request is refused before it is sent. It is unexported: the
+// adapter hands it back as a codes.InvalidArgument status naming the type,
+// so a caller never receives this type.
+type errUnknownDaemonService struct {
+	Service string
+}
+
+// Error implements the error interface.
+func (e errUnknownDaemonService) Error() string {
+	return fmt.Sprintf("unknown daemon service: %s", e.Service)
+}
+
 // ErrDurationClearNotSupported is returned when an IPAM pool update asks to
 // set a duration to zero over QUIC. The QUIC update keeps a zero duration,
 // so a clear cannot be expressed; send -1 to keep the value instead.

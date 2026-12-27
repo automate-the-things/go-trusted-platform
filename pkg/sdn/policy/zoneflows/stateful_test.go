@@ -30,8 +30,8 @@ func statefulTestConfig(defaultPolicy string) (MatrixRuleConfig, map[zone.Zone]u
 		Matrix: zone.CompileMatrix(zones),
 		Zones:  zones,
 		NetworksByZone: map[zone.Zone]NetworkSummary{
-			zone.ZoneControlPlane: {VLAN: 100, Subnet: "10.0.100.0/24"},
-			zone.ZoneBackup:       {VLAN: 200, Subnet: "10.0.200.0/24"},
+			zone.ZoneControlPlane: {VLAN: 100, Subnet: "192.0.2.0/24"},
+			zone.ZoneBackup:       {VLAN: 200, Subnet: "198.51.100.0/24"},
 		},
 		DefaultPolicy: defaultPolicy,
 	}
@@ -65,8 +65,8 @@ func TestCompileStatefulMatrixRules_Golden(t *testing.T) {
 		{Table: 21, Priority: 300, Match: "ct_state=+rel+trk,dl_vlan=100", Actions: "goto_table:30"},
 
 		// control-plane → control-plane (intra-zone allowed) and control-plane → backup (allowed).
-		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=10.0.100.0/24", Actions: "ct(commit,zone=11),goto_table:30"},
-		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=10.0.200.0/24", Actions: "ct(commit,zone=11),goto_table:30"},
+		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=192.0.2.0/24", Actions: "ct(commit,zone=11),goto_table:30"},
+		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=198.51.100.0/24", Actions: "ct(commit,zone=11),goto_table:30"},
 
 		// backup (VLAN 200, ct zone 22): gate + scaffolding.
 		{Table: 20, Priority: 100, Match: "dl_vlan=200,dl_type=0x0800", Actions: "ct(table=21,zone=22)"},
@@ -81,8 +81,8 @@ func TestCompileStatefulMatrixRules_Golden(t *testing.T) {
 		{Table: 21, Priority: 300, Match: "ct_state=+rel+trk,dl_vlan=200", Actions: "goto_table:30"},
 
 		// backup → control-plane (denied) and backup → backup (intra-zone allowed).
-		{Table: 21, Priority: 200, Match: "ct_state=+new+trk,dl_vlan=200,dl_type=0x0800,nw_dst=10.0.100.0/24", Actions: "drop"},
-		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=200,dl_type=0x0800,nw_dst=10.0.200.0/24", Actions: "ct(commit,zone=22),goto_table:30"},
+		{Table: 21, Priority: 200, Match: "ct_state=+new+trk,dl_vlan=200,dl_type=0x0800,nw_dst=192.0.2.0/24", Actions: "drop"},
+		{Table: 21, Priority: 100, Match: "ct_state=+new+trk,dl_vlan=200,dl_type=0x0800,nw_dst=198.51.100.0/24", Actions: "ct(commit,zone=22),goto_table:30"},
 
 		// Verdict table miss: DefaultPolicy deny.
 		{Table: 21, Priority: 0, Match: "", Actions: "drop"},
@@ -118,7 +118,7 @@ func TestCompileStatefulMatrixRules_SkipsUnbackedZones(t *testing.T) {
 
 	// A zone with a network but no allocated ct zone is skipped too.
 	cfg.Zones = append(cfg.Zones, zone.ZoneConfig{Name: zone.ZoneStorage})
-	cfg.NetworksByZone[zone.ZoneStorage] = NetworkSummary{VLAN: 300, Subnet: "10.0.300.0/24"}
+	cfg.NetworksByZone[zone.ZoneStorage] = NetworkSummary{VLAN: 300, Subnet: "203.0.113.0/24"}
 
 	got := CompileStatefulMatrixRules(cfg, ctZones)
 
@@ -132,7 +132,7 @@ func TestCompileStatefulMatrixRules_SkipsUnbackedZones(t *testing.T) {
 	// control-plane → storage is denied by the matrix (no AllowTo path).
 	found := false
 	for _, rule := range got {
-		if rule.Match == "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=10.0.300.0/24" && rule.Actions == "drop" {
+		if rule.Match == "ct_state=+new+trk,dl_vlan=100,dl_type=0x0800,nw_dst=203.0.113.0/24" && rule.Actions == "drop" {
 			found = true
 		}
 	}

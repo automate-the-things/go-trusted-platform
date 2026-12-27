@@ -497,7 +497,7 @@ func TestCompileMatrixRules_TFTPService(t *testing.T) {
 	matrix := zone.CompileMatrix(zones)
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 	}
 
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
@@ -527,7 +527,7 @@ func TestCompileMatrixRules_ZeroVLAN_SkipsFromZone(t *testing.T) {
 	matrix := zone.CompileMatrix(zones)
 	// Provide a summary for control-plane but set VLAN=0 — this must be skipped.
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
-		zone.ZoneControlPlane: {VLAN: 0, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 0, Subnet: "198.51.100.0/24"},
 		zone.ZoneBackup:       {VLAN: 1000, Subnet: "203.0.113.0/24"},
 	}
 
@@ -561,7 +561,7 @@ func TestCompileMatrixRules_AllowedWithServices_DNS(t *testing.T) {
 	matrix := zone.CompileMatrix(zones)
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 	}
 
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
@@ -599,7 +599,7 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 	}
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 	}
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 		Matrix:         zone.CompileMatrix(zones),
@@ -608,7 +608,7 @@ func TestCompileMatrixRules_ServiceScopedPairDeniesOtherTraffic(t *testing.T) {
 	})
 
 	const deny = 200
-	dst := "nw_dst=10.4.6.0/24"
+	dst := "nw_dst=203.0.113.0/24"
 	var permits, drops int
 	for _, f := range flows {
 		fields := strings.Split(f.Match, ",")
@@ -654,7 +654,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 	}
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 	}
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 		Matrix:         zone.CompileMatrix(zones),
@@ -662,7 +662,7 @@ func TestCompileMatrixRules_UnmappedServicePairKeepsAllowance(t *testing.T) {
 		NetworksByZone: nets,
 	})
 
-	dst := "nw_dst=10.4.6.0/24"
+	dst := "nw_dst=203.0.113.0/24"
 	var dnsPermits int
 	for _, f := range flows {
 		fields := strings.Split(f.Match, ",")
@@ -692,7 +692,7 @@ func TestCompileMatrixRules_AllMappedServicePairKeepsDestinationDeny(t *testing.
 	}
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24", Subnet6: "2001:db8:6::/64"},
 	}
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
 		Matrix:         zone.CompileMatrix(zones),
@@ -701,7 +701,7 @@ func TestCompileMatrixRules_AllMappedServicePairKeepsDestinationDeny(t *testing.
 	})
 
 	const deny = 200
-	dst4 := "nw_dst=10.4.6.0/24"
+	dst4 := "nw_dst=203.0.113.0/24"
 	dst6 := "ipv6_dst=2001:db8:6::/64"
 	var drops4, drops6 int
 	for _, f := range flows {
@@ -745,7 +745,7 @@ func TestCompileMatrixRules_AllowedWithServices_ACME(t *testing.T) {
 	matrix := zone.CompileMatrix(zones)
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 	}
 
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
@@ -780,7 +780,7 @@ func TestCompileMatrixRules_AllowedWithServices_DHCP(t *testing.T) {
 	matrix := zone.CompileMatrix(zones)
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
 		zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24"},
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 	}
 
 	flows := zoneflows.CompileMatrixRules(zoneflows.MatrixRuleConfig{
@@ -810,7 +810,7 @@ func TestCompileMatrixRules_EmptySubnet_SkipsToZone(t *testing.T) {
 	}
 	matrix := zone.CompileMatrix(zones)
 	nets := map[zone.Zone]zoneflows.NetworkSummary{
-		zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24"},
+		zone.ZoneControlPlane: {VLAN: 200, Subnet: "203.0.113.0/24"},
 		// backup is present but has no subnet — must be skipped as destination.
 		zone.ZoneBackup: {VLAN: 1000, Subnet: ""},
 	}

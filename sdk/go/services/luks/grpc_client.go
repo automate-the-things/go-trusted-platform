@@ -203,8 +203,9 @@ func (c *GRPCClient) RemoveKey(ctx context.Context, req *RemoveKeyRequest) (*Rem
 		req = &RemoveKeyRequest{}
 	}
 	resp, err := c.rpc.RemoveKey(ctx, &platformv1.LUKSRemoveKeyRequest{
-		Device: req.Device,
-		Slot:   req.Slot,
+		Device:  req.Device,
+		Slot:    req.Slot,
+		Confirm: req.Confirm,
 	})
 	if err != nil {
 		return nil, &ErrRemoveKeyFailed{Cause: err}

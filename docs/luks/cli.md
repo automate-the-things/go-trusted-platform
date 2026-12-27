@@ -1,20 +1,17 @@
 # LUKS Key-Slot Management — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl luks` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: `platformctl luks` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of the cobra declarations in `pkg/cli/commands/luks/*.go` on 2026-10-11.
 
 ---
 
 ## 1. Read this before anything else
 
-**Every `platformctl luks` verb fails today.** Each verb runs its local checks
-(root, flags, device detection) and then calls the daemon through
-`platform.Client.LUKS()` on the selected transport. The server side is
-registered on every transport but is not connected to a backend
-([engineering.md](engineering.md) §6), so it refuses each call. This page
-documents the verbs as declared, so the contract is fixed before the backend
-wiring lands.
+Each verb runs its local checks (root, flags, device detection) and then
+calls the daemon through `platform.Client.LUKS()` on the selected transport.
+platformd answers from the go-luks2 backend its startup wires
+([engineering.md](engineering.md) §6); when platformd itself does not run as
+root, a verb that changes a keyslot is refused with *root required*.
 
 ---
 
@@ -34,17 +31,7 @@ platformctl luks
     change-passphrase  Replace the passphrase on a slot
 ```
 
-### Migration from `platformctl fido2`
-
-The LUKS-specific `fido2` verbs were removed with no compatibility shim:
-
-| Old command | New command |
-|---|---|
-| `platformctl fido2 enroll` | `platformctl luks enroll-fido2` |
-| `platformctl fido2 list` | `platformctl luks list-slots` |
-| `platformctl fido2 remove` | `platformctl luks remove-key` |
-| `platformctl fido2 test` | `platformctl luks test-unlock` |
-| `platformctl fido2 info` (LUKS view) | `platformctl luks info` |
+The CLI enrolls four kinds of keyslot: passphrase, FIDO2, TPM and recovery key.
 
 ### Global flags
 
@@ -53,9 +40,8 @@ The `platformctl` persistent flags apply: `--config`/`-c`, `--context`,
 `--no-color`. See [`docs/kms/cli.md`](../kms/cli.md) §2 for their defaults
 and environment variables.
 
-**`enroll-recovery` declares its own `--output`** (the recovery-key file),
-which shadows the global `--output` for that verb: neither `-o` nor
-`--output` can select the output format of `enroll-recovery`.
+**`enroll-recovery` writes the recovery key to `--key-file`**; the global
+`--output`/`-o` selects its output format like every other verb.
 
 ### Local versus remote
 
@@ -87,8 +73,8 @@ verb exits with
 
 ## 4. Verbs
 
-All flags are optional to cobra; required values are enforced in the run
-function, in the order listed. Every verb checks root first.
+All flags are optional to cobra; the run function enforces the required values.
+Every verb checks root first, then its flags, then resolves the device (§3).
 
 ### `luks status`
 
@@ -110,7 +96,11 @@ platformctl luks status --device /dev/<device>
 | `--device` | string | auto-detect | no |
 
 Output: `device`, `slots[]` of `slot`, `type` (`passphrase`, `fido2`, `tpm`,
-`recovery`), `key_size`, `priority`.
+`recovery`), `key_size` (bytes), `priority`.
+
+A slot added by `enroll-recovery` is listed as `passphrase`: the enrollment
+writes no token that marks it as a recovery slot. Note the slot number that
+`enroll-recovery` prints.
 
 ```
 platformctl luks list-slots --device /dev/<device>
@@ -122,8 +112,9 @@ platformctl luks list-slots --device /dev/<device>
 |---|---|---|---|
 | `--device` | string | auto-detect | no |
 
-Output: `device`, `uuid`, `label`, `version`, `cipher`, `key_size`,
-`sector_size`, `slots[]`, `metadata_json` (the raw LUKS2 JSON area).
+Output: `device`, `uuid`, `label`, `version`, `cipher`, `key_size` (the
+volume key, in bits), `sector_size`, `slots[]`, `metadata_json` (the parsed
+LUKS2 header metadata, as JSON).
 
 ```
 platformctl luks info --device /dev/<device> -o json
@@ -157,8 +148,9 @@ platformctl luks enroll-passphrase --device /dev/<device> \
 Output: `slot`, `token_id`.
 
 `--require-pin` is refused by the daemon (`ErrLUKSFIDO2PINUnsupported`, an
-invalid-request error) and nothing is written, until the SDK ships a
-PIN-capable fido2 handler (SDK seam #584). Use `--require-uv`.
+invalid-request error) and nothing is written: the SDK's FIDO2 handler has no
+PIN support. Use `--require-uv`. `--credential-id` accepts hex, base64 or
+base64url.
 
 ```
 platformctl luks enroll-fido2 --device /dev/<device> \
@@ -172,13 +164,18 @@ platformctl luks enroll-fido2 --device /dev/<device> \
 | `--device` | string | auto-detect | no |
 | `--existing-passphrase` | string | | yes |
 | `--pcrs` | int32 list, comma-separated | none | no |
-| `--handle` | string, persistent handle such as `0x81000003` | | no |
+| `--handle` | string, hex persistent handle | empty: the daemon uses `0x81000001` | no |
+
+`--handle` names the existing TPM key the new secret is sealed under (the
+sealing parent), not a place to store it. `--pcrs` binds the slot to the values
+these PCRs of the SHA-256 bank have at enrollment; without it the slot is not
+bound to any PCR, and the TPM opens it whatever was booted.
 
 Output: `slot`, `token_id`.
 
 ```
 platformctl luks enroll-tpm --device /dev/<device> \
-    --existing-passphrase '<existing>' --pcrs 7,9 --handle 0x81000003
+    --existing-passphrase '<existing>' --pcrs 7,9 --handle 0x81000001
 ```
 
 ### `luks enroll-recovery`
@@ -187,32 +184,40 @@ platformctl luks enroll-tpm --device /dev/<device> \
 |---|---|---|---|
 | `--device` | string | auto-detect | no |
 | `--existing-passphrase` | string | | yes |
-| `--output` | string, file path | | yes |
+| `--key-file` | string, file path | | yes |
 
-When the response carries a key, the CLI writes it to `--output` with mode
-`0600` and then prints the response — **including `recovery_key`** — to
-standard output.
+When the response carries a key, the CLI writes it to `--key-file` and then
+prints the response — **including `recovery_key`** — to standard output. A file
+the CLI creates has mode `0600`; an existing file is overwritten and keeps its
+own mode, so name a file that does not exist.
+
+The keyslot is already enrolled when the file is written. If the write fails,
+the command ends with `ErrRecoveryKeyWrite` and does not print the key: remove
+that keyslot and enroll again.
 
 Output: `slot`, `recovery_key`.
 
 ```
 platformctl luks enroll-recovery --device /dev/<device> \
-    --existing-passphrase '<existing>' --output ./recovery.key
+    --existing-passphrase '<existing>' --key-file ./recovery.key
 ```
 
 ### `luks remove-key`
 
-Destructive: the keyslot is wiped.
+Destructive: the keyslot is wiped. Without `--confirm` the CLI refuses with
+`ErrConfirmRequired` and sends no request. The last usable keyslot of a volume
+cannot be removed.
 
 | Flag | Type | Default | Required |
 |---|---|---|---|
 | `--device` | string | auto-detect | no |
 | `--slot` | int32, `0`–`31` | `-1` (unset) | yes |
+| `--confirm` | bool | `false` | yes |
 
 Output: `removed`.
 
 ```
-platformctl luks remove-key --device /dev/<device> --slot 3
+platformctl luks remove-key --device /dev/<device> --slot 3 --confirm
 ```
 
 ### `luks test-unlock`
@@ -238,7 +243,9 @@ platformctl luks test-unlock --device /dev/<device> --slot 3
 | `--old-passphrase` | string | | yes |
 | `--new-passphrase` | string | | yes |
 
-Output: `changed`.
+Output: `changed`. The slot keeps its number and its KDF type. On a host in
+FIPS mode the change is refused when that KDF is not approved
+([engineering.md](engineering.md) §2.4).
 
 ```
 platformctl luks change-passphrase --device /dev/<device> --slot 0 \
@@ -251,14 +258,15 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 |---|---|
 | `ErrRootRequired` | `luks: this command must be run as root` |
 | `ErrDeviceAutoDetectFailed` | `luks: could not auto-detect LUKS device; please specify with --device` |
-| `ErrExistingPassphraseRequired` | `--existing-passphrase` missing |
-| `ErrNewPassphraseRequired` | `--new-passphrase` missing |
-| `ErrOldPassphraseRequired` | `--old-passphrase` missing |
-| `ErrCredentialIDRequired` | `--credential-id` missing |
-| `ErrOutputPathRequired` | `luks: --output is required for enroll-recovery` |
-| `ErrSlotRequired` | `luks: --slot is required` |
+| `ErrExistingPassphraseRequired` | `luks: --existing-passphrase is required` |
+| `ErrNewPassphraseRequired` | `luks: --new-passphrase is required` |
+| `ErrOldPassphraseRequired` | `luks: --old-passphrase is required` |
+| `ErrCredentialIDRequired` | `luks: --credential-id is required` |
+| `ErrOutputPathRequired` | `luks: --key-file is required for enroll-recovery` |
+| `ErrSlotRequired` | `luks: --slot is required` (missing or negative) |
 | `ErrInvalidSlot` | `luks: invalid --slot <n> (must be 0-31)` |
-| `ErrRecoveryKeyWrite` | the recovery-key file could not be written |
+| `ErrConfirmRequired` | `luks: remove-key is destructive; pass --confirm to proceed` |
+| `ErrRecoveryKeyWrite` | `luks: failed to write recovery key to <path>: <cause>` |
 
 ---
 

@@ -1,0 +1,239 @@
+# The integration Go build cache (#2896). ci.yml's integration-image job
+# builds the integration-legs stage, whose warm run compiles platformd,
+# platformctl, gatewayd and every suite's test binaries; on a fresh runner
+# that compile was about 17 of the job's minutes on every merge_group run,
+# because the stage's BuildKit cache mount dies with each run's own builder.
+# That job restores this workflow's cache and passes it to the build as the
+# itgocache context (Makefile IT_GOCACHE_CONTEXT), so a run compiles only the
+# packages its tree changed.
+#
+# On a push to main this workflow builds the same stage with the same
+# `make docker-build-it`, seeded from the previous entry, copies the image's
+# /gocache (the warm run keeps only the entries this tree used) and saves it
+# under refs/heads/main. GitHub scopes a cache to the ref that saved it: an
+# entry a merge_group run saved would be read by no other run, while every
+# pull request and merge_group ref reads main's. After the save, the older
+# entries of the same prefix on main are deleted, so one entry holds the
+# repository's cache space.
+#
+# The build's modules stage reads its modules from main's module cache image
+# on ghcr.io, served on loopback (#3321), so a run fetches a module over the
+# WAN only when its go.sum is newer than that image.
+#
+# Not a required check and not in CI Gate's needs: a failed or cancelled run
+# leaves the previous entry, and a run that restores nothing builds cold, as
+# before. GitHub-hosted only (ruling 862: a pool host fetches and stores no
+# cache over the WAN).
+name: Integration Go build cache
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Only the newest main tree matters; a newer push supersedes an older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  save:
+    name: Save the integration Go build cache
+    runs-on: ubuntu-latest
+    if: ${{ github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' }}
+    # A cold build was 37 minutes with the image export (#2896); 60 leaves margin.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write          # gh cache delete: the superseded entries
+      packages: write         # #2896 round 2: the base layer cache on ghcr.io
+    env:
+      BUILDX_BUILDER: go-trusted-platform-gocache-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # The key ci.yml's integration-image job restores by prefix: the Go
+      # version (scripts/tool-pins.sh GO_IMAGE), go.sum, and this run's id.
+      - name: Key the integration Go build cache
+        id: key
+        run: |
+          go_image=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          go_version=${go_image#golang:}
+          go_version=${go_version%%-*}
+          dir="$RUNNER_TEMP/it-gocache"
+          rm -rf "$dir" && mkdir -p "$dir"
+          {
+            echo "prefix=it-gocache-$RUNNER_OS-$go_version-"
+            echo "dir=$dir"
+          } >> "$GITHUB_OUTPUT"
+
+      # The previous entry seeds this build, so a push compiles only what it
+      # changed.
+      - name: Restore the previous integration Go build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.key.outputs.dir }}
+          key: ${{ steps.key.outputs.prefix }}${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.key.outputs.prefix }}${{ hashFiles('go.sum') }}-
+            ${{ steps.key.outputs.prefix }}
+
+      # The package keys and the image name integration-image reads, so this
+      # build is the one that job runs (ci-standard.md §9).
+      - name: Read the package indexes
+        run: |
+          base=$(sed -n 's/^GO_IMAGE=//p' scripts/tool-pins.sh)
+          echo "APK_INDEX_SUM=$(APK_BASE_IMAGES="$base" scripts/apk-index-sum.sh)" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$(scripts/apt-refresh-key.sh)" >> "$GITHUB_ENV"
+
+      - name: Name the integration image
+        run: echo "IT_IMAGE=$(make -s it-image)" >> "$GITHUB_ENV"
+
+      - name: Prepare the BuildKit builder
+        run: |
+          docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --driver-opt default-load=true --driver-opt network=host >/dev/null
+          docker buildx inspect --bootstrap "$BUILDX_BUILDER" >/dev/null
+
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+          for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
+          done
+
+      # #3321: the modules stage downloads every module go.sum names. Nothing
+      # on a hosted runner set GO_BUILD_PROXY, so on every run whose base
+      # layer cache missed (a new tool pin, Dockerfile or package key) the
+      # stage fetched the whole module graph from proxy.golang.org over the
+      # WAN, and one HTTP/2 stream reset failed main (run 49884607759). Main's
+      # module cache image for this go.sum (`make -s modcache-image`, which
+      # toolchain-image.yml publishes to ghcr.io) holds those modules: its
+      # cache/download tree, which has a module proxy's layout, is copied out
+      # here and served on loopback by the build step. A miss (a go.sum this
+      # push changed, before toolchain-image.yml publishes it) or a failed
+      # copy leaves no seed, and the stage fetches from the public proxy.
+      - name: Seed the module downloads from main's module cache image
+        id: mods
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dir="$RUNNER_TEMP/it-gomod"
+          rm -rf "$dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          if ! scripts/ci-image-cache.sh pull modcache; then
+            echo "::notice title=integration module seed::ghcr.io holds no module cache image for this go.sum; the modules stage fetches from proxy.golang.org"
+            exit 0
+          fi
+          tag=$(make -s modcache-image)
+          if cid=$(docker create --pull never "$tag" true) &&
+            docker cp "$cid:/gomodcache/cache/download" "$dir"; then
+            echo "module seed: $(du -sh "$dir" | cut -f1) from $tag"
+          else
+            rm -rf "$dir"
+            echo "::warning title=integration module seed::the module cache could not be copied out of $tag; the modules stage fetches from proxy.golang.org"
+          fi
+          [ -z "${cid:-}" ] || docker rm "$cid" >/dev/null
+          docker rmi "$tag" >/dev/null
+
+      # The build, then the image's /gocache out of it. The seed and the
+      # builder go first: the runner's disk holds the image and the export,
+      # not three copies of the cache.
+      # #2896 round 2: the same build exports the layers before the
+      # integration stage's `COPY .` to ghcr.io, keyed on `make -s
+      # it-base-tag` (scripts/ci-it-base-cache.sh), when ghcr.io lacks that
+      # key: ci.yml's integration-image job imports them, so a new input set
+      # there rebuilds only the COPY and warm stages. LOCAL (go-trusted-
+      # platform, #3154): a new tree with the same inputs rebuilds nothing,
+      # as the image tag hashes the inputs alone and main's image is pulled
+      # from ghcr.io. Only this push to main writes
+      # the key; pull request and merge_group runs read it. mode=max keeps the
+      # build-only stages (tools, modules) too.
+      # #3321: the module seed reaches the modules stage as the goproxy
+      # secret (GO_BUILD_PROXY, the Makefile's), a loopback proxy first and
+      # `|` so any error falls through to the public proxy, as ci.yml's pool
+      # jobs reach their LAN proxy. The builder shares the runner's network
+      # (network=host). No layer cache key includes a secret, so the layers
+      # this build exports to ghcr.io are the ones ci.yml's build asks for.
+      - name: Build the integration-legs stage and export its Go build cache
+        env:
+          dir: ${{ steps.key.outputs.dir }}
+          mods: ${{ steps.mods.outputs.dir }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          seeded=$(du -sh "$dir" | cut -f1)
+          echo "seed: $seeded"
+          bp=''
+          if [ -n "$(ls -A "$mods" 2>/dev/null)" ]; then
+            modproxy=http://127.0.0.1:38321
+            python3 -m http.server --bind 127.0.0.1 --directory "$mods" 38321 >/dev/null 2>&1 &
+            modproxy_pid=$!
+            trap 'kill "$modproxy_pid" 2>/dev/null || true' EXIT
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fs -o /dev/null --max-time 2 "$modproxy/"; then
+                bp="GO_BUILD_PROXY=$modproxy|https://proxy.golang.org"
+                break
+              fi
+              sleep 1
+            done
+            if [ -n "$bp" ]; then echo "modules: seeded from $modproxy"; else echo "::warning title=integration module seed::the loopback module proxy did not answer; the modules stage fetches from proxy.golang.org"; fi
+          fi
+          base_cfg="$RUNNER_TEMP/it-base-docker"
+          scripts/ci-it-base-cache.sh config "$base_cfg"
+          base_ref=$(scripts/ci-it-base-cache.sh ref)
+          cache_to=''
+          if DOCKER_CONFIG=$base_cfg scripts/ci-it-base-cache.sh present; then
+            echo "base layer cache: ghcr.io holds $base_ref"
+          else
+            echo "base layer cache: exporting $base_ref"
+            # ignore-error: a refused export never costs the Go build cache
+            # save below; the check after the build reports it.
+            cache_to="type=registry,ref=$base_ref,mode=max,ignore-error=true"
+          fi
+          start=$(date +%s)
+          DOCKER_CONFIG=$base_cfg make docker-build-it ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE" BUILDX_CLIENT_LOAD=1 IT_GOCACHE_CONTEXT="$dir" IT_CACHE_FROM="type=registry,ref=$base_ref" IT_CACHE_TO="$cache_to"
+          if [ -n "$cache_to" ] && ! DOCKER_CONFIG=$base_cfg scripts/ci-it-base-cache.sh present; then
+            echo "::warning title=integration base layer cache::the export of $base_ref did not reach ghcr.io; ci.yml builds those layers until a push to main exports them"
+          fi
+          rm -rf "$base_cfg"
+          if [ -n "${modproxy_pid:-}" ]; then kill "$modproxy_pid" 2>/dev/null || true; fi
+          rm -rf "$mods"
+          echo "::notice title=integration Go build cache::build $(( ($(date +%s) - start) / 60 )) min from a $seeded seed"
+          rm -rf "$dir" && mkdir -p "$dir"
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null
+          docker run --rm --pull never --network none --entrypoint tar "$IT_IMAGE" -C /gocache -cf - . | tar -xf - -C "$dir"
+          docker rmi "$IT_IMAGE" >/dev/null
+          test -f "$dir/README"
+          echo "exported: $(du -sh "$dir" | cut -f1)"
+          df -h / | sed 's/^/disk: /'
+
+      - name: Save the integration Go build cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.key.outputs.dir }}
+          key: ${{ steps.key.outputs.prefix }}${{ hashFiles('go.sum') }}-${{ github.run_id }}
+
+      # The entry just saved replaces every older one of the prefix on main.
+      - name: Delete the superseded entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ${{ steps.key.outputs.prefix }}
+          KEEP: ${{ steps.key.outputs.prefix }}${{ hashFiles('go.sum') }}-${{ github.run_id }}
+        run: |
+          set -o pipefail
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$PREFIX" --limit 100 --json id,key --jq '.[] | select(.key != env.KEEP) | .id' |
+            while read -r id; do
+              gh cache delete --repo "$GITHUB_REPOSITORY" "$id"
+            done
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/it-gocache" "$RUNNER_TEMP/it-base-docker" "$RUNNER_TEMP/it-gomod"
+          docker buildx rm "$BUILDX_BUILDER" >/dev/null 2>&1 || true

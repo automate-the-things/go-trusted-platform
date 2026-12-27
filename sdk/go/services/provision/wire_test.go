@@ -175,7 +175,7 @@ const sessionFixtureJSON = `{
 			"control-plane": {
 				"vlan": 200,
 				"auth_method": "802.1x",
-				"static_ip": "10.0.0.2",
+				"static_ip": "192.0.2.2",
 				"dhcp": false
 			}
 		},
@@ -184,7 +184,7 @@ const sessionFixtureJSON = `{
 			"inline": {"listen": ":8443"}
 		},
 		"match_rules": {"mac_prefix": "aa:bb:cc"},
-		"bmc": {"address": "10.4.6.103", "port": 443, "protocol": "redfish"}
+		"bmc": {"address": "198.18.6.103", "port": 443, "protocol": "redfish"}
 	}
 }`
 
@@ -308,7 +308,7 @@ func assertSessionFixture(t *testing.T, s *platformv1.ProvisioningSession) {
 	if networks["control-plane"].GetAuthMethod() != platformv1.AuthMethod_AUTH_METHOD_802_1X {
 		t.Errorf("trusted auth_method = %v", networks["control-plane"].GetAuthMethod())
 	}
-	if networks["control-plane"].GetStaticIp() != "10.0.0.2" {
+	if networks["control-plane"].GetStaticIp() != "192.0.2.2" {
 		t.Errorf("trusted static_ip = %q", networks["control-plane"].GetStaticIp())
 	}
 
@@ -330,7 +330,7 @@ func assertSessionFixture(t *testing.T, s *platformv1.ProvisioningSession) {
 	if profile.GetMatchRules().GetMacPrefix() != "aa:bb:cc" {
 		t.Errorf("match_rules.mac_prefix = %q", profile.GetMatchRules().GetMacPrefix())
 	}
-	if profile.GetBmc().GetAddress() != "10.4.6.103" {
+	if profile.GetBmc().GetAddress() != "198.18.6.103" {
 		t.Errorf("bmc.address = %q", profile.GetBmc().GetAddress())
 	}
 	if profile.GetBmc().GetProtocol() != "redfish" {

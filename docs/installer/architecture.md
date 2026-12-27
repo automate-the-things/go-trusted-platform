@@ -1,6 +1,6 @@
 # Installer — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/installer/`, `pkg/initrd/`, `pkg/iso/`, `pkg/qemu/`, `cmd/platform-initrd` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Scope: `pkg/installer/`, `pkg/initrd/`, `pkg/iso/`, `pkg/qemu/`, `cmd/platform-initrd` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -35,14 +35,17 @@ Two facts make this hard, and both of them shape every decision below.
   EFI System Partition at `/boot/efi/tpm2/installer.luks`. **The TPM is not
   sealed to in this phase.** The only TPM operation the installer performs is a
   `TPM2_Clear` to remove stale hierarchy state from a previous install, and it
-  skips that on a `diskless-nbd` node, whose TPM holds the IDevID its export
-  attaches with.
-- **Phase B — first production boot** (`pkg/firstboot`, running inside
-  `platform-initrd` under the production UKI). Opens the carrier, provisions the
-  TPM, seals the LUKS key against **live** production PCRs, unlocks the root,
-  copies platform state onto the root filesystem, applies the recovery-key
-  strategy, and then **securely wipes the carrier** — random overwrite, TRIM,
-  unlink.
+  skips that on a `diskless-nbd` node, whose TPM
+  holds the IDevID the node enrols with before the attach.
+- **Phase B — first production boot**, under the production UKI.
+  `platform-initrd` opens the carrier and unlocks the root with the key inside
+  it. After `switch_root` the `tpm-firstboot-seal` service runs
+  `platformctl firstboot` (`pkg/firstboot`), which provisions the TPM, seals the
+  LUKS key against **live** production PCRs, copies platform state onto the root
+  filesystem and applies the recovery-key strategy. It leaves the carrier in
+  place: `platform-initrd` **securely wipes it** — random overwrite, TRIM,
+  unlink — on the first later boot that unlocks the root from the TPM, which is
+  the proof that the seal works (`pkg/boot/commands/sealconfirm.go`).
 - **Phase C — platformd first run** (`pkg/app`). Consumes a tmpfs handoff and,
   under `recovery-key-strategy: escrow`, moves the recovery passphrase into the
   tenant secret store.
@@ -79,50 +82,54 @@ locally generated key are **never** anchors on the diskless path, so blanking
 `key-uri` cannot swap in a media-staged signer. With no anchor at all — no
 efivarfs, an empty `db`, and no reachable KMS — the install fails closed.
 
-**Remaining gap: netboot trust on first use.** A node in Secure Boot setup mode
-has nothing of the platform's in `db` yet, so its only anchor is the KMS
-certificate. That fetch is authenticated by the CA bundle inside the installer
-image, and on a netboot first install that image itself arrived over the
-network before any platform key was enrolled — the firmware did not verify it
-against a platform anchor. The first install of a fresh node therefore trusts
-whatever the network delivered; every boot after `db` enrolment is anchored in
-the firmware. Closing the gap needs the platform DB certificate enrolled before
-the first netboot (factory provisioning, or HTTPS boot with a pre-enrolled TLS
-CA). At boot `platform-initrd`
+A node in Secure Boot setup mode has nothing of the platform's in `db` yet, so
+its only anchor is the KMS certificate. Enrol the platform DB certificate
+before the first netboot, so that the firmware anchors the first install as it
+does every boot after it.
+
+At boot `platform-initrd`
 fetches the squashfs root and dm-verity hash tree into RAM, verifies before
 mount under the pinned parameters, then overlays the read-only root with tmpfs
 at `/sysroot`. This path does not unlock local LUKS root storage; mutable state
 lives in platform services after `switch_root`.
 
-**Diskless over NBD (`boot_model: diskless-nbd`, #689).** A second diskless
+**Diskless over NBD (`boot_model: diskless-nbd`).** A second diskless
 model, separate from `diskless` and leaving it unchanged: the node has no local
 disk, and its root is a **persistent, per-device block device** that the boot
 server exports over NBD on the provisioning segment (VLAN 405, `192.0.2.0/24`,
 pure L2 with no gateway — [sdn configuration](../sdn/configuration.md)). The root
-is NBD + LUKS + TPM (#685): the node LUKS2-encrypts its export
+is NBD + LUKS + TPM: the node LUKS2-encrypts its export
 and seals the key to its own TPM, so the boot server stores ciphertext only.
-The root is never NFS. The export is reached only over TLS 1.3 after
-`NBD_OPT_STARTTLS`, and the node authenticates with its IDevID certificate,
-which chains to the platform anchor. The server picks the export from that
-verified identity and from nothing the client names. The server side is built
+The root is never NFS. The node attaches the export as plain kernel NBD inside
+the SDN overlay: the WireGuard tunnel (in the kernel, its keys and peers from
+the device configuration obtained through enroll-01) protects it on the wire,
+and the node dials the NBD server's overlay address only once the tunnel is
+up. The attach runs in a fixed order: provisioning network, enroll-01, device
+configuration, overlay, NBD (`initrd.AttachNBDOverlay`,
+`pkg/initrd/nbd_overlay.go`); a failed step stops it, and no later step runs.
+A FIPS build offers no WireGuard (`pkg/sdn/tunnel`), so its
+`AttachNBDOverlay` refuses with `ErrNBDOverlayUnavailable`
+(`pkg/initrd/nbd_overlay_fips.go`) rather than attach NBD outside a tunnel.
+The server side still serves TLS inside NBD on the provisioning segment
 ([bootstrap architecture](../bootstrap/architecture.md#nbd-export-server-diskless-nbd)).
-The node side is partly built; the attach is **Planned**:
+The node side is partly built:
 
 - **Built:** `bootstrap.yaml` accepts `boot_model: diskless-nbd` on a
   Raspberry Pi, and the bootstrap server puts `platform_boot_model=diskless-nbd`
   on that node's installer command line. The installer accepts that value only
   with exactly one well-formed `platform_nbd_server`; any other unknown model is
   still refused as its first step, before it clears the TPM or touches a disk.
-- **Built:** the node's half of the negotiation, `nbd.Attach`: STARTTLS
-  first, TLS 1.3 with the IDevID as the client certificate, `NBD_OPT_GO`, and a
-  refusal is final ([installer engineering](engineering.md)). Nothing calls it
-  yet.
+- **Built:** the overlay attach, `initrd.AttachNBDOverlay`, one function
+  over five small interfaces, one per step (`NBDProvisioningNetwork`,
+  `NBDIdentityEnroller`, `NBDDeviceConfigSource`, `NBDOverlayTunnel`,
+  `NBDAttacher`). The WireGuard keys and peers come only from the device
+  configuration; a step's failure is an `NBDOverlayStepError` naming the step
+  ([installer engineering](engineering.md#the-overlay-attach)).
 - **Built:** the bootstrap server puts `platform_nbd_server`, the export
   server's address on the provisioning segment, on that node's installer
   command line. The node reads the address only from the signed UKI
-  `.cmdline` (`nbd.ServerFromCmdline`), and builds its client configuration
-  from it, the platform anchor and its IDevID (`nbd.NewClientConfig`). The
-  installer reads the address; nothing calls `nbd.NewClientConfig` yet.
+  `.cmdline` (`nbd.ServerFromCmdline`). The attach does not use the bootstrap
+  package's TLS client (`nbd.Attach`, `nbd.NewClientConfig`).
 - **Built:** the installer target `nbd`. A `diskless-nbd` install runs Phase A
   against `/dev/nbd0` instead of the configured disk, with the same partition,
   LUKS2 and LVM steps a disk install uses. It refuses, before the TPM clear or
@@ -135,8 +142,8 @@ The node side is partly built; the attach is **Planned**:
   as GPT, whatever the profile's local-disk table, because the boot server
   reads it. The live environment's `autoinstall.sh` targets `/dev/nbd0` on this
   model and scans no local disk, and the install leaves the TPM alone: a
-  TPM2_Clear would evict the IDevID key the export attaches with.
-- **Built:** the installer enrols, then attaches (#883 Q2). Every node except
+  TPM2_Clear would evict the IDevID key the node enrols with before the attach.
+- **Built:** the installer enrols, then attaches. Every node except
   the first enrols the same way on every architecture and boot model: ACME
   `enroll-01` or `endorse-01` through the go-quicbaas SDK client that
   `platformd` runs on a disk node's first boot. There is no second path. A
@@ -157,19 +164,27 @@ The node side is partly built; the attach is **Planned**:
   is attached; the image's CA bundle lives on the root filesystem, which for
   this model is the export. The IDevID is the one its enrollment put in its
   TPM.
-- **Planned:** `platform-initrd` attaches the export before the unlock chain
-  runs, then unlocks it like a local LUKS root. The live environment needs the
-  same attach before `platformctl install system` runs, from the same code,
-  after the node enrols; the installer reads the attachment and never makes
-  it. Until then the installer refuses the install, before anything destructive
+- **Built:** `platform-initrd` runs the overlay attach on
+  `platform_boot_model=diskless-nbd` before the unlock chain, then unlocks the
+  export like a local LUKS root. The installer runs the same
+  `initrd.AttachNBDOverlay` inside `Install` before it takes the export
+  (`installer.WithNBDOverlaySteps`), with its own enrollment client as the
+  enroll step, so the node enrols once; nothing touches the TPM or a disk
+  unless every step succeeded and the export is on `/dev/nbd0`. Without the
+  steps the installer only enrols and requires the export already attached
   ([installer engineering](engineering.md#attaching-before-the-install)).
+- **Open:** the steps are not yet wired in `platformctl install system`
+  (`pkg/cli/commands/install/system.go`), and neither the enrollment
+  client nor the device configuration source's control-plane URL, trust roots
+  and IDevID key is sourced at boot: `platform-initrd`'s enroll-01 step
+  refuses, so the attach stops before the overlay. The CLI wiring waits on the same source.
 
 ## 3. Rejected alternatives
 
 | Alternative | Why it was rejected |
 |---|---|
 | **Seal the LUKS key to the TPM during installation** | The installer measures a different boot chain than the installed system. Every sealed blob would fail `TPM2_Unseal` with a policy error on the first production boot. This is the single constraint the two-phase design exists to satisfy. |
-| **Write the LUKS key as a plain file on the ESP for one boot** | An earlier revision did exactly this. A FAT32 ESP on an SSD leaves copies in spare blocks that wear-levelling never overwrites, so `rm` does not remove the key — it removes the directory entry. The key now lives only inside a LUKS2 container whose header is destroyed on wipe, so the residue is high-entropy ciphertext with no header to decrypt it. |
+| **Write the LUKS key as a plain file on the ESP for one boot** | A FAT32 ESP on an SSD leaves copies in spare blocks that wear-levelling never overwrites, so `rm` does not remove the key — it removes the directory entry. The key lives only inside a LUKS2 container whose header is destroyed on wipe, so the residue is high-entropy ciphertext with no header to decrypt it. |
 | **Give the installer container a secret password** | It could not be one. The machine has to open it unattended, before any TPM policy exists, so any password must be derivable on the node — which makes it not a secret. The container's job is **forensic protection, not access control**, and the password is the exported constant `installer.InstallerPassword` (`"forensic-protection-only"`) precisely so nobody mistakes it for a security control. |
 | **Keep the recovery passphrase forever, unconditionally** | A permanently-valid passphrase slot defeats the TPM binding for anyone who can reach the header. |
 | **Destroy the recovery passphrase always** | A node whose TPM state becomes unusable — firmware update, board swap, hierarchy auth drift — is then unrecoverable. The default is `escrow`: the slot survives and the passphrase moves into the tenant secret store, where it is subject to an ACL. `destroy` remains available for kiosk and unattended fleets. |
@@ -177,7 +192,7 @@ The node side is partly built; the attach is **Planned**:
 | **Skip the software `TPM2_Clear` and always use UEFI PPI** | PPI requires a reboot and, on some firmware, an operator at the BIOS screen. The software clear is tried first; PPI escalation is opt-in via `force-clear-via-ppi` and loop-guarded by an ESP marker so a firmware that ignores the request cannot produce a reboot loop. |
 | **A single "unlock" function with an if/else ladder** | The failure modes are unrelated to each other — a stopped daemon, a stale PCR set, a missing security key, a user at a prompt. Unlock is a **priority-ordered chain of `UnlockStrategy` implementations** (`pkg/initrd/strategy.go`), each of which answers `CanUnlock` before it is asked to `Unlock`, so a strategy that does not apply is skipped rather than failed. |
 | **Ship one boot binary** | `platform-initrd` must fit in an initramfs, link statically, and run before networking exists. It carries exactly two verbs — `boot` and `recovery` — and delegates everything post-`switch_root` to `platformctl`. |
-| **Mirror initrd stderr onto the serial port in userspace** | Tried and removed. A goroutine copying `os.Stderr` to `/dev/ttyS0` blocked on the device under serial flow control, filled the pipe, and deadlocked every subsequent write — the binary froze with no output and dracut timed out into an emergency shell. The kernel cmdline routes the console to the BMC serial channel already; the userspace tee was pure risk. The history is recorded at the top of `cmd/platform-initrd/main.go` so nobody reintroduces it. |
+| **Mirror initrd stderr onto the serial port in userspace** | A goroutine copying `os.Stderr` to `/dev/ttyS0` blocks on the device under serial flow control, fills the pipe, and deadlocks every later write, so the binary freezes with no output and dracut times out into an emergency shell. The kernel cmdline routes the console to the BMC serial channel already. |
 | **Build the ISO from a shell script** | ISO production has to be reproducible and testable. `pkg/iso` drives download, extract, customise and build in Go with typed errors, and `pkg/qemu` runs the resulting image under swtpm and OVMF in CI. |
 
 ## 4. Component boundaries
@@ -239,8 +254,9 @@ platformctl install system  (running from the live ISO)
    │                                 lockdown=, and pkg/quirks console args
    ├─ 7. signUKI()                  Secure Boot DB signature. resign-mode
    │                                 remote → digest only leaves the node
-   ├─ 8. configureUEFIBoot()        boot entry (best effort)
-   ├─ 9. enforceSecureBoot()        db → KEK → PK, **PK written last**, and
+   ├─ 8. ConfigureBoot()            UEFI boot entry (best effort), or the
+   │                                 U-Boot firmware tree (fatal)
+   ├─ 9. EnforceSecureBoot()        db → KEK → PK, **PK written last**, and
    │                                 only if the signed UKI verifies against
    │                                 the db cert AND firmware is in Setup Mode
    ├─10. kernel-update hook         so a future kernel upgrade re-signs
@@ -248,9 +264,9 @@ platformctl install system  (running from the live ISO)
    ├─12. prepareLUKSKeyForTPM()     32-byte random key → LUKS slot 1
    │                                 recovery passphrase → LUKS slot 2
    │                                 both + config.yaml → installer.luks
-   ├─13. firstboot service          fallback only; the primary path is initramfs
+   ├─13. firstboot service          runs `platformctl firstboot` (Phase B)
    ├─14. FIDO2 enrolment            explicit, or auto if a device is present
-   └─15. flush, unmount, close LUKS, verify the LUKS header magic survived
+   └─15. flush, unmount, close LUKS (a missing LUKS header magic is logged)
 ```
 
 **Step 15 fails the install; it does not warn and carry on.** The completion
@@ -290,10 +306,14 @@ UEFI → signed UKI → dracut hook → platform-initrd boot --device ...
    │                                    >  config.yaml inside the container
    └─ StrategyChain.Execute()
           Keyfile (80) reads /mnt/installer/luks-key.bin and unlocks
-   ⇒ pkg/firstboot: provision TPM, seal to live PCRs, write
-     seal-platform.pub/.priv to the ESP, apply recovery-key-strategy,
-     secure-wipe installer.luks (only if sealing succeeded)
    ⇒ switch_root
+   ⇒ tpm-firstboot-seal service → platformctl firstboot (pkg/firstboot):
+     provision TPM, seal to live PCRs, write seal-platform.pub/.priv to
+     the ESP, kill the installer keyslot, copy platform state to the root,
+     apply recovery-key-strategy. installer.luks stays.
+
+next boot that unlocks by TPM-PCR
+   ⇒ platform-initrd boot secure-wipes installer.luks
 ```
 
 **First provision, the EK and recovery.** This is the
@@ -323,7 +343,7 @@ SO PIN bullet is [TPM engineering](../tpm/engineering.md) §4 item 5).
   `platformd` over the firstboot tmpfs handoff
   (`/run/platform/firstboot-handoff/`), at the kms path the config names for it
   (`platform.so-pin`, [docs/device-templates.md](../device-templates.md)
-  "Platform PINs"). The hierarchy auth is no longer left empty. The keys are
+  "Platform PINs"). The keys are
   created under the empty owner auth and ownership is taken last, so no
   device leaves firstboot with an empty owner auth; a TPM a previous install
   owned is re-provisioned only after the configured SO PIN is proven.
@@ -340,18 +360,19 @@ boot after the first, `platformd` recovers the identity certificates the
 tmpfs lost from the control plane, over an mTLS connection authenticated by
 the TPM-resident IDevID and an IAK quote bound to that connection
 ([docs/tpm/architecture.md §4d](../tpm/architecture.md)). The image therefore
-carries the control plane's address (`acme.client.directory-url`) and, unless
+carries the control plane's address (`acme.client.directory`) and, unless
 the OS trust store already anchors it, its CA as `ca-bundle.pem`.
 
-A `diskless-nbd` node takes the disk path once its export is attached; the
-attach is **Planned**. Before the unlock chain runs, `platform-initrd` reaches the boot server's NBD listener on the
-provisioning segment and negotiates fixed newstyle. Its first option is
-`NBD_OPT_STARTTLS`; it completes TLS 1.3 with its TPM-resident IDevID as the
-client certificate and verifies the server against the platform anchor. It then
-asks for the default export with `NBD_OPT_GO` and attaches the result as a
-block device. From there the unlock chain treats the device as the LUKS root:
+A `diskless-nbd` node takes the disk path once its export is attached. Before
+the unlock chain runs, `platform-initrd` runs `initrd.AttachNBDOverlay`: it
+brings up the provisioning network, enrols with enroll-01, fetches its device
+configuration, brings up the kernel WireGuard tunnel from that configuration's
+keys and peers, and only then attaches the export as plain kernel NBD from the
+NBD server's overlay address. The enrollment client and the device
+configuration source are not yet sourced at boot, so today the attach stops at
+enroll-01, before the overlay. From there the unlock chain treats the device as the LUKS root:
 `/dev/nbd0p2` is the LUKS2 root and `/dev/nbd0p1`, the metadata area, holds
-`tpm2/installer.luks` for the first boot and the seal afterwards.
+`tpm2/installer.luks` until the first `TPM-PCR` unlock, and the seal.
 
 ### Steady state
 
@@ -361,17 +382,28 @@ UEFI → signed UKI → platform-initrd boot
         TPM-PCR (1)      unseal under the Platform KeyStore SRK, PCR policy
         TPM-Upgrade (2)  looks for seal-upgrade.* on the ESP; nothing
                          writes them in production, so it declines
-        FIDO2 (3)        user touches the key
+        FIDO2 (3)        user touches the key, where FIDO2 is registered
+        Keyfile (80)     only while installer.luks still exists
         Password (100)   operator types the LUKS passphrase
 ```
+
+**FIDO2 enrolment asks for two touches.** `FIDO2Strategy.Install` asks the
+user to touch the key once to enrol a credential and once more to derive the
+unlock key from it. It writes the credential ID, salt and relying party to a
+LUKS2 token bound to the new keyslot (if that write fails, the keyslot is
+killed again), so the header alone carries what boot needs: `Unlock`
+reads that token and derives the same key with one touch, and skips a FIDO2
+keyslot that has no token. A LUKS handler without token support is refused
+before the first touch.
 
 **What is persisted, and where.** The installed root filesystem holds the OS
 and, after Phase B, the platform state. The **ESP holds every artefact the
 machine needs before the root is readable**: the UKI, `tpm2/pcr-banks`,
-`tpm2/seal-platform.pub` / `.priv`, and — for one boot only —
+`tpm2/seal-platform.pub` / `.priv`, and — until the first `TPM-PCR` unlock —
 `tpm2/installer.luks`. No upgrade seal (`tpm2/seal-upgrade.*`) is
-written: its only writer, `pkg/firstboot/executor.go:763-774`, is reached
-only from `Executor.Run`, which nothing calls.
+written: its only writer, `writeUpgradeSealedObjects`
+(`pkg/firstboot/executor.go`), is reached only from `Executor.Run`, which
+nothing calls.
 A `diskless-nbd` node keeps the same artefacts in the same layout on
 partition 1 of its NBD export, the metadata area, which it mounts at
 `/boot/efi` by path (`/dev/nbd0p1`), never by the `EFI` label; the boot server
@@ -400,40 +432,37 @@ life. Six boundaries, in the order they are crossed.
    after that point strands the node. Under `resign-mode: remote` the DB
    private key never reaches the node at all — only a digest leaves and only a
    signature returns.
-3. **The installer container.** For one boot, `installer.luks` holds the LUKS
+3. **The installer container.** `installer.luks` holds the LUKS
    key, the recovery passphrase, and the platform config, behind a password
-   that is a compiled-in constant. **Treat the ESP of a machine between
-   installation and first boot as holding the disk encryption key.** The window
-   closes when Phase B wipes the container — and the wipe only runs *if sealing
-   succeeded*, so a machine whose first boot half-failed is still inside the
-   window.
+   that is a compiled-in constant. **Treat the ESP of a machine as holding the
+   disk encryption key from installation until the first boot that unlocks from
+   the TPM.** That boot wipes the container. Reboot a node once after its first
+   boot to close the window; a machine whose seal failed is still inside it.
 4. **PCR policy.** After Phase B the LUKS key is sealed under a PCR policy. Any
    change to firmware, Secure Boot state, kernel command line, or IMA
    measurements invalidates the seal — that is the control working, and it is
    also why a firmware update looks like a break-in. Nothing carries a kernel
    change across today. `TPM-Upgrade` reads a non-PCR upgrade seal, but no
    production path writes one (§5, *Steady state*), so it declines
-   (`pkg/initrd/strategy_tpm_upgrade.go:117-118`). The kernel-update hook
+   (`pkg/initrd/strategy_tpm_upgrade.go`). The kernel-update hook
    rebuilds and re-signs the UKI (`UKIRebuilder.Rebuild`,
-   `pkg/installer/uki_rebuild.go:218-295`)
+   `pkg/installer/uki_rebuild.go`)
    and does not re-seal. A change that moves the bound PCRs
    therefore ends at the `Password` prompt, and after it platformd refuses to
-   start with `ErrTPMSealPolicyDrift` (`pkg/app/tpm_seal_guard.go:214`); see
+   start with `ErrTPMSealPolicyDrift` (`pkg/app/tpm_seal_guard.go`); see
    [engineering.md §5](engineering.md#5-unlock-strategy-table--as-the-code-registers-it).
-   *Planned, not implemented (go-xkms #1443):* `TPM-Upgrade` stays; upgraded
-   images are built and signed centrally and staged, and the on-device dracut
-   rebuild is not the upgrade path; the bound PCR set becomes configurable per
-   board, default 7 and 11; the upgrade seal gets a named policy approved for
-   the predicted PCR values.
 5. **The recovery passphrase.** `escrow` moves it into the tenant secret store
    at `tenants/{tenant}/nodes/{node}/secrets/luks/recovery`, where an ACL
    governs it; `destroy` removes the keyslot and makes the TPM seal the only
    unlock path. Choosing `destroy` is choosing to have no break-glass.
 6. **The NBD root (`diskless-nbd`).** The root's ciphertext lives on the boot
-   server and crosses the provisioning segment on every read and write. TLS
-   protects it on the wire. The IDevID decides which export a node can open:
-   with no certificate, an untrusted one, or a request for another device's
-   export, the server refuses before any data is served. LUKS, with its key
+   server and crosses the provisioning segment on every read and write. The
+   WireGuard overlay protects it on the wire: the NBD session itself is plain,
+   so the node dials the server's overlay address only after the tunnel is up,
+   and a failed overlay step stops the attach before any NBD dial. The node's
+   IDevID authenticates its enroll-01 and its device configuration fetch, and
+   the overlay keys come only from that configuration. Which export a peer on
+   the overlay may open is the server side's rule. LUKS, with its key
    sealed to the node's TPM, protects it at rest from the boot server itself.
    Whoever holds the boot server holds every node's ciphertext and can deny
    service, but cannot read a root.
@@ -451,11 +480,10 @@ life. Six boundaries, in the order they are crossed.
   installer consumes an EAB credential and a control-plane URL.
 - **It does not own the LUKS2 format.** `go-luks2` does.
 - **It does not have a platform API.** There is no `/api/v1/install`, no
-  `/api/v1/iso`, no installer gRPC service, no QUIC opcode and no MCP tool —
-  verified by grep, 2026-08-18. Installation is CLI and embedded-Go only, by
+  `/api/v1/iso`, no installer gRPC service, no QUIC opcode and no MCP tool.
+  Installation is CLI and embedded-Go only, by
   design: it runs on media, before the node has an identity to authenticate
-  with. See [api.md](api.md), which records this as a decision rather than a
-  gap, and records the four `platformctl iso` verbs that *are* stubs.
+  with. See [api.md](api.md).
 - **It does not manage the running system.** Everything after `switch_root` is
   `platformctl`, not `platform-initrd`.
 
@@ -463,14 +491,8 @@ life. Six boundaries, in the order they are crossed.
 
 - [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
 - [factory-reset.md](factory-reset.md) — the `TPM2_Clear` and recovery-key
-  decision, with the full wire path. Verified accurate against code.
-- [autoinstall.md](autoinstall.md), [iso-building.md](iso-building.md),
-  [provisioning-client.md](provisioning-client.md), [qemu-testing.md](qemu-testing.md)
-  — pre-convention documents kept for their detail.
-  **Where they disagree with the five files, the five files win**; the specific
-  corrections are listed in [engineering.md](engineering.md) §10.
-- SECURITY_MODEL.md, UNLOCK_STRATEGIES.md, initrd-overview.md,
-  initrd-architecture.md and README.md are deleted. These five files hold their
-  content.
+  decision, with the full wire path
+- [autoinstall.md](autoinstall.md) — the generated `autoinstall.sh`
+- [iso-building.md](iso-building.md) — media production, step by step
 - [`docs/ipxe/`](../ipxe/) · [`docs/provisioning/`](../provisioning/) ·
   [`docs/daemon/api.md`](../daemon/api.md)

@@ -1,6 +1,6 @@
 # SDN — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md). The edge gateway is a separate feature —
@@ -36,7 +36,8 @@ plus a handful of files at the root.
 
 `pkg/switch/` is separate and small: physical switch management — `ssh.go`,
 `ssh_manager.go`, `cisco_nexus.go`, `factory.go`, `manager_factory.go`,
-`noop.go`, `noop_manager.go`, `service.go`, `types.go`, `errors.go`.
+`noop.go`, `noop_manager.go`, `memory_manager.go`, `port_name.go`,
+`service.go`, `types.go`, `errors.go`.
 
 `pkg/sdn/netlink` is one of the packages `make test` deliberately excludes
 because it needs real host networking; it is covered by `make integration-test`.
@@ -49,7 +50,7 @@ This is the feature's core, and the thing most likely to be got wrong.
 authorised because the device on it presented a valid IDevID certificate, not
 because a RADIUS server said so. Nothing in `pkg/sdn/policy` speaks EAP.
 
-`PortState` (`pkg/sdn/policy/types.go:26`) is an `int` with eight values:
+`PortState` (`pkg/sdn/policy/types.go`) is an `int` with eight values:
 
 | Constant | `String()` | Meaning |
 |---|---|---|
@@ -63,7 +64,7 @@ because a RADIUS server said so. Nothing in `pkg/sdn/policy` speaks EAP.
 | `PortStateBlocked` | `blocked` | Blocked on policy violation |
 
 **Transitions are an explicit allowlist**, not free movement
-(`pkg/sdn/policy/state.go:186`):
+(`validateTransition` in `pkg/sdn/policy/state.go`):
 
 ```
 unconnected   -> provisioning | blocked
@@ -103,7 +104,7 @@ nothing knows about carries no authorisation.
 
 ## 3. Configuration
 
-`sdn.Config` (`pkg/sdn/config.go:170`) carries `Enabled`, `Controller`,
+`sdn.Config` (`pkg/sdn/config.go`) carries `Enabled`, `Controller`,
 `Environment` (a `netplan.Environment`), `Zones`, and the nested `OVSConfig`
 (with its `DPDKConfig`), `IPAMConfig` (with its `PoolConfig` list),
 `DHCPConfig`, `OverlayConfig`, `GatewayConfig`, `fabric.FabricConfig`,
@@ -125,7 +126,7 @@ assignment to something the device can influence.
 | `ErrInvalidPoolName`, `ErrInvalidPoolCIDR`, `ErrDuplicatePoolName` | `sdn` | An explicit IPAM pool malformed |
 | `ErrPoolNameReserved`, `ErrPoolOverlap`, `ErrPoolZoneUndeclared` | `sdn` | An explicit pool collides with the plan |
 | `ErrManagementVPNUnknownZone` | `sdn` | The VPN names an undeclared zone |
-| `ErrIPAMBackendUnconfigured`, `ErrIPAMBackendUnknown`, `ErrIPAMBackendP2PRequired` | `sdn` | IPAM backend selection wrong |
+| `ErrIPAMBackendUnconfigured`, `ErrIPAMBackendUnknown` | `sdn` | IPAM backend selection wrong |
 | `ErrInvalidTCPolicy`, `ErrTCPolicyWithoutHWOffload`, `ErrDPDKRequiresNetdev` | `sdn` | Datapath combination impossible |
 | `ErrBuiltinIdentity`, `ErrOmitRequired`, `ErrOmitUnknown` | `zone` | A built-in zone renumbered, re-classed or omitted when required |
 | `ErrEmptyZoneName`, `ErrInvalidZoneName`, `ErrDuplicateZone` | `zone` | A zone name missing, malformed or repeated |
@@ -146,7 +147,7 @@ An override moves one zone; it cannot land on another zone's VLAN or subnet,
 in the IPAM pool, or in a reserved range. The plan refuses the whole
 configuration rather than guessing.
 
-### The terminal of an allow rule (#567)
+### The terminal of an allow rule
 
 `zoneflows.ZoneFlowConfig.Terminal`, `zoneflows.MatrixRuleConfig.Terminal`,
 `policy.ZoneFlowManagerConfig.Terminal` and `policy.Config.Terminal` carry one
@@ -160,8 +161,8 @@ inside the gateway's own pipeline. The bridge `external_ids` keys
 (`zoneflows.PipelineOwnerKey`, `PipelineTerminalKey`) and
 `zoneflows.TerminalForBridge` are the shared definition both daemons read;
 platformd's `pipelineTerminalForBridge` (`pkg/daemon/commands/quarantine_init.go`)
-observes the owner and keeps the terminal `normal` until owner-change
-reconcile lands.
+observes the owner and keeps the terminal `normal`: it does not reconcile a
+change of owner.
 
 ## 4. Invariants
 
@@ -192,16 +193,10 @@ reconcile lands.
    its flows in the ovs-ofctl grammar. `pkg/sdn/ovs` (`parseMatchString`,
    `parseActions`) encodes them to OpenFlow itself, and an unknown match field
    or action is an error (`unsupported match field` / `unsupported action`),
-   never skipped. Until #718 the encoder skipped what it did not know, so flows
-   were installed broader or weaker than written, and the logs said nothing:
-   - the zone compiler's `ipv6_dst` matches and ICMPv6 `icmp_type`
-     allowances (invariant 5) were installed without those fields;
-   - the NAT service's per-uplink `load:N->NXM_NX_REG0[]` / `reg0=N`
-     selection never reached OVS;
-   - the load balancer's reply mark and `resubmit` were dropped;
-   - the compute adapter's `set_field:` actions were dropped.
+   never skipped: a skipped field would install a flow broader or weaker than
+   written.
 
-   The grammar now covers:
+   The grammar covers:
    - `regN=V[/M]` matches;
    - `icmp_type`/`icmp_code` (ICMPv6 under `nw_proto=58`);
    - `ipv6_src`/`ipv6_dst` (address or prefix);
@@ -210,12 +205,12 @@ reconcile lands.
      `set_field:V->{eth,ip}_{src,dst}`;
    - `vlan_vid=V[/M]`, the raw OXM VLAN_VID: `vlan_vid=0x1000/0x1000`
      matches every tagged frame, which `dl_vlan` cannot say. The NAT64
-     hand-off uses it to strip the tag of exactly those frames (#614).
+     hand-off uses it to strip the tag of exactly those frames.
 
-   An unparseable cookie is `ErrInvalidCookie`, never cookie 0 (#614). The
+   An unparseable cookie is `ErrInvalidCookie`, never cookie 0. The
    cookie is how a flow's owner deletes it.
 
-   The new encodings are pinned against `ovs-ofctl parse-actions`
+   The encodings are pinned against `ovs-ofctl parse-actions`
    (`pkg/sdn/ovs/flow_grammar_test.go`, `pkg/sdn/openflow/nicira_test.go`).
    A flow dump's `table=` and `cookie=V/M` scope the stats request; they are
    not match fields.
@@ -235,10 +230,10 @@ A port the fabric has never seen is not a fail-closed subject: there is no
 port to hold closed, so enrollment does not fail on it (§2) — enforcement
 attaches when the port appears.
 
-**Bridge addressing is the sixth fail-closed path.** `App.initZoneAddresses`
-(`pkg/app/sdn.go:953`) gives each zone address its own internal OVS port,
+**Bridge addressing fails closed.** `App.initZoneAddresses`
+(`pkg/app/sdn.go`) gives each zone address its own internal OVS port,
 `zone<VLAN>`, and brings it up. Before it assigns the address it calls
-`App.guardBridgeAddress` (`pkg/app/sdn_dad.go:115`), which probes the segment
+`App.guardBridgeAddress` (`pkg/app/sdn_dad.go`), which probes the segment
 for that address: `arp.DuplicateAddressDetector.Check` sends three
 RFC 5227 ARP probes on the zone port — sender protocol address
 `0.0.0.0`, so no receiver caches the probe itself — and listens one second
@@ -266,8 +261,7 @@ The refusal is narrow by design, and the boundaries matter:
 - **There is no opt-out knob; there is a shared-address declaration.** The
   guard is always on. The one protocol the platform runs that deliberately
   shares an address between two stations is the gateway's VRRPv3 speaker
-  (`pkg/sdn/fhrp`, RFC 5798 — epic #553 ruling R7, handbook amendment
-  jeremyhahn/handbook#39). It declares each virtual address to the detector
+  (`pkg/sdn/fhrp`, RFC 5798). It declares each virtual address to the detector
   with `arp.WithSharedAddress(ip, virtualMAC)`: a defence of that address
   from the group's virtual MAC (`00:00:5e:00:01:{vrid}` / `00:00:5e:00:02:{vrid}`)
   is accepted, a defence from any other MAC is still a `ConflictError`, and
@@ -282,7 +276,7 @@ Quarantine never degrades silently. Three rules, all enforced:
 
 0. **A present-but-unreadable zone extension is invalid policy input.**
    Only a genuinely absent `OIDTPNetworkZone` extension falls back to the
-   profile zone (pre-Z3 compatibility). A malformed extension makes
+   profile zone. A malformed extension makes
    `buildPortPolicy` build no policy and return
    `ErrZoneExtensionInvalid` — it never falls open to the trusted policy.
 
@@ -342,7 +336,7 @@ without hardware.
 BGP routing policy is tested against two real GoBGP speakers peered over
 loopback in the same process (`pkg/sdn/bgp/policy_session_test.go`), not
 against the mock server. A mock accepts whatever policy it is handed, which is
-how a per-peer policy GoBGP never applies passed every test until #717. The
+how a per-peer policy GoBGP never applies can pass every test. The
 session tests assert what each speaker's RIB and adjacency tables actually hold:
 an out-of-allowlist route is present in Adj-RIB-In and absent from the RIB, and
 an out-of-allowlist export is absent from Adj-RIB-Out and from the peer, for an
@@ -355,20 +349,17 @@ condition with a bound.
 BGP peer health is tested by calling `PeerManager.checkPeerHealth` directly:
 what the subtests assert is what a health check does to a peer, which is a
 property of the check and not of how many checks fit inside a wall-clock window.
-The old form slept 200ms against a 50ms interval and, on a loaded host, landed
-on the wrong element of the mock's scripted state list (issue #223). One subtest
+One subtest
 still runs the monitor to pin that the ticker performs checks at all; it
 advances on `GetPeerState` calls observed through the mock speaker, so the
 interval only sets how fast they arrive. `StopHealthMonitor` joins the monitor
 goroutine, so the post-stop read is not a race.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(searched 2026-10-15), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
-
 ## 8. Observability
 
-`pkg/sdn/policy/monitor.go` watches port state. Flow logs stream over gRPC as
+`CertificateMonitor` (`pkg/sdn/policy/monitor.go`) rechecks the certificates of
+ports that hold a policy, and blocks a port whose certificate has expired or was
+revoked. It runs when the engine is built with `EnableMonitoring`. Flow logs stream over gRPC as
 `SDNService.StreamFlowLogs` — the only streaming RPC in the SDN service, and
 the right tool when you need to see what the datapath is actually doing rather
 than what the control plane believes.
@@ -400,18 +391,19 @@ bring-up, before any transport is listening, so the event is replayed when the
 daemon wires its event stream and a client that connects later will not see
 it — but it can read the component at any time.
 
-## 9. IPsec transport: the build and what the spike measured (#716)
+## 9. IPsec transport: the build and what was measured
 
-The overlay's IPsec transport (release plan §5.2, #709) rests on four things:
+The overlay's IPsec transport rests on four things:
 
 - a strongSwan build the platform owns;
 - charon signing with keys held behind the go-xkms PKCS#11 module;
 - GoBGP features the route reflectors need;
 - kernels that carry the datapath.
 
-Spike S (#716) built the first, measured the other three, and pinned what it
-found in tests. Nothing in this section is wired into platformd yet; the
-control path (`pkg/sdn/ipsec`, VICI) is #709.
+Tests pin what this section states. The control path is `pkg/sdn/ipsec`, over
+VICI. platformd starts it (`startOverlay`,
+`pkg/api/daemon/overlay_ipsec.go`) when `overlay.ipsec.enabled` is set, and
+gatewayd uses it for its overlay (`ipsec.NewEVPNService`).
 
 ### 9.1 The strongSwan build
 
@@ -429,12 +421,12 @@ README carries the detail.
   pem revocation constraints updown`, built with `--disable-defaults
   --disable-ikev1`.
   - The package step fails if any other plugin is installed.
-  - The plan's "openssl, pkcs11, swanctl, vici only" is honoured for crypto,
-    keys and control. The rest are the infrastructure charon cannot run
+  - `openssl`, `pkcs11` and `vici` carry crypto, keys and control. The rest
+    are the infrastructure charon cannot run
     without: `nonce` (IKE nonces), `kernel-netlink` (XFRM), `socket-default`
     (UDP 500/4500), `pem`, `revocation` (CRL checks, for
     `revocation=strict`), `constraints` (the tunnel CA's name constraints)
-    and `updown` (the identity check the plan puts in the updown hook).
+    and `updown` (the per-CHILD_SA script hook).
   - `counters` is forced on by configure whenever `vici` is enabled.
   - There is deliberately no `x509` plugin. The openssl plugin decodes X.509
     certificates and CRLs (`CERT_DECODE` for `CERT_X509`/`CERT_X509_CRL`).
@@ -451,7 +443,7 @@ README carries the detail.
 - **Plugin load order.** charon loads its plugins, the PKCS#11 provider
   included, *before* it drops root. A provider that authenticates its caller
   at `C_Initialize` therefore sees uid 0. The node-local xkms server's
-  SO_PEERCRED check (plan §5.2) must allow for this, or authenticate per
+  SO_PEERCRED check must allow for this, or authenticate per
   session.
 - **ML-KEM.** Alpine 3.22's OpenSSL provides ML-KEM-768 through the openssl
   plugin. The suite negotiates
@@ -459,9 +451,9 @@ README carries the detail.
   for IKE and `aes256gcm16-ecp384-ke1_mlkem768-esn` for the CHILD_SA. No `ml`
   plugin is needed.
 - **arm64.** The arm64 apk builds natively under binfmt/qemu-user. That
-  requires the qemu that `make binfmt` now registers (`tonistiigi/binfmt`,
-  qemu 10.2.3, pinned by digest). Under the qemu 7.2 that `make init` used to
-  register (`multiarch/qemu-user-static`), Alpine's gcc 14 segfaulted in `cc1`
+  requires the qemu that `make binfmt` registers (`tonistiigi/binfmt`,
+  qemu 10.2.3, pinned by digest). Under qemu 7.2
+  (`multiarch/qemu-user-static`), Alpine's gcc 14 segfaulted in `cc1`
   and `collect2` on two consecutive builds.
 
 ### 9.2 PKCS#11 on musl: the module cannot be loaded in-process
@@ -493,17 +485,16 @@ neither of which the platform can change:
   arguments, while Go's c-shared `rt0` reads argc, argv and envp from them,
   as glibc passes.
 
-Both are golang/go#13492, still open. Preloading avoids the first only by
+Both are golang/go#13492. Preloading avoids the first only by
 relying on undefined register contents for the second, so it is not an option.
 
-The plan's fallback as written ("`p11-kit server` hosting the module") does not
-work on musl either: p11-kit's server is a musl process that dlopens the
-module. It works only when the server is a glibc process. #709 packages that
-host as a glibc root filesystem beside the musl userland (§9.6). charon's side
+A musl `p11-kit server` hosting the module does not work either: it is a musl
+process that dlopens the module. It works only when the server is a glibc
+process. The platform packages that host as a glibc root filesystem beside the musl userland (§9.6). charon's side
 is `pkcs11 { modules { xkms { path = /usr/lib/pkcs11/p11-kit-client.so } } }`,
 plus `P11_KIT_SERVER_ADDRESS` in `/etc/conf.d/charon`.
 
-Three defects stood between that path and a working IKE_AUTH:
+That path needs three things for a working IKE_AUTH:
 
 1. **p11-kit RPC versions must match (≥ 0.26 on both ends).** Alpine 3.22's
    client is 0.26.2. Against a 0.24.1 (Debian bookworm) or 0.25.5 (trixie)
@@ -511,32 +502,27 @@ Three defects stood between that path and a working IKE_AUTH:
    `CKA_ID 01` arrives as `01000000`, labels disappear and key usage becomes
    `none`. 0.26.2 (Ubuntu 26.04) and 0.26.5 (sid) servers are correct. The
    module host is Ubuntu 26.04 for this reason, and §9.6 enforces the pin.
-2. **go-xkms: offline mode could not be initialized again after
+2. **The go-xkms module must accept `C_Initialize` again after
    `C_Finalize`.** p11-kit's server initializes, finalizes and initializes
-   every provider, so the second `C_Initialize` returned
-   `CKR_DEVICE_ERROR`. Fixed in go-xkms#1387.
-3. **go-xkms: raw `CKM_ECDSA` failed on every Go 1.27 build.** Go 1.27's
-   `ecdsa.PrivateKey.Sign` refuses `crypto.Hash(0)`. strongSwan's pkcs11
-   plugin hashes locally and always signs with raw `CKM_ECDSA`, so charon's
-   IKE_AUTH failed with `C_Sign() failed: FUNCTION_FAILED`. Fixed in go-xkms
-   v0.48.0-alpha: #1387 fixed the module's offline path, and #1388 has the
-   service infer the hash of a raw digest from its length.
+   every provider. Before go-xkms v0.48.0-alpha the second `C_Initialize`
+   returns `CKR_DEVICE_ERROR` in offline mode.
+3. **The go-xkms module must sign raw `CKM_ECDSA`.** strongSwan's pkcs11
+   plugin hashes locally and always signs with raw `CKM_ECDSA`, and Go 1.27's
+   `ecdsa.PrivateKey.Sign` refuses `crypto.Hash(0)`. Before go-xkms
+   v0.48.0-alpha, IKE_AUTH fails with `C_Sign() failed: FUNCTION_FAILED`.
 
 The suite builds the module from `IPSEC_XKMS_VERSION`, go-xkms
 **v0.48.0-alpha**, the first release with both fixes. In that release the raw
-`NONE` ECDSA path infers the digest's hash from its length (go-xkms#1388):
+`NONE` ECDSA path infers the digest's hash from its length:
 28, 32, 48 or 64 bytes, which covers strongSwan's SHA-2 digests. The go-xkms
-that go.mod resolves (v0.17.0-alpha) predates both fixes, and the platform
-catches up when go-quicbaas adopts that release.
+that go.mod resolves (v0.17.0-alpha) predates both fixes.
 
 **Also observed:** `pkcs11-tool --keypairgen` leaves the token's private key
-`extractable`. A sign-only IKE key should be created non-extractable by the
-xkms KMS API that sets its label and CKA_ID (plan §5.2, PR 0).
+`extractable`. A sign-only IKE key should be created non-extractable.
 
-**TPM2 vs software.** The spike's token is the module's offline (embedded)
+**TPM2 vs software.** The suite's token is the module's offline (embedded)
 mode: a software key store, sealed under the user PIN (`passphrase`). Offline
-mode has no TPM2 backend. A TPM2-held IKE key comes with the node-local xkms
-server (plan §5.2), which this spike does not have yet.
+mode has no TPM2 backend, so the suite does not test a TPM2-held IKE key.
 
 ### 9.3 The ipsec integration suite
 
@@ -600,43 +586,39 @@ demonstrate.
 
 - **RT-Constrain (RFC 4684) filters EVPN routes per peer.**
   - Once a peer has negotiated RTC, every non-RTC path to it is dropped unless
-    one of its route targets matches that peer's membership
-    (`pkg/server/server.go:487-500`, `peer.go:538-550`).
-  - EVPN is in the route-target index (`isVPNFamily`,
-    `internal/pkg/table/table.go:262-272`). A new membership re-advertises
-    the matching EVPN routes (`server.go:1351-1430`).
-  - Membership is reflected to route-reflector clients (`peer.go:577`).
+    one of its route targets matches that peer's membership.
+  - EVPN is in the route-target index (`isVPNFamily` in
+    GoBGP). A new membership re-advertises
+    the matching EVPN routes.
+  - Membership is reflected to route-reflector clients.
   - A VTEP originates its membership in the global RIB with `AddPath` of
-    `NewRouteTargetMembershipNLRI`, with no GoBGP VRFs, which fits the plan's
-    model.
+    `NewRouteTargetMembershipNLRI`, with no GoBGP VRFs.
   - `TestRealGoBGP_RTConstrainFiltersEVPN`: a reflector with clients A, B
     and C. B, which joined only RT 100, never receives A's RT 200 route,
     while C, which joined RT 200, does. B receives it once it joins.
 - **Dynamic neighbours.**
   - An incoming session with no configured neighbour is matched to the
-    longest dynamic-neighbour prefix (`server.go:445-465`). It is built from
+    longest dynamic-neighbour prefix. It is built from
     the peer group's configuration, including families, RR client, policy
-    and BFD (`peer.go:67-97`, `server.go:347-380`).
+    and BFD.
   - Anything else is accepted and then closed before a byte is sent.
   - `TestRealGoBGP_DynamicNeighborsAdmitOnlyTheFabric`: a VTEP inside
     `127.0.0.0/29` establishes EVPN with a reflector that has no configured
     neighbours, and an address outside the prefix gets EOF with zero bytes.
 - **Gaps** to design around:
   - `ListPeer` reports a dynamic peer's address only in
-    `State.NeighborAddress` (`Conf` stays zero, `peer.go:68-80`).
+    `State.NeighborAddress` (`Conf` stays zero).
   - Dynamic prefixes are ordered by comparing masks as strings, so keep one
     fabric prefix per family.
   - A refused speaker produces no FSM event.
-  - Admission is by source address alone. The plan's per-neighbour checks
+  - Admission is by source address alone. Per-neighbour checks
     (certificate SAN equals session address, allowed RTs and VNIs) are the
     platform's to add.
   - **One speaker per process, or start them all before any peers.** GoBGP
     keeps its route-selection options in package variables
     (`table.SelectionOptions`, `table.UseMultiplePaths`). `StartBgp` writes
-    them (`server.go:2697-2698`) and every server's FSM reads them
-    (`table_manager.go:379`). A second `BgpServer` started in the same
-    process while the first has a session up is a data race, and CI's race
-    job caught it in this spike's test. Its options would also silently
+    them and every server's FSM reads them. A second `BgpServer` started in the same
+    process while the first has a session up is a data race. Its options would also silently
     replace the first's. A node that runs an RR and a VTEP speaker in one
     platformd must therefore give both the same options and start both
     before either peers.
@@ -644,7 +626,7 @@ demonstrate.
 ### 9.5 Kernel configuration
 
 **The check.** `build/docker/kernel-config/platform-required.config` holds the
-plan's list:
+required options:
 
 - **datapath:** `OPENVSWITCH`, `OPENVSWITCH_VXLAN`, `VXLAN`
 - **IPsec:** `INET_ESP`, `INET6_ESP`, `XFRM_USER`, `CRYPTO_GCM`
@@ -663,8 +645,7 @@ named context, so `pkg/iso` and `pkg/diskimage/virtkernel` invocations get it
 too. A dropped option fails the build with exit 3, and
 `pkg/diskimage/virtkernel/requireconfig_test.go` tests the check.
 `make -C build/docker/<builder> config-check` runs the configuration step
-alone. It passes on both kernels. Its first run caught `NET_VRF` being dropped
-by both defconfigs: it needs `IP_ADVANCED_ROUTER`, `IP_MULTIPLE_TABLES`,
+alone. `NET_VRF` needs `IP_ADVANCED_ROUTER`, `IP_MULTIPLE_TABLES`,
 `IPV6_MULTIPLE_TABLES` and `NET_L3_MASTER_DEV`.
 
 **Kconfig findings:**
@@ -697,7 +678,7 @@ lack is the hardening.
   needs them needs a platform-built kernel, as the virt kernel already is
   for the QEMU stand-in.
 
-### 9.6 Packaging on a node (#709)
+### 9.6 Packaging on a node
 
 Two apks and their OpenRC subpackages, built by one `abuild` run in
 `build/docker/strongswan-builder` into one signed repository per architecture:
@@ -818,14 +799,801 @@ directory is copied in, not mounted. `TestPlatformPackages_MatchTheBuilder` and
 plugin placeholders or the pin differ between the builder, the services, the
 media and the suite.
 
+---
+
+## 802.1X port authentication in the policy engine
+
+Certificate-based port access control in the SDN policy engine.
+
+### Overview
+
+The SDN policy engine implements IEEE 802.1X-style port-based network access control
+using certificate-based authentication. Instead of traditional EAP/RADIUS, devices
+authenticate using IDevID certificates issued through ACME enrollment.
+
+### Architecture
+
+```
+┌───────────────────┐     ┌───────────────────┐     ┌───────────────────┐
+│      Device       │     │    SDN Policy     │     │    Certificate    │
+│                   │     │      Engine       │     │     Authority     │
+│  ┌─────────────┐  │     │                   │     │                   │
+│  │  TPM 2.0    │  │     │  ┌─────────────┐  │     │  ┌─────────────┐  │
+│  │ IDevID Key  │  │     │  │ Port State  │  │     │  │ ACME Server │  │
+│  └─────────────┘  │     │  │ Machine     │  │     │  └─────────────┘  │
+│                   │     │  └─────────────┘  │     │                   │
+│  ┌─────────────┐  │     │                   │     │  ┌─────────────┐  │
+│  │ ACME Client │──┼────────>│ Enrollment  │──┼──────>│ Issue Cert  │  │
+│  └─────────────┘  │     │   │ Hook        │  │     │  └─────────────┘  │
+│                   │     │   └─────────────┘  │     │                   │
+└───────────────────┘     │                   │     └───────────────────┘
+                          │  ┌─────────────┐  │
+                          │  │    Flow     │  │
+                          │  │ Controller  │  │
+                          │  └─────────────┘  │
+                          └───────────────────┘
+```
+
+### Port State Machine
+
+The policy engine manages port authentication through a state machine
+(`pkg/sdn/policy/state.go`). The enrollment path is:
+
+```
+Unconnected ──SetPortState(provisioning)──▶ Provisioning      provisioning zone (VLAN x05)
+                                                 │
+                         OnEnrollmentComplete(event)
+                                                 ▼
+                                             Enrolled           still the provisioning zone,
+                                                 │              awaiting client activation
+                                ActivateDevice(plan)
+                                                 ▼
+                                            Authorized          the zones of the device
+                                                                role's port class
+```
+
+`RegisterPort(mac, portID)` on the enrollment hook only records the
+MAC-to-port mapping; the port enters provisioning through `SetPortState`.
+`OnCertificateExpired` and `OnCertificateRevoked` **block** the port. Leaving
+blocked takes an administrator: `UnblockPort` removes the drop flows, brings
+the port up and returns it to provisioning.
+
+`ActivateDevice` moves a port to quarantined instead of authorized when the
+zone in the certificate differs from the zone of the device profile. Failed
+attestation is handled separately by `QuarantineManager`: a warning-level
+violation puts the port in the quarantine zone and a severe one blocks it.
+
+Every VLAN comes from the environment's network plan
+([reference network](../architecture/reference-network.md)): quarantine is
+VLAN x04 of the environment block (404 in environment 4), provisioning x05.
+
+### Certificate-Based Policies
+
+#### Policy Extraction
+
+The policy engine extracts network policies from X.509 certificates:
+
+```go
+// PolicyExtractor interface
+type PolicyExtractor interface {
+    ExtractPolicy(cert *x509.Certificate) (*PortPolicy, error)
+    ExtractTenantID(cert *x509.Certificate) (string, error)
+    ExtractZone(cert *x509.Certificate) (string, error)
+    ExtractACLs(cert *x509.Certificate) ([]ACLRule, error)
+}
+
+// X509PolicyExtractor, the default:
+// - TenantID: Subject.OrganizationalUnit[0]; O and CN are never used
+// - Zone: the network-zone extension (1.3.6.1.4.1.29377.101.21), optional
+// - ACLs: one allow-all rule (priority 100); no certificate extension is read
+```
+
+A certificate without an organizational unit has no tenant and is refused with
+`ErrMissingTenantID`. For a zone the resolved zone set does not declare,
+`ExtractPolicy` returns a policy that names the quarantine zone together with
+`ErrZoneNotDeclared`; `AuthenticatePort` treats that error as a failed
+authentication and moves the port to unauthorized.
+
+#### Certificate Fields Used
+
+| Field | Policy Attribute | Example |
+|-------|------------------|---------|
+| Subject.OrganizationalUnit (first value) | Tenant ID | "tenant-a" |
+| NotAfter | Policy expiration (`ExpiresAt`) | 2026-01-01 |
+| Network-zone extension | Zone | "hypervisor" |
+
+#### Policy Structure
+
+```go
+type PortPolicy struct {
+    // TenantID from the certificate subject
+    TenantID string
+
+    // Zone, when set, is resolved to the VLAN through the zone plan
+    Zone zone.Zone
+
+    // VLAN, resolved from Zone or supplied directly when Zone is empty
+    VLAN uint16
+
+    // ACL rules
+    ACLs []ACLRule
+
+    // The authenticating certificate
+    Certificate *x509.Certificate
+
+    // Expiration time
+    ExpiresAt time.Time
+
+    // When the policy was issued
+    IssuedAt time.Time
+
+    // Metadata for logging/auditing
+    Metadata map[string]string
+}
+
+type ACLRule struct {
+    Priority    int
+    Match       FlowMatch
+    Action      FlowAction
+    Description string
+}
+```
+
+### Enrollment Integration
+
+#### SDN Enrollment Hook
+
+The enrollment hook moves a fabric port to enrolled once its certificate is
+issued:
+
+```go
+import "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+
+// Create enrollment hook
+config := policy.SDNEnrollmentHookConfig{
+    Logger:       logger,
+    PolicyEngine: policyEngine,
+    ProfileDAO:   profileDAO,
+}
+
+hook, err := policy.NewSDNEnrollmentHook(config)
+```
+
+`SDNEnrollmentHookConfig` also takes `MACExtractor`, `PortBinder`,
+`Extractor` and `Zones`. `NewSDNEnrollmentHookAdapter`
+(`pkg/webservice/v1/registry.go`) registers the hook with the ACME server as an
+order-finalize hook, which calls `hook.OnEnrollmentComplete(event)` for every
+device (TCG CSR) enrollment.
+
+#### Enrollment Event
+
+```go
+type EnrollmentEvent struct {
+    // Request context
+    Context context.Context
+
+    // Issued certificate
+    Certificate *x509.Certificate
+
+    // The same certificate, PEM-encoded
+    CertificatePEM []byte
+
+    // Client IP (for ARP lookup)
+    ClientIP string
+
+    // TCG-CSR-IDEVID specific fields
+    IsTCGCSR      bool
+    ProductModel  string
+    ProductSerial string
+
+    // Device permanent identifier
+    PermanentIdentifier string
+
+    // Profile MAC already verified against the enrolling endorsement key;
+    // used instead of the ARP entry of ClientIP. Empty when none
+    VerifiedMAC string
+
+    // Profile whose bound endorsement key matched the enrolling TPM; its
+    // policy is applied and no match rule overrides it. 0 when none
+    VerifiedProfileID uint64
+}
+```
+
+#### Enrollment Flow
+
+1. **Device connects** - Port registered in Provisioning state (provisioning zone, VLAN x05)
+2. **ACME enrollment** - Device obtains IDevID certificate
+3. **Hook triggered** - OnEnrollmentComplete called with certificate
+4. **Profile lookup** - Use the verified profile when the event names one; otherwise find the device profile by product serial, then by MAC (the verified MAC, else the ARP entry of the client IP)
+5. **State transition** - Port moves to Enrolled state
+6. **Client activation** - Device calls /api/v1/device/activate
+7. **Policy applied** - The policy of the activation plan is installed on the port
+
+Steps 1 and 5 require a fabric port. When enrollment happens before the
+device attaches to the OVS fabric (e.g. over the management LAN), the hook
+logs a WARN, records the pending activation with the device MAC, and returns
+success; the state transition is deferred until the port exists, and
+activation resolves the port from the MAC once a connect event has
+registered it.
+
+### State Transitions
+
+#### Valid Transitions
+
+| From | To |
+|------|----|
+| Unconnected | Provisioning |
+| Provisioning | Enrolled, Unauthorized, Authenticating, Authorized |
+| Enrolled | Authorized, Provisioning |
+| Unauthorized | Authenticating, Provisioning |
+| Authenticating | Authorized, Unauthorized |
+| Authorized | Unauthorized, Quarantined |
+| Quarantined | Authorized, Provisioning |
+| Blocked | Unconnected (admin reset), Provisioning (admin re-enrollment) |
+| Any other state | Blocked |
+
+`OnEnrollmentComplete` moves provisioning to enrolled, `ApplyPolicy` moves
+the port through authenticating to authorized (enrolled may go straight to
+authorized), `ActivateDevice` moves the port to quarantined on a zone mismatch,
+and `BlockPort`, `OnCertificateExpired` and `OnCertificateRevoked` move any
+state to blocked.
+
+#### Transition Handlers
+
+```go
+// Set port state directly
+err := engine.SetPortState("eth1", policy.PortStateProvisioning)
+
+// Apply policy (transitions through authenticating to authorized)
+err := engine.ApplyPolicy("eth1", portPolicy)
+
+// Block port (installs DROP flows)
+err := engine.BlockPort("eth1")
+
+// Unblock port (removes DROP flows, returns to provisioning)
+err := engine.UnblockPort("eth1")
+```
+
+### Policy Engine API
+
+#### Port Management
+
+```go
+// Get current port state
+state, err := engine.GetPortState("eth1")
+
+// Get detailed port info
+info, err := engine.GetPortInfo("eth1")
+// Returns: PortID, State, Policy, LastStateChange, AuthAttempts,
+// LastAuthAttempt, ErrorCount, LastError
+
+// Get current policy
+policy, err := engine.GetPolicy("eth1")
+```
+
+#### VLAN Management
+
+```go
+// Set port VLAN directly (OVSDB tag)
+err := engine.SetPortVLAN("eth1", 100)
+
+// Get port VLAN (from policy)
+vlan, err := engine.GetPortVLAN("eth1")
+```
+
+#### Certificate Authentication
+
+```go
+// Authenticate port with certificate
+err := engine.AuthenticatePort("eth1", certificate)
+
+// Handle certificate expiry (blocks the port)
+err := engine.OnCertificateExpired("eth1")
+
+// Handle certificate revocation (blocks the port)
+err := engine.OnCertificateRevoked("eth1")
+```
+
+### Flow Rules Generated
+
+Rule priorities are offsets from a base priority of 1000
+(`pkg/sdn/policy/rules.go`).
+
+#### Provisioning, Enrolled, Authenticating, Quarantined
+
+`SetPortState` installs no flows for these states. What a provisioning port
+reaches is set by the zone the port sits in, not by this engine.
+
+#### Authorized State
+
+`ApplyPolicy` takes one of two paths:
+
+- **Zone path** — the policy carries a zone and a `ZoneFlowManager` is
+  configured. `ApplyZoneFlows` resolves the zone's VLAN, sets it as the
+  port's access VLAN through OVSDB (clearing any trunk), replaces the port's
+  flows with the per-zone template flows and appends the inter-zone matrix
+  rules. A quarantine-zone policy is refused when no `ZoneFlowManager` is
+  configured.
+- **VLAN path** — no zone, `VLAN` set. The VLAN is set through OVSDB, then:
+
+```
+# VLAN tag
+priority=1100,in_port=<port>,actions=mod_vlan_vid:<vlan>,<terminal>
+
+# Each ACL, at 1000 + the ACL's priority: an allow ends in <terminal>, a deny
+# in drop. A layer 4 match that names no address family gives an IPv4 and an
+# IPv6 rule
+priority=1100,in_port=<port>,dl_vlan=<vlan>,...,actions=<terminal>
+
+# Only when the policy has no ACLs: default allow
+priority=1000,in_port=<port>,dl_vlan=<vlan>,actions=<terminal>
+```
+
+`<terminal>` is the engine's configured terminal action (`Config.Terminal`).
+No default-drop rule is installed.
+
+#### Unauthorized State
+
+```
+priority=1500,in_port=<port>,actions=drop
+```
+
+#### Blocked State
+
+```
+# High priority drop for all traffic
+priority=2000,in_port=<port>,actions=drop
+
+# Additionally, OVSDB sets the port admin state down
+```
+
+### Certificate Monitoring
+
+#### Enable Monitoring
+
+```go
+config := policy.Config{
+    BridgeName:       "br0",
+    Decider:          portDecider,    // required: makes the port admission decision
+    FlowController:   flowController, // must also implement OVSPortController, or set PortController
+    EnableMonitoring: true,
+    MonitorConfig: policy.MonitorConfig{
+        CheckInterval:   time.Hour,
+        ExpiryThreshold: 7 * 24 * time.Hour, // 7 days
+    },
+}
+
+engine, err := policy.NewEngine(config)
+
+// Get monitor for callbacks
+monitor := engine.GetMonitor()
+if err := monitor.Start(ctx); err != nil {
+    return err
+}
+defer monitor.Stop()
+```
+
+#### Expiry Handling
+
+The monitor runs only when `EnableMonitoring` is set and `Start` is called.
+`CheckInterval` defaults to 5 minutes and `ExpiryThreshold` to 24 hours. Every
+`CheckInterval` the monitor checks each port's certificate:
+1. Expiring within `ExpiryThreshold` - the registered callbacks are notified; the port is unchanged
+2. Expired - the callbacks are notified and `OnCertificateExpired` removes the port's flows and blocks it
+3. Revoked, according to the configured `CertificateValidator` - the `OnRevoked` callbacks are notified and the port is blocked
+
+### Integration with Compute
+
+The compute orchestrator integrates with SDN policy for VM network access:
+
+```go
+// Configure orchestrator with policy engine
+config := &compute.OrchestratorConfig{
+    PortAuthEnabled: true,
+    PolicyEngine:    policyEngine,
+}
+
+orchestrator, err := compute.NewQEMUOrchestrator(config, logger)
+
+// When VM network is attached, port enters provisioning
+err = orchestrator.AttachNetwork(ctx, instanceID, "eth0")
+
+// After enrollment, activate the instance
+err = orchestrator.ActivateInstance(ctx, instanceID, productionPolicy)
+```
+
+See [802.1X Network Attachment](../compute/engineering.md#8021x-network-attachment) for details.
+
+### Security Considerations
+
+1. **Certificate Validation** - `AuthenticatePort` validates the certificate with the `CertificateValidator`, when one is configured, before extracting a policy
+2. **Revocation Checking** - `DefaultCertificateValidator` checks an in-memory revocation list (`AddRevoked` / `RemoveRevoked`); there is no CRL or OCSP check
+3. **Expiry Enforcement** - The monitor, when started, blocks the port of an expired certificate
+4. **Zone Isolation** - Provisioning and quarantine are separate zones; an undeclared certificate zone never authorizes the port
+5. **Defense in Depth** - Both an OpenFlow drop and the OVSDB admin state for blocking
+6. **Audit Logging** - Policy application, removal, block and unblock are logged with the port id
+7. **Attempt Counting** - `AuthAttempts` is counted per port; no limit is enforced
+
+### Troubleshooting
+
+#### Port Stuck in Provisioning
+
+```bash
+# Check port state
+platformctl sdn port state eth1 --bridge br0
+
+# Verify enrollment completed
+journalctl -u platformd | grep -e "processing enrollment completion" -e "awaiting activation"
+
+# Check ARP table for MAC
+cat /proc/net/arp | grep <ip>
+```
+
+#### Certificate Not Accepted
+
+```bash
+# Verify certificate validity
+openssl x509 -in cert.pem -noout -dates
+
+# Check certificate chain
+openssl verify -CAfile ca.pem cert.pem
+
+# View certificate details
+openssl x509 -in cert.pem -noout -text
+```
+
+#### Flows Not Applied
+
+```bash
+# Check OpenFlow flows
+ovs-ofctl dump-flows br0 | grep <port>
+
+# Verify port VLAN
+ovs-vsctl get port eth1 tag
+
+# Check bridge configuration
+ovs-vsctl show
+```
+
+---
+
+## Test layers and targets
+
+How the SDN packages are tested.
+
+### Overview
+
+Unit tests run in memory with mocks; integration tests run in the devcontainer
+against a real OVS.
+
+### Test Layers
+
+| Layer | Location | Dependencies | Run by |
+|-------|----------|--------------|--------|
+| Unit | `pkg/sdn/*/` | None (mocks) | `make test`; CI's `race` job runs `make test-race` |
+| Integration | `test/integration/sdn/` | OVS, swtpm and platformd in the devcontainer | `make integration-test-sdn`; CI's `integration` job |
+| Stress | `test/integration/sdn/stress/` | Privileged devcontainer | `make stress-sdn`; CI's `integration` job |
+| Benchmark | `pkg/sdn/*/benchmark_test.go` | None | `make bench-sdn` |
+
+`make test` runs every `pkg/sdn/...` package except `pkg/sdn/netlink`, which
+`TEST_EXCLUDE` in the Makefile leaves out because it needs root and netlink.
+No CI stage runs the netlink tests.
+
+### Unit Tests
+
+#### Requirements
+
+- Run in memory, no system modifications
+- Test both success and error paths
+
+#### Package Layout
+
+Each package keeps its tests beside the code, one `_test.go` file per source
+file plus coverage files. The core packages:
+
+| Package | Test files cover |
+|---------|------------------|
+| `pkg/sdn/arp` | `/proc/net/arp` parsing and lookup (`arp_test.go`), duplicate address detection (`dad_test.go`, `dad_frame_test.go`) |
+| `pkg/sdn/openflow` | Client against a mock switch (`client_test.go`, `client_batch_test.go`), message encoding (`messages_test.go`, `protocol_test.go`), groups, meters, conntrack, Nicira extensions, tunnels |
+| `pkg/sdn/ovs` | OVSDB client against a mock server (`client_test.go`), bridges, ports, flows and flow grammar, QoS, VXLAN, `ovs-appctl` (`appctl_test.go`), types |
+| `pkg/sdn/netlink` | Links and TAP devices, with mock netlink handles (`mock_netlink_test.go`, `tap_mock_test.go`) |
+| `pkg/sdn/policy` | Engine, state machine (`state_test.go`), port state transitions across network phases against a recording flow controller (`state_transition_test.go`), certificate extraction, monitor, enrollment hook, quarantine, admission, zone flows |
+
+#### Mock Servers
+
+##### Mock OpenFlow Server
+
+`pkg/sdn/openflow/mock_server_test.go` defines `mockOFServer`, a TCP listener
+that answers the OpenFlow handshake and records the messages the client sends.
+
+##### Mock OVSDB Server
+
+`pkg/sdn/ovs/mock_server_test.go` defines `mockOVSDBServer`, a JSON-RPC
+listener over in-memory `mockDatabase` / `mockTable` contents.
+
+#### ARP Test Data
+
+The ARP tests write literal `/proc/net/arp` text to a temp file
+(`sampleARPTable` in `pkg/sdn/arp/arp_test.go`):
+
+```
+IP address       HW type     Flags       HW address            Mask     Device
+192.0.2.1        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+```
+
+The policy tests generate their certificates. The gateway packages keep fixtures
+in `testdata/` directories beside the tests that read them.
+
+### Integration Tests
+
+#### Location
+
+`test/integration/sdn/` holds one package, `sdn`, plus the `stress/`,
+`topology/` and `mock_bgp/` sub-packages. Among its files:
+
+| File | Covers |
+|------|--------|
+| `openflow_native_test.go` | The pure Go OpenFlow client against a real bridge (`TestNativeOpenFlow_*`) |
+| `arp_native_test.go` | The pure Go ARP reader against the kernel table (`TestNativeARP_*`) |
+| `ovsdb_test.go`, `bridge_test.go`, `port_test.go`, `bridge_port_management_test.go`, `tap_test.go` | OVSDB, bridges, ports, TAP/veth/patch ports |
+| `flow_test.go`, `flow_batch_test.go`, `openflow_rules_test.go` | Flow install, removal, priorities, per-phase rules |
+| `policy_engine_integration_test.go`, `network_provisioning_test.go` | Policy engine, provisioning |
+| `multiprotocol_test.go`, `overlay_multiprotocol_test.go`, `ipam_test.go`, `zone_test.go`, `nat64_surface_test.go`, `perf_cli_test.go` | The SDN, overlay, IPAM, zone, NAT64 and perf surfaces over CLI, REST, gRPC, QUIC, MCP and Unix |
+| `gateway_*_test.go`, `ct_firewall_test.go`, `nat_dual_uplink_test.go`, `group_lb_test.go`, `nat64_*_test.go` | The gateway datapath |
+| `*_netns_test.go`, `overlay_nd_test.go` | Network-namespace tests: FHRP, host firewall, tunnels, ND suppression |
+
+`run-tests.sh` and `README.md` beside them describe the standalone setup.
+
+#### Build Tags
+
+```go
+//go:build integration
+
+package sdn
+```
+
+#### Test Requirements
+
+- Run in the privileged devcontainer, never on the host
+- OVS installed and running
+- Root permissions for OVS operations
+- Veth pairs created through `pkg/testenv` (`NewVeth`, `VethArgs`,
+  `VethNetnsArgs`), which give both ends one tx and one rx queue; see
+  [Test Veths Have One Queue Per End](../test/integration.md#test-veths-have-one-queue-per-end)
+
+### Makefile Targets
+
+| Target | Runs |
+|--------|------|
+| `make test` | All unit tests, `pkg/sdn/netlink` excluded |
+| `make test-pkg PKG=./pkg/sdn/openflow/` | One package with the derived build tags; add `TESTFLAGS='-run TestFoo -v'` to narrow it |
+| `make coverage-sdn` | `./pkg/sdn/...` with a coverage profile and HTML report in the coverage directory |
+| `make bench-sdn` | Benchmarks for vxlan, bgp, gateway, ipam, overlay, dhcp and openflow |
+| `make bench-sdn-<pkg>` | One of those seven; `make bench-sdn-ipam`, `make bench-sdn-overlay`, `make bench-sdn-dhcp` and `make bench-sdn-bgp` are the IPAM, overlay, DHCP and BGP load profiles |
+| `make integration-test-sdn` | `./test/integration/sdn/...` through the shared devcontainer runner (OVS, swtpm, platformd) |
+| `make integration-test-sdn-full` | The SDN suite with OVS in a privileged devcontainer |
+| `make integration-test-sdn-shell` | An interactive shell in the SDN devcontainer |
+| `make integration-test-sdn-stress` | The stress package through the shared devcontainer runner |
+| `make stress-sdn` | The stress package in a privileged devcontainer |
+| `make stress-sdn-cluster` | Its `TestCluster*` tests only |
+
+There are no per-package `test-sdn-*` targets; use `make test-pkg`. Never
+hand-write the `-tags` list: derive it with `make -s print-build-tags`.
+
+### Running Tests
+
+#### Unit Tests (Fast, Local)
+
+```bash
+# One package
+make test-pkg PKG=./pkg/sdn/openflow/
+
+# One test
+make test-pkg PKG=./pkg/sdn/openflow/ TESTFLAGS='-run TestClient_AddFlow -v'
+
+# Race detector
+make test-pkg PKG=./pkg/sdn/policy/ TESTFLAGS='-race'
+
+# Coverage for all SDN packages
+make coverage-sdn
+```
+
+#### Integration Tests (Container)
+
+```bash
+make integration-test-sdn
+```
+
+The runner is described in
+[docs/test/integration.md](../test/integration.md).
+
+#### End-to-End Test
+
+```bash
+# Full client-server test with OVS (requires root)
+sudo platformctl iso test client-server --use-ovs
+```
+
+### Test Conventions
+
+1. **Error Paths** - Test success and error
+2. **Typed Errors** - Assert the error type, not its text
+3. **Table Tests** - Use table-driven tests for multiple inputs
+4. **Cleanup** - Always clean up resources in defer or t.Cleanup
+5. **Parallel** - Mark independent tests with t.Parallel()
+6. **Naming** - TestFunctionName_Scenario for clarity
+
+### CI
+
+The jobs are in `.github/workflows/ci.yml`.
+
+- **`race`** runs `make test-race` in four shards (`SHARD=n SHARDS=4`), and its
+  first shard also runs `make test-noopa`. No job runs `make test`. The job is
+  skipped on a draft and on a docs-only PR (every changed file is markdown or
+  under `docs/`).
+- **`integration`** runs the suite `make integration-test` runs, split into
+  seven parallel legs (`make integration-test-leg`; `INTEGRATION_LEGS` in
+  `build/docker/devcontainer/run-integration-tests.sh`). `sdn` is in leg 5 and
+  `sdn-stress` in leg 7. The job runs on a push to main, in the merge queue, on
+  `workflow_dispatch`, on the weekly schedule, and on a PR labelled `ci:full`
+  whose diff touches the integration paths, which include `pkg/sdn`.
+
+A failed leaf test fails the `integration` job unless
+`.github/foreign-failures.tsv` lists it (see
+[docs/test/integration.md](../test/integration.md)). A PR without the label does
+not run the job, so run `make integration-test-sdn` before merging an SDN change.
+
+### Performance Testing
+
+#### Benchmarks
+
+Benchmark suites live alongside each package (e.g.
+`pkg/sdn/openflow/benchmark_test.go` for OpenFlow message
+marshal/unmarshal, `pkg/sdn/dhcp/benchmark_test.go` for DHCP). Run them
+with `make bench-sdn`, or one package with `make bench-sdn-openflow`.
+
+For live datapath measurements on a running gateway use
+`platformctl sdn gateway perf` (see
+[gateway/user.md — Measuring the datapath](../gateway/user.md#measuring-the-datapath)).
+
+---
+
+## Validating hardware offload
+
+How to measure hardware offload and the datapath on your own hardware.
+
+Concise procedure for validating OVS hardware flow offload and recording
+datapath performance numbers. Companion to
+[hw-offload.md](performance/hw-offload.md) (bring-up detail) and the
+`platformctl sdn gateway perf` command
+([user.md](../gateway/user.md#measuring-the-datapath)).
+
+### Prerequisites
+
+- Two nodes with offload-capable NICs cabled back-to-back or through a
+  switch fabric rated for the target line rate. The NICs that offload are
+  in the [support matrix](performance/hw-offload.md#nic-support-matrix).
+- Kernel config verified on BOTH nodes — run the checks from
+  [hw-offload.md §Kernel config](performance/hw-offload.md#kernel-config) on both.
+  `CheckHWOffloadSupport` in `pkg/installer/hwoffload.go` implements the
+  same symbol scan, but no installer step calls it, so the install log
+  carries no report.
+- A traffic generator peer: T-Rex (stateful profiles preferred for CT
+  validation) or kernel `pktgen` for raw packet-rate ceilings.
+- platformd running on the device-under-test (DUT) with the `sdn:`
+  config section enabled so `platformctl sdn gateway perf` is served.
+
+### Switchdev + hw-offload bring-up (DUT)
+
+Follow [hw-offload.md](performance/hw-offload.md) §Bring-up order; summary:
+
+```sh
+# 1. NIC into switchdev mode BEFORE attaching to OVS
+devlink dev eswitch set pci/<pcie-addr> mode switchdev
+
+# 2. Enable OVS offload (declaratively via sdn.ovs.hw-offload, or):
+ovs-vsctl set Open_vSwitch . other_config:hw-offload=true \
+                            other_config:tc-policy=none
+# then restart ovs-vswitchd with your distribution's service manager:
+# hw-offload is read at vswitchd start
+
+# 3. Attach the uplink + representors to the bridge, then verify
+platformctl sdn gateway perf datapath   # hw_offload_enabled must be true
+```
+
+### Traffic methodology
+
+- Path under test: the VXLAN overlay path (VNI → VLAN decap pipeline),
+  MTU 9000 end-to-end (`ip link set <uplink> mtu 9000` on both ends and
+  the generator).
+- T-Rex: stateful HTTP-like profile with enough distinct flows to
+  exceed the megaflow cache warm-up (≥ 64k concurrent), ramping to the
+  target rate. Long-lived flows are REQUIRED — offload applies to
+  established datapath flows.
+- pktgen: fixed-tuple UDP streams for raw ceiling only; note pktgen
+  traffic never establishes conntrack state, so use it for the
+  stateless baseline row only.
+- Each run: 5 minutes steady state after 1 minute warm-up; record the
+  steady-state window only.
+
+### Measurement procedure
+
+For every run, capture BEFORE and AFTER snapshots on the DUT:
+
+```sh
+# 1. Datapath counters (hits/misses/lost + offloaded flow count)
+platformctl sdn gateway perf datapath -o json
+
+# 2. Offloaded flow inventory (per-flow, from ovs-vswitchd)
+ovs-appctl dpctl/dump-flows type=offloaded | wc -l
+ovs-appctl dpctl/dump-flows type=ovs | wc -l      # residual software flows
+
+# 3. Representor/uplink hardware counters
+ethtool -S <uplink> | grep -E 'rx_packets|tx_packets|rx_bytes|tx_bytes|discard|drop'
+
+# 4. Conntrack population (CT offload verification)
+platformctl sdn gateway perf conntrack -o json
+
+# 5. Control-plane programming rate (unrelated to line rate; run once)
+platformctl sdn gateway perf flows --count 10000 --batch -o json
+```
+
+**Acceptance criterion:** with steady-state established traffic, ≥ 99%
+of packets must land on hardware-offloaded flows. Compute it from the
+packet counts `ovs-appctl dpctl/dump-flows -m type=offloaded` and `type=ovs`
+print per flow. `hits` in `perf datapath` is the total and is not split by
+offload; `offloaded_flow_count` counts flows, not packets. Cross-check with the
+`ethtool -S` representor counters: representor RX/TX barely moving while the
+uplink counters race is the signature of working offload.
+
+### Results template
+
+Record measured values only, never projections or vendor datasheet numbers.
+
+| Run | NIC / fw | Kernel | Profile (gen, flows, MTU) | Offered rate | Achieved rate | % pkts offloaded | dp hits Δ | dp misses Δ | dp lost Δ | CT entries | Notes |
+|-----|----------|--------|---------------------------|--------------|---------------|------------------|-----------|-------------|-----------|------------|-------|
+| baseline (offload off) | | | | | | 0% (by config) | | | | | |
+| offload on, stateless | | | | | | | | | | | |
+| offload on, stateful CT | | | | | | | | | | | |
+| offload on, VXLAN overlay | | | | | | | | | | | |
+
+### Troubleshooting
+
+Flows not offloading (`dpctl/dump-flows type=offloaded` empty):
+
+- `tc-policy` — must be `none` (or `skip_sw`); `skip_hw` disables
+  offload by definition. Check `ovs-vsctl get Open_vSwitch . other_config`.
+- Kernel symbols — re-run the [hw-offload.md](performance/hw-offload.md) config
+  check (`CONFIG_NET_TC_SKB_EXT` missing is the classic silent failure:
+  first-table flows offload, recirculated ones do not).
+- NIC not in switchdev mode — `devlink dev eswitch show pci/<addr>`
+  must report `mode switchdev`; legacy mode offloads nothing.
+- vswitchd started before `hw-offload=true` was set — restart
+  openvswitch; the flag is read once at start.
+- CT flows staying in software — mlx5 CT offload needs
+  `CONFIG_MLX5_TC_CT` plus ConnectX-6+ firmware; check
+  `dmesg | grep -i 'ct offload'` and the mlx5 firmware release notes.
+- Individual flow rejection reasons — `ovs-appctl coverage/show` and
+  `ovs-vsctl get Open_vSwitch . other_config:tc-policy`, then
+  `tc -s filter show dev <representor> ingress` to see whether the
+  filter carries `in_hw`/`not_in_hw`.
+
+### Related
+
+- [hw-offload.md](performance/hw-offload.md) — requirements, bring-up, verification detail
+- [user.md §Measuring the datapath](../gateway/user.md#measuring-the-datapath) — the perf CLI
+- [Performance](firewall/architecture.md#performance) — ct pipeline characteristics
+
+---
+
 ## 10. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/gateway/`](../gateway/) — gatewayd, BGP, IPAM at the edge, reverse proxy
 - [`docs/switch/`](../switch/) — physical switch detail
-- Deep dives: [802.1x.md](802.1x.md), [configuration.md](configuration.md),
-  [provisioning.md](provisioning.md), [testing.md](testing.md) and
-  [overlay/](overlay/README.md), each verified on the date in its banner. The
+- Deep dives: [802.1X port authentication in the policy engine](#8021x-port-authentication-in-the-policy-engine), [configuration.md](configuration.md),
+  [provisioning.md](provisioning.md), [Test layers and targets](#test-layers-and-targets) and
+  [overlay/](overlay/README.md). The
   `dhcp/`, `fabric/`, `firewall/`, `ipam/`, `performance/` and `tunnel/`
   subdirectories carry their own status. BGP is its own feature folder,
   [docs/bgp/](../bgp/architecture.md)

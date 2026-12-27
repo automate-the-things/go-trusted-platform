@@ -60,6 +60,7 @@ type idevIDTestTPM struct {
 	// Creation results
 	createIAKResult    *xkmssdk.KeyAttributes
 	createIAKErr       error
+	createIAKCalls     int
 	createIDevIDResult *xkmssdk.KeyAttributes
 	createIDevIDErr    error
 
@@ -129,6 +130,7 @@ func newIDevIDTestTPM() *idevIDTestTPM {
 			FwMajor:      1,
 			FwMinor:      0,
 		},
+		ekCertResult:       &x509.Certificate{},
 		activateCredResult: []byte("decrypted-secret"),
 		configResult:       &xkmssdk.TPMConfig{IDevID: &xkmssdk.IDevIDConfig{}},
 	}
@@ -153,10 +155,15 @@ func (m *idevIDTestTPM) IDevIDAttributes() (*xkmssdk.KeyAttributes, error) {
 }
 
 func (m *idevIDTestTPM) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyingData []byte) (*xkmssdk.KeyAttributes, error) {
+	m.createIAKCalls++
 	return m.createIAKResult, m.createIAKErr
 }
 
 func (m *idevIDTestTPM) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekCert *x509.Certificate, qualifyingData []byte) (*xkmssdk.KeyAttributes, *xkmssdk.TCG_CSR_IDEVID, error) {
+	// The SDK embeds the EK certificate in the TCG CSR and fails without it.
+	if ekCert == nil || ekCert != m.ekCertResult {
+		return nil, nil, errors.New("CreateIDevID was not given the TPM's EK certificate")
+	}
 	return m.createIDevIDResult, nil, m.createIDevIDErr
 }
 
@@ -236,7 +243,6 @@ func createIDevIDTestServiceWithTPM(t *testing.T) (*IDevIDGRPCService, *idevIDTe
 	logger := logging.DefaultLogger()
 	svc := NewIDevIDGRPCService(logger)
 	tpm := newIDevIDTestTPM()
-	tpm.ekCertResult = &x509.Certificate{}
 	svc.SetTPM2Service(tpm)
 	return svc, tpm
 }
@@ -504,13 +510,26 @@ func TestIDevIDGRPCService_GenerateIAK(t *testing.T) {
 	})
 
 	t.Run("generates IAK successfully", func(t *testing.T) {
-		svc, _ := createIDevIDTestServiceWithTPM(t)
+		svc, tpm := createIDevIDTestServiceWithTPM(t)
+		tpm.iakAttributesErr = errors.New("IAK not found")
 
 		resp, err := svc.GenerateIAK(ctx, &platformv1.GenerateIAKRequest{})
 
 		require.NoError(t, err)
 		assert.NotNil(t, resp)
 		assert.True(t, resp.Status.Success)
+		assert.Equal(t, 1, tpm.createIAKCalls)
+	})
+
+	t.Run("answers AlreadyExists when an IAK is already held", func(t *testing.T) {
+		svc, tpm := createIDevIDTestServiceWithTPM(t)
+
+		resp, err := svc.GenerateIAK(ctx, &platformv1.GenerateIAKRequest{})
+
+		assert.Nil(t, resp)
+		require.Error(t, err)
+		assert.Equal(t, codes.AlreadyExists, status.Code(err))
+		assert.Zero(t, tpm.createIAKCalls, "CreateIAK must not run when an IAK is held")
 	})
 
 	t.Run("handles EK attributes error", func(t *testing.T) {
@@ -525,6 +544,7 @@ func TestIDevIDGRPCService_GenerateIAK(t *testing.T) {
 
 	t.Run("handles IAK creation error", func(t *testing.T) {
 		svc, tpm := createIDevIDTestServiceWithTPM(t)
+		tpm.iakAttributesErr = errors.New("IAK not found")
 		tpm.createIAKErr = errors.New("IAK creation failed")
 
 		resp, err := svc.GenerateIAK(ctx, &platformv1.GenerateIAKRequest{})

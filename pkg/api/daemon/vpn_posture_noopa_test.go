@@ -44,7 +44,7 @@ func TestVPNGRPCService_SetPosturePolicyWithoutOPAIsUnavailable(t *testing.T) {
 	_, err = server.SetPosturePolicy(ctx, &platformv1.SetVPNPosturePolicyRequest{})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "a missing policy")
 
-	listed, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{})
+	listed, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Empty(t, listed.GetPolicies(), "a refused policy must not be stored")
 }
@@ -59,7 +59,7 @@ func TestVPNGRPCService_SetPosturePolicyWithoutOPAUnboundCallerIsDenied(t *testi
 	})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
 
-	listed, err := server.ListPosturePolicies(operatorContext(), &platformv1.ListVPNPosturePoliciesRequest{})
+	listed, err := server.ListPosturePolicies(operatorContext(), &platformv1.ListVPNPosturePoliciesRequest{TenantId: "acme"})
 	require.NoError(t, err)
 	assert.Empty(t, listed.GetPolicies(), "a denied policy must not be stored")
 }

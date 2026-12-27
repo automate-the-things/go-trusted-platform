@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"net"
@@ -49,6 +50,18 @@ type ProfileResolver interface {
 	// Get retrieves a device profile by its ID.
 	Get(ctx context.Context, id uint64) (*entities.DeviceProfile, error)
 }
+
+// FirstUseEKPinner is the optional part of a ProfileResolver that pins the
+// first EK a bootstrapped node presents (a profile with EKFirstUse and no
+// EKCert). The pin must refuse when the stored profile already holds an EK
+// or no longer carries the flag, so two racing requests cannot both pin.
+// *device.ProfileService implements it. A resolver without it leaves every
+// first-use profile held to the required-EK default.
+type FirstUseEKPinner interface {
+	PinFirstUseEK(ctx context.Context, profileID uint64, ekCertPEM string) error
+}
+
+var _ FirstUseEKPinner = (*device.ProfileService)(nil)
 
 // ServiceParams contains the dependencies for creating a config delivery Service.
 type ServiceParams struct {
@@ -198,7 +211,7 @@ func (s *Service) ResolveConfig(ctx context.Context, req *ConfigRequest) (*Confi
 	// When a prestaged EK certificate exists (or EK matching is required) the
 	// presented EK certificate's public key must match before any config is
 	// released. Mismatch or a missing certificate rejects the request.
-	if err := s.verifyEKBinding(profile, req.EKCert); err != nil {
+	if err := s.verifyEKBinding(ctx, profile, req.EKCert); err != nil {
 		s.logger.Warn("configdelivery: ek binding verification failed",
 			slog.Uint64("profile_id", profile.ID),
 			slog.String("ek_serial", req.EKSerial),
@@ -244,8 +257,12 @@ type publicKeyEqualer interface {
 //     the EK-serial/MAC match that already resolved this profile (back-compat).
 //   - profile has no prestaged EKCert and requireEKMatch is true: reject with
 //     ErrEKCertRequired because there is nothing to verify against.
-func (s *Service) verifyEKBinding(profile *entities.DeviceProfile, presentedB64DER string) error {
+func (s *Service) verifyEKBinding(ctx context.Context, profile *entities.DeviceProfile, presentedB64DER string) error {
 	hasPrestaged := profile != nil && profile.EKCert != ""
+
+	if !hasPrestaged && profile != nil && profile.EKFirstUse {
+		return s.pinFirstUseEK(ctx, profile, presentedB64DER)
+	}
 
 	if !hasPrestaged {
 		if s.requireEKMatch {
@@ -300,6 +317,35 @@ func parsePresentedEKCert(b64DER string) (*x509.Certificate, error) {
 		return nil, ErrEKCertParseFailed{Cause: err}
 	}
 	return cert, nil
+}
+
+// pinFirstUseEK accepts the first EK a bootstrapped node presents: the
+// profile carries EKFirstUse and no EKCert because the admin ran the
+// bootstrap that created it. The presented certificate is pinned on the
+// stored profile, which clears the flag, so every later request is checked
+// against it. First use needs an EK to pin and a resolver that can pin it;
+// without either the request is refused as the default refuses it.
+func (s *Service) pinFirstUseEK(ctx context.Context, profile *entities.DeviceProfile, presentedB64DER string) error {
+	if presentedB64DER == "" {
+		return ErrEKCertRequired{}
+	}
+	pinner, ok := s.profileService.(FirstUseEKPinner)
+	if !ok {
+		return ErrEKCertRequired{}
+	}
+	presented, err := parsePresentedEKCert(presentedB64DER)
+	if err != nil {
+		return err
+	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: presented.Raw}))
+	if err := pinner.PinFirstUseEK(ctx, profile.ID, certPEM); err != nil {
+		return ErrEKFirstUsePinFailed{ProfileID: profile.ID, Cause: err}
+	}
+	profile.EKCert = certPEM
+	profile.EKFirstUse = false
+	s.logger.Info("configdelivery: pinned the first-use ek certificate",
+		slog.Uint64("profile_id", profile.ID))
+	return nil
 }
 
 // ProvisionBaseURL builds the public base URL (https://host[:port]) used to

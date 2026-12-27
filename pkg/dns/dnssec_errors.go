@@ -62,6 +62,10 @@ var (
 	// ErrKeyGenerationFailed is returned when key generation fails.
 	ErrKeyGenerationFailed = errors.New("dnssec: key generation failed")
 
+	// ErrKeyTagZero is returned when every generated key had key tag 0,
+	// which the signer refuses (dns.ErrKey, "bad key").
+	ErrKeyTagZero = errors.New("dnssec: every generated key had key tag 0")
+
 	// ErrNSECChainFailed is returned when NSEC chain generation fails.
 	ErrNSECChainFailed = errors.New("dnssec: NSEC chain generation failed")
 

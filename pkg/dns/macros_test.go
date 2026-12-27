@@ -15,6 +15,7 @@ package dns
 
 import (
 	"errors"
+	"net"
 	"os"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestExpandVar_MultipleVariables(t *testing.T) {
 func TestSetupMacros(t *testing.T) {
 	// Setup minimal configuration
 	Configuration = &Config{
-		PrivateIPv4: "192.168.1.1",
+		PrivateIPv4: "192.0.2.1",
 		PrivateIPv6: "fe80::1",
 		PublicIPv4:  "8.8.8.8",
 		PublicIPv6:  "2001:4860:4860::8888",
@@ -87,17 +88,31 @@ func TestSetupMacros(t *testing.T) {
 			},
 		},
 	}
+	previousLookup := preferredIPv4
+	t.Cleanup(func() { preferredIPv4 = previousLookup })
+	preferredIPv4 = func() net.IP { return net.IPv4(192, 0, 2, 10) }
 
 	assert.NoError(t, setupMacros())
 
-	assert.Equal(t, "192.168.1.1", macros["PRIVATE_IPv4"])
+	assert.Equal(t, "192.0.2.1", macros["PRIVATE_IPv4"])
 	assert.Equal(t, "fe80::1", macros["PRIVATE_IPv6"])
 	assert.Equal(t, "8.8.8.8", macros["PUBLIC_IPv4"])
 	assert.Equal(t, "2001:4860:4860::8888", macros["PUBLIC_IPv6"])
 	assert.Equal(t, "example.com.", macros["PUBLIC_DOMAIN"])
 	assert.Equal(t, "internal.local.", macros["PRIVATE_DOMAIN"])
 	assert.NotEmpty(t, macros["HOSTNAME"])
-	assert.NotEmpty(t, macros["PREFERRED_IP"])
+	assert.Equal(t, "192.0.2.10", macros["PREFERRED_IP"])
+}
+
+func TestSetupMacros_NoPreferredAddress(t *testing.T) {
+	previousConfig, previousLookup := Configuration, preferredIPv4
+	t.Cleanup(func() { Configuration, preferredIPv4 = previousConfig, previousLookup })
+	Configuration = &Config{}
+	preferredIPv4 = func() net.IP { return nil }
+
+	assert.NoError(t, setupMacros())
+
+	assert.Empty(t, ExpandVar("${PREFERRED_IP}"))
 }
 
 func TestSetupMacros_HostnamePanic(t *testing.T) {
@@ -112,7 +127,7 @@ func TestExpand(t *testing.T) {
 	// Setup macros
 	macros["HOSTNAME"] = "testhost"
 	macros["PUBLIC_IPv4"] = "1.2.3.4"
-	macros["LOCAL_IPv4"] = "192.168.1.100"
+	macros["LOCAL_IPv4"] = "192.0.2.100"
 
 	zone := &entities.Zone{
 		Name: "test.com.",
@@ -188,7 +203,7 @@ func TestSetupMacros_NilPublicServer(t *testing.T) {
 	macros["PUBLIC_DOMAIN"] = ""
 
 	Configuration = &Config{
-		PrivateIPv4:  "192.168.1.1",
+		PrivateIPv4:  "192.0.2.1",
 		PrivateIPv6:  "fe80::1",
 		PublicIPv4:   "8.8.8.8",
 		PublicIPv6:   "2001:4860:4860::8888",
@@ -202,7 +217,7 @@ func TestSetupMacros_NilPublicServer(t *testing.T) {
 
 	assert.NoError(t, setupMacros())
 
-	assert.Equal(t, "192.168.1.1", macros["PRIVATE_IPv4"])
+	assert.Equal(t, "192.0.2.1", macros["PRIVATE_IPv4"])
 	assert.Equal(t, "internal.local.", macros["PRIVATE_DOMAIN"])
 	assert.Empty(t, macros["PUBLIC_DOMAIN"]) // Remains empty since PublicServer is nil
 }
@@ -213,7 +228,7 @@ func TestSetupMacros_NilInternalServer(t *testing.T) {
 	macros["PRIVATE_DOMAIN"] = ""
 
 	Configuration = &Config{
-		PrivateIPv4: "192.168.1.1",
+		PrivateIPv4: "192.0.2.1",
 		PrivateIPv6: "fe80::1",
 		PublicIPv4:  "8.8.8.8",
 		PublicIPv6:  "2001:4860:4860::8888",
@@ -239,7 +254,7 @@ func TestSetupMacros_BothServersNil(t *testing.T) {
 	macros["PRIVATE_DOMAIN"] = ""
 
 	Configuration = &Config{
-		PrivateIPv4:    "192.168.1.1",
+		PrivateIPv4:    "192.0.2.1",
 		PrivateIPv6:    "fe80::1",
 		PublicIPv4:     "8.8.8.8",
 		PublicIPv6:     "2001:4860:4860::8888",
@@ -249,7 +264,7 @@ func TestSetupMacros_BothServersNil(t *testing.T) {
 
 	assert.NoError(t, setupMacros())
 
-	assert.Equal(t, "192.168.1.1", macros["PRIVATE_IPv4"])
+	assert.Equal(t, "192.0.2.1", macros["PRIVATE_IPv4"])
 	assert.Equal(t, "8.8.8.8", macros["PUBLIC_IPv4"])
 	assert.Empty(t, macros["PUBLIC_DOMAIN"])
 	assert.Empty(t, macros["PRIVATE_DOMAIN"])

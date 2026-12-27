@@ -28,7 +28,7 @@ import (
 
 // httpBootHost is the PXE test environment's HTTP server, which serves the
 // data directory under /data/ as the container does.
-const httpBootHost = "10.99.99.1:8080"
+const httpBootHost = "198.51.100.1:8080"
 
 // httpProbeReport is the JSON `platformctl bootstrap probe rpi-http -o json`
 // prints.
@@ -81,7 +81,7 @@ func TestRaspberryPiSignedHTTPBoot(t *testing.T) {
 	cfg.DataDir = dataDir
 	cfg.LocalFilesDir = filepath.Join(in.workDir, "pxe-files")
 	require.NoError(t, os.MkdirAll(cfg.LocalFilesDir, 0o755))
-	cfg.BootEntries = []ipxe.BootEntry{{Name: "unused", Description: "unused", Kernel: "http://10.99.99.1:8080/files/none"}}
+	cfg.BootEntries = []ipxe.BootEntry{{Name: "unused", Description: "unused", Kernel: "http://198.51.100.1:8080/files/none"}}
 	startPXEEnv(t, ctx, cfg, logger)
 	ns := attachProbeNamespace(t, cfg.BridgeName)
 

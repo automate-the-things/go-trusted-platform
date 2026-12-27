@@ -86,11 +86,11 @@ allow-to: [management]
 data-planes: [masque]
 masque:
   template: https://gw.example:4433/.well-known/masque/ip/
-  routes: [10.0.0.0/8, "fd00::/8"]
+  routes: [198.18.0.0/15, "2001:db8::/32"]
 `)
 		require.NoError(t, cfg.Validate())
 		assert.Equal(t, "https://gw.example:4433/.well-known/masque/ip/", cfg.MASQUE.Template)
-		assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}, cfg.MASQUE.Routes)
+		assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32")}, cfg.MASQUE.Routes)
 		assert.Zero(t, cfg.WireGuard.ListenPort, "no default for a plane that is not offered")
 	})
 	t.Run("masque is the default plane and needs its keys", func(t *testing.T) {
@@ -111,7 +111,7 @@ allow-to: [management]
 		assertInvalidField(t, cfg.WithDefaults().Validate(), "wireguard.key-ref")
 
 		cfg = testConfig()
-		cfg.WireGuard.Address = netip.MustParsePrefix("10.99.0.1/24")
+		cfg.WireGuard.Address = netip.MustParsePrefix("203.0.113.1/24")
 		assertInvalidField(t, cfg.WithDefaults().Validate(), "wireguard.address")
 	})
 	t.Run("an invalid route in YAML is refused", func(t *testing.T) {

@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — Architecture
 
-> **Status: NORMATIVE** · Scope: runtime LUKS2 key-slot management on a running host · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Scope: runtime LUKS2 key-slot management on a running host · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -34,7 +34,7 @@ keyslots enrolled here are the ones those strategies consume.
 - It does not implement FIDO2 or TPM sealing. Those come from the go-xkms
   re-exports under `quicbaas/sdk/go/xkms/*`.
 - It does not store passphrases, recovery keys or FIDO2 secrets. A recovery key
-  is returned once and then cleared from memory.
+  is returned once, in the enrollment response, and is stored nowhere.
 
 ---
 
@@ -69,12 +69,15 @@ sdk/go/services/luks  (Service)          pkg/api/daemon transport adapters
   and applies the platform FIPS keyslot policy. FIDO2 and TPM enrollment go
   through pluggable handlers built on the go-xkms re-exports.
 
-**As shipped, the chain is not connected at the server end** (see
-[engineering.md](engineering.md) §6): the platformd startup path injects
-neither the go-luks2 backend nor a root checker, so every server transport
-answers *backend not configured* or *root required*. `platformctl luks` builds
-the SDK's `GRPCClient` from `platform.Client.LUKS()` and reaches that refusal
-over whichever transport is active.
+**As shipped, the chain is connected at the server end** (see
+[engineering.md](engineering.md) §6): `backends.WireSDKBackends`, which
+`platformd serve` and every embedded host run, injects the go-luks2 backend and
+`DefaultRootChecker` through the setters into the service every transport
+holds. Run as root, platformd reads and changes the volume header; run as
+another user, it still answers reads and refuses each mutating call with
+*root required*. `platformctl luks` builds the SDK's `GRPCClient` from
+`platform.Client.LUKS()` and reaches that service over whichever transport is
+active.
 
 ---
 
@@ -82,11 +85,11 @@ over whichever transport is active.
 
 | Boundary | Rule |
 |---|---|
-| Caller → platformd | The transport's authentication applies (mTLS for REST, a platform token for gRPC TCP, QUIC and MCP). See [`docs/daemon/api.md`](../daemon/api.md) §5. |
+| Caller → platformd | The transport's authentication applies: a platform token or a verified mTLS client certificate on REST, a platform token on gRPC TCP, QUIC and MCP. See [api.md](api.md) §5. |
 | Service → header | Mutating operations require that platformd runs as root (`LUKSService` root gate). Read-only operations and `test-unlock` do not check root. |
 | Secrets in requests | Existing, old and new passphrases travel in the request body. On the CLI they are command-line flags and are therefore visible in the process table of the CLI host. |
-| Recovery key out | The recovery key crosses the transport once in the response and is written by the CLI to a `0600` file. The backend clears its copy after formatting it. |
-| FIPS | When the host is in FIPS mode, new keyslots use PBKDF2 with an approved PRF instead of the go-luks2 default (argon2id). Outside FIPS mode the library defaults apply. |
+| Recovery key out | The recovery key crosses the transport once in the response and is written by the CLI to the `--key-file` path (mode `0600` when the CLI creates the file) and printed. The backend wipes the go-luks2 copy after formatting it; the formatted text in the response is not wiped. |
+| FIPS | When the kernel is in FIPS mode or the Go cryptographic module runs in FIPS 140-3 mode, new keyslots use PBKDF2 with an approved PRF instead of the go-luks2 default (argon2id), and a passphrase change is refused on a slot whose KDF is not approved. Otherwise the library defaults apply. |
 
 ---
 
@@ -95,18 +98,14 @@ over whichever transport is active.
 - **Shelling out to `cryptsetup`.** Rejected: it parses text output, needs the
   binary on every image, and puts the keyslot policy outside the platform.
   go-luks2 reads and writes the header directly.
-- **Leaving these verbs under `platformctl fido2`.** Rejected: most of them
-  have nothing to do with FIDO2. The LUKS-specific `fido2` verbs were removed
-  without a compatibility shim; [cli.md](cli.md) §2 maps old to new.
+- **Putting these verbs under `platformctl fido2`.** Rejected: most of them
+  have nothing to do with FIDO2.
 - **A platformd-local, Unix-socket-only service.** Rejected by the
   multi-protocol rule: the service is registered on every daemon transport.
 
 ---
 
-## 6. Expected change
+## 6. go-luks2 version
 
-The platform pins go-luks2 `v0.2.0-alpha`. A move to go-luks2
-`v1.0.0-rc.4` is expected (held in `go.mod`: it lifts go-enclave under the
-SDK stack); it changes the library API this backend calls and
-will land together with an update to this folder. Everything here describes
-`v0.2.0-alpha`.
+`go.mod` pins go-luks2 `v0.2.0-alpha`. The properties of that version this
+repository relies on are in [engineering.md](engineering.md) §9.

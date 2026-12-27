@@ -48,18 +48,18 @@ func TestGatewayBGPMCP_ReadVerbs(t *testing.T) {
 	var calls []toolCall
 	a := provisioningTestServer(t, map[string]interface{}{
 		"gateway_bgp_status": map[string]interface{}{
-			"local_asn": float64(65001), "router_id": "10.0.0.1", "peer_count": float64(3),
+			"local_asn": float64(65001), "router_id": "192.0.2.1", "peer_count": float64(3),
 			"established_peers": float64(2), "prefixes_announced": float64(5), "running": true,
 		},
 		"gateway_bgp_peers": map[string]interface{}{"peers": []interface{}{
 			map[string]interface{}{
-				"address": "10.0.0.2", "asn": float64(65002), "state": "established", "description": "upstream",
+				"address": "192.0.2.2", "asn": float64(65002), "state": "established", "description": "upstream",
 				"prefixes_received": float64(7), "prefixes_sent": float64(4), "established_at": gatewayTestTime,
 			},
-			map[string]interface{}{"address": "10.0.0.3", "asn": float64(65003), "state": "active"},
+			map[string]interface{}{"address": "192.0.2.3", "asn": float64(65003), "state": "active"},
 		}},
 		"gateway_bgp_prefixes": map[string]interface{}{"prefixes": []interface{}{
-			map[string]interface{}{"prefix": "203.0.113.0/24", "next_hop": "10.0.0.1", "announced_at": gatewayTestTime},
+			map[string]interface{}{"prefix": "203.0.113.0/24", "next_hop": "192.0.2.1", "announced_at": gatewayTestTime},
 		}},
 	}, &calls)
 	conn := a.Connection()
@@ -71,7 +71,7 @@ func TestGatewayBGPMCP_ReadVerbs(t *testing.T) {
 		t.Fatalf("GetBGPStatus: %v", err)
 	}
 	s := statusResp.GetStatus()
-	if s.GetLocalAsn() != 65001 || s.GetRouterId() != "10.0.0.1" || s.GetPeerCount() != 3 ||
+	if s.GetLocalAsn() != 65001 || s.GetRouterId() != "192.0.2.1" || s.GetPeerCount() != 3 ||
 		s.GetEstablishedPeers() != 2 || s.GetPrefixesAnnounced() != 5 || !s.GetRunning() {
 		t.Errorf("status = %+v", s)
 	}
@@ -86,7 +86,7 @@ func TestGatewayBGPMCP_ReadVerbs(t *testing.T) {
 		t.Fatalf("peers = %d, want 2", len(peers))
 	}
 	up := peers[0]
-	if up.GetAddress() != "10.0.0.2" || up.GetAsn() != 65002 || up.GetState() != "established" ||
+	if up.GetAddress() != "192.0.2.2" || up.GetAsn() != 65002 || up.GetState() != "established" ||
 		up.GetDescription() != "upstream" || up.GetPrefixesReceived() != 7 || up.GetPrefixesSent() != 4 {
 		t.Errorf("peer = %+v", up)
 	}
@@ -103,7 +103,7 @@ func TestGatewayBGPMCP_ReadVerbs(t *testing.T) {
 		t.Fatalf("ListAnnouncedPrefixes: %v", err)
 	}
 	prefixes := prefixesResp.GetPrefixes()
-	if len(prefixes) != 1 || prefixes[0].GetPrefix() != "203.0.113.0/24" || prefixes[0].GetNextHop() != "10.0.0.1" ||
+	if len(prefixes) != 1 || prefixes[0].GetPrefix() != "203.0.113.0/24" || prefixes[0].GetNextHop() != "192.0.2.1" ||
 		prefixes[0].GetAnnouncedAt().AsTime().Format(time.RFC3339) != gatewayTestTime {
 		t.Errorf("prefixes = %+v", prefixes)
 	}
@@ -126,7 +126,7 @@ func TestGatewayBGPMCP_AnnounceAndWithdraw(t *testing.T) {
 
 	announceResp := &platformv1.AnnouncePrefixResponse{}
 	if err := conn.Invoke(ctx, platformv1.GatewayService_AnnouncePrefix_FullMethodName,
-		&platformv1.AnnouncePrefixRequest{Prefix: "203.0.113.0/24", NextHop: "10.0.0.1"}, announceResp); err != nil {
+		&platformv1.AnnouncePrefixRequest{Prefix: "203.0.113.0/24", NextHop: "192.0.2.1"}, announceResp); err != nil {
 		t.Fatalf("AnnouncePrefix: %v", err)
 	}
 	withdrawResp := &platformv1.WithdrawPrefixResponse{}
@@ -138,7 +138,7 @@ func TestGatewayBGPMCP_AnnounceAndWithdraw(t *testing.T) {
 	if len(calls) != 2 || calls[0].Name != "gateway_bgp_announce" || calls[1].Name != "gateway_bgp_withdraw" {
 		t.Fatalf("calls = %+v", calls)
 	}
-	if calls[0].Arguments["prefix"] != "203.0.113.0/24" || calls[0].Arguments["next_hop"] != "10.0.0.1" {
+	if calls[0].Arguments["prefix"] != "203.0.113.0/24" || calls[0].Arguments["next_hop"] != "192.0.2.1" {
 		t.Errorf("announce sent %v, want the prefix and next hop", calls[0].Arguments)
 	}
 	if calls[1].Arguments["prefix"] != "203.0.113.0/24" {

@@ -70,7 +70,7 @@ func TestBuildTLSConfig_ProviderPath(t *testing.T) {
 		MinVersion: tls.VersionTLS13,
 	}
 	cfg := &Config{
-		Address: "192.168.1.1",
+		Address: "192.0.2.1",
 		Port:    443,
 		TLS:     &fakeTLSProvider{cfg: want},
 	}
@@ -86,7 +86,7 @@ func TestBuildTLSConfig_ProviderPath(t *testing.T) {
 func TestBuildTLSConfig_ProviderErrorPropagates(t *testing.T) {
 	cause := errors.New("resolver unavailable")
 	cfg := &Config{
-		Address: "192.168.1.1",
+		Address: "192.0.2.1",
 		Port:    443,
 		TLS:     &fakeTLSProvider{err: cause},
 	}
@@ -107,9 +107,9 @@ func TestBuildTLSConfig_ProviderErrorPropagates(t *testing.T) {
 }
 
 // TestBuildTLSConfig_NoProviderSystemRoots verifies that when no TLSProvider
-// is set the returned config uses system roots (no InsecureSkipVerify, TLS 1.2+).
+// is set the returned config uses system roots (no InsecureSkipVerify, TLS 1.3 only).
 func TestBuildTLSConfig_NoProviderSystemRoots(t *testing.T) {
-	cfg := &Config{Address: "192.168.1.1", Port: 443}
+	cfg := &Config{Address: "192.0.2.1", Port: 443}
 	got, err := BuildTLSConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("BuildTLSConfig: %v", err)
@@ -117,8 +117,8 @@ func TestBuildTLSConfig_NoProviderSystemRoots(t *testing.T) {
 	if got.InsecureSkipVerify {
 		t.Error("system-roots default must not set InsecureSkipVerify")
 	}
-	if got.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %d, want TLS12", got.MinVersion)
+	if got.MinVersion != tls.VersionTLS13 || got.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", got.MinVersion, got.MaxVersion)
 	}
 	// RootCAs nil = system roots in the standard library.
 	if got.RootCAs != nil {
@@ -137,8 +137,8 @@ func TestBuildTLSConfig_EmptyConfig(t *testing.T) {
 	if got.InsecureSkipVerify {
 		t.Error("empty config must not produce InsecureSkipVerify")
 	}
-	if got.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %d, want TLS12", got.MinVersion)
+	if got.MinVersion != tls.VersionTLS13 || got.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", got.MinVersion, got.MaxVersion)
 	}
 }
 
@@ -146,7 +146,7 @@ func TestBuildTLSConfig_EmptyConfig(t *testing.T) {
 // to the provider is correctly formatted as host:port.
 func TestBuildTLSConfig_ProviderEndpointFormatted(t *testing.T) {
 	rec := &recordingTLSProvider{}
-	cfg := &Config{Address: "10.0.0.1", Port: 8443, TLS: rec}
+	cfg := &Config{Address: "198.51.100.1", Port: 8443, TLS: rec}
 	if _, err := BuildTLSConfig(context.Background(), cfg); err != nil {
 		t.Fatalf("BuildTLSConfig: %v", err)
 	}
@@ -158,23 +158,23 @@ func TestBuildTLSConfig_ProviderEndpointFormatted(t *testing.T) {
 // --- httpsEndpoint ---
 
 func TestHTTPSEndpoint_IPMIPort(t *testing.T) {
-	cfg := &Config{Address: "192.168.1.1", Port: ipmiBMCPort}
-	if got := httpsEndpoint(cfg); got != "192.168.1.1:443" {
-		t.Errorf("httpsEndpoint(ipmi port) = %q, want 192.168.1.1:443", got)
+	cfg := &Config{Address: "192.0.2.1", Port: ipmiBMCPort}
+	if got := httpsEndpoint(cfg); got != "192.0.2.1:443" {
+		t.Errorf("httpsEndpoint(ipmi port) = %q, want 192.0.2.1:443", got)
 	}
 }
 
 func TestHTTPSEndpoint_ZeroPort(t *testing.T) {
-	cfg := &Config{Address: "192.168.1.1", Port: 0}
-	if got := httpsEndpoint(cfg); got != "192.168.1.1:443" {
-		t.Errorf("httpsEndpoint(port 0) = %q, want 192.168.1.1:443", got)
+	cfg := &Config{Address: "192.0.2.1", Port: 0}
+	if got := httpsEndpoint(cfg); got != "192.0.2.1:443" {
+		t.Errorf("httpsEndpoint(port 0) = %q, want 192.0.2.1:443", got)
 	}
 }
 
 func TestHTTPSEndpoint_ExplicitPort(t *testing.T) {
-	cfg := &Config{Address: "192.168.1.1", Port: 8443}
-	if got := httpsEndpoint(cfg); got != "192.168.1.1:8443" {
-		t.Errorf("httpsEndpoint(8443) = %q, want 192.168.1.1:8443", got)
+	cfg := &Config{Address: "192.0.2.1", Port: 8443}
+	if got := httpsEndpoint(cfg); got != "192.0.2.1:8443" {
+		t.Errorf("httpsEndpoint(8443) = %q, want 192.0.2.1:8443", got)
 	}
 }
 
@@ -189,7 +189,7 @@ func TestHTTPSEndpoint_Port443(t *testing.T) {
 
 func TestErrTLSProvider_Error(t *testing.T) {
 	cause := errors.New("dial timeout")
-	e := ErrTLSProvider{Endpoint: "192.168.1.1:443", Err: cause}
+	e := ErrTLSProvider{Endpoint: "192.0.2.1:443", Err: cause}
 	msg := e.Error()
 	if msg == "" {
 		t.Error("empty error string")

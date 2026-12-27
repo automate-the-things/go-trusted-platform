@@ -52,9 +52,9 @@ func TestSentinelErrors(t *testing.T) {
 }
 
 func TestErrPortConflict(t *testing.T) {
-	err := &ErrPortConflict{Port: "vxlan-evpn", Options: map[string]string{"remote_ip": "10.0.0.2"}}
+	err := &ErrPortConflict{Port: "vxlan-evpn", Options: map[string]string{"remote_ip": "192.0.2.2"}}
 	assert.Contains(t, err.Error(), "vxlan-evpn")
-	assert.Contains(t, err.Error(), "remote_ip:10.0.0.2")
+	assert.Contains(t, err.Error(), "remote_ip:192.0.2.2")
 
 	var target *ErrPortConflict
 	assert.True(t, errors.As(error(err), &target))

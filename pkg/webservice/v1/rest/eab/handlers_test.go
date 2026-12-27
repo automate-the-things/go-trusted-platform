@@ -32,7 +32,10 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	iammw "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -53,108 +56,114 @@ type fakeEABServer struct {
 	err   error
 	calls []string
 	got   proto.Message
+	// authz, when set, answers in place of err: it sees the context the
+	// handler passed on, so a test can check the caller's session arrives.
+	authz func(ctx context.Context, req proto.Message) error
 }
 
-func (s *fakeEABServer) record(method string, req proto.Message) error {
+func (s *fakeEABServer) record(ctx context.Context, method string, req proto.Message) error {
 	s.calls = append(s.calls, method)
 	s.got = req
+	if s.authz != nil {
+		return s.authz(ctx, req)
+	}
 	return s.err
 }
 
 func (s *fakeEABServer) ListCredentials(
-	_ context.Context, req *platformv1.ListEABCredentialsRequest,
+	ctx context.Context, req *platformv1.ListEABCredentialsRequest,
 ) (*platformv1.ListEABCredentialsResponse, error) {
-	if err := s.record("ListCredentials", req); err != nil {
+	if err := s.record(ctx, "ListCredentials", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.ListEABCredentialsResponse{Credentials: []*platformv1.EABCredential{testCredential}, Total: 1}, nil
 }
 
 func (s *fakeEABServer) CreateCredential(
-	_ context.Context, req *platformv1.CreateEABCredentialRequest,
+	ctx context.Context, req *platformv1.CreateEABCredentialRequest,
 ) (*platformv1.CreateEABCredentialResponse, error) {
-	if err := s.record("CreateCredential", req); err != nil {
+	if err := s.record(ctx, "CreateCredential", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.CreateEABCredentialResponse{Credential: testCredential}, nil
 }
 
 func (s *fakeEABServer) GetCredential(
-	_ context.Context, req *platformv1.GetEABCredentialRequest,
+	ctx context.Context, req *platformv1.GetEABCredentialRequest,
 ) (*platformv1.GetEABCredentialResponse, error) {
-	if err := s.record("GetCredential", req); err != nil {
+	if err := s.record(ctx, "GetCredential", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.GetEABCredentialResponse{Credential: testCredential}, nil
 }
 
 func (s *fakeEABServer) GetCredentialByKeyID(
-	_ context.Context, req *platformv1.GetEABCredentialByKeyIDRequest,
+	ctx context.Context, req *platformv1.GetEABCredentialByKeyIDRequest,
 ) (*platformv1.GetEABCredentialResponse, error) {
-	if err := s.record("GetCredentialByKeyID", req); err != nil {
+	if err := s.record(ctx, "GetCredentialByKeyID", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.GetEABCredentialResponse{Credential: testCredential}, nil
 }
 
 func (s *fakeEABServer) DeleteCredential(
-	_ context.Context, req *platformv1.DeleteEABCredentialRequest,
+	ctx context.Context, req *platformv1.DeleteEABCredentialRequest,
 ) (*platformv1.DeleteEABCredentialResponse, error) {
-	if err := s.record("DeleteCredential", req); err != nil {
+	if err := s.record(ctx, "DeleteCredential", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.DeleteEABCredentialResponse{}, nil
 }
 
 func (s *fakeEABServer) RevokeCredential(
-	_ context.Context, req *platformv1.RevokeEABCredentialRequest,
+	ctx context.Context, req *platformv1.RevokeEABCredentialRequest,
 ) (*platformv1.RevokeEABCredentialResponse, error) {
-	if err := s.record("RevokeCredential", req); err != nil {
+	if err := s.record(ctx, "RevokeCredential", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.RevokeEABCredentialResponse{}, nil
 }
 
 func (s *fakeEABServer) MarkCredentialUsed(
-	_ context.Context, req *platformv1.MarkEABCredentialUsedRequest,
+	ctx context.Context, req *platformv1.MarkEABCredentialUsedRequest,
 ) (*platformv1.MarkEABCredentialUsedResponse, error) {
-	if err := s.record("MarkCredentialUsed", req); err != nil {
+	if err := s.record(ctx, "MarkCredentialUsed", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.MarkEABCredentialUsedResponse{}, nil
 }
 
 func (s *fakeEABServer) GetCredentialQRCode(
-	_ context.Context, req *platformv1.GetEABCredentialQRCodeRequest,
+	ctx context.Context, req *platformv1.GetEABCredentialQRCodeRequest,
 ) (*platformv1.GetEABCredentialQRCodeResponse, error) {
-	if err := s.record("GetCredentialQRCode", req); err != nil {
+	if err := s.record(ctx, "GetCredentialQRCode", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.GetEABCredentialQRCodeResponse{QrCode: []byte("png-bytes"), ContentType: "image/png"}, nil
 }
 
 func (s *fakeEABServer) GetEnrollmentURL(
-	_ context.Context, req *platformv1.GetEABEnrollmentURLRequest,
+	ctx context.Context, req *platformv1.GetEABEnrollmentURLRequest,
 ) (*platformv1.GetEABEnrollmentURLResponse, error) {
-	if err := s.record("GetEnrollmentURL", req); err != nil {
+	if err := s.record(ctx, "GetEnrollmentURL", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.GetEABEnrollmentURLResponse{Url: "https://ca.example/enroll?kid=kid-1"}, nil
 }
 
 func (s *fakeEABServer) ValidateCredential(
-	_ context.Context, req *platformv1.ValidateEABCredentialRequest,
+	ctx context.Context, req *platformv1.ValidateEABCredentialRequest,
 ) (*platformv1.ValidateEABCredentialResponse, error) {
-	if err := s.record("ValidateCredential", req); err != nil {
+	if err := s.record(ctx, "ValidateCredential", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.ValidateEABCredentialResponse{Valid: true, Credential: testCredential}, nil
 }
 
 func (s *fakeEABServer) CleanupExpiredCredentials(
-	_ context.Context, req *platformv1.CleanupExpiredEABCredentialsRequest,
+	ctx context.Context, req *platformv1.CleanupExpiredEABCredentialsRequest,
 ) (*platformv1.CleanupExpiredEABCredentialsResponse, error) {
-	if err := s.record("CleanupExpiredCredentials", req); err != nil {
+	if err := s.record(ctx, "CleanupExpiredCredentials", req); err != nil {
 		return nil, err
 	}
 	return &platformv1.CleanupExpiredEABCredentialsResponse{DeletedCount: 3}, nil
@@ -179,12 +188,19 @@ func routerWith(server platformv1.EABServiceServer) *mux.Router {
 
 func serve(t *testing.T, parent *mux.Router, method, path, body string) (int, envelope) {
 	t.Helper()
+	return serveCtx(t, context.Background(), parent, method, path, body)
+}
+
+// serveCtx is serve with the request carrying ctx, as the IAM middleware
+// leaves it for the handlers.
+func serveCtx(t *testing.T, ctx context.Context, parent *mux.Router, method, path, body string) (int, envelope) {
+	t.Helper()
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
 	rec := httptest.NewRecorder()
-	parent.ServeHTTP(rec, httptest.NewRequest(method, path, reader))
+	parent.ServeHTTP(rec, httptest.NewRequest(method, path, reader).WithContext(ctx))
 	var env envelope
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env), rec.Body.String())
 	return rec.Code, env
@@ -411,6 +427,49 @@ func TestHandlers_ServerErrorIsMappedToItsHTTPStatus(t *testing.T) {
 			assert.Equal(t, []string{name}, srv.calls)
 		})
 	}
+}
+
+// requirePermissionDeniedIs403 serves one route against a server that
+// refuses the tenant, as EABGRPCService does for another tenant's
+// tenant_id, and pins the REST answer: 403, no success, one call.
+func requirePermissionDeniedIs403(t *testing.T, name, query, body string) {
+	t.Helper()
+	rt, ok := allRoutes[name]
+	require.True(t, ok, "no route %s", name)
+	// The fake refuses only what the real service refuses: a tenant-a
+	// session asking for tenant-b. A handler that dropped the request
+	// context or the requested tenant gets a 500, not the 403.
+	srv := &fakeEABServer{authz: func(ctx context.Context, req proto.Message) error {
+		session, ok := iammw.GetSessionFromContext(ctx)
+		if !ok || session == nil || session.TenantID() != "tenant-a" {
+			return status.Error(codes.Internal, "handler dropped the caller's session")
+		}
+		tr, ok := req.(interface{ GetTenantId() string })
+		if !ok || tr.GetTenantId() != "tenant-b" {
+			return status.Error(codes.Internal, "handler dropped the requested tenant")
+		}
+		return status.Error(codes.PermissionDenied, "tenant forbidden")
+	}}
+	ctx := iammw.SetSessionInContext(context.Background(),
+		iammw.NewIAMSession(&sdkiam.User{TenantID: "tenant-a"}))
+	code, env := serveCtx(t, ctx, routerWith(srv), rt.method, rt.path+query, body)
+
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.False(t, env.Success)
+	assert.Contains(t, env.Error, "tenant forbidden")
+	assert.Equal(t, []string{name}, srv.calls)
+}
+
+func TestHandlers_Create_PermissionDeniedIs403(t *testing.T) {
+	requirePermissionDeniedIs403(t, "CreateCredential", "", `{"profileId":"1","tenantId":"tenant-b"}`)
+}
+
+func TestHandlers_List_PermissionDeniedIs403(t *testing.T) {
+	requirePermissionDeniedIs403(t, "ListCredentials", "?tenant_id=tenant-b", "")
+}
+
+func TestHandlers_Cleanup_PermissionDeniedIs403(t *testing.T) {
+	requirePermissionDeniedIs403(t, "CleanupExpiredCredentials", "", `{"tenantId":"tenant-b"}`)
 }
 
 func TestHandlers_NilServerIsServiceUnavailable(t *testing.T) {

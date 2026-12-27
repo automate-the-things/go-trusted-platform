@@ -238,8 +238,8 @@ func TestFreeLoopbackAddress_DistinctWhileHeld(t *testing.T) {
 }
 
 func TestEffectiveRaftListenAddress(t *testing.T) {
-	cfg := &Config{RaftAddress: "10.0.0.5:63000"}
-	assert.Equal(t, "10.0.0.5:63000", cfg.EffectiveRaftListenAddress(), "empty listen address binds the advertised one")
+	cfg := &Config{RaftAddress: "198.51.100.5:63000"}
+	assert.Equal(t, "198.51.100.5:63000", cfg.EffectiveRaftListenAddress(), "empty listen address binds the advertised one")
 
 	cfg.RaftListenAddress = "0.0.0.0:63000"
 	assert.Equal(t, "0.0.0.0:63000", cfg.EffectiveRaftListenAddress())
@@ -251,7 +251,7 @@ func TestEffectiveRaftListenAddress_BothEmpty(t *testing.T) {
 }
 
 func TestIsRoutableRaftAddress(t *testing.T) {
-	for _, addr := range []string{"10.0.0.5:63000", "[2001:db8::5]:63000", "node-1.cluster.internal:63000", "10.0.0.5"} {
+	for _, addr := range []string{"198.51.100.5:63000", "[2001:db8::5]:63000", "node-1.cluster.internal:63000", "198.51.100.5"} {
 		assert.True(t, IsRoutableRaftAddress(addr), addr)
 	}
 }
@@ -284,12 +284,12 @@ func TestConfig_Validate_JoinWithLoopbackAdvertise(t *testing.T) {
 
 func TestConfig_ToQuicBaaSConfig_RaftListenAddress(t *testing.T) {
 	cfg := TestConfig(t)
-	cfg.RaftAddress = "10.0.0.5:63000"
-	cfg.RaftListenAddress = "10.0.0.5:63001"
+	cfg.RaftAddress = "198.51.100.5:63000"
+	cfg.RaftListenAddress = "198.51.100.5:63001"
 
 	qcfg := cfg.ToQuicBaaSConfig()
-	assert.Equal(t, "10.0.0.5:63000", qcfg.Raft.RaftAddress)
-	assert.Equal(t, "10.0.0.5:63001", qcfg.Raft.ListenAddress)
+	assert.Equal(t, "198.51.100.5:63000", qcfg.Raft.RaftAddress)
+	assert.Equal(t, "198.51.100.5:63001", qcfg.Raft.ListenAddress)
 }
 
 func TestConfig_ToQuicBaaSConfig_RaftListenDefaultsToAdvertise(t *testing.T) {

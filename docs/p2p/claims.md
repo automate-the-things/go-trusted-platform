@@ -1,104 +1,94 @@
-# P2P control plane — Account to provisioned device
+# P2P network — Account to provisioned device
 
-> **Status: PROPOSED (not normative)** · Scope: rows `device-claims`, `signed-configuration`, `command-signatures`, `network-search`, `roles-and-score` (*proposed*, `future`) · Last verified: 2026-12-01
-> Proposed design under architect review; not a specification. Nothing on this page is approved, and no code may be written for it until the owner approves the design and SPEC rows carry it.
-> Design only: nothing on this page is built. See [README.md](README.md) for ownership and seams.
-> The feature folder is: [README.md](README.md) · [modes.md](modes.md) · [claims.md](claims.md) · [ingress.md](ingress.md) · [launch-stages.md](launch-stages.md).
+> **Status: NORMATIVE** · Scope: row `device-claims` (`future`) and the device flow in every mode · Last verified: 2026-12-09
+> Conflicts with this document are defects. Fix them here first.
+> Design only. See [ownership.md](ownership.md) for the seams.
 
 ---
 
 ## 1. The flow
 
-1. A person creates an account at any gateway.
+1. An administrator has an account ([admission.md](admission.md) §1).
 2. They pre-register devices with the existing templates and profiles
    ([device](../device/architecture.md), [provisioning](../provisioning/architecture.md)).
-3. The cell logs a **claim**: a digest of the hardware ID mapped to the
-   tenant.
-4. The device boots a signed image.
-5. A gateway finds the claim through the directory and routes the device to
-   the cell.
-6. The device enrols by ACME: `enroll-01`, `device-attest-01`, and
-   `endorse-01` where the device is endorsed first ([ca](../ca/architecture.md)).
-7. The device holds an outbound session for configuration, fleet commands and
-   pushed attestation.
+   go-xkms appends a **claim** for each ([§3](#3-the-claim)).
+3. The device gets its **tenant binding**: it boots that tenant's signed image,
+   or it is given an enrolment code ([§2](#2-the-binding)).
+4. At first contact the device reaches a gateway on the anycast address and
+   names its tenant. The gateway reads the tenant's `cell-location` record and
+   routes the device to the cell.
+5. The device enrols by ACME: `enroll-01`, `device-attest-01`, and `endorse-01`
+   where the device is endorsed first ([ca](../ca/architecture.md)).
+6. The cell matches the attested device against a pending claim. The claim
+   takes effect.
+7. The device holds an outbound session for signed configuration, signed
+   commands and pushed attestation ([signed-objects.md](signed-objects.md)).
 
-Steps 2, 6 and 7 exist today in Local mode. Steps 3 and 5 are new
-(`device-claims`, *proposed*). Step 1 at any gateway needs `p2p-mode` or
-`hybrid-mode` ([modes.md](modes.md)).
+Steps 2, 5 and 7 exist today in Local mode, without the claim entry and the
+signatures. In Local mode step 4 is the deployment's own address.
 
-## 2. Claims (`device-claims`, *proposed*)
+## 2. The binding
 
-- A claim **takes effect only** when the device, booted from that tenant's
-  signed image or given an enrolment code, attests and names the same tenant.
-  A claim on someone else's hardware ID does nothing.
-- A claim is a trust-log entry (a new go-xkms entry kind, *proposed*) and
-  counts only under a co-signed checkpoint.
-- The directory holds a claim **pointer**, not the claim.
+The device's own tenant binding decides which tenant it belongs to. The claim
+never does.
 
-## 3. Hardware identifiers
+| Binding | What the device carries | Where it comes from |
+|---|---|---|
+| Tenant image | The tenant reference and the tenant CA root, inside a signed image | The tenant's image build ([factory-image](../factory-image/architecture.md)) |
+| Enrolment code | An ACME External Account Binding key ID and MAC key issued by the tenant's cell for this device; the key ID names the tenant | The cell, at pre-registration; delivered out of band |
 
-Only digests of hardware identifiers leave the cell.
+A device on a generic image without an enrolment code is refused at first
+contact: the network has no zero-touch path that picks a tenant from a claim.
+This is the squatting defence. A hardware identifier is printed on labels and
+known to resellers, so a claim alone must never deliver a device to anyone.
 
-Today the device record keeps the EK certificate and the EK serial as plain
-fields (`DeviceBinding{EKSerial, MAC, EKCert}`, `pkg/device/binding.go`), and
-the daemon logs the EK serial (`pkg/api/daemon/device_grpc_service.go`,
-`pkg/api/daemon/quic_configdelivery.go`). That is acceptable inside one
-deployment. Before a record is published to the
-network, these become digests. Whether the digests must be keyed, or Direct
-Anonymous Attestation replaces them, is open question 2 in
-[README.md](README.md#6-open-questions).
+## 3. The claim
 
-## 4. Signed configuration (`signed-configuration`, *proposed* consumer)
+A claim is the tenant's pre-registration of one device, appended to the trust
+log by go-xkms as a `device-claim` entry. It counts only under a co-signed
+checkpoint.
 
-Configuration is a signed, sequence-numbered object that the device verifies
-itself, with each secret encrypted to the device key. A hosting replica cannot
-change it, and a replayed older object is refused by its sequence number.
+| Field | Content |
+|---|---|
+| Network ID | In the envelope header ([contract.md](contract.md)) |
+| Tenant | The tenant reference |
+| Device identifier | A digest of the device's endorsement public key, keyed by the tenant's claim key. Never a serial number or MAC address |
+| Profile | The profile and template the device receives |
+| Expiry | When a pending claim lapses; a governed maximum |
+| Signer | The tenant's go-xkms claim key, under the tenant CA |
 
-- Provider: go-xkms `device-configuration` (planned), re-exported by
-  go-quicbaas.
-- Today the platform delivers configuration over an authenticated channel,
-  and the configuration object carries no signature of its own
-  ([config delivery](../provisioning/config-delivery.md)),
-  though its [SPEC](../SPEC.md) Interfaces require configuration signed by the
-  CA with every secret encrypted to the device's key. This row closes that
-  gap in every mode, not only P2P.
+States:
 
-## 5. Signed commands (`command-signatures`, *proposed* consumer)
+| State | Enters when | Leaves when |
+|---|---|---|
+| Pending | Appended | The device enrols (effective), the tenant releases it, or it expires |
+| Effective | The device, bound to the same tenant, attests and its identifier matches | The tenant releases it, or the device is revoked |
+| Released | The tenant appends a release entry (sold, returned, scrapped) | Never; a new claim is a new entry |
+| Expired | Pending past its expiry | Never |
 
-Destructive commands (wipe, firmware, policy, key release) carry the
-administrator's hardware-key signature, which the device checks, in every
-mode. A replica or a stolen API session cannot forge one.
+- **Transfer** is a release by the old tenant, then a claim and a new binding
+  by the new one. The device is re-imaged or given the new tenant's code.
+- **Two tenants claim one device.** Both claims stay pending. The device's
+  binding names one tenant; only that tenant's claim takes effect. The other
+  expires.
+- **Errors at enrolment.** No pending claim for the attested identifier:
+  refused, unless the tenant's policy opens the existing operator approval
+  session. Claim for a different tenant than the binding: ignored. Expired or
+  released claim: refused.
 
-- Provider: go-quicbaas `operation-signatures` (*proposed*), over go-xkms
-  signing and verification.
-- Sender-constrained tokens stay for the API; they are not enough for a
-  destructive command.
+## 4. Hardware identifiers
 
-## 6. Continuous attestation, roles and score
+Only keyed digests leave the cell. Today the device record keeps the EK
+certificate and EK serial as plain fields (`DeviceBinding` in
+`pkg/device/binding.go`) and the daemon logs the EK serial. Both become digests,
+and the log lines go, before any record or entry is published to the network.
 
-- **Continuous attestation** with disconnect on drift. The platform already
-  admits and revokes overlay endpoints on a fresh attestation verdict
-  (`VTEPAdmitter.AdmitVTEP` and `RevokeDevice` in
-  `pkg/sdn/gateway/vtep_admission.go`, with `DefaultOverlayVerdictMaxAge` of
-  15 minutes) and VPN peers (`Service.Admit` and `Revoke` in
-  `pkg/sdn/gateway/services/vpn/admission.go`). The P2P design reuses that
-  pattern.
-- **Roles** (`roles-and-score`, *proposed*): a node gets a role (cell host,
-  co-signer, scanner, anycast gateway) by attested capability and a governance
-  vote, not by its own claim.
-- **Score** (`roles-and-score`, *proposed*): a public function of the public
-  trust log, so anyone recomputes it. It is not reported by a node.
-- **Posture.** A tenant policy may require a posture scan with a minimum score
-  before enrolment completes, and the access gates (overlay, VPN) may require
-  it beside the attestation verdict, with a maximum age. The gates and a
-  signed platform manifest the tenant may share are the platform's; the
-  scanner and scoring engine are not (open questions 10 and 11 in
-  [README.md](README.md#6-open-questions)).
+## 5. Continuous attestation
 
-## 7. Network search (`network-search`, *proposed*)
-
-Published services and resources are searchable across the network. Service
-records carry attested attributes, which search shows apart from the
-provider's own claims. Records reach the platform through the go-quicbaas
-service registry, whose records become signed. A governed delist entry on the
-trust log removes a record from search and from gateway routing.
+A device's verdict is refreshed for as long as it is enrolled, and a failed
+verdict disconnects it. The platform already admits and revokes overlay
+endpoints (`VTEPAdmitter` in `pkg/sdn/gateway/vtep_admission.go`, with
+`DefaultOverlayVerdictMaxAge`) and VPN peers (`Service.Admit` and `Revoke` in
+`pkg/sdn/gateway/services/vpn/admission.go`) on a fresh verdict; the network
+reuses that pattern. Across operators the verifier is go-xkms on the cell's
+hosting cluster, with reference values from the governed measurement list.

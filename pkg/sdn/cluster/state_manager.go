@@ -23,6 +23,7 @@ import (
 
 // QuicBaaSStateManager implements the StateManager interface using QuicBaaS.
 // It coordinates all entity DAOs and provides a unified API for SDN state management.
+// Its storage is the platform's system-tenant client, never a per-tenant one.
 type QuicBaaSStateManager struct {
 	storage   quicbaas.Storage
 	logger    *logging.Logger
@@ -47,6 +48,7 @@ func WithStateManagerTimeout(timeout time.Duration) StateManagerOption {
 }
 
 // NewQuicBaaSStateManager creates a new QuicBaaSStateManager instance.
+// storage is the platform's system-tenant client, never a per-tenant one.
 func NewQuicBaaSStateManager(
 	storage quicbaas.Storage,
 	logger *logging.Logger,

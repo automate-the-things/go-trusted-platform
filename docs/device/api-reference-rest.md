@@ -1,12 +1,12 @@
 # Device REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The device, profile, template and diskless-boot REST routes, their scopes and bodies.
 
 Base URL: `https://localhost:8443/api/v1`
 
 The daemon REST listener serves the operator routes below behind its scope guard,
-with the scope listed for each path ([`docs/daemon/api.md`](../daemon/api.md) §1, #997).
+with the scope listed for each path ([`docs/daemon/api.md`](../daemon/api.md) §1).
 
 ## Device Endpoints
 
@@ -20,9 +20,10 @@ with the scope listed for each path ([`docs/daemon/api.md`](../daemon/api.md) §
 | GET | `/devices/count` | `device:read` | Count devices |
 | GET | `/devices/serial/{serial}` | `device:read` | Find by serial |
 | POST | `/devices/{id}/attest` | `device:write` | Verify submitted quote evidence (see below) |
+| POST | `/devices/{id}/attest/challenge` | `device:write` | Issue a single-use nonce for one attestation (see below) |
 | POST | `/devices/{id}/attest-cert/record` | `device:write` | Record the device's attestation certificate without re-enrolling (admin; fail-closed on `tcg-cap-verifiedTPMRestricted`; body `{"reissue": bool, "clear_on_refusal": bool}` optional; `409` when a clear loses its compare-and-clear) — [api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling-473) |
-| POST | `/devices/{id}/disable` | `device:write` | Block the device's switch port and record it `suspended` (admin; body `{"reason": "<text>"}` optional, at most 256 bytes; `400` when nothing can enforce it) — [api.md §4.7](api.md#47-operator-disable-and-enable-250) |
-| POST | `/devices/{id}/enable` | `device:write` | Re-admit a `suspended` device to the quarantine zone and request re-attestation (admin; no body; `400` when the device is not suspended) — [api.md §4.7](api.md#47-operator-disable-and-enable-250) |
+| POST | `/devices/{id}/disable` | `device:write` | Block the device's switch port and record it `suspended` (admin; body `{"reason": "<text>"}` optional, at most 256 bytes; `409` when nothing can enforce it) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
+| POST | `/devices/{id}/enable` | `device:write` | Re-admit a `suspended` device to the quarantine zone and request re-attestation (admin; no body; `409` when the device is not suspended) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
 
 Every operator route on this page takes the scope in its table, which is the
 scope its gRPC twin takes: behind the platform-token middleware it is required
@@ -30,24 +31,33 @@ on top of the admin role gate, and a token without it gets `403`. The legacy JWT
 handler carries no scopes, so there the role gate alone applies
 ([api.md §7](api.md#7-authorization)).
 
+### POST `/devices/{id}/attest/challenge`
+
+No body. The payload is `{"challenge_id": "<id>", "nonce": "<base64>",
+"expires_at": "<time>"}`: a 32-byte nonce for this device, valid for five
+minutes and for one use.
+
 ### POST `/devices/{id}/attest`
 
 Request:
 
 ```json
-{"evidence": "<base64 JSON DeviceQuoteEvidence>"}
+{"evidence": "<base64 JSON DeviceQuoteEvidence>", "challenge_id": "<id>"}
 ```
+
+`challenge_id` names the challenge whose nonce the quote carries. A challenge
+that is unknown, expired, already used or issued for another device is `409`.
 
 where the decoded evidence is
 `{"quote": "<base64 TPMS_ATTEST>", "signature": "<base64>", "nonce": "<base64>", "pcrs": {"0": "<base64>"}}`.
 The same document is carried by gRPC, Unix, QUIC and MCP, so the shape does
 not fork per transport.
 
-Response — the verdict, reporting each check rather than a single flag:
+Response payload — the verdict, reporting each check rather than a single flag:
 
 ```json
 {
-  "device_id": 12345,
+  "device_id": "12345",
   "serial": "SN-12345",
   "verified": false,
   "signature_valid": false,
@@ -63,19 +73,19 @@ Response — the verdict, reporting each check rather than a single flag:
 ```
 
 A quote that fails verification is `200` with `verified: false` — the caller
-asked whether the device attests and "no" is a successful answer. `400`,
-`404` and `503` are reserved for requests that could not be evaluated:
+asked whether the device attests and "no" is a successful answer. An error
+status means the request could not be evaluated: an unknown device is `404`, and
 evidence that is not JSON or lacks `quote`, `signature`, `nonce` or `pcrs` is
-`400` (`INVALID_ARGUMENT` on gRPC), never `500`. The
-route is registered only when the daemon has a verifier wired, so a `404`
-means attestation is not configured on this node, never that it silently
-passed.
+`400` (`INVALID_ARGUMENT` on gRPC). `model` is present when the device has one,
+and `pcr_baseline_recorded_at` when the profile has a baseline. The two
+attestation routes exist only where the daemon has a verifier, so without one
+they answer an error, never a pass.
 
 ## Diskless Boot Endpoints
 
 Machine-facing, called by a diskless node's platformd during startup — not an
 operator API, so REST only. Request/response shapes, refusal rules and status
-codes: [api.md §4.6](api.md#46-diskless-boot-delivery-690).
+codes: [api.md §4.6](api.md#46-diskless-boot-delivery).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -85,8 +95,8 @@ codes: [api.md §4.6](api.md#46-diskless-boot-delivery-690).
 ## Profile Endpoints
 
 Profiles live under the singular `/device/` prefix and device records under
-the plural `/devices/`; no path is served under both (#266,
-[api.md §3.1](api.md#31-one-name-per-resource)).
+the plural `/devices/`; no path is served under both
+([api.md §3.1](api.md#31-one-name-per-resource)).
 
 | Method | Path | Scope | Description |
 |--------|------|-------|-------------|
@@ -155,12 +165,17 @@ in this shape and refuses the fields it has no place for
 
 It reaches `GET`, `PUT` and `DELETE /device/templates/{id}` and
 `GET /device/templates` as `DeviceService/GetTemplate`, `UpdateTemplate`,
-`DeleteTemplate` and `ListTemplates`. Get and update answer the bare
-template; delete answers `204`; the list takes `page` and `page_size` query
-parameters and answers `{"templates": [...], "pagination": {page, page_size,
+`DeleteTemplate` and `ListTemplates`. Get and update answer the
+template in the envelope; delete answers `204`; the list takes `page` and `page_size` query
+parameters and answers the payload `{"templates": [...], "pagination": {page, page_size,
 total, total_pages, has_more}}`.
 
 ## Device Operations
+
+The operations below answer in the envelope `{code, error, success, payload}`;
+the examples show the `payload`. Every `id` in a response is a **JSON string**,
+because an id can exceed what a JavaScript number holds exactly. A request may
+send an id as a string or a number ([api.md §3.4](api.md#34-uint64-ids-on-the-wire)).
 
 ### Register Device
 
@@ -180,19 +195,26 @@ Content-Type: application/json
 ```
 
 `attest_cert` is the PEM IAK/AK certificate the platform CA issued at
-enrollment; enrollment records it automatically (`api.md` §4.4), and it is the
-only trust anchor `POST /devices/{id}/attest` accepts. Omitting it on an update
-leaves the stored value in place.
+enrollment; enrollment records it automatically
+([api.md §4.4](api.md)), and it is the only trust anchor
+`POST /devices/{id}/attest` accepts.
 
-Response `201 Created`:
+Response `201 Created`, the stored device:
 ```json
 {
-  "id": 1234567890,
+  "id": "1234567890",
   "serial": "SRV-2024-001",
   "model": "TrustedServer-v2",
   "hash_algo_id": 11
 }
 ```
+
+A serial that another device already has is `409`.
+
+A device carries these fields; an empty one is left out: `id`, `serial`,
+`model`, `ek_cert`, `attest_pub`, `attest_cert`, `signing_pub`, `event_log`
+(base64), `hash_algo_id`, `switch_name`, `switch_port`, `state`, `created_at`,
+`updated_at`, `last_heartbeat_at`, `last_heartbeat_addr`.
 
 ### Get Device
 
@@ -200,19 +222,7 @@ Response `201 Created`:
 GET /api/v1/devices/1234567890
 ```
 
-Response `200 OK`:
-```json
-{
-  "id": 1234567890,
-  "serial": "SRV-2024-001",
-  "model": "TrustedServer-v2",
-  "ek_cert": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
-  "attest_pub": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
-  "attest_cert": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
-  "signing_pub": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
-  "hash_algo_id": 11
-}
-```
+Response `200 OK`: the device, with the fields listed above.
 
 ### Update Device
 
@@ -221,20 +231,13 @@ PUT /api/v1/devices/1234567890
 Content-Type: application/json
 
 {
-  "id": 1234567890,
-  "serial": "SRV-2024-001",
   "model": "TrustedServer-v3"
 }
 ```
 
-Response `200 OK`:
-```json
-{
-  "id": 1234567890,
-  "serial": "SRV-2024-001",
-  "model": "TrustedServer-v3"
-}
-```
+The id comes from the path. A field left out keeps its stored value
+([api.md §3.3](api.md#33-partial-versus-full-update)). Response `200 OK`: the
+updated device.
 
 ### Delete Device
 
@@ -254,22 +257,27 @@ Query Parameters:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | page | int | 1 | Page number |
-| page_size | int | 10 | Items per page |
-| sort_order | string | asc | Sort order (asc/desc) |
+| page_size | int | 25 | Items per page, at most 100 |
+| sort_order | string | asc | `desc` or `descending` reverses the order; any other value is ascending |
 
 Response `200 OK`:
 ```json
 {
   "devices": [
-    {"id": 1234567890, "serial": "SRV-2024-001", "model": "TrustedServer-v2"},
-    {"id": 1234567891, "serial": "SRV-2024-002", "model": "TrustedServer-v2"}
+    {"id": "1234567890", "serial": "SRV-2024-001", "model": "TrustedServer-v2"},
+    {"id": "1234567891", "serial": "SRV-2024-002", "model": "TrustedServer-v2"}
   ],
-  "page": 1,
-  "page_size": 10,
-  "total_count": 50,
-  "total_pages": 5
+  "pagination": {
+    "page": 1,
+    "page_size": 10,
+    "total": 50,
+    "total_pages": 5,
+    "has_more": true
+  }
 }
 ```
+
+`GET /api/v1/devices/count` answers `{"count": 50}`.
 
 ### Find by Serial
 
@@ -277,47 +285,14 @@ Response `200 OK`:
 GET /api/v1/devices/serial/SRV-2024-001
 ```
 
-Response `200 OK`:
-```json
-{
-  "id": 1234567890,
-  "serial": "SRV-2024-001",
-  "model": "TrustedServer-v2"
-}
-```
-
-### Attest Device
-
-```http
-POST /api/v1/devices/1234567890/attest
-Content-Type: application/json
-
-{
-  "nonce": "base64-encoded-nonce",
-  "quote": "base64-encoded-quote",
-  "signature": "base64-encoded-signature",
-  "pcrs": {
-    "0": "base64-encoded-pcr0",
-    "7": "base64-encoded-pcr7"
-  }
-}
-```
-
-Response `200 OK`:
-```json
-{
-  "verified": true,
-  "device_id": 1234567890,
-  "attestation_time": "2024-01-15T10:30:00Z"
-}
-```
+Response `200 OK`: the device with exactly that serial, or `404`.
 
 ## Profile Operations
 
 ### Create Profile
 
 ```http
-POST /api/v1/profiles
+POST /api/v1/device/profiles
 Content-Type: application/json
 
 {
@@ -328,44 +303,46 @@ Content-Type: application/json
     "mac_prefix": "52:54:00",
     "serial_prefix": "IOT-"
   },
-  "provisioning_network": {
-    "vlan": 998,
-    "auth_method": "none",
-    "dhcp_pool": {
-      "network": "198.18.98.0/24",
-      "range_start": "198.18.98.100",
-      "range_end": "198.18.98.200",
-      "lease_time": 3600
+  "networks": {
+    "provisioning": {
+      "vlan": 998,
+      "auth_method": "none",
+      "dhcp_pool": {
+        "network": "192.0.2.0/24",
+        "range_start": "192.0.2.100",
+        "range_end": "192.0.2.200",
+        "lease_time": 3600
+      },
+      "gateway": "192.0.2.1",
+      "dns": ["192.0.2.1"]
     },
-    "gateway": "198.18.98.1",
-    "dns": ["198.18.98.1"]
+    "admitted": {
+      "vlan": 100,
+      "auth_method": "802.1x",
+      "gateway": "198.51.100.1",
+      "dns": ["198.51.100.1"]
+    },
+    "quarantine": {
+      "vlan": 666,
+      "auth_method": "none",
+      "gateway": "203.0.113.1"
+    }
   },
-  "production_network": {
-    "vlan": 100,
-    "auth_method": "802.1x",
-    "gateway": "198.18.100.1",
-    "dns": ["198.18.100.1", "8.8.8.8"]
-  },
-  "quarantine_network": {
-    "vlan": 666,
-    "auth_method": "none",
-    "gateway": "198.18.66.1"
-  }
+  "enrollment_network": "provisioning",
+  "post_enrollment_network": "admitted",
+  "failure_network": "quarantine"
 }
 ```
 
-Response `201 Created`:
-```json
-{
-  "id": 1,
-  "name": "IoT Sensor Profile",
-  "model": "IoT-Sensor-v1",
-  "role": "iot"
-}
-```
+`networks` is keyed by names you choose, and the three selectors name the key
+used in each phase. A selector left out takes the value shown
+([api.md §3.5](api.md#35-profile-networks-one-open-keyed-map-plus-three-selectors)).
+Two networks of one profile that share a VLAN are refused with `400`.
 
-Profile create and update additionally accept the pre-boot record fields
-used by EK-bound config delivery and remote UKI signing:
+Response `201 Created`: the stored profile, with its `id`.
+
+Profile create and update also accept the pre-boot record fields used by
+EK-bound config delivery and remote UKI signing:
 
 ```json
 {
@@ -382,79 +359,86 @@ used by EK-bound config delivery and remote UKI signing:
 value that does not parse as a PEM X.509 certificate is rejected with
 `400 Bad Request`. The certificate is public key material, so profile
 reads echo it back for operator auditability. See
-`docs/provisioning/config-delivery.md` for the EK-binding contract.
+[config delivery](../provisioning/config-delivery.md) for the EK-binding
+contract.
 
 Both routes also accept `tls_server_name`: the certificate name the
 attestation collector verifies a node of this profile against when it dials
 it for a quote (e.g. `compute.example.internal`); omitted means the
 device's own FQDN. On `PUT` an omitted or `null` `tls_server_name` keeps the
-stored value (`api.md` §3.3), and an explicit `"tls_server_name": ""` clears
-it (`api.md` §3.2). The operator path is
-`platformctl device profile update <id> --tls-server-name <name>` (or
+stored value, and an explicit `"tls_server_name": ""` clears it. The operator
+path is `platformctl device profile update <id> --tls-server-name <name>` (or
 `--clear-tls-server-name`).
+
+The remaining fields are `zone`, `event_log` (base64), `platformd_config`
+(`config_type`, `reference`, `config_name`, `config_path`, `version`),
+`ek_first_use`, `dice_device_id`, `device_class` and `golden_fw_hash`.
 
 ### Get Profile
 
 ```http
-GET /api/v1/profiles/1
+GET /api/v1/device/profiles/1
 ```
 
 Response `200 OK`:
 ```json
 {
-  "id": 1,
+  "id": "1",
   "name": "IoT Sensor Profile",
   "model": "IoT-Sensor-v1",
   "role": "iot",
+  "networks": {
+    "provisioning": {"vlan": 998, "auth_method": "none", "dhcp": false},
+    "admitted": {"vlan": 100, "auth_method": "802.1x", "dhcp": false},
+    "quarantine": {"vlan": 666, "auth_method": "none", "dhcp": false}
+  },
+  "enrollment_network": "provisioning",
+  "post_enrollment_network": "admitted",
+  "failure_network": "quarantine",
   "match_rules": {
     "mac_prefix": "52:54:00",
     "serial_prefix": "IOT-"
   },
-  "provisioning_network": {"vlan": 998, "auth_method": "none"},
-  "production_network": {"vlan": 100, "auth_method": "802.1x"},
-  "quarantine_network": {"vlan": 666, "auth_method": "none"},
-  "tls_server_name": "compute.example.internal",
   "pcr_baseline": {
     "values": {"0": "a1b2...", "7": "c3d4..."},
     "source": "tofu",
     "recorded_at": "2026-09-01T12:00:00Z",
     "recorded_from_device_id": "9007199254740993"
-  }
+  },
+  "assigned": false,
+  "assigned_at": "0001-01-01T00:00:00Z",
+  "tls_server_name": "compute.example.internal"
 }
 ```
 
 `pcr_baseline` is present once a baseline is recorded and is read-only: the
-request body has no such field (`api.md` §3.6). `tls_server_name` is present
-when set (§ Create Profile).
+request body has no such field
+([api.md §3.6](api.md#36-the-profiles-pcr-baseline-is-read-only)).
+`tls_server_name` is present when set. `assigned_at` is
+`0001-01-01T00:00:00Z` until the profile is assigned.
 
 ### Update Profile
 
 ```http
-PUT /api/v1/profiles/1
+PUT /api/v1/device/profiles/1
 Content-Type: application/json
 
 {
-  "id": 1,
   "name": "IoT Sensor Profile v2",
   "model": "IoT-Sensor-v2",
   "role": "iot"
 }
 ```
 
-Response `200 OK`:
-```json
-{
-  "id": 1,
-  "name": "IoT Sensor Profile v2",
-  "model": "IoT-Sensor-v2",
-  "role": "iot"
-}
-```
+The id comes from the path. **This is a full replace**: apart from the fields
+[api.md §3.3](api.md#33-partial-versus-full-update) lists as kept, a field left
+out is cleared, so the body above removes the networks and match rules. Read the
+profile, change it and send it back. Response `200 OK`: the updated profile.
 
 ### Delete Profile
 
 ```http
-DELETE /api/v1/profiles/1
+DELETE /api/v1/device/profiles/1
 ```
 
 Response `204 No Content`
@@ -462,90 +446,83 @@ Response `204 No Content`
 ### List Profiles
 
 ```http
-GET /api/v1/profiles?page=1&page_size=10
+GET /api/v1/device/profiles?page=1&page_size=10
 ```
+
+It takes the query parameters of [List Devices](#list-devices).
 
 Response `200 OK`:
 ```json
 {
   "profiles": [
-    {"id": 1, "name": "IoT Sensor Profile", "role": "iot"},
-    {"id": 2, "name": "Server Profile", "role": "server"}
+    {"id": "1", "name": "IoT Sensor Profile", "role": "iot", "assigned": false},
+    {"id": "2", "name": "Server Profile", "role": "server", "assigned": false}
   ],
-  "page": 1,
-  "page_size": 10,
-  "total_count": 5,
-  "total_pages": 1
+  "pagination": {
+    "page": 1,
+    "page_size": 10,
+    "total": 2,
+    "total_pages": 1,
+    "has_more": false
+  }
 }
 ```
 
 ### Find Matching Profile
 
 ```http
-GET /api/v1/profiles/match?mac=52:54:00:aa:bb:cc&serial=IOT-001&model=IoT-Sensor-v1
-```
+POST /api/v1/device/profiles/match
+Content-Type: application/json
 
-Query Parameters:
-| Parameter | Required | Description |
-|-----------|----------|-------------|
-| mac | No | Device MAC address |
-| serial | No | Device serial number |
-| model | No | Device model |
-
-At least one parameter required.
-
-Response `200 OK`:
-```json
 {
-  "id": 1,
-  "name": "IoT Sensor Profile",
-  "model": "IoT-Sensor-v1",
-  "role": "iot"
+  "mac_address": "52:54:00:aa:bb:cc",
+  "serial": "IOT-001",
+  "model": "IoT-Sensor-v1"
 }
 ```
 
-### Find by MAC Prefix
+Each field is optional. A profile matches when any one of its rules fits a value
+given. Response `200 OK`: the first matching profile; `404` when none matches.
+
+### Find by MAC Address
 
 ```http
-GET /api/v1/profiles/mac/52:54:00
+GET /api/v1/device/profiles/mac/52:54:00:aa:bb:cc
 ```
 
-Response `200 OK`:
-```json
-{
-  "id": 1,
-  "name": "IoT Sensor Profile",
-  "match_rules": {"mac_prefix": "52:54:00"}
-}
-```
+Response `200 OK`: a profile whose `mac_prefix` rule covers the address. The
+profile's own `mac_address` is not consulted; `find-config` does that.
 
-### Find by Serial Prefix
+### Find by Serial
 
 ```http
-GET /api/v1/profiles/serial/IOT-
+GET /api/v1/device/profiles/serial/IOT-001
 ```
 
-Response `200 OK`:
-```json
-{
-  "id": 1,
-  "name": "IoT Sensor Profile",
-  "match_rules": {"serial_prefix": "IOT-"}
-}
+Response `200 OK`: a profile whose `serial_prefix` rule covers the serial.
+
+### Find the Config for a Device
+
+```http
+GET /api/v1/device/profiles/find-config?ek_serial=1234567890&mac=00:25:90:ff:aa:02
 ```
+
+At least one parameter is required. The lookup tries the EK serial, then the
+exact MAC address, then the MAC prefix rules. Response `200 OK`: the profile;
+`404` when none fits.
 
 ### Assign Profile to Device
 
 Binds a profile to a specific device identity and marks it assigned. At
 least one of `device_id`, `ek_serial` or `mac_address` is required. With
-`device_id` (a registered device; JSON string or number, `api.md` §3.4) the
+`device_id` (a registered device; JSON string or number) the
 server derives `ek_serial` from the device's stored EK certificate and
 prestages that certificate; explicit values win over derived ones, a device
 with no EK certificate and no explicit identity is `400`, an unknown device
-is `404` (#463). `ek_cert` optionally prestages the device's PEM-encoded TPM
-EK certificate; the certificate is source-agnostic (swtpm-backed vTPM or
-physical hardware TPM) and must parse as a PEM X.509 certificate. An empty
-`ek_cert` leaves any previously prestaged certificate untouched.
+is `404`. `ek_cert` optionally prestages the device's PEM-encoded TPM
+EK certificate, from a virtual or a hardware TPM; it must parse as a PEM X.509
+certificate. An empty `ek_cert` leaves any previously prestaged certificate
+untouched.
 
 ```http
 POST /api/v1/device/profiles/1/assign
@@ -571,7 +548,7 @@ Response `200 OK`: the updated profile (with `assigned: true`,
 ### Unassign Profile from Device
 
 Clears the profile's device binding: the EK serial, MAC address,
-prestaged EK certificate, and assignment state are all reset.
+prestaged EK certificate, DICE device id and assignment state are all reset.
 
 ```http
 POST /api/v1/device/profiles/1/unassign
@@ -582,7 +559,7 @@ identity fields cleared).
 
 ## Error Responses
 
-Errors use the platform response envelope (`restwire.WebServiceResponse`):
+Errors use the platform response envelope:
 
 ```json
 {
@@ -593,7 +570,6 @@ Errors use the platform response envelope (`restwire.WebServiceResponse`):
 }
 ```
 
-The CRUD handlers (`handleServiceError` in
-`pkg/webservice/v1/device/rest_handlers.go`) answer `400` for an invalid id
-or a profile whose networks share a VLAN, `409` for a duplicate serial, `404`
+The device, profile and template routes answer `400` for a body that does not
+decode, an invalid id or a profile whose networks share a VLAN, `409` for a duplicate serial, `404`
 when the device or profile is not found, and `500` otherwise.

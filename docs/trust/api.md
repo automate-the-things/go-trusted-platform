@@ -1,11 +1,10 @@
 # Trust — API
 
-> **Status: NORMATIVE** · Scope: trust capabilities on every transport · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: trust capabilities on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
-> One row per capability across all six transports. A transport that does not
-> carry a capability is written `MISSING — docs/13 G<n>`, never omitted.
+> One row per capability across all six transports. No transport is omitted.
 
 ---
 
@@ -30,15 +29,13 @@ The trust-adjacent network surfaces belong to other features:
 |---|---|---|---|---|---|---|
 | Resolve trust for a class + endpoint (`Resolver.TLSConfig`, `CAPool`, `CABundlePEM`) | N/A in-process | N/A in-process | N/A in-process | N/A in-process | N/A in-process | Go call: `trust.Resolver` (`App.TrustResolver()`) |
 | Platform anchor (`Anchor.Certificates`, `CAPool`, `TLSConfig`) | N/A in-process | N/A in-process | N/A in-process | N/A in-process | N/A in-process | Go call: `*trust.Anchor` (`App.PlatformAnchor()`) |
+| Remove an installed CA bundle (`UninstallFromSystemTrust`) | N/A in-process | N/A in-process | N/A in-process | N/A in-process | N/A in-process | Go call: `trust.UninstallFromSystemTrust` |
 | Install CA bundle to the OS store (`InstallToSystemTrust`) | N/A in-process | N/A in-process | N/A in-process | N/A in-process | N/A in-process | Go call: `trust.InstallToSystemTrust`; CLI: [`platformctl bootstrap trust`](cli.md) |
 
 `N/A in-process` means the capability is deliberately not remotely callable: a
 remote verb that returned a node's trust decision, or that set its anchor, would
 let a caller influence what the node trusts. This is a design decision
-([architecture.md §7](architecture.md)), not a gap, so there is no
-`docs/13 G<n>` reference. If a remote trust capability is ever required it needs
-an owner ruling and an `MISSING — docs/13 G<n>` entry on every transport at the
-same time.
+([architecture.md §7](architecture.md)), not a gap.
 
 ## 3. Go surface
 
@@ -48,7 +45,7 @@ library performs no authorization of its own.
 
 ## 4. Versioning
 
-No routes, hence no versions and nothing deprecated. The `trust:` YAML shape
-changed once: `trust.default` → `trust.bootstrap` and `trust.internal` → the
-platform anchor (no key). Both retired keys are ignored by the decoder, so
-shipped templates are tested to contain neither.
+No routes, hence no versions and nothing deprecated. The `trust:` section has two
+classes, `trust.bootstrap` and `trust.bmc`. The decoder ignores any other key, so
+shipped templates are tested to contain neither `trust.default` nor
+`trust.internal`.

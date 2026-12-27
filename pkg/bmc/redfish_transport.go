@@ -23,11 +23,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // redfishTransport is the HTTP/JSON plumbing shared by Redfish-backed
@@ -40,7 +39,7 @@ type redfishTransport struct {
 	httpClient *http.Client
 	baseURL    string
 	username   string
-	password   *memguard.MemoryEnclave
+	password   Secret
 	logger     *slog.Logger
 }
 
@@ -111,17 +110,16 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 	for _, opt := range opts {
 		opt(tlsConfig)
 	}
+	transport := NewTLS13Transport(tlsConfig)
+	transport.IdleConnTimeout = 90 * time.Second
 	return &redfishTransport{
 		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: tlsConfig,
-				IdleConnTimeout: 90 * time.Second,
-			},
+			Timeout:   30 * time.Second,
+			Transport: transport,
 		},
 		baseURL:  fmt.Sprintf("https://%s:%d", cfg.Address, cfg.Port),
 		username: cfg.Username,
-		password: memguard.NewMemoryEnclaveFromString(cfg.Password),
+		password: NewSecretFromString(cfg.Password),
 		logger:   logger,
 	}, nil
 }
@@ -232,9 +230,10 @@ func (t *redfishTransport) doJSON(ctx context.Context, method, path string, body
 // through Redfish (which doesn't expose the leaf cert directly).
 func peerCertificate(ctx context.Context, host string, port int, tlsCfg *tls.Config) (*tls.ConnectionState, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", fmt.Sprintf("%s:%d", host, port), tlsCfg)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, TLS13Only(tlsCfg))
 	if err != nil {
-		return nil, ErrConnectionFailed{Address: host, Cause: err}
+		return nil, ErrConnectionFailed{Address: host, Cause: TLS13Refusal(addr, err)}
 	}
 	defer conn.Close()
 	state := conn.ConnectionState()

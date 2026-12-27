@@ -57,7 +57,7 @@ func TestMockClient_MountVirtualMedia(t *testing.T) {
 
 func TestMockClient_UnmountVirtualMedia(t *testing.T) {
 	ctx := context.Background()
-	injected := ErrConnectionFailed{Address: "10.0.0.5"}
+	injected := ErrConnectionFailed{Address: "198.51.100.5"}
 
 	mock := NewMockClient()
 	mock.Media = &VirtualMediaInfo{Mounted: true, ImageURL: "https://images.example/boot.iso"}
@@ -87,7 +87,7 @@ func TestMockClient_Console(t *testing.T) {
 		t.Errorf("Console() = %v, %v, want nil and ErrUnsupportedOperation{console}", sess, err)
 	}
 
-	injected := ErrConnectionFailed{Address: "10.0.0.5"}
+	injected := ErrConnectionFailed{Address: "198.51.100.5"}
 	mock.ConsoleErr = injected
 	if _, err := mock.Console(ctx); !errors.Is(err, injected) {
 		t.Errorf("err = %v, want %v", err, injected)
@@ -119,7 +119,7 @@ func TestMockClient_ClearUEFIBootEntries(t *testing.T) {
 // its injected error, leaves state untouched, and still counts the call.
 func TestMockClient_InjectedErrors(t *testing.T) {
 	ctx := context.Background()
-	injected := ErrConnectionFailed{Address: "10.0.0.5"}
+	injected := ErrConnectionFailed{Address: "198.51.100.5"}
 
 	tests := []struct {
 		name   string

@@ -17,10 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 // mockSender records IPMI commands and returns canned responses keyed by
@@ -262,7 +261,7 @@ func TestListUsers_ShortNameResponse(t *testing.T) {
 func TestCreateUser_HappyPath(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 
 	err := um.CreateUser(context.Background(), User{
@@ -319,7 +318,7 @@ func TestCreateUser_HappyPath(t *testing.T) {
 func TestCreateUser_OversizedPasswordWritesNothing(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("abcdefghijklmnopqrstu")) // 21 bytes
+	pwd := NewSecret([]byte("abcdefghijklmnopqrstu")) // 21 bytes
 	defer pwd.Destroy()
 
 	err := um.CreateUser(context.Background(), User{
@@ -339,7 +338,7 @@ func TestCreateUser_OversizedPasswordWritesNothing(t *testing.T) {
 	t.Run("exactly 20 bytes is accepted", func(t *testing.T) {
 		m := newMock()
 		um := newUM(m)
-		pwd := memguard.NewMemoryEnclave([]byte("abcdefghijklmnopqrst")) // 20 bytes
+		pwd := NewSecret([]byte("abcdefghijklmnopqrst")) // 20 bytes
 		defer pwd.Destroy()
 		err := um.CreateUser(context.Background(), User{
 			Slot:      2,
@@ -388,7 +387,7 @@ func TestCreateUser_DisabledFlags(t *testing.T) {
 func TestCreateUser_HonorsExplicitChannel(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	if err := um.CreateUser(context.Background(), User{
 		Slot: 4, Username: "x", Enabled: true, Privilege: PrivilegeUser, Channel: 0x0E,
@@ -443,7 +442,7 @@ func TestCreateUser_RefusesEmptyOrNULUsernameWritesNothing(t *testing.T) {
 			m := newMock()
 			err := newUM(m).CreateUser(context.Background(), User{
 				Slot: 5, Username: tc.username, Enabled: true, Privilege: PrivilegeOperator,
-			}, memguard.NewMemoryEnclave([]byte("s3cret")))
+			}, NewSecret([]byte("s3cret")))
 			var cfgErr ErrInvalidConfig
 			if !errors.As(err, &cfgErr) {
 				t.Fatalf("err = %v, want ErrInvalidConfig", err)
@@ -488,7 +487,7 @@ func TestCreateUser_PasswordSendError(t *testing.T) {
 	}
 	s := &stagedSender{stages: stages, t: t, errAfter: 2, errVal: errors.New("pwd-fail")}
 	um := newUM(s)
-	pwd := memguard.NewMemoryEnclave([]byte("p"))
+	pwd := NewSecret([]byte("p"))
 	defer pwd.Destroy()
 	err := um.CreateUser(context.Background(), User{
 		Slot: 2, Username: "x", Privilege: PrivilegeUser, Enabled: true,
@@ -501,7 +500,7 @@ func TestCreateUser_PasswordSendError(t *testing.T) {
 func TestCreateUser_EnablesUser(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	if err := um.CreateUser(context.Background(), User{
 		Slot: 5, Username: "bob", Enabled: true, Privilege: PrivilegeOperator,
@@ -537,7 +536,7 @@ func TestCreateUser_EnablesUser(t *testing.T) {
 func TestCreateUser_DisabledUserNotEnabled(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	if err := um.CreateUser(context.Background(), User{
 		Slot: 5, Username: "bob", Enabled: false, Privilege: PrivilegeUser,
@@ -592,7 +591,7 @@ func TestCreateUser_RecreatedDisabledSlotIsDisabled(t *testing.T) {
 	s := newStatefulUserSender()
 	um := newUM(s)
 	ctx := context.Background()
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	if err := um.CreateUser(ctx, User{
 		Slot: 4, Username: "alice", Enabled: true, Privilege: PrivilegeAdministrator,
@@ -629,7 +628,7 @@ func TestCreateUser_RecreatedDisabledSlotIsDisabled(t *testing.T) {
 func TestCreateUser_LongPasswordWritesNothing(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("abcdefghijklmnopqrstu")) // 21 bytes
+	pwd := NewSecret([]byte("abcdefghijklmnopqrstu")) // 21 bytes
 	defer pwd.Destroy()
 	err := um.CreateUser(context.Background(), User{
 		Slot: 2, Username: "x", Privilege: PrivilegeUser, Enabled: true,
@@ -649,12 +648,12 @@ func TestCreateUser_LongPasswordWritesNothing(t *testing.T) {
 func TestCreateUser_EnabledWithoutPasswordWritesNothing(t *testing.T) {
 	cases := []struct {
 		name string
-		pwd  *memguard.MemoryEnclave
+		pwd  Secret
 	}{
 		{name: "nil", pwd: nil},
-		{name: "empty", pwd: memguard.NewMemoryEnclave([]byte{})},
-		{name: "all_nul", pwd: memguard.NewMemoryEnclave([]byte{0})},
-		{name: "embedded_nul", pwd: memguard.NewMemoryEnclave([]byte("ab\x00cd"))},
+		{name: "empty", pwd: NewSecret([]byte{})},
+		{name: "all_nul", pwd: NewSecret([]byte{0})},
+		{name: "embedded_nul", pwd: NewSecret([]byte("ab\x00cd"))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -698,12 +697,51 @@ func TestCreateUser_EnabledWithoutPasswordWritesNothing(t *testing.T) {
 	})
 }
 
+// TestCreateUser_DeadPasswordWritesNothing: a non-nil password that is not
+// alive (destroyed, or whose memory lock failed) is refused before any write,
+// on a disabled create too, so the slot never keeps its old password while
+// the caller believes it set a new one.
+func TestCreateUser_DeadPasswordWritesNothing(t *testing.T) {
+	lockErr := errors.New("mlock limit")
+	destroyed := NewSecret([]byte("hunter2"))
+	destroyed.Destroy()
+	cases := []struct {
+		name    string
+		pwd     func(t *testing.T) Secret
+		wantErr error
+	}{
+		{name: "destroyed", pwd: func(*testing.T) Secret { return destroyed }, wantErr: ErrSecretDestroyed},
+		{name: "lock_failed", pwd: func(t *testing.T) Secret { return lockFailedSecret(t, lockErr, "hunter2") }, wantErr: lockErr},
+	}
+	for _, tc := range cases {
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/enabled=%v", tc.name, enabled), func(t *testing.T) {
+				m := newMock()
+				err := newUM(m).CreateUser(context.Background(), User{
+					Slot: 5, Username: "bob", Enabled: enabled, Privilege: PrivilegeOperator,
+				}, tc.pwd(t))
+				// An enabled create is refused earlier, as needing a
+				// password; a disabled one reaches the Secret's own error.
+				if err == nil {
+					t.Fatal("CreateUser succeeded with a dead password")
+				}
+				if !enabled && !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if len(m.calls) != 0 {
+					t.Fatalf("want no BMC write, got %d calls (first cmd 0x%02x)", len(m.calls), m.calls[0].cmd)
+				}
+			})
+		}
+	}
+}
+
 func TestCreateUser_PartialFailureLeavesTheSlot(t *testing.T) {
 	m := newMock()
 	pwdErr := errors.New("pwd-fail")
 	m.cmdErr = map[byte]error{cmdSetUserPassword: pwdErr}
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("p"))
+	pwd := NewSecret([]byte("p"))
 	defer pwd.Destroy()
 	u := User{Slot: 2, Username: "x", Privilege: PrivilegeUser, Enabled: true}
 	err := um.CreateUser(context.Background(), u, pwd)
@@ -761,7 +799,7 @@ func (s *lostEnableSender) Send(netFn, cmd byte, data []byte) ([]byte, error) {
 func TestCreateUser_LostEnableResponseLeavesTheSlot(t *testing.T) {
 	s := &lostEnableSender{enableErr: errors.New("enable response lost")}
 	um := newUM(s)
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	u := User{Slot: 4, Username: "eve", Privilege: PrivilegeAdministrator, Enabled: true}
 	err := um.CreateUser(context.Background(), u, pwd)
@@ -791,7 +829,7 @@ func TestCreateUser_FailedReReadIsJoined(t *testing.T) {
 		reReadErr: errors.New("re-read failed"),
 	}
 	um := newUM(s)
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	u := User{Slot: 6, Username: "mal", Privilege: PrivilegeOperator, Enabled: true}
 	err := um.CreateUser(context.Background(), u, pwd)
@@ -892,7 +930,7 @@ func TestCreateUser_OccupiedSlotSurvivesRejectedName(t *testing.T) {
 func TestCreateUser_RefusesTheAnonymousSlot(t *testing.T) {
 	m := newMock() // Get User Name answers an empty name, as the anonymous slot does
 	m.cmdErr = map[byte]error{cmdSetUserName: errors.New("fixed name")}
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	err := newUM(m).CreateUser(context.Background(), User{
 		Slot: 1, Username: "alice", Privilege: PrivilegeAdministrator, Enabled: true,
@@ -952,9 +990,9 @@ func (s *interleavedNameSender) Send(netFn, cmd byte, data []byte) ([]byte, erro
 func TestCreateUser_RollbackSparesAnotherManagersAccount(t *testing.T) {
 	shared := newStatefulUserSender()
 	first := newUM(shared)
-	pwdA := memguard.NewMemoryEnclave([]byte("alice-pw"))
+	pwdA := NewSecret([]byte("alice-pw"))
 	defer pwdA.Destroy()
-	pwdB := memguard.NewMemoryEnclave([]byte("bob-pw"))
+	pwdB := NewSecret([]byte("bob-pw"))
 	defer pwdB.Destroy()
 	var firstErr error
 	second := &interleavedNameSender{
@@ -1011,9 +1049,9 @@ func TestCreateUser_RollbackSparesAnotherManagersAccount(t *testing.T) {
 func TestCreateUser_SameUsernameRaceLeavesTheOtherAccount(t *testing.T) {
 	shared := newStatefulUserSender()
 	first := newUM(shared)
-	pwdA := memguard.NewMemoryEnclave([]byte("alice-pw"))
+	pwdA := NewSecret([]byte("alice-pw"))
 	defer pwdA.Destroy()
-	pwdB := memguard.NewMemoryEnclave([]byte("bob-pw"))
+	pwdB := NewSecret([]byte("bob-pw"))
 	defer pwdB.Destroy()
 	var firstErr error
 	second := &interleavedNameSender{
@@ -1138,7 +1176,7 @@ func TestCreateUser_CancelledContextStopsWrites(t *testing.T) {
 		cancel()
 		mock := newMock()
 		m := newUM(mock)
-		pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+		pwd := NewSecret([]byte("hunter2"))
 		err := m.CreateUser(ctx, user, pwd)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("CreateUser err = %v, want context.Canceled", err)
@@ -1156,7 +1194,7 @@ func TestCreateUser_CancelledContextStopsWrites(t *testing.T) {
 		defer cancel()
 		mock := newMock()
 		m := newUM(cancelOnNameSender{mockSender: mock, cancel: cancel})
-		pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+		pwd := NewSecret([]byte("hunter2"))
 		err := m.CreateUser(ctx, user, pwd)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("CreateUser err = %v, want context.Canceled", err)
@@ -1185,7 +1223,7 @@ func TestCreateUser_CancelledContextStopsWrites(t *testing.T) {
 func TestSetUserPassword(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("p@ssw0rd"))
+	pwd := NewSecret([]byte("p@ssw0rd"))
 	defer pwd.Destroy()
 
 	if err := um.SetUserPassword(context.Background(), 5, pwd); err != nil {
@@ -1286,7 +1324,7 @@ func TestSetUserEnabled_IPMICanceledSendsNothing(t *testing.T) {
 func TestSetUserPassword_LongPasswordSets20ByteFlag(t *testing.T) {
 	m := newMock()
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte(strings.Repeat("a", 18)))
+	pwd := NewSecret([]byte(strings.Repeat("a", 18)))
 	defer pwd.Destroy()
 
 	if err := um.SetUserPassword(context.Background(), 5, pwd); err != nil {
@@ -1312,7 +1350,7 @@ func TestSetUserPassword_LongPasswordSets20ByteFlag(t *testing.T) {
 
 func TestSetUserPassword_RejectsOversized(t *testing.T) {
 	um := newUM(newMock())
-	pwd := memguard.NewMemoryEnclave([]byte(strings.Repeat("x", 21)))
+	pwd := NewSecret([]byte(strings.Repeat("x", 21)))
 	defer pwd.Destroy()
 	err := um.SetUserPassword(context.Background(), 5, pwd)
 	var want ErrInvalidConfig
@@ -1326,7 +1364,7 @@ func TestSetUserPassword_NilOrEmpty(t *testing.T) {
 	if err := um.SetUserPassword(context.Background(), 5, nil); err == nil {
 		t.Error("expected error for nil password")
 	}
-	empty := memguard.NewMemoryEnclave(nil)
+	empty := NewSecret(nil)
 	defer empty.Destroy()
 	if err := um.SetUserPassword(context.Background(), 5, empty); err == nil {
 		t.Error("expected error for empty password")
@@ -1335,7 +1373,7 @@ func TestSetUserPassword_NilOrEmpty(t *testing.T) {
 
 func TestSetUserPassword_DestroyedSecret(t *testing.T) {
 	um := newUM(newMock())
-	pwd := memguard.NewMemoryEnclave([]byte("x"))
+	pwd := NewSecret([]byte("x"))
 	pwd.Destroy()
 	if err := um.SetUserPassword(context.Background(), 5, pwd); err == nil {
 		t.Error("expected error for destroyed secret")
@@ -1344,7 +1382,7 @@ func TestSetUserPassword_DestroyedSecret(t *testing.T) {
 
 func TestSetUserPassword_InvalidSlot(t *testing.T) {
 	um := newUM(newMock())
-	pwd := memguard.NewMemoryEnclave([]byte("x"))
+	pwd := NewSecret([]byte("x"))
 	defer pwd.Destroy()
 	err := um.SetUserPassword(context.Background(), 0, pwd)
 	if err == nil {
@@ -1356,7 +1394,7 @@ func TestSetUserPassword_TransportError(t *testing.T) {
 	m := newMock()
 	m.err = errors.New("transport")
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("x"))
+	pwd := NewSecret([]byte("x"))
 	defer pwd.Destroy()
 	if err := um.SetUserPassword(context.Background(), 5, pwd); err == nil {
 		t.Error("expected transport error")
@@ -1370,7 +1408,7 @@ func TestSetUserPassword_KeepsDisabledAccountDisabled(t *testing.T) {
 	s := newStatefulUserSender()
 	um := newUM(s)
 	ctx := context.Background()
-	pwd := memguard.NewMemoryEnclave([]byte("hunter2"))
+	pwd := NewSecret([]byte("hunter2"))
 	defer pwd.Destroy()
 	if err := um.CreateUser(ctx, User{
 		Slot: 4, Username: "alice", Enabled: true, Privilege: PrivilegeAdministrator,
@@ -1392,7 +1430,7 @@ func TestSetUserPassword_KeepsDisabledAccountDisabled(t *testing.T) {
 		t.Fatal("setup: the account is globally enabled before the reset")
 	}
 	before := len(s.calls)
-	next := memguard.NewMemoryEnclave([]byte("s3cret"))
+	next := NewSecret([]byte("s3cret"))
 	defer next.Destroy()
 	if err := um.SetUserPassword(ctx, 4, next); err != nil {
 		t.Fatalf("SetUserPassword: %v", err)
@@ -1413,7 +1451,7 @@ func TestSetUserPassword_FailedSetSendsNoEnable(t *testing.T) {
 	m := newMock()
 	m.err = errors.New("transport")
 	um := newUM(m)
-	pwd := memguard.NewMemoryEnclave([]byte("x"))
+	pwd := NewSecret([]byte("x"))
 	defer pwd.Destroy()
 	if err := um.SetUserPassword(context.Background(), 5, pwd); err == nil {
 		t.Fatal("expected transport error")
@@ -1433,7 +1471,7 @@ func TestSetUserPassword_RefusesNULPasswordWritesNothing(t *testing.T) {
 	for _, p := range []string{nul, strings.Repeat(nul, 4), "ab" + nul + "cd", "abcd" + nul} {
 		m := newMock()
 		um := newUM(m)
-		pwd := memguard.NewMemoryEnclave([]byte(p))
+		pwd := NewSecret([]byte(p))
 		err := um.SetUserPassword(context.Background(), 5, pwd)
 		pwd.Destroy()
 		var cfg ErrInvalidConfig

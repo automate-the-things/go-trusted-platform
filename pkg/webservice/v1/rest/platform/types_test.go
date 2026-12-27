@@ -215,33 +215,6 @@ func TestServicesListResponse_JSON(t *testing.T) {
 	}
 }
 
-func TestServiceActionResponse_JSON(t *testing.T) {
-	resp := ServiceActionResponse{
-		Service: "tpm",
-		Action:  "start",
-		Success: true,
-		Message: "service started successfully",
-	}
-
-	data, err := json.Marshal(resp)
-	if err != nil {
-		t.Fatalf("failed to marshal ServiceActionResponse: %v", err)
-	}
-
-	var unmarshaled ServiceActionResponse
-	if err := json.Unmarshal(data, &unmarshaled); err != nil {
-		t.Fatalf("failed to unmarshal ServiceActionResponse: %v", err)
-	}
-
-	if unmarshaled.Service != resp.Service {
-		t.Errorf("expected service %s, got %s", resp.Service, unmarshaled.Service)
-	}
-
-	if unmarshaled.Success != resp.Success {
-		t.Errorf("expected success %v, got %v", resp.Success, unmarshaled.Success)
-	}
-}
-
 func TestProtocolStatusResponse_JSON(t *testing.T) {
 	resp := ProtocolStatusResponse{
 		Name:    "REST",

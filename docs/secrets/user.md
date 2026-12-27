@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: secret references in the platform configuration file · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -30,18 +30,22 @@ so it can be templated, committed, and shipped inside an installer image.
 ```yaml
 secrets:
   enabled: true       # off by default — nothing resolves without this
-  local-kms: true     # kms://
+  local-kms: true     # refuse kms:// values when no KMS is available
   encrypted: true     # idevid://
   file: false         # file://  — leave off unless you know why
-  remote-kms: false   # remote-kms://
-  dynamic-secrets: false
-  xkms: false
+  remote-kms: false   # has no effect
+  dynamic-secrets: false   # dynamic://
+  xkms: false         # does not work, see the last section
 ```
 
 Those seven keys are the whole surface. **If you have `auto-generate`,
 `migrate-to-kms` or `update-config-file` in your config, delete them** — they
-are not real keys, they are silently ignored, and some shipped templates still
-carry them.
+are not real keys, although some shipped templates carry them.
+
+**Enable the scheme before you use it.** A reference whose scheme is off, or
+whose support was skipped at startup, is not replaced: the field keeps the text
+of the reference. Look for `resolver enabled but` warnings in the startup log
+after you change this section.
 
 ---
 
@@ -50,11 +54,10 @@ carry them.
 | Use | When |
 |---|---|
 | `kms://` | Almost everything. Shared service credentials, generated auth values, anything you might rotate. |
-| `idevid://` | A per-node credential that must never work on another machine — TPM owner auth, a per-node unlock key. |
+| `idevid://` | A per-node credential that must never work on another machine. Read its limit below first. |
 | `file://` | Only when no KMS is reachable: airgap install media, a recovery shell, local development. |
-| `remote-kms://` | Fetching from a provisioning server during install. |
 | `dynamic://` | A short-lived, leased credential generated on demand. |
-| `xkms://` | **Not yet.** See the last section. |
+| `xkms://`, `remote-kms://` | Do not use. See the last section. |
 
 ### `kms://` — the default
 
@@ -72,13 +75,20 @@ ssh-password: "kms://switches/core-01/ssh-password"
   (`len=32` → 64 characters), `numeric`, or `raw` (the `len` bytes verbatim).
 
 **Changing `len` or `enc` after the secret exists is a breaking change.** You
-get `ErrSecretSpecMismatch`, not a regenerated secret. Delete the KMS path first,
+get the error *"stored secret spec does not match requested spec"*, not a
+regenerated secret. Delete the KMS path first,
 or deploy onto a clean secret store.
 
-**Short paths are namespaced for you.** `kms://bmc/password` becomes
-`tenants/{tenant}/nodes/{node}/secrets/bmc/password` at resolution time. **Do
-not write `tenants/…/nodes/…` in a config file** — you will pin this node's
-secrets to some other node's keyspace.
+**The path is used exactly as you write it.** `kms://bmc/password` reads the
+secret named `bmc/password`; no tenant or node name is added. Nodes that share a
+secret store and use the same path share the secret. Put the node name in the
+path when each node needs its own.
+
+**Storing a value yourself.** The reference returns the stored bytes unchanged,
+so the secret must be stored as raw bytes. The MCP tool `secret_store` does that
+(`secret_id` is the path, `data` the value in base64). `platformctl kms secrets
+store` and the REST API store the value inside a JSON document, and a reference
+to such a secret puts the whole document in the field.
 
 ### The one rule that bites people: `enc=raw` for TPM auth values
 
@@ -108,8 +118,8 @@ printable ASCII).
 ### `idevid://` — bound to one machine
 
 ```yaml
-tpm:
-  srk-auth: "idevid://BQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBk..."
+bmc:
+  password: "idevid://BQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBk..."
 ```
 
 Encrypted with RSA-OAEP/SHA-256 to that node's IDevID certificate. Only that
@@ -127,6 +137,11 @@ openssl pkeyutl -encrypt \
 
 Both `idevid://<blob>` and `idevid:<blob>` are accepted, and both standard and
 URL-safe base64 work.
+
+**It does not resolve on an ordinary start.** The platform reads the
+configuration before it opens the TPM. The log then says `idevid resolver enabled
+but IDevID decrypter not available` and the field keeps the reference text. Use
+`kms://` for any value the node needs at every start.
 
 **There is no rotation.** Changing the value means re-provisioning the node.
 That is the price of binding a secret to one chip.
@@ -152,12 +167,8 @@ plaintext on disk.
 
 ### `dynamic://` — leased credentials
 
-```yaml
-db:
-  credential: "dynamic://database-readonly/1h"
-```
-
-`dynamic://role-name[/ttl]`. The TTL is a Go duration (`1h`, `30m`, `24h`) and
+`dynamic://role-name[/ttl]`, for example `dynamic://database-readonly/1h`. Turn
+it on with `secrets.dynamic-secrets: true`. The TTL is a Go duration (`1h`, `30m`, `24h`) and
 must be positive; omit it to use the role's default.
 
 **The resolved value is a JSON document**, not a password: credential ID, type,
@@ -179,25 +190,32 @@ platformctl bootstrap secrets status --config /etc/trusted-platform/config.yaml 
 
 ## Move existing secrets into the KMS
 
-If you have `env://` or `file://` references and want them KMS-managed:
+The daemon does not resolve `env://` references. Replace them before you use the
+file on a node.
 
-```bash
-# Look first.
-platformctl bootstrap secrets migrate \
-    --config /etc/trusted-platform/config.yaml --dry-run
+1. List what would change. This reads the secrets and changes nothing:
 
-# Then do it. A backup is taken unless you pass --no-backup.
-platformctl bootstrap secrets migrate \
-    --config /etc/trusted-platform/config.yaml
-```
+   ```bash
+   platformctl bootstrap secrets migrate \
+       --config /etc/trusted-platform/config.yaml --dry-run
+   ```
 
-This **rewrites your configuration file**: each migrated value becomes
-`kms://config/<dotted/path>`. On a rewrite failure the backup is restored
-automatically. `--no-backup` removes that safety net; do not use it on a
-production file.
+2. Store each value as raw bytes under the path shown, for example
+   `config/bmc/password` (see `kms://` above).
+3. Rewrite the file. A backup is taken unless you pass `--no-backup`:
 
-`--force` continues past failures. Without it, a resolution failure aborts
-before anything is written.
+   ```bash
+   platformctl bootstrap secrets migrate \
+       --config /etc/trusted-platform/config.yaml
+   ```
+
+**Do not skip step 2.** `migrate` rewrites the references to
+`kms://config/<path>` but **does not store the values**. Without step 2 the
+daemon refuses to start with "secret not found". Keep the old source of each
+value until the daemon has started with the new file.
+
+If the rewrite fails, the backup is restored. Without `--force`, a value that
+cannot be read stops the command before anything is written.
 
 ---
 
@@ -210,11 +228,11 @@ platformctl bootstrap secrets resolve "env://DATABASE_PASSWORD" --raw
 
 `--raw` prints the plaintext. Do not use it on a shared or recorded terminal.
 
-**This verb only resolves `env://`.** `kms://` returns *"secrets service is not
+**This command only resolves `env://`.** `kms://` returns *"secrets service is not
 yet implemented in the platform KMS"*; `remote-kms://` and `idevid://` return
 *"resolver not available"*; `file://`, `dynamic://` and `xkms://` are not
-recognised at all. `platformd` resolves all of them at boot — the CLI is a much
-smaller, separate implementation. A clean `verify` is not a boot guarantee.
+recognised at all. The daemon resolves a different set and does not resolve
+`env://`, so a clean `verify` is not a boot guarantee.
 
 ---
 
@@ -226,10 +244,10 @@ would rather refuse than pass a literal `kms://...` string to the TPM as a
 password. **The log names each failed field** — look for
 `secret reference unresolved` lines with a `field` value.
 
-**"secrets service not available but KMS required".**
-The config uses `kms://` and there is no reachable secrets service. On a
-standalone node with `local-kms: true` this is the fail-closed stub doing its
-job. Either make the KMS reachable, or switch those fields to a scheme this node
+**The error says the secrets service is not available and the config uses
+`kms://`.**
+There is no reachable secrets service, and the platform refuses to continue.
+Either make the KMS reachable, or switch those fields to a scheme this node
 can resolve.
 
 **`TPM_RC_SIZE` from a TPM operation.**
@@ -242,7 +260,7 @@ bytes, so they carry no `?ensure=true` and nothing generates them implicitly.
 They are provisioned in a step that runs *before* the secret walk. If that step
 did not run, the walk correctly reports them missing.
 
-**`ErrSecretSpecMismatch`.**
+**"stored secret spec does not match requested spec".**
 You changed `len` or `enc` on a secret that already exists. Delete the KMS path
 first, or deploy onto a clean secret store.
 
@@ -255,32 +273,34 @@ It was encrypted to the old machine's TPM. It cannot decrypt anywhere else.
 Re-provision.
 
 **A secret resolves but the value is JSON you did not expect.**
-Either `dynamic://` (which returns a credential document) or `xkms://` on its
-fallback path (which returns key metadata). Neither is a bare password.
+Either a `dynamic://` reference, which returns a credential document, or a
+`kms://` reference to a secret stored with `platformctl kms secrets store` or the
+REST API. Store the second one as raw bytes (see `kms://` above).
 
 **Warnings at startup like "idevid resolver enabled but IDevID is not
 configured".**
-The resolver was requested and its dependency is missing, so it was skipped. If
-any config field uses that scheme, the walk will fail shortly afterwards. The
-warning is the early signal; the startup refusal is the enforcement.
+The scheme is on but something it needs is missing, so it was skipped. Startup
+continues, and every field that uses the scheme keeps the reference text. Change
+those fields to `kms://`.
 
 ---
 
-## One thing to be aware of
+## Two schemes that do not work
 
-**`xkms://` does not work yet.** The resolver is written, but the client adapter
-wired behind it reports "cannot seal" and returns "not available" for both of
-its retrieval paths. Enabling `secrets.xkms: true` registers a resolver that
-cannot resolve anything, and any `xkms://` URI in your config will fail the
-walk and stop the daemon. Use `kms://` or `idevid://`.
-[architecture.md](architecture.md) §7.
+**`xkms://`**: with `secrets.xkms: true`, any `xkms://` reference stops the
+daemon at startup, because nothing can answer it.
+
+**`remote-kms://`**: any such reference stops the daemon at startup when the
+platform runs with its own KMS, because no remote server is connected.
+
+Use `kms://` for both.
 
 ---
 
 ## Where to go next
 
 - [cli.md](cli.md) — the four `bootstrap secrets` verbs, and exactly what they can resolve
-- [architecture.md](architecture.md) — trust boundaries, fail-closed and fail-open paths
-- `config-secret-schemes.md` in this folder — the scheme reference in full
+- [architecture.md](architecture.md) — how the feature works and its trust boundaries
+- [config-secret-schemes.md](config-secret-schemes.md) — the `kms://`, `idevid://` and `file://` reference
 - [`docs/kms/`](../kms/) — where `kms://` values actually live
 - [`docs/provisioning/`](../provisioning/) — getting secrets onto a node during install

@@ -14,6 +14,7 @@
 package policy
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestValidateAdmissionZone_Allowed(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	for _, z := range []zone.Zone{zone.ZoneStorage, zone.ZoneBackup, zone.ZoneHypervisor, "lab"} {
-		assert.NoError(t, ValidateAdmissionZone(zones, z), "zone %s", z)
+		assert.NoError(t, ValidateAdmissionZone(context.Background(), testPortDecider(), zones, z), "zone %s", z)
 	}
 }
 
@@ -50,13 +51,30 @@ func TestValidateAdmissionZone_Refused(t *testing.T) {
 		{zone.ZoneControlPlane, admissionControl},
 	}
 	for _, tc := range tests {
-		err := ValidateAdmissionZone(zone.Defaults(), tc.zone)
+		err := ValidateAdmissionZone(context.Background(), testPortDecider(), zone.Defaults(), tc.zone)
 		var target ErrAdmissionZone
 		require.True(t, errors.As(err, &target), "zone %s: got %v", tc.zone, err)
 		assert.Equal(t, tc.zone, target.Zone)
 		assert.Equal(t, tc.reason, target.Reason, "zone %s", tc.zone)
 		assert.Contains(t, err.Error(), string(tc.zone))
 	}
+}
+
+// allowAllDecider admits every port: a decider silent on the admission zone.
+type allowAllDecider struct{}
+
+func (allowAllDecider) DecidePort(context.Context, PortEvidence) (*PortDecision, error) {
+	return &PortDecision{Allowed: true}, nil
+}
+
+// TestValidateAdmissionZone_EmptyRefused refuses an empty zone before the
+// decider is asked, even when the decider would admit it.
+func TestValidateAdmissionZone_EmptyRefused(t *testing.T) {
+	err := ValidateAdmissionZone(context.Background(), allowAllDecider{}, zone.Defaults(), "")
+	var target ErrAdmissionZone
+	require.True(t, errors.As(err, &target), "got %v", err)
+	assert.Equal(t, zone.Zone(""), target.Zone)
+	assert.Equal(t, admissionUndeclared, target.Reason)
 }
 
 // TestValidateAdmissionZone_ControlPlaneBehindPrivilegedPath admits onto
@@ -69,18 +87,18 @@ func TestValidateAdmissionZone_ControlPlaneBehindPrivilegedPath(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.NoError(t, zone.Validate(zones))
-	assert.NoError(t, ValidateAdmissionZone(zones, zone.ZoneControlPlane))
+	assert.NoError(t, ValidateAdmissionZone(context.Background(), testPortDecider(), zones, zone.ZoneControlPlane))
 }
 
 // TestZoneFlowManager_ValidateAdmissionZone uses the configured zone set,
 // and the built-ins when none is configured.
 func TestZoneFlowManager_ValidateAdmissionZone(t *testing.T) {
-	m := &ZoneFlowManager{}
+	m := &ZoneFlowManager{decider: testPortDecider()}
 	assert.NoError(t, m.ValidateAdmissionZone(zone.ZoneStorage))
 	var target ErrAdmissionZone
 	require.True(t, errors.As(m.ValidateAdmissionZone(zone.ZoneManagement), &target))
 
-	m = &ZoneFlowManager{zones: []zone.ZoneConfig{{Name: "only"}}}
+	m = &ZoneFlowManager{zones: []zone.ZoneConfig{{Name: "only"}}, decider: testPortDecider()}
 	assert.NoError(t, m.ValidateAdmissionZone("only"))
 	require.True(t, errors.As(m.ValidateAdmissionZone(zone.ZoneStorage), &target), "storage is not in this zone set")
 }

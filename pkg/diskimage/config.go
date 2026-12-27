@@ -1,6 +1,7 @@
 package diskimage
 
 import (
+	"crypto"
 	"path/filepath"
 	"runtime"
 
@@ -99,6 +100,33 @@ type BuildConfig struct {
 	Runner runner.Runner
 	// Logger receives progress; nil means the default logger.
 	Logger *logging.Logger
+	// MeasurementBanks are the PCR banks the image's measurements are
+	// predicted for; nil means sha256.
+	MeasurementBanks []crypto.Hash
+	// ManifestKey is the kms:// reference of the key that signs the
+	// image's measurement manifest; ManifestCert names its certificate on
+	// the platform CA (default the key's ID; a "#sha256:<hex>" pin is
+	// allowed, as for the Secure Boot DB key). The build reaches them
+	// through KMSClients and never holds the key. Signing is opt-in:
+	// with a key named, a measured image is written with its signed
+	// manifest at ManifestPath(image), and the platform is reached before
+	// the build starts; empty means no manifest is signed
+	// (Result.Unsigned) and no platform is needed. Any other reference is
+	// refused.
+	ManifestKey  string
+	ManifestCert string
+	// Register asks the build to register its signed manifest in the
+	// reference-values store through ReferenceValues; a registration
+	// failure, or no registrar, fails the build (refused at configuration,
+	// before the output is touched). Off by default: a build host may have
+	// no control plane yet, and the manifest is always written beside the
+	// image (Result.Registered false) so it can be registered later
+	// (docs/plans/669.md, slice 5).
+	Register bool
+	// ReferenceValues registers each signed manifest when Register is set.
+	// The pinned go-quicbaas SDK has no reference-values client yet, so the
+	// CLI supplies none.
+	ReferenceValues ReferenceValueRegistrar
 	// SkipPreflight disables the host checks (binfmt, container runtime,
 	// kernel modules); tests use it.
 	SkipPreflight bool

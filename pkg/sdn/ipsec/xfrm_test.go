@@ -155,7 +155,7 @@ func ipv6Config() *config.Config {
 
 func TestBlockPolicyFailsClosed(t *testing.T) {
 	_, x := installedBlockPolicy(t, validConfig())
-	local, peer, beyond := addr(local4), addr(peer4), addr("10.30.0.5")
+	local, peer, beyond := addr(local4), addr(peer4), addr("203.0.113.5")
 
 	for _, tt := range []struct {
 		name string
@@ -195,7 +195,7 @@ func TestBlockPolicyFailsClosed(t *testing.T) {
 // the nftables filter's (TestFilterFailsClosed).
 func TestBlockPolicyLeavesNoCleartextPath(t *testing.T) {
 	_, x := installedBlockPolicy(t, validConfig())
-	local, peer, beyond := addr(local4), addr(peer4), addr("10.30.0.5")
+	local, peer, beyond := addr(local4), addr(peer4), addr("203.0.113.5")
 	out, in, fwd := netlink.XFRM_DIR_OUT, netlink.XFRM_DIR_IN, netlink.XFRM_DIR_FWD
 	udp, tcp, esp := uint8(unix.IPPROTO_UDP), uint8(unix.IPPROTO_TCP), uint8(unix.IPPROTO_ESP)
 
@@ -442,7 +442,7 @@ func watching(t *testing.T, b *BlockPolicy) *watchRun {
 // routedInto is a packet routed into the fabric when its interface has the
 // given index.
 func routedInto(index int) flow {
-	return flow{dir: netlink.XFRM_DIR_FWD, src: addr("10.30.0.5"), dst: addr(peer4), proto: unix.IPPROTO_UDP, oif: index}
+	return flow{dir: netlink.XFRM_DIR_FWD, src: addr("203.0.113.5"), dst: addr(peer4), proto: unix.IPPROTO_UDP, oif: index}
 }
 
 func TestBlockPolicyWatchFollowsTheFabricInterface(t *testing.T) {

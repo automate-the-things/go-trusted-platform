@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Bringing a new machine onto the platform, in the order it happens. Internals
 > are in [engineering.md](engineering.md).
 
@@ -9,8 +9,8 @@
 ## What this is
 
 A bare machine is racked and powered on. Without anyone logging into it, it
-network-boots, obtains a configuration it can trust, installs an operating
-system, gets a hardware identity, and joins the platform.
+boots an installer, obtains its configuration, installs an operating system,
+gets a hardware identity, and joins the platform.
 
 The hard part is the beginning: **the machine has no identity, and the platform
 must not trust anything the machine says about itself.**
@@ -19,90 +19,138 @@ must not trust anything the machine says about itself.**
 
 ## How that problem is solved
 
-The machine is identified by two things it **cannot choose** — its **TPM
-endorsement key serial** and its **MAC address** — plus an **EAB credential**
-that was issued to it out of band ([`docs/eab/`](../eab/)).
+Before the machine boots, you create a **device profile** for it and an
+**EAB credential** bound to that profile ([`docs/eab/`](../eab/)). When the
+machine asks for its configuration, the platform checks, in this order:
 
-With those it opens a **provisioning session**. The session is **pending** until
-an operator (or an automation with authority) **fulfils** it by linking a device
-profile. Only then does the machine receive its configuration.
+1. a single-use nonce, valid for five minutes;
+2. the EAB credential;
+3. that a profile matches the machine's TPM endorsement key (EK) serial or its
+   MAC address;
+4. that the credential was issued for that profile;
+5. that the EK certificate the machine presents is the one stored in the
+   profile.
 
-**There is no self-service path onto the platform.** That is the design.
+When all five hold, the configuration is delivered at once. When one fails, the
+request is refused. No operator step comes in between: **creating the profile
+and issuing the credential is the authorization.**
 
 ---
 
 ## Prerequisites
 
-1. A control plane with the PXE service and config delivery wired in.
-2. **A provisioning network zone** — `platformctl sdn zone create --name
-   provisioning --lifecycle-role provisioning`. A booting machine needs somewhere
-   to reach the enrollment service and nothing else ([`docs/sdn/`](../sdn/)).
-3. **A quarantine zone**, for machines that fail a check.
-4. **A device profile** to link at fulfilment ([`docs/device/`](../device/)).
-5. **An EAB credential** for the machine.
+1. **A control plane** with the EAB credential service. For the PXE device
+   workflow it also needs `pxe.enabled: true`.
+2. **The lifecycle zones.** `provisioning` and `quarantine` are built in; there
+   is nothing to create. A booting machine on `provisioning` reaches the
+   enrollment services only
+   ([lifecycle zones](../sdn/user.md#the-lifecycle-zones)). Check them with:
 
-Set up the two zones first. Without them the port state machine has nowhere to
-put a machine that is neither trusted nor gone.
+   ```bash
+   platformctl sdn zone list --lifecycle-role provisioning
+   platformctl sdn zone list --lifecycle-role quarantine
+   ```
+
+3. **The machine's EK certificate, EK serial and MAC address.**
 
 ---
 
 ## The flow
 
-### 1. The machine boots and opens a session
-
-On the machine being provisioned:
+### 1. Create the device profile
 
 ```bash
-platformctl provision fetch-config \
-    --server-url https://platform.example.com \
-    --ek-serial 0x1A2B3C4D \
-    --mac 00:11:22:33:44:55 \
-    --eab-kid kid-0f21 \
-    --eab-hmac "$EAB_HMAC" \
-    --output /run/platform/config.yaml
+platformctl device profile create \
+    --name node-02 --role server \
+    --ek-serial 1234567890 --mac 00:11:22:33:44:55 \
+    --ek-cert ./node-02-ek.pem \
+    --config-file ./node-02.yaml
 ```
 
-Note these verbs take `--server-url`, not the usual `--server`: the machine has
-no platform context and no credentials yet.
+Give the EK certificate. The platform refuses a profile without one unless
+`provisioning.require-ek` is `false` or the profile is marked for first use
+([config-delivery.md](config-delivery.md#ek-certificate-binding)).
 
-**`--eab-hmac` is a credential.** Read it from a file or a protected environment
-variable rather than typing it — it lands in shell history and in the process
-table.
+For several machines with the same role, start from a
+[template](#device-templates).
 
-There is also `platformctl provision interactive` for QR-code provisioning,
-where a human scanning a code is the out-of-band authorisation.
+### 2. Issue the EAB credential
 
-### 2. An operator fulfils the session
+Issue it for the profile's ID, with an expiry that covers the install window:
+[Issue a credential](../eab/user.md#issue-a-credential). The HMAC key is shown
+once.
 
-On an operator workstation:
+### 3. Boot the installer
+
+Build an ISO ([Building images](#building-images)) and boot the machine from it,
+or boot it from the network ([`docs/ipxe/`](../ipxe/)). A server with a BMC can
+be booted remotely ([below](#installing-a-server-through-its-bmc)).
+
+The ISO's automatic install takes its configuration from the server named when
+the ISO was built, or from the ISO itself. It does not use the EAB credential. A
+client that does calls the config delivery API, described with its requests and
+answers in [config-delivery.md](config-delivery.md#api-endpoints-rest). The
+commands `platformctl provision fetch-config` and `provision interactive` are
+such clients; read [their limits](cli.md#2-platformctl-provision) first.
+
+### 4. The machine installs
+
+Two things an ordinary installer does not do:
+
+- **Secure Boot digests can be signed remotely.** With
+  `secure-boot.resign-mode: remote` the signing key stays on the platform: the
+  machine sends a digest and receives a signature. Pass the credential to
+  `platformctl install system` with `--provision-server-url`, `--eab-kid` and
+  `--eab-hmac`
+  ([every flag](../installer/cli.md#21-platformctl-install-system)).
+- **FIDO2 disk unlock is enrolled during the installation** when it is
+  configured, or when a key is attached and the disk is LUKS-encrypted. A failed
+  enrollment does not stop the install.
+
+**`--eab-hmac` is a credential.** Expand it from a protected file or variable; a
+value typed on the command line lands in shell history and in the process table.
+
+### 5. The machine reports completion
+
+With `pxe.enabled` and `pxe.webhook-enabled` set, an installing node can report
+that it is done to `POST /api/v1/pxe/webhook/complete`. The report is signed
+with `pxe.webhook-secret` and sent over the device's own client certificate
+([`docs/ipxe/api.md`](../ipxe/api.md) §4–§5). The secret is shared by every
+installing node: treat it as a fleet credential.
+
+**That is a report, not a fact.** Attestation establishes trust afterwards
+([`docs/attestation/`](../attestation/)).
+
+### 6. Authorize the device
+
+```bash
+platformctl pxe list
+platformctl pxe authorize <device-id> --target-vlan 101
+```
+
+This moves an enrolled device from the provisioning network to its target VLAN.
+
+---
+
+## Pending sessions
+
+A server without an EAB credential service cannot validate a credential, so it
+does not refuse a machine that matches no profile. It opens a **session**
+instead, and an operator decides. The same happens on a server with no device
+profile service, but there a fulfilled session has no configuration to deliver.
 
 ```bash
 platformctl provision session list
-platformctl provision session get sess-9a3f
-platformctl provision session fulfill sess-9a3f --profile-id 42
+platformctl provision session get <session-id>
+platformctl provision session fulfill <session-id> --profile-id 42
 ```
 
-`--profile-id` is a **decimal uint64**, not a name.
+`--profile-id` is a decimal number, not a name. Compare the session's EK serial
+and MAC address with the machine in front of you before you fulfil it: on such a
+server this step is the authorization.
 
-This is the gate. Until it happens the machine gets nothing.
-
-### 3. The machine installs
-
-The installer runs from the delivered configuration. Two things it does that an
-ordinary installer does not:
-
-- **Secure Boot digests are signed remotely.** The signing key stays on the
-  platform; the machine sends a digest and receives a signature. A machine you
-  are still deciding whether to trust never holds a Secure Boot signing key.
-- **FIDO2 disk unlock is enrolled during installation**, not afterwards. A disk
-  encrypted at install time needs its unlock factor enrolled at install time.
-
-### 4. The machine reports completion
-
-The install-complete webhook tells the platform the machine is done. **That is a
-report, not a fact** — the platform's state machine decides what it means, and
-attestation is what actually establishes trust afterwards
-([`docs/attestation/`](../attestation/)).
+A session expires after 30 minutes and does not survive a restart of the server.
+The machine then has to ask again.
 
 ---
 
@@ -123,49 +171,92 @@ platformctl pxe retry <device-id>
 platformctl pxe set-state <device-id> --state <state> --reason <reason>
 platformctl pxe set-enrolled <device-id> --certificate-serial <serial>
 platformctl pxe remove <device-id>
+
+platformctl pxe status
+platformctl pxe stop
+platformctl pxe start
 ```
 
-The same operations are API calls:
+The flags and states are in [cli.md](cli.md#5-platformctl-pxe); the same
+operations as API calls are in [api.md](api.md#2-pxe-device-lifecycle).
+
+**`pxe events` is the first thing to read when a machine did not come up.** It
+is the device's provisioning history.
+
+**Quarantine, then investigate, then retry.** `retry` sends a failed or
+quarantined device back to `discovered`, three times by default
+(`pxe.max-retries`).
+
+---
+
+## Device templates
+
+A template is a named platform configuration that profiles are copied from.
+Changing or deleting it later does not change the profiles already made.
 
 ```bash
-curl -s        https://platform.example.com/api/v1/pxe/devices
-curl -s        https://platform.example.com/api/v1/pxe/devices/mac/00:11:22:33:44:55
-curl -s        https://platform.example.com/api/v1/pxe/devices/<id>/events
-
-curl -s -X POST https://platform.example.com/api/v1/pxe/devices/<id>/authorize
-curl -s -X POST https://platform.example.com/api/v1/pxe/devices/<id>/quarantine
-curl -s -X POST https://platform.example.com/api/v1/pxe/devices/<id>/retry
+platformctl device template create --name rack-server --role server \
+    --description "Rack servers" --config-file ./server.yaml
+platformctl device template list
+platformctl device template create-profile <template-id> \
+    --name node-02 --ek-serial 1234567890 \
+    --mac 00:11:22:33:44:55 --ek-cert ./node-02-ek.pem
 ```
 
-**`/events` is the first thing to read when a machine did not come up.** It is
-the device's provisioning history.
-
-**Quarantine, then investigate, then retry.** A device that fails a check goes
-to an isolated state rather than being left ambiguous, and `retry` is how it
-comes back once you know why.
-
-You can also start and stop the PXE service itself, with
-`platformctl pxe status|start|stop` or over the API:
-
-```bash
-curl -s        https://platform.example.com/api/v1/pxe/status
-curl -s -X POST https://platform.example.com/api/v1/pxe/start
-curl -s -X POST https://platform.example.com/api/v1/pxe/stop
-```
+The flags given to `create-profile` override the template. To override single
+configuration values, such as a hostname, use the API
+([device templates](../device/user.md#task-5--templates)).
 
 ---
 
 ## Building images
 
+Choose where the installer gets its configuration:
+
+| Mode | Build with | Use it when |
+|---|---|---|
+| Embedded | `--platform-config` | The ISO is for one machine or one role, or there is no server to ask |
+| Server | `--config-server` | One ISO serves many machines; the server picks the configuration by MAC address |
+| Both | Both flags | The server is asked first and the embedded configuration is the fallback |
+
 ```bash
-platformctl iso profile list
-platformctl iso profile validate ./install-config.yaml
-platformctl iso build ...
-platformctl iso test ...
+platformctl iso create --platform-config ./platform-config.yaml
+
+platformctl iso create --config-server https://platform.example.com/config/mac \
+    --ca-bundle ./ca-bundle.pem
 ```
 
-**Validate before you build.** A configuration that fails validation at build
-time has already cost you the build.
+With neither flag, the ISO embeds the default configuration for
+`--platform-type`. An embedded configuration must contain `seal-pcrs:`. Every
+flag is in
+[`docs/installer/cli.md`](../installer/cli.md#31-platformctl-iso-create), the
+modes in [`docs/installer/iso-building.md`](../installer/iso-building.md) and
+the kernel parameters in
+[`docs/reference/kernel-cmdline.md`](../reference/kernel-cmdline.md).
+
+Start an installer configuration from a profile, and check it:
+
+```bash
+platformctl iso profile list
+platformctl iso profile generate --profile production --output install-config.yaml
+platformctl iso profile validate install-config.yaml
+```
+
+**Validate before you build**, and test the ISO before you boot hardware from
+it:
+
+```bash
+platformctl iso test all --iso trusted-platform-alpine.iso
+```
+
+---
+
+## Installing a server through its BMC
+
+A stock daemon does not run the orchestrated `platformctl bmc provision`
+workflow; the command is refused. Do the same steps one at a time: mount the ISO
+as virtual media, set the one-time boot device, and reset the server.
+[`docs/bmc/user.md`](../bmc/user.md) has the commands.
 
 ---
 
@@ -180,68 +271,70 @@ platformctl install uki-rebuild
 - anything sealed to those PCRs (vTPM-sealed secrets, LUKS keys bound to PCRs)
 - golden-PCR attestation policy that named the old values
 
-Plan the re-seal and the policy update in the same window. This is the operation
-most likely to make a fleet fail attestation overnight, and it will look like
-tampering.
+Plan the re-seal and the policy update in the same window. Otherwise the fleet
+fails attestation, and it looks like tampering.
 
 ---
 
 ## Troubleshooting
 
-**The machine boots but nothing happens.**
-The session is pending. Nobody has fulfilled it. `provision session list`.
+**The machine boots but gets no configuration.**
+For an automatic install, check that the machine can reach the server named by
+`platform_config=` on its kernel command line and that the server has a
+configuration for its MAC address. For a config delivery client, read the status
+code below.
 
-**"EAB credential rejected."**
-Wrong key ID or HMAC, or the credential expired or was already used. See
-[`docs/eab/`](../eab/).
+**`401` on a config request: the EAB credential was refused.**
+Wrong key ID or HMAC key, or the credential has expired, was revoked or was
+already used. See [`docs/eab/`](../eab/user.md#troubleshooting).
 
-**"Nonce stale" or a replay error.**
-The exchange took too long, or a nonce was reused. Each attempt gets a fresh
-one.
+**`403` on a config request.**
+The credential is valid and something else does not fit: no profile matches the
+machine, the credential was issued for another profile, the profile has no EK
+certificate, or the machine presented none or a different one. The message says
+which.
 
-**Everything from the provisioning endpoint returns 429.**
-Rate limiting. The endpoint is reachable by machines with no identity, so it is
-rate-limited by design. Under a mass provisioning event this is expected — stagger
-the boots.
+**`400` with a nonce error.**
+The exchange took longer than five minutes, or the nonce was already used. Get a
+fresh nonce for each attempt.
 
-**`/api/v1/pxe/*` returns 503.**
-The PXE service may simply be stopped. `POST /api/v1/pxe/start`.
+**A provisioning session is pending.**
+The server has no EAB credential service, or no device profile service. See
+[Pending sessions](#pending-sessions).
+
+**`429`.**
+The listener's rate limit was reached; stagger the boots. On `pxe retry` it
+means the device has used up its retries.
+
+**`/api/v1/pxe/*` returns `409`.**
+The PXE service is stopped (`platformctl pxe start`), or the device is in a
+state that does not allow the operation. The message says which.
+
+**`/api/v1/pxe/*` returns `503`.**
+The daemon runs without the PXE service. Set `pxe.enabled: true` and complete the
+`pxe:` section ([engineering.md](engineering.md#6-configuration)).
 
 **A device is stuck in quarantine.**
-It failed a check. Read `/events` to find out which, fix the cause, then
-`retry`. Do not authorize past it without knowing why.
+Read `platformctl pxe events <device-id>` to find the reason, fix the cause,
+then `retry`.
 
 **A machine boots into the provisioning zone and cannot reach the enrollment
 service.**
-The provisioning zone's flows permit enrollment traffic only. Check that the
-enrollment endpoint is reachable from that zone ([`docs/sdn/`](../sdn/)).
+The zone permits enrollment traffic only. Check that the enrollment endpoint is
+reachable from that zone ([`docs/sdn/`](../sdn/)).
 
 **A fleet fails attestation after a kernel update.**
 `uki-rebuild` changed the measurements. See above.
 
 ---
 
-## Two things to be aware of
+## Who may do what
 
-**Authorization.** `PXEService`, `ConfigDeliveryService`, `ProvisioningGateway`
-and `BMCService` are all in the gRPC scope catalog, which is default-deny.
-Authorizing a PXE device needs `pxe:write` and fulfilling a provisioning session
-`provisioning:write`, on gRPC and on the webservice's REST operator routes alike,
-where the scope sits on top of the admin role. Signing a Secure Boot digest is
-pre-auth on gRPC: the machine proves itself inside the request (single-use
-nonce, EAB HMAC, EK-certificate binding), not with a platform token. On MCP the
-BMC, `pxe_*` and `provision_*` tools take the scopes of their gRPC twins, and
-the four device-facing `provision_*` tools are open as their gRPC methods are.
-**One open path remains:** the
-install-completion webhook `POST /api/v1/pxe/webhook/complete` presents no
-credential (#238). See [api.md](api.md) §6 and
-[`docs/ipxe/api.md`](../ipxe/api.md) §5.
-
-**Test coverage.** Two provisioning integration suites do not exercise what they
-appear to: the PXE suite reaches a platformd with no PXE backend, so every call
-answers `SERVICE_NOT_CONFIGURED`, and the authenticode multi-protocol test has
-all five adapters commented out. See
-[engineering.md](engineering.md) §7.
+Authorizing a PXE device needs the `pxe:write` scope and fulfilling a
+provisioning session `provisioning:write`; reading needs `pxe:read` and
+`provisioning:read`. The requests a booting machine makes take no token: the
+machine proves itself inside the request. The details for each transport are in
+[api.md](api.md#6-authorization).
 
 ---
 
@@ -249,8 +342,8 @@ all five adapters commented out. See
 
 - [cli.md](cli.md) — every verb and flag
 - [api.md](api.md) — every capability on every transport
+- [config-delivery.md](config-delivery.md) — the config request and its answers
 - [architecture.md](architecture.md) — the pre-enrollment trust problem and how it is solved
 - [`docs/device/`](../device/) · [`docs/eab/`](../eab/) · [`docs/sdn/`](../sdn/) ·
-  [`docs/attestation/`](../attestation/)
-- **Not converted in this pass:** [`docs/bmc/`](../bmc/),
+  [`docs/attestation/`](../attestation/) · [`docs/bmc/`](../bmc/) ·
   [`docs/bootstrap/`](../bootstrap/)

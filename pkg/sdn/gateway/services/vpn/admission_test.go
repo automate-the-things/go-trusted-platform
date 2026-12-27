@@ -37,7 +37,7 @@ func TestAdmit_FiveStepsIssueALease(t *testing.T) {
 	assert.NotEmpty(t, lease.ID)
 	assert.Equal(t, "mini-99", lease.DeviceID)
 	assert.Equal(t, "tenant-a", lease.TenantID)
-	assert.Equal(t, "10.200.0.10/32", lease.Address.String())
+	assert.Equal(t, "192.0.2.10/32", lease.Address.String())
 	assert.Equal(t, []string{"management"}, lease.Zones)
 	assert.Equal(t, DataPlaneMASQUE, lease.DataPlane)
 	assert.Equal(t, h.clock.Now().Add(DefaultLeaseTTL), lease.ExpiresAt)

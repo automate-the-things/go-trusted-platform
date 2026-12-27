@@ -25,7 +25,7 @@ import (
 )
 
 func TestConnNameRoundTrip(t *testing.T) {
-	for _, s := range []string{"10.20.0.1", "fd00:20::1"} {
+	for _, s := range []string{"198.51.100.1", "fd00:20::1"} {
 		peer := netip.MustParseAddr(s)
 		got, ok := connPeer(connName(peer))
 		if !ok || got != peer {
@@ -41,24 +41,24 @@ func TestConnNameRoundTrip(t *testing.T) {
 
 func TestConnectionRendering(t *testing.T) {
 	s := &settings{
-		local:        netip.MustParseAddr("10.20.0.11"),
+		local:        netip.MustParseAddr("198.51.100.11"),
 		reauthTime:   36 * time.Hour,
 		replayWindow: 4096,
 	}
 	root := newTestPKI(t).ca
-	conn := s.connection(netip.MustParseAddr("10.20.0.30"), root)
+	conn := s.connection(netip.MustParseAddr("198.51.100.30"), root)
 	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
 
 	want := &Connection{
 		Version:     "2",
-		LocalAddrs:  []string{"10.20.0.11"},
-		RemoteAddrs: []string{"10.20.0.30"},
+		LocalAddrs:  []string{"198.51.100.11"},
+		RemoteAddrs: []string{"198.51.100.30"},
 		Proposals:   []string{ikeProposal},
 		Unique:      "replace",
 		ReauthTime:  "129600s",
 		DPDDelay:    "30s",
-		Local:       ConnAuth{Auth: "pubkey", ID: "10.20.0.11"},
-		Remote:      ConnAuth{Auth: "pubkey", ID: "10.20.0.30", Revocation: "strict", CACerts: []string{rootPEM}},
+		Local:       ConnAuth{Auth: "pubkey", ID: "198.51.100.11"},
+		Remote:      ConnAuth{Auth: "pubkey", ID: "198.51.100.30", Revocation: "strict", CACerts: []string{rootPEM}},
 		Children: map[string]ChildSA{childName: {
 			Mode:         "transport",
 			StartAction:  "trap",
@@ -79,9 +79,9 @@ func TestConnectionRendering(t *testing.T) {
 // option names, the yes/no and integer encodings, and that an unset
 // option is left out rather than sent empty.
 func TestConnectionMessage(t *testing.T) {
-	s := &settings{local: netip.MustParseAddr("10.20.0.11"), reauthTime: time.Hour, replayWindow: 1024}
+	s := &settings{local: netip.MustParseAddr("198.51.100.11"), reauthTime: time.Hour, replayWindow: 1024}
 	root := newTestPKI(t).ca
-	m, err := govici.MarshalMessage(s.connection(netip.MustParseAddr("10.20.0.30"), root))
+	m, err := govici.MarshalMessage(s.connection(netip.MustParseAddr("198.51.100.30"), root))
 	if err != nil {
 		t.Fatalf("MarshalMessage: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestConnectionMessage(t *testing.T) {
 			t.Errorf("%s = %v, want %q", k, got, want)
 		}
 	}
-	if got, _ := m.Get("remote_addrs").([]string); !slices.Equal(got, []string{"10.20.0.30"}) {
+	if got, _ := m.Get("remote_addrs").([]string); !slices.Equal(got, []string{"198.51.100.30"}) {
 		t.Errorf("remote_addrs = %v", got)
 	}
 	local := section(t, m, "local")

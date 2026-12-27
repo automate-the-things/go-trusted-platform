@@ -177,6 +177,7 @@ func TestApplyDaemonTLSIdentity_UnwritableTLSDirFailsClosed(t *testing.T) {
 
 func TestInitSDNEnrollmentHook_BuildsOrRefuses(t *testing.T) {
 	eng, err := policy.NewEngine(policy.Config{
+		Decider:        testPortDecider(t),
 		BridgeName:     "br-fabric",
 		FlowController: nullOVSPort{},
 		PortController: nullOVSPort{},

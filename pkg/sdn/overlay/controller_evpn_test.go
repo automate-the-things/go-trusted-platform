@@ -78,7 +78,7 @@ func imetVNIs(r *pathRecorder, deleted bool) []uint32 {
 // speaker.
 func newEVPNController(t *testing.T, speaker *pathRecorder) (*Controller, *bgp.EVPNManager) {
 	t.Helper()
-	vtep := netip.MustParseAddr("10.0.0.1")
+	vtep := netip.MustParseAddr("192.0.2.1")
 	manager, err := bgp.NewEVPNManager(&bgp.EVPNManagerConfig{
 		Speaker:    speaker,
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -132,8 +132,8 @@ func TestController_EVPNJoinsAndLeavesVNI(t *testing.T) {
 	if !info.IMETAdvertised {
 		t.Error("IMETAdvertised = false, want true")
 	}
-	if rd, ok := manager.RouteDistinguisher(100000); !ok || rd.String() != "10.0.0.1:1" {
-		t.Errorf("RouteDistinguisher() = %v, %v; want 10.0.0.1:1, true", rd, ok)
+	if rd, ok := manager.RouteDistinguisher(100000); !ok || rd.String() != "192.0.2.1:1" {
+		t.Errorf("RouteDistinguisher() = %v, %v; want 192.0.2.1:1, true", rd, ok)
 	}
 
 	if err := ctrl.RemoveVNI(ctx, 100000); err != nil {

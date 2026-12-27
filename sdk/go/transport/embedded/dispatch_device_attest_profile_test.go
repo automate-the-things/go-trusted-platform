@@ -32,6 +32,7 @@ type attestProfileServer struct {
 	refusal error
 
 	attested   *platformv1.AttestDeviceRequest
+	challenged *platformv1.IssueAttestationChallengeRequest
 	recorded   *platformv1.RecordAttestationCertificateRequest
 	fromTmpl   *platformv1.CreateProfileFromTemplateRequest
 	configFor  *platformv1.FindConfigForDeviceRequest
@@ -45,6 +46,14 @@ func (s *attestProfileServer) AttestDevice(_ context.Context, req *platformv1.At
 	}
 	s.attested = req
 	return &platformv1.AttestDeviceResponse{DeviceId: 42, Verified: true, AttestationStatus: "verified"}, nil
+}
+
+func (s *attestProfileServer) IssueAttestationChallenge(_ context.Context, req *platformv1.IssueAttestationChallengeRequest) (*platformv1.IssueAttestationChallengeResponse, error) {
+	if s.refusal != nil {
+		return nil, s.refusal
+	}
+	s.challenged = req
+	return &platformv1.IssueAttestationChallengeResponse{ChallengeId: "chal-42", Nonce: []byte("nonce-42")}, nil
 }
 
 func (s *attestProfileServer) RecordAttestationCertificate(_ context.Context, req *platformv1.RecordAttestationCertificateRequest) (*platformv1.RecordAttestationCertificateResponse, error) {
@@ -109,6 +118,20 @@ var attestProfileCalls = []attestProfileCall{
 			}
 			if got := reply.(*platformv1.AttestDeviceResponse); !got.GetVerified() || got.GetAttestationStatus() != "verified" {
 				t.Errorf("reply = %v, want the server's verified result", got)
+			}
+		},
+	},
+	{
+		name: "IssueAttestationChallenge",
+		call: func(ctx context.Context, client platformv1.DeviceServiceClient) (any, error) {
+			return client.IssueAttestationChallenge(ctx, &platformv1.IssueAttestationChallengeRequest{DeviceId: "42"})
+		},
+		served: func(t *testing.T, server *attestProfileServer, reply any) {
+			if server.challenged.GetDeviceId() != "42" {
+				t.Errorf("server received %v, want device 42", server.challenged)
+			}
+			if got := reply.(*platformv1.IssueAttestationChallengeResponse); got.GetChallengeId() != "chal-42" || string(got.GetNonce()) != "nonce-42" {
+				t.Errorf("reply = %v, want the server's challenge", got)
 			}
 		},
 	},
@@ -196,6 +219,25 @@ func TestDispatch_DeviceAttestationAndProfileAssignment(t *testing.T) {
 			}
 			tc.served(t, server, reply)
 		})
+	}
+}
+
+// TestDispatch_DeviceIssueAttestationChallenge checks the embedded transport
+// hands IssueAttestationChallenge to the device service (docs/plans/2136.md
+// slice 8), so an in-process client can fetch the challenge AttestDevice carries.
+func TestDispatch_DeviceIssueAttestationChallenge(t *testing.T) {
+	server := &attestProfileServer{}
+	client := platformv1.NewDeviceServiceClient(newEmbeddedClientConn(&ServiceRegistry{Device: server}))
+
+	reply, err := client.IssueAttestationChallenge(context.Background(), &platformv1.IssueAttestationChallengeRequest{DeviceId: "42"})
+	if err != nil {
+		t.Fatalf("IssueAttestationChallenge over the embedded transport: %v", err)
+	}
+	if reply.GetChallengeId() != "chal-42" || string(reply.GetNonce()) != "nonce-42" {
+		t.Errorf("reply = %v, want the server's challenge chal-42", reply)
+	}
+	if server.challenged.GetDeviceId() != "42" {
+		t.Errorf("server received %v, want device 42", server.challenged)
 	}
 }
 

@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -66,7 +67,6 @@ func newFakeGatewayStatusController() *fakeGatewayStatusController {
 		NodeId:        "node-1",
 		Modes:         quicwire.GatewayModeOverlay,
 		Tier:          "edge",
-		Reputation:    0.75,
 		UptimeSeconds: 42,
 		Healthy:       true,
 		StartedAt:     timestamppb.New(gatewayStatusStartedAt),
@@ -87,7 +87,6 @@ func TestGatewayStatusQUICAdapter_Status(t *testing.T) {
 			NodeID:        "node-1",
 			Modes:         quicwire.GatewayModeOverlay,
 			Tier:          "edge",
-			Reputation:    0.75,
 			UptimeSeconds: 42,
 			Healthy:       true,
 			StartedAt:     gatewayStatusStartedAt.Unix(),
@@ -238,6 +237,40 @@ func TestGatewayStatusTools_GatewayModeSet(t *testing.T) {
 	})
 }
 
+// TestGatewayStatusTools_SerializedResultCarriesNoRemovedGate: the JSON an
+// MCP client gets from gateway_status and gateway_mode_set has exactly the
+// status keys, so a self-reported reputation, age or uptime gate restored on
+// gatewayStatusView reaches no MCP client unnoticed (SPEC row
+// p2p-legacy-removal, #3232).
+func TestGatewayStatusTools_SerializedResultCarriesNoRemovedGate(t *testing.T) {
+	ctx := context.Background()
+	tools := gatewayStatusTools{controller: newFakeGatewayStatusController()}
+
+	want := []string{"healthy", "id", "mode_bitmask", "modes", "node_id", "started_at", "tier", "uptime_seconds"}
+	for name, call := range map[string]func() (any, error){
+		"gateway_status":   func() (any, error) { return tools.GatewayStatus(ctx) },
+		"gateway_mode_set": func() (any, error) { return tools.GatewayModeSet(ctx, []string{"edge"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := call()
+			require.NoError(t, err)
+			raw, err := json.Marshal(out)
+			require.NoError(t, err)
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(raw, &fields))
+
+			keys := make([]string, 0, len(fields))
+			for k := range fields {
+				keys = append(keys, k)
+			}
+			assert.ElementsMatch(t, want, keys, "the %s result keys", name)
+			for _, gone := range []string{"reputation", "age", "uptime", "min_reputation", "min_age_days", "min_uptime_pct"} {
+				assert.NotContains(t, fields, gone, "%s still serializes %s", name, gone)
+			}
+		})
+	}
+}
+
 // TestGatewayStatus_UnconfiguredServiceParity runs the real gateway gRPC
 // service with no in-process gateway through the QUIC adapter and the MCP
 // tools: both report it unavailable, as gRPC does.
@@ -275,11 +308,23 @@ func TestGatewayRESTService_GetGatewayStatus(t *testing.T) {
 		assert.Equal(t, "node-1", resp.NodeID)
 		assert.Equal(t, quicwire.GatewayModeOverlay, resp.Modes)
 		assert.Equal(t, "edge", resp.Tier)
-		assert.Equal(t, 0.75, resp.Reputation)
 		assert.Equal(t, uint64(42), resp.UptimeSeconds)
 		assert.True(t, resp.Healthy)
 		assert.True(t, gatewayStatusStartedAt.Equal(resp.StartedAt))
 		assert.False(t, resp.Timestamp.IsZero())
+	})
+
+	// p2p-legacy-removal: the status no longer carries a self-reported
+	// reputation score on REST.
+	t.Run("the REST status has no reputation", func(t *testing.T) {
+		resp, err := newGatewayStatusRESTService(newFakeGatewayStatusController()).GetGatewayStatus(ctx)
+		require.NoError(t, err)
+		body, err := json.Marshal(resp)
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(body, &fields))
+		assert.Contains(t, fields, "uptime_seconds")
+		assert.NotContains(t, fields, "reputation")
 	})
 
 	t.Run("no controller is not configured", func(t *testing.T) {

@@ -108,7 +108,8 @@ func (h *WebAuthnRestHandler) BeginRegistration(w http.ResponseWriter, r *http.R
 		h.writeConflictError(w, r, ErrUserAlreadyExists)
 		return
 	} else if !isNotFoundError(err) {
-		h.responseWriter.Error400(w, r, err)
+		h.logger.Error(err, "registration begin could not read the user store")
+		h.responseWriter.Error500(w, r, err)
 		return
 	}
 	options, err := h.fido2Client.BeginRegistration(h.fido2Context(r),
@@ -153,8 +154,13 @@ func (h *WebAuthnRestHandler) FinishRegistration(w http.ResponseWriter, r *http.
 		return
 	}
 	registration, err := h.registrationService.Get(r.Context(), service.NewSession(), recordID)
-	if err != nil {
+	if isNotFoundError(err) {
 		h.responseWriter.Error404(w, r, err)
+		return
+	}
+	if err != nil {
+		h.logger.Error(err, "registration finish could not read the pending registration")
+		h.responseWriter.Error500(w, r, err)
 		return
 	}
 	// Re-check the CURRENT policy: a begin that predates a flip to
@@ -261,8 +267,14 @@ func (h *WebAuthnRestHandler) RegistrationStatus(w http.ResponseWriter, r *http.
 		h.responseWriter.Write(w, r, http.StatusOK, "not_registered")
 		return
 	}
-	if _, err := h.userService.Get(r.Context(), userID); err != nil {
+	_, err = h.userService.Get(r.Context(), userID)
+	if isNotFoundError(err) {
 		h.responseWriter.Write(w, r, http.StatusOK, "not_registered")
+		return
+	}
+	if err != nil {
+		h.logger.Error(err, "registration status could not read the user store")
+		h.responseWriter.Error500(w, r, err)
 		return
 	}
 	h.responseWriter.Write(w, r, http.StatusOK, "registered")

@@ -291,19 +291,19 @@ func TestDeviceProfile_NetworkConfiguration(t *testing.T) {
 		Networks: map[string]*NetworkPhaseConfig{
 			DefaultEnrollmentNetwork: {
 				VLAN:       uint16(vlan),
-				Subnet:     "10.0.1.0/24",
-				Gateway:    "10.0.1.1",
+				Subnet:     "192.0.2.0/24",
+				Gateway:    "192.0.2.1",
 				DNSServers: []string{"8.8.8.8", "8.8.4.4"},
 				DHCP:       true,
 				Zone:       "provisioning",
 			},
 			DefaultPostEnrollmentNetwork: {
 				VLAN:       0,
-				Subnet:     "10.0.2.0/24",
-				Gateway:    "10.0.2.1",
-				DNSServers: []string{"10.0.2.53"},
+				Subnet:     "198.51.100.0/24",
+				Gateway:    "198.51.100.1",
+				DNSServers: []string{"198.51.100.53"},
 				DHCP:       false,
-				StaticIP:   "10.0.2.100",
+				StaticIP:   "198.51.100.100",
 				Zone:       "production",
 			},
 		},
@@ -311,19 +311,19 @@ func TestDeviceProfile_NetworkConfiguration(t *testing.T) {
 
 	require.NotNil(t, profile.GetEnrollmentNetworkConfig())
 	assert.Equal(t, uint16(vlan), profile.GetEnrollmentNetworkConfig().VLAN)
-	assert.Equal(t, "10.0.1.0/24", profile.GetEnrollmentNetworkConfig().Subnet)
-	assert.Equal(t, "10.0.1.1", profile.GetEnrollmentNetworkConfig().Gateway)
+	assert.Equal(t, "192.0.2.0/24", profile.GetEnrollmentNetworkConfig().Subnet)
+	assert.Equal(t, "192.0.2.1", profile.GetEnrollmentNetworkConfig().Gateway)
 	assert.Equal(t, []string{"8.8.8.8", "8.8.4.4"}, profile.GetEnrollmentNetworkConfig().DNSServers)
 	assert.True(t, profile.GetEnrollmentNetworkConfig().DHCP)
 	assert.Equal(t, "provisioning", profile.GetEnrollmentNetworkConfig().Zone)
 
 	require.NotNil(t, profile.GetPostEnrollmentNetworkConfig())
 	assert.Equal(t, uint16(0), profile.GetPostEnrollmentNetworkConfig().VLAN)
-	assert.Equal(t, "10.0.2.0/24", profile.GetPostEnrollmentNetworkConfig().Subnet)
-	assert.Equal(t, "10.0.2.1", profile.GetPostEnrollmentNetworkConfig().Gateway)
-	assert.Equal(t, []string{"10.0.2.53"}, profile.GetPostEnrollmentNetworkConfig().DNSServers)
+	assert.Equal(t, "198.51.100.0/24", profile.GetPostEnrollmentNetworkConfig().Subnet)
+	assert.Equal(t, "198.51.100.1", profile.GetPostEnrollmentNetworkConfig().Gateway)
+	assert.Equal(t, []string{"198.51.100.53"}, profile.GetPostEnrollmentNetworkConfig().DNSServers)
 	assert.False(t, profile.GetPostEnrollmentNetworkConfig().DHCP)
-	assert.Equal(t, "10.0.2.100", profile.GetPostEnrollmentNetworkConfig().StaticIP)
+	assert.Equal(t, "198.51.100.100", profile.GetPostEnrollmentNetworkConfig().StaticIP)
 	assert.Equal(t, "production", profile.GetPostEnrollmentNetworkConfig().Zone)
 
 	assert.Nil(t, profile.GetFailureNetworkConfig())
@@ -380,9 +380,9 @@ func TestDeviceProfile_YAMLSerialization(t *testing.T) {
 		Networks: map[string]*NetworkPhaseConfig{
 			DefaultEnrollmentNetwork: {
 				VLAN:       uint16(vlan),
-				Subnet:     "192.168.1.0/24",
-				Gateway:    "192.168.1.1",
-				DNSServers: []string{"192.168.1.53"},
+				Subnet:     "192.0.2.0/24",
+				Gateway:    "192.0.2.1",
+				DNSServers: []string{"192.0.2.53"},
 				DHCP:       true,
 				Zone:       "provisioning",
 			},
@@ -438,18 +438,18 @@ func TestDeviceProfile_JSONSerialization(t *testing.T) {
 		Networks: map[string]*NetworkPhaseConfig{
 			DefaultPostEnrollmentNetwork: {
 				VLAN:       uint16(vlan),
-				Subnet:     "172.16.0.0/16",
-				Gateway:    "172.16.0.1",
-				DNSServers: []string{"172.16.0.53", "172.16.0.54"},
+				Subnet:     "198.18.0.0/16",
+				Gateway:    "198.18.0.1",
+				DNSServers: []string{"198.18.0.53", "198.18.0.54"},
 				DHCP:       false,
-				StaticIP:   "172.16.10.50",
+				StaticIP:   "198.18.10.50",
 				Zone:       "production",
 			},
 			DefaultFailureNetwork: {
 				VLAN:       0,
-				Subnet:     "192.168.99.0/24",
-				Gateway:    "192.168.99.1",
-				DNSServers: []string{"192.168.99.53"},
+				Subnet:     "203.0.113.0/24",
+				Gateway:    "203.0.113.1",
+				DNSServers: []string{"203.0.113.53"},
 				DHCP:       true,
 				Zone:       "quarantine",
 			},
@@ -553,26 +553,26 @@ func TestDeviceProfile_CompleteConfiguration(t *testing.T) {
 		Networks: map[string]*NetworkPhaseConfig{
 			DefaultEnrollmentNetwork: {
 				VLAN:       uint16(vlan1),
-				Subnet:     "10.1.0.0/16",
-				Gateway:    "10.1.0.1",
-				DNSServers: []string{"10.1.0.53"},
+				Subnet:     "198.18.0.0/16",
+				Gateway:    "198.18.0.1",
+				DNSServers: []string{"198.18.0.53"},
 				DHCP:       true,
 				Zone:       "provision",
 			},
 			DefaultPostEnrollmentNetwork: {
 				VLAN:       uint16(vlan2),
-				Subnet:     "10.2.0.0/16",
-				Gateway:    "10.2.0.1",
-				DNSServers: []string{"10.2.0.53", "10.2.0.54"},
+				Subnet:     "198.19.0.0/16",
+				Gateway:    "198.19.0.1",
+				DNSServers: []string{"198.19.0.53", "198.19.0.54"},
 				DHCP:       false,
-				StaticIP:   "10.2.100.100",
+				StaticIP:   "198.19.100.100",
 				Zone:       "prod",
 			},
 			DefaultFailureNetwork: {
 				VLAN:       uint16(vlan3),
-				Subnet:     "10.99.0.0/16",
-				Gateway:    "10.99.0.1",
-				DNSServers: []string{"10.99.0.53"},
+				Subnet:     "203.0.113.0/24",
+				Gateway:    "203.0.113.1",
+				DNSServers: []string{"203.0.113.53"},
 				DHCP:       true,
 				Zone:       "quarantine",
 			},
@@ -656,10 +656,10 @@ func TestDeviceProfile_RoundTripYAMLWithComplexData(t *testing.T) {
 		Networks: map[string]*NetworkPhaseConfig{
 			DefaultEnrollmentNetwork: {
 				VLAN:    uint16(vlan),
-				Subnet:  "192.168.100.0/24",
-				Gateway: "192.168.100.1",
+				Subnet:  "203.0.113.0/24",
+				Gateway: "203.0.113.1",
 				DNSServers: []string{
-					"192.168.100.53",
+					"203.0.113.53",
 					"8.8.8.8",
 				},
 				DHCP: true,
@@ -714,11 +714,11 @@ func TestDeviceProfile_RoundTripJSONWithComplexData(t *testing.T) {
 		Networks: map[string]*NetworkPhaseConfig{
 			DefaultPostEnrollmentNetwork: {
 				VLAN:       uint16(vlan),
-				Subnet:     "172.31.0.0/16",
-				Gateway:    "172.31.0.1",
-				DNSServers: []string{"172.31.0.53"},
+				Subnet:     "198.19.0.0/16",
+				Gateway:    "198.19.0.1",
+				DNSServers: []string{"198.19.0.53"},
 				DHCP:       false,
-				StaticIP:   "172.31.50.100",
+				StaticIP:   "198.19.50.100",
 				Zone:       "secure-prod",
 			},
 		},
@@ -909,8 +909,8 @@ func TestACLConfig_IsValid(t *testing.T) {
 			acl: &ACLConfig{
 				Priority: 100,
 				Protocol: "tcp",
-				SrcIP:    "192.168.1.0/24",
-				DstIP:    "10.0.0.1",
+				SrcIP:    "192.0.2.0/24",
+				DstIP:    "198.51.100.1",
 				SrcPort:  0,
 				DstPort:  443,
 				Action:   "allow",
@@ -923,7 +923,7 @@ func TestACLConfig_IsValid(t *testing.T) {
 				Priority: 200,
 				Protocol: "udp",
 				SrcIP:    "0.0.0.0/0",
-				DstIP:    "192.168.1.1",
+				DstIP:    "192.0.2.1",
 				DstPort:  53,
 				Action:   "allow",
 			},
@@ -934,7 +934,7 @@ func TestACLConfig_IsValid(t *testing.T) {
 			acl: &ACLConfig{
 				Priority: 50,
 				Protocol: "icmp",
-				SrcIP:    "192.168.1.0/24",
+				SrcIP:    "192.0.2.0/24",
 				DstIP:    "0.0.0.0/0",
 				Action:   "allow",
 			},
@@ -956,8 +956,8 @@ func TestACLConfig_IsValid(t *testing.T) {
 			acl: &ACLConfig{
 				Priority: 100,
 				Protocol: "invalid",
-				SrcIP:    "192.168.1.0/24",
-				DstIP:    "10.0.0.1",
+				SrcIP:    "192.0.2.0/24",
+				DstIP:    "198.51.100.1",
 				Action:   "allow",
 			},
 			want: false,
@@ -967,8 +967,8 @@ func TestACLConfig_IsValid(t *testing.T) {
 			acl: &ACLConfig{
 				Priority: 100,
 				Protocol: "tcp",
-				SrcIP:    "192.168.1.0/24",
-				DstIP:    "10.0.0.1",
+				SrcIP:    "192.0.2.0/24",
+				DstIP:    "198.51.100.1",
 				Action:   "invalid",
 			},
 			want: false,
@@ -1268,9 +1268,9 @@ func TestDHCPPoolConfig_JSON(t *testing.T) {
 		{
 			name: "valid DHCP pool config",
 			config: &DHCPPoolConfig{
-				Network:    "192.168.1.0/24",
-				RangeStart: "192.168.1.100",
-				RangeEnd:   "192.168.1.200",
+				Network:    "192.0.2.0/24",
+				RangeStart: "192.0.2.100",
+				RangeEnd:   "192.0.2.200",
 				LeaseTime:  3600,
 			},
 			wantErr: false,
@@ -1311,19 +1311,19 @@ func TestNetworkPhaseConfig_NewFields_YAML(t *testing.T) {
 			config: &NetworkPhaseConfig{
 				VLAN: 100,
 				DHCPPool: &DHCPPoolConfig{
-					Network:    "192.168.1.0/24",
-					RangeStart: "192.168.1.100",
-					RangeEnd:   "192.168.1.200",
+					Network:    "192.0.2.0/24",
+					RangeStart: "192.0.2.100",
+					RangeEnd:   "192.0.2.200",
 					LeaseTime:  3600,
 				},
-				Gateway:    "192.168.1.1",
+				Gateway:    "192.0.2.1",
 				DNS:        []string{"8.8.8.8", "8.8.4.4"},
 				AuthMethod: AuthMethodNone,
 				ACLs: []ACLConfig{
 					{
 						Priority: 100,
 						Protocol: "tcp",
-						SrcIP:    "192.168.1.0/24",
+						SrcIP:    "192.0.2.0/24",
 						DstIP:    "0.0.0.0/0",
 						DstPort:  443,
 						Action:   "allow",
@@ -1336,8 +1336,8 @@ func TestNetworkPhaseConfig_NewFields_YAML(t *testing.T) {
 			name: "config with static IP and 802.1X auth",
 			config: &NetworkPhaseConfig{
 				VLAN:       200,
-				StaticIP:   "10.0.0.5/24",
-				Gateway:    "10.0.0.1",
+				StaticIP:   "198.51.100.5/24",
+				Gateway:    "198.51.100.1",
 				DNS:        []string{"1.1.1.1"},
 				AuthMethod: AuthMethod802_1X,
 			},
@@ -1378,8 +1378,8 @@ func TestACLConfig_JSON_Serialization(t *testing.T) {
 			acl: &ACLConfig{
 				Priority: 100,
 				Protocol: "tcp",
-				SrcIP:    "192.168.1.0/24",
-				DstIP:    "10.0.0.1",
+				SrcIP:    "192.0.2.0/24",
+				DstIP:    "198.51.100.1",
 				SrcPort:  8080,
 				DstPort:  443,
 				Action:   "allow",
@@ -1392,7 +1392,7 @@ func TestACLConfig_JSON_Serialization(t *testing.T) {
 				Priority: 50,
 				Protocol: "icmp",
 				SrcIP:    "0.0.0.0/0",
-				DstIP:    "192.168.1.0/24",
+				DstIP:    "192.0.2.0/24",
 				Action:   "deny",
 			},
 			wantErr: false,

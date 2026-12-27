@@ -1,6 +1,6 @@
 # Bootstrap — Using It
 
-> **Status: NORMATIVE** · Scope: operating `platformctl bootstrap`, `platformctl firstboot` and the day-zero flow · Last verified: 2026-10-19
+> **Status: NORMATIVE** · Scope: operating `platformctl bootstrap`, `platformctl firstboot` and the day-zero flow · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -52,10 +52,10 @@ not part of the platform, and nothing permanent is installed on it.
 1. **Hardware racked and cabled**, with management controllers reachable and
    their credentials known. For machines without a controller, you need each
    NIC's MAC address instead.
-2. **A deployer host** you can reach over SSH, with a container runtime, and
-   **its SSH host key already pinned**. This is not optional and there is no
-   "accept on first use" — an unpinned deployer host is a hard error, because
-   that host serves the install to every node.
+2. **A deployer host** with a container runtime, reached over SSH or through the
+   [QUIC deploy agent](remote-deploy.md). Over SSH, **its host key must already
+   be pinned**. There is no "accept on first use" — an unpinned deployer host is
+   a hard error, because that host serves the install to every node.
 3. **A role template per role** you intend to deploy.
 4. **The platform ISO** on your workstation, if any node will boot from virtual
    media rather than the network.
@@ -76,6 +76,13 @@ deployer:
   known_hosts_path: <install-dir>/known_hosts
   container_runtime: docker
   container_image: registry.example.com/platform/bootstrap-pxe:1.0.0
+  # Or, with no SSH on the deploy host, through the QUIC deploy agent
+  # (docs/bootstrap/remote-deploy.md; the default in a FIPS build), in
+  # place of user, ssh_key and known_hosts_path:
+  # transport: quic
+  # agent_cert: <install-dir>/deployer.crt
+  # agent_key: <install-dir>/deployer.key
+  # agent_ca: <install-dir>/agent-ca.pem
 
 environment:                # required — the reference-network environment
   id: 4                     # E: VLANs 400-499, 10.4.0.0/16, VNIs 4xxxxx
@@ -116,8 +123,8 @@ Four things people get wrong here:
 **The network is numbered from `environment:`, not written out.** Every VLAN and
 subnet, the provisioning zone included (VLAN _E_05, `10.E.5.0/24`), is derived
 from the environment by the [reference network](../architecture/reference-network.md).
-`bootstrap.yaml` carries no VLAN or subnet numbers: the old `subnets:`,
-`platform.networks`, `fabric:` and `switch.vlans` keys are refused with an error
+`bootstrap.yaml` carries no VLAN or subnet numbers: the keys `subnets:`,
+`platform.networks`, `fabric:` and `switch.vlans` are refused with an error
 naming the line and the replacement. (`platform.environment` is the deployment's
 name, a different setting.)
 
@@ -141,6 +148,27 @@ that never answers. A value outside 1-65535 is refused when the file loads.
 Moving the control plane's internal DNS zone needs no bootstrap setting: set
 `dns.internal.port` in the control-plane template (or its `overrides:`) and
 every node's DNS forwarder follows it. Unset, it is `9053`.
+
+**Role templates ship per board.** Point `templates:` at
+`configs/platform/templates/dedicated/<vendor>/<board>/control-plane.yaml`,
+`gateway.yaml` and `compute.yaml`. All three exist for `dell/r640`,
+`supermicro/x10` and `raspberrypi/rpi4`. `raspberrypi/rpi5` has control-plane
+and compute templates, and `raspberrypi/cm4` has a control-plane template only.
+
+**A node's EK can be named in the file.** Give a node its TPM's EK
+certificate as inline PEM in `ek_cert`, or as a path in `ek_cert_file`
+(relative to `bootstrap.yaml`), not both. Read it on the node with
+`platformctl tpm ek`. An inline certificate that does not parse is refused
+when the file loads; a file that does not parse is logged at discovery and
+the node has no EK. Without either, discovery asks the node's BMC, and no
+supported BMC returns it yet. `bootstrap discover` shows what it found. The
+seed prestages the EK on the node's profile; a node with no EK gets
+`ek_first_use` instead, and the control plane pins the first EK the node
+presents when it fetches its config, with `provisioning.require-ek` left on
+(the default)
+([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
+To bind a known EK later, prestage it on the profile
+(`platformctl device profile update <id> --ek-cert <pem>`).
 
 ---
 
@@ -175,8 +203,8 @@ Nothing is powered, mounted or written by either command.
 platformctl bootstrap run --config ./bootstrap.yaml
 ```
 
-Expect 15–45 minutes depending on node count, hardware and network. What happens,
-in order:
+How long it takes depends on node count, hardware and network. What happens, in
+order:
 
 1. **Discovery** — MAC addresses and system information.
 2. **Switch** — VLANs and ports, if you configured a switch.
@@ -196,7 +224,7 @@ The output ends with a result block and a per-node table. If the run fails, that
 block is printed anyway and the `Phase:` line tells you where it stopped.
 
 **A boot server that stays up.** When the deployer host should keep serving a
-segment's netboot after the run — a boot node such as the VLAN 405 Pi segment —
+segment's netboot after the run — a boot node —
 set `deployer.boot_node: true`. The container then runs with
 `--restart unless-stopped`, and pxeboot's iPXE firmware cache is kept on the
 host in `deployer.firmware_cache_dir` (default `<data_dir>-firmware`), so a
@@ -219,19 +247,19 @@ advertises no gateway at all, instead of the default `192.0.2.1`. It cannot be
 combined with `deployer.bootstrap_gateway`; the file is refused at load if both
 are set.
 
-**Example: edge-01 serving the Pi rack on VLAN 405.**
-[`configs/bootstrap/edge-01-vlan405.example.yaml`](../../configs/bootstrap/edge-01-vlan405.example.yaml)
+**Example: a boot node serving a rack of Raspberry Pis on VLAN 405.**
+[`configs/bootstrap/pi-netboot.example.yaml`](../../configs/bootstrap/pi-netboot.example.yaml)
 puts both settings together: a boot node on `bond0.405` (`192.0.2.1`), DHCP
 `192.0.2.100`–`192.0.2.200` with no router, and the rack Pis netbooted diskless
 as workers from the rpi4 compute template, so the netboot media build needs a
-diskless root for the Pi set. Until the CM4 control plane is proven, the control
-plane is edge-01 itself: platformd standalone at `192.0.2.1` from
+diskless root for the Pi set. The control plane is the boot node itself, `edge-01`:
+platformd standalone at `192.0.2.1` from
 [`standalone-cp.example.yaml`](../../configs/platform/templates/single-node/standalone-cp.example.yaml)
 (`templates.control-plane`), listed with `skip_install: true` because this run
-does not install it. The CM4 entry is kept commented out; it replaces edge-01
-when it takes over, since a deployment has one control plane or an odd number
-of three or more. The Pis share
-[`edge-01-vlan405-pi.overrides.yaml`](../../configs/bootstrap/edge-01-vlan405-pi.overrides.yaml),
+does not install it. The file also has a commented-out entry for a CM4 control
+plane. To use it, replace the `edge-01` entry with it rather than adding it: a
+deployment has one control plane or an odd number of three or more. The Pis share
+[`pi-netboot.overrides.yaml`](../../configs/bootstrap/pi-netboot.overrides.yaml),
 which points the template's DNS at `192.0.2.1` and sets `install-target: disk`,
 because the template is the factory SD image and its `image` target would
 ignore the boot server's `platform_boot_model=diskless`. Bootstrap refuses a
@@ -252,7 +280,7 @@ each Pi's IDevID certificate names that Pi. The nodes' `serial:` field is a
 different value, the Pi bootloader's `/proc/cpuinfo` serial that selects its
 boot directory. The orchestrator
 fetches the control plane's CA bundle from `192.0.2.1:8443`, so run
-`platformctl bootstrap` on edge-01 or a host on VLAN 405. Values marked
+`platformctl bootstrap` on `edge-01` or a host on VLAN 405. Values marked
 `PLACEHOLDER` (SSH access, DNS, APK mirror, domains, Pi serials) must be
 replaced first.
 
@@ -303,8 +331,8 @@ hostname assumes 53 and queries the wrong socket. Pass `host:8053`.
 **When the server URL is an IP address, pass `--hostname` too.** The record
 lookup needs a name.
 
-**The per-strategy timeout defaults to 5 seconds.** Raise it if your resolver is
-slow; several examples elsewhere in this folder assume 15.
+**The per-strategy timeout defaults to 5 seconds.** Raise it with
+`--per-method-timeout` if your resolver is slow.
 
 ---
 
@@ -391,7 +419,7 @@ Configuration validation, before anything ran. Fix the file. The network comes
 from the top-level `environment:` block.
 
 **"… is retired; use …".**
-The file still carries a key from the literal-number schema (`subnets`,
+The file carries a key that `bootstrap.yaml` does not accept (`subnets`,
 `platform.networks`, `fabric`, `switch.vlans`, a port's `mode` or `vlans`,
 `post_enrollment`). The message names the line and what replaces it.
 
@@ -444,14 +472,14 @@ machine printed a boot loader and a kernel from its disk, fix the BIOS boot
 order so the virtual CD comes before the hard disk; if the installer started
 and stopped, the transcript is where it said what went wrong. If the error
 says the console was **silent for the whole window**, do not read that as
-"booted from disk": on this hardware the BIOS does not redirect POST to the
+"booted from disk": on some boards the BIOS does not redirect POST to the
 serial console, so silence means the firmware halted before any operating
 system — a failed DIMM, for instance — or console redirection is disabled in
 BIOS. Open the iKVM console for the POST screen. Run `--dry-run` first: it
 reads the controller's event log and warns about memory faults and a full log
 before you spend a boot on them. The error may add that **"the media watcher
-also never saw the ISO opened"** — advisory context, not a diagnosis: on this
-hardware the controller's ISO reads leave no trace the watcher can hold, so a
+also never saw the ISO opened"** — advisory context, not a diagnosis: on some
+boards the controller's ISO reads leave no trace the watcher can hold, so a
 perfectly healthy install reports the same absence.
 
 **The installer finished but the node is not healthy.**
@@ -477,13 +505,13 @@ own services are serving, then run `bootstrap teardown`. If the file sets
 `deployer.boot_node: true`, the container staying up is the point of the mode.
 
 **Node enrollment shows failures but the run succeeded.**
-Enrollment is deliberately non-fatal. The result block lists each attempt; retry
-the failures with the management-controller CLI.
+Enrollment is deliberately non-fatal. The printed result block does not list
+the attempts: look in the log for `bmc-enroll: enrollment failed`, then retry
+those nodes with `platformctl bmc enroll`.
 
 **`bootstrap auto`, `dane`, `noise` or `spki` returns "owned by xkms".**
-Those five canonical verbs exist for cross-tool consistency, but four of them are
-not wired to a backend yet. Use `platformctl bootstrap trust --strategy <name>`,
-which is the working path today.
+These four verbs have no backend in `platformctl`. Use
+`platformctl bootstrap trust --strategy <name>` instead.
 
 ---
 
@@ -513,5 +541,5 @@ live with one.
 - [architecture.md](architecture.md) — the design, the alternatives rejected, the trust boundaries
 - [`docs/provisioning/`](../provisioning/) — the ISO, the network boot server and the installer this drives
 - [`docs/bmc/`](../bmc/) — management controllers and enrollment
-- [`docs/ca/`](../ca/) · [`docs/dns/dane.md`](../dns/dane.md) — where the trust material comes from
-- The older narrative files (day-zero.md, pxe-bootstrap.md, config-reference.md, manual-nodes.md, switch-management.md) are deleted. These five files hold their content; the `bootstrap.yaml` reference is [engineering.md](engineering.md) §5.
+- [`docs/ca/`](../ca/) · [`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) — where the trust material comes from
+- [engineering.md](engineering.md) §5 — the `bootstrap.yaml` reference

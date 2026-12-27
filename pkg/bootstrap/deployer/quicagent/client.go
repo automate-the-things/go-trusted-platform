@@ -84,6 +84,10 @@ func (c *Client) Connect(ctx context.Context) error {
 	if err != nil {
 		return ErrConnect{Addr: c.addr, Cause: err}
 	}
+	if err := approvedCipherSuite(conn.ConnectionState().TLS.CipherSuite); err != nil {
+		_ = conn.CloseWithError(cipherSuiteRefused, err.Error())
+		return ErrConnect{Addr: c.addr, Cause: err}
+	}
 	c.conn = conn
 	return nil
 }

@@ -28,7 +28,7 @@ func testSSHConfig() *Config {
 	return &Config{
 		Name:     "test-switch",
 		Vendor:   VendorCiscoNexus,
-		Host:     "10.0.0.1",
+		Host:     "192.0.2.1",
 		User:     "admin",
 		Password: "secret",
 	}
@@ -638,7 +638,7 @@ func TestSSHManager_Close_NilExecutor(t *testing.T) {
 
 func TestValidateSSHManagerConfig_Valid(t *testing.T) {
 	config := &Config{
-		Host:   "10.0.0.1",
+		Host:   "192.0.2.1",
 		User:   "admin",
 		SSHKey: "/path/to/key",
 	}
@@ -649,7 +649,7 @@ func TestValidateSSHManagerConfig_Valid(t *testing.T) {
 
 func TestValidateSSHManagerConfig_ValidWithPassword(t *testing.T) {
 	config := &Config{
-		Host:     "10.0.0.1",
+		Host:     "192.0.2.1",
 		User:     "admin",
 		Password: "secret",
 	}
@@ -682,7 +682,7 @@ func TestValidateSSHManagerConfig_MissingHost(t *testing.T) {
 }
 
 func TestValidateSSHManagerConfig_MissingUser(t *testing.T) {
-	config := &Config{Host: "10.0.0.1", SSHKey: "/path/to/key"}
+	config := &Config{Host: "192.0.2.1", SSHKey: "/path/to/key"}
 	err := validateSSHManagerConfig(config)
 	if err == nil {
 		t.Fatal("expected error for missing user")
@@ -690,7 +690,7 @@ func TestValidateSSHManagerConfig_MissingUser(t *testing.T) {
 }
 
 func TestValidateSSHManagerConfig_MissingAuth(t *testing.T) {
-	config := &Config{Host: "10.0.0.1", User: "admin"}
+	config := &Config{Host: "192.0.2.1", User: "admin"}
 	err := validateSSHManagerConfig(config)
 	if err == nil {
 		t.Fatal("expected error for missing ssh_key and password")

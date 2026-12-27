@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,7 +85,7 @@ func (m *mockDeviceService) Get(ctx context.Context, id uint64) (*entities.Devic
 	}
 	device, ok := m.devices[id]
 	if !ok {
-		return nil, errors.New("device not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device", ID: id}
 	}
 	return device, nil
 }
@@ -102,7 +103,7 @@ func (m *mockDeviceService) Update(ctx context.Context, device *entities.Device)
 		return m.updateErr
 	}
 	if _, ok := m.devices[device.ID]; !ok {
-		return errors.New("failed to get device for update")
+		return &devicepkg.WrappedError{Msg: "failed to get device for update", Err: quicbaas.ErrNotFound{EntityType: "device", ID: device.ID}}
 	}
 	m.devices[device.ID] = device
 	return nil
@@ -140,7 +141,7 @@ func (m *mockDeviceService) FindBySerial(ctx context.Context, serial string) (*e
 			return d, nil
 		}
 	}
-	return nil, errors.New("device not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Serial", Value: serial}
 }
 
 // FindByHostname finds a device by its IDevID hostname.
@@ -189,7 +190,7 @@ func (m *mockProfileService) Get(ctx context.Context, id uint64) (*entities.Devi
 	}
 	profile, ok := m.profiles[id]
 	if !ok {
-		return nil, errors.New("profile not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device_profile", ID: id}
 	}
 	return profile, nil
 }
@@ -207,7 +208,7 @@ func (m *mockProfileService) Update(ctx context.Context, profile *entities.Devic
 		return m.updateErr
 	}
 	if _, ok := m.profiles[profile.ID]; !ok {
-		return errors.New("failed to get profile for update")
+		return &devicepkg.WrappedError{Msg: "failed to get profile for update", Err: quicbaas.ErrNotFound{EntityType: "device_profile", ID: profile.ID}}
 	}
 	m.profiles[profile.ID] = profile
 	return nil
@@ -245,7 +246,7 @@ func (m *mockProfileService) FindByMACAddress(ctx context.Context, macAddr strin
 			return p, nil
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*entities.DeviceProfile, error) {
@@ -257,7 +258,7 @@ func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*
 			return p, nil
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, serial, model string) (*entities.DeviceProfile, error) {
@@ -271,7 +272,7 @@ func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, s
 			}
 		}
 	}
-	return nil, errors.New("profile not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device_profile"}
 }
 
 func (m *mockProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
@@ -811,6 +812,53 @@ func TestCRUDHandler_ListProfiles(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
+// pageCappingProfileService honours the query's page size the way the
+// datastore does, so a handler that drops page_size caps at the default.
+type pageCappingProfileService struct {
+	*mockProfileService
+}
+
+func (m pageCappingProfileService) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.DeviceProfile], error) {
+	result, err := m.mockProfileService.Page(ctx, query)
+	if err != nil {
+		return result, err
+	}
+	if len(result.Entities) > query.PageSize {
+		result.Entities = result.Entities[:query.PageSize]
+		result.HasMore = true
+	}
+	return result, nil
+}
+
+// TestCRUDHandler_ListProfiles_PageSize asks for page_size=30 over 30 stored
+// profiles and gets all 30, not the default page of 25 (the SDK's wire name).
+func TestCRUDHandler_ListProfiles_PageSize(t *testing.T) {
+	handler, _, profileSvc := newTestHandler()
+	for i := uint64(1); i <= 30; i++ {
+		profileSvc.profiles[i] = &entities.DeviceProfile{ID: i, Name: fmt.Sprintf("P%d", i)}
+	}
+	handler.profileService = pageCappingProfileService{profileSvc}
+
+	for _, tc := range []struct {
+		target string
+		want   int
+	}{
+		{"/device/profiles?page=1&page_size=30", 30},
+		{"/device/profiles?page=1", datastore.NewPageQuery().PageSize},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		w := httptest.NewRecorder()
+
+		handler.ListProfiles(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, tc.target)
+		var resp ProfileListResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), tc.target)
+		assert.Len(t, resp.Profiles, tc.want, tc.target)
+		assert.Equal(t, tc.want, resp.Pagination.PageSize, tc.target)
+	}
+}
+
 func TestCRUDHandler_FindProfileByMAC(t *testing.T) {
 	handler, _, profileSvc := newTestHandler()
 	profileSvc.profiles[1] = &entities.DeviceProfile{
@@ -1090,14 +1138,14 @@ func TestCRUDHandler_HandleServiceError(t *testing.T) {
 	t.Run("not found error", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		handler.handleServiceError(w, req, errors.New("device not found"))
+		handler.handleServiceError(w, req, &devicepkg.WrappedError{Msg: "get", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 9}})
 		assert.Equal(t, http.StatusNotFound, w.Code)
 	})
 
 	t.Run("invalid ID error", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		handler.handleServiceError(w, req, errors.New("invalid device ID"))
+		handler.handleServiceError(w, req, devicepkg.ErrInvalidDeviceID)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 
@@ -1116,6 +1164,16 @@ func TestCRUDHandler_HandleServiceError(t *testing.T) {
 		handler.handleServiceError(w, req, errors.New("some other error"))
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
+
+	// The text of a storage fault never picks the status.
+	for _, text := range []string{"leader not found", "failed to get page", "invalid device ID in log entry"} {
+		t.Run("storage fault: "+text, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/test", nil)
+			handler.handleServiceError(w, req, &devicepkg.WrappedError{Msg: "failed to get device", Err: errors.New(text)})
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+		})
+	}
 }
 
 // TestCRUDHandler_InvalidDICEFields_Are400 pins that a malformed
@@ -1250,13 +1308,13 @@ func TestNetworkPhaseConversions(t *testing.T) {
 	t.Run("networkPhaseRequestToEntity", func(t *testing.T) {
 		req := &NetworkPhaseRequest{
 			VLAN:     100,
-			StaticIP: "192.168.1.100",
-			Gateway:  "192.168.1.1",
-			DNS:      []string{"8.8.8.8"},
+			StaticIP: "198.51.100.100",
+			Gateway:  "198.51.100.1",
+			DNS:      []string{"192.0.2.53"},
 			DHCPPool: &DHCPPoolRequest{
-				Network:    "192.168.1.0/24",
-				RangeStart: "192.168.1.10",
-				RangeEnd:   "192.168.1.50",
+				Network:    "198.51.100.0/24",
+				RangeStart: "198.51.100.10",
+				RangeEnd:   "198.51.100.50",
 				LeaseTime:  3600,
 			},
 			ACLs: []ACLRequest{
@@ -1271,18 +1329,18 @@ func TestNetworkPhaseConversions(t *testing.T) {
 
 		entity := networkPhaseRequestToEntity(req)
 		assert.Equal(t, uint16(100), entity.VLAN)
-		assert.Equal(t, "192.168.1.100", entity.StaticIP)
+		assert.Equal(t, "198.51.100.100", entity.StaticIP)
 		assert.NotNil(t, entity.DHCPPool)
-		assert.Equal(t, "192.168.1.0/24", entity.DHCPPool.Network)
+		assert.Equal(t, "198.51.100.0/24", entity.DHCPPool.Network)
 		assert.Len(t, entity.ACLs, 1)
 	})
 
 	t.Run("networkPhaseEntityToResponse", func(t *testing.T) {
 		entity := &entities.NetworkPhaseConfig{
 			VLAN:     100,
-			StaticIP: "192.168.1.100",
+			StaticIP: "198.51.100.100",
 			DHCPPool: &entities.DHCPPoolConfig{
-				Network: "192.168.1.0/24",
+				Network: "198.51.100.0/24",
 			},
 			ACLs: []entities.ACLConfig{
 				{Priority: 100, Action: "allow"},

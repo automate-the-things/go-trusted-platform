@@ -57,28 +57,28 @@ func TestApkRepositoryLines(t *testing.T) {
 		{
 			name:        "offline repository wins over mirror",
 			offlineRepo: true,
-			mirror:      "http://10.4.6.11:8080",
+			mirror:      "http://192.0.2.11:8080",
 			branch:      "v3.22",
 			want:        []string{"/media/cdrom/apks", "/media/cdrom/apks-prefetch"},
 		},
 		{
 			name:        "configured mirror",
 			offlineRepo: false,
-			mirror:      "http://10.4.6.11:8080",
+			mirror:      "http://192.0.2.11:8080",
 			branch:      "v3.22",
 			want: []string{
-				"http://10.4.6.11:8080/v3.22/main",
-				"http://10.4.6.11:8080/v3.22/community",
+				"http://192.0.2.11:8080/v3.22/main",
+				"http://192.0.2.11:8080/v3.22/community",
 			},
 		},
 		{
 			name:        "configured mirror with trailing slash is trimmed",
 			offlineRepo: false,
-			mirror:      "http://10.4.6.11:8080/",
+			mirror:      "http://192.0.2.11:8080/",
 			branch:      "v3.22",
 			want: []string{
-				"http://10.4.6.11:8080/v3.22/main",
-				"http://10.4.6.11:8080/v3.22/community",
+				"http://192.0.2.11:8080/v3.22/main",
+				"http://192.0.2.11:8080/v3.22/community",
 			},
 		},
 		{

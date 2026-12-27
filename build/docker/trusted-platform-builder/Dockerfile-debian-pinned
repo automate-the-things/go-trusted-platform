@@ -18,14 +18,18 @@ ARG TPM2_PKCS11_TAG=1.9.0
 ARG YUBICO_PIV_TOOL_TAG=yubico-piv-tool-2.5.2
 ARG TPM2_PYTSS=2.3.0
 ARG TP_TAG=v0.0.6-alpha.1
-ARG NVM_VERSION=v0.39.5
-ARG WITH_WEB=false
 
 SHELL ["/bin/bash", "-c"]
 
 WORKDIR $BUILD_DIR
 
-RUN apt-get update && \
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+    apt-get update && \
     apt-get upgrade -y && \
     apt-get install -y \
         --no-install-recommends \
@@ -83,7 +87,8 @@ RUN apt-get update && \
         yubikey-manager \
         libu2f-udev && \
     rm -rf /var/cache/apt/archives /var/lib/apt/lists/* && \
-    echo "*\t-\tmemlock\tunlimited" > /etc/security/limits.conf
+    echo "*\t-\tmemlock\tunlimited" > /etc/security/limits.conf \
+    && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
 # RUN git clone --depth=1 --branch $OPENSSL https://github.com/openssl/openssl.git && \
 #     openssl && \
@@ -171,46 +176,12 @@ RUN git clone --depth=1 --branch $YUBICO_PIV_TOOL_TAG https://github.com/Yubico/
 
 RUN go version
 
-RUN curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/$NVM_VERSION/install.sh | bash && \
-    export NVM_DIR="$HOME/.nvm" && \
-    [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && \
-    [ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion" && \
-    curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/$NVM_VERSION/install.sh | bash && \
-    export NVM_DIR="$HOME/.nvm" && \
-    [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && \
-    [ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion" && \
-    nvm install 21.1.0 && \
-    nvm use 21.1.0 && \
-    nvm alias default 21.1.0 && \
-    ln -sf "$NVM_DIR/versions/node/$(nvm version)/bin/node" /usr/local/bin/node && \
-    ln -sf "$NVM_DIR/versions/node/$(nvm version)/bin/npm" /usr/local/bin/npm && \
-    ln -sf "$NVM_DIR/versions/node/$(nvm version)/bin/npx" /usr/local/bin/npx && \
-    npm install --global yarn && \
-    ln -sf "$NVM_DIR/versions/node/$(nvm version)/bin/yarn" /usr/local/bin/yarn && \
-    node -v && npm -v && yarn -v
-
 COPY $SRC_DIR go-trusted-platform
-
-# Build the web frontend
-COPY web /builder/web
-RUN cd /builder/web && \
-    npm ci && \
-    npm run build
-
-# If WITH_WEB=true, copy to embed location and build with platform_web tag
-# If WITH_WEB=false, copy built output to /var/www/html for nginx/file serving
-RUN if [ "$WITH_WEB" = "true" ]; then \
-        mkdir -p /builder/go-trusted-platform/pkg/webserver/embed/dist && \
-        cp -r /builder/web/out/* /builder/go-trusted-platform/pkg/webserver/embed/dist/; \
-    else \
-        mkdir -p /var/www/html && \
-        cp -r /builder/web/out/* /var/www/html/; \
-    fi
 
 # go-trusted-platform (platform software)
 RUN cd go-trusted-platform && \
     go install github.com/swaggo/swag/cmd/swag@latest && \
-    make build-public-html build build-debug
+    make build build-debug
 
 COPY --chown=root:root --chmod=755 $ENTRY_POINT /usr/local/bin/entrypoint.sh
 COPY build/docker/trusted-platform-builder/70-u2f.rules /etc/udev/rules.d/70-u2f.rules

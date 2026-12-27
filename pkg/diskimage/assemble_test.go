@@ -35,6 +35,16 @@ func (f *fakeRunner) alloc() (string, error) {
 	return f.loop, nil
 }
 
+// flush stands in for flushLoopDevice and records the flush in calls, so a
+// test sees it in order with losetup and no test touches a block device.
+func (f *fakeRunner) flush(loop string) error {
+	f.calls = append(f.calls, []string{"flush", loop})
+	if f.failOn == "flush" {
+		return errors.New("flush boom")
+	}
+	return nil
+}
+
 func assembleConfig() *installer.Config {
 	return &installer.Config{
 		Disk: &installer.DiskConfig{Device: "/dev/mmcblk0", PartitionTable: installer.PartitionTableMBR, Encryption: &installer.EncryptionConfig{Version: "luks2"}},
@@ -48,7 +58,7 @@ func TestAssembleAttachesInstallsAndDetaches(t *testing.T) {
 	rec := &fakeRunner{loop: "/dev/loop7"}
 	var seen *installer.Config
 	res, err := Assemble(context.Background(), AssembleOptions{
-		Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, Logger: logging.DefaultLogger(),
+		Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush, Logger: logging.DefaultLogger(),
 		install: func(_ context.Context, _ *logging.Logger, cfg *installer.Config) error { seen = cfg; return nil },
 	})
 	if err != nil {
@@ -67,7 +77,7 @@ func TestAssembleAttachesInstallsAndDetaches(t *testing.T) {
 	if len(seen.Disk.Encryption.Password) != passphraseBytes*2 {
 		t.Errorf("passphrase not generated: %q", seen.Disk.Encryption.Password)
 	}
-	if len(rec.calls) != 2 || strings.Join(rec.calls[0], " ") != "losetup --partscan /dev/loop7 "+out || strings.Join(rec.calls[1], " ") != "losetup --detach /dev/loop7" {
+	if len(rec.calls) != 3 || strings.Join(rec.calls[0], " ") != "losetup --partscan /dev/loop7 "+out || strings.Join(rec.calls[1], " ") != "flush /dev/loop7" || strings.Join(rec.calls[2], " ") != "losetup --detach /dev/loop7" {
 		t.Errorf("calls = %v", rec.calls)
 	}
 
@@ -75,7 +85,7 @@ func TestAssembleAttachesInstallsAndDetaches(t *testing.T) {
 	cfg := assembleConfig()
 	cfg.Disk.Encryption.Password = "given"
 	cfg.Boot = &installer.BootConfig{Firmware: installer.BootFirmwareUEFI}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: cfg, Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc,
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: cfg, Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush,
 		install: func(_ context.Context, _ *logging.Logger, c *installer.Config) error { seen = c; return nil }}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +110,12 @@ func TestAssembleFailures(t *testing.T) {
 	}
 
 	rec := &fakeRunner{loop: "/dev/loop1", failOn: "--partscan"}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "attaching the image as a loop device" {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush, install: noop}); !errors.As(err, &aerr) || aerr.Step != "attaching the image as a loop device" {
 		t.Errorf("losetup failure error = %v", err)
 	}
 	rec = &fakeRunner{failOn: "alloc"}
 	var lerr *LoopDeviceError
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "allocating a loop device" || !errors.As(err, &lerr) {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush, install: noop}); !errors.As(err, &aerr) || aerr.Step != "allocating a loop device" || !errors.As(err, &lerr) {
 		t.Errorf("loop allocation failure error = %v", err)
 	}
 	if len(rec.calls) != 0 {
@@ -115,18 +125,27 @@ func TestAssembleFailures(t *testing.T) {
 	// An install failure still detaches, and reports the install error.
 	rec = &fakeRunner{loop: "/dev/loop2"}
 	installErr := errors.New("install boom")
-	_, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc,
+	_, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush,
 		install: func(context.Context, *logging.Logger, *installer.Config) error { return installErr }})
 	if !errors.Is(err, installErr) || !errors.As(err, &aerr) || aerr.Step != "installing onto the image" {
 		t.Errorf("install failure error = %v", err)
 	}
-	if len(rec.calls) != 2 || rec.calls[1][1] != "--detach" {
-		t.Errorf("loop device not detached after a failed install: %v", rec.calls)
+	if len(rec.calls) != 3 || strings.Join(rec.calls[1], " ") != "flush /dev/loop2" || rec.calls[2][1] != "--detach" {
+		t.Errorf("loop device not flushed and detached after a failed install: %v", rec.calls)
+	}
+
+	// A flush failure still detaches, and is an error.
+	rec = &fakeRunner{loop: "/dev/loop4", failOn: "flush"}
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush, install: noop}); !errors.As(err, &aerr) || aerr.Step != "flushing the loop device" {
+		t.Errorf("flush failure error = %v", err)
+	}
+	if len(rec.calls) != 3 || rec.calls[2][1] != "--detach" {
+		t.Errorf("loop device not detached after a failed flush: %v", rec.calls)
 	}
 
 	// A detach failure after a successful install is an error.
 	rec = &fakeRunner{loop: "/dev/loop3", failOn: "--detach"}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "detaching the loop device" {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: out, SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush, install: noop}); !errors.As(err, &aerr) || aerr.Step != "detaching the loop device" {
 		t.Errorf("detach failure error = %v", err)
 	}
 
@@ -135,7 +154,7 @@ func TestAssembleFailures(t *testing.T) {
 	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: filepath.Join(blocker, "x.img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, install: noop}); !errors.As(err, &aerr) || aerr.Step != "creating the image file" {
+	if _, err := Assemble(context.Background(), AssembleOptions{Config: assembleConfig(), Output: filepath.Join(blocker, "x.img"), SizeMB: 2048, Runner: rec.run, allocateLoop: rec.alloc, syncDevice: rec.flush, install: noop}); !errors.As(err, &aerr) || aerr.Step != "creating the image file" {
 		t.Errorf("unwritable image error = %v", err)
 	}
 }

@@ -15,13 +15,18 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +39,7 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -61,6 +67,18 @@ type SDNService struct {
 	taps     map[string]*tapResource
 	vlans    map[string]*vlanResource
 	policies map[string]*policyResource
+
+	// policyStorePath is the file the policy records persist to
+	// (WithSDNPolicyStore), so a restarted daemon still owns the flows
+	// they installed; empty keeps them in memory only.
+	policyStorePath string
+
+	// policyStoreMu orders the store writes and guards policyStoreErr; it
+	// is never taken with mu held, so a slow disk stalls no SDN read.
+	policyStoreMu sync.Mutex
+	// policyStoreErr is the last store write's failure, nil once a write
+	// succeeds: while set, the store on disk is behind the records.
+	policyStoreErr error
 }
 
 type bridgeResource struct {
@@ -147,6 +165,23 @@ func WithSDNSystemTenant(tenantID string) SDNServiceOption {
 	}
 }
 
+// ErrSDNPolicyStore marks a NewSDNService failure to read, check or
+// reconcile the policy store (WithSDNPolicyStore). The daemon refuses to
+// start on it rather than serve the zone-only stub: the stub would leave
+// the stored policies' flows on the switch with nothing to manage them.
+var ErrSDNPolicyStore = errors.New("SDN policy store unusable")
+
+// WithSDNPolicyStore persists the policy records to the file at path and
+// restores them when the service is created. OVS keeps a policy's flows
+// when the daemon restarts; the restored record is what lets the restarted
+// daemon reapply, update and delete them as the policy's own, while a flow
+// no record holds stays refused (#2461).
+func WithSDNPolicyStore(path string) SDNServiceOption {
+	return func(s *SDNService) {
+		s.policyStorePath = path
+	}
+}
+
 // requireSystemTenantCaller refuses an authenticated caller outside the
 // system tenant. A caller with no bound identity (the in-process CLI and
 // the local socket) is admitted, as before.
@@ -178,6 +213,13 @@ func NewSDNService(ovsSocketPath string, opts ...SDNServiceOption) (*SDNService,
 		opt(svc)
 	}
 
+	// Restore the policy records a previous run stored: OVS keeps their
+	// flows across a daemon restart, and only a record proves the policy
+	// owns them (#2461). An unreadable store fails the service closed.
+	if err := svc.loadPolicyStore(); err != nil {
+		return nil, &WrappedError{Msg: "failed to restore SDN policy records", Err: fmt.Errorf("%w: %w", ErrSDNPolicyStore, err)}
+	}
+
 	// Create OVS client if not provided via options
 	if svc.ovsClient == nil {
 		ovsClient, err := ovs.NewClient(ovsSocketPath)
@@ -185,6 +227,13 @@ func NewSDNService(ovsSocketPath string, opts ...SDNServiceOption) (*SDNService,
 			return nil, &WrappedError{Msg: "failed to create OVS client", Err: err}
 		}
 		svc.ovsClient = ovsClient
+	}
+
+	// A host reboot or an ovs-vswitchd restart drops the flows while the
+	// bridges come back: a restored record claims active only while the
+	// switch still holds every flow its enabled rules install.
+	if err := svc.reconcileRestoredPolicies(context.Background()); err != nil {
+		return nil, &WrappedError{Msg: "failed to restore SDN policy records", Err: fmt.Errorf("%w: %w", ErrSDNPolicyStore, err)}
 	}
 
 	return svc, nil
@@ -1569,11 +1618,15 @@ func (s *SDNService) applyPolicy(ctx context.Context, policyID string, config *p
 			if prior != nil {
 				// Keep the prior configuration and add the attempted
 				// flows whose removal failed to its pending inventory.
-				s.markPolicyError(policyID, mergePolicyFlows(prior.pendingFlows, failed))
+				if mErr := s.markPolicyError(policyID, mergePolicyFlows(prior.pendingFlows, failed)); mErr != nil {
+					rollbackErr = errors.Join(rollbackErr, mErr)
+				}
 			} else {
 				// Keep a record of the flows that may still be installed,
 				// so a later disable or delete can remove them.
-				s.storePolicy(policyID, policyType, config, bridgeNames, "error", nil, failed)
+				if _, sErr := s.storePolicy(policyID, policyType, config, bridgeNames, "error", nil, failed); sErr != nil {
+					rollbackErr = errors.Join(rollbackErr, sErr)
+				}
 			}
 			return nil, status.Errorf(codes.Internal, "install policy flows: %v; rollback: %v", err, rollbackErr)
 		}
@@ -1585,7 +1638,9 @@ func (s *SDNService) applyPolicy(ctx context.Context, policyID string, config *p
 		// the prior record is overwritten nothing would remove them.
 		if prior != nil {
 			if failed, err := s.removePolicyFlows(ctx, client, stalePolicyFlows(s.recordFlows(*prior), flows)); err != nil {
-				s.storePolicy(policyID, policyType, config, bridgeNames, "error", flowIDs, failed)
+				if _, sErr := s.storePolicy(policyID, policyType, config, bridgeNames, "error", flowIDs, failed); sErr != nil {
+					err = errors.Join(err, sErr)
+				}
 				return nil, status.Errorf(codes.Internal, "remove replaced policy flows: %v", err)
 			}
 		}
@@ -1594,12 +1649,20 @@ func (s *SDNService) applyPolicy(ctx context.Context, policyID string, config *p
 		// that fails they stay enforced, so the record must not say
 		// inactive, and the flows not removed stay pending.
 		if failed, err := s.removePolicyFlows(ctx, client, s.recordFlows(*prior)); err != nil {
-			s.markPolicyError(policyID, failed)
+			if mErr := s.markPolicyError(policyID, failed); mErr != nil {
+				err = errors.Join(err, mErr)
+			}
 			return nil, status.Errorf(codes.Internal, "remove policy flows: %v", err)
 		}
 	}
 
-	return s.storePolicy(policyID, policyType, config, bridgeNames, policyStatus, flowIDs, nil), nil
+	stored, err := s.storePolicy(policyID, policyType, config, bridgeNames, policyStatus, flowIDs, nil)
+	if err != nil {
+		// The switch holds the flows and the in-memory record owns them,
+		// but a restart would lose that ownership: report it.
+		return nil, status.Errorf(codes.Internal, "%v", err)
+	}
+	return stored, nil
 }
 
 // GetPolicy retrieves a policy by ID
@@ -1726,7 +1789,9 @@ func (s *SDNService) deletePolicy(ctx context.Context, key string, exactID bool)
 	// with no pending flows has none.
 	flows := s.recordFlows(record)
 	if failed, err := s.removePolicyFlows(ctx, s.getOVSClient(), flows); err != nil {
-		s.markPolicyError(foundID, failed)
+		if mErr := s.markPolicyError(foundID, failed); mErr != nil {
+			err = errors.Join(err, mErr)
+		}
 		return nil, status.Errorf(codes.Internal, "remove policy flows: %v", err)
 	}
 
@@ -1734,6 +1799,11 @@ func (s *SDNService) deletePolicy(ctx context.Context, key string, exactID bool)
 	s.mu.Lock()
 	delete(s.policies, foundID)
 	s.mu.Unlock()
+	if saveErr := s.savePolicies(); saveErr != nil {
+		// The flows are gone; a stored record that survives a restart
+		// only names flows a later delete finds absent.
+		return nil, status.Errorf(codes.Internal, "policy flows removed; persist removal of policy %q: %v", foundID, saveErr)
+	}
 
 	return &platformv1.DeletePolicyResponse{
 		Status: &platformv1.Status{
@@ -2253,10 +2323,9 @@ func zeroFlowCookie(cookie string) bool {
 // storePolicy writes the policy record under the write lock and returns
 // its protobuf form. pendingFlows are the flows that may still be on the
 // switch beyond what the config's enabled rules install.
-func (s *SDNService) storePolicy(policyID, policyType string, config *platformv1.PolicyConfig, bridgeNames []string, policyStatus string, flowIDs []string, pendingFlows []policyFlow) *platformv1.Policy {
+func (s *SDNService) storePolicy(policyID, policyType string, config *platformv1.PolicyConfig, bridgeNames []string, policyStatus string, flowIDs []string, pendingFlows []policyFlow) (*platformv1.Policy, error) {
 	now := time.Now()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.policies == nil {
 		// The zone-only stub the daemon builds without OVS has no maps.
 		s.policies = make(map[string]*policyResource)
@@ -2279,7 +2348,405 @@ func (s *SDNService) storePolicy(policyID, policyType string, config *platformv1
 
 		pendingFlows: pendingFlows,
 	}
-	return s.policyResourceToPb(policyID, s.policies[policyID])
+	pb := s.policyResourceToPb(policyID, s.policies[policyID])
+	s.mu.Unlock()
+	// The in-memory record matches the switch whether or not the store
+	// write succeeds, so it is kept; the caller reports the failure, and
+	// PolicyStoreErr reports the store behind until a later write lands.
+	if err := s.savePolicies(); err != nil {
+		return nil, fmt.Errorf("persist policy %q: %w", policyID, err)
+	}
+	return pb, nil
+}
+
+// policyStoreVersion is the format of the policy store file.
+const policyStoreVersion = 1
+
+// storedPolicies is the policy store file: every policy record, with the
+// rules, targets and schedule in their protobuf JSON form.
+type storedPolicies struct {
+	Version  int            `json:"version"`
+	Policies []storedPolicy `json:"policies"`
+}
+
+type storedPolicy struct {
+	ID           string             `json:"id"`
+	Name         string             `json:"name"`
+	Description  string             `json:"description,omitempty"`
+	PolicyType   string             `json:"policy_type,omitempty"`
+	Priority     int32              `json:"priority"`
+	Enabled      bool               `json:"enabled"`
+	Status       string             `json:"status"`
+	Config       json.RawMessage    `json:"config"`
+	BridgeNames  []string           `json:"bridge_names,omitempty"`
+	CreatedAt    time.Time          `json:"created_at"`
+	UpdatedAt    time.Time          `json:"updated_at"`
+	FlowIDs      []string           `json:"flow_ids,omitempty"`
+	PendingFlows []storedPolicyFlow `json:"pending_flows,omitempty"`
+}
+
+type storedPolicyFlow struct {
+	Bridge      string `json:"bridge"`
+	RuleID      string `json:"rule_id,omitempty"`
+	Table       int    `json:"table"`
+	Priority    int    `json:"priority"`
+	Match       string `json:"match,omitempty"`
+	Actions     string `json:"actions,omitempty"`
+	Cookie      string `json:"cookie,omitempty"`
+	IdleTimeout int    `json:"idle_timeout,omitempty"`
+	HardTimeout int    `json:"hard_timeout,omitempty"`
+}
+
+// savePolicies writes every policy record to the policy store, if one is
+// configured: the records are encoded under mu's read lock and written
+// after it is released. The caller holds policyMu and not mu.
+func (s *SDNService) savePolicies() error {
+	if s.policyStorePath == "" {
+		return nil
+	}
+	s.mu.RLock()
+	data, err := s.encodePoliciesLocked()
+	s.mu.RUnlock()
+	if err != nil {
+		s.setPolicyStoreErr(err)
+		return err
+	}
+	return s.writePolicyStore(data)
+}
+
+// PolicyStoreErr reports the last policy store write's failure, or nil
+// when the store on disk holds every record (#2461). A failed write keeps
+// the in-memory change, which matches the switch; the next policy change
+// writes every record again, so the store catches up.
+func (s *SDNService) PolicyStoreErr() error {
+	s.policyStoreMu.Lock()
+	defer s.policyStoreMu.Unlock()
+	return s.policyStoreErr
+}
+
+func (s *SDNService) setPolicyStoreErr(err error) {
+	s.policyStoreMu.Lock()
+	s.policyStoreErr = err
+	s.policyStoreMu.Unlock()
+}
+
+// encodePoliciesLocked renders every policy record in the store format.
+// The caller holds mu (read or write).
+func (s *SDNService) encodePoliciesLocked() ([]byte, error) {
+	file := storedPolicies{Version: policyStoreVersion, Policies: make([]storedPolicy, 0, len(s.policies))}
+	ids := make([]string, 0, len(s.policies))
+	for id := range s.policies {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		p := s.policies[id]
+		config, err := protojson.Marshal(&platformv1.PolicyConfig{Rules: p.rules, Targets: p.targets, Schedule: p.schedule})
+		if err != nil {
+			return nil, fmt.Errorf("encode policy %q: %w", id, err)
+		}
+		rec := storedPolicy{
+			ID: id, Name: p.name, Description: p.description, PolicyType: p.policyType,
+			Priority: p.priority, Enabled: p.enabled, Status: p.status, Config: config,
+			BridgeNames: p.bridgeNames, CreatedAt: p.createdAt, UpdatedAt: p.updatedAt, FlowIDs: p.flowIDs,
+		}
+		for _, flow := range p.pendingFlows {
+			if flow.mod == nil {
+				continue
+			}
+			rec.PendingFlows = append(rec.PendingFlows, storedPolicyFlow{
+				Bridge: flow.bridge, RuleID: flow.ruleID, Table: flow.mod.Table, Priority: flow.mod.Priority,
+				Match: flow.mod.Match, Actions: flow.mod.Actions, Cookie: flow.mod.Cookie,
+				IdleTimeout: flow.mod.IdleTimeout, HardTimeout: flow.mod.HardTimeout,
+			})
+		}
+		file.Policies = append(file.Policies, rec)
+	}
+	data, err := json.Marshal(file)
+	if err != nil {
+		return nil, fmt.Errorf("encode policy store: %w", err)
+	}
+	return data, nil
+}
+
+// writePolicyStore writes data to the policy store: to a temporary file in
+// its directory, synced, renamed over the store, then the directory
+// synced, so a crash or power loss leaves the old or the new store and
+// never a partial one. The directory is kept owner-only (0700), since a
+// store another user could replace would decide which flows a delete
+// removes. Writes run under policyStoreMu, never under mu; every caller
+// also holds policyMu, so the snapshots are written in the order taken.
+func (s *SDNService) writePolicyStore(data []byte) (err error) {
+	s.policyStoreMu.Lock()
+	defer s.policyStoreMu.Unlock()
+	defer func() { s.policyStoreErr = err }()
+	dir := filepath.Dir(s.policyStorePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create policy store directory %s: %w", dir, err)
+	}
+	// MkdirAll leaves an existing directory's mode alone: tighten it.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("restrict policy store directory %s to 0700: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".policies-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create policy store temp file in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("write policy store temp file %s: %w", tmpName, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("sync policy store temp file %s: %w", tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close policy store temp file %s: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, s.policyStorePath); err != nil {
+		return fmt.Errorf("replace policy store %s: %w", s.policyStorePath, err)
+	}
+	committed = true
+	// The rename is durable only once the directory entry is synced.
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open policy store directory %s: %w", dir, err)
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		return fmt.Errorf("sync policy store directory %s: %w", dir, syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close policy store directory %s: %w", dir, closeErr)
+	}
+	return nil
+}
+
+// loadPolicyStore restores the policy records from the policy store, if
+// one is configured. A missing store holds no records (a first start);
+// any other read or decode failure is returned, since starting without
+// the records would leave their flows unmanageable.
+func (s *SDNService) loadPolicyStore() error {
+	if s.policyStorePath == "" {
+		return nil
+	}
+	if err := checkPolicyStoreFile(s.policyStorePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	data, err := os.ReadFile(s.policyStorePath)
+	if err != nil {
+		return fmt.Errorf("read policy store %s: %w", s.policyStorePath, err)
+	}
+	// The version is read on its own first, so a store of another version
+	// whose fields have a different shape is refused by its version.
+	var head struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return fmt.Errorf("decode policy store %s: %w", s.policyStorePath, err)
+	}
+	if head.Version != policyStoreVersion {
+		return &ErrPolicyStoreVersion{Path: s.policyStorePath, Found: head.Version, Want: policyStoreVersion}
+	}
+	var file storedPolicies
+	if err := json.Unmarshal(data, &file); err != nil {
+		return fmt.Errorf("decode policy store %s: %w", s.policyStorePath, err)
+	}
+	policies := make(map[string]*policyResource, len(file.Policies))
+	for i, rec := range file.Policies {
+		if rec.ID == "" {
+			return fmt.Errorf("policy store %s: record %d has no policy ID", s.policyStorePath, i)
+		}
+		if _, dup := policies[rec.ID]; dup {
+			return fmt.Errorf("policy store %s: policy %q is recorded twice", s.policyStorePath, rec.ID)
+		}
+		if !storedPolicyStatuses[rec.Status] {
+			return fmt.Errorf("policy store %s: policy %q has unknown status %q", s.policyStorePath, rec.ID, rec.Status)
+		}
+		var config platformv1.PolicyConfig
+		if err := protojson.Unmarshal(rec.Config, &config); err != nil {
+			return fmt.Errorf("policy store %s: decode policy %q: %w", s.policyStorePath, rec.ID, err)
+		}
+		if len(rec.BridgeNames) > 0 && len(rec.BridgeNames) != len(config.GetTargets()) {
+			return fmt.Errorf("policy store %s: policy %q records %d bridges for %d targets",
+				s.policyStorePath, rec.ID, len(rec.BridgeNames), len(config.GetTargets()))
+		}
+		p := &policyResource{
+			id: rec.ID, name: rec.Name, description: rec.Description, policyType: rec.PolicyType,
+			priority: rec.Priority, enabled: rec.Enabled, status: rec.Status,
+			rules: config.GetRules(), targets: config.GetTargets(), schedule: config.GetSchedule(),
+			bridgeNames: rec.BridgeNames, createdAt: rec.CreatedAt, updatedAt: rec.UpdatedAt, flowIDs: rec.FlowIDs,
+		}
+		for j, flow := range rec.PendingFlows {
+			mod := &ovs.FlowMod{
+				Table: flow.Table, Priority: flow.Priority, Match: flow.Match, Actions: flow.Actions,
+				Cookie: flow.Cookie, IdleTimeout: flow.IdleTimeout, HardTimeout: flow.HardTimeout,
+			}
+			// A delete removes every pending flow: one outside the
+			// policy's own cookie space could be another policy's flow
+			// or one no policy owns, so the store is refused.
+			if !policyOwnsCookie(flow.Cookie, rec.ID) {
+				return fmt.Errorf("policy store %s: policy %q pending flow %d has cookie %q outside the policy's cookies",
+					s.policyStorePath, rec.ID, j, flow.Cookie)
+			}
+			if flow.Bridge == "" {
+				return fmt.Errorf("policy store %s: policy %q pending flow %d names no bridge", s.policyStorePath, rec.ID, j)
+			}
+			// OpenFlow tables run 0..254 and priorities are 16-bit.
+			if flow.Table < 0 || flow.Table > 254 || flow.Priority < 0 || flow.Priority > math.MaxUint16 {
+				return fmt.Errorf("policy store %s: policy %q pending flow %d has table %d priority %d outside the OpenFlow range",
+					s.policyStorePath, rec.ID, j, flow.Table, flow.Priority)
+			}
+			if err := ovs.ValidateFlowMod(mod); err != nil {
+				return fmt.Errorf("policy store %s: policy %q pending flow %d: %w", s.policyStorePath, rec.ID, j, err)
+			}
+			p.pendingFlows = append(p.pendingFlows, policyFlow{bridge: flow.Bridge, ruleID: flow.RuleID, mod: mod})
+		}
+		policies[rec.ID] = p
+	}
+	s.mu.Lock()
+	s.policies = policies
+	s.mu.Unlock()
+	return nil
+}
+
+// storedPolicyStatuses are the statuses a policy record can carry.
+var storedPolicyStatuses = map[string]bool{"active": true, "inactive": true, "error": true, "pending": true}
+
+// checkPolicyStoreFile refuses a policy store another local user could
+// have written: the records decide which flows a delete removes, so the
+// store must be a regular file (not a link) owned by this process's user,
+// in a directory owned by it, and neither writable by group or others.
+// A missing store returns an error wrapping os.ErrNotExist.
+func checkPolicyStoreFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("stat policy store %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("policy store %s is not a regular file (mode %s)", path, info.Mode())
+	}
+	if err := checkPolicyStoreOwner(path, info); err != nil {
+		return err
+	}
+	// Whoever can write the directory can replace the file.
+	dir := filepath.Dir(path)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("stat policy store directory %s: %w", dir, err)
+	}
+	return checkPolicyStoreOwner(dir, dirInfo)
+}
+
+func checkPolicyStoreOwner(path string, info os.FileInfo) error {
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("policy store path %s is writable by group or others (mode %s); restrict it to its owner", path, info.Mode().Perm())
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("policy store path %s is owned by uid %d, not this process's uid %d", path, st.Uid, os.Geteuid())
+	}
+	return nil
+}
+
+// policyReconcileTimeout bounds the start-up check of the restored
+// records against the switch.
+const policyReconcileTimeout = 30 * time.Second
+
+// reconcileRestoredPolicies checks every restored active record against
+// the switch: OpenFlow flows are not kept in OVSDB, so a host reboot or an
+// ovs-vswitchd restart drops them while the bridges and the store remain.
+// A record whose enabled rules' flows are not all installed (or whose
+// bridge cannot be read) is marked error, so the API never reports a
+// policy enforced that is not; an unchanged reapply installs the flows
+// again and makes it active. A changed record is written to the store.
+func (s *SDNService) reconcileRestoredPolicies(ctx context.Context) error {
+	s.mu.RLock()
+	var active []policyResource
+	for _, p := range s.policies {
+		if p.enabled && p.status == "active" {
+			active = append(active, *p)
+		}
+	}
+	client := s.ovsClient
+	s.mu.RUnlock()
+	if len(active) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, policyReconcileTimeout)
+	defer cancel()
+
+	installed := make(map[string]map[policyFlowKey][]string)
+	listBridge := func(bridge string) (map[policyFlowKey][]string, error) {
+		if got, ok := installed[bridge]; ok {
+			return got, nil
+		}
+		if client == nil {
+			return nil, errOVSUnavailable
+		}
+		flows, err := client.ListFlows(ctx, bridge)
+		if err != nil {
+			return nil, err
+		}
+		got := make(map[policyFlowKey][]string, len(flows))
+		for _, fl := range flows {
+			if fl == nil {
+				continue
+			}
+			key := flowKey(policyFlow{bridge: bridge, mod: &ovs.FlowMod{Table: fl.Table, Priority: fl.Priority, Match: fl.Match}})
+			got[key] = append(got[key], fl.Cookie)
+		}
+		installed[bridge] = got
+		return got, nil
+	}
+
+	var lost []string
+	for _, p := range active {
+		want, _ := s.policyFlows(p.id, p.bridgeNames, p.rules, p.priority)
+		for _, flow := range want {
+			got, err := listBridge(flow.bridge)
+			if err != nil {
+				lost = append(lost, p.id)
+				break
+			}
+			held := false
+			for _, cookie := range got[flowKey(flow)] {
+				if cookie == flow.mod.Cookie || samePolicyCookie(cookie, flow.mod.Cookie) {
+					held = true
+					break
+				}
+			}
+			if !held {
+				lost = append(lost, p.id)
+				break
+			}
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	now := time.Now()
+	s.mu.Lock()
+	for _, id := range lost {
+		if p, ok := s.policies[id]; ok {
+			p.status = "error"
+			p.updatedAt = now
+		}
+	}
+	s.mu.Unlock()
+	if err := s.savePolicies(); err != nil {
+		return fmt.Errorf("persist policies whose flows the switch lost: %w", err)
+	}
+	return nil
 }
 
 // policyRollbackTimeout bounds the ApplyPolicy rollback. The rollback runs
@@ -2415,14 +2882,21 @@ func (g *bridgeGone) check(ctx context.Context, name string) bool {
 // no longer match its record, and records pendingFlows as the flows that
 // may still be installed beyond its enabled rules; a policy not stored is
 // left alone.
-func (s *SDNService) markPolicyError(policyID string, pendingFlows []policyFlow) {
+func (s *SDNService) markPolicyError(policyID string, pendingFlows []policyFlow) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if p, ok := s.policies[policyID]; ok {
-		p.status = "error"
-		p.pendingFlows = pendingFlows
-		p.updatedAt = time.Now()
+	p, ok := s.policies[policyID]
+	if !ok {
+		s.mu.Unlock()
+		return nil
 	}
+	p.status = "error"
+	p.pendingFlows = pendingFlows
+	p.updatedAt = time.Now()
+	s.mu.Unlock()
+	if err := s.savePolicies(); err != nil {
+		return fmt.Errorf("persist policy %q: %w", policyID, err)
+	}
+	return nil
 }
 
 // policyResourceToPb converts a policyResource to a protobuf Policy message

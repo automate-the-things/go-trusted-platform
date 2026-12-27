@@ -20,10 +20,10 @@ func TestConvertToOpenFlow_ZoneFlowRules(t *testing.T) {
 	gs := zoneflows.NewGeneratorSet(zoneflows.ZoneFlowConfig{
 		BridgeName: "br0",
 		Quarantine: zoneflows.QuarantineConfig{
-			DNSServerIP:          net.ParseIP("10.0.0.53"),
-			NotificationServerIP: net.ParseIP("10.0.0.80"),
-			ScanningServerIPs:    []net.IP{net.ParseIP("10.0.0.90")},
-			RemediationServerIPs: []net.IP{net.ParseIP("10.0.0.91")},
+			DNSServerIP:          net.ParseIP("198.51.100.53"),
+			NotificationServerIP: net.ParseIP("198.51.100.80"),
+			ScanningServerIPs:    []net.IP{net.ParseIP("198.51.100.90")},
+			RemediationServerIPs: []net.IP{net.ParseIP("198.51.100.91")},
 		},
 	})
 	gs.AddProvisioningBootHTTPPorts(8080, 8081, 10809)
@@ -79,7 +79,7 @@ func TestConvertToOpenFlow_MatrixConntrackRules(t *testing.T) {
 		Zones:  zones,
 		NetworksByZone: map[zone.Zone]zoneflows.NetworkSummary{
 			zone.ZoneProvisioning: {VLAN: 201, Subnet: "192.0.2.0/24", Subnet6: "2001:db8:1::/64"},
-			zone.ZoneControlPlane: {VLAN: 200, Subnet: "10.4.6.0/24", Subnet6: "2001:db8:6::/64"},
+			zone.ZoneControlPlane: {VLAN: 200, Subnet: "198.18.6.0/24", Subnet6: "2001:db8:6::/64"},
 		},
 		ReturnCTZone: 9,
 	}

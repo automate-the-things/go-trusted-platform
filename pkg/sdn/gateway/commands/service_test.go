@@ -361,6 +361,33 @@ func TestServicePolicy_OnlyTheWireGuardProcessServesTheVPNPlane(t *testing.T) {
 	}
 }
 
+// TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity proves a child
+// given its parent's identity serves in identity mode (docs/gateway/
+// supervisor.md (f), "Caller identity"): the wireguard socket admits the vpn
+// process that follows it as its one peer, a process nothing follows admits
+// none, and without an identity the policy stays in uid mode.
+func TestServicePolicy_IdentityModeAdmitsTheFollowersByIdentity(t *testing.T) {
+	identity, err := ipc.NewIdentity(nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = identity.Close() })
+	opts := serviceOptions{uid: 2001, gid: 2001}
+
+	wireguard, err := process.DefinitionByName(process.WireGuardProcess)
+	require.NoError(t, err)
+	policy := withIdentity(servicePolicy(wireguard, opts, nil), wireguard, identity)
+	assert.Same(t, identity, policy.Identity)
+	assert.Equal(t, []string{"vpn"}, policy.VPNPeers)
+
+	vpnDef, err := process.DefinitionByName("vpn")
+	require.NoError(t, err)
+	assert.Empty(t, withIdentity(servicePolicy(vpnDef, opts, nil), vpnDef, identity).VPNPeers,
+		"a process nothing follows admits no peer")
+
+	uidMode := withIdentity(servicePolicy(wireguard, opts, nil), wireguard, nil)
+	assert.Nil(t, uidMode.Identity)
+	assert.Empty(t, uidMode.VPNPeers)
+}
+
 // constructOnlyOVS satisfies the runtime OVS client for a test that only
 // constructs the perf service; any call on it panics.
 type constructOnlyOVS struct{ ovs.ClientInterface }
@@ -420,6 +447,35 @@ func TestCloseGatewayRuntime_ARuntimeWithoutOVSClosesCleanly(t *testing.T) {
 	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
 
 	assert.Empty(t, logged.String())
+}
+
+// countingCloser counts Close calls and fails them with err.
+type countingCloser struct {
+	closes int
+	err    error
+}
+
+func (c *countingCloser) Close() error { c.closes++; return c.err }
+
+// The anycast platformd connection a host runtime holds is closed with the
+// gateway, once, and a close failure is logged.
+func TestCloseGatewayRuntime_ClosesTheAnycastPlatformConnection(t *testing.T) {
+	var logged bytes.Buffer
+	conn := &countingCloser{}
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test", Host: &gateway.HostRuntime{AnycastPlatform: conn}})
+	require.NoError(t, err)
+
+	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
+	closeGatewayRuntime(gw, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	assert.Equal(t, 1, conn.closes)
+	assert.Empty(t, logged.String())
+
+	failing := &countingCloser{err: errors.New("close failed")}
+	closeHostRuntime(&gateway.HostRuntime{AnycastPlatform: failing}, slog.New(slog.NewTextHandler(&logged, nil)))
+	assert.Equal(t, 1, failing.closes)
+	assert.Contains(t, logged.String(), "close failed")
+	closeHostRuntime(nil, slog.New(slog.NewTextHandler(&logged, nil)))
 }
 
 // fakeServiceHandler stands in for the service a supervised process hosts.
@@ -516,9 +572,6 @@ func (r *serviceRun) deps() serviceDeps {
 			if err != nil {
 				return nil, err
 			}
-			// Admit the node at its own minimums, as BuildGateway does.
-			gwCfg = gw.GetConfig()
-			gw.SetNodeMetrics(gwCfg.MinReputation, time.Duration(gwCfg.MinAgeDays)*24*time.Hour, gwCfg.MinUptimePct)
 			if r.gatewayConfig != nil {
 				return gw, nil
 			}
@@ -828,18 +881,15 @@ func vpnGatewayConfig(t *testing.T) *gateway.GatewayConfig {
 
 	bundle := testutil.GenerateTestTLSBundle(t)
 	return &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            "gw-vpn-test",
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
+		Enabled: true,
+		ID:      "gw-vpn-test",
 		ManagementVPN: &gateway.ManagementVPNServiceConfig{Enabled: true, Config: vpn.Config{
 			Pool:     "remote-access",
 			AllowTo:  []string{"management"},
 			Listener: vpn.ListenerConfig{BindHost: "127.0.0.1", Port: port},
 			MASQUE: vpn.MASQUESettings{
 				Template: "https://gw.example:4433/.well-known/masque/ip/",
-				Routes:   []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+				Routes:   []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")},
 			},
 		}},
 		Runtime: &gateway.GatewayRuntime{VPN: &gateway.VPNRuntime{
@@ -937,13 +987,17 @@ func TestServeProcess_TheProxyProcessRefusesADisabledProxy(t *testing.T) {
 	assert.Nil(t, run.built, "an empty host list would host every service")
 }
 
-func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
+func TestServeProcess_EachProvisioningProcessHostsOnlyItsSection(t *testing.T) {
+	// provisioning split into one process per service (#2610 slice 11):
+	// the dhcp child hosts dhcp alone, although pxe is enabled beside it.
 	run := newServiceRun()
 	run.handler = &fakeServiceHandler{name: gateway.ServiceDHCP}
-	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{Enabled: true, HTTPPort: 8080}
+	run.loaded.Gateway.PXE = &gateway.PXEServiceConfig{
+		Enabled: true, Interface: "eth1", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8080,
+	}
 	opts := serviceTestOptions(t)
 
-	cancel, done := startServiceProcess(t, "provisioning", run, opts)
+	cancel, done := startServiceProcess(t, gateway.ServiceDHCP, run, opts)
 	require.Eventually(t, func() bool {
 		_, active, ok := processStatus(t, opts.socket)
 		return ok && active[gateway.ServiceDHCP]
@@ -952,9 +1006,9 @@ func TestServeProcess_TheProvisioningProcessHostsOnlyItsSections(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 	require.Len(t, run.hardened, 1)
-	assert.Equal(t, "provisioning", run.hardened[0].Name)
-	assert.Equal(t, []string{gateway.ServiceDHCP, gateway.ServicePXE}, run.built.Gateway.HostedServices,
-		"transit is enabled but belongs to the routing process; edge is not enabled")
+	assert.Equal(t, gateway.ServiceDHCP, run.hardened[0].Name)
+	assert.Equal(t, []string{gateway.ServiceDHCP}, run.built.Gateway.HostedServices,
+		"pxe and transit are enabled but belong to their own processes; edge is not enabled")
 	assert.Nil(t, run.built.Gateway.Supervisor, "a child supervises nothing")
 }
 

@@ -33,9 +33,9 @@ func TestDepsWithDefaultsPreservesProvided(t *testing.T) {
 
 func TestCheckFailClosed(t *testing.T) {
 	serverTLS := &tls.Config{MinVersion: tls.VersionTLS13}
-	publicCfg := publicConfig("http://10.0.0.1:8080")
-	authCfg := authConfig("http://10.0.0.1:8080")
-	trustCfg := publicConfig("https://10.0.0.1:8443")
+	publicCfg := publicConfig("http://192.0.2.1:8080")
+	authCfg := authConfig("http://192.0.2.1:8080")
+	trustCfg := publicConfig("https://192.0.2.1:8443")
 	trustCfg.Pools[0].TLS.TrustClass = "internal"
 	tests := []struct {
 		name    string

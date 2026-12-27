@@ -306,7 +306,7 @@ func (a *MCPAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions)
 
 // CreateProfile creates a new device profile through profile_create.
 func (a *MCPAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
-	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
+	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	profile, err := a.callProfileTool(ctx, "CreateProfile", "profile_create", args)
 	if err != nil {
 		return nil, err
@@ -326,7 +326,7 @@ func (a *MCPAdapter) GetProfile(ctx context.Context, opts GetProfileOptions) (*G
 
 // UpdateProfile updates an existing profile through profile_update_by_id.
 func (a *MCPAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptions) (*UpdateProfileResult, error) {
-	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
+	args := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	args["id"] = opts.ProfileID
 	profile, err := a.callProfileTool(ctx, "UpdateProfile", "profile_update_by_id", args)
 	if err != nil {
@@ -442,11 +442,14 @@ func (a *MCPAdapter) callProfileTool(ctx context.Context, operation, tool string
 // arguments. The tools take match rules only as a match_rules object, so the
 // options' top-level prefixes are folded into one, as the gRPC adapter does;
 // explicit MatchRules win.
-func profileToolArgs(name, model string, role entities.DeviceRole, macPrefix, serialPrefix string, rules *entities.ProfileMatchRules) map[string]interface{} {
+func profileToolArgs(name, model string, role entities.DeviceRole, class entities.DeviceClass, macPrefix, serialPrefix string, rules *entities.ProfileMatchRules) map[string]interface{} {
 	args := map[string]interface{}{
 		"name":  name,
 		"model": model,
 		"role":  string(role),
+	}
+	if class != "" {
+		args["device_class"] = string(class)
 	}
 	if rules == nil && (macPrefix != "" || serialPrefix != "") {
 		rules = &entities.ProfileMatchRules{MACPrefix: macPrefix, SerialPrefix: serialPrefix}
@@ -473,14 +476,25 @@ func (a *MCPAdapter) RecordAttestCert(ctx context.Context, opts RecordAttestCert
 		return nil, err
 	}
 
-	var out RecordAttestCertResult
-	if err := json.Unmarshal(result, &out); err != nil {
+	return decodeMCPRecordAttestCertResult(result)
+}
+
+// decodeMCPRecordAttestCertResult decodes a device_record_attest_cert
+// answer. The tool marshals the platform.v1 message with encoding/json, so
+// device_id is a number here and a string on REST.
+func decodeMCPRecordAttestCertResult(raw []byte) (*RecordAttestCertResult, error) {
+	var out struct {
+		RecordAttestCertResult
+		DeviceID json.Number `json:"device_id"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, &MCPAdapterError{
 			Operation: "RecordAttestCert",
 			Message:   "failed to parse response: " + err.Error(),
 		}
 	}
-	return &out, nil
+	out.RecordAttestCertResult.DeviceID = out.DeviceID.String()
+	return &out.RecordAttestCertResult, nil
 }
 
 // AttestDevice submits quote evidence to the device_attest tool and returns
@@ -500,18 +514,33 @@ func (a *MCPAdapter) AttestDevice(ctx context.Context, opts AttestDeviceOptions)
 		return nil, err
 	}
 
-	var attestResult AttestDeviceResult
-	if err := json.Unmarshal(result, &attestResult); err != nil {
-		return nil, &MCPAdapterError{
-			Operation: "AttestDevice",
-			Message:   "failed to parse response: " + err.Error(),
-		}
+	attestResult, err := decodeMCPAttestResult(result)
+	if err != nil {
+		return nil, err
 	}
 	if attestResult.DeviceID == "" {
 		attestResult.DeviceID = opts.DeviceID
 	}
 
-	return &attestResult, nil
+	return attestResult, nil
+}
+
+// decodeMCPAttestResult decodes a device_attest answer. The tool names the
+// verdict's state status, where the other transports name it
+// attestation_status.
+func decodeMCPAttestResult(raw []byte) (*AttestDeviceResult, error) {
+	var out struct {
+		AttestDeviceResult
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, &MCPAdapterError{
+			Operation: "AttestDevice",
+			Message:   "failed to parse response: " + err.Error(),
+		}
+	}
+	out.AttestationStatus = out.Status
+	return &out.AttestDeviceResult, nil
 }
 
 // IssueAttestationChallenge calls the device_attest_challenge tool, whose

@@ -48,7 +48,8 @@ var composeManifests = map[string]bool{
 // the same reason as the Compose manifests: a file that exempts itself from
 // this check has to be added here deliberately.
 var gatewaydConfigs = map[string]bool{
-	"platform/templates/dedicated/supermicro/x10/gatewayd.yaml": true,
+	"platform/templates/dedicated/supermicro/x10/gatewayd.yaml":   true,
+	"platform/templates/dedicated/raspberrypi/rpi4/gatewayd.yaml": true,
 }
 
 // bootstrapConfigs are the bootstrap orchestrator's files, not platformd
@@ -62,8 +63,8 @@ var gatewaydConfigs = map[string]bool{
 // bootstrap config has `nodes:`, and every other entry is named by an
 // exempted bootstrap config's overrides_file.
 var bootstrapConfigs = map[string]bool{
-	"bootstrap/edge-01-vlan405.example.yaml":      true,
-	"bootstrap/edge-01-vlan405-pi.overrides.yaml": true,
+	"bootstrap/pi-netboot.example.yaml":   true,
+	"bootstrap/pi-netboot.overrides.yaml": true,
 }
 
 // overrideExamples are the --overrides files shipped beside the templates,

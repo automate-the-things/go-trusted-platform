@@ -1,6 +1,6 @@
 # Trust — User Guide
 
-> **Status: NORMATIVE** · Scope: operating platform trust · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: operating platform trust · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -88,5 +88,5 @@ platform-ca-file: /etc/gatewayd/cp-ca.pem
 | `strategy "x" is not allowed for class "y"` | strategy outside the class allowlist (`bootstrap`: dane, noise, spki, embedded, tofu; `bmc`: dane, spki, ca-file, tofu) | remove it |
 | `no strategy succeeded` | every strategy failed; the message lists each attempt | fix the first listed failure, or reorder the chain |
 | `tofu` rejected at start | no storage for the pin store | start with storage available, or drop `tofu` |
-| Settings under `trust.default` or `trust.internal` have no effect | those keys are retired and silently ignored | move to `trust.bootstrap`; internal needs no configuration |
+| Settings under `trust.default` or `trust.internal` have no effect | those are not configuration keys and are silently ignored | put first-boot settings under `trust.bootstrap`; platform services need no configuration |
 | `platformctl bootstrap trust` warns `update-ca-certificates failed` | the bundle was written but the OS store was not refreshed | run the OS refresh command |

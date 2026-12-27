@@ -332,7 +332,7 @@ func TestZoneLookup_SimpleHostname(t *testing.T) {
 		TTL:  3600,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "server", Value: "10.0.0.1", TTL: 3600},
+				{Name: "server", Value: "198.51.100.1", TTL: 3600},
 			},
 		},
 	}

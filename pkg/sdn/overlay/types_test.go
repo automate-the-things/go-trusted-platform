@@ -130,7 +130,7 @@ func TestConfig_Validate(t *testing.T) {
 			name: "valid config",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 				UnderlayMTU:       9216,
 				VXLANPort:         4789,
@@ -142,7 +142,7 @@ func TestConfig_Validate(t *testing.T) {
 			name: "empty node ID",
 			config: &Config{
 				NodeID:            "",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 				UnderlayMTU:       9216,
 				VXLANPort:         4789,
@@ -178,7 +178,7 @@ func TestConfig_Validate(t *testing.T) {
 			name: "empty underlay interface",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "",
 				UnderlayMTU:       9216,
 				VXLANPort:         4789,
@@ -190,7 +190,7 @@ func TestConfig_Validate(t *testing.T) {
 			name: "MTU too small",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 				UnderlayMTU:       500, // Too small for VXLAN
 				VXLANPort:         4789,
@@ -202,7 +202,7 @@ func TestConfig_Validate(t *testing.T) {
 			name: "zero VXLAN port",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 				UnderlayMTU:       9216,
 				VXLANPort:         0,
@@ -214,7 +214,7 @@ func TestConfig_Validate(t *testing.T) {
 			name: "empty bridge name",
 			config: &Config{
 				NodeID:            "node1",
-				VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+				VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 				UnderlayInterface: "eth0",
 				UnderlayMTU:       9216,
 				VXLANPort:         4789,
@@ -241,7 +241,7 @@ func TestConfig_ApplyDefaults(t *testing.T) {
 
 	config := &Config{
 		NodeID:            "node1",
-		VTEPIP:            netip.MustParseAddr("10.0.0.1"),
+		VTEPIP:            netip.MustParseAddr("192.0.2.1"),
 		UnderlayInterface: "eth0",
 	}
 

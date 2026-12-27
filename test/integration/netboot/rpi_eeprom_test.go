@@ -60,10 +60,10 @@ func TestRaspberryPiEEPROMStage(t *testing.T) {
 
 	// A per-device directory for one Pi: its own config.txt, everything
 	// else from the root — the shape TFTP_PREFIX is for.
-	mac, err := net.ParseMAC("dc:a6:32:01:36:c2")
+	mac, err := net.ParseMAC("dc:a6:32:00:53:01")
 	require.NoError(t, err)
-	pi := rpinetboot.Identity{Serial: 0x9ffefdef, MAC: mac, Revision: 0x00c03111}
-	deviceDir := filepath.Join(treeDir, "9ffefdef")
+	pi := rpinetboot.Identity{Serial: 0xa1b2c3d4, MAC: mac, Revision: 0x00c03111}
+	deviceDir := filepath.Join(treeDir, "a1b2c3d4")
 	require.NoError(t, os.MkdirAll(deviceDir, 0o755))
 	deviceConfig := "# this Pi only\narm_64bit=1\nenable_uart=1\ndtoverlay=disable-bt\ndtoverlay=tpm-soft-spi\nkernel=kernel8.img\n"
 	require.NoError(t, os.WriteFile(filepath.Join(deviceDir, "config.txt"), []byte(deviceConfig), 0o644))
@@ -79,13 +79,13 @@ func TestRaspberryPiEEPROMStage(t *testing.T) {
 			cfg.ProxyDHCP = mode.proxy
 			cfg.LocalFilesDir = filepath.Join(in.workDir, "pxe-files")
 			require.NoError(t, os.MkdirAll(cfg.LocalFilesDir, 0o755))
-			cfg.BootEntries = []ipxe.BootEntry{{Name: "unused", Description: "unused", Kernel: "http://10.99.99.1:8080/files/none"}}
+			cfg.BootEntries = []ipxe.BootEntry{{Name: "unused", Description: "unused", Kernel: "http://198.51.100.1:8080/files/none"}}
 			startPXEEnv(t, ctx, cfg, logger)
 
 			// The Pi: its own network namespace on the bridge, as a board
 			// on the segment is, driven through the operator's command. A
 			// probe on the server's own host would talk to it over
-			// loopback, where the harness NAT (-s 10.99.99.0/24 ! -o pxe-br
+			// loopback, where the harness NAT (-s 198.51.100.0/24 ! -o pxe-br
 			// MASQUERADE) rewrites the TFTP reply's source and the client
 			// rightly drops it — a topology no Pi is ever in.
 			ns := attachProbeNamespace(t, cfg.BridgeName)
@@ -94,7 +94,7 @@ func TestRaspberryPiEEPROMStage(t *testing.T) {
 			report := runProbeCLI(t, probeCtx, in.platformctl, ns, pi)
 
 			assert.Equal(t, mode.proxy, report.Offer.Proxy)
-			assert.Equal(t, "10.99.99.1", report.Offer.TFTPServer, "siaddr names the environment's server")
+			assert.Equal(t, "198.51.100.1", report.Offer.TFTPServer, "siaddr names the environment's server")
 			opt43, err := hex.DecodeString(report.Offer.Option43)
 			require.NoError(t, err)
 			assert.True(t, rpinetboot.Option43Matches(opt43, rpinetboot.Option43Match))
@@ -104,14 +104,14 @@ func TestRaspberryPiEEPROMStage(t *testing.T) {
 				require.NotNil(t, report.Lease)
 				assert.NotNil(t, net.ParseIP(report.Lease.IP).To4())
 			}
-			assert.Equal(t, "9ffefdef/", report.Prefix)
+			assert.Equal(t, "a1b2c3d4/", report.Prefix)
 
 			byName := map[string]probeFile{}
 			for _, f := range report.Files {
 				byName[f.Name] = f
 			}
 			assert.Equal(t, "start4.elf", byName["start4.elf"].Path, "no per-device start4.elf: the root's")
-			assert.Equal(t, "9ffefdef/config.txt", byName["config.txt"].Path, "the device's own config.txt")
+			assert.Equal(t, "a1b2c3d4/config.txt", byName["config.txt"].Path, "the device's own config.txt")
 			assert.Equal(t, int64(len(deviceConfig)), byName["config.txt"].Bytes)
 			assert.Equal(t, ubootSum, byName["kernel8.img"].SHA256, "kernel8.img is the rpi_arm64 U-Boot, byte for byte")
 			assert.Equal(t, "overlays/tpm-soft-spi.dtbo", byName["overlays/tpm-soft-spi.dtbo"].Path)
@@ -192,7 +192,7 @@ const (
 	probeNamespace = "rpi-probe"
 	probeVeth      = "veth-rpi"
 	probeVethPeer  = "veth-rpi-br"
-	probeAddress   = "10.99.99.50/24"
+	probeAddress   = "198.51.100.50/24"
 )
 
 // attachProbeNamespace creates a network namespace joined to bridge by a

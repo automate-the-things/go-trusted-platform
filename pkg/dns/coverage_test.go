@@ -694,7 +694,7 @@ func TestCoverage_Service_RegisterWebservice_InternalZone_Success(t *testing.T) 
 		Zone: entities.Zone{Name: "internal.local."},
 	}
 	svc.params.Config.PublicServer = nil
-	svc.params.PrivateIPv4 = net.ParseIP("192.168.1.10")
+	svc.params.PrivateIPv4 = net.ParseIP("192.0.2.10")
 
 	zoneName := "internal.local."
 	zone := &entities.Zone{
@@ -716,7 +716,7 @@ func TestCoverage_Service_RegisterWebservice_DuplicateSkipped(t *testing.T) {
 		Zone: entities.Zone{Name: "internal.local."},
 	}
 	svc.params.Config.PublicServer = nil
-	svc.params.PrivateIPv4 = net.ParseIP("192.168.1.10")
+	svc.params.PrivateIPv4 = net.ParseIP("192.0.2.10")
 
 	zoneName := "internal.local."
 	zone := &entities.Zone{
@@ -726,7 +726,7 @@ func TestCoverage_Service_RegisterWebservice_DuplicateSkipped(t *testing.T) {
 		TTL:      3600,
 		RecordSet: entities.RecordSet{
 			ARecords: []*entities.ARecord{
-				{Name: "server", Value: "192.168.1.10", TTL: 3600},
+				{Name: "server", Value: "192.0.2.10", TTL: 3600},
 			},
 		},
 	}
@@ -764,7 +764,7 @@ func TestCoverage_Service_RegisterWebservice_ConfigIP(t *testing.T) {
 	svc.params.Config.InternalServer = &InternalServer{
 		Zone: entities.Zone{Name: "internal.local."},
 	}
-	svc.params.Config.PrivateIPv4 = "10.0.0.1"
+	svc.params.Config.PrivateIPv4 = "198.51.100.1"
 	svc.params.Config.PublicServer = nil
 
 	zoneName := "internal.local."
@@ -2215,10 +2215,45 @@ func TestRestorePublicAddressRecords_EquivalentOwnerSpellings(t *testing.T) {
 	}
 }
 
+// A configured zone is not written over a stored one that cannot be decoded.
+func TestProcessZone_KeepsUnreadableStoredZone(t *testing.T) {
+	origConfig := Configuration
+	defer func() { Configuration = origConfig }()
+	Configuration = &Config{Logger: logging.DefaultLogger()}
+
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	defer func() { assert.NoError(t, storage.Stop(ctx)) }()
+
+	const name = "example.com."
+	id := util.NewID([]byte(name))
+	stored := []byte(`{"name":"example.com.","ttl":`)
+	require.NoError(t, storage.Put(ctx, "Zone", id, stored, 0))
+	storage.QueryError = errors.New("no index")
+
+	err := processZone(entities.Zone{Name: name, TTL: 3600},
+		quicbaas.NewZoneDAO(storage, logging.DefaultLogger()), "public")
+
+	var zoneErr *ZoneError
+	require.ErrorAs(t, err, &zoneErr)
+	assert.Equal(t, "look up", zoneErr.Op)
+	var unreadable quicbaas.ErrDeserializationFailed
+	assert.ErrorAs(t, err, &unreadable)
+
+	kept, found, err := storage.Get(ctx, "Zone", id, 0)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, stored, kept)
+}
+
 func TestProcessZone_FailureNamesTheZone(t *testing.T) {
 	origConfig := Configuration
 	defer func() { Configuration = origConfig }()
 	Configuration = &Config{Logger: logging.DefaultLogger()}
+
+	// A failed read, although its text says "not found".
+	errShardNotFound := errors.New("shard not found")
 
 	cases := map[string]struct {
 		breakDAO func(*mocks.MockZoneDAO)
@@ -2231,6 +2266,13 @@ func TestProcessZone_FailureNamesTheZone(t *testing.T) {
 			},
 			op:    "look up",
 			cause: mocks.ErrMockGet,
+		},
+		"lookup whose text says not found": {
+			breakDAO: func(m *mocks.MockZoneDAO) {
+				m.GetByNameFunc = func(context.Context, string) (*entities.Zone, error) { return nil, errShardNotFound }
+			},
+			op:    "look up",
+			cause: errShardNotFound,
 		},
 		"save": {
 			breakDAO: func(m *mocks.MockZoneDAO) {
@@ -2336,7 +2378,7 @@ func TestCoverage_SignUnsignedZones_WithZones(t *testing.T) {
 				RName: "hostmaster.internal.test.",
 			},
 			ARecords: []*entities.ARecord{
-				{Name: "@", Value: "192.168.1.1", TTL: 3600},
+				{Name: "@", Value: "192.0.2.1", TTL: 3600},
 			},
 		},
 	}

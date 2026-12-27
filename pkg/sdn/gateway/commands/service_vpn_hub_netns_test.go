@@ -45,16 +45,16 @@ import (
 // in the root namespace is touched. The test needs root (NET_ADMIN) and
 // fails rather than skips without it.
 const (
-	hubNSHubAddr   = "10.99.0.1"
-	hubNSPeerAddr  = "10.99.0.7"
-	hubNSStrayAddr = "10.99.0.9"
+	hubNSHubAddr   = "192.0.2.1"
+	hubNSPeerAddr  = "192.0.2.7"
+	hubNSStrayAddr = "192.0.2.9"
 
-	hubNSMgmtGW    = "10.4.10.1"
-	hubNSMgmtAddr  = "10.4.10.2"
-	hubNSCPGW      = "10.4.20.1"
-	hubNSCPAddr    = "10.4.20.2"
-	hubNSStoreGW   = "10.4.30.1"
-	hubNSStoreAddr = "10.4.30.2"
+	hubNSMgmtGW    = "198.18.10.1"
+	hubNSMgmtAddr  = "198.18.10.2"
+	hubNSCPGW      = "198.18.20.1"
+	hubNSCPAddr    = "198.18.20.2"
+	hubNSStoreGW   = "198.18.30.1"
+	hubNSStoreAddr = "198.18.30.2"
 
 	hubNSMgmtPort    = 18080
 	hubNSCPAcmePort  = 8443
@@ -239,7 +239,7 @@ func TestVPNHubNetNS_ProductionFilterEnforcesLeasesOnPackets(t *testing.T) {
 	require.NoError(t, err)
 	plane := hubNetworkPlane{
 		ManagedDataPlane: &fakeVPNPlane{},
-		network:          netip.MustParsePrefix("10.99.0.0/24"),
+		network:          netip.MustParsePrefix("192.0.2.0/24"),
 		hub:              netip.MustParseAddr(hubNSHubAddr),
 		zones:            zones,
 	}

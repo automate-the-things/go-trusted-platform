@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,7 +36,7 @@ import (
 // when there are no boot entries (tests the default selection logic).
 func TestHTTPServer_handleMenuScript_EmptyDefault(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{} // Empty - tests the empty default branch
 
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
@@ -119,26 +120,28 @@ func TestServer_StartWithDHCPEnabled(t *testing.T) {
 	isRoot := os.Getuid() == 0
 
 	config := &ServerConfig{
-		HTTPPort:       28880,
-		TFTPPort:       20169,
-		LocalFilesDir:  t.TempDir(),
-		EnableDHCP:     true,
-		DHCPInterface:  "lo",
-		DHCPRangeStart: "127.0.0.1",
-		DHCPRangeEnd:   "127.0.0.10",
-		DHCPSubnetMask: "255.255.255.0",
-		DHCPLeaseTime:  1 * time.Hour,
-		DHCPServerIP:   "127.0.0.1",
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      true,
+		DHCPInterface:   "lo",
+		DHCPRangeStart:  "127.0.0.1",
+		DHCPRangeEnd:    "127.0.0.10",
+		DHCPSubnetMask:  "255.255.255.0",
+		DHCPLeaseTime:   1 * time.Hour,
+		DHCPServerIP:    "127.0.0.1",
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
 	require.NotNil(t, server.dhcpServer, "DHCP server should be created when enabled")
+	held.into(server)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -275,12 +278,31 @@ func TestServer_NewServer_InvalidServerIP(t *testing.T) {
 	}
 }
 
+// An IPv6 bind host yields a bracketed, usable advertised boot URL.
+func TestServer_NewServer_IPv6BindHostBracketsURL(t *testing.T) {
+	config := DefaultServerConfig()
+	config.BindHost = "2001:db8::10"
+	config.HTTPPort = 18089
+	config.LocalFilesDir = t.TempDir()
+	config.InstallsDir = t.TempDir()
+	config.BootEntries = []BootEntry{{Name: "test", Description: "Test", Kernel: "https://example.com/kernel"}}
+
+	_, err := NewServer(config, logging.DefaultLogger())
+	require.NoError(t, err)
+	assert.Equal(t, "http://[2001:db8::10]:18089", config.ExternalURL)
+	assert.Equal(t, "http://[2001:db8::10]:18089/boot.ipxe", config.IPXEScript)
+	u, err := url.Parse(config.IPXEScript)
+	require.NoError(t, err)
+	assert.Equal(t, "2001:db8::10", u.Hostname())
+	assert.Equal(t, "18089", u.Port())
+}
+
 // TestTFTPServer_getCacheDir_UserCacheDirAvailable tests getCacheDir when
 // user cache dir is available.
 func TestTFTPServer_getCacheDir_UserCacheDirAvailable(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	cacheDir := server.getCacheDir()
 
@@ -294,7 +316,7 @@ func TestTFTPServer_getCacheDir_UserCacheDirAvailable(t *testing.T) {
 func TestTFTPServer_loadFirmwareFile_CacheSaveError(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Create a mock HTTP server
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +329,7 @@ func TestTFTPServer_loadFirmwareFile_CacheSaveError(t *testing.T) {
 	// (only works if we're not root)
 	if os.Geteuid() != 0 {
 		invalidCacheDir := "/root/nonexistent/cache"
-		err := server.loadFirmwareFile("test.efi", mockServer.URL, invalidCacheDir)
+		err := server.loadFirmwareFile(context.Background(), "test.efi", mockServer.URL, invalidCacheDir)
 
 		// Should succeed loading to memory even if caching fails
 		// (caching failure is logged but doesn't cause error)
@@ -325,7 +347,7 @@ func TestTFTPServer_loadFirmwareFile_CacheSaveError(t *testing.T) {
 // an entry that has no kernel, initrd, or ISO URL configured.
 func TestHTTPServer_handleBootEntry_NoValidBootMethod(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "invalid",
@@ -352,7 +374,7 @@ func TestHTTPServer_handleBootEntry_NoValidBootMethod(t *testing.T) {
 // script generation specifically for Alpine Linux URLs.
 func TestHTTPServer_generateNetbootScript_AlpineSpecific(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	entry := &BootEntry{
@@ -376,7 +398,7 @@ func TestHTTPServer_generateNetbootScript_AlpineSpecific(t *testing.T) {
 // generation with custom kernel arguments.
 func TestHTTPServer_generateNetbootScript_CustomArgs(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	entry := &BootEntry{
@@ -397,7 +419,7 @@ func TestHTTPServer_generateNetbootScript_CustomArgs(t *testing.T) {
 // no HTTPS URLs in the arguments.
 func TestHTTPServer_proxyArgsURLs_NoHTTPS(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	// No HTTPS URLs
@@ -412,30 +434,31 @@ func TestHTTPServer_proxyArgsURLs_NoHTTPS(t *testing.T) {
 // TestServer_Stop_ShutdownTimeout tests that Stop handles timeout gracefully.
 func TestServer_Stop_ShutdownTimeout(t *testing.T) {
 	config := &ServerConfig{
-		HTTPPort:      29880,
-		TFTPPort:      21069,
-		LocalFilesDir: t.TempDir(),
-		EnableDHCP:    false,
+		LocalFilesDir:   t.TempDir(),
+		FirmwareDir:     writeStartupFirmware(t, nil),
+		FirmwareOffline: true,
+		EnableDHCP:      false,
 		BootEntries: []BootEntry{
 			{Name: "test", Description: "Test Entry", Kernel: "http://example.com/kernel"},
 		},
 	}
+	held := holdLoopback(t, config)
 
 	logger := logging.DefaultLogger()
 	server, err := NewServer(config, logger)
 	require.NoError(t, err)
 
+	held.into(server)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	// Start server
-	go func() {
-		server.Start(ctx)
-	}()
+	returned := startServer(ctx, server)
 
 	// DHCP is disabled in this config, so Ready() closes once HTTP and TFTP
 	// have bound.
-	awaitReady(t, server)
+	awaitReady(t, server, returned)
 
 	// Stop should complete even if services are slow to stop
 	err = server.Stop()
@@ -508,7 +531,9 @@ func TestServer_WaitForHTTPReady_NotReady(t *testing.T) {
 	// The deadline runs on synctest time (#284).
 	synctest.Test(t, func(t *testing.T) {
 		config := createMinimalConfig(t)
-		config.HTTPPort = 39880 // Unused port
+		// Bound but never listening: every dial is refused, whatever else
+		// runs on the host.
+		config.HTTPPort = refusingTCPPort(t)
 
 		logger := logging.DefaultLogger()
 		server, err := NewServer(config, logger)
@@ -527,14 +552,14 @@ func TestServer_WaitForHTTPReady_NotReady(t *testing.T) {
 func TestDHCPServer_handleDiscover_NoIPAvailable(t *testing.T) {
 	// Create server with only 1 IP in range
 	config := &DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
-		BroadcastIP:    net.ParseIP("192.168.1.255"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
+		BroadcastIP:    net.ParseIP("192.0.2.255"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.100"), // Only 1 IP
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.100"), // Only 1 IP
 		LeaseTime:      time.Hour,
 		TFTPServerName: "pxeserver",
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
 	}
 	server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -552,7 +577,7 @@ func TestDHCPServer_handleDiscover_NoIPAvailable(t *testing.T) {
 	// Use a different MAC
 	req.ClientHWAddr, _ = net.ParseMAC("00:11:22:33:44:66")
 
-	peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+	peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 	server.handleDiscover(mockConn, peer, req)
 
 	// No response should be sent when IP assignment fails
@@ -563,14 +588,14 @@ func TestDHCPServer_handleDiscover_NoIPAvailable(t *testing.T) {
 // no IPs are available for a new lease.
 func TestDHCPServer_handleRequest_NoIPAvailable(t *testing.T) {
 	config := &DHCPConfig{
-		ServerIP:       net.ParseIP("192.168.1.1"),
-		BroadcastIP:    net.ParseIP("192.168.1.255"),
+		ServerIP:       net.ParseIP("192.0.2.1"),
+		BroadcastIP:    net.ParseIP("192.0.2.255"),
 		SubnetMask:     net.ParseIP("255.255.255.0"),
-		RangeStart:     net.ParseIP("192.168.1.100"),
-		RangeEnd:       net.ParseIP("192.168.1.100"),
+		RangeStart:     net.ParseIP("192.0.2.100"),
+		RangeEnd:       net.ParseIP("192.0.2.100"),
 		LeaseTime:      time.Hour,
 		TFTPServerName: "pxeserver",
-		TFTPServerIP:   net.ParseIP("192.168.1.1"),
+		TFTPServerIP:   net.ParseIP("192.0.2.1"),
 		BootFilename:   "ipxe.efi",
 	}
 	server, err := NewDHCPServer(config, logging.DefaultLogger())
@@ -584,10 +609,10 @@ func TestDHCPServer_handleRequest_NoIPAvailable(t *testing.T) {
 	require.NoError(t, err)
 
 	// Now try request from another MAC - should fail silently
-	req := createPXERequestRequest(t, net.ParseIP("192.168.1.100"))
+	req := createPXERequestRequest(t, net.ParseIP("192.0.2.100"))
 	req.ClientHWAddr, _ = net.ParseMAC("00:11:22:33:44:66")
 
-	peer := &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 68}
+	peer := &net.UDPAddr{IP: net.ParseIP("192.0.2.50"), Port: 68}
 	server.handleRequest(mockConn, peer, req)
 }
 
@@ -596,7 +621,7 @@ func TestDHCPServer_handleRequest_NoIPAvailable(t *testing.T) {
 func TestTFTPServer_readHandler_TransferError(t *testing.T) {
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Setup firmware
 	testData := []byte("test firmware")
@@ -624,7 +649,7 @@ func (m *errorMockReaderFrom) ReadFrom(r io.Reader) (int64, error) {
 }
 
 func (m *errorMockReaderFrom) RemoteAddr() net.UDPAddr {
-	return net.UDPAddr{IP: net.ParseIP("192.168.1.100"), Port: 12345}
+	return net.UDPAddr{IP: net.ParseIP("192.0.2.100"), Port: 12345}
 }
 
 func (m *errorMockReaderFrom) SetSize(size int64) {}
@@ -647,6 +672,7 @@ func TestHTTPServer_handleProxy_ServerReturnsError(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(testServer.Certificate())
 	cfg.ProxyCACertPool = pool
+	cfg.proxyAllowPrivateDestinations = true
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	// Extract host from test server URL
@@ -690,22 +716,22 @@ func TestServer_ErrorChannel(t *testing.T) {
 // generation when kernel and initrd are directly specified.
 func TestHTTPServer_generateNetbootScript_DirectKernel(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	server := NewHTTPServer(cfg, logging.DefaultLogger())
 
 	entry := &BootEntry{
 		Name:        "direct",
 		Description: "Direct Boot",
-		Kernel:      "http://192.168.1.10:8080/vmlinuz",
-		Initrd:      "http://192.168.1.10:8080/initrd",
+		Kernel:      "http://192.0.2.10:8080/vmlinuz",
+		Initrd:      "http://192.0.2.10:8080/initrd",
 		Args:        "console=tty0",
 	}
 
 	script := server.generateNetbootScript(entry)
 
 	// Should contain direct kernel URL
-	assert.Contains(t, script, "http://192.168.1.10:8080/vmlinuz")
-	assert.Contains(t, script, "http://192.168.1.10:8080/initrd")
+	assert.Contains(t, script, "http://192.0.2.10:8080/vmlinuz")
+	assert.Contains(t, script, "http://192.0.2.10:8080/initrd")
 	assert.Contains(t, script, "console=tty0")
 }
 
@@ -753,14 +779,14 @@ func TestHTTPServer_handleBootEntry_WithAutoInstall(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.LocalFilesDir = tmpDir
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "ubuntu-auto",
 			Description: "Ubuntu Auto Install",
-			Kernel:      "http://192.168.1.10:8080/vmlinuz",
-			Initrd:      "http://192.168.1.10:8080/initrd",
+			Kernel:      "http://192.0.2.10:8080/vmlinuz",
+			Initrd:      "http://192.0.2.10:8080/initrd",
 			AutoInstall: autoinstallPath,
 			Args:        "autoinstall",
 		},
@@ -783,7 +809,7 @@ func TestHTTPServer_handleBootEntry_WithAutoInstall(t *testing.T) {
 // TestHTTPServer_handleBootEntry_NotFound tests handling of non-existent boot entry.
 func TestHTTPServer_handleBootEntry_NotFound(t *testing.T) {
 	cfg := DefaultServerConfig()
-	cfg.ExternalURL = "http://192.168.1.10:8080"
+	cfg.ExternalURL = "http://192.0.2.10:8080"
 	cfg.BootEntries = []BootEntry{
 		{
 			Name:        "existing",
@@ -819,10 +845,10 @@ func TestTFTPServer_loadFirmwareFile_FromCache(t *testing.T) {
 
 	logger := logging.DefaultLogger()
 	config := DefaultServerConfig()
-	server := NewTFTPServer(config, net.ParseIP("192.168.1.1"), logger)
+	server := NewTFTPServer(config, net.ParseIP("192.0.2.1"), logger)
 
 	// Load from cache (no HTTP server needed)
-	err := server.loadFirmwareFile("cached.efi", "http://unreachable/firmware", cacheDir)
+	err := server.loadFirmwareFile(context.Background(), "cached.efi", "http://unreachable/firmware", cacheDir)
 	assert.NoError(t, err)
 
 	// Verify loaded from cache

@@ -1,21 +1,27 @@
 # Container Orchestrator
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Deep dive on `pkg/compute/container`: the attested container engine, OPA policy, SDN networking and service modes.
 
 Container lifecycle management with TPM-based attestation and policy enforcement.
 
 ## Overview
 
-The Container Orchestrator provides:
+`platformd` runs containers with:
 
-- Embedded Podman container management with TPM-based attestation
-- Configurable service mode (embedded in platformd or standalone systemd/rc)
-- Multi-protocol API exposure (REST, gRPC, QUIC, MCP, Unix Socket)
-- OPA policy enforcement with built-in and custom policies
-- Image signing/verification with Platform CA
-- Event-log based attestation (PCR 14 aggregate + per-container measurement log)
-- Full SDN/OVS/OpenFlow/VLAN integration via the container network configuration
+- embedded Podman container management;
+- event-log based attestation on a host with a TPM (PCR 14 aggregate plus a
+  measurement log);
+- REST, gRPC, QUIC, MCP and Unix socket APIs.
+
+The package also holds parts that `platformd` does not install. A program that
+builds the engine itself passes them as options:
+
+| Part | Option | Without it |
+|---|---|---|
+| OPA policy (built-in and custom modules) | `WithLifecyclePolicyEvaluator` | `EvaluatePolicy` allows every spec |
+| Image pull and signature verification | `WithImageManager` | `VerifyImage` returns `ErrImageManagerUnavailable`; `PullImage` pulls through podman |
+| SDN container networking (OVS ports, VLANs, OpenFlow rules) | `WithLifecycleNetworkManager` | the container gets no OVS port |
 
 ## Architecture
 
@@ -24,48 +30,45 @@ graph TB
     subgraph "platformd"
         CO[Container Orchestrator]
         PM[Podman Manager]
-        SM[Service Manager]
         ML[Measurement Log]
     end
 
     subgraph "Attestation"
-        TPM[TPM 2.0]
         PCR14[PCR 14]
-        OPA[OPA Policy Engine]
+        TPM[TPM 2.0]
     end
 
-    subgraph "Network"
-        OVS[OVS Bridge]
-        OF[OpenFlow Controller]
+    subgraph "Library options"
+        OPA[OPA policy evaluator]
+        IMG[Image manager]
+        NET[SDN network manager]
     end
 
     CO --> PM
-    CO --> SM
     CO --> ML
     ML --> PCR14
     PCR14 --> TPM
-    CO --> OPA
-    CO --> OVS
-    OVS --> OF
+    CO -.-> OPA
+    CO -.-> IMG
+    CO -.-> NET
 ```
 
 ## Production Wiring: Consolidated Compute Orchestrator
 
-The rich container `Orchestrator` engine (attestation, OPA policy, image
-verification, logs) is the single production container orchestrator. The
-daemon reaches it through `container.ComputeOrchestrator`
+The container `Orchestrator` engine (attestation, policy, image verification,
+logs) is the only container orchestrator in the daemon. The daemon reaches it
+through `container.ComputeOrchestrator`
 (`pkg/compute/container/compute_orchestrator.go`), which presents the
 platform-wide `compute.Orchestrator` interface (device-profile lifecycle,
 OVS network attach/detach, 802.1X port authentication) on top of the engine
-and forwards the rich capability verbs (`Logs`, `Attest`,
-`VerifyAttestation`, `EvaluatePolicy`, `PullImage`, `VerifyImage`) so API
-layers can reach them via capability type assertions. The former thin
-`compute.ContainerOrchestrator` was retired in this consolidation.
+and forwards the capability verbs (`Logs`, `Attest`, `VerifyAttestation`,
+`EvaluatePolicy`, `PullImage`, `VerifyImage`) so API layers can reach them via
+capability type assertions.
 
 Key wiring facts:
 
-- `platformd serve` constructs the consolidated orchestrator in both the
-  webservices and daemon-only paths (`pkg/daemon/commands/serve.go`,
+- `platformd serve` constructs the orchestrator in both the webservices and
+  daemon-only paths (`pkg/daemon/commands/serve.go`,
   `newComputeOrchestrator`).
 - When the host TPM is available, `container.NewHostTPMProvider(App.TPM)`
   (backed by the go-xkms SDK `TrustedPlatformModule`) fills the go-quicbaas
@@ -76,8 +79,7 @@ Key wiring facts:
   (`container.NewAttestingRuntime` layers that attesting runtime over a
   Tier 0 runtime the caller already holds). Without a TPM the
   orchestrator runs unmeasured and `Attest` returns a typed error. A host
-  with a TPM never starts a workload unmeasured (default deny,
-  `plans/trusted-service-plane.md` §3 item 5). When it has neither `docker`
+  with a TPM never starts a workload unmeasured. When it has neither `docker`
   nor `podman` on `PATH` (the SDK's `ContainerRuntimeNotAvailableError`), the
   orchestrator still starts, so the compute API stays served, but every
   container create and start is refused with
@@ -101,7 +103,7 @@ Key wiring facts:
 
   Without them, `Security().Attestation().AttestContainer` returns
   `ErrContainerAttestorNotAvailable`. The fail-closed rules are listed in
-  [`engineering.md`](engineering.md) §5, invariant 8.
+  [`engineering.md`](engineering.md) §5, invariant 9.
 - TPM passthrough: when `PodmanConfig.EnableTPMAccess` is set, container
   specs carry `TPMAccess: true` and the engine mounts `/dev/tpm0` into the
   container. The mount is the only representation of the grant, so it is part
@@ -109,13 +111,12 @@ Key wiring facts:
   and is applied by `buildContainerSpec` before measurement; the runtime and
   manager carry no TPM default of their own, so there is no way to hand a
   container the host TPM outside its measured configuration.
-- Standalone service mode launches the measured configuration. The systemd unit
-  and OpenRC script are emitted from the same effective launch configuration the
-  podman backend receives (`newLaunchConfig` -> `podmanRunArgs`), so a container
-  supervised by an init system is the container that was measured.
-- OVS networking activates only when the OVS socket is detected (same
-  gating as the SDN service); port authentication additionally requires
-  `PortAuthEnabled` plus a policy engine.
+- platformd generates no systemd unit or OpenRC script. Containers run through
+  the podman manager inside the daemon.
+- The OVS client exists only when the OVS socket is detected (same gating as
+  the SDN service). `AttachNetwork` needs it; port authentication additionally
+  requires `PortAuthEnabled` plus a policy engine, which `platformd` does not
+  set.
 
 Live container RPCs per protocol:
 
@@ -166,24 +167,29 @@ type ContainerOrchestrator interface {
 
 ### OrchestratorContainerSpec
 
-Excerpt; `pkg/compute/container/config.go` has the full field list.
+Defined in `pkg/compute/container/config.go`:
 
 ```go
 type OrchestratorContainerSpec struct {
-    Name         string
-    Image        string
-    Command      []string
-    Args         []string
-    Env          map[string]string
-    Mounts       []MountConfig
-    Resources    ResourceConfig
-    Network      ContainerNetworkConfig
-    Service      ServiceConfig
-    Labels       map[string]string
-    Privileged   bool
-    Capabilities CapabilityConfig
-    Ports        []PortMapping
-    TPMAccess    bool
+    Name          string
+    Image         string
+    Command       []string
+    Args          []string
+    Env           map[string]string
+    Mounts        []MountConfig
+    Resources     ResourceConfig
+    Network       ContainerNetworkConfig
+    Service       ServiceConfig
+    Labels        map[string]string
+    Annotations   map[string]string
+    User          string
+    WorkingDir    string
+    Privileged    bool
+    Capabilities  CapabilityConfig
+    RestartPolicy RestartPolicy
+    HealthCheck   *HealthCheckConfig
+    Ports         []PortMapping
+    TPMAccess     bool
 }
 
 type ResourceConfig struct {
@@ -196,7 +202,7 @@ type ResourceConfig struct {
 }
 
 type ServiceConfig struct {
-    Mode       ContainerServiceMode  // embedded, standalone
+    Mode       ContainerServiceMode  // embedded; standalone is refused
     Standalone *StandaloneConfig
 }
 ```
@@ -232,6 +238,9 @@ gone.
 
 ### Lifecycle Flow
 
+This example uses the engine as a library, with an SDN network manager
+installed:
+
 ```go
 // Create container
 spec := &OrchestratorContainerSpec{
@@ -266,11 +275,11 @@ err = orchestrator.Remove(ctx, container.ID, false)
 
 ### Event-Log Approach
 
-PCR registers can only be extended, never reset. With multiple containers, we
-use the TCG event log approach:
+PCR 14 can only be extended while the host is up. One register therefore serves
+all containers, with an event log beside it:
 
 - **PCR 14** holds the aggregate hash of all container measurements
-- A **Measurement Log** tracks individual container measurements
+- A **Measurement Log** records each container event
 - Verification replays the log to reconstruct expected PCR value
 
 ```mermaid
@@ -282,10 +291,10 @@ sequenceDiagram
     participant Verifier
 
     Client->>Orchestrator: Create Container
-    Orchestrator->>Orchestrator: Hash image layers
-    Orchestrator->>Orchestrator: Hash container config
-    Orchestrator->>MeasurementLog: Append entry
+    Orchestrator->>Orchestrator: Resolve image digest
+    Orchestrator->>Orchestrator: Compute configuration digest
     Orchestrator->>TPM: Extend PCR 14
+    Orchestrator->>MeasurementLog: Append entry
 
     Note over MeasurementLog: Log tracks individual container measurements
 
@@ -364,6 +373,19 @@ implements none of it:
    - Post-hoc records: a failure is logged, and the log replay fails closed
      at the next verification.
 
+4. **Attest** (a request for one container):
+   - The platform replays the measurement log to derive the golden PCR 14
+     value.
+   - The SDK attesting runtime takes a fresh nonce-bound quote and compares
+     the quoted PCR set against that golden value, returning
+     `orchestration.PCRMismatchError` on drift.
+   - The platform then verifies the quote's IAK signature, binding the
+     evidence to this device. `HostTPMProvider.VerifyQuote` checks it under
+     the scheme the IAK's key attributes declare (`vm.QuoteSignatureAlgorithm`,
+     then `vm.VerifyQuoteSignatureWithAlgorithm`). An IAK that names no scheme
+     fails with `ErrQuoteSchemeUnavailable`; no scheme is inferred from the key
+     type.
+
 ### Configuration digest coverage
 
 The launched configuration and the measured configuration are **one value**.
@@ -376,28 +398,19 @@ cannot measure anything other than what the container is about to receive.
 `OrchestratorContainerSpec.ToAttestationSpec` is a convenience over that path,
 not a second derivation.
 
-This closed a two-derivations hole: the launch path added a `/dev/tpm0` bind
-mount for `TPMAccess` while the measurement path mapped only `spec.Mounts`, so
-handing a workload the platform's root of trust did not change its
-measurement. The host TPM is now a mount in the measured mount list and has no
-parallel boolean — the backend recognizes the grant from the mount
-(`GrantsTPMDevice`).
+`TPMAccess` is a `/dev/tpm0` bind mount in the measured mount list, with no
+boolean beside it: the backend recognizes the grant from the mount
+(`GrantsTPMDevice`). `TestLaunchConfig_MeasurementCoverage` checks that a change
+to a launch setting changes the digest, or that the setting is a listed gap.
 
 The privilege dimension — `Privileged`, `Capabilities.Add`,
-`Capabilities.Drop` and each mount's `Type` — maps to real SDK fields
+`Capabilities.Drop` and each mount's `Type` — maps to SDK fields
 (`Privileged`, `CapAdd`, `CapDrop`, `ContainerMount.Type`) and is measured
 directly. Capability lists are sorted before hashing, so their declaration
 order does not change the digest.
 
-These four used to be smuggled in as reserved `trustedplatform.io/*` labels
-because the SDK spec had no fields for them. The fields exist upstream now, so
-the label carrier is deleted; nothing may be folded into a label to get it
-measured. An unmeasured field is fixed upstream in
-`go-quicbaas/pkg/orchestration`, or it is a stated gap.
-
-The digest input therefore changed again. Previously recorded `ConfigDigest`,
-`CumulativeHash` and golden PCR 14 values are stale and must be recaptured from
-a re-measured launch — there is one measurement format and no migration path.
+Nothing is folded into a label to get it measured. A field the SDK digest does
+not cover is a stated gap.
 
 The full measured field list, the upstream gaps and the deliberate exclusions
 are documented in
@@ -412,19 +425,6 @@ digest cannot be resolved produces NO result: the call returns an error and the
 signature verifier is not even consulted, because a verdict that cannot name
 its artifact is not evidence. An orchestrator with no `ImageManager` returns
 `ErrImageManagerUnavailable` rather than a synthesized "unverified" result.
-
-4. **Remote Attestation:**
-   - The platform replays the measurement log to derive the golden PCR 14
-     value.
-   - The SDK attesting runtime takes a fresh nonce-bound quote and compares
-     the quoted PCR set against that golden value, returning
-     `orchestration.PCRMismatchError` on drift.
-   - The platform then verifies the quote's IAK signature, binding the
-     evidence to this device. `HostTPMProvider.VerifyQuote` checks it under
-     the scheme the IAK's key attributes declare (`vm.QuoteSignatureAlgorithm`,
-     then `vm.VerifyQuoteSignatureWithAlgorithm`), so an RSA-PSS IAK verifies
-     and an IAK that names no scheme fails with `ErrQuoteSchemeUnavailable`
-     rather than have PKCS#1 v1.5 inferred from its key type (#482).
 
 ### Verification
 
@@ -450,81 +450,72 @@ func (a *ContainerAttestor) VerifyAttestation(ctx context.Context,
 
 ## OPA Policy Enforcement
 
+A library option (`WithLifecyclePolicyEvaluator`); `platformd` does not install
+an evaluator. `NewContainerPolicyEvaluator(config, engine)` needs an initialized
+engine from `pkg/policy/opa`, which only a binary built with the `opa` tag has.
+Without one it returns `ErrPolicyEngineNotInitialized`.
+
 ### Policy Sources
 
-Policies are loaded from multiple sources:
-
-| Source | Description |
-|--------|-------------|
-| Built-in | Core security policies bundled with platform |
-| Custom Directory | User-defined .rego files from local directory |
-| Remote Bundle | Policy bundle from URL |
+| Source | Loaded as | Description |
+|--------|-----------|-------------|
+| Built-in | `container_image_signature`, `container_privileged`, `container_resource_limits` | `pkg/policy/opa/policies/container_*.rego`, part of the shared engine |
+| Custom directory | `container_custom_<name>` | `.rego` files from `CustomPolicyDir` |
+| Remote bundle | `container_bundle_<name>` | one Rego module fetched from `PolicyBundleURL` with HTTP GET, at most 10 MB |
 
 ### Policy Configuration
 
 ```go
 type PolicyConfig struct {
     EnableBuiltinPolicies bool
-    CustomPolicyDir       string  // e.g., /etc/platformd/policies/container/
+    CustomPolicyDir       string
     PolicyBundleURL       string
     DecisionMode          PolicyDecisionMode
 }
 
 type PolicyDecisionMode string
 const (
-    PolicyModeEnforce  PolicyDecisionMode = "enforce"   // Block on deny
+    PolicyModeEnforce  PolicyDecisionMode = "enforce"   // Block on deny (default)
     PolicyModeAudit    PolicyDecisionMode = "audit"     // Log but allow
     PolicyModeDisabled PolicyDecisionMode = "disabled"  // Skip evaluation
 )
 ```
 
-### Built-in Policies
+### Writing a Policy
 
-The built-in policies are `pkg/compute/container/policies/*.rego`
-(`image_signature`, `privileged`, `resource_limits`). OPA v1 is linked, so
-policies use Rego v1 syntax. Excerpt:
+The engine reads two rules from each module: `allow` and `violations`. A
+violation whose `rule` is `warn` is a warning. Any other violation, or `allow`
+false, denies. Modules use Rego v1 syntax:
 
 ```rego
-package container.builtin.privileged
+package container.custom.registry
 
 import rego.v1
 
-# deny privileged containers without explicit approval
-deny contains msg if {
-    input.container.privileged == true
-    not privileged_allowed
-    msg := "privileged containers not allowed without explicit approval"
+default allow := false
+
+allow if count(deny) == 0
+
+violations contains {"rule": "deny", "message": msg, "severity": "error"} if {
+    some msg in deny
 }
-```
-
-### Custom Policies
-
-```rego
-# /etc/platformd/policies/container/custom.rego
-package container.custom
-
-import rego.v1
 
 # Restrict to specific registries
 deny contains msg if {
-    registry := input.image.registry
     allowed := {"registry.example.com", "docker.io"}
-    not allowed[registry]
-    msg := sprintf("Image registry %s not in allowed list", [registry])
+    not allowed[input.image.registry]
+    msg := sprintf("image registry %s is not in the allowed list", [input.image.registry])
 }
 
-# Block 'latest' tag
+# Limit memory (memory_limit is in bytes)
 deny contains msg if {
-    input.image.tag == "latest"
-    msg := "Tag 'latest' is not allowed in production"
-}
-
-# Enforce resource limits (memory_limit is in bytes)
-deny contains msg if {
-    input.container.resources.memory_limit > 8589934592  # 8GB
-    msg := "Container memory limit exceeds 8GB maximum"
+    input.container.resources.memory_limit > 8589934592
+    msg := "container memory limit exceeds 8 GB"
 }
 ```
+
+A module that does not compile is refused, and the modules loaded before stay
+in force.
 
 ### Policy Input Schema
 
@@ -552,51 +543,17 @@ type OPAImageInfo struct {
 
 ### Policy Evaluation Flow
 
-```
-1. Container create request received
-2. Build PolicyInput from request + context
-3. Load policies (builtin + custom + bundle)
-4. Evaluate all policies against input
-5. Collect deny/warn messages
-6. If DecisionMode == ENFORCE && denies > 0 -> reject
-7. If DecisionMode == AUDIT -> log denies, allow
-8. Return PolicyDecision with details
-```
+1. `Create` validates the specification and checks that the name is free.
+2. The evaluator builds the policy input from the specification.
+3. It evaluates the built-in modules (when enabled) and the loaded ones.
+4. In `enforce` mode a denial fails the create with `ErrPolicyDenied`. In
+   `audit` mode the denial is logged and the create goes on.
 
 ## SDN/OpenFlow Network Integration
 
-### Unified Network Architecture
-
-```mermaid
-graph TB
-    subgraph "OpenFlow Controller"
-        OFC[Policy Enforcement]
-    end
-
-    subgraph "OVS Bridge br-platform"
-        subgraph "Physical Ports"
-            ETH0[eth0 - VLAN 1]
-            ETH1[eth1 - Trunk]
-        end
-
-        subgraph "Virtual Ports"
-            VNET0[vnet0 - VM VLAN 100]
-            VNET1[vnet1 - VM VLAN 406]
-        end
-
-        subgraph "Container Ports"
-            CTR0[ctr-xxx - VLAN 100]
-            CTR1[ctr-yyy - VLAN 100]
-        end
-    end
-
-    OFC --> ETH0
-    OFC --> ETH1
-    OFC --> VNET0
-    OFC --> VNET1
-    OFC --> CTR0
-    OFC --> CTR1
-```
+A library option (`WithLifecycleNetworkManager`); `platformd` does not install a
+network manager. The engine sets the network up when a container with network
+mode `sdn` starts, and tears it down on stop and remove.
 
 ### Network Configuration
 
@@ -646,59 +603,22 @@ Security groups are registered by name with the `SecurityGroupManager`
 
 ### Network Setup Flow
 
-A sketch of `SDNNetworkManager.SetupContainerNetwork` and the
-`setupSDNNetwork` step it validates and hands off to:
+`SDNNetworkManager.SetupContainerNetwork`, for mode `sdn`:
 
-```go
-func (n *SDNNetworkManager) SetupContainerNetwork(ctx context.Context,
-    containerID string, cfg *ContainerNetworkConfig) error {
-
-    if cfg.Mode != NetworkModeSDN {
-        return n.setupStandardNetwork(ctx, containerID, cfg)
-    }
-
-    // 1. Create OVS port for container
-    portName := fmt.Sprintf("ctr-%s", containerID[:12])
-    if err := n.ovs.AddPort(cfg.SDN.Bridge, portName); err != nil {
-        return err
-    }
-
-    // 2. Set VLAN tag on port
-    if err := n.ovs.SetPortVLAN(portName, cfg.SDN.VLANID); err != nil {
-        return err
-    }
-
-    // 3. Install OpenFlow rules
-    for _, rule := range cfg.SDN.OpenFlowRules {
-        if err := n.openflow.AddFlow(rule); err != nil {
-            return err
-        }
-    }
-
-    // 4. Apply security group rules
-    for _, sg := range cfg.SDN.SecurityGroups {
-        flows := n.securityGroupToFlows(sg, portName, cfg.SDN.VLANID)
-        for _, flow := range flows {
-            if err := n.openflow.AddFlow(flow); err != nil {
-                return err
-            }
-        }
-    }
-
-    return nil
-}
-```
+1. Name the port: `OVSPort`, or a name generated from the container ID with the
+   configured prefix (`ctr-` by default).
+2. Add the port to the bridge: `Bridge`, or the manager's `OVSBridge`.
+3. Set the VLAN tag: `VLANID`, or the manager's `DefaultVLAN`. A failure removes
+   the port again.
+4. Install the `OpenFlowRules`, then the flows of each security group.
+   `GetContainerNetworkInfo` reports the number installed in `FlowCount`.
 
 ## Service Modes
 
-### Embedded vs Standalone
-
-| Aspect | Embedded | Standalone |
-|--------|----------|------------|
-| Manager | platformd directly | systemd/OpenRC service |
-| Lifetime | Tied to platformd | Survives platformd restarts |
-| TPM Access | Shared context | IPC with platformd |
-| Use Case | Sidecars, tightly-coupled | Databases, long-running |
+A container runs in `embedded` mode: `platformd` manages it directly.
+`standalone` is refused by validation with `ErrStandaloneModeUnsupported`, as is
+a `Standalone` block under any mode: nothing would honour its restart policy or
+limits.
 
 ### Service Mode Configuration
 
@@ -716,7 +636,6 @@ type ServiceConfig struct {
 }
 
 type StandaloneConfig struct {
-    InitSystemOverride string    // Override auto-detection
     ServicePath        string    // Custom service file path
     Restart            string    // always, on-failure, no
     After              []string  // Service dependencies
@@ -726,89 +645,7 @@ type StandaloneConfig struct {
 }
 ```
 
-### Init System Auto-Detection
-
-`InitSystemDetector.Detect` maps an OS name to an init system. The device
-profile has no OS field, so `DetectFromDeviceProfile` passes the profile's
-`model`:
-
-```go
-var osInitSystemDefaults = map[string]InitSystem{
-    // OpenRC-based
-    "alpine": InitSystemRC,
-    "gentoo": InitSystemRC,
-    "artix":  InitSystemRC,
-
-    // systemd-based
-    "debian":   InitSystemSystemd,
-    "ubuntu":   InitSystemSystemd,
-    "fedora":   InitSystemSystemd,
-    "centos":   InitSystemSystemd,
-    "rhel":     InitSystemSystemd,
-    "rocky":    InitSystemSystemd,
-    "alma":     InitSystemSystemd,
-    "arch":     InitSystemSystemd,
-    "opensuse": InitSystemSystemd,
-    "suse":     InitSystemSystemd,
-}
-```
-
-### Auto-Detection Flow
-
-```
-1. Container config has mode: standalone
-2. Check if init_system override is set
-   - If set -> use that
-   - If not set -> continue to auto-detect
-3. Look up the lowercased OS name in osInitSystemDefaults
-   - "alpine" -> "rc"
-   - "debian" -> "systemd"
-4. If OS not in map, try pattern matching
-5. If still unknown, runtime detect (/run/systemd/system exists?)
-6. Generate appropriate service file
-```
-
-### Generated systemd Unit
-
-```ini
-[Unit]
-Description=Container web-api managed by go-trusted-platform
-After=network-online.target platformd.service
-Wants=platformd.service
-
-[Service]
-Type=simple
-ExecStartPre=/usr/bin/podman pull registry.example.com/api:v1.2
-ExecStart=/usr/bin/podman run --name web-api --rm registry.example.com/api:v1.2
-ExecStop=/usr/bin/podman stop web-api
-Restart=always
-MemoryMax=2G
-CPUQuota=200%
-
-[Install]
-WantedBy=multi-user.target
-```
-
-### Generated OpenRC Script
-
-```sh
-#!/sbin/openrc-run
-
-name="container-web-api"
-description="Container web-api managed by go-trusted-platform"
-command="/usr/bin/podman"
-command_args="run --name web-api --rm registry.example.com/api:v1.2"
-command_background="yes"
-pidfile="/run/${RC_SVCNAME}.pid"
-
-depend() {
-    need net platformd
-}
-
-stop() {
-    /usr/bin/podman stop web-api
-}
-```
+platformd generates no systemd unit or OpenRC script for a container.
 
 ## Package Structure
 
@@ -826,21 +663,14 @@ pkg/compute/container/
 ├── podman_adapter_ops.go   # Podman adapter operations
 ├── config.go               # Configuration types and validation
 ├── launch_config.go        # Effective launch configuration (newLaunchConfig)
-├── launch_command.go       # podman run arguments (podmanRunArgs)
 ├── lifecycle.go            # Rich Orchestrator engine (lifecycle, logs, attest)
 ├── exec.go                 # Container exec
 ├── attestation.go          # Event-log attestation (PCR 14 aggregate)
 ├── measurement_log.go      # Per-container measurement tracking
-├── policy.go               # OPA policy evaluation
-├── opa_engine.go           # OPA engine
-├── policy_loader.go        # Multi-source policy loading
-├── policies/               # Built-in .rego policies
+├── policy.go               # Policy evaluation on the shared pkg/policy/opa engine
+├── policy_loader.go        # Custom policy loading (directory, remote)
 ├── image.go                # Image signing/verification
 ├── network.go              # SDN/OVS/OpenFlow/VLAN integration
-├── service.go              # Service file generation
-├── systemd_generator.go    # systemd unit generator
-├── rc_generator.go         # OpenRC script generator
-├── init_detector.go        # OS-based init system auto-detection
 ├── errors.go               # Typed error definitions
 └── *_test.go               # Unit tests
 ```
@@ -862,8 +692,6 @@ var (
     ErrPCRMismatch             = errors.New("PCR value mismatch")
     ErrQuoteVerificationFailed = errors.New("quote verification failed")
     ErrNetworkSetupFailed      = errors.New("network setup failed")
-    ErrServiceFileGeneration   = errors.New("service file generation failed")
-    ErrUnsupportedInitSystem   = errors.New("unsupported init system")
     ErrImageManagerUnavailable = errors.New("image manager unavailable")
 )
 ```
@@ -871,7 +699,7 @@ var (
 ## See Also
 
 - [Architecture](architecture.md) - Compute orchestrator architecture
-- [Embedded Podman Runtime](embedded-podman.md) - Direct OCI runtime package documentation
+- [Embedded Podman Runtime](engineering.md#embedded-podman-runtime) - Direct OCI runtime package documentation
 - [Engineering](engineering.md) - Configuration and invariants
 - [API](api.md) - API documentation
 - [SDN Architecture](../sdn/architecture.md) - SDN/OVS/OpenFlow details

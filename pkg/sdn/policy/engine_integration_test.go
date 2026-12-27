@@ -91,6 +91,7 @@ func TestNewEngine_WithOVSPortController(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -108,6 +109,7 @@ func TestNewEngine_FlowControllerImplementsOVSPortController(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		// PortController is nil - should auto-detect from FlowController
@@ -125,6 +127,7 @@ func TestNewEngine_MissingPortController(t *testing.T) {
 	mockFlowController := new(MockFlowController)
 
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockFlowController,
 		// PortController is nil and FlowController doesn't implement OVSPortController
@@ -140,6 +143,7 @@ func TestSetPortVLAN(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -226,6 +230,7 @@ func TestApplyPolicy_WithVLAN(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -266,6 +271,7 @@ func TestApplyPolicy_VLANFailure(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -304,6 +310,7 @@ func TestRemovePolicy_ClearsVLAN(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -346,6 +353,7 @@ func TestSetPortState_Blocked(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -374,6 +382,7 @@ func TestSetPortState_Blocked_OVSDBFailure(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -398,6 +407,7 @@ func TestApplyPolicy_CompleteFlow(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -411,7 +421,7 @@ func TestApplyPolicy_CompleteFlow(t *testing.T) {
 			{
 				Priority: 100,
 				Match: FlowMatch{
-					IPv4Dst: "10.0.0.0/24",
+					IPv4Dst: "198.51.100.0/24",
 				},
 				Action: FlowAction{
 					Type: FlowActionAllow,
@@ -448,6 +458,7 @@ func TestOnCertificateExpired(t *testing.T) {
 	mockController := new(MockOVSPortController)
 
 	engine, err := NewEngine(Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: mockController,
 		PortController: mockController,
@@ -563,6 +574,7 @@ func TestAuthenticatePort_Success(t *testing.T) {
 	mockExtractor := new(MockPolicyExtractor)
 
 	engine, err := NewEngine(Config{
+		Decider:         testPortDecider(),
 		BridgeName:      "br0",
 		FlowController:  mockController,
 		PortController:  mockController,
@@ -607,6 +619,7 @@ func TestAuthenticatePort_PolicyExtractionFailure(t *testing.T) {
 	mockExtractor := new(MockPolicyExtractor)
 
 	engine, err := NewEngine(Config{
+		Decider:         testPortDecider(),
 		BridgeName:      "br0",
 		FlowController:  mockController,
 		PortController:  mockController,

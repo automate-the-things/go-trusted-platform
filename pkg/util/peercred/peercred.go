@@ -103,6 +103,10 @@ type UnixCredentials struct {
 	PID int32  // Process ID of peer
 	UID uint32 // User ID of peer
 	GID uint32 // Group ID of peer
+	// Pidfd is the peer's pidfs identity, set only by a transport with
+	// WithRequirePeerPidfd; zero otherwise. Unlike PID it never names a
+	// later holder of the peer's process number.
+	Pidfd PidfdIdentity
 }
 
 // IsRoot returns true if the credentials indicate root user (UID 0).
@@ -218,6 +222,15 @@ type unixAuthInfo struct {
 	creds UnixCredentials
 }
 
+// CredentialsAuthInfo is the AuthInfo of a connection whose peer
+// credentials the server handshake read. A transport wrapping this one
+// returns an AuthInfo that keeps the method, so the credential
+// interceptors still find the credentials.
+type CredentialsAuthInfo interface {
+	credentials.AuthInfo
+	Credentials() UnixCredentials
+}
+
 // AuthType returns the authentication type identifier.
 func (u unixAuthInfo) AuthType() string {
 	return "unix_peercred"
@@ -234,6 +247,9 @@ type unixTransportCredentials struct {
 	// requireCredentials determines if connections without valid credentials
 	// should be rejected.
 	requireCredentials atomic.Bool
+	// requirePeerPidfd makes the handshake read the peer's pidfd and
+	// refuse a connection without one (WithRequirePeerPidfd).
+	requirePeerPidfd atomic.Bool
 }
 
 // UnixTransportOption configures the Unix transport credentials.
@@ -271,6 +287,13 @@ func (c *unixTransportCredentials) ClientHandshake(
 // ServerHandshake implements credentials.TransportCredentials.
 // This extracts SO_PEERCRED during the connection handshake.
 func (c *unixTransportCredentials) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	if c.requirePeerPidfd.Load() {
+		conn, info, err := serverHandshakeWithPidfd(rawConn)
+		if err != nil {
+			return nil, nil, err
+		}
+		return conn, info, nil
+	}
 	creds, err := ExtractUnixCredentials(rawConn)
 	if err != nil {
 		if c.requireCredentials.Load() {
@@ -299,6 +322,7 @@ func (c *unixTransportCredentials) Info() credentials.ProtocolInfo {
 func (c *unixTransportCredentials) Clone() credentials.TransportCredentials {
 	cloned := &unixTransportCredentials{}
 	cloned.requireCredentials.Store(c.requireCredentials.Load())
+	cloned.requirePeerPidfd.Store(c.requirePeerPidfd.Load())
 	return cloned
 }
 
@@ -451,7 +475,9 @@ func extractCredentialsFromPeer(ctx context.Context) (UnixCredentials, error) {
 
 	// Check if auth info contains Unix credentials
 	if p.AuthInfo != nil {
-		if uai, ok := p.AuthInfo.(unixAuthInfo); ok {
+		// unixAuthInfo, or a wrapper of it that still carries the
+		// credentials (the gateway IPC's registered-identity binding).
+		if uai, ok := p.AuthInfo.(CredentialsAuthInfo); ok {
 			return uai.Credentials(), nil
 		}
 	}

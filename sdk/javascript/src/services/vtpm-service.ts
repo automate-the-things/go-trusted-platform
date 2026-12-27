@@ -13,6 +13,7 @@ import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
+import { ApiError } from '../errors/api-error.js';
 import type {
   CreateBundleRequest,
   ListBundlesRequest,
@@ -20,6 +21,7 @@ import type {
   CloneTemplateRequest,
   CreateBundleResponse,
   GetBundleResponse,
+  ImportBundleResponse,
   DeleteBundleResponse,
   ListBundlesResponse,
   CreateTemplateResponse,
@@ -214,6 +216,29 @@ export class VTPMService extends BaseService {
     return this.client.get<GetBundleResponse>(
       this.buildUrl(`/bundles/${this.encodePathSegment(id)}`)
     );
+  }
+
+  /**
+   * Import a bundle from an exported tar.gz archive (POST /bundles/import).
+   *
+   * The handler reads the raw request body, so the archive is sent as the
+   * whole body with Content-Type application/gzip (the client keeps its
+   * default content type for a Blob, which would be JSON). An import is not
+   * idempotent, so it is never retried. A refusal rejects with an ApiError
+   * carrying the server's message, code and HTTP status.
+   */
+  async importBundle(archive: Blob): Promise<ImportBundleResponse> {
+    const r = await this.client.post<ImportBundleResponse>(this.buildUrl('/bundles/import'), archive, {
+      headers: { 'Content-Type': 'application/gzip' },
+      retry: { enabled: false },
+    });
+    if (r.success !== true || r.data === undefined) {
+      const err = r.error as { code?: string; message?: string; status?: number } | undefined;
+      throw new ApiError(err?.message ?? 'vTPM bundle import failed', err?.code, {
+        status: err?.status,
+      });
+    }
+    return r.data;
   }
 
   /**

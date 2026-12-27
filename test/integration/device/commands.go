@@ -256,6 +256,7 @@ type CreateProfileOptions struct {
 	Name         string                      `json:"name"`
 	Model        string                      `json:"model,omitempty"`
 	Role         entities.DeviceRole         `json:"role,omitempty"`
+	DeviceClass  entities.DeviceClass        `json:"device_class,omitempty"`
 	MACPrefix    string                      `json:"mac_prefix,omitempty"`
 	SerialPrefix string                      `json:"serial_prefix,omitempty"`
 	MatchRules   *entities.ProfileMatchRules `json:"match_rules,omitempty"`
@@ -284,6 +285,7 @@ type UpdateProfileOptions struct {
 	Name         string                      `json:"name,omitempty"`
 	Model        string                      `json:"model,omitempty"`
 	Role         entities.DeviceRole         `json:"role,omitempty"`
+	DeviceClass  entities.DeviceClass        `json:"device_class,omitempty"`
 	MACPrefix    string                      `json:"mac_prefix,omitempty"`
 	SerialPrefix string                      `json:"serial_prefix,omitempty"`
 	MatchRules   *entities.ProfileMatchRules `json:"match_rules,omitempty"`
@@ -553,4 +555,12 @@ type AssignProfileToDeviceOptions struct {
 // AssignProfileToDeviceResult contains the result of assigning a profile to a device
 type AssignProfileToDeviceResult struct {
 	Profile *entities.DeviceProfile `json:"profile"`
+}
+
+// ProfileUnassigner is implemented by adapters that can clear a profile's
+// device binding. It sits outside DeviceCommands so the adapters that do
+// not drive unassign yet are untouched; the CLI adapter must implement it.
+type ProfileUnassigner interface {
+	// UnassignProfileFromDevice clears the device binding of the profile.
+	UnassignProfileFromDevice(ctx context.Context, profileID string) error
 }

@@ -116,19 +116,20 @@ export class PXEService extends BaseService {
         filters.state = request.filter.state;
       }
       if (request.filter.macAddress !== undefined) {
-        filters.macAddress = request.filter.macAddress;
+        // The server's MAC strings are lowercase.
+        filters.mac_address = request.filter.macAddress.toLowerCase();
       }
       if (request.filter.vlan !== undefined) {
         filters.vlan = request.filter.vlan;
       }
+      if (request.filter.limit !== undefined) {
+        filters.limit = request.filter.limit;
+      }
+      if (request.filter.offset !== undefined) {
+        filters.offset = request.filter.offset;
+      }
     }
-    return this.client.get<ListPXEDevicesResponse>(this.buildUrl('/devices', {
-      page: request?.filter?.offset !== undefined && request?.filter?.limit !== undefined
-        ? Math.floor(request.filter.offset / request.filter.limit) + 1
-        : undefined,
-      limit: request?.filter?.limit,
-      filters,
-    }));
+    return this.client.get<ListPXEDevicesResponse>(this.buildUrl('/devices', { filters }));
   }
 
   /**
@@ -154,9 +155,14 @@ export class PXEService extends BaseService {
    * @returns Updated device
    */
   async updateState(request: UpdatePXEStateRequest): Promise<ApiResponse<UpdatePXEStateResponse>> {
+    // The server's JSON decoder takes the full proto enum name; callers pass
+    // the short ProvisioningState, and a plain JS caller may already pass the
+    // full name.
+    const state: string = request.state;
+    const wire = state.startsWith('PROVISIONING_STATE_') ? state : `PROVISIONING_STATE_${state}`;
     return this.client.put<UpdatePXEStateResponse>(
       this.buildUrl(`/devices/${this.encodePathSegment(request.deviceId)}/state`),
-      { state: request.state, reason: request.reason }
+      { state: wire, reason: request.reason }
     );
   }
 

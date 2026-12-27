@@ -827,11 +827,10 @@ type ServiceProvider interface {
 	// Daemon management operations
 	DaemonStatus(ctx context.Context) (interface{}, error)
 	DaemonVersion(ctx context.Context) (interface{}, error)
+	// DaemonListServices lists every managed service. A filtered list is
+	// served by a provider that also implements daemonServiceListFilterer.
 	DaemonListServices(ctx context.Context) (interface{}, error)
 	DaemonGetService(ctx context.Context, name string) (interface{}, error)
-	DaemonStartService(ctx context.Context, name string) (interface{}, error)
-	DaemonStopService(ctx context.Context, name string) (interface{}, error)
-	DaemonRestartService(ctx context.Context, name string) (interface{}, error)
 	DaemonListProtocols(ctx context.Context) (interface{}, error)
 	// DaemonGetConfig returns the daemon configuration; an empty section
 	// returns every section.

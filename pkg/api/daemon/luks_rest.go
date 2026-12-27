@@ -47,11 +47,15 @@ func (h *luksRESTHandlers) registerLUKSRoutes(router *mux.Router) {
 
 func luksErrorToHTTP(err error) int {
 	switch {
-	case errors.Is(err, ErrLUKSNotConfigured):
+	case errors.Is(err, ErrLUKSNotConfigured),
+		errors.Is(err, ErrLUKSFIDO2NotWired),
+		errors.Is(err, ErrLUKSTPMNotWired),
+		errors.Is(err, ErrLUKSHardwareUnavailable):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, ErrLUKSRootRequired):
 		return http.StatusForbidden
 	case errors.Is(err, ErrLUKSDeviceRequired),
+		errors.Is(err, ErrLUKSConfirmRequired),
 		errors.Is(err, ErrLUKSPassphraseRequired),
 		errors.Is(err, ErrLUKSNewPassphraseRequired),
 		errors.Is(err, ErrLUKSCredentialIDRequired),

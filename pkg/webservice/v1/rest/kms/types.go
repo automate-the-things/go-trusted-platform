@@ -34,6 +34,11 @@ import (
 // downstream KMS service. The flat form is the original REST contract
 // preserved by integration tests; the nested form matches the JS SDK's
 // `kms.generateKey({keySpec: {...}, name})` call.
+//
+// Description, Tags and Owner are read only to be refused: the generate
+// call cannot store them, so the handler answers 400 naming the field
+// rather than dropping it. Description and tags are set afterwards through
+// PUT /api/v1/kms/keys/{name}/metadata; this route cannot set an owner.
 type GenerateKeyRequest struct {
 	Name        string            `json:"name"`
 	Algorithm   string            `json:"algorithm,omitempty"`
@@ -287,6 +292,31 @@ type DecryptRequest struct {
 // DecryptResponse contains the plaintext.
 type DecryptResponse struct {
 	Plaintext []byte `json:"plaintext"`
+}
+
+// RewrapRequest is the JSON body for POST /api/v1/kms/rewrap. It has the
+// daemon REST server's shape (pkg/api/rest KMSRewrapRequest), so one client
+// call works against both servers.
+type RewrapRequest struct {
+	SourceKeyID      string `json:"source_key_id"`
+	DestinationKeyID string `json:"destination_key_id"`
+	Ciphertext       []byte `json:"ciphertext"`
+	SourceContext    []byte `json:"source_context,omitempty"`
+	DestContext      []byte `json:"dest_context,omitempty"`
+	SourceNonce      []byte `json:"source_nonce,omitempty"`
+	SourceKeyVersion int    `json:"source_key_version,omitempty"`
+}
+
+// RewrapResponse contains the ciphertext under the newest key version. It
+// never carries the plaintext.
+type RewrapResponse struct {
+	SourceKeyID      string `json:"source_key_id"`
+	DestinationKeyID string `json:"destination_key_id"`
+	SourceKeyVersion int    `json:"source_key_version"`
+	DestKeyVersion   int    `json:"dest_key_version"`
+	Ciphertext       []byte `json:"ciphertext"`
+	Nonce            []byte `json:"nonce,omitempty"`
+	Timestamp        int64  `json:"timestamp"`
 }
 
 // SignRequest is the JSON body for POST /api/v1/kms/sign/{name}.

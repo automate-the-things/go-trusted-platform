@@ -1422,7 +1422,9 @@ func (r *RESTAdapter) purposeToKeyUsage(purpose string) []service.KeyUsage {
 
 // convertToGenerateKeyRequest maps the domain generate request onto the
 // REST wire contract, including the generate-time protection flags now
-// carried end-to-end by the QuicBaaS SDK kms client.
+// carried end-to-end by the QuicBaaS SDK kms client. Description, tags and
+// owner are sent as requested, like the Go REST SDK sends them, so the
+// adapter returns the route's own answer to them.
 func (r *RESTAdapter) convertToGenerateKeyRequest(req *service.GenerateKeyRequest) *resttypes.GenerateKeyRequest {
 	restReq := &resttypes.GenerateKeyRequest{
 		Name:               req.Name,

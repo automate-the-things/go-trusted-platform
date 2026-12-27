@@ -34,7 +34,8 @@ type PolicyEngine interface {
 	// Evaluate evaluates a policy against the provided input.
 	Evaluate(ctx context.Context, policyName string, input map[string]interface{}) (*EvaluationResult, error)
 
-	// EvaluateWithData evaluates a policy with additional data context.
+	// EvaluateWithData evaluates a policy with additional data context, which
+	// belongs to this evaluation alone.
 	EvaluateWithData(ctx context.Context, policyName string, input map[string]interface{}, data map[string]interface{}) (*EvaluationResult, error)
 
 	// ListPolicies returns all loaded policies.
@@ -51,6 +52,18 @@ type PolicyEngine interface {
 
 	// IsInitialized returns whether the engine has been initialized.
 	IsInitialized() bool
+}
+
+// ModuleSource supplies Rego modules held outside the binary, such as the
+// datastore's policy store (#2612). The engine reads it at Initialize and at
+// Refresh. Its modules take precedence over the policy directory, which takes
+// precedence over the embedded set; the embedded set is the floor: a source
+// module that does not parse or compile is skipped, and the module of that
+// name from the directory or the embedded set is loaded in its place.
+type ModuleSource interface {
+	// Modules returns the source's modules keyed by policy name. An error
+	// fails Initialize and Refresh.
+	Modules(ctx context.Context) (map[string][]byte, error)
 }
 
 // PolicyWatcher defines the interface for watching policy file changes.

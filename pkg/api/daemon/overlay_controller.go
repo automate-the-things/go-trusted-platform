@@ -91,8 +91,9 @@ type interfaceAddrsFunc func(name string) ([]netip.Addr, error)
 // unset or name the fabric interface; the local address must be one of the
 // fabric interface's addresses. Anything else is an *OverlayVTEPError.
 //
-// Without IPsec the VTEP address is overlay.vtep-address, else the node's
-// detected publicIPv4, on overlay.underlay-interface; the interfaces are not
+// Without IPsec the VTEP address is overlay.vtep-address, else publicIPv4
+// (the platform public-ipv4 key, or the opt-in lookup's checked answer; see
+// docs/daemon/configuration.md#public-addresses), on overlay.underlay-interface; the interfaces are not
 // read. Nothing is guessed: no address or no interface is an
 // *OverlayVTEPSettingError naming the key to set. A loopback VTEP (single
 // node, tests) is an explicit vtep-address: 127.0.0.1 on underlay-interface: lo.
@@ -111,7 +112,8 @@ func resolveOverlayVTEP(publicIPv4 net.IP, cfg *sdn.OverlayConfig, addrsOf inter
 }
 
 // plainVTEPAddress is the VTEP address of an overlay without IPsec: the
-// configured vtep-address when set, otherwise the detected public address.
+// configured vtep-address when set, otherwise the node's public IPv4 (the
+// platform public-ipv4 key, or the opt-in lookup's checked answer).
 func plainVTEPAddress(publicIPv4 net.IP, configured string) (netip.Addr, error) {
 	if configured != "" {
 		addr, err := netip.ParseAddr(configured)

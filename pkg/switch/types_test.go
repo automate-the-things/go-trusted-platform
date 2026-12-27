@@ -19,7 +19,7 @@ import (
 )
 
 func TestValidateVLANConfig_Valid(t *testing.T) {
-	vlan := VLANConfig{ID: 10, Name: "production", Subnet: "10.0.10.0/24"}
+	vlan := VLANConfig{ID: 10, Name: "production", Subnet: "203.0.113.0/24"}
 	if err := ValidateVLANConfig(vlan); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

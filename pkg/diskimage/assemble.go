@@ -32,6 +32,10 @@ type AssembleOptions struct {
 	// allocateLoop returns the path of a free loop device whose node exists;
 	// nil means allocateLoopDevice against /dev/loop-control.
 	allocateLoop func() (string, error)
+	// syncDevice flushes the attached loop device's dirty pages to the image
+	// file before it is detached; nil means flushLoopDevice. Tests inject it
+	// so no unit test opens a block device.
+	syncDevice func(loop string) error
 }
 
 // loopControlPath is the loop-control device and loopMajor the loop block
@@ -120,6 +124,10 @@ func Assemble(ctx context.Context, opts AssembleOptions) (*AssembleResult, error
 	if allocateLoop == nil {
 		allocateLoop = func() (string, error) { return allocateLoopDevice(loopControlPath) }
 	}
+	syncDevice := opts.syncDevice
+	if syncDevice == nil {
+		syncDevice = flushLoopDevice
+	}
 
 	cfg := opts.Config
 	cfg.Target = installer.InstallTargetImage
@@ -156,17 +164,53 @@ func Assemble(ctx context.Context, opts AssembleOptions) (*AssembleResult, error
 	cfg.Disk.Device = loop
 
 	installErr := install(ctx, logger, cfg)
-	unix.Sync()
+	// Flush only this loop device and the image file, never the whole host:
+	// a host-wide sync blocks on every other disk's dirty pages.
+	flushErr := syncDevice(loop)
 	if _, err := run(ctx, "losetup", "--detach", loop); err != nil {
-		if installErr == nil {
+		if installErr == nil && flushErr == nil {
 			return nil, &AssembleError{Step: "detaching the loop device", Err: err}
 		}
-		logger.Warn("[DISKIMAGE] failed to detach the loop device after a failed install", "loop", loop, "error", err)
+		logger.Warn("[DISKIMAGE] failed to detach the loop device after a failed install or flush", "loop", loop, "error", err)
 	}
 	if installErr != nil {
 		return nil, &AssembleError{Step: "installing onto the image", Err: installErr}
 	}
+	if flushErr != nil {
+		return nil, &AssembleError{Step: "flushing the loop device", Err: flushErr}
+	}
+	if err := syncFile(opts.Output); err != nil {
+		return nil, &AssembleError{Step: "flushing the image file", Err: err}
+	}
 	return &AssembleResult{Image: opts.Output, SizeBytes: size, LoopDevice: loop}, nil
+}
+
+// flushLoopDevice writes the loop device's dirty pages through to its backing
+// file (fsync) and drops its buffer cache (BLKFLSBUF), so nothing the
+// installer wrote is left behind when the device is detached.
+func flushLoopDevice(loop string) error {
+	fd, err := unix.Open(loop, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := unix.Fsync(fd); err != nil {
+		return err
+	}
+	return unix.IoctlSetInt(fd, unix.BLKFLSBUF, 0)
+}
+
+// syncFile fsyncs the image file itself.
+func syncFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // runInstaller is the production install seam.

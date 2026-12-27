@@ -23,6 +23,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ErrPolicyStoreVersion is returned when the SDN policy store file carries
+// a format version this build does not read. Found is the version in the
+// file, Want the one this build reads.
+type ErrPolicyStoreVersion struct {
+	Path  string
+	Found int
+	Want  int
+}
+
+func (e *ErrPolicyStoreVersion) Error() string {
+	return fmt.Sprintf("policy store %s has version %d, want %d", e.Path, e.Found, e.Want)
+}
+
 // ErrDaemonNotRunning is returned when attempting operations on a stopped daemon
 type ErrDaemonNotRunning struct{}
 
@@ -68,11 +81,20 @@ func (e ErrTransportAuthRequired) Error() string {
 // with ServiceNotConfigured. The listener would start and then answer every
 // scoped call Unavailable. Platform tokens carry their own scope claims and
 // mTLS authorizes by certificate, so either one keeps the PEP off the path.
+// MTLS marks the QUIC mTLS listener, whose certificate principals are
+// themselves decided by the PEP (#2016): only a remote quicbaas IAM service
+// can serve it.
 type ErrEmbeddedPEPUnavailable struct {
 	Transport string
+	MTLS      bool
 }
 
 func (e ErrEmbeddedPEPUnavailable) Error() string {
+	if e.MTLS {
+		return e.Transport + ": mTLS client certificates are authorized by the IAM policy enforcement point, " +
+			"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
+			"configure a remote quicbaas IAM service (a non-embedded quicbaas transport)"
+	}
 	return e.Transport + ": tokens without scope claims are authorized by the IAM policy enforcement point, " +
 		"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
 		"enable platform tokens (webservice jwt.platform-token.enabled) or enable mTLS (--enable-mtls)"
@@ -1415,6 +1437,15 @@ type ErrPXERESTUnavailable struct {
 
 func (e ErrPXERESTUnavailable) Error() string {
 	return "PXE REST routes unavailable: " + e.Reason
+}
+
+// ErrPXENoDatastore reports that an enabled pxe: section was configured on
+// a daemon with no platform datastore: device state and IDevID bindings
+// persist only there (#2028), so the PXE backend refuses to start.
+type ErrPXENoDatastore struct{}
+
+func (ErrPXENoDatastore) Error() string {
+	return "the PXE backend needs the platform datastore"
 }
 
 // ErrTenantBarrierShamirUnsupported is returned when InitTenantBarrier asks

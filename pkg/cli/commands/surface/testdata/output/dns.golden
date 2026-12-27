@@ -1,0 +1,32 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/dns.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print proto3 JSON of sdk/go/gen.AddRecordResponse
+print proto3 JSON of sdk/go/gen.CreateZoneResponse
+print proto3 JSON of sdk/go/gen.DeleteRecordResponse
+print proto3 JSON of sdk/go/gen.DeleteZoneResponse
+print proto3 JSON of sdk/go/gen.GetDNSSECStatusResponse
+print proto3 JSON of sdk/go/gen.GetZoneResponse
+print proto3 JSON of sdk/go/gen.ListRecordsResponse
+print proto3 JSON of sdk/go/gen.ListZonesResponse
+print proto3 JSON of sdk/go/gen.RegisterResponse
+print proto3 JSON of sdk/go/gen.ResolveResponse
+print proto3 JSON of sdk/go/gen.SignZoneResponse
+print proto3 JSON of sdk/go/gen.UpdateRecordResponse
+print proto3 JSON of sdk/go/gen.UpdateZoneResponse
+
+result proto3 JSON of sdk/go/gen.AddRecordResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.CreateZoneResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.DeleteRecordResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.DeleteZoneResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.GetDNSSECStatusResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.GetZoneResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.ListRecordsResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.ListZonesResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.RegisterResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.ResolveResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.SignZoneResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.UpdateRecordResponse: proto3 JSON
+result proto3 JSON of sdk/go/gen.UpdateZoneResponse: proto3 JSON

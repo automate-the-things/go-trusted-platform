@@ -466,10 +466,10 @@ func TestFormatFlow(t *testing.T) {
 			flow: &ovs.Flow{
 				Table:    1,
 				Priority: 2000,
-				Match:    "dl_type=0x0800,nw_dst=192.168.1.0/24",
+				Match:    "dl_type=0x0800,nw_dst=192.0.2.0/24",
 				Actions:  "mod_vlan_vid:100,normal",
 			},
-			expected: "table=1,priority=2000,dl_type=0x0800,nw_dst=192.168.1.0/24,actions=mod_vlan_vid:100,normal",
+			expected: "table=1,priority=2000,dl_type=0x0800,nw_dst=192.0.2.0/24,actions=mod_vlan_vid:100,normal",
 		},
 	}
 

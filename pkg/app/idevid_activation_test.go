@@ -45,7 +45,7 @@ import (
 const (
 	activationSerial = "tp-cp-01"
 	activationMAC    = "52:54:00:aa:bb:cc"
-	activationIP     = "10.0.0.5"
+	activationIP     = "192.0.2.5"
 	activationPort   = "port1"
 	admittedVLAN     = 200
 	// activationTenant is the subject OU of the IDevID certificate: a device
@@ -119,7 +119,7 @@ func newActivationServer(t *testing.T, platformCA, serverIssuer *testIssuer) *ac
 	t.Helper()
 	logger := logging.DefaultLogger()
 
-	engine, err := policy.NewEngine(policy.Config{BridgeName: "br0", FlowController: fakeOVS{}})
+	engine, err := policy.NewEngine(policy.Config{Decider: embeddedPortDecider(t), BridgeName: "br0", FlowController: fakeOVS{}})
 	require.NoError(t, err)
 	profile := &entities.DeviceProfile{
 		ID:         1,

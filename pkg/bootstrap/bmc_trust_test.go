@@ -210,7 +210,7 @@ func TestBMCTrustValidationNamesTheAllowedSet(t *testing.T) {
 		Nodes: []NodeConfig{{
 			Hostname:    "node-07",
 			Role:        RoleControlPlane,
-			BMCAddress:  "10.200.0.10",
+			BMCAddress:  "203.0.113.10",
 			BMCUser:     "admin",
 			BMCPassword: "secret",
 			BMCTrust:    []trust.Strategy{"nonsense"},
@@ -245,7 +245,7 @@ func TestBMCTrustValidationAcceptsTOFU(t *testing.T) {
 		Nodes: []NodeConfig{{
 			Hostname:    "node-07",
 			Role:        RoleControlPlane,
-			BMCAddress:  "10.200.0.10",
+			BMCAddress:  "203.0.113.10",
 			BMCUser:     "admin",
 			BMCPassword: "secret",
 			BMCTrust:    []trust.Strategy{trust.StrategyTOFU},

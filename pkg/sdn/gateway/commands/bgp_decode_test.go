@@ -50,7 +50,7 @@ gateway:
             master-key-ref: kms://platform/bgp/vps-key-1
     peers:
       - name: pop-a-isp-a
-        address: 10.255.0.2
+        address: 192.0.2.2
         asn: 64512
         auth-type: md5
         auth-key-ref: kms://platform/bgp/pop-a-isp-a
@@ -70,7 +70,7 @@ gateway:
             - prefix: 0.0.0.0/0
             - prefix: ::/0
       - name: pop-b-isp-b
-        address: 10.255.0.18
+        address: 192.0.2.18
         asn: 64512
         auth-type: tcp-ao
         keychain: vps
@@ -97,7 +97,7 @@ gateway:
 
 	popA := b.Neighbors[0]
 	assert.Equal(t, "pop-a-isp-a", popA.Name)
-	assert.Equal(t, netip.MustParseAddr("10.255.0.2"), popA.Address)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.2"), popA.Address)
 	assert.Equal(t, bgp.AuthTypeMD5, popA.AuthType)
 	assert.Equal(t, "kms://platform/bgp/pop-a-isp-a", popA.AuthKeyRef)
 	assert.Empty(t, popA.AuthKey, "a secret is never decoded from configuration")
@@ -157,8 +157,8 @@ func TestLoadServeConfig_ShippedX10TemplateBGPBlockDecodes(t *testing.T) {
 // a decode error, not a silently zeroed field.
 func TestLoadServeConfig_BGPRejectsUnknownEnumSpellings(t *testing.T) {
 	for name, yaml := range map[string]string{
-		"auth-type": "gateway:\n  bgp:\n    asn: 1\n    peers:\n      - address: 10.0.0.1\n        asn: 2\n        auth-type: sha1\n",
-		"family":    "gateway:\n  bgp:\n    asn: 1\n    peers:\n      - address: 10.0.0.1\n        asn: 2\n        families: [ipv7]\n",
+		"auth-type": "gateway:\n  bgp:\n    asn: 1\n    peers:\n      - address: 198.51.100.1\n        asn: 2\n        auth-type: sha1\n",
+		"family":    "gateway:\n  bgp:\n    asn: 1\n    peers:\n      - address: 198.51.100.1\n        asn: 2\n        families: [ipv7]\n",
 		"tier":      "gateway:\n  bgp:\n    asn: 1\n    tier: core\n",
 		"algorithm": "gateway:\n  bgp:\n    asn: 1\n    keychains:\n      - name: k\n        keys:\n          - algorithm: md5\n            master-key-ref: kms://x\n",
 	} {
@@ -189,7 +189,7 @@ gateway:
     router-id: 203.0.113.4
     peers:
       - name: pop-a-isp-a
-        address: 10.255.0.34
+        address: 192.0.2.34
         asn: 64512
         families: [ipv4-unicast]
         policy:
@@ -209,7 +209,7 @@ gateway:
               action: add
               values: ["no-export"]
       - name: pop-b-isp-a
-        address: 10.255.0.46
+        address: 192.0.2.46
         asn: 64512
         families: [ipv4-unicast]
         policy:
@@ -313,7 +313,7 @@ gateway:
     router-id: 203.0.113.4
     peers:
       - name: pop-a-isp-a
-        address: 10.255.0.34
+        address: 192.0.2.34
         asn: 64512
         families: [ipv4-unicast]
         policy:` + tt.policy + "\n")
