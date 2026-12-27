@@ -9,7 +9,9 @@
 #   release-assets.sh check <version> <dir>    checks <dir> holds the release:
 #                                              the named assets, the checksums,
 #                                              every Go binary built with
-#                                              -trimpath and -buildvcs=false
+#                                              -trimpath and -buildvcs=false,
+#                                              the bare ones and those in the
+#                                              server archive's bin/
 #   release-assets.sh integrity <file>         the npm integrity of a tarball
 #   release-assets.sh push-images <version>    tags main's toolchain and
 #                                              integration images <version> on
@@ -189,11 +191,47 @@ build() {
 # stamp (the checkout's state and time) is in it. Go records the first as
 # "build -trimpath=true" and the second as the absence of every "build vcs"
 # setting.
+#
+# An optional second argument names the file in the messages in place of its
+# path (a member of the server archive, unpacked in a temporary directory);
+# go version's own error output is then dropped, as it names that path.
 check_go_binary() {
-  local f=$1 info
-  info=$(go version -m "$f") || die "go version -m cannot read $f"
-  [[ $info == *$'\tbuild\t-trimpath=true\n'* ]] || die "$f was built without -trimpath"
-  [[ $info != *$'\tbuild\tvcs'* ]] || die "$f carries a VCS stamp: it was built without -buildvcs=false"
+  local f=$1 label=${2:-$1} info
+  if [ $# -gt 1 ]; then
+    info=$(go version -m "$f" 2>/dev/null) || die "$label is not a Go binary (go version -m cannot read it)"
+  else
+    info=$(go version -m "$f") || die "go version -m cannot read $f"
+  fi
+  [[ $info == *$'\n\tpath\t'* ]] || die "$label is not a Go binary (go version -m reads no build information)"
+  [[ $info == *$'\tbuild\t-trimpath=true\n'* ]] || die "$label was built without -trimpath"
+  [[ $info != *$'\tbuild\tvcs'* ]] || die "$label carries a VCS stamp: it was built without -buildvcs=false"
+}
+
+# The server archive holds bin/platformd and bin/platformctl as regular
+# files, and every file in its bin/ is a Go binary built as check_go_binary
+# requires. The archive is unpacked into a temporary directory of a subshell
+# with its own EXIT trap, so build's trap stays; a die in the subshell ends
+# the script. Messages name the archive and the member, never that directory.
+check_server_archive() {
+  local v=$1 out=$2 n asset
+  n=$(server_name "$v")
+  asset="$n-linux-amd64.tar.gz"
+  (
+    tmp=$(mktemp -d) || die "cannot make a directory to unpack $asset"
+    # shellcheck disable=SC2064 # expand now: tmp is set
+    trap "rm -rf '$tmp'" EXIT
+    tar -xzf "$out/$asset" -C "$tmp" --no-same-owner 2>/dev/null \
+      || die "$asset is not a gzip tar that tar can read"
+    for m in platformd platformctl; do
+      [ -f "$tmp/$n/bin/$m" ] && [ ! -L "$tmp/$n/bin/$m" ] \
+        || die "$asset: bin/$m is missing or not a regular file"
+    done
+    while IFS= read -r m; do
+      [ -f "$tmp/$n/bin/$m" ] && [ ! -L "$tmp/$n/bin/$m" ] \
+        || die "$asset: bin/$m is not a regular file"
+      check_go_binary "$tmp/$n/bin/$m" "$asset: bin/$m"
+    done < <(find "$tmp/$n/bin" -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort)
+  ) || exit 1
 }
 
 # The directory holds exactly the named assets, none empty, every
@@ -212,6 +250,7 @@ check() {
       check_go_binary "$out/$b-$v-linux-$a"
     done
   done
+  check_server_archive "$v" "$out"
   names "$v"
 }
 

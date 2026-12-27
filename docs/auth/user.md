@@ -1,6 +1,6 @@
 # Platform Authentication — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -31,7 +31,7 @@ policies live in [`docs/iam/`](../iam/); certificates live in
 
 A brand-new node has an administrator already — but nobody owns it yet.
 
-qrdb first-boot creates a passwordless, certificate-based `admin` user in the
+The first boot creates a passwordless, certificate-based `admin` user in the
 system tenant on every node, and writes its credential bundle to
 `/var/lib/trusted-platform/quicbaas/admin/` (mode 0600, root). Until you claim
 it, no one can sign in to the console as the system administrator.
@@ -39,7 +39,7 @@ it, no one can sign in to the console as the system administrator.
 **Claiming is the certificate's job.** There is no invitation email, no setup
 link mailed to you, and no default password. The certificate on the node *is*
 the bootstrap anchor for this identity — a mailed token would not be an
-acceptable one for a principal that guards barrier material.
+acceptable one for this principal.
 
 ### Step 1 — prove possession, on the node
 
@@ -123,19 +123,23 @@ state:          unclaimed
 platformctl auth login --save-token
 ```
 
-With no `--method`, the CLI probes in order: a client certificate at the default
-path, then attached FIDO2 devices, then PC/SC readers. Be explicit when it
-matters:
+With no `--method`, the CLI looks for a client certificate at the default path
+first. If there is none, it uses the attached security key or the certificate in
+the smart-card slot. If both are present it fails and asks for `--method`. Be
+explicit when it matters:
 
 ```bash
 platformctl auth login --method fido2
-platformctl auth login --method piv --reader "Example Reader 00 00" --slot 9a
+platformctl auth login --method piv --reader pkcs11 --slot 9a
 platformctl auth login --method mtls --client-cert ./client.pem
 ```
 
-`--save-token` writes the token to `~/.platformctl/session.token`, mode `0600`.
-Without it the token is printed to stdout and nothing else — capture it or lose
-it.
+With more than one security key attached, name one with `--device`. `--reader`
+is the name of the PIV backend on the server, not the name of a card reader; it
+defaults to `software`.
+
+The token is always printed to stdout. `--save-token` also writes it to
+`~/.platformctl/session.token`, mode `0600`.
 
 **Two things to get right:**
 
@@ -170,25 +174,27 @@ platformctl auth factor list
 
 ```
 ID           TYPE   USER   TENANT    ENROLLED              REVOKED
-01HQ8RJ4XYZ  fido2  alice  platform  2026-06-01T09:12:00Z  -
+01HQ8RJ4XYZ  mtls   alice  platform  2026-06-01T09:12:00Z  -
 01HQ9ABCDEF  piv    alice  platform  2026-07-14T16:40:00Z  -
 ```
 
 Enrol another before you need it:
 
 ```bash
-platformctl auth factor add --type fido2 --label "yubikey-5c-backup"
-platformctl auth factor add --type piv   --label "piv-badge" --reader "Example Reader 00 00"
-platformctl auth factor add --type mtls  --label "laptop-cert" --cert ./client.pem
+platformctl auth factor add --type mtls --label "laptop-cert" --cert ./client.pem
+platformctl auth factor add --type piv  --label "piv-badge" --reader pkcs11
 ```
 
+A security key (FIDO2) is enrolled in the browser, by the passkey registration.
+`factor add --type fido2` and `factor rotate --type fido2` are refused.
+
 `--label` is required and should say something a future you will recognise —
-`"yubikey-5c-desk"`, not `"key2"`.
+`"laptop-cert-2026"`, not `"cert2"`.
 
 Replace one:
 
 ```bash
-platformctl auth factor rotate 01HQ8RJ4XYZ --type fido2 --label "yubikey-5c-desk-v2"
+platformctl auth factor rotate 01HQ8RJ4XYZ --type mtls --label "laptop-cert-v2" --cert ./client-v2.pem
 ```
 
 Remove one:
@@ -201,8 +207,8 @@ platformctl auth factor remove 01HQ8RJ4XYZ
 factor locks you out, which is why it needs `--force` and why you should not
 reach for `--force`.
 
-**Rotation revokes the old factor.** If the new enrolment then fails you are
-down one factor. On a single-factor account, rotate only when you can recover.
+**Rotation revokes the old factor.** The server replaces it in one transaction,
+so a rotation that fails leaves the old factor in place.
 
 Rename without touching key material:
 
@@ -233,11 +239,11 @@ The platform reads the certificate and derives:
 
 - an **identity** — by default the email SAN, falling back to Common Name, then
   the subject serial number, then the first DNS SAN;
-- a **tenant** — by default the Organization field.
+- a **tenant** — by default the first Organizational Unit (OU) of the subject.
 
-That default matters: **whatever a certificate says in its Organization field is
-the tenant it gets**, so a CA that will issue arbitrary Organizations is a CA
-that will issue arbitrary tenants. Keep certificate issuance policy and tenancy
+That default matters: **whatever a certificate says in its first
+Organizational Unit is the tenant it gets**, so a CA that will issue arbitrary
+Organizational Units is a CA that will issue arbitrary tenants. Keep certificate issuance policy and tenancy
 policy in the same conversation.
 
 ---
@@ -265,12 +271,10 @@ POST /api/v1/webauthn/login/finish
 GET  /api/v1/webauthn/registration/status
 ```
 
-**Login asks for no username, and the sign-in form no longer has a field for
-one.** The ceremony uses discoverable credentials, so your authenticator
+**Login asks for no username.** The ceremony uses discoverable credentials, so your authenticator
 identifies you and the platform resolves your account from the credential it
 presents. If you hold passkeys for more than one account, your authenticator
-asks which — the platform cannot narrow that down for you, and a username box
-that looked as though it did would be telling you something untrue.
+asks which — the platform cannot narrow that down for you.
 For the same reason registration requires your authenticator to store the
 passkey on itself (a resident, or discoverable, credential): one that cannot is
 refused by your browser at registration rather than leaving you with a passkey
@@ -290,16 +294,16 @@ Successful login yields a session:
 ```
 
 Present the bearer on subsequent requests, in `Authorization: Bearer <token>`
-or the `jwt` cookie. When it expires, authenticate with your key again — a
-WebAuthn login is one touch, and this release issues no renewal credential
-(see `docs/auth/architecture.md` §Why the platform still mints the bearer).
+or the `jwt` cookie. When it expires, authenticate with your key again — the
+platform issues no renewal credential
+(see [architecture.md](architecture.md#why-the-platform-still-mints-the-bearer)).
 
 `POST /api/v1/login` is the certificate (mTLS) equivalent, and it is currently
 **closed** — it answers 403. The platform has no supported way to tie the
 certificate you presented to the login ceremony, and opening one regardless
 could authenticate you as the daemon rather than as you. Use your security key.
-The technical detail is in `docs/auth/architecture.md` §The mTLS factor is
-declined.
+The technical detail is in [architecture.md](architecture.md), "The mTLS factor
+is declined".
 
 ---
 
@@ -311,10 +315,9 @@ The MCP server advertises OAuth 2.1 protected-resource metadata:
 curl -s https://platform.example.com:9445/.well-known/oauth-protected-resource
 ```
 
-It returns the resource identifier, the authorization servers, and a list of
-supported scopes. Note that **the advertised scope list is broader than what is
-actually enforced** — requesting `container:write` will be accepted and no
-`container_*` tool checks it. See [api.md](api.md) §5.
+It returns the resource identifier, the authorization servers, and the list of
+supported scopes. The list is exactly the scopes that the tools require. See
+[api.md](api.md) §5.
 
 ---
 
@@ -332,45 +335,41 @@ override with `PLATFORMCTL_QUICBAAS_ADDR`.
 The TLS handshake completed without a client certificate. Either the client did
 not offer one, or the server is not requesting one.
 
-**`mtls: certificate chain validation failed`.**
+**`mtls: auth: certificate chain validation failed`.**
 Three usual causes: the certificate was not issued by a CA in the server's trust
 bundle; it lacks the **client authentication** extended key usage (a
 server-auth-only certificate fails here even though its chain is sound); or the
 intermediates were not sent.
 
-**`mtls: certificate expired` / `certificate not yet valid`.**
+**`mtls: auth: certificate expired` / `mtls: auth: certificate invalid: certificate not yet valid`.**
 Check the certificate dates *and* the clock on both ends. A machine whose clock
 has not synchronised yet reports "not yet valid" for a perfectly good
 certificate.
 
-**`mtls: tenant not found in certificate`.**
-No Organization field and no other configured tenant source. Either reissue with
-one, or the deployment needs a default tenant configured.
+**`mtls: auth: tenant not found in certificate`.**
+The subject has no Organizational Unit. Reissue the certificate with one: there
+is no default tenant.
 
-**`mtls: identity not found in certificate`.**
+**`mtls: auth: identity not found in certificate`.**
 No email SAN, no CN, no subject serial, no DNS SAN. The certificate carries
 nothing to name the holder.
 
 **Authentication succeeds for a certificate you expected to be rejected.**
-Check three things in order:
-1. **Is a trust bundle configured?** With no root pool, chain verification is
-   **skipped** — dates, revocation and identity extraction still run, the chain
-   does not.
-2. **Is revocation checking on?** It is **off by default**, and even when on,
-   only a CA error whose text mentions revocation counts as revoked.
-3. **Did you expect the IDevID check to reject it?** Inside the general
-   authentication path an IDevID failure is logged and ignored, because not
-   every client certificate is a device certificate. Paths that must have a
-   device certificate check it explicitly.
+Check two things:
+1. **Is revocation checking on?** It is **off by default**. When it is on, a
+   revoked certificate is refused, and so is one whose status cannot be looked
+   up.
+2. **Did you expect the device-identity check to reject it?** In the general
+   authentication path an IDevID failure is logged and does not refuse the
+   login, because not every client certificate is a device certificate. Paths
+   that must have a device certificate check it explicitly.
 
-All three are documented in [architecture.md](architecture.md) §6.
+Both are documented in [architecture.md](architecture.md).
 
 **A token works on one transport and not another.**
-Each transport has its own scope catalog, and both the gRPC and MCP catalogs
-refuse anything uncatalogued. Every gRPC RPC and every registered MCP tool
-carries a required scope or is explicitly open; a tool missing from the MCP
-catalog would fail with `AuthErrorToolNotClassified` whatever scopes the token
-holds. Such a tool needs classifying, not a broader token. The catalogs are listed in
+Each transport has its own scope catalog, and refuses an operation that is not
+in it, whatever scopes the token holds. Compare the scope your token carries
+with the one that transport asks for. The catalogs are listed in
 [`docs/daemon/api.md`](../daemon/api.md) §5.
 
 **You lost your session token.**
@@ -387,8 +386,7 @@ Each returns:
 credential submit is not yet wired to the SDK CredentialService
 ```
 
-They are placeholders matching the locked CLI surface. Do not build a workflow
-on them yet. [cli.md](cli.md) §4.
+Do not build a workflow on them. See [cli.md](cli.md) §4.
 
 ---
 
@@ -396,6 +394,6 @@ on them yet. [cli.md](cli.md) §4.
 
 - [cli.md](cli.md) — every verb and flag
 - [api.md](api.md) — every capability on every transport (**session endpoints are REST-only**)
-- [architecture.md](architecture.md) — trust boundaries and the fail-open paths
+- [architecture.md](architecture.md) — trust boundaries and the checks that do not refuse
 - [`docs/iam/`](../iam/) — who you are allowed to be, and what you may do
 - [`docs/ca/`](../ca/) — getting a certificate in the first place

@@ -43,21 +43,21 @@ func TestClusterTools_BuildTheRequestArguments(t *testing.T) {
 	args, err := build(&platformv1.JoinClusterRequest{
 		NodeName:      "node-2",
 		BindPort:      7001,
-		SeedAddresses: []string{"10.0.0.1:7001"},
+		SeedAddresses: []string{"192.0.2.1:7001"},
 	})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]interface{}{
 		"node_name":      "node-2",
 		"bind_port":      float64(7001),
-		"seed_addresses": []interface{}{"10.0.0.1:7001"},
+		"seed_addresses": []interface{}{"192.0.2.1:7001"},
 	}, args)
 }
 
 func TestClusterTools_RefuseAnArgumentOfAnotherType(t *testing.T) {
 	build := mcpArgBuilders[platformv1.ClusterService_Join_FullMethodName]
 
-	_, err := build("10.0.0.1:7001")
+	_, err := build("192.0.2.1:7001")
 
 	var unexpected ErrUnexpectedArgsType
 	require.True(t, errors.As(err, &unexpected), "error = %v", err)
@@ -70,7 +70,7 @@ func TestClusterTools_DecodeTheResult(t *testing.T) {
 	reply := &platformv1.ListClusterNodesResponse{}
 
 	err := decode(map[string]interface{}{"total": 1, "nodes": []interface{}{map[string]interface{}{
-		"id": "1", "address": "10.0.0.1", "role": "NODE_ROLE_LEADER", "state": "NODE_STATE_ACTIVE",
+		"id": "1", "address": "192.0.2.1", "role": "NODE_ROLE_LEADER", "state": "NODE_STATE_ACTIVE",
 	}}}, reply)
 
 	require.NoError(t, err)
@@ -78,7 +78,7 @@ func TestClusterTools_DecodeTheResult(t *testing.T) {
 	require.Len(t, reply.GetNodes(), 1)
 	node := reply.GetNodes()[0]
 	assert.Equal(t, "1", node.GetId())
-	assert.Equal(t, "10.0.0.1", node.GetAddress())
+	assert.Equal(t, "192.0.2.1", node.GetAddress())
 	assert.Equal(t, platformv1.NodeRole_NODE_ROLE_LEADER, node.GetRole())
 	assert.Equal(t, platformv1.NodeState_NODE_STATE_ACTIVE, node.GetState())
 }

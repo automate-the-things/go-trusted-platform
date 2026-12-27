@@ -1,6 +1,6 @@
 # IPAM gRPC API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > IPAM over gRPC, as part of `platform.v1.GatewayService`.
 
 There is no standalone `IPAMService` — IPAM operations are part of

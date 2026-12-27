@@ -1,10 +1,8 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl ca`, `platformctl acme` · Last verified: 2026-10-18
+> **Status: NORMATIVE** · Scope: `platformctl ca`, `platformctl acme` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/ca/` and `pkg/cli/commands/acme/` on 2026-10-18.
-
-Replaces `docs/man/ca/*.md`, removed in 3ddd4fa19 (`git show 3ddd4fa19^:<path>`).
+> The code is `pkg/cli/commands/ca/` and `pkg/cli/commands/acme/`.
 
 ---
 
@@ -17,7 +15,7 @@ platformctl acme    ACME certificate management
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135`), precedence
+`platformctl` persistent flags (`pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > default**:
 
 | Flag | Short | Default | Environment |
@@ -63,10 +61,19 @@ certificates, and the configured key stores.
 
 ### `ca init`
 
-`--force` / `-f` — force re-initialisation even if the CA already exists.
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--force` | `-f` | bool | `false` | Ask for re-initialisation; refused when a CA exists |
 
-**This destroys and replaces a CA.** Every certificate the old CA issued becomes
-unverifiable against the new one. `--force` is not a retry flag.
+Creates the root and intermediate CAs the platform configuration describes. The
+CA serves requests at once; no restart is needed. On a node that already has a
+CA the command changes nothing and reports the existing CA. **`--force` does
+not replace a CA**: platformd refuses it with `re-initialising an existing CA
+is not supported`.
+
+```bash
+platformctl ca init
+```
 
 ### `ca issue`
 
@@ -122,9 +129,8 @@ Unix socket, or with `--transport embedded`, which hosts platformd inside
 platformctl), or a caller whose platform token grants `ca:sign-csr`.
 `certs:generate` does not grant it. See `api.md` §4.
 
-The desktop GUI offers the same operation as `CABinding.SignCSR`: it makes
-the same SDK call, is held to the same rule, and returns the object
-`--output json` prints ([docs/daemon/cli.md](../daemon/cli.md) §8).
+The desktop application offers the same operation under the same rule
+([docs/daemon/cli.md](../daemon/cli.md) §8).
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -140,11 +146,31 @@ sudo platformctl ca sign-csr fleet.csr --out fleet.pem
 
 ### `ca certificate [serial]`
 
-`--pem` displays PEM; `--der` includes the DER encoding.
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--pem` | bool | `false` | Display the certificate in PEM |
+| `--der` | bool | `false` | Include the DER encoding |
+
+```bash
+platformctl ca certificate 0a1b2c3d --pem
+```
 
 ### `ca renew <serial>`
 
-`--days` (default `365`), `--force` (renew even when not near expiry).
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--days` | int | `365` | Validity of the new certificate in days |
+| `--force` | bool | `false` | **Leave the old certificate's SANs out of the new one** |
+
+Renewal always renews: there is no near-expiry check, with or without
+`--force`. It revokes the old certificate, gives its key new material under the
+same key name, and issues the new certificate on that key. Without `--force`
+the new certificate keeps the old SANs. With it the new certificate has none,
+so do not pass it for a TLS server certificate.
+
+```bash
+platformctl ca renew 0a1b2c3d --days 90
+```
 
 ### `ca revoke [serial]`
 
@@ -153,17 +179,31 @@ sudo platformctl ca sign-csr fleet.csr --out fleet.pem
 | `--reason` | string | `unspecified` | `unspecified`, `key-compromise`, `ca-compromise`, `superseded`, `cessation`, `hold` |
 | `--delete-keys` | bool | `false` | Delete the associated key pair |
 
-**Set `--reason` honestly.** It lands in the CRL and is what a relying party
-uses to decide how to treat the revocation. `key-compromise` and `ca-compromise`
-mean something specific.
+**`--reason` is not recorded.** platformd accepts it from the CLI and shows it in
+the reply, but the CRL entry does not carry it. To put a reason in the CRL,
+revoke with `DELETE /api/v1/ca/certificates/{serial}` on the web service
+([api.md](api.md) §2).
 
 **`--delete-keys` is irreversible** and separate from revocation: revoking marks
 the certificate, deleting removes the key.
 
 ### `ca verify [cert-path]`
 
-`--crl` (default **`true`**) checks against the CRL; `--expiry` (default
-**`true`**) checks expiration. Both default on — pass `--crl=false` to skip.
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--crl` | bool | `true` | Check the certificate against the CRL |
+| `--expiry` | bool | `true` | Report expiry as a check of its own |
+
+The chain to this CA is always checked, and an expired certificate fails that
+check even with `--expiry=false`.
+
+The command exits 0 when the check ran, also for an invalid certificate. A
+script reads the result from `--output json`.
+
+```bash
+platformctl ca verify ./web-01.pem
+platformctl ca verify ./web-01.pem --crl=false
+```
 
 ### `ca list`
 
@@ -172,42 +212,66 @@ the certificate, deleting removes the key.
 | `--status` | | string | `all` | `valid`, `revoked`, `expired`, `all` |
 | `--issuer` | | string | | Filter by issuer common name |
 | `--page` | `-p` | uint32 | `1` | Page number |
-| `--page-size` | `-s` | uint32 | `50` | Certificates per page |
+| `--page-size` | `-s` | uint32 | `50` | Certificates returned, at most 1000 |
+
+**Only `--page-size` has an effect.** platformd ignores `--status`, `--issuer`
+and `--page` and answers with the root, the intermediate and the stored
+certificates up to the page size. The status shown comes from the validity
+dates alone; use `ca crl --entries` or `ca verify` to learn whether a
+certificate is revoked.
 
 ### `ca bundle`
 
-`--output` / `-o` file path; `--intermediates` (default **`true`**).
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--output` | `-o` | string | | Write the PEM bundle to this file instead of stdout |
+| `--intermediates` | | bool | `true` | Include the intermediate certificates |
+
+`--output` here is a file path and hides the global format flag, so no flag
+selects JSON or YAML. With a file, the command prints the path and the number of
+certificates.
 
 ### `ca crl`
 
-Prints the CRL. `--entries` (default `false`) adds each revoked certificate.
-
-`ca crl export` writes the CRL in **DER** to `--output`, which is **required**.
-It takes no other flag.
+| Command | Flag | Type | Default | Meaning |
+|---|---|---|---|---|
+| `ca crl` | `--entries` | bool | `false` | List each revoked certificate |
+| `ca crl export` | `--output` | string | **required** | File the CRL is written to, in DER |
 
 ### `ca install-ca-certificates` / `ca uninstall-ca-certificates`
 
-`--include-intermediates` (bool, default `true`) adds the intermediate
-certificates to the root.
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--include-intermediates` | bool | `true` | Handle the intermediate certificates as well as the root |
 
-Both verbs are daemon RPCs (`CAService/InstallCACertificates`,
-`CAService/UninstallCACertificates`, permission `trust:write`), so they would
-change the trust store of the host platformd runs on, not the caller's. **No
-platformd CA service implements either RPC today**
-(`pkg/api/daemon/ca_grpc_service.go:56`, `pkg/api/grpc/ca_service.go:127`), so
-both fail. To trust the CA on the local host, write the bundle yourself:
+Both verbs need the `trust:write` permission and act on **the host platformd
+runs on**, not the caller's.
+
+Install writes the root to
+`/usr/local/share/ca-certificates/trusted-platform-ca.crt` and each
+intermediate to a file beside it (`trusted-platform-ca-intermediate-1.crt`).
+Running it again changes nothing. It does not refresh the host's trust bundle,
+so run `update-ca-certificates` on that host afterwards.
+
+Uninstall removes only files this CA wrote, and reports when there is nothing to
+remove. With `--include-intermediates=false` it leaves the intermediate files in
+place.
+
+To trust the CA on another host, write the bundle there yourself:
 
 ```bash
 platformctl ca bundle | sudo tee /usr/local/share/ca-certificates/platform.crt
 sudo update-ca-certificates
 ```
 
+### Examples
+
 ```bash
 platformctl ca info
 platformctl ca issue web-01.example.com pkcs8 RSA-2048 --valid-days 90 \
     --sans-dns web-01.example.com,web.example.com --ext-key-usage serverAuth
-platformctl ca list --status valid
-platformctl ca revoke 0A1B2C3D --reason superseded
+platformctl ca list --page-size 200
+platformctl ca revoke 0a1b2c3d
 platformctl ca bundle --output ./ca-bundle.pem
 platformctl ca crl --entries
 platformctl ca crl export --output ./ca.crl
@@ -249,7 +313,7 @@ The refusal reads `acme <verb>: platformd has no ACME call for RFC 8555 <section
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--directory` | string | a local `.../api/v1/acme/directory` URL | ACME server directory URL |
+| `--directory` | string | `https://localhost:8443/api/v1/acme/directory` | ACME server directory URL |
 | `--ca-cert` | string | `ca-bundle.pem` | ACME server root certificate |
 | `--email` | string | | Account email |
 | `--authz` | string | `dns` | `dns`, `ip`, `permanent-identifier` |
@@ -263,7 +327,8 @@ The refusal reads `acme <verb>: platformd has no ACME call for RFC 8555 <section
 a device prove what it is rather than proving control of a name. `--authz
 permanent-identifier` is the authorization type that pairs with them.
 The stack's ACME server offers `enroll-01`, not `device-01`; the flag accepts
-the latter and rejects the former (`pkg/cli/commands/acme/renew.go:141`).
+the latter and rejects the former. It does not offer `device-attest-01` yet
+either ([acme.md](acme.md)).
 
 **The `--directory` default points at a local development address.** In any real
 deployment, pass the platform's ACME directory URL explicitly.
@@ -286,14 +351,28 @@ platformctl acme rotate-key
 
 | Capability | Reach it with |
 |---|---|
-| Get the bootstrap bundle / root / intermediate directly | REST `/api/v1/ca/bootstrap`, `/ca/root`, `/ca/intermediate` |
-| Renew or verify over REST | `POST /api/v1/ca/certificates/{serial}/renew`, `POST /api/v1/ca/certificates/verify` (`pkg/api/rest/ca_handlers.go:512`, `:519`) |
+| Get the bootstrap bundle, or the root or intermediate summary | REST `/api/v1/ca/bootstrap`, `/api/v1/ca/root`, `/api/v1/ca/intermediate` |
+| Record a revocation reason in the CRL | REST `DELETE /api/v1/ca/certificates/{serial}` |
 
 ---
 
-## 5. Parity gap
+## Errors
 
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository**, so the requirement is
-unmet repo-wide. Raised as an owner question in the migration report.
+Certificate Authority operations. The commands talk to `platformd` over the
+selected transport (`unix`, `grpc`, `rest`, `quic`, `mcp` or `embedded`). See
+[daemon/cli.md](../daemon/cli.md) §2 for the global flags and how to select a
+transport, and [ca/cli.md](cli.md) for the CA rules behind each verb.
+
+### Errors
+
+The typed errors are in `pkg/cli/commands/ca/errors.go`. Of note for
+`ca bundle`:
+
+| Type | Meaning |
+|------|---------|
+| `ErrDaemonConnectionRequired` | The CLI could not connect to `platformd`. Check `--server` or `--context` and that the daemon is running. |
+| `ErrCANotInitialized` | The connection offers no CA service. |
+| `ErrCABundleFailed` | The bundle could not be retrieved or written. The reason is in the message. |
+| `ErrBundleEmpty` | The CA returned an empty bundle. |
+
+---

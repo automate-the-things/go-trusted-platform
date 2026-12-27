@@ -298,6 +298,36 @@ func TestDNSTransportParity_EveryTransportReachesTheSameBackend(t *testing.T) {
 	}
 }
 
+// TestDNSTransportParity_CreateExistingZoneIsRefused: a second create of a
+// stored zone is refused on every transport with already-exists, and the
+// stored zone keeps its TTL and its record.
+func TestDNSTransportParity_CreateExistingZoneIsRefused(t *testing.T) {
+	ctx := context.Background()
+	backend := newDNSParityBackend(t)
+	f := newDNSParityFixture(t, backend)
+	seedParityZone(t, NewDNSServiceServer(backend, testLogger()))
+
+	for _, tr := range f.transports(true) {
+		t.Run(tr.name, func(t *testing.T) {
+			client := tr.zoneClient(t)
+			for _, name := range []string{parityZone, strings.TrimSuffix(parityZone, ".")} {
+				_, err := client.CreateZone(ctx, &platformv1.CreateZoneRequest{Name: name, Ttl: 60})
+				require.Error(t, err, "a second create of %s over %s", name, tr.name)
+				if tr.tools != nil {
+					assert.Contains(t, err.Error(), "already exists", "%s: %v", tr.name, err)
+				} else {
+					assert.Equal(t, codes.AlreadyExists, status.Code(err), "%s: %v", tr.name, err)
+				}
+			}
+
+			stored, err := backend.Zone(ctx, parityZone)
+			require.NoError(t, err)
+			assert.Equal(t, uint32(3600), stored.TTL, "the refused create over %s changed the zone", tr.name)
+			assert.Len(t, stored.RecordSet.ARecords, 1, "the refused create over %s lost the record", tr.name)
+		})
+	}
+}
+
 // TestDNSTransportParity_NoBackendAnswersNotConfigured: on a node without a
 // DNS backend every transport answers Unavailable, and the transports that
 // carry status details name the not-configured service. Before #704 gRPC and

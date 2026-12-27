@@ -13,7 +13,7 @@ OpenFlow on one OVS bridge forwards it. Four pieces divide the work:
 | EVPN manager | `pkg/sdn/bgp` (`EVPNManager`) | Type-2/3/5 routes: origination, import, MAC Mobility. See [BGP EVPN](../../bgp/engineering.md#7-evpn) |
 | VTEP manager | `pkg/sdn/vxlan` (`VTEPManager`) | the one flow-based VXLAN port on the bridge |
 | Overlay mode handler | `pkg/sdn/gateway/modes` (`OverlayModeHandler`) | the data plane: every overlay flow, built from EVPN routes. See [the overlay handler](../../gateway/engineering.md#the-overlay-handler-overlaymodehandler) |
-| Overlay controller | `pkg/sdn/overlay` (`Controller`) | platformd's API-facing registry of VNIs and the local VTEP; joins a VNI's EVI to originate its Type-3 route |
+| Overlay controller | `pkg/sdn/overlay` (`Controller`) | platformd's API-facing registry of VNIs and the local VTEP |
 
 ```
               BGP EVPN (Type-2 / 3 / 5)
@@ -108,9 +108,8 @@ ARP suppression and symmetric IRB are specified in
   The predecessor's punts are answered by the new controller and lapse at
   their hard timeout. Once the BGP graceful-restart time has passed, or at
   once on a VTEP revocation, every older generation is deleted by its exact
-  cookie, which takes whatever no peer re-advertised, and so are the flows
-  of the release before generations, under their exact cookie
-  `0xF1BE000000000005`. Other owners' flows
+  cookie, which takes whatever no peer re-advertised, and so are flows
+  under the generation-less cookie `0xF1BE000000000005`. Other owners' flows
   are never touched (the details are in
   [docs/gateway/engineering.md](../../gateway/engineering.md), "The process
   model");
@@ -119,14 +118,21 @@ ARP suppression and symmetric IRB are specified in
 ## Overlay Controller
 
 `overlay.Controller` is the overlay surface of the multi-protocol API
-(see [api-reference.md](api-reference.md)). It keeps VNIs, VTEPs, tunnel
+(see [Operations and data types](api.md#operations-and-data-types)). It keeps VNIs, VTEPs, tunnel
 records and remote MACs in an in-memory `overlay.StateManager`, expires
-learned remote MACs after `MACExpiration`, and reports health from its
-OVS and OpenFlow clients and the VTEP manager. With `EnableEVPN`, adding
-a VNI with `AdvertiseIMET` joins its EVI (`EVPNManager.JoinVNI`), which
-originates the Type-3 route, and removing it leaves the EVI. VNI numbers
-follow the reference network plan: overlay network n of environment E is
-VNI E·100000+n (`netplan.VNI`).
+learned remote MACs after `MACExpiration`, and checks the OVS and OpenFlow
+clients and the VTEP manager it was given on every `HealthCheckInterval`,
+logging a warning for one that is down. VNI numbers follow the reference
+network plan: overlay network n of environment E is VNI E·100000+n
+(`netplan.VNI`), and an explicit VNI outside E's block is refused with
+`overlay.ErrVNIOutsideEnvironment`.
+
+Given an EVPN manager (`overlay.WithEVPNManager`) and `EnableEVPN`, adding a
+VNI with `AdvertiseIMET` joins its EVI (`EVPNManager.JoinVNI`), which
+originates the Type-3 route, and removing it leaves the EVI. platformd builds
+its controller with none of these clients or managers
+(`pkg/api/daemon/overlay_controller.go`), so a VNI created through the API
+originates no route.
 
 The controller programs no flows and creates no ports; its records are
 bookkeeping for the API. The data plane is the overlay mode handler's.
@@ -226,11 +232,8 @@ Every VTEP of an overlay must therefore carry a tunnel certificate under
 the same anchor root.
 
 The tunnel certificate is still supplied by the operator as a file: it is
-not issued from the node's enrolled identity (IDevID/LDevID). Issuing it
-needs a signer over the IKE key, which lives in the go-xkms PKCS#11
-module that charon loads, and quicbaas `sdk/go/xkms` v0.12.0-alpha
-re-exports no PKCS#11 backend or signer for it. Until the SDK does, the
-anchor check is what keeps an off-platform certificate out (#709).
+not issued from the node's enrolled identity (IDevID/LDevID). The anchor
+check above is what refuses a certificate from another CA.
 
 | Step | VICI command | Body |
 |------|--------------|------|

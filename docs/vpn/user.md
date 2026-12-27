@@ -1,16 +1,12 @@
 # Remote-Access VPN — User Guide
 
-> **Status: REFERENCE** · Last verified: 2026-10-26
-> How an operator and a machine use the remote-access VPN. Partial today: operators can manage enrolment, posture policies and session status today, from the CLI (#584 PR 3) and the web console (#584 PR 4); the client verbs, both tunnels and the gateway's admission listener exist, but a machine cannot connect yet.
-> "Operator tasks" below works now, and so does `platformctl vpn posture`.
-> `platformctl vpn connect` (with `--foreground` to keep the lease renewed),
-> `renew`, `lease` and `disconnect` exist, present the machine's TPM identity,
-> sign with your FIDO2 security key (`--factor fido2`) and bring the WireGuard
-> or MASQUE tunnel up; a PIV smart card cannot be used yet. The gateway end it
-> connects to, the admission listener, exists (#557), but `gatewayd` does not
-> open it on a deployed gateway yet: the gateway cannot yet check a security
-> key or smart card. Until both land the interim administrative VPN on the site
-> firewall remains the way in.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How an operator and a machine use the remote-access VPN.
+> "Operator tasks" below works, and so does `platformctl vpn posture`. A machine
+> cannot connect to a deployed gateway: the gateway service does not open the
+> listener that `connect`, `renew` and `disconnect` call, and cannot check a
+> security key or smart card. The client signs with a FIDO2 security key; it
+> cannot use a PIV smart card.
 > Feature folder: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · user (this file).
 
@@ -20,7 +16,7 @@ A remote-access VPN that lets a machine in only when the machine can prove what
 it is (its TPM identity), what state it booted into (a fresh attestation
 against the measurements the platform enrolled), that it meets the posture
 policy (Secure Boot on, disk encrypted, integrity measurement running), and
-that the person at the keyboard is present (a security key or smart card).
+that the person at the keyboard is present (a security key).
 Access is a **lease** that expires unless the machine keeps proving all of
 that; a lost laptop's lease dies on its own.
 
@@ -39,20 +35,20 @@ Bringing a tunnel up needs root.
 
 - Your machine is an enrolled platform device with a TPM 2.0 and an issued
   device identity (`platformctl device …`).
-- You have a FIDO2 security key or a PIV smart card enrolled as a factor
-  (`platformctl fido2 …` or `platformctl piv …`). A one-time-password app is
-  not supported.
+- You have a FIDO2 security key with a credential registered under the relying
+  party you pass as `--fido2-rp-id`, when the gateway requires a person factor.
+  It does by default. A PIV smart card or a one-time-password app cannot be used.
 - Secure Boot is on, the root disk is encrypted, and the platform's integrity
   measurement is enabled — or your tenant's posture policy says otherwise.
-- The gateway's remote-access service is enabled by an operator and an address
-  pool is assigned to your tenant.
+- The gateway's remote-access service is enabled by an operator and has an
+  address pool.
 - An operator has enrolled your device as a VPN peer of your tenant
   (`platformctl vpn peer enrol`).
 
 ## First connection
 
 ```sh
-platformctl vpn connect --gateway gw.letstrust.com:4433 --tenant acme --device-id laptop-1 --factor fido2 --fido2-rp-id auth.letstrust.com
+platformctl vpn connect --gateway gw.example.com:4433 --tenant acme --device-id laptop-1 --factor fido2 --fido2-rp-id auth.example.com
 ```
 
 `--gateway` is the gateway's admission listener (`management_vpn.listener`,
@@ -62,9 +58,10 @@ it. `--tenant` and `--device-id` are the tenant and id your device was
 enrolled under (`platformctl vpn peer enrol <device-id> --tenant <t>`); both
 are required.
 
-You will be asked to touch the key (or enter the card PIN). On success the
+You will be asked to touch the key. On success the
 command prints the lease: your address, the zones you may reach and when the
-lease expires. Add `--ca-file <pem>` when the gateway's certificate does not
+lease expires. When the machine's TPM does not hold the device certificate, export it
+and add `--idevid-cert <pem>` ([cli.md](cli.md)). Add `--ca-file <pem>` when the gateway's certificate does not
 chain to the machine's system roots.
 
 The exit code tells a script what happened: 0 connected, 4 refused (the
@@ -81,8 +78,8 @@ renews it by hand.
 
 ## Operator tasks
 
-These work today, over any transport `platformctl` is configured for. Each needs
-the scope listed in [cli.md](cli.md).
+These work over any transport `platformctl` is configured for. Each needs the
+scope listed in [cli.md](cli.md).
 
 The web console's **Networking → VPN** page does the same without the CLI: it
 shows each gateway's status and live sessions (with any refused peer or
@@ -110,9 +107,13 @@ dialog open with the reason in a toast.
 - **Change what is required**: write a Rego module in package `vpn.posture`
   and store it with
   `platformctl vpn posture-policy set <name> --tenant <t> --file <module.rego>`.
+  A gateway applies the policy only when `<name>` is its configured
+  `management_vpn.posture-policy`, `vpn_posture` by default; your tenant has the
+  gateway's default policy otherwise.
   A module that does not compile is refused at once; `status` lists a tenant
   whose policy a gateway could not load.
-- **Review policies**: `platformctl vpn posture-policy list|get|delete`.
+- **Review policies**: `platformctl vpn posture-policy list|get|delete`,
+  each with `--tenant <t>`.
 
 ## Client tasks
 
@@ -136,17 +137,17 @@ dialog open with the reason in a toast.
 |---|---|---|
 | `refused: untrusted issuer`, or the TLS handshake fails | Your device certificate is missing, expired, or does not chain to the platform's anchors | Re-enroll the device; check the gateway's trust bundle |
 | `refused: attestation failed` | Your boot measurements no longer match the enrolled ones | A firmware or kernel update changed them; an operator refreshes the device's baseline after confirming the change is legitimate |
-| `refused: posture violation: secure_boot` (or `fde`, `ima`) | The named rule failed | Fix the setting on the machine; `platformctl vpn posture` shows the current facts |
+| `refused: posture violation: secure-boot-enabled` (or `fde-root-encrypted`, `ima-enabled`, …) | The named rule failed | Fix the setting on the machine; `platformctl vpn posture` shows the current facts |
 | `this host has no TPM device identity for the VPN client: <reason>` | The machine's TPM could not be opened or holds no IDevID; the reason says which | Check `/etc/trusted-platform/config.yaml` has a `tpm` section with `idevid`; when the reason asks for `--idevid-cert`, export the certificate with `platformctl tpm idevid certificate -o json` and pass it |
 | `not connected` (exit 6) | `lease`, `renew` or `disconnect` found no lease on this machine | `platformctl vpn connect` |
 | `refused: renewal not open` | `renew` ran before the lease's renewal time (`platformctl vpn lease` shows it); the lease is kept | Wait for the renewal time, or run `connect --foreground` |
 | `lease … expired before it could be renewed` | `connect --foreground` could not renew before the lease expired, usually because the gateway was unreachable; the tunnel is down | Check the network path to the gateway and connect again |
 | `refused: person factor required/invalid` | No key touch, wrong key, or a factor not enrolled for you | Enroll or use the right factor |
 | `unavailable: posture policy` | The tenant's policy could not be loaded — this is a refusal, not a bypass | Operator: fix or restore the policy |
-| `unavailable: pool exhausted` | No free addresses in the tenant pool | Operator: grow the pool or revoke stale leases |
+| `unavailable: pool exhausted` | No free addresses in the gateway's pool | Operator: grow the pool or revoke stale leases |
 | `refused: peer not enrolled` | The device passed identity checks but no operator enrolled it for the tenant | Operator: `platformctl vpn peer enrol` |
 | Every `platformctl vpn` operator verb says the service is unavailable | This node runs no VPN control plane; it refuses every call rather than answering with empty lists | Point the CLI at the control-plane node |
-| Connected, but a service is unreachable | The zone is not in your lease | Ask for the zone (`--zones`) if your role allows it; otherwise it is by design |
+| Connected, but a service is unreachable | The zone is not in your lease | Ask for the zone with `--zones`; an operator adds it to your enrolment if it is missing there |
 | `data plane wireguard not available` | FIPS build | Use `--data-plane masque --foreground` |
 | `data plane masque not available` | The gateway offers only MASQUE and `connect` ran without `--foreground` | Add `--foreground` |
 | `the masque data plane lives only as long as the command: add --foreground` | `--data-plane masque` without `--foreground` | Add `--foreground` |
@@ -155,5 +156,4 @@ dialog open with the reason in a toast.
 ## What it does not do
 
 It is not a site-to-site tunnel between gateways, it does not decide what you
-may do once inside (roles and the zone matrix do), and it does not replace the
-interim VPN until the operators have run both side by side and cut over.
+may do once inside: roles and the zone matrix do.

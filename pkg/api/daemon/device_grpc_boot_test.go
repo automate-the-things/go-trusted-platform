@@ -219,7 +219,7 @@ func TestDeviceGRPC_BootDelivery_IdentityIsTheClientCertificates(t *testing.T) {
 		CABundle:    "ca",
 		Profile: restdevice.ProfileResponse{
 			SerialNumber:        "SN-42",
-			AdmittedNetwork:     restdevice.NetworkConfig{VLAN: 20, StaticIP: "10.0.0.2/24", Gateway: "10.0.0.1", DNS: []string{"10.0.0.1"}},
+			AdmittedNetwork:     restdevice.NetworkConfig{VLAN: 20, StaticIP: "198.18.0.2/24", Gateway: "198.18.0.1", DNS: []string{"198.18.0.1"}},
 			ProvisioningNetwork: &restdevice.NetworkConfig{VLAN: 10, UseDHCP: true},
 			ACLs:                []restdevice.ACLConfig{{Name: "acl-0", Priority: 5, Match: map[string]string{"protocol": "tcp"}, Action: "allow"}},
 			RateLimit:           &restdevice.RateLimitConfig{IngressMbps: 100, EgressMbps: 50},
@@ -245,7 +245,7 @@ func TestDeviceGRPC_BootDelivery_IdentityIsTheClientCertificates(t *testing.T) {
 	assert.True(t, resp.GetPcrBaselineCaptured())
 	profile := resp.GetProfile()
 	assert.Equal(t, uint32(20), profile.GetAdmittedNetwork().GetVlan())
-	assert.Equal(t, "10.0.0.2/24", profile.GetAdmittedNetwork().GetStaticIp())
+	assert.Equal(t, "198.18.0.2/24", profile.GetAdmittedNetwork().GetStaticIp())
 	assert.True(t, profile.GetProvisioningNetwork().GetUseDhcp())
 	require.Len(t, profile.GetAcls(), 1)
 	assert.Equal(t, "tcp", profile.GetAcls()[0].GetMatch()["protocol"])

@@ -457,7 +457,7 @@ func TestAssess_EmptyBuiltinListsYieldNothing(t *testing.T) {
 // generic v1 List still names its own (#3400).
 func TestReadStream_TypedListMembersTakeTheListIdentity(t *testing.T) {
 	objs, err := ReadStream("l.yaml", strings.NewReader(
-		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems:\n- metadata: {name: cidr}\n  spec: {cidrs: [10.0.0.0/16]}\n"+
+		"apiVersion: networking.k8s.io/v1\nkind: ServiceCIDRList\nitems:\n- metadata: {name: cidr}\n  spec: {cidrs: [198.18.0.0/16]}\n"+
 			"---\napiVersion: apps/v1\nkind: DeploymentList\nitems:\n- metadata: {name: web, namespace: shop}\n"+
 			"---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: widgets.example.com}\n"+
 			"spec: {group: example.com, names: {kind: Widget, listKind: WidgetCollection}, versions: [{name: v1}]}\n"+

@@ -578,7 +578,7 @@ func testBGPAnnounceWithdraw(t *testing.T, ctx context.Context, adapter OverlayC
 
 	announced, err := adapter.BGPAnnounce(ctx, BGPAnnounceOptions{
 		Prefix:  testPrefix,
-		NextHop: "10.0.0.1",
+		NextHop: "198.51.100.1",
 	})
 	requireNotConfiguredOnPlatformd(t, "BGPAnnounce", announced, err)
 
@@ -592,7 +592,7 @@ func testBGPAnnounceInvalidPrefix(t *testing.T, ctx context.Context, adapter Ove
 	// invalid, never as "not configured".
 	result, err := adapter.BGPAnnounce(ctx, BGPAnnounceOptions{
 		Prefix:  "invalid-prefix",
-		NextHop: "10.0.0.1",
+		NextHop: "198.51.100.1",
 	})
 	if err == nil {
 		t.Fatalf("BGPAnnounce with an invalid prefix succeeded: %+v", result)
@@ -844,7 +844,7 @@ func testIPAMAllocateFromNonExistentPool(t *testing.T, ctx context.Context, adap
 }
 
 func testIPAMReleaseNonExistent(t *testing.T, ctx context.Context, adapter OverlayCommands) {
-	_, err := adapter.IPAMRelease(ctx, "192.168.255.255")
+	_, err := adapter.IPAMRelease(ctx, "203.0.113.255")
 	if err == nil {
 		t.Log("Warning: IPAMRelease for non-existent IP did not return error")
 	}
@@ -1130,7 +1130,7 @@ var testPoolSeq atomic.Uint32
 // exists" (#730).
 func nextTestPoolCIDR() netip.Prefix {
 	n := testPoolSeq.Add(1)
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 200, byte(n), 0}), 24)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, byte(n), 0}), 24)
 }
 
 // generateUniquePoolName generates a unique pool name for testing.

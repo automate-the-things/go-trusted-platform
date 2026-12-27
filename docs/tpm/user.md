@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Working with a node's real TPM, in the order you do it. Internals are in
 > [engineering.md](engineering.md); the transport matrix is in [api.md](api.md).
 
@@ -23,6 +23,111 @@ The TPM commands themselves are not implemented by the platform. It drives a
 TPM through the trusted-computing stack, exposes it on six transports, and
 guarantees one thing above all: **you get the TPM you asked for, or the node
 refuses to start.**
+
+---
+
+## Capabilities and default keys
+
+The Trusted Platform Module (TPM) 2.0 integration provides hardware-backed security
+operations including key management, attestation, sealing/unsealing, and cryptographic
+operations for the go-trusted-platform.
+
+```
+┌───────────────────────────────────────────────────────────────────┐
+│                        Trusted Platform                           │
+│                                                                   │
+│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐ │
+│  │   Certificate    │  │    Attestation   │  │     Sealing      │ │
+│  │    Authority     │  │      Service     │  │     Service      │ │
+│  └────────┬─────────┘  └────────┬─────────┘  └────────┬─────────┘ │
+│           │                     │                     │           │
+│           └─────────────────────┼─────────────────────┘           │
+│                                 │                                 │
+│                    ┌────────────┴────────────┐                    │
+│                    │      TPM Interface      │                    │
+│                    │  (go-xkms TPM2 pkg)     │                    │
+│                    └────────────┬────────────┘                    │
+│                                 │                                 │
+└───────────────────────────────────────────────────────────────────┘
+                                  │
+                    ┌─────────────┴─────────────┐
+                    │    TPM 2.0 Hardware       │
+                    │    or Software TPM        │
+                    └───────────────────────────┘
+```
+
+### TPM Capabilities
+
+| Capability               | Description                                      |
+|--------------------------|--------------------------------------------------|
+| Key Generation           | RSA and ECDSA key generation in hardware         |
+| Key Storage              | Secure persistent storage in TPM NVRAM           |
+| Attestation              | Quote generation and verification                |
+| Sealing/Unsealing        | Data protection bound to PCR state               |
+| Random Number Generation | Hardware-based cryptographic RNG                 |
+| PCR Operations           | Read, extend, and policy-based access            |
+| NVRAM Storage            | Define, read, write secure storage areas         |
+| FIPS Mode                | Reports whether the TPM runs in FIPS mode        |
+
+### Platform Integration
+
+The TPM integrates with the following platform components:
+
+| Component             | TPM Usage                                        |
+|-----------------------|--------------------------------------------------|
+| Certificate Authority | EK/AK certificates, IDevID issuance              |
+| Key Management        | Hardware-backed key storage and operations       |
+| LUKS Encryption       | Disk encryption key sealing                      |
+| Secure Boot           | PCR-based boot measurement verification          |
+| Network Access        | 802.1X device authentication via IDevID          |
+| ACME Server           | enroll-01 challenge attestation                  |
+
+### Key Hierarchy
+
+The keys sit in two TPM hierarchies. The handles are the shipped defaults.
+
+```
+Endorsement hierarchy
+  EK            0x81010001   Endorsement Key
+  IAK           0x81010002   Initial Attestation Key
+  IDevID        0x81020000   Initial Device ID
+
+Owner hierarchy
+  SSRK          0x81000001   Shared Storage Root Key
+  Platform SRK  0x81000002   Parent of the platform's application keys
+```
+
+### Supported Algorithms
+
+| Algorithm    | Key Sizes/Curves | Use Cases                       |
+|--------------|------------------|---------------------------------|
+| RSA          | 2048, 3072       | EK, SRK, signing, encryption    |
+| ECDSA        | P-256, P-384     | EK, AK, signing                 |
+| AES          | 128, 256         | Symmetric encryption            |
+| SHA          | 256, 384, 512    | PCR banks, hashing              |
+
+### Standards and references
+
+- [TCG TPM 2.0 Library Specification](https://trustedcomputinggroup.org/resource/tpm-library-specification/)
+- [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
+- [TCG EK Credential Profile](https://trustedcomputinggroup.org/wp-content/uploads/TCG_IWG_EKCredentialProfile_v2p3_r2_pub.pdf)
+- [TCG OID Registry](https://trustedcomputinggroup.org/wp-content/uploads/TCG-OID-Registry-Version-1.00-Revision-0.74_10July24.pdf)
+- [TCG FIPS 140-3 Guidance for TPM 2.0](https://trustedcomputinggroup.org/wp-content/uploads/TCG-FIPS-140-3-Guidance-for-TPM-2.0-Version-1.0-Revision-1_14Feb24.pdf)
+- [TCG CPU-TPM Bus Protection Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG_-CPU_-TPM_Bus_Protection_Guidance_Active_Attack_Mitigations-V1-R30_PUB-1.pdf)
+- [NIST SP 800-57 Key Management Recommendations](https://nvlpubs.nist.gov/nistpubs/specialpublications/nist.sp.800-57pt1r5.pdf)
+- [Linux TPM PCR Registry (UAPI Group)](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/)
+- [OPC UA Device Onboarding](https://reference.opcfoundation.org/Onboarding/v105/docs/5.1)
+- [ACME Device Attestation Draft](https://datatracker.ietf.org/doc/html/draft-acme-device-attest-03)
+- [TPM 2.0 Software Stack Remote Attestation](https://tpm2-software.github.io/tpm2-tss/getting-started/2019/12/18/Remote-Attestation.html)
+- [Remote Attestation with tpm2-tools](https://tpm2-software.github.io/2020/06/12/Remote-Attestation-With-tpm2-tools.html)
+- [Disk Encryption with TPM](https://tpm2-software.github.io/2020/04/13/Disk-Encryption.html)
+- [TPM Remote Attestation with go-tpm and gRPC](https://github.com/salrashid123/go_tpm_remote_attestation)
+- [TPM-based TLS using Attested Keys](https://github.com/salrashid123/tls_ak)
+- [TPM Key Concepts](https://ericchiang.github.io/post/tpm-keys/)
+- [LUKS TPM2 Integration](https://github.com/salrashid123/tpm2/blob/master/luks/README.md)
+- [Vulnerabilities in TPM 2.0 Reference Implementation (Quarkslab)](https://blog.quarkslab.com/vulnerabilities-in-the-tpm-20-reference-implementation-code.html)
+- [TPM 2.0 Session and Authorization (Springer)](https://link.springer.com/chapter/10.1007/978-1-4302-6584-9_13)
 
 ---
 
@@ -78,7 +183,6 @@ The `tpm:` block in the platform config:
 tpm:
   device: /dev/tpmrm0        # or "auto", or /path/to/swtpm.sock
   simulator: false
-  entropy: false
   hash: SHA-256
   ek:
     handle: 0x81010001
@@ -88,7 +192,7 @@ tpm:
     handle: 0x81010002
   idevid:
     handle: 0x81020000
-    cert-handle: 0x01C90000   # currently IGNORED — see the note below
+    cert-handle: 0x01C90000   # ignored — see the note below
     model: control-plane
     serial: node-01
   platform-pcr: 23
@@ -101,16 +205,12 @@ tpm:
 
 Five things people get wrong here:
 
-**`cert-handle` is currently ignored for both identities.** `idevid.cert-handle`
+**`cert-handle` is ignored for both identities.** `idevid.cert-handle`
 and `iak.cert-handle` are cleared at startup, and the IAK and IDevID
 certificates are kept in the platform certificate store instead of TPM NVRAM.
-This is a temporary measure: go-xkms authorizes the NV write on the owner
-hierarchy with an empty password, so once platformd has taken ownership of the
-TPM the write fails with `TPM_RC_BAD_AUTH` and the daemon will not start
-(tracked as #81). The EK certificate is not affected: it goes to TPM NVRAM at
-`ek.cert-handle` when it fits, and to the certificate store when it does not. You will see a
-warning naming the ignored handle at boot. Setting the field does no harm — it
-simply has no effect for now.
+A warning at boot names the ignored handle. Setting the field does no harm; it
+has no effect. The EK certificate is different: it goes to TPM NVRAM at
+`ek.cert-handle` when it fits, and to the certificate store when it does not.
 
 **`simulator: true` beats `device:` entirely.** The device path is ignored.
 
@@ -120,7 +220,7 @@ the device explicitly on anything you care about.
 
 **`ssrk.handle` and `platform-srk.srk-handle` are two different keys.** The
 Shared SRK (`0x81000001` by default) and the PlatformSRK (`0x81000002`) are not
-interchangeable, and older documentation confused them.
+interchangeable.
 
 **Never put PCR 10 in `golden-pcrs`.** PCR 10 is IMA and changes on every boot.
 Include it and every TPM-sealed secret becomes unreachable after the next
@@ -135,12 +235,8 @@ platformctl tpm provision
 ```
 
 That creates the Endorsement Key, the Storage Root Key and the Attestation Key
-— all three `--create-*` flags default to **true**. To create only some of
-them, turn the others off explicitly:
-
-```bash
-platformctl tpm provision --create-ek --create-srk=false --create-ak=false
-```
+together. Pass `--owner-password` if the TPM has one. The `--create-*` flags are
+accepted but have no effect: all three keys are always created.
 
 Then check what you got:
 
@@ -151,8 +247,7 @@ platformctl tpm ek certificate > ek.pem
 ```
 
 `ek certificate` always prints PEM. It converts before printing because raw DER
-contains control bytes that will corrupt a terminal — this happened on a live
-serial console once, which is why the conversion is not optional.
+contains control bytes that will corrupt a terminal.
 
 ---
 
@@ -160,23 +255,28 @@ serial console once, which is why the conversion is not optional.
 
 An IDevID is the device's **birth** identity — permanent, TPM-resident,
 certified once. An IAK is the attestation key that signs quotes. An LDevID is a
-locally significant **operational** identity layered on top of a proven IDevID.
+locally significant **operational** identity layered on top of the IDevID.
 
 The order is: generate the key, produce a CSR, get it signed, install the
 certificate.
 
 ```bash
-platformctl tpm idevid generate --algorithm ECDSA-P256
-platformctl tpm idevid csr --common-name node-01.example.com \
-    --organization "Example Inc" --country US
-# ... have the CA sign it ...
+platformctl tpm idevid generate
+platformctl tpm idevid csr
+# ... have the CA issue the certificate ...
 platformctl tpm idevid install --cert-file ./node-01-idevid.pem
 platformctl tpm idevid certificate
 
 platformctl tpm iak generate
-platformctl tpm iak csr --common-name node-01.example.com
+platformctl tpm iak csr
 platformctl tpm iak install --cert-file ./node-01-iak.pem
 ```
+
+The key type and the device's name come from the `tpm.idevid` and `tpm.iak`
+configuration. The `--algorithm`, `--overwrite` and subject flags of `generate`
+and `csr` have no effect. The CSR is a binary TCG structure, not a PEM file.
+The platform normally creates the IAK when it starts; `iak generate` then
+answers that the IAK already exists.
 
 Once the IDevID certificate is installed and valid, you can issue an LDevID:
 
@@ -187,19 +287,14 @@ platformctl tpm idevid ldevid create \
     --out ./node-01-ldevid.pem
 ```
 
-**`tpm idevid delete` and `tpm iak delete` are refused** until the owner rules
-on eviction. The key is TPM-resident and is not evicted; the daemon refuses on
-every transport with `FailedPrecondition`, nothing is changed, and the command
-exits `1` with "… key delete refused". No transport reports a key as deleted
-while it stays in the TPM (#304).
-
 That writes the certificate to `./node-01-ldevid.pem` and the CSR to
-`./node-01-ldevid.pem.csr`. **Issuance is refused without a proven, currently
-valid IDevID certificate** — that is the whole point of layering it.
+`./node-01-ldevid.pem.csr`. **Issuance is refused without a currently
+valid IDevID certificate.**
 
-`--overwrite` on `idevid generate` / `iak generate` is required to replace an
-existing key; without it you get "already exists; use --overwrite to replace".
-Replacing an IDevID replaces the device's identity. There is no undo.
+**`tpm idevid delete` and `tpm iak delete` are refused.** The key is
+TPM-resident and is not evicted; the daemon refuses on every transport with
+`FailedPrecondition`, nothing is changed, and the command exits `1` with
+"… key delete refused".
 
 ---
 
@@ -227,7 +322,7 @@ terminal scrollback or a CI log.
 shell with history will record them. Pass them from the environment.
 
 PCR binding is `--pcrs` (with `--pcr-bank`); there is no separate policy
-switch. `--policy` was accepted and ignored until #681 removed it.
+switch.
 
 ---
 
@@ -241,10 +336,10 @@ platformctl tpm nvram read   --index 0x01000001 --hex
 platformctl tpm nvram delete --index 0x01000001
 ```
 
-Index ranges: `0x01000000`–`0x01FFFFFF` owner-defined,
-`0x01400000`–`0x017FFFFF` platform, `0x01800000`–`0x01BFFFFF` endorsement,
-`0x01C00000`–`0x01FFFFFF` TCG-defined. Stay in the owner-defined range unless
-you know why you are not.
+An index must be in `0x01000000`–`0x01FFFFFF`. Use `0x01000000`–`0x013FFFFF` for
+your own data: `0x01400000`–`0x017FFFFF` is for the platform,
+`0x01800000`–`0x01BFFFFF` for endorsement and `0x01C00000`–`0x01FFFFFF` for
+TCG-defined indexes such as EK certificates.
 
 Reads and writes larger than 512 bytes are split automatically — you do not
 need to know your TPM's NV buffer limit.

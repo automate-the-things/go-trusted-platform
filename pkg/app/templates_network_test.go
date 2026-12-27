@@ -232,7 +232,7 @@ func TestShippedTemplates_JoinWithoutRaftAddressRefused(t *testing.T) {
 	for _, path := range shippedPlatformTemplates(t) {
 		a := loadTemplate(t, path)
 		require.NotNil(t, a.QuicBaaSConfig, "%s: quicbaas section", path)
-		a.QuicBaaSConfig.JoinAddresses = []string{"10.4.6.10:63000"}
+		a.QuicBaaSConfig.JoinAddresses = []string{"198.18.6.10:63000"}
 		a.QuicBaaSConfig.RaftAddress = "127.0.0.1:63000"
 		var target quicbaas.ErrRaftAdvertiseAddress
 		require.ErrorAs(t, a.QuicBaaSConfig.Validate(), &target, path)

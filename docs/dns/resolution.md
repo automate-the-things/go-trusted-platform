@@ -1,23 +1,23 @@
 # DNS Resolution
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the DNS wire plugin and the resolve API answer queries, as built in
 > `pkg/dns/plugin.go`, `parser.go` and `resolve.go`.
 
 ## Overview
 
-DNS resolution is handled by the custom `TrustedPlatformPlugin` which integrates with CoreDNS. The plugin intercepts incoming queries, validates them against RFC 1035, performs zone lookups against the platform datastore, and returns parsed records. Queries for unknown zones are forwarded to configured upstream DNS servers.
+DNS resolution is handled by `TrustedPlatformPlugin`, a CoreDNS plugin. It validates each query name, looks up the zone in the platform datastore and answers from its records. Queries for unknown zones go to the configured forwarders.
 
 ## Query Flow
 
 1. **Query Reception**: CoreDNS receives the DNS query and routes it to `TrustedPlatformPlugin.ServeDNS()`
-2. **Port Detection**: The plugin extracts the listening port from `w.LocalAddr()` to determine server type (internal vs public)
+2. **Port Detection**: The plugin extracts the listening port from `w.LocalAddr()` to determine server type (internal vs public). An opcode other than QUERY gets NOTIMP and a message with no question gets FORMERR
 3. **Query Normalization**: The qname is normalized using `dns.Fqdn()` to ensure a trailing dot
 4. **Validation**: The query is validated via `validateQuery()` for RFC 1035 compliance; a query that fails goes to the next plugin
-5. **NAT64 discovery**: `ipv4only.arpa` (RFC 7050 prefix discovery) is answered before the zone lookup
+5. **NAT64 discovery**: `ipv4only.arpa` (RFC 7050 prefix discovery) is answered before the zone lookup when DNS64 is active
 6. **Zone Lookup**: `findZoneForQuery()` tries each suffix of the qname, longest first, and the first stored zone is authoritative; no zone sends the query to the next plugin
 7. **Security Check**: If the query arrives on the public port for an internal zone, the plugin logs a security event and passes the query on without answering from the zone
-8. **Zone transfer**: AXFR and IXFR go to the transfer responder ([zone-transfer.md](zone-transfer.md))
+8. **Zone transfer**: AXFR and IXFR go to the transfer responder ([Zone transfer (AXFR)](engineering.md#zone-transfer-axfr))
 9. **Record Parsing**: `parseQueriedRecord()` dispatches to the appropriate parser function based on query type, which selects the records whose owner name IS the queried name (see [Name matching](#name-matching))
 10. **Response**: `buildResponse()` assembles the reply — matching records as an authoritative answer, or a negative answer distinguishing NXDOMAIN from NODATA (see [Negative answers](#negative-answers))
 
@@ -98,33 +98,17 @@ is not used for matching.
 An RRSIG answers at the owner of the RRset it signs. The signer records that
 owner in `RRSIGRecord.name`, so `RRSIG www.example.com.` returns the signatures
 over the `www` RRsets and `RRSIG example.com.` returns only the apex ones. A
-signature persisted before the owner was recorded has no `name`, which resolves
-to the apex like any other record. Re-signing the zone, which every zone save
-does while DNSSEC is enabled, records the real owners.
+stored signature with no `name` answers at the apex like any other record;
+re-signing the zone, which every zone save does while DNSSEC is enabled, records
+the owners.
 
 **Wildcards are not supported.** A record named `*` is matched literally, as the
-name `*.example.com.`; there is no RFC 4592 synthesis. Nothing in the zone model,
-the AXFR responder or the DNSSEC signer models wildcards, and a signed zone
-cannot synthesise wildcard answers without the wildcard RRSIG handling of RFC
-4035 §3.1.3.
+name `*.example.com.`; there is no RFC 4592 synthesis.
 
-> **Changed 2026-09-02 (#182).** A records — and, less visibly, every other type
-> in the table — used to match on the query's FIRST LABEL alone, or on no name at
-> all. A zone holding `www` answered `www.anything.example.com` and every deeper
-> name; MX, CNAME, NS, CAA, TLSA, SRV and the DNSSEC types returned their whole
-> record set for any name in the zone. Zones whose apex records were stored under
-> a non-apex owner (`name: cp.example.com.` in an `example.com.` zone) relied on
-> that looseness and must move those records to `@` — including zones ALREADY
-> PERSISTED in the datastore, which `processZone` does not re-seed from the
-> configuration file. See
-> [troubleshooting.md](troubleshooting.md#owner-names-after-the-exact-matching-change).
-
-> **Changed 2026-10-12 (#219).** `RRSIGRecord` now persists its owner (`name`).
-> Before, the signer dropped it: every signature answered at the apex only, and
-> AXFR sent each one under the apex owner, so a secondary received mis-owned
-> signatures for every non-apex RRset. The signer also stored the signature
-> base64-encoded twice, so no served or transferred RRSIG verified. Zones signed
-> before this change keep both defects until they are next saved.
+An apex record must be stored under `@`, an empty name or the zone's own name. A
+record stored as `name: cp.example.com.` in an `example.com.` zone answers for
+`cp.example.com.` only. A stored zone is not re-seeded from the configuration
+file; see [Owner names in stored zones](user.md#owner-names-in-stored-zones).
 
 ## Negative answers
 
@@ -137,8 +121,7 @@ distinguishes two cases (`buildResponse`, `pkg/dns/plugin.go`):
 | NODATA | `RcodeSuccess` (0), empty answer | The name exists but owns no record of the queried type |
 
 A name exists when it owns a record — including a DNSSEC record such as a DS at a
-delegation point, so a signed zone never denies a name it also answers NSEC3 or
-DS for — when it is the zone apex, or when it is an
+delegation point — when it is the zone apex, or when it is an
 empty non-terminal — an interior node with no records of its own but with records
 beneath it, such as `host.example.com.` in a zone defining
 `deep.host.example.com.` (RFC 1034 §4.3.2). An empty non-terminal is NODATA and
@@ -166,8 +149,7 @@ that points at itself or around a cycle still terminates. A `CNAME` query is
 answered by the record itself and is never chased.
 
 An exact match wins over an alias: a name carrying both a CNAME and an address
-record — invalid zone data (RFC 2181 §10.5.1) that the shipped templates
-contain — is answered from the address record.
+record, which is invalid zone data (RFC 2181 §10.1), is answered from the address record.
 
 ### Referrals
 
@@ -205,15 +187,15 @@ Two things disqualify an NS RRset from being a delegation:
 
 | Not a delegation | Why |
 |---|---|
-| An owner outside the zone (`name: com.` in an `example.com.` zone) | Nothing constrains the stored owner today; honouring it would refer every name in the zone away |
-| An owner that also holds ordinary data — an address, alias, MX, TXT, SRV, CAA or TLSA record | Authoritative data and a cut cannot share an owner (RFC 2181 §6.1). This shape is a zone's own NS RRset stored under a hostname instead of the apex; zones seeded from older templates carry it, and referring that name would stop a control plane answering its own hostname. |
+| An owner outside the zone (`name: com.` in an `example.com.` zone) | Nothing constrains the stored owner; honouring it would refer every name in the zone away |
+| An owner that also holds ordinary data — an address, alias, MX, TXT, SRV, CAA or TLSA record | Authoritative data and a cut cannot share an owner (RFC 2181 §6.1). This shape is a zone's own NS RRset stored under a hostname instead of the apex, and referring that name would stop the server answering its own hostname. |
 
 ### Other response flags
 
 Answers and negative answers set the AA bit, since the platform is
-authoritative for the zones it serves; referrals clear it. Query types outside `recordParserFuncs` are still forwarded to the next
-plugin rather than answered negatively — that is `ErrRecordTypeNotSupported`
-behaviour, unchanged.
+authoritative for the zones it serves; referrals clear it. Query types outside
+`recordParserFuncs` go to the next plugin rather than being answered negatively
+(`ErrRecordTypeNotSupported`).
 
 ## API resolve
 
@@ -245,17 +227,9 @@ Every transport calls one function, `dns.ResolveName` (`pkg/dns/resolve.go`):
 The API answer is the zone's stored data. It does not chase CNAMEs, refer at
 delegations or synthesise SOA authority the way the wire plugin does.
 
-`Service.Resolve`, the value-list form that the MCP `dns_resolve` tool and the
-`pkg/api/quic` and `pkg/api/rest` handlers call (the daemon's QUIC and Unix
-resolve go through gRPC `Resolve`), returns the record values and serves A, AAAA,
+`Service.Resolve`, the value-list form that the MCP `dns_resolve` tool calls, returns the record values and serves A, AAAA,
 CNAME, MX, NS, TXT, SRV, CAA and TLSA. SRV, CAA and TLSA values are their RDATA in zone-file form, the form
 `Service.AddRecord` takes. An empty answer is an error there (`ErrRecordNotFound`).
-
-> **Changed 2026-10-14 (#452).** The resolve API used to look up the queried
-> name as a zone and return every record of the type in it, whatever its
-> owner: `www.example.com.` found no zone and returned nothing, and
-> `example.com.` returned the `www` records with the apex ones. An unserved
-> `type` used to be an empty answer.
 
 ## Internal vs Public Resolution
 
@@ -275,29 +249,11 @@ When a query arrives on the public server port for a zone marked `Internal: true
 3. The query goes to the next plugin unanswered by the zone, so with forwarders
    configured it is forwarded upstream like a name the platform does not serve
 
-```go
-// Security check in ServeDNS
-if port == strconv.Itoa(Configuration.PublicServer.Port) && zone.Internal {
-    // Log violation and drop query silently
-    Configuration.Logger.Error(ErrInternalZoneQueryViolation)
-    Configuration.Logger.Security(ctx, logging.SecurityLogEntry{
-        Category:        logging.CategoryNetworkSecurity,
-        Description:     "Ignoring public query for internal zone",
-        Details:         qname,
-        OffenderAddress: w.RemoteAddr().String(),
-        Source:          logging.SourceDNS,
-        Severity:        logging.SeverityHigh,
-        Timestamp:       time.Now(),
-    })
-    return plugin.NextOrFailure(cp.Name(), cp.Next, ctx, w, r)
-}
-```
-
 The platform returns no error of its own, so the public server does not reveal which internal zones exist.
 
 ## Query Validation
 
-All queries pass through `validateQuery()` which enforces RFC 1035 compliance:
+All queries pass through `validateQuery()` which checks the name:
 
 | Check | Limit | Error |
 |-------|-------|-------|
@@ -305,10 +261,10 @@ All queries pass through `validateQuery()` which enforces RFC 1035 compliance:
 | Domain length | 253 characters max | "DNS query exceeds maximum domain length (253 characters)" |
 | Label length | 63 characters max | "DNS query contains a label exceeding 63 characters" |
 | Empty labels | Not allowed | "DNS query contains an empty label" |
-| Label format | `^[a-zA-Z0-9_]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?$` (underscores allowed for `_acme-challenge`, SRV and TLSA owners) | "DNS query contains an invalid label" |
+| Label format | `^[a-zA-Z0-9_]([a-zA-Z0-9_-]{0,61}[a-zA-Z0-9])?$` (underscores allowed for `_acme-challenge`, SRV and TLSA owners) | "DNS query contains an invalid label: `<label>`" |
 | IP addresses | Rejected | "DNS query must not be an IP address" |
 
-These checks protect against DNS injection attacks and malformed inputs. Queries failing validation are passed to the next plugin in the chain.
+Queries failing validation are passed to the next plugin in the chain.
 
 ## Forwarding
 
@@ -316,10 +272,9 @@ When a zone is not found in the datastore, queries are forwarded to upstream DNS
 
 ### Corefile Generation
 
-Corefiles are dynamically generated based on configuration:
+The Corefile is generated from the configuration:
 
-```go
-// With forwarders configured
+```
 .:{port} {
     trustedPlatform
     log
@@ -329,14 +284,15 @@ Corefiles are dynamically generated based on configuration:
 }
 ```
 
-`NewCorefileForServer` (`pkg/dns/corefile.go`) writes one block per listener;
+`NewCorefileForServer` (`pkg/dns/corefile.go`) writes one block per listener.
+`.:{port}` listens on every address;
 the `forward` line is omitted when the listener has no forwarders.
 
 ### Default Forwarders
 
 | Server Type | Default Forwarders |
 |-------------|-------------------|
-| Internal | three RFC 1918 gateway addresses (`DefaultConfig`, `pkg/dns/config.go`); set your own |
+| Internal | `192.0.2.1`, `192.0.2.2`, `192.0.2.3` (`DefaultConfig`, `pkg/dns/config.go`): documentation addresses that answer nothing, so set your own |
 | Public | `4.4.4.4`, `8.8.8.8` |
 
 Forwarders are configurable per server in the platform configuration:
@@ -356,25 +312,21 @@ dns:
 
 ## Custom Resolver
 
-The DNS service provides a `net.Resolver` instance for programmatic DNS lookups using the internal server:
+`Service.Resolver` returns a `net.Resolver` for lookups from Go code:
 
 ```go
-// Get the resolver
 resolver := dnsService.Resolver()
-
-// Use for lookups
 addrs, err := resolver.LookupHost(ctx, "myhost.example.internal")
 ```
 
-The resolver is configured to:
-- Use Go's native DNS implementation (`PreferGo: true`)
-- Connect to the internal DNS server on the configured port
-- Allow resolution of both internal and public zones
-- Forward unknown queries to configured upstream servers
+With a `dns.resolver` section it queries the first server configured there, over
+UDP with a 10 second timeout (`ResolverConfig.NetResolver`,
+`pkg/dns/resolver.go`). Without one it queries the internal listener's port on
+the local host, which answers internal and public zones and forwards the rest.
 
 ## DNSSEC
 
-Zone signing is implemented ([dnssec.md](dnssec.md)): a signed zone's DNSKEY,
+Zone signing is implemented ([DNSSEC signing](engineering.md#dnssec-signing)): a signed zone's DNSKEY,
 DS, RRSIG, NSEC, NSEC3 and NSEC3PARAM records are served when queried by type,
 as in the table above. Two things are not implemented:
 
@@ -386,6 +338,6 @@ as in the table above. Two things are not implemented:
 ## See Also
 
 - [Architecture](architecture.md) - DNS subsystem design
-- [Zones](zones.md) - Zone management
-- [Records](records.md) - Record types and management
-- [Security](security.md) - Security model
+- [Zones](engineering.md#zones) - Zone management
+- [Records](engineering.md#record-types) - Record types and management
+- [Security](engineering.md#security-controls) - Security model

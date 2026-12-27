@@ -1,42 +1,43 @@
 # IAM Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> The `quicbaas:` storage keys IAM data lives in, the mTLS adapter options and the IAM gRPC request shapes.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> The `quicbaas:` keys that choose and configure the IAM backend, the mTLS
+> adapter options, the policy document and the gRPC request fields.
 
-## Overview
+The platform wraps the go-quicbaas IAM client. It has no `iam:` section of its
+own:
 
-IAM (Identity and Access Management) in Trusted Platform is powered by go-quicbaas's IAM subsystem. The platform wraps QuicBaaS's IAMServiceClient to provide tenant management, user/group/role management, ABAC policy enforcement, and OIDC federation.
+| What | Where it is set |
+|---|---|
+| IAM backend and its storage | `quicbaas:` in the platform config |
+| Sessions, passkeys, CORS | `webservices:` in the platform config |
+| Certificate authentication | `pkg/auth` options, set by the daemon in code |
+| Tenants, users, roles, policies | At runtime, through the IAM API |
 
-## Configuration File Location
-
-IAM configuration is distributed across several platform configuration sections:
-
-| Section | Location | Purpose |
-|---------|----------|---------|
-| QuicBaaS | `quicbaas` | Backend storage for IAM data |
-| mTLS | `pkg/auth` (code) | Certificate-based authentication |
-| ABAC Policies | QuicBaaS runtime | Policy engine rules |
-| Multi-tenant | QuicBaaS runtime | Tenant isolation |
-
-## QuicBaaS Connection Settings
-
-IAM data is stored in QuicBaaS. Configure the QuicBaaS backend in your platform config:
+## IAM backend
 
 ```yaml
 quicbaas:
-  # Storage backend type (required)
-  # - "memory": In-memory storage, no persistence (testing/ephemeral)
-  # - "file": Simple file-based storage (development/debugging)
-  # - "pebble": PebbleDB for high-performance local storage (default)
+  # embedded (default): an in-process go-quicbaas server.
+  # unix, grpc, rest, quic: a remote go-quicbaas.
+  transport: embedded
+
+  # Storage backend of the embedded server:
+  # - "memory": no persistence (testing)
+  # - "file": simple file storage (development)
+  # - "pebble": PebbleDB (default)
   # Any other value fails validation. Clustering is not a backend: a pebble
   # node joins peers through raft-address and join-addresses.
   storage-backend: pebble
 
-  # Data directory for QuicBaaS files
+  # Data directory
   data-dir: trusted-data/quicbaas
 
   # Write-ahead log directory (defaults to data-dir/wal)
   wal-dir: trusted-data/quicbaas/wal
+
+  # Trust domain of the embedded server. Required.
+  spiffe-trust-domain: example.internal
 
   # Node identifier, unique within a cluster
   node-id: 1
@@ -44,7 +45,7 @@ quicbaas:
   # In-memory cache size in bytes (default: 128MB)
   cache-size: 134217728
 
-  # Logging verbosity: debug, info, warn, error
+  # Log level: debug, info, warn, error
   log-level: warn
 
   # Read consistency: linearizable (default), strong, eventual.
@@ -67,7 +68,11 @@ quicbaas:
   raft-tls-ca-file: /etc/trusted-platform/raft/ca.crt
 ```
 
-## IAM Service Configuration
+A remote transport takes `address`, or `unix-socket` for `unix`. The embedded
+backend refuses some IAM operations that a remote go-quicbaas serves; see
+[architecture.md](architecture.md#what-the-embedded-backend-refuses).
+
+## Build tag
 
 The IAM service needs the `iam` build tag. It is always in the Makefile's
 `BUILD_TAGS` (see [Build Tags](../configuration/build-tags.md)), so a plain
@@ -79,28 +84,21 @@ make build
 go build -tags "$(make -s print-build-tags)" ./cmd/platformd
 ```
 
-### Build Requirements
+In a build without the tag, `NewIAMService` returns `ErrInvalidConfig`.
 
-| Component | Build Tag | Description |
-|-----------|-----------|-------------|
-| IAM Service | `iam` | Enables IAM gRPC services |
-| QuicBaaS IAM | `iam` | Enables IAM components in QuicBaaS |
+## mTLS authentication
 
-## mTLS Authentication Configuration
-
-mTLS authentication extracts identity from client certificates. Configure via code:
+The adapter turns a client certificate into an identity. It is configured in
+code:
 
 ```go
 import "github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 
-// Create mTLS adapter with options
 adapter, err := auth.NewMTLSAdapter(
     logger,
     certificateAuthority,
     auth.WithTrustedRoots(rootCertPool),
     auth.WithIdentityField(auth.IdentityFieldEmail),
-    auth.WithTenantField(auth.IdentityFieldOrganization),
-    auth.WithDefaultTenant("default"),
     auth.WithRequireRevocation("https://crl.example.com"),
     auth.WithIDevIDValidation(true),
     auth.WithRequireClientAuth(true),
@@ -108,82 +106,102 @@ adapter, err := auth.NewMTLSAdapter(
 ```
 
 `NewMTLSAdapter` (`pkg/auth/mtls.go`) refuses a nil logger with `ErrNilLogger`
-and a nil CA with `ErrNilCA`. With no options, identity comes from the email
-SAN (`IdentityFieldEmail`), the tenant from the Organization field
-(`IdentityFieldOrganization`) and a client certificate is required
-(`DefaultMTLSConfig`, `pkg/auth/interface.go`).
+and a nil CA with `ErrNilCA`. With no options, the identity comes from the email
+SAN and a client certificate is required (`DefaultMTLSConfig`,
+`pkg/auth/interface.go`). The tenant is always the first Organizational Unit of
+the certificate subject.
 
-**`TrustedRoots` is optional.** When it is nil, the adapter uses the CA's
-bundle (`CABundleCertPool`); if that read fails it logs a warning and runs with
-no trusted roots. Nothing refuses a missing pool.
+### Identity field
 
-### Identity Field Options
-
-| Field | Value | Certificate Source |
+| Field | Value | Certificate source |
 |-------|-------|-------------------|
 | `IdentityFieldEmail` | `email` | Email SAN |
 | `IdentityFieldCN` | `cn` | Common Name |
 | `IdentityFieldSerialNumber` | `serial_number` | Subject Serial Number |
 | `IdentityFieldSubjectDN` | `subject_dn` | Full Subject DN |
-| `IdentityFieldOrganization` | `organization` | Organization field |
+| `IdentityFieldOrganization` | `organization` | Organization |
+| `IdentityFieldOrganizationalUnit` | `organizational_unit` | Organizational Unit |
 
-### MTLSConfig Options
+### `MTLSConfig`
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `TrustedRoots` | `*x509.CertPool` | Trusted root CA certificates |
-| `RequireRevocation` | `bool` | Enable CRL-based revocation checking |
-| `RevocationEndpoint` | `string` | URL for revocation checking |
-| `IdentityField` | `IdentityField` | Certificate field for identity extraction |
-| `TenantField` | `IdentityField` | Certificate field for tenant extraction |
-| `DefaultTenant` | `string` | Fallback tenant when extraction fails |
-| `ValidateIDevID` | `bool` | Enable IDevID certificate validation |
-| `RequireClientAuth` | `bool` | Require client certificate authentication |
+| `TrustedRoots` | `*x509.CertPool` | Trusted root CA certificates. When nil, the adapter uses the CA's bundle; when that cannot be read, authentication is refused with `ErrMissingTrustedRoots` |
+| `RequireRevocation` | `bool` | Ask the CA whether the certificate is revoked. A failed lookup refuses the certificate (`ErrRevocationCheckFailed`) |
+| `RevocationEndpoint` | `string` | Stored only; the check asks the CA, not this URL |
+| `IdentityField` | `IdentityField` | Certificate field for the identity |
+| `TenantField` | `IdentityField` | No effect |
+| `DefaultTenant` | `string` | No effect |
+| `ValidateIDevID` | `bool` | Check IDevID certificates |
+| `RequireClientAuth` | `bool` | Require a client certificate |
 
-## ABAC Policy Engine
+## Policy document
 
-Policies are defined in YAML and managed via the IAM gRPC API:
+A policy grants or denies actions on resources to the subjects it selects. The
+go-quicbaas document is:
 
 ```yaml
-# Example ABAC policy
-name: admin-access
-description: Allow admins full access
-priority: 100
+apiVersion: iam.quicbaas.io/v1
+kind: Policy
+metadata:
+  name: device-readers
+  tenant: tenant-1
 spec:
+  subjects:
+    roles: ["operator"]
   rules:
-    - effect: allow
-      subjects:
-        - role: admin
-      actions:
-        - "*"
-      resources:
-        - "*"
-    - effect: allow
-      subjects:
-        - role: operator
-      actions:
-        - read
-        - list
-      resources:
-        - "devices/*"
-        - "tenants/*"
+    - name: read-devices
+      effect: allow
+      actions: ["read", "list"]
+      resources: ["devices/*"]
 ```
 
-### Policy Operations via gRPC
+| Key | Meaning |
+|---|---|
+| `spec.subjects` | Who the policy covers: `users`, `groups`, `roles`, `services`, `match`, `authenticated`, `any` |
+| `spec.variables` | Reusable expressions |
+| `spec.rules` | At least one rule |
+| `rules[].name` | Rule name |
+| `rules[].effect` | `allow` or `deny` |
+| `rules[].priority` | Rule priority |
+| `rules[].actions` | At least one; `*` matches every action, any other value matches exactly |
+| `rules[].resources` | At least one resource pattern |
+| `rules[].when`, `rules[].unless` | Conditions: `expression`, `and`, `or`, `not` |
+
+### What the web REST API takes
+
+`POST /api/v1/iam/policies` takes the document in `spec_yaml` and the `name`,
+`description`, `priority` and `labels` as fields of their own. It reads **only
+the rules** of the document, from `spec.rules` or from a top-level `rules`
+(`parsePolicyRulesFromYAML`, `pkg/webservice/v1/rest/iam/adapter.go`):
+
+- A rule takes `name`, `effect`, `priority`, `actions` and `resources`. An
+  unknown key is refused.
+- A rule with `when`, `unless` or `subjects` is refused.
+- Set `effect` on every rule, to allow or to deny. An empty or other value is
+  refused.
+- A document without rules creates a policy with one rule that denies every
+  action.
+
+### What gRPC and the CLI do
+
+`CreatePolicy` over gRPC sends the document without structured rules, and the
+SDK refuses it with "at least one rule is required" (`InvalidArgument`). Create
+policies through the web REST API.
+
+## Requests over gRPC
 
 ```go
-// Create policy
-resp, err := iamClient.CreatePolicy(ctx, &platformv1.CreateIAMPolicyRequest{
-    TenantId:    "tenant-1",
-    Name:        "admin-access",
-    Description: "Admin access policy",
-    Priority:    100,
-    SpecYaml:    policyYAML,
-    Labels:      map[string]string{"env": "production"},
+// Create a user
+user, err := iamClient.CreateUser(ctx, &platformv1.CreateIAMUserRequest{
+    TenantId: "tenant-1",
+    Email:    "ops@example.com",
+    Name:     "Ops",
+    Roles:    []string{"operator"},
 })
 
-// Check permission
-checkResp, err := iamClient.CheckPermission(ctx, &platformv1.CheckIAMPermissionRequest{
+// Check a permission. The embedded backend refuses this call.
+check, err := iamClient.CheckPermission(ctx, &platformv1.CheckIAMPermissionRequest{
     TenantId:   "tenant-1",
     SubjectId:  "user-123",
     Action:     "read",
@@ -193,86 +211,50 @@ checkResp, err := iamClient.CheckPermission(ctx, &platformv1.CheckIAMPermissionR
     Context:    map[string]string{"source_ip": "192.0.2.5"},
     Attributes: map[string]string{"department": "engineering"},
 })
-```
 
-## Multi-Tenant Configuration
-
-Tenants are isolated IAM namespaces created at runtime:
-
-```go
-// Create tenant
+// Create an IAM tenant
 tenant, err := iamClient.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{
-    Id:   "acme-corp",
-    Name: "ACME Corporation",
-    Settings: &platformv1.IAMTenantSettings{
-        MaxUsers:    1000,
-        MfaRequired: true,
-    },
+    Id:       "acme-corp",
+    Name:     "ACME Corporation",
+    Settings: &platformv1.IAMTenantSettings{MfaRequired: true},
 })
 ```
 
-### Tenant Isolation
+`IAMTenantSettings.max_users` is accepted and not forwarded to the backend. The
+embedded backend stores no tenant settings, so `mfa_required` has no effect
+there. Users, groups, roles, policies and applications each belong to one
+tenant.
 
-| Resource | Isolation |
-|----------|-----------|
-| Users | Per-tenant |
-| Groups | Per-tenant |
-| Roles | Per-tenant |
-| Policies | Per-tenant |
-| Applications | Per-tenant |
+## Daemon option
 
-## Daemon IAM Configuration
+`SkipIAMValidation` in `daemon.Config` (`pkg/api/daemon/config.go`) starts the
+daemon without the IAM service. It is for tests only.
 
-The platformd daemon includes IAM service configuration (`Config` and
-`ServiceConfig`, `pkg/api/daemon/config.go`):
-
-```go
-config := &daemon.Config{
-    // ... other config ...
-
-    // Skip IAM validation (testing only)
-    SkipIAMValidation: false,
-
-    // Services map includes IAM
-    Services: map[string]daemon.ServiceConfig{
-        "iam": {
-            Enabled:    true,
-            AutoStart:  true,
-            Timeout:    10 * time.Second,
-            MaxRetries: 3,
-        },
-    },
-}
-```
-
-## Complete Configuration Example
+## Complete example
 
 ```yaml
-# Platform configuration with IAM-related settings
-
 debug: false
 platform-dir: /var/lib/trusted-platform
 config-dir: /etc/trusted-platform
 log-dir: /var/log/trusted-platform
 
-# QuicBaaS storage (platform-wide)
 quicbaas:
   storage-backend: pebble
   data-dir: /var/lib/trusted-platform/quicbaas
   wal-dir: /var/lib/trusted-platform/quicbaas/wal
+  spiffe-trust-domain: example.internal
   node-id: 1
   cache-size: 134217728  # 128MB
   log-level: warn
   consistency-level: linearizable
 
-# Web services with authentication
 webservices:
   - name: api
     port: 8080
     tls-port: 8443
 
     jwt:
-      expiration: 60        # 1 hour
+      expiration: 60        # minutes
       issuer: trusted-platform
 
     webauthn:
@@ -297,45 +279,7 @@ webservices:
         - Content-Type
         - X-Request-ID
       allow-credentials: true
-
-# Password hashing (when password auth is enabled)
-argon2:
-  memory: 64
-  iterations: 3
-  parallelism: 4
-  saltLen: 16
-  keyLen: 32
 ```
-
-## Security Considerations
-
-### Certificate Authentication
-
-- Use strong CA hierarchies with proper chain validation
-- Enable CRL or OCSP revocation checking in production
-- Rotate certificates before expiration
-- Use IDevID validation for device authentication
-
-### QuicBaaS Security
-
-- Run a multi-node cluster (`join-addresses`) for HA in production
-- Configure strong consistency (`linearizable`) for IAM operations
-- Encrypt data-at-rest using QuicBaaS KMS integration
-- Restrict network access to Raft ports
-
-### Policy Best Practices
-
-- Use least-privilege policies
-- Assign roles via groups, not directly to users
-- Audit policy changes via the audit service
-- Test policies before production deployment
-
-### Multi-Tenant Security
-
-- Enforce tenant isolation at the API layer
-- Use separate encryption keys per tenant
-- Validate tenant context in all operations
-- Monitor cross-tenant access attempts
 
 ## Validation
 
@@ -343,51 +287,22 @@ The embedded `quicbaas:` configuration is validated at startup:
 
 | Field | Validation |
 |-------|------------|
-| `quicbaas.storage-backend` | Must be `memory`, `file` or `pebble`; empty means `pebble` |
+| `quicbaas.transport` | `embedded`, `unix`, `grpc`, `rest` or `quic`; empty means `embedded` |
+| `quicbaas.storage-backend` | `memory`, `file` or `pebble`; empty means `pebble` |
 | `quicbaas.data-dir` | Required for `file` and `pebble` |
 | `quicbaas.wal-dir` | Required for `pebble`; defaults to `data-dir/wal` |
-| `quicbaas.cache-size` | Must not be negative; zero means 128MB |
+| `quicbaas.cache-size` | Zero or negative means 128MB |
 | `quicbaas.raft-address` | Must be routable when `join-addresses` is set |
 | `quicbaas.deployment-id`, `quicbaas.raft-tls-*-file` | Required when `join-addresses` is set |
-| `quicbaas.spiffe-trust-domain` | Required: first-boot IAM seeding needs it |
-| `mTLS.TrustedRoots` | Not validated; nil falls back to the CA bundle (above). Set it explicitly in production |
+| `quicbaas.spiffe-trust-domain` | Required |
 
 `node-id` and `consistency-level` are not validated.
 
 ## Troubleshooting
 
-### IAM service not available
-
-```
-Check: The build includes the iam tag (make -s print-build-tags)
-Check: QuicBaaS backend configured
-Check: QuicBaaS client started
-Check: IAM components initialized
-```
-
-### mTLS authentication failing
-
-```
-Check: Client certificate chain is valid
-Check: TrustedRoots includes CA certificates
-Check: Certificate not expired or revoked
-Check: Identity field present in certificate
-```
-
-### Policy evaluation failing
-
-```
-Check: Policy syntax is valid YAML
-Check: Subject has required roles/groups
-Check: Resource path matches policy rules
-Check: Tenant context is correct
-```
-
-### QuicBaaS connection issues
-
-```
-Check: data-dir and wal-dir are writable
-Check: raft-address is accessible
-Check: node-id is unique in cluster
-Check: join-addresses are reachable
-```
+| Symptom | Check |
+|---|---|
+| IAM calls answer "IAM service not available" | The build has the `iam` tag (`make -s print-build-tags`); the `quicbaas:` section is valid; the daemon log shows that the IAM service started |
+| Client certificate refused | The chain ends in a trusted root; the certificate is neither expired nor revoked; the identity field is present in the certificate |
+| `UNIMPLEMENTED: embedded: unknown method` | The embedded backend does not serve the operation ([architecture.md](architecture.md#what-the-embedded-backend-refuses)) |
+| The backend does not start | `data-dir` and `wal-dir` are writable; `spiffe-trust-domain` is set; in a cluster, `raft-address` and `join-addresses` are reachable and `node-id` is unique |

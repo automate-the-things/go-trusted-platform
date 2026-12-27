@@ -160,6 +160,16 @@ func (e ErrInsecureDialer) Error() string {
 	return "attestation reporting: refusing to dial " + e.Endpoint + " with certificate verification disabled"
 }
 
+// ErrWeakTLSDialer reports a TLS configuration that would accept a version
+// below TLS 1.3 for a link between the platform's own parts.
+type ErrWeakTLSDialer struct {
+	Endpoint string
+}
+
+func (e ErrWeakTLSDialer) Error() string {
+	return "attestation reporting: refusing to dial " + e.Endpoint + " with a TLS version below 1.3"
+}
+
 // ErrChannelBinding reports a node connection that cannot yield a channel
 // binding (TLS 1.2 without the extended master secret). The collector refuses
 // to fall back to an unbound nonce: a quote it cannot tie to the session is

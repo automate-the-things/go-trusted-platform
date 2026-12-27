@@ -82,8 +82,14 @@ type Service struct {
 	// read it through currentTime.
 	now func() time.Time
 
-	shutdownCh chan struct{}
-	shutdownFn func() error
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once // guards the close of shutdownCh (closeStreams)
+	shutdownFn   func() error
+	// shutdownValidate and shutdownStart are the process's shutdown
+	// policy for the Shutdown RPC (SetShutdownPolicy); nil keeps the
+	// in-service stop.
+	shutdownValidate func(*platformv1.ShutdownRequest) error
+	shutdownStart    func(context.Context, *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error)
 
 	// snapshotStore persists pre-reload snapshots so configuration
 	// changes are reversible. Wired by the daemon boot path via
@@ -194,6 +200,20 @@ func (s *Service) SetShutdownHandler(fn func() error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.shutdownFn = fn
+}
+
+// SetShutdownPolicy sets how the Shutdown RPC is served when the process
+// that hosts the daemon owns the stop (the serve loop). validate refuses
+// the ShutdownRequest options the process cannot honour: the RPC then
+// answers InvalidArgument with the system status unchanged and the node
+// running. start, when not nil, performs an accepted shutdown in place of
+// the in-service stop. Either may be nil. Daemon.Stop and
+// Daemon.ForceStop are not subject to the policy.
+func (s *Service) SetShutdownPolicy(validate func(*platformv1.ShutdownRequest) error, start func(context.Context, *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shutdownValidate = validate
+	s.shutdownStart = start
 }
 
 // SetHealthRegistry sets the health registry for enhanced health checks.
@@ -383,8 +403,29 @@ func (s *Service) GetVersion(ctx context.Context, req *platformv1.GetVersionRequ
 	}, nil
 }
 
-// Shutdown performs graceful shutdown
+// Shutdown is the PlatformDaemon.Shutdown RPC. With a shutdown policy set
+// (SetShutdownPolicy) a request the policy refuses answers InvalidArgument
+// and changes nothing, and an accepted one is handed to the policy's
+// start; with none set the service stops in place.
 func (s *Service) Shutdown(ctx context.Context, req *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error) {
+	s.mu.RLock()
+	validate, start := s.shutdownValidate, s.shutdownStart
+	s.mu.RUnlock()
+	if validate != nil {
+		if err := validate(req); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+	if start != nil {
+		return start(ctx, req)
+	}
+	return s.shutdown(ctx, req)
+}
+
+// shutdown stops every managed service and runs the shutdown handler. It
+// is the body of the Shutdown RPC and of Daemon.Stop and ForceStop, which
+// pass their own options and are not subject to the shutdown policy.
+func (s *Service) shutdown(ctx context.Context, req *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error) {
 	s.systemStatus.Store(int32(platformv1.SystemStatus_SYSTEM_STATUS_SHUTTING_DOWN))
 
 	graceful := req.GetGraceful()
@@ -423,13 +464,7 @@ func (s *Service) Shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 		}
 	}
 
-	// Signal shutdown
-	select {
-	case <-s.shutdownCh:
-		// Already closed
-	default:
-		close(s.shutdownCh)
-	}
+	s.closeStreams()
 
 	shutdownStatus := &platformv1.Status{
 		Success: true,
@@ -448,6 +483,14 @@ func (s *Service) Shutdown(ctx context.Context, req *platformv1.ShutdownRequest)
 	return &platformv1.ShutdownResponse{
 		Status: shutdownStatus,
 	}, nil
+}
+
+// closeStreams ends the open StreamEvents, StreamLogs and StreamMetrics calls,
+// and any that start later. Daemon.Stop calls it before it drains the gRPC
+// servers: GracefulStop waits for open streams, so an idle one would hold it
+// forever. It may be called more than once.
+func (s *Service) closeStreams() {
+	s.shutdownOnce.Do(func() { close(s.shutdownCh) })
 }
 
 // GetConfig returns the current configuration
@@ -503,19 +546,19 @@ func (s *Service) UpdateConfig(ctx context.Context, req *platformv1.UpdateConfig
 	// Capture a pre-change snapshot for audit / rollback when a store
 	// is configured. Snapshot failures are non-fatal — they must not
 	// block an operator-requested config change — but are surfaced in
-	// the daemon log.
-	if s.snapshotStore != nil {
-		if _, err := tpconfig.CaptureCurrent(s.snapshotStore, "pre-update", "daemon"); err != nil && s.config != nil && s.config.Logger != nil {
-			s.config.Logger.Warnf("config: pre-update snapshot failed: %v", err)
-		}
-	}
-
+	// the daemon log. The snapshot and the apply run under one hold of
+	// the config lock, so a concurrent update cannot snapshot the same
+	// old state.
 	var target interface{}
 	if s.config != nil && s.config.App != nil {
 		target = s.config.App
 	}
 
-	if _, err := tpconfig.ApplySection(target, section.GetSection(), section.GetValues(), req.GetPersist()); err != nil {
+	_, _, snapErr, err := tpconfig.ApplySectionWithSnapshot(s.snapshotStore, target, section.GetSection(), section.GetValues(), req.GetPersist(), "daemon")
+	if snapErr != nil && s.config != nil && s.config.Logger != nil {
+		s.config.Logger.Warnf("config: pre-update snapshot failed: %v", snapErr)
+	}
+	if err != nil {
 		if errors.As(err, &tpconfig.ErrInvalidSectionValue{}) {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}

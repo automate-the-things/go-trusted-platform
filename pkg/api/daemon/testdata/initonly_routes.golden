@@ -1,0 +1,4 @@
+GET /healthz
+HEAD /healthz
+POST /init
+POST /unseal

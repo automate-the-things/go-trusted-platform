@@ -264,9 +264,13 @@ func (s *NodeQuoteSource) dial(ctx context.Context, ep Endpoint) (*tls.Conn, err
 		// is cheaper than explaining a quote from the wrong machine.
 		return nil, ErrInsecureDialer{Endpoint: ep.Address}
 	}
-	if tlsCfg.MinVersion == 0 {
-		tlsCfg.MinVersion = tls.VersionTLS12
+	if (tlsCfg.MinVersion != 0 && tlsCfg.MinVersion < tls.VersionTLS13) ||
+		(tlsCfg.MaxVersion != 0 && tlsCfg.MaxVersion < tls.VersionTLS13) {
+		// Links between the platform's own parts speak TLS 1.3 only: a
+		// dialer that would accept less is refused, never raised quietly.
+		return nil, ErrWeakTLSDialer{Endpoint: ep.Address}
 	}
+	tlsCfg.MinVersion = tls.VersionTLS13
 	tlsCfg.NextProtos = []string{"http/1.1"}
 
 	var dialer net.Dialer

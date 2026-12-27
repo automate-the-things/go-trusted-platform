@@ -14,8 +14,10 @@
 package vtpm
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -94,26 +96,17 @@ func runExport(flags *cli.CommonFlags, bundleID string, output string, overwrite
 
 	printer := base.Printer()
 
-	// Create output file
-	file, err := os.Create(output)
+	sink, err := openExportSink(output)
 	if err != nil {
 		return ErrCreateOutputFileFailed{Path: output, Reason: err.Error()}
 	}
 
-	ctx := base.Context()
-	exportErr := sdkClient.ExportBundleDomain(ctx, bundleID, file)
-
-	// Get file size before potentially closing on error
-	fi, _ := file.Stat()
-	var totalBytes int64
-	if fi != nil {
-		totalBytes = fi.Size()
+	if err := sdkClient.ExportBundleDomain(base.Context(), bundleID, sink.file); err != nil {
+		return ErrExportBundleFailed{Reason: errors.Join(err, sink.abort()).Error()}
 	}
-	file.Close()
-
-	if exportErr != nil {
-		os.Remove(output)
-		return ErrExportBundleFailed{Reason: exportErr.Error()}
+	totalBytes, err := sink.commit()
+	if err != nil {
+		return ErrExportBundleFailed{Reason: err.Error()}
 	}
 
 	switch flags.OutputFormat {
@@ -135,6 +128,76 @@ func runExport(flags *cli.CommonFlags, bundleID string, output string, overwrite
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+}
+
+// exportSink receives an exported archive. The archive reaches its
+// destination only on commit, so a refused export leaves a file already
+// there as it was.
+type exportSink struct {
+	file *os.File
+	// dest is where commit renames file to; empty when file is the
+	// destination itself (a device or a pipe).
+	dest string
+}
+
+// openExportSink opens the sink for output: a temporary file (mode 0600) in
+// the destination's directory, or output itself when it exists and is not a
+// regular file. A symbolic link is followed, so the file it names is replaced
+// and not the link.
+func openExportSink(output string) (*exportSink, error) {
+	dest := output
+	info, err := os.Stat(output)
+	switch {
+	case err == nil && !info.Mode().IsRegular():
+		file, err := os.OpenFile(output, os.O_WRONLY, 0)
+		if err != nil {
+			return nil, err
+		}
+		return &exportSink{file: file}, nil
+	case err == nil:
+		if dest, err = filepath.EvalSymlinks(output); err != nil {
+			return nil, err
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, err
+	}
+	file, err := os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".*")
+	if err != nil {
+		return nil, err
+	}
+	return &exportSink{file: file, dest: dest}, nil
+}
+
+// commit closes the archive, renames it into place and returns its size. On
+// an error the temporary file is removed and the destination is unchanged.
+func (s *exportSink) commit() (int64, error) {
+	info, err := s.file.Stat()
+	if err != nil {
+		return 0, errors.Join(err, s.abort())
+	}
+	if err := s.file.Close(); err != nil {
+		return 0, errors.Join(err, s.remove())
+	}
+	if s.dest == "" {
+		return info.Size(), nil
+	}
+	if err := os.Rename(s.file.Name(), s.dest); err != nil {
+		return 0, errors.Join(err, s.remove())
+	}
+	return info.Size(), nil
+}
+
+// abort closes and discards an archive that was not committed.
+func (s *exportSink) abort() error {
+	return errors.Join(s.file.Close(), s.remove())
+}
+
+// remove deletes the temporary file; a destination written directly stays.
+func (s *exportSink) remove() error {
+	if s.dest == "" {
+		return nil
+	}
+	return os.Remove(s.file.Name())
 }
 
 // formatBytes formats bytes in human readable format

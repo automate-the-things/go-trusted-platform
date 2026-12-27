@@ -16,8 +16,10 @@ pkg/webserver/embed/
 ├── embed.go          # Stub (no web frontend)
 ├── embed_web.go      # Embed implementation (with web frontend)
 ├── embed_test.go     # Unit tests
+├── embed_stub_test.go # Unit tests of the build without the tag
+├── embed_web_test.go # Unit tests of the build with the tag
 ├── README.md         # This file
-└── dist/             # Next.js static export (copied during build)
+└── dist/             # Next.js static export (copied before the build)
     ├── index.html
     ├── _next/
     └── ...
@@ -35,40 +37,17 @@ go build ./cmd/platformd
 
 ### Build with Embedded Web Frontend
 
+The web console is built in the trusted-platform-console repository. Copy its
+static export into `pkg/webserver/embed/dist/`, then build with the tag:
+
 ```bash
-make build-web
-# or manually:
-# 1. Build Next.js static export
-cd web && npm run build
-# 2. Copy output to embed directory
-cp -r web/out/* pkg/webserver/embed/dist/
-# 3. Build with tag
+make build WITH_WEB=1
+# or
 go build -tags platform_web ./cmd/platformd
 ```
 
-### Makefile Integration
-
-The Makefile handles the complete build process:
-
-```makefile
-# Build without web frontend
-build:
-	go build -o bin/platformd ./cmd/platformd
-
-# Build with embedded web frontend
-build-web: web-build
-	mkdir -p pkg/webserver/embed/dist
-	cp -r web/out/* pkg/webserver/embed/dist/
-	go build -tags platform_web -o bin/platformd ./cmd/platformd
-
-# Build Next.js frontend
-web-build:
-	cd web && npm ci && npm run build
-
-# Clean embedded files
-clean-embed:
-	rm -rf pkg/webserver/embed/dist
-```
+`WITH_WEB` is `0` by default. With `WITH_WEB=1`, `make build` stops with an error
+when `dist/` holds only the `.gitkeep` placeholder.
 
 ## Usage in Code
 
@@ -135,9 +114,7 @@ Check if web frontend is embedded:
 # Check binary size (embedded will be significantly larger)
 ls -lh bin/platformd
 
-# Run and check at runtime
-./bin/platformd --check-web
-# or in code: embed.IsEmbedded()
+# In code: embed.IsEmbedded()
 ```
 
 ## Troubleshooting
@@ -150,9 +127,7 @@ The `dist/` directory must exist and contain files when building with `platform_
 # Ensure Next.js build output exists
 ls -la pkg/webserver/embed/dist/
 
-# If empty, rebuild:
-cd web && npm run build
-cp -r out/* ../pkg/webserver/embed/dist/
+# If empty, copy the static export of trusted-platform-console into it
 ```
 
 ### Binary Size

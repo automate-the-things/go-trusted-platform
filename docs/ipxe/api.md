@@ -1,6 +1,6 @@
 # iPXE Network Boot — API
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/` capabilities on every transport, plus the boot-time wire surface · Last verified: 2026-09-04
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/` capabilities on every transport, plus the boot-time wire surface · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -19,13 +19,14 @@ as a wire surface rather than as an API.
 Separately, the platform has a **PXE control plane** — register a device, get it
 by MAC, authorize it, quarantine it, retry it, start and stop the service. That
 is `PXEService` (15 RPCs, `pkg/api/grpc/proto/pxe.proto`) and it *does* exist on
-five transports. **It is owned by provisioning and documented in
+REST, gRPC, QUIC and MCP, and in process through the SDK's embedded transport.
+**It is owned by provisioning and documented in
 [`docs/provisioning/api.md`](../provisioning/api.md) §2.** It is summarised in
 §4 here with a pointer, and not duplicated.
 
 So the answer to "what is the iPXE API?" is: **`pkg/ipxe` itself has no platform
 API surface.** No REST route, no gRPC service, no QUIC opcode and no MCP tool
-belongs to it — grepped 2026-08-18. It is a library with a wire surface.
+belongs to it. It is a library with a wire surface.
 
 **The transport model itself is [`docs/daemon/api.md`](../daemon/api.md)** —
 the six protocol constants, the QUIC frame and status vocabulary, the category
@@ -45,11 +46,11 @@ repeat any of it.
 |---|---|---|---|---|---|---|
 | Construct a boot server | `ipxe.NewServer(*ServerConfig, logger)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Start / stop all services | `(*Server).Start(ctx)`, `.Stop()`, `.RunWithSignals(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Wait for readiness | `(*Server).WaitForReady(timeout)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Wait for readiness | `(*Server).Ready()`, `.WaitForReady(timeout)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Query server state | `(*Server).IsRunning()`, `.ServerIP()`, `.HTTPServer()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Default and validate configuration | `ipxe.DefaultServerConfig()`, `ipxe.DefaultConfig()`, `(*ServerConfig).Validate()`, `(*BootEntry).Validate()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Resolve the server IP | `(*ServerConfig).GetServerIP()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Run DHCP standalone | `ipxe.NewDHCPServer(*DHCPConfig, logger, opts...)` → `Start(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Run DHCP standalone | `ipxe.NewDHCPServer(*DHCPConfig, logger, opts...)` → `Start(ctx, bound)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Choose a boot file by client architecture | `ipxe.DefaultBootFilenameByArch()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Substitute the DHCP socket | `ipxe.WithPacketConnFactory(f)`, `(*DHCPServer).SetConnFactory(f)`, `ipxe.DefaultPacketConnFactory` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Raw-socket DHCP transport | `ipxe.NewServerRawConn(iface, serverIP, port)` (Linux; stubbed elsewhere) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
@@ -57,8 +58,8 @@ repeat any of it.
 | In-memory lease table | `ipxe.NewInMemoryAllocator(start, end, leaseTime)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | IPAM-backed leases | `ipxe.NewIPAMAllocator(alloc, poolID, leaseTime)`; `.PoolID()`, `.LeaseCount()`, `.SyncFromIPAM(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Inject an allocator | `ipxe.WithIPAllocator(a)`, `(*DHCPServer).SetAllocator(a)`, `.GetAllocator()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Serve iPXE firmware | `ipxe.NewTFTPServer(cfg, serverIP, logger)` → `Start(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Serve boot scripts and files | `ipxe.NewHTTPServer(cfg, logger)` → `Start(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Serve iPXE firmware | `ipxe.NewTFTPServer(cfg, serverIP, logger)` → `Start(ctx, bound)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Serve boot scripts and files | `ipxe.NewHTTPServer(cfg, logger)` → `Start(ctx, bound)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Resolve a MAC to boot info | `(*HTTPServer).SetDeviceLookup(DeviceLookup, *ScriptGenerator)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Generate a per-device iPXE script | `ipxe.NewScriptGenerator(addr, logger)` → `GenerateScript(*DeviceBootInfo)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Generate the fallback menu | `(*ScriptGenerator).GenerateDefaultMenu([]BootEntry)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
@@ -75,15 +76,18 @@ passed to `WithIPAllocator`. See
 ## 3. The boot-time wire surface
 
 **Not one of the six transports.** These are the protocols the server speaks to
-firmware. No authentication on any of them; see
+firmware. They take no platform token; see
 [architecture.md](architecture.md) §6.
 
 ### 3.1 DHCP — UDP 67
 
 | Direction | Content |
 |---|---|
-| In | `DISCOVER` / `REQUEST`. Client type is read from option 60 (`PXEClient` prefix) or the presence of option 93; iPXE is read from option 77 user class `iPXE` |
-| Out | `yiaddr` from the `IPAllocator`; `siaddr` = server IP; `file` = the arch-selected boot filename, or the iPXE script URL for an iPXE client; option 1 subnet mask; option 3 router when `DHCPGateway` set; option 6 with every `DHCPDNS` server, in order, when the list is non-empty; option 51 lease time; **option 60 `PXEClient`**; **option 43 = `{0x06, 0x01, 0x08, 0xFF}`** |
+| In | `DISCOVER` / `REQUEST`. Client type is read from option 60 (`PXEClient` or `U-Boot` prefix) or the presence of option 93; iPXE is read from option 77 user class or option 60, either equal to `iPXE` |
+| Out | `yiaddr` from the `IPAllocator`; `siaddr` = server IP; `file` = the arch-selected boot filename, or the iPXE script URL for an iPXE client; option 1 subnet mask; option 3 router when `DHCPGateway` set; option 6 with every `DHCPDNS` server, in order, when the list is non-empty; option 51 lease time |
+| Out, PXE client that is not iPXE | Also option 60 `PXEClient`, option 43 = `{0x06, 0x01, 0x08, 0xFF}`, and the client's option 97 echoed when it sent one |
+| Out, Raspberry Pi bootloader | No boot filename; option 60 `PXEClient`, option 43 with the bootloader's match string (`RaspberryPiOption43` overrides it), option 97 echoed, option 66 when `TFTPServerName` is set |
+| Out, proxy mode (`DHCPProxyOnly`) | An `OFFER` with boot options and no address, to PXE clients only; a `REQUEST` is left to the network's own DHCP server |
 
 Option-93 to boot filename:
 
@@ -93,7 +97,12 @@ Option-93 to boot filename:
 | `0x0006` UEFI IA32 | `ipxe32.efi` |
 | `0x0007` UEFI x64 | `ipxe.efi` |
 | `0x0009` UEFI byte code | `ipxe.efi` |
+| `0x000b` UEFI AArch64 | `snponly-aarch64.efi` |
+| `0x0016` arm64 U-Boot | `snponly-aarch64.efi` |
 | anything else | `ServerConfig.BootFilename` (default `ipxe.efi`) |
+
+A client that sends no option 93 counts as `0x000b` when its vendor class is
+`U-Boot.armv8`, and as `0x0000` otherwise.
 
 Non-PXE clients are ignored unless `DHCPRespondToAll` is set. A packet whose
 `chaddr` is empty or all zeros is ignored whatever its type: leases are keyed
@@ -101,9 +110,11 @@ on the hardware address.
 
 ### 3.2 TFTP — UDP 69
 
-Read-only. Three filenames are served from memory: `ipxe.efi` (required at
-startup), `ipxe32.efi` and `undionly.kpxe` (optional). Any other filename gets
-`ErrFirmwareNotFound`. Transfer timeout 5 s.
+Read-only. Four filenames are served from memory: `ipxe.efi` (required at
+startup), and `ipxe32.efi`, `undionly.kpxe` and `snponly-aarch64.efi`
+(optional), plus every name in `FirmwareOverrides`. Any other name is looked up
+under `TFTPDir` when that is set; otherwise it gets `ErrFirmwareNotFound`.
+Transfer timeout 5 s.
 
 ### 3.3 HTTP — TCP 8080
 
@@ -140,14 +151,13 @@ this server has no such route.
 | GET | `/data/*` | Files under `DataDir` — kernel, initramfs, ISOs, and the Raspberry Pi's signed HTTP boot files (`/data/http-boot/{boot.img,boot.sig}`, the EEPROM's `HTTP_PATH=data/http-boot`) | `DataDir != ""` |
 | GET | `/media/status` | Open files under `DataDir` with read offsets and opener process names — the orchestrator's evidence that a virtual-media host is reading the ISO | always (503 if `DataDir == ""`, 405 on any other method) |
 | GET | `/proxy/https/{host}/{path}` | HTTPS→HTTP relay for iPXE | always |
-| PUT | `/installs/{hostname}/{filename}` | Install-log upload | always |
-| GET | `/installs/` · `/installs/{hostname}/` | HTML index | always |
-| GET | `/installs/{hostname}/{filename}` | Serve a stored log as `text/plain` | always |
-| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value | only on a listener with `UnauthenticatedConfigWrites` (the bootstrap container); otherwise 403, and always 403 on a `DeviceFacing` listener (platformd). 503 if `InstallsDir == ""` |
-| GET | `/config/mac/{mac}/{key}` | Node reads the staged value | bootstrap listener only; 403 on a `DeviceFacing` listener, which also refuses the `GET /installs/` index (503 if `InstallsDir == ""`) |
+| PUT | `/installs/{hostname}/{filename}` · `/installs/mac/{mac}/{filename}` | Install-log upload, 201 when stored | always; 403 on a `DeviceFacing` listener |
+| GET | `/installs/` · `/installs/{hostname}/` | HTML index | always; 403 on a `DeviceFacing` listener |
+| GET | `/installs/{hostname}/{filename}` | Serve a stored log as `text/plain` | always; 403 on a `DeviceFacing` listener |
+| PUT | `/config/mac/{mac}/{key}` | Orchestrator stages a per-node value, 201 when stored | only on a listener with `UnauthenticatedConfigWrites` (the bootstrap container); otherwise 403, and always 403 on a `DeviceFacing` listener (platformd). 503 if `InstallsDir == ""` |
+| GET | `/config/mac/{mac}/{key}` | Node reads the staged value | always; 403 on a `DeviceFacing` listener, 503 if `InstallsDir == ""` |
 
-**The two MAC formats are not the same, and this is the single easiest thing to
-get wrong here.**
+**The two MAC formats are not the same.**
 
 | Route | Accepted form | Handling |
 |---|---|---|
@@ -186,32 +196,18 @@ holding it at the previous sample — a fresh open) and `pos_changes` (samples i
 which its summed descriptor offsets moved — data flowing), with
 `last_activity` the last sample that counted either. A read that began and
 ended between two client polls is therefore still on record, and an idle
-descriptor held across a power cycle is not activity. The BMC only reads the
-ISO while the host firmware reads the emulated CD, so `smbd` activity
-(`open_events + pos_changes`) rising past a baseline taken while the chassis is
-confirmed off, with a `last_activity` inside the attempt, means the host booted
-the media; the orchestrator looks at the `smbd` entries for the node's own BMC
-address alone (every `smbd` entry only when none carries a `client`, and an
-entry with no name never; a truncated `client` is matched as a prefix), so an
-operator's checksum or backup reading the ISO is not mistaken for this host
-booting, and neither is another node's BMC — except where a truncated prefix
-covers both addresses (BMCs on one /24 management subnet share it), in which
-case same-subnet neighbours can vouch for each other. **This evidence is advisory** (go-trusted-platform #126,
-measured 2026-08-30): the ATEN BMC's ISO reads never appear as held smbd
-descriptors during a real install — only transient mount-time opens do —
-so the orchestrator logs a never-observed window and falls through to the
-install-log wait instead of failing the attempt. Two limits of the
-attribution are worth knowing: a Samba build
-that does not retitle its workers leaves every `client` empty, and the record
-then degrades to counting all `smbd` activity (concurrent nodes can again
-vouch for each other; check the worker title on the deployer with
-`cat /proc/$(pgrep -n smbd)/comm` and `.../cmdline`); and the address is
-matched against the node's `bmc_address`, so a BMC whose SMB traffic leaves
-from a different address than it is managed on is never attributed — the fix
-is a per-node override the config does not carry yet. `files` is `[]` when nothing was ever open. The route
-answers 503 until the watcher runs (no `DataDir`), until its first successful
-scan, and whenever its latest successful scan is older than four intervals —
-a stale record is not evidence, and the probe treats 503 as "ask again".
+descriptor held across a power cycle is not activity.
+
+The orchestrator uses the `smbd` entries for the node's own BMC address to
+judge whether a host booted virtual media. It uses every `smbd` entry only
+when none carries a `client`, and matches a truncated `client` as a prefix, so
+two BMC addresses with the same prefix are not told apart. **The evidence is
+advisory**: when no read was seen, the orchestrator logs that and continues to
+wait for the install log.
+
+`files` is `[]` when nothing was ever open. The route answers 503 until the
+watcher runs (no `DataDir`), until its first successful scan, and whenever its
+latest successful scan is older than four intervals.
 
 **Other path constraints, enforced:**
 
@@ -219,19 +215,20 @@ a stale record is not evidence, and the probe treats 503 as "ask again".
 - `{key}` matches `[a-z0-9][a-z0-9._\-]{0,64}`.
 - `..` anywhere in a `/config/` or `/installs/` path is a 400.
 - Config values are capped at 256 KiB (`maxConfigValueBytes`); install-log
-  uploads at 16 MiB (`maxInstallLogUploadBytes`).
+  uploads at 16 MiB (`maxInstallLogUploadBytes`). A larger body is a 413.
 - Uploads are written as `.partial` and atomically renamed, so a half-uploaded
   log never appears in the index.
 - `/proxy/` accepts `https` only; anything else is a 400. TLS verification is
   mandatory, TLS 1.3 is the floor, and the root pool is `ProxyCACertPool` or the
-  system pool. On the bootstrap listener there is no host allowlist; a
-  `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
+  system pool. Loopback, private, link-local and shared-address destinations
+  are refused on every listener. A `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
   and `ProxyAllowedHosts` (pxe `proxy-allowed-hosts`), on every redirect hop,
   and answers 403 otherwise. The proxy follows at most 5 redirects, each to an
   `https` URL and dialled through the destination guard; a sixth, or one to
   another scheme, is a 502 before it is fetched. Logged proxy URLs carry no query or user info.
 
-**Keys in use today:** `hostname` and `installer.yaml`. The server stores plain
+**Keys the orchestrator stages:** `hostname`, `installer.yaml`, `ca-bundle.pem`
+and `bootstrap-spki-pin`. The server stores plain
 bytes and interprets nothing — the consumer decides the format.
 
 ### 3.4 Status codes
@@ -239,12 +236,15 @@ bytes and interprets nothing — the consumer decides the format.
 | Code | When |
 |---|---|
 | 200 | Success |
-| 400 | Malformed `/config` or `/installs` path, bad MAC or key shape, `..`, non-HTTPS proxy scheme, oversized body |
-| 404 | Unknown boot entry, unknown file, unknown stored value |
+| 201 | Install log or config value stored |
+| 400 | Malformed `/config` or `/installs` path, bad MAC or key shape, `..`, non-HTTPS proxy scheme, missing MAC on `/boot/device/` |
+| 403 | A route the listener does not serve (`/config`, `/installs`), a proxy destination that is not allowed, a directory under `/files` or `/data` |
+| 404 | Unknown boot entry, unknown device, unknown file, unknown stored value |
 | 405 | Method not allowed on `/config`, `/installs` or `/media/status` |
-| 500 | Directory creation or write failure |
+| 413 | Config value over 256 KiB or install log over 16 MiB |
+| 500 | Device lookup error, or a directory, read or write failure |
 | 502 | Proxy fetch failed |
-| 503 | `/config/*` with no `InstallsDir` configured; `/media/status` with no `DataDir`, before its first successful scan, or with a record older than four sampling intervals |
+| 503 | `/config/*` or `/installs/*` with no `InstallsDir` configured; `/media/status` with no `DataDir`, before its first successful scan, or with a record older than four sampling intervals |
 
 The QUIC status vocabulary in [`docs/daemon/api.md`](../daemon/api.md) §4 does
 not apply here — nothing on this surface speaks QUIC.
@@ -253,7 +253,7 @@ not apply here — nothing on this surface speaks QUIC.
 
 ## 4. The PXE control plane — owned elsewhere
 
-Fifteen capabilities on five transports, documented row by row in
+Fifteen capabilities on REST, gRPC, QUIC and MCP, documented row by row in
 [`docs/provisioning/api.md`](../provisioning/api.md) §2. Summarised so a reader
 who arrived here can find them:
 
@@ -271,23 +271,23 @@ who arrived here can find them:
 not registered and answers 404 like any unknown path. Enabled, it admits only
 a report that passes two checks, in this order:
 
-1. **HMAC signature (#240).** The `X-PXE-Webhook-Signature` header is `sha256=`
+1. **HMAC signature.** The `X-PXE-Webhook-Signature` header is `sha256=`
    and the lower-case hex HMAC-SHA256 of the raw request body under
-   `pxe.ServiceConfig.WebhookSecret`.
-2. **Device identity (ruling 673).** The TLS connection carries a verified mTLS
+   `pxe.ServiceConfig.WebhookSecret`, which must be at least 14 bytes.
+2. **Device identity.** The TLS connection carries a verified mTLS
    client certificate chain, and the lower-case hex SHA-256 of its leaf
    certificate is the IDevID fingerprint recorded for the device registered
    under the MAC address the report names. A re-enrolment before install
    completion replaces the recorded fingerprint; once the install-complete
    webhook has presented it, the fingerprint is binding and a later enrolment
-   does not change it (owner ruling 1234).
+   does not change it.
 
 The refusals:
 
 | Status | When |
 |---|---|
-| `401` | no webhook secret configured (every report is refused); `X-PXE-Webhook-Signature` missing or wrong; no verified device client certificate on the connection |
-| `400` | the body cannot be read, does not decode, or names no MAC address |
+| `401` | no webhook secret configured, or one shorter than 14 bytes (every report is refused); `X-PXE-Webhook-Signature` missing or wrong; no verified device client certificate on the connection |
+| `400` | the body cannot be read or is over 64 KiB, does not decode, or names no MAC address |
 | `403` | no device is recorded for the reported MAC; the device has no IDevID fingerprint recorded; the client certificate is not the one whose fingerprint is recorded for that device (for example another device's certificate) |
 
 Any other failure of the device lookup maps through the normal error writer (a
@@ -297,59 +297,29 @@ device, so a report signed with the right secret but sent over another
 device's certificate is refused.
 
 **The `REST base` column is a locator, not the contract.** It gives the prefix a
-route hangs under; it does not give the route. The normative per-route path
-**and HTTP method** for all fifteen are the first column of
-[`docs/provisioning/api.md`](../provisioning/api.md) §2, which is `Status:
-NORMATIVE` — conflicts with it are defects. Two of the fifteen matter here
-because a client read this summary and guessed the rest:
+route hangs under. The normative path **and HTTP method** of all fifteen are
+the first column of [`docs/provisioning/api.md`](../provisioning/api.md) §2;
+the operator routes are also listed in §5.
 
-| Capability | Normative route | Guessed instead |
-|---|---|---|
-| Get device by MAC | `GET /api/v1/pxe/devices/mac/{mac}` | `GET …/devices/by-mac/{mac}` |
-| Update state | `PUT /api/v1/pxe/devices/{id}/state` | `POST …/devices/{id}/state` |
+**The SDK REST transport carries all fifteen** (`sdk/go/transport/rest/adapter.go`).
+The MAC and the device id travel only in the path. `ListDevices` sends its
+filter as the query parameters [`docs/provisioning/api.md`](../provisioning/api.md)
+§2 defines: `state` as the enum name, then `mac_address`, `vlan`, `limit` and
+`offset`. Unset fields are left out.
 
-The second is a **method** mismatch on a path that matches exactly. Routes here
-are registered on a `mux` subrouter, which answers a `POST` to a `PUT`-only
-route with **404, not 405** — the opposite of the wire surface in §3, whose
-hand-rolled method checks do return 405. So on the control plane a wrong verb
-and an unimplemented route are indistinguishable from the client, and the
-client cannot tell it guessed. Record the method beside the path or this
-recurs.
-
-The SDK's own REST transport guessed too, until #452. It sent `UpdateState`,
-`Authorize` and `Quarantine` to `…/devices/state`, `…/devices/authorize` and
-`…/devices/quarantine` with the device in the body, and no router serves those
-paths. It now claims the normative item routes. The device id travels only in
-the path (the templated rows in `sdk/go/transport/rest/adapter.go`), and a
-request without one is refused with `InvalidArgument` before it is sent.
-
-**The SDK REST transport carries all fifteen (#975).** Until then it mapped
-eight. `StartService`, `StopService`, `GetDeviceByMAC`, `RemoveDevice`,
-`SetDeviceEnrolled`, `Retry` and `GetEvents` had no route, so the SDK failed
-them before sending anything. The MAC and the device id travel only in the
-path. `ListDevices` sends its filter as the query parameters
-[`docs/provisioning/api.md`](../provisioning/api.md) §2 defines: `state` as the
-enum name, then `mac_address`, `vlan`, `limit` and `offset`. Unset fields are
-left out. `pkg/api/daemon/pxe_rest_sdk_test.go` drives all fifteen through the
-SDK against the PXE router. It requires the same reply and service call as
-gRPC, and the same refusals.
-
-**QUIC carries all fifteen (#704).** Eight methods have a direct opcode in
-`sdk/go/wire/quicwire/protocol.go` (`0xEC`–`0xEF`, `0xFC`–`0xFF`); the other
-seven ride the provisioning category `0xCF` as subs `0x30`–`0x36`
-(`sdk/go/wire/quicwire/pxe_opcodes.go`). The daemon dispatches every one through
-a map to the gRPC servicer (`pkg/api/daemon/quic_pxe.go`), and the SDK QUIC
-adapter maps all fifteen (`sdk/go/transport/quic/aab_pxe.go`). The per-method
-opcode is in [`docs/provisioning/api.md`](../provisioning/api.md) §2.
+**QUIC carries all fifteen.** Eight methods have a direct opcode in
+`sdk/go/wire/quicwire/protocol.go`: list `0xEC`, get `0xED`, register `0xEE`,
+update state `0xEF`, authorize `0xFC`, quarantine `0xFD`, retry `0xFE`, remove
+`0xFF`. The other seven ride the provisioning category `0xCF` as subs
+`0x30`–`0x36` (`sdk/go/wire/quicwire/pxe_opcodes.go`).
 
 ---
 
 ## 5. Authorization
 
-**None on the wire surface.** No `scp` claim gates DHCP, TFTP or any HTTP route
-in §3. A client is identified by a MAC address it asserts, and
-`/config/mac/{mac}/{key}` will hand any caller any node's staged
-`installer.yaml`. The control is the network segment; see
+**The wire surface takes no platform token.** No scope gates DHCP, TFTP or the
+HTTP routes in §3; the control is the network segment, and a `DeviceFacing`
+listener serves none of the bootstrap-only routes. See
 [architecture.md](architecture.md) §6.
 
 **The control plane is scoped on gRPC.** Both catalogs are default-deny
@@ -364,13 +334,15 @@ RPC is in the gRPC scope catalog (`pkg/api/grpc/method_permissions.go`):
 
 Authorizing or quarantining a PXE device therefore needs `pxe:write`.
 
-**QUIC and MCP take the same scopes (#704).** Each QUIC opcode and `0xCF` sub
+**QUIC and MCP take the same scopes.** Each QUIC opcode and `0xCF` sub
 carries the scope of its RPC (`pkg/api/quic/opcode_permissions.go`), and each of
 the fifteen `pxe_*` MCP tools is classified with it (`pkg/api/mcp/pxe_tools.go`);
 a caller without the scope is refused before the service is reached.
 
-**REST takes the same scopes (#452).** Behind the platform-token middleware each
-operator route takes, on top of the admin role gate, the scope its RPC takes on
+**REST takes the same scopes.** Every operator route admits only the system
+tenant; a router with no system-tenant guard set refuses them all with `403`.
+Behind the platform-token middleware each operator route also takes, on top of
+the admin role gate, the scope its RPC takes on
 gRPC; a token without it gets `403`. The route table names the RPC and reads the
 scope from the gRPC catalog (`pkg/webservice/v1/rest/pxe/router.go`), so the two
 cannot drift. Under the legacy JWT handler, which carries roles and no scopes,
@@ -395,7 +367,7 @@ the role gate alone applies.
 
 `POST /api/v1/pxe/webhook/complete` takes neither the admin gate nor a scope:
 its caller is a booting node, which presents an HMAC of the body under
-`WebhookSecret` instead (#240, §4). Its RPC, `WebhookComplete`, needs
+`WebhookSecret` and its device certificate instead (§4). Its RPC, `WebhookComplete`, needs
 `pxe:write`. [`docs/provisioning/api.md`](../provisioning/api.md) §6
 covers the provisioning half of the control plane.
 
@@ -405,16 +377,15 @@ covers the provisioning half of the control plane.
 
 Nothing here is versioned by the platform. The compatibility contracts are:
 
-- **DHCP option 93 architecture values** — fixed by RFC 4578, not by us.
-- **The boot-file names** `ipxe.efi`, `ipxe32.efi`, `undionly.kpxe` — must match
-  what `TFTPServer.loadFirmware` populates and what
+- **DHCP option 93 architecture values** — assigned by RFC 4578 and
+  IANA.
+- **The boot-file names** `ipxe.efi`, `ipxe32.efi`, `undionly.kpxe`,
+  `snponly-aarch64.efi` — must match what `TFTPServer.loadFirmware` populates and what
   `DefaultBootFilenameByArch` hands out. Changing one without the other
-  produces a silent DISCOVER loop.
+  offers clients a file the server does not have.
 - **The HTTP path shapes** in §3.3 — `autoinstall.sh` and the bootstrap
   orchestrator both hard-code them.
 - **The kernel-argument names** `platform_config=`, `platform_role=`,
   `platform_hostname=`, `bootstrap_strategy=`, `platform_apk_mirror=`,
-  `platform_debug=`, `platform_debug_sink=` — emitted by `GenerateScript` and
-  by `pkg/iso`, consumed by `autoinstall.sh` and `pkg/app`.
-
-Nothing is deprecated.
+  `platform_debug=`, `platform_debug_sink=` — emitted by `GenerateScript` or
+  by `pkg/iso`.

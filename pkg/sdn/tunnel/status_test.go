@@ -37,9 +37,9 @@ func TestManager_Status_ReportsTransportUplinkAndBinding(t *testing.T) {
 	}))
 	m := newManagerWithOps(testLogger(), mock, WithUplinks(up))
 
-	pinned := TunnelConfig{Name: "gre-pri", Type: TunnelTypeGRE, Uplink: "isp-a", Local: "198.51.100.4", Remote: "198.51.100.100", TunnelIP: "10.255.0.1/30"}
+	pinned := TunnelConfig{Name: "gre-pri", Type: TunnelTypeGRE, Uplink: "isp-a", Local: "198.51.100.4", Remote: "198.51.100.100", TunnelIP: "198.19.0.1/30"}
 	require.NoError(t, m.EnsureTunnel(context.Background(), pinned))
-	plain := TunnelConfig{Name: "gre-alt", Type: TunnelTypeGRE, Local: "198.51.100.4", Remote: "192.0.2.100", TunnelIP: "10.255.0.5/30"}
+	plain := TunnelConfig{Name: "gre-alt", Type: TunnelTypeGRE, Local: "198.51.100.4", Remote: "192.0.2.100", TunnelIP: "198.19.0.5/30"}
 	require.NoError(t, m.EnsureTunnel(context.Background(), plain))
 
 	st, err := m.Status(context.Background(), "gre-pri")

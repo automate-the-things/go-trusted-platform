@@ -38,10 +38,10 @@ import (
 )
 
 const (
-	tunHostOuter = "10.97.0.1"
-	tunPeerOuter = "10.97.0.2"
-	tunHostInner = "10.255.9.1"
-	tunPeerInner = "10.255.9.2"
+	tunHostOuter = "198.18.97.1"
+	tunPeerOuter = "198.18.97.2"
+	tunHostInner = "198.18.129.1"
+	tunPeerInner = "198.18.129.2"
 	tunTable     = 141
 	tunEchoPort  = 18179
 	espSPIOut    = 0x5001
@@ -327,16 +327,16 @@ func TestTunnel_NetNS_IPsecSweepRemovesOnlyStalePlatformState(t *testing.T) {
 	defer ph.Close()
 
 	const (
-		droppedRemote = "10.97.0.99"
+		droppedRemote = "198.18.97.99"
 		droppedSPIOut = 0x6001
 		droppedSPIIn  = 0x6002
 		rekeyedSPIIn  = 0x5003
-		ikeRemote     = "10.97.0.77"
+		ikeRemote     = "198.18.97.77"
 		ikeSPI        = 0x41a2b3c4
 		ikeReqid      = 1
 		// Another installer's pair of the platform's exact shape, its SPI
 		// equal to its request id, that the inventory does not record.
-		foreignRemote = "10.97.0.66"
+		foreignRemote = "198.18.97.66"
 		foreignSPIOut = 0x7001
 		foreignSPIIn  = 0x7002
 	)
@@ -377,7 +377,7 @@ func TestTunnel_NetNS_IPsecSweepRemovesOnlyStalePlatformState(t *testing.T) {
 	rekeyed.IPsec = &rekeyedIPsec
 	dropped := tunnel.TunnelConfig{
 		Name: "hgre9", Type: tunnel.TunnelTypeGRE, Transport: tunnel.TransportIPsec,
-		Local: tunHostOuter, Remote: droppedRemote, TunnelIP: "10.98.9.1/30",
+		Local: tunHostOuter, Remote: droppedRemote, TunnelIP: "198.18.89.1/30",
 		IPsec: &tunnel.IPsecConfig{KeyRef: "k/out", PeerKeyRef: "k/in", SPIOut: droppedSPIOut, SPIIn: droppedSPIIn},
 	}
 	inventory := filepath.Join(t.TempDir(), "ipsec-installed.json")
@@ -411,10 +411,10 @@ func TestTunnel_NetNS_IPsecSweepRemovesOnlyStalePlatformState(t *testing.T) {
 	// carrier the sweep has no stale policy for.
 	require.NoError(t, hh.LinkAdd(&netlink.Gretun{LinkAttrs: netlink.LinkAttrs{Name: "hgre7"},
 		Local: hostIP, Remote: droppedIP, IKey: 7, OKey: 7}))
-	addrUp(t, hh, "hgre7", "10.98.7.1/30")
+	addrUp(t, hh, "hgre7", "198.18.87.1/30")
 	require.NoError(t, hh.LinkAdd(&netlink.Gretun{LinkAttrs: netlink.LinkAttrs{Name: "hgre8"},
 		Local: hostIP, Remote: ikeIP}))
-	addrUp(t, hh, "hgre8", "10.98.8.1/30")
+	addrUp(t, hh, "hgre8", "198.18.88.1/30")
 
 	peerESP(t, ph, espKeyBytes(0xA5), espKeyBytes(0x5A))
 	require.NoError(t, ph.LinkAdd(&netlink.Gretun{LinkAttrs: netlink.LinkAttrs{Name: "pgre4"},
@@ -478,7 +478,7 @@ func TestTunnel_NetNS_IPsecLocalMoveRetiresTheOldPair(t *testing.T) {
 	defer hh.Close()
 	defer ph.Close()
 
-	const oldLocal = "10.97.0.5"
+	const oldLocal = "198.18.97.5"
 	oldIP, peerIP := net.ParseIP(oldLocal), net.ParseIP(tunPeerOuter)
 	keys := staticKeys{material: map[string][]byte{"k/out": espKeyBytes(0xA5), "k/in": espKeyBytes(0x5A)}}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -590,7 +590,7 @@ func TestTunnel_NetNS_WireGuardRelaunchAdopts(t *testing.T) {
 		c, err := wgctrl.New()
 		require.NoError(t, err)
 		defer c.Close()
-		_, staleNet, err := net.ParseCIDR("10.255.99.0/24")
+		_, staleNet, err := net.ParseCIDR("198.18.199.0/24")
 		require.NoError(t, err)
 		require.NoError(t, c.ConfigureDevice("hwg1", wgtypes.Config{Peers: []wgtypes.PeerConfig{{
 			PublicKey: stale.PublicKey(), AllowedIPs: []net.IPNet{*staleNet},

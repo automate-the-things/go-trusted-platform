@@ -93,15 +93,15 @@ func SingleNodeTopology() *Topology {
 		SetDescription("Single gateway with all modes enabled").
 		AddNetwork(NewNetworkBuilder().
 			SetName(UnderlayNetwork).
-			SetSubnet("10.100.0.0/24").
-			SetGateway("10.100.0.1").
+			SetSubnet("198.18.100.0/24").
+			SetGateway("198.18.100.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "underlay").
 			Build()).
 		AddNetwork(NewNetworkBuilder().
 			SetName(ManagementNetwork).
-			SetSubnet("10.200.0.0/24").
-			SetGateway("10.200.0.1").
+			SetSubnet("198.18.200.0/24").
+			SetGateway("198.18.200.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "management").
 			Build()).
@@ -125,10 +125,10 @@ func SingleNodeTopology() *Topology {
 		AddIPAMPool(IPAMPoolConfig{
 			ID:            "default-pool",
 			Name:          "Default Pool",
-			CIDR:          "10.100.0.0/24",
-			Gateway:       "10.100.0.1",
-			RangeStart:    "10.100.0.10",
-			RangeEnd:      "10.100.0.250",
+			CIDR:          "198.18.100.0/24",
+			Gateway:       "198.18.100.1",
+			RangeStart:    "198.18.100.10",
+			RangeEnd:      "198.18.100.250",
 			DNS:           []string{"8.8.8.8", "8.8.4.4"},
 			LeaseDuration: time.Hour,
 			NodeName:      "gateway-1",
@@ -156,7 +156,7 @@ func SingleNodeTopology() *Topology {
 //
 // Topology:
 //
-//	       [underlay: 10.100.0.0/24]
+//	       [underlay: 198.18.100.0/24]
 //	               |
 //	+--------------|---------------+
 //	|              |               |
@@ -177,15 +177,15 @@ func ThreeNodeTopology() *Topology {
 		SetDescription("Gateway + 2 compute nodes with VXLAN overlay").
 		AddNetwork(NewNetworkBuilder().
 			SetName(UnderlayNetwork).
-			SetSubnet("10.100.0.0/24").
-			SetGateway("10.100.0.1").
+			SetSubnet("198.18.100.0/24").
+			SetGateway("198.18.100.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "underlay").
 			Build()).
 		AddNetwork(NewNetworkBuilder().
 			SetName(ManagementNetwork).
-			SetSubnet("10.200.0.0/24").
-			SetGateway("10.200.0.1").
+			SetSubnet("198.18.200.0/24").
+			SetGateway("198.18.200.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "management").
 			Build()).
@@ -203,7 +203,7 @@ func ThreeNodeTopology() *Topology {
 			SetEnvironment("GATEWAY_MODES", "overlay").
 			SetEnvironment("BGP_ASN", "64512").
 			SetEnvironment("EVPN_ENABLED", "true").
-			SetEnvironment("NODE_IP", "10.100.0.10").
+			SetEnvironment("NODE_IP", "198.18.100.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "gateway").
 			Build()).
@@ -218,8 +218,8 @@ func ThreeNodeTopology() *Topology {
 			AddCapability("NET_RAW").
 			AddDependency("gateway-1").
 			SetEnvironment("NODE_TYPE", "compute").
-			SetEnvironment("VTEP_IP", "10.100.0.11").
-			SetEnvironment("GATEWAY_IP", "10.100.0.10").
+			SetEnvironment("VTEP_IP", "198.18.100.11").
+			SetEnvironment("GATEWAY_IP", "198.18.100.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "compute").
 			Build()).
@@ -234,18 +234,18 @@ func ThreeNodeTopology() *Topology {
 			AddCapability("NET_RAW").
 			AddDependency("gateway-1").
 			SetEnvironment("NODE_TYPE", "compute").
-			SetEnvironment("VTEP_IP", "10.100.0.12").
-			SetEnvironment("GATEWAY_IP", "10.100.0.10").
+			SetEnvironment("VTEP_IP", "198.18.100.12").
+			SetEnvironment("GATEWAY_IP", "198.18.100.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "compute").
 			Build()).
 		AddIPAMPool(IPAMPoolConfig{
 			ID:            "overlay-pool",
 			Name:          "Overlay Pool",
-			CIDR:          "192.168.100.0/24",
-			Gateway:       "192.168.100.1",
-			RangeStart:    "192.168.100.10",
-			RangeEnd:      "192.168.100.250",
+			CIDR:          "198.19.100.0/24",
+			Gateway:       "198.19.100.1",
+			RangeStart:    "198.19.100.10",
+			RangeEnd:      "198.19.100.250",
 			DNS:           []string{"8.8.8.8"},
 			LeaseDuration: time.Hour,
 			NodeName:      "gateway-1",
@@ -281,7 +281,7 @@ func ThreeNodeTopology() *Topology {
 //
 // Topology:
 //
-//	                [underlay: 10.100.0.0/24]
+//	                [underlay: 198.18.100.0/24]
 //	                         |
 //	+----------+-------------|-------------+----------+
 //	|          |             |             |          |
@@ -299,15 +299,15 @@ func MultiGatewayTopology() *Topology {
 		SetDescription("2 gateways + 3 compute nodes for HA testing").
 		AddNetwork(NewNetworkBuilder().
 			SetName(UnderlayNetwork).
-			SetSubnet("10.100.0.0/24").
-			SetGateway("10.100.0.1").
+			SetSubnet("198.18.100.0/24").
+			SetGateway("198.18.100.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "underlay").
 			Build()).
 		AddNetwork(NewNetworkBuilder().
 			SetName(ManagementNetwork).
-			SetSubnet("10.200.0.0/24").
-			SetGateway("10.200.0.1").
+			SetSubnet("198.18.200.0/24").
+			SetGateway("198.18.200.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "management").
 			Build()).
@@ -326,9 +326,9 @@ func MultiGatewayTopology() *Topology {
 			SetEnvironment("GATEWAY_MODES", "overlay").
 			SetEnvironment("BGP_ASN", "64512").
 			SetEnvironment("EVPN_ENABLED", "true").
-			SetEnvironment("NODE_IP", "10.100.0.10").
+			SetEnvironment("NODE_IP", "198.18.100.10").
 			SetEnvironment("HA_ROLE", "primary").
-			SetEnvironment("PEER_GATEWAY", "10.100.0.11").
+			SetEnvironment("PEER_GATEWAY", "198.18.100.11").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "gateway").
 			AddLabel("ha-role", "primary").
@@ -348,9 +348,9 @@ func MultiGatewayTopology() *Topology {
 			SetEnvironment("GATEWAY_MODES", "overlay").
 			SetEnvironment("BGP_ASN", "64512").
 			SetEnvironment("EVPN_ENABLED", "true").
-			SetEnvironment("NODE_IP", "10.100.0.11").
+			SetEnvironment("NODE_IP", "198.18.100.11").
 			SetEnvironment("HA_ROLE", "secondary").
-			SetEnvironment("PEER_GATEWAY", "10.100.0.10").
+			SetEnvironment("PEER_GATEWAY", "198.18.100.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "gateway").
 			AddLabel("ha-role", "secondary").
@@ -368,8 +368,8 @@ func MultiGatewayTopology() *Topology {
 			AddDependency("gateway-1").
 			AddDependency("gateway-2").
 			SetEnvironment("NODE_TYPE", "compute").
-			SetEnvironment("VTEP_IP", "10.100.0.20").
-			SetEnvironment("GATEWAY_IPS", "10.100.0.10,10.100.0.11").
+			SetEnvironment("VTEP_IP", "198.18.100.20").
+			SetEnvironment("GATEWAY_IPS", "198.18.100.10,198.18.100.11").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "compute").
 			Build()).
@@ -385,8 +385,8 @@ func MultiGatewayTopology() *Topology {
 			AddDependency("gateway-1").
 			AddDependency("gateway-2").
 			SetEnvironment("NODE_TYPE", "compute").
-			SetEnvironment("VTEP_IP", "10.100.0.21").
-			SetEnvironment("GATEWAY_IPS", "10.100.0.10,10.100.0.11").
+			SetEnvironment("VTEP_IP", "198.18.100.21").
+			SetEnvironment("GATEWAY_IPS", "198.18.100.10,198.18.100.11").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "compute").
 			Build()).
@@ -402,8 +402,8 @@ func MultiGatewayTopology() *Topology {
 			AddDependency("gateway-1").
 			AddDependency("gateway-2").
 			SetEnvironment("NODE_TYPE", "compute").
-			SetEnvironment("VTEP_IP", "10.100.0.22").
-			SetEnvironment("GATEWAY_IPS", "10.100.0.10,10.100.0.11").
+			SetEnvironment("VTEP_IP", "198.18.100.22").
+			SetEnvironment("GATEWAY_IPS", "198.18.100.10,198.18.100.11").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "compute").
 			Build()).
@@ -412,8 +412,8 @@ func MultiGatewayTopology() *Topology {
 			SetName("gateway-peer").
 			SetLocalASN(DefaultLocalASN).
 			SetRemoteASN(DefaultLocalASN).
-			SetLocalAddress(netip.MustParseAddr("10.100.0.10")).
-			SetRemoteAddress(netip.MustParseAddr("10.100.0.11")).
+			SetLocalAddress(netip.MustParseAddr("198.18.100.10")).
+			SetRemoteAddress(netip.MustParseAddr("198.18.100.11")).
 			SetLocalNodeName("gateway-1").
 			SetRemoteNodeName("gateway-2").
 			SetEnableEVPN(true).
@@ -423,10 +423,10 @@ func MultiGatewayTopology() *Topology {
 		AddIPAMPool(IPAMPoolConfig{
 			ID:            "overlay-pool",
 			Name:          "Overlay Pool",
-			CIDR:          "192.168.100.0/24",
-			Gateway:       "192.168.100.1",
-			RangeStart:    "192.168.100.10",
-			RangeEnd:      "192.168.100.250",
+			CIDR:          "198.19.100.0/24",
+			Gateway:       "198.19.100.1",
+			RangeStart:    "198.19.100.10",
+			RangeEnd:      "198.19.100.250",
 			DNS:           []string{"8.8.8.8"},
 			LeaseDuration: time.Hour,
 			NodeName:      "gateway-1",
@@ -469,7 +469,7 @@ func MultiGatewayTopology() *Topology {
 //	 | AS 64512  |<------------->| AS 64496  |
 //	 +-----------+               +-----------+
 //	       |
-//	[underlay: 10.100.0.0/24]
+//	[underlay: 198.18.100.0/24]
 //	       |
 //	 +-----------+
 //	 |  Compute  |
@@ -489,16 +489,16 @@ func BGPTransitTopology() *Topology {
 		// Underlay network for compute
 		AddNetwork(NewNetworkBuilder().
 			SetName(UnderlayNetwork).
-			SetSubnet("10.100.0.0/24").
-			SetGateway("10.100.0.1").
+			SetSubnet("198.18.100.0/24").
+			SetGateway("198.18.100.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "underlay").
 			Build()).
 		// Management network
 		AddNetwork(NewNetworkBuilder().
 			SetName(ManagementNetwork).
-			SetSubnet("10.200.0.0/24").
-			SetGateway("10.200.0.1").
+			SetSubnet("198.18.200.0/24").
+			SetGateway("198.18.200.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "management").
 			Build()).
@@ -519,7 +519,7 @@ func BGPTransitTopology() *Topology {
 			SetEnvironment("BGP_ASN", "64512").
 			SetEnvironment("EVPN_ENABLED", "true").
 			SetEnvironment("TRANSIT_ENABLED", "true").
-			SetEnvironment("NODE_IP", "10.100.0.10").
+			SetEnvironment("NODE_IP", "198.18.100.10").
 			SetEnvironment("TRANSIT_IP", "203.0.113.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "gateway").
@@ -560,8 +560,8 @@ func BGPTransitTopology() *Topology {
 			AddCapability("NET_RAW").
 			AddDependency("gateway-1").
 			SetEnvironment("NODE_TYPE", "compute").
-			SetEnvironment("VTEP_IP", "10.100.0.11").
-			SetEnvironment("GATEWAY_IP", "10.100.0.10").
+			SetEnvironment("VTEP_IP", "198.18.100.11").
+			SetEnvironment("GATEWAY_IP", "198.18.100.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "compute").
 			Build()).
@@ -576,17 +576,17 @@ func BGPTransitTopology() *Topology {
 			SetRemoteNodeName("mock-isp").
 			SetEnableEVPN(false).
 			SetEnableIPv4(true).
-			AddPrefix("10.100.0.0/24").
-			AddPrefix("192.168.100.0/24").
+			AddPrefix("198.18.100.0/24").
+			AddPrefix("198.19.100.0/24").
 			SetDescription("eBGP peering to mock ISP for transit testing").
 			Build()).
 		AddIPAMPool(IPAMPoolConfig{
 			ID:            "overlay-pool",
 			Name:          "Overlay Pool",
-			CIDR:          "192.168.100.0/24",
-			Gateway:       "192.168.100.1",
-			RangeStart:    "192.168.100.10",
-			RangeEnd:      "192.168.100.250",
+			CIDR:          "198.19.100.0/24",
+			Gateway:       "198.19.100.1",
+			RangeStart:    "198.19.100.10",
+			RangeEnd:      "198.19.100.250",
 			DNS:           []string{"8.8.8.8"},
 			LeaseDuration: time.Hour,
 			NodeName:      "gateway-1",
@@ -618,7 +618,7 @@ func BGPTransitTopology() *Topology {
 //
 // Topology:
 //
-//	   [edge-lan: 192.168.1.0/24]
+//	   [edge-lan: 198.19.1.0/24]
 //	             |
 //	+------------|------------+
 //	|            |            |
@@ -629,7 +629,7 @@ func BGPTransitTopology() *Topology {
 // +---------+  +--------+  +--------+
 //
 //	    |
-//	[underlay: 10.100.0.0/24]
+//	[underlay: 198.18.100.0/24]
 //	    |
 //
 // +---------+
@@ -643,24 +643,24 @@ func EdgeTopology() *Topology {
 		// Edge LAN for IoT devices
 		AddNetwork(NewNetworkBuilder().
 			SetName("edge-lan").
-			SetSubnet("192.168.1.0/24").
-			SetGateway("192.168.1.1").
+			SetSubnet("198.19.1.0/24").
+			SetGateway("198.19.1.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "edge-lan").
 			Build()).
 		// Underlay network
 		AddNetwork(NewNetworkBuilder().
 			SetName(UnderlayNetwork).
-			SetSubnet("10.100.0.0/24").
-			SetGateway("10.100.0.1").
+			SetSubnet("198.18.100.0/24").
+			SetGateway("198.18.100.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "underlay").
 			Build()).
 		// Management network
 		AddNetwork(NewNetworkBuilder().
 			SetName(ManagementNetwork).
-			SetSubnet("10.200.0.0/24").
-			SetGateway("10.200.0.1").
+			SetSubnet("198.18.200.0/24").
+			SetGateway("198.18.200.1").
 			SetDriver(NetworkDriverBridge).
 			AddLabel("type", "management").
 			Build()).
@@ -679,7 +679,7 @@ func EdgeTopology() *Topology {
 			SetEnvironment("GATEWAY_MODES", "overlay").
 			SetEnvironment("BGP_ASN", "64512").
 			SetEnvironment("EVPN_ENABLED", "true").
-			SetEnvironment("NODE_IP", "10.100.0.10").
+			SetEnvironment("NODE_IP", "198.18.100.10").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "gateway").
 			AddLabel("tier", "core").
@@ -699,8 +699,8 @@ func EdgeTopology() *Topology {
 			AddDependency("gateway-core").
 			SetEnvironment("NODE_TYPE", "edge").
 			SetEnvironment("GATEWAY_MODES", "edge").
-			SetEnvironment("EDGE_LAN_IP", "192.168.1.1").
-			SetEnvironment("CORE_GATEWAY", "10.100.0.10").
+			SetEnvironment("EDGE_LAN_IP", "198.19.1.1").
+			SetEnvironment("CORE_GATEWAY", "198.18.100.10").
 			SetEnvironment("DHCP_ENABLED", "true").
 			SetHealthCheck(DefaultHealthCheck()).
 			AddLabel("role", "gateway").
@@ -731,11 +731,11 @@ func EdgeTopology() *Topology {
 		AddIPAMPool(IPAMPoolConfig{
 			ID:            "edge-pool",
 			Name:          "Edge LAN Pool",
-			CIDR:          "192.168.1.0/24",
-			Gateway:       "192.168.1.1",
-			RangeStart:    "192.168.1.100",
-			RangeEnd:      "192.168.1.200",
-			DNS:           []string{"192.168.1.1", "8.8.8.8"},
+			CIDR:          "198.19.1.0/24",
+			Gateway:       "198.19.1.1",
+			RangeStart:    "198.19.1.100",
+			RangeEnd:      "198.19.1.200",
+			DNS:           []string{"198.19.1.1", "8.8.8.8"},
 			LeaseDuration: 24 * time.Hour,
 			NodeName:      "gateway-edge",
 		}).
@@ -747,7 +747,7 @@ func EdgeTopology() *Topology {
 			LeaseTime:   86400,
 			RenewalTime: 43200,
 			RebindTime:  75600,
-			DNS:         []string{"192.168.1.1", "8.8.8.8"},
+			DNS:         []string{"198.19.1.1", "8.8.8.8"},
 			Domain:      "edge.test",
 		}).
 		SetVXLANConfig(&VXLANConfig{
@@ -772,8 +772,8 @@ func MinimalTopology() *Topology {
 		SetDescription("Minimal topology for smoke tests").
 		AddNetwork(NewNetworkBuilder().
 			SetName(UnderlayNetwork).
-			SetSubnet("10.100.0.0/24").
-			SetGateway("10.100.0.1").
+			SetSubnet("198.18.100.0/24").
+			SetGateway("198.18.100.1").
 			SetDriver(NetworkDriverBridge).
 			Build()).
 		AddNode(NewNodeBuilder().

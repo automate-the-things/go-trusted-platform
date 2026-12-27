@@ -220,4 +220,7 @@ func TestNewServer_AppliesDefaultsAndFoldsIdentities(t *testing.T) {
 	if _, ok := server.identities["node-01"]; !ok {
 		t.Fatalf("identities = %v, want the lowercased hostname", server.identities)
 	}
+	if !server.tlsConfig.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
 }

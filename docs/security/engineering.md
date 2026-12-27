@@ -1,6 +1,6 @@
 # Security Primitives and Policy Engine — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -8,8 +8,7 @@
 
 ## 1. Package layout
 
-`pkg/policy/` has exactly two subpackages. `pkg/security/` has exactly two.
-There is **no `pkg/security/audit`** — see [architecture.md](architecture.md) §8.
+`pkg/policy/` has two subpackages. `pkg/security/` has two.
 
 | Path | Files | Importers in this repo |
 |---|---|---|
@@ -131,14 +130,14 @@ func (e *OPAEngine) Refresh(ctx context.Context) error      // Reload is Refresh
 func ValidatePolicyName(name string) error                  // names.go, untagged
 ```
 
-`SetModuleSource` (#2612) gives the engine a source whose modules load over
+`SetModuleSource` gives the engine a source whose modules load over
 the policy directory and the embedded set; `pkg/policy/store.Service`, Rego
 held in the datastore, is the one implementation. After `Initialize` it
 returns `ErrEngineAlreadyInitialized`. `Refresh` reads the source, the
 directory and the embedded set again, compiles the new set aside and swaps it
 in only when it compiles; modules loaded with `LoadPolicy` are dropped.
 
-### Build tag `opa` (#1691)
+### Build tag `opa`
 
 The OPA runtime links only under the `opa` build tag, which the `Makefile`
 puts in `BUILD_TAGS`, so default builds keep OPA. `engine.go` carries
@@ -156,8 +155,9 @@ The container policies (`container_image_signature`, `container_privileged`,
 `container_resource_limits`) are embedded here with the other built-ins and
 expose `allow` and `violations`; each `deny` message is an error violation
 and each `warn` message a warning. The container evaluator loads custom
-modules into the shared engine as `container_<name>` and unloads them on
-`Close`; it never closes the engine.
+modules into the shared engine as `container_custom_<name>` and bundle modules
+as `container_bundle_<name>`, and unloads them on `Close`; it never closes the
+engine. No component constructs the evaluator.
 
 Unexported behaviour worth knowing:
 
@@ -172,9 +172,8 @@ Unexported behaviour worth knowing:
 
 **`ValidatePolicyName` is enforced by `LoadPolicy`, by the module source
 read and by `pkg/policy/store` `Set`.** Policies loaded from a
-directory or from the embedded FS take their name from the filename with no
-validation, so a file named `1-bad name.rego` loads even though the same name
-would be rejected through the API.
+directory or from the embedded FS take their name from the filename, which is
+not checked against the name rules.
 
 ### Watcher (`watcher.go`)
 
@@ -193,11 +192,19 @@ func (we *WatchedEngine) Stop() error
 func (we *WatchedEngine) Engine() *OPAEngine
 ```
 
-Changes are debounced before the callback fires.
+Changes are debounced by `debounceInterval` (100 ms) before the callback fires.
+No component constructs a `FileWatcher` or a `WatchedEngine`.
 
-### The production consumer
+### The consumers
 
-`pkg/sdn/gateway/proxysvc/opa.go`:
+| Consumer | Engine configuration | Policy |
+|---|---|---|
+| `proxysvc.NewOPAEvaluator` | `PolicyDir` from the proxy's `opa.policy-dir`, `DefaultAction: "deny"` | The one a route's `auth.opa-policy` names |
+| `vpn.CompilePosturePolicy` (`pkg/sdn/gateway/services/vpn`) | Empty | `vpn_posture`, or the tenant's replacement |
+| `policy.OPAPortDecider` (`pkg/sdn/policy`) | Embedded set; on `platformd` the policy store is the module source | `sdn_port` |
+| `store.Service` (`pkg/policy/store`) | Empty | None: compiles a module before it is saved |
+
+The proxy consumer, in `pkg/sdn/gateway/proxysvc/opa.go`:
 
 ```go
 type OPAConfig struct {
@@ -213,8 +220,7 @@ var _ proxy.PolicyEvaluator = (*OPAEvaluator)(nil)
 ```
 
 `NewOPAEvaluator` returns `&ErrOPADisabled{}` for a nil or disabled config, and
-**hard-codes `DefaultAction: "deny"`** in the `config.PolicyConfig` it builds —
-the operator's `default-action` does not reach it.
+**hard-codes `DefaultAction: "deny"`** in the `config.PolicyConfig` it builds.
 
 The seam it satisfies, in `pkg/proxy/policy.go`:
 
@@ -238,13 +244,11 @@ with `"opa_error"`.
    returns `ErrPolicyDirNotFound`. An empty `PolicyDir` skips directory loading
    entirely — the embedded policies still load.
 3. **Source modules win over directory ones, and directory ones over embedded
-   ones of the same name.** `buildPolicySet` reads the module source, then the
-   directory, then the embedded set, each skipping a name already present; the
-   embedded set is the floor.
+   ones of the same name.** `buildPolicySet` builds a floor from the directory
+   and the embedded policies whose name the directory does not hold, then lays
+   the source modules over it.
 4. **A bad embedded policy is silently skipped**; a bad directory policy is a
-   hard `ErrInvalidPolicy` / `ErrPolicyLoadFailed`. Deliberate asymmetry: the
-   operator's input is validated strictly, the shipped defaults must never brick
-   startup. A source module with a bad name, empty, unparsable or breaking the
+   hard `ErrInvalidPolicy` / `ErrPolicyLoadFailed`. A source module with a bad name, empty, unparsable or breaking the
    compile is logged and skipped, so the module of that name below it stays; a
    source that returns an error fails `Initialize` and `Refresh` with
    `ErrModuleSourceFailed`.
@@ -264,9 +268,9 @@ with `"opa_error"`.
 10. **The `violations` query's error is discarded.** Absence of violations does
     not imply absence of a problem.
 11. **Statistics are atomics**; `Evaluate` is safe under concurrency. **`data`
-    passed to `EvaluateWithData` is written into the shared `inmem` store** and
-    two concurrent calls with different values for the same key race.
-12. **`ListPolicies` returns copies**; `GetPolicy` returns the live pointer.
+    passed to `EvaluateWithData` is written into the engine's one `inmem`
+    store**, so pass data that is the same for every evaluation.
+12. **`ListPolicies` and `GetPolicy` return copies.**
 13. **`Checksum` is computed after load, for identification.** It is not
     verified against anything.
 
@@ -306,19 +310,17 @@ Nineteen typed structs in `errors.go`, all value receivers; match with
 - **Evaluation.** Every failure path returns an error, and `pkg/proxy` maps an
   error to a deny (`"opa_error"`).
 - **Silent policy.** No `allow` result ⇒ the default action, which is `deny` in
-  `config.DefaultPolicyAction` **and** hard-coded to `"deny"` in
-  `NewOPAEvaluator`.
+  every engine the platform builds.
 - **Compilation.** One bad module fails the whole set rather than loading a
   partial policy tree.
 
-### Fail-open paths
+### Behaviour to know
 
-- **`config.DefaultActionAllow` is a valid configuration value.** Setting
-  `attestation.policy.default-action: allow` turns every silent policy into a
-  permit. `proxysvc` is immune because it hard-codes deny; other consumers of
-  `PolicyConfig` are not.
-- **A malformed *embedded* policy is skipped silently**, so a build error in a
-  shipped default reduces coverage without any signal.
+- **`config.DefaultActionAllow` is a valid value of `PolicyConfig`.** An engine
+  initialised with it permits when a policy's `allow` rule is silent. No
+  component passes it: `proxysvc` passes `deny`, and the VPN, SDN port and
+  policy-store engines leave the value empty, which denies.
+- **An embedded policy that does not parse is skipped without a log line.**
 - **`PolicyConfig.Validate` accepts an entirely empty config** (`Engine`,
   `PolicyDir` and `DefaultAction` all empty) and returns nil. It only requires
   `PolicyDir` when `Engine` is set.
@@ -328,8 +330,10 @@ Nineteen typed structs in `errors.go`, all value receivers; match with
 
 ## 5. Configuration
 
-`config.PolicyConfig` (`pkg/config/attestation.go`), reached as
-`attestation.policy`:
+`config.PolicyConfig` (`pkg/config/attestation.go`) is the engine's
+configuration struct and the type of the `attestation.policy` section. The
+section is checked by `Validate`, and **no component builds an engine from it**:
+each consumer in §2 builds its own `PolicyConfig`.
 
 ```go
 type PolicyConfig struct {
@@ -352,15 +356,14 @@ unknown engine (`ErrInvalidPolicyEngine`), a set engine with no policy directory
 **`PolicyEngineRego` is an accepted value with no implementation.** `OPAEngine`
 is the only engine in the repository; nothing dispatches on `Engine`.
 
-The gateway's own section is `proxysvc.OPAConfig`:
+The gateway's own section is `proxysvc.OPAConfig`, under `proxy`:
 
 ```yaml
-opa:
-  enabled: true
-  policy-dir: /etc/trusted-platform/policies   # optional overlay
+proxy:
+  opa:
+    enabled: true
+    policy-dir: /etc/gatewayd/policies   # optional overlay; no default
 ```
-
-No environment variable configures either. Verified 2026-08-18.
 
 ---
 
@@ -414,11 +417,10 @@ entries idle longer than `MaxIdleTime`, and both stop it on `Close`.
 
 Each limiter also carries an unexported sweep observer — a `func()` fixed at
 construction (`newSlidingWindowLimiterWithSweepObserver`,
-`newTokenBucketLimiterWithSweepObserver`) and invoked after every completed
+`newTokenBucketLimiterWithSweepObserver`), an unexported clock (`…WithSeams`) and invoked after every completed
 sweep. It is nil on both exported constructors, so it changes neither the
-exported surface nor runtime behaviour; it exists so the package's own tests can
-wait on a real sweep instead of racing the cleanup goroutine with a sleep
-(issue #196).
+exported surface nor runtime behaviour; the package's tests use it to wait on a
+real sweep.
 
 Errors: `ErrRateLimitExceeded`, `ErrInvalidRate{Rate}`, `ErrInvalidBurst{Burst}`,
 `ErrKeyNotFound`, `ErrContextCanceled`, `ErrInvalidWindowSize{Size}`,
@@ -428,8 +430,7 @@ Invariants:
 - `Validate` rejects non-positive `Rate`, `Burst`, `MaxRequests`, `WindowSize`
   and `CleanupInterval`. `MaxIdleTime` is **not** validated.
 - `SlidingWindowConfig.Validate` reports a bad `MaxRequests` as
-  `ErrInvalidBurst`, not as a window-specific error — a small wart, matched by
-  the tests.
+  `ErrInvalidBurst`, not as a window-specific error.
 - After `Close`, `AllowN` / `WaitN` refuse (`ErrLimiterClosed` on the waiting
   forms).
 - Per-key state is created on first use and evicted when idle.
@@ -453,7 +454,7 @@ func NewValidResult() ValidationResult
 func NewInvalidResult(errors ...ValidationError) ValidationResult
 ```
 
-Constraint structs: `StringConstraints` (16 fields), `NumericConstraints` (6),
+Constraint structs: `StringConstraints` (13 fields), `NumericConstraints` (6),
 `SanitizerOptions` (9), `PathSanitizerOptions` (7).
 
 Validators, all returning a type implementing `Validator`:
@@ -468,6 +469,7 @@ func NewUUIDValidator(field string) *UUIDValidator
 func NewXSSValidator(field string) *XSSValidator
 func NewSQLInjectionValidator(field string) *SQLInjectionValidator
 func NewCompositeValidator(validators ...Validator) *CompositeValidator
+func (v *CompositeValidator) Add(validator Validator) *CompositeValidator
 ```
 
 Sanitizers:
@@ -490,6 +492,11 @@ func StripHTML(input string, allowedTags []string) string
 func SanitizePath(path string) (string, error)
 func StripControl(s string) string
 func StripNonPrintable(s string) string
+func EscapeHTML(s string) string
+func UnescapeHTML(s string) string
+func NormalizeWhitespace(s string) string
+func TruncateString(s string, maxLen int, suffix string) string
+func SafeFilename(filename string) string
 ```
 
 Defaults:
@@ -499,7 +506,7 @@ Defaults:
   `AllowDotFiles: false`, and a disallowed-extension list:
   `.exe .dll .so .dylib .sh .bat .cmd .ps1 .vbs .js .php .py .rb .pl`.
 
-Errors: `ErrValidationFailed`, `ErrFieldRequired`, `ErrFieldTooLong`,
+Errors: `ValidationError`, `ErrValidationFailed`, `ErrFieldRequired`, `ErrFieldTooLong`,
 `ErrFieldTooShort`, `ErrInvalidFormat`, `ErrInvalidValue`, `ErrPathTraversal`,
 `ErrDangerousContent`, `ErrOutOfRange`, `ErrInvalidPattern`, `ErrInvalidEmail`,
 `ErrInvalidURL`, `ErrInvalidIP`, `ErrSQLInjection`, `ErrXSSDetected`.
@@ -512,7 +519,7 @@ defaults; the method uses the receiver's options.
 
 ## 8. Persistence
 
-One thing in this section persists state: the Rego store (#2612).
+One thing in this section persists state: the Rego store.
 
 - OPA policies: in the binary (`embed.FS`), on disk (read-only from the
   engine's point of view) and in the datastore: `pkg/policy/store.Module`
@@ -534,67 +541,56 @@ surface writes the store yet: it is written only in process.
 
 ## 9. Test strategy
 
-| Layer | Location | Covers | Coverage |
-|---|---|---|---|
-| OPA engine | `pkg/policy/opa/engine_test.go`, `types_test.go`, `errors_test.go` | Initialize guards, directory/embedded precedence, load/unload/recompile, evaluation and default action, stats | 92.1% |
-| OPA module source | `pkg/policy/opa/engine_source_test.go`, `engine_noopa_test.go` | Source over directory over embedded, a bad source module keeps the floor, a source error fails `Initialize`, `Refresh` swaps only on compile, the `!opa` stubs |  |
-| Rego store | `pkg/policy/store/service_test.go`, `service_opa_test.go`, `service_noopa_test.go` | Set refuses a bad name or module, Modules returns what was saved, Delete restores the floor, a `!opa` build saves nothing |  |
-| OPA container policies | `pkg/policy/opa/container_policies_test.go` | Image signature, privileged and resource limits: allow, each violation, empty input |  |
-| OPA SDN port policy | `pkg/policy/opa/sdn_port_test.go`, `pkg/sdn/policy/opa_decider_test.go` | `sdn_port` case for case with the former Go rules; the port decider over it |  |
-| One OPA importer | `pkg/arch/opa_import_test.go` | Only `pkg/policy/opa` imports the OPA runtime, only in `opa`-tagged files |  |
-| OPA proxy policy | `pkg/policy/opa/proxy_authz_test.go` | The `proxy.authz` policy's allow/deny behaviour |  |
-| OPA VPN posture policy | `pkg/policy/opa/vpn_posture_test.go` | `vpn.posture` loads, a compliant client is allowed, each drift is a named violation, empty input is denied |  |
-| OPA watcher | `pkg/policy/opa/watcher_test.go` | Start/stop, debounce hold-off and coalescing, non-rego filtering, change callbacks, auto-reload and auto-unload |  |
-| Rate limiting | `pkg/security/ratelimit/*_test.go` | Both algorithms: allow, allowN, wait, cancellation, reset, close, per-key isolation, replenishment, window rotation, cleanup, concurrency, stats | 95.3% |
-| Validation | `pkg/security/validation/*_test.go` | Every validator and sanitizer, every error | 98.7% |
+| Layer | Location | Covers |
+|---|---|---|
+| OPA engine | `pkg/policy/opa/engine_test.go`, `types_test.go`, `errors_test.go` | Initialize guards, directory/embedded precedence, load/unload/recompile, evaluation and default action, stats |
+| OPA module source | `pkg/policy/opa/engine_source_test.go`, `engine_noopa_test.go` | Source over directory over embedded, a bad source module keeps the floor, a source error fails `Initialize`, `Refresh` swaps only on compile, the `!opa` stubs |
+| Rego store | `pkg/policy/store/service_test.go`, `service_opa_test.go`, `service_noopa_test.go` | Set refuses a bad name or module, Modules returns what was saved, Delete restores the floor, a `!opa` build saves nothing |
+| OPA container policies | `pkg/policy/opa/container_policies_test.go` | Image signature, privileged and resource limits: allow, each violation, empty input |
+| OPA SDN port policy | `pkg/policy/opa/sdn_port_test.go`, `pkg/sdn/policy/opa_decider_test.go` | `sdn_port` each admission outcome; the port decider over it |
+| One OPA importer | `pkg/arch/opa_import_test.go` | Only `pkg/policy/opa` imports the OPA runtime, only in `opa`-tagged files |
+| OPA proxy policy | `pkg/policy/opa/proxy_authz_test.go` | The `proxy.authz` policy's allow/deny behaviour |
+| OPA VPN posture policy | `pkg/policy/opa/vpn_posture_test.go` | `vpn.posture` loads, a compliant client is allowed, each drift is a named violation, empty input is denied |
+| OPA watcher | `pkg/policy/opa/watcher_test.go` | Start/stop, debounce hold-off and coalescing, non-rego filtering, change callbacks, auto-reload and auto-unload |
+| Rate limiting | `pkg/security/ratelimit/*_test.go` | Both algorithms: allow, allowN, wait, cancellation, reset, close, per-key isolation, replenishment, window rotation, cleanup, concurrency, stats |
+| Validation | `pkg/security/validation/*_test.go` | Every validator and sanitizer, every error |
 
 Fault-injection seams:
 - `PolicyEngine` and `PolicyWatcher` — substitute a failing engine or watcher.
 - `proxy.PolicyEvaluator` — one method; this is how `pkg/proxy` is tested
   without the OPA runtime.
-- `Limiter` and `Validator` — one and one method respectively.
+- `Limiter` (seven methods) and `Validator` (one).
 - The rate limiters' sweep observer (§6) — makes the background cleanup sweep an
   observable event, so cleanup tests synchronise on the sweep itself rather than
   on a wall-clock budget.
 - The watcher's `handleEvent` and `processPendingChanges` are driven directly by
   the debounce tests, with `backdatePendingChange` ageing a queued change past
   `debounceInterval` instead of waiting it out. The debouncer compares stamps,
-  so moving the stamp is equivalent to moving the clock — which makes "five
-  rapid changes produce one reload" an exact assertion rather than an upper
-  bound raced against `time.Sleep` (issue #203).
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide. It is moot here — this
-section has no CLI verbs ([cli.md](cli.md)).
-
-**Coverage is not usage.** `pkg/security/validation` is among the
-best-covered packages in the repository and has no non-test importer ([architecture.md](architecture.md) §3).
+  so moving the stamp is equivalent to moving the clock.
 
 ---
 
 ## 10. Observability
 
-- **`OPAEngine.Stats()`** is the only instrumentation: policy count, evaluation
+- **`OPAEngine.Stats()`** is the engine's instrumentation: policy count, evaluation
   count, allowed/denied/error counts, average and last evaluation time,
   initialisation time. It is **in-process only** — no metric is exported and no
   API returns it.
 - **`EvaluationResult.Duration`** carries per-evaluation latency to the caller.
 - **`DecisionLog` is declared and never constructed.** There is no decision log.
-- **Violations are logged and audited by `pkg/proxy`, server-side, and never
+- **Violations are logged by `pkg/proxy`, server-side, and never
   returned to the client** ([`docs/proxy/`](../proxy/)).
 - **Rate-limiter statistics** (`TokenBucketStats`, `SlidingWindowStats`,
-  `KeyStats`) exist and are unexported to any metrics system, because nothing
-  constructs a limiter.
+  `KeyStats`) are in-process only; no metric exports them.
 
-**Do not log a policy input document verbatim.** Attestation and proxy inputs
-carry identities, certificate details and quote material.
+**Do not log a policy input document verbatim.** Policy inputs
+carry identities and device details.
 
 ---
 
 ## 11. Related
 
 - [architecture.md](architecture.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
-- [`docs/proxy/`](../proxy/) — the consumer, and the `opa_denied` / `opa_error` contract
-- [`docs/attestation/`](../attestation/) — the evidence the attestation policies evaluate
+- [`docs/proxy/`](../proxy/) — the proxy consumer, and the `opa_denied` / `opa_error` contract
+- [`docs/attestation/`](../attestation/) — attestation evidence
 - [`docs/sdn/`](../sdn/) — port authentication; the port decision is the `sdn_port` policy on this engine

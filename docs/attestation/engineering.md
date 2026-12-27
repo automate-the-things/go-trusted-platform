@@ -1,6 +1,6 @@
 # Attestation — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/attestation/`, `pkg/ima/`, `pkg/config/attestation.go` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/attestation/`, `pkg/ima/`, `pkg/config/attestation.go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -9,24 +9,33 @@
 
 ## 1. Package layout
 
-`pkg/attestation/` is six sub-packages, each with its own `errors.go` and, for
-four of them, a `doc.go`:
+`pkg/attestation/` holds only sub-packages:
 
 | Package | Holds |
 |---|---|
-| `pkg/attestation/manifest` | `builder.go`, `signer.go`, `verifier.go`, `types.go` — building, signing and verifying host and workload manifests |
-| `pkg/attestation/vm` | `attestor.go`, `quote.go`, `verifier.go` — VM attestation against a virtual TPM |
+| `pkg/attestation/service` | `service.go`, `verdict.go`, `attestcert.go`, `admission.go`, `observer.go`, `quoter.go` — the service the transports call, and the one place verdicts and admission decisions are recorded |
+| `pkg/attestation/store` | `store.go`, `dao_store.go`, `reports.go`, `dao_reports.go`, `tenant.go` — manifests, events and device reports, on disk or in the replicated store |
+| `pkg/attestation/reporting` | the reporting collector, the report cache, address resolution, and the rule that reading a report never makes a device quote |
+| `pkg/attestation/calleradmission` | node-side admission of machine callers to the quote-producing routes: chain verification against configured anchors, SAN-based identity, the three strategies, audited decisions |
+| `pkg/attestation/channelbind` | derives the binding of the connection a request arrived on, and the qualifying data a quote carries |
+| `pkg/attestation/hostquote` | collects this host's own quote from its TPM |
+| `pkg/attestation/verdict` | the sink and observer interfaces for device verdicts, and the judgement of VM and container evidence |
+| `pkg/attestation/verdict/feed` | the bounded feed of device verdicts the transports follow |
+| `pkg/attestation/deviceverdict` | the device verdict data types, with no other platform dependency |
+| `pkg/attestation/manifest` | `builder.go`, `signer.go`, `verifier.go`, `types.go` — building, signing and verifying host manifests |
+| `pkg/attestation/vm` | `attestor.go`, `quote.go`, `verifier.go`, `akcert.go`, `akpublic.go`, `evidence.go` — VM attestation against a virtual TPM, and the quote checks every caller with a bare key uses |
 | `pkg/attestation/workload` | `chain.go`, `hash.go`, `lifecycle.go`, `tpm.go` — the workload measurement chain and its lifecycle hooks |
 | `pkg/attestation/push` | `client.go`, `scheduler.go` — pushing manifests to remote verifiers on a schedule |
-| `pkg/attestation/store` | `store.go` — manifest persistence |
-| `pkg/attestation/service` | `service.go`, `observer.go` — the service façade the transports call |
-| `pkg/attestation/reporting` | the reporting collector, cache and the never-quote-on-request invariant (#226 slice A) |
-| `pkg/attestation/calleradmission` | node-side admission of machine callers to the quote-producing routes: chain verification against configured anchors, SAN-based identity, the three strategies, audited decisions (#226) |
+
+`push` and `workload` are libraries: no platformd code imports them, so the
+daemon neither pushes manifests nor drives that chain. Container launches are
+measured by `pkg/compute/container`
+([workload-attestation.md](workload-attestation.md)).
 
 The control plane's own device record is written outside `pkg/attestation`:
 `pkg/device/registration.go` holds the one registration implementation and
 `pkg/device/controlplane.go` the TPM reader that fills it, composed by
-`pkg/daemon/commands/controlplane_device.go` (#472). The resolver's
+`pkg/daemon/commands/controlplane_device.go`. The resolver's
 `reporting.SelfEndpoint` is what connects the two.
 
 `pkg/ima/` is separate and smaller: `reader.go`, `verifier.go`,
@@ -39,59 +48,95 @@ verification against **PCR 10**.
 
 | Interface | Package | Why it exists |
 |---|---|---|
-| `ManifestBuilder` | `manifest` | Builds a manifest from collected measurements |
-| `ManifestSigner` | `manifest` | Signs a built manifest |
-| `ManifestVerifier` | `manifest` | Verifies signature and contents |
-| `ManifestProvider` | `manifest` | Supplies manifests to a consumer; `SimpleManifestProvider` is the trivial implementation |
-| `Store` | `store` | Manifest persistence; `FileStore` is the on-disk implementation |
-| `VMAttestor` / `VMVerifier` | `vm` | Produce and check VM quotes |
-| `ChainManager` | `workload` | Owns the workload measurement chain |
-| `LifecycleHook` | `workload` | Fires on workload start/stop so measurements track reality |
-| `TPMDevice` / `VTPMDevice` / `TPMDeviceFactory` | `workload` | Abstracts the TPM; `SoftwareTPM` satisfies it for tests |
-| `DeviceResolver` | `push` | Resolves a device identity for a push target |
-| `AttestationObserver` | `service` | Receives attestation events |
-| `Observer` / `ObserverRegistry` | `verdict` | Hands every recorded device verdict, failed or passed, to relying parties |
+| `HostQuoter` | `service` | The host TPM session the service quotes with; without it every quote RPC refuses |
+| `AttestationObserver` | `service` | Receives passed verdicts and cryptographic failures |
+| `DeviceResolver` | `service` | Maps a host id to a platform device id for observers |
+| `Sink` / `Observer` / `ObserverRegistry` | `verdict` | Records a device verdict, and hands every recorded one, failed or passed, to relying parties |
+| `AttestCertSink` | `verdict` | Records what happened to a device's attestation certificate |
+| `Store` / `EventLister` | `store` | Manifest and event persistence; `FileStore` and `DAOStore` implement it |
+| `QuoteSource` / `Verifier` / `ClockSource` / `DeviceLister` | `reporting` | What a collection cycle is composed of |
+| `AddressResolver` / `DeviceRecords` / `NameResolver` | `reporting` | Where the collector finds a device's quote endpoint |
+| `Reader` / `Refresher` / `Viewer` / `Store` | `reporting` | Read, refresh, present and persist device reports |
+| `AttestedPeers` / `Auditor` | `calleradmission` | Backs the `any-attested` strategy, and records each decision |
+| `TPM` | `hostquote` | The TPM operations a host quote needs |
+| `ManifestBuilder` / `ManifestSigner` / `ManifestVerifier` / `TPMDevice` | `manifest` | Build, sign and verify a manifest, and the TPM behind them |
+| `VMAttestor` / `VMVerifier` / `VTPMDevice` / `IAKSource` | `vm` | Produce and check VM quotes, and the vTPM and key behind them |
+| `ChainManager` / `LifecycleHook` / `TPMDevice` / `TPMDeviceFactory` | `workload` | The workload measurement chain, its start/stop hooks and its TPM; `SoftwareTPM` satisfies the device for tests |
+| `ManifestProvider` | `push` | Supplies the manifest a push sends; `SimpleManifestProvider` is the trivial implementation |
 
 Every one of these is a fault-injection point. `SoftwareTPM` +
-`NewSoftwareTPMFactory` is how the suite runs without hardware.
+`NewSoftwareTPMFactory` is how the workload chain is tested without hardware.
 
 ### Constructors and functional options
 
 ```go
+// service, store
+NewService(s store.Store, opts ...ServiceOption) *Service      // WithTPM(HostQuoter)
+NewFileStore(root string) (*FileStore, error)
+NewDAOStore(storage quicbaas.Storage, logger *logging.Logger, opts ...quicbaas.DAOOption) (*DAOStore, error)
+// reporting, calleradmission, verdict/feed
+NewCache(ttl time.Duration) *Cache
+NewCollector(cfg Config) (*Collector, error)
+NewNodeQuoteSource(cfg NodeQuoteSourceConfig) (*NodeQuoteSource, error)
+NewDeviceAddressResolver(cfg DeviceAddressResolverConfig) (*DeviceAddressResolver, error)
+calleradmission.New(cfg Config) (*Policy, error)
+feed.New(opts ...Option) *Feed
+// manifest, vm, workload, push
 NewManifestBuilder(opts ...ManifestBuilderOption) ManifestBuilder
 NewManifestSigner(opts ...ManifestSignerOption) ManifestSigner
 NewManifestVerifier(opts ...ManifestVerifierOption) ManifestVerifier
-NewSimpleManifestProvider(contentType string) *SimpleManifestProvider
-NewFileStore(root string) (*FileStore, error)
 NewVMAttestor(opts ...VMAttestorOption) VMAttestor
 NewVMVerifier(opts ...VMVerifierOption) VMVerifier
-NewVerifier(opts ...VerifierOption) *Verifier
 NewChainManager(opts ...ChainManagerOption) ChainManager
 NewLifecycleManager(chain ChainManager, cfg *config.WorkloadConfig, opts ...LifecycleManagerOption) (*LifecycleManager, error)
-NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error)
-NewScheduler(config *SchedulerConfig, client *Client, targets []*PushTarget, opts ...SchedulerOption) (*Scheduler, error)
-NewService(s store.Store) *Service
-NewReader(opts ...ReaderOption) *Reader          // pkg/ima
 NewSoftwareTPM() *SoftwareTPM
 NewSoftwareTPMFactory(tpm *SoftwareTPM) TPMDeviceFactory
+NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error)
+NewScheduler(config *SchedulerConfig, client *Client, targets []*PushTarget, opts ...SchedulerOption) (*Scheduler, error)
+NewSimpleManifestProvider(contentType string) *SimpleManifestProvider
+// pkg/ima
+NewReader(opts ...ReaderOption) *Reader
+NewVerifier(opts ...VerifierOption) *Verifier
 ```
 
-`NewLifecycleManager` is the one constructor that takes configuration directly
-rather than through options: it needs a `*config.WorkloadConfig` because the
+`NewLifecycleManager` takes platform configuration directly: it needs a `*config.WorkloadConfig` because the
 PCR index and bank are policy, not wiring.
 
 ### Data types
 
-Manifests: `HostManifest`, `VMManifest`, `ContainerManifest`.
-Attestations: `HostAttestation`, `VMAttestation`, `ContainerAttestation`.
-Quotes and evidence: `VMQuote`, `VMIdentity`, `QuoteRequest`, `VerifyRequest`,
-`VerificationResult`, `PCRValue`, `PCRMismatchDetail`.
-Chain: `ChainEntry`, `ChainStatistics`, `WorkloadMeasurement`, `WorkloadEvent`,
-`MerkleNode`, `MerkleProof`.
+Manifests: `HostManifest`, `HostAttestation`, `VMAttestation`,
+`ContainerAttestation`, `VerificationResult`, `MerkleNode`, `MerkleProof`.
+VM quotes and evidence: `VMQuote`, `VMIdentity`, `VMAttestation`,
+`QuoteRequest`, `VerifyRequest`, `VerificationResult`, `PCRValue`,
+`PCRMismatchDetail`.
+Chain: `ChainEntry`, `ChainStatistics`, `WorkloadMeasurement`, `WorkloadEvent`.
 Push: `PushRequest`, `PushResult`, `PushBatchResult`, `PushTarget`,
 `RetryConfig`, `SchedulerStats`.
-Policy: `Policy`, `PolicyRule`.
-IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
+Verdicts: `DeviceVerdict`, `RecordedDeviceVerdict`, `WorkloadVerdict`.
+Caller admission: `Policy`. IMA policy: `Policy`, `PolicyRule`.
+IMA: `Event`, `EventLog`, `EventFilter`, `Status`. The attestation store has an
+`Event` and `EventFilter` of its own.
+
+`HostAttestation`, `VMAttestation` and `ContainerAttestation` name fields of a
+manifest; `vm.VMAttestation` is a different type, an identity with its quote.
+
+A vTPM's EK certificate names the VM and its host in the subject CN,
+`vm:<vmID>@host:<hostID>` (`vm.ParseCN`, `VMIdentity.FormatCN`).
+
+### Library defaults
+
+| Constructor | Defaults |
+|---|---|
+| `manifest.DefaultManifestConfig` | SHA-256; PCRs 0–7 and 14; manifest age 300 s; 32-byte nonce; workload PCR included; version `1.0` |
+| `push.DefaultClientConfig` | 30 s timeout; 100 idle connections, 10 per host, 90 s idle timeout; `DefaultRetryConfig` |
+| `push.DefaultRetryConfig` | 3 attempts; back-off from 100 ms, doubling, at most 10 s |
+| `push.DefaultSchedulerConfig` | periodic trigger every 5 m; 10 concurrent pushes; 1 s on-change debounce |
+
+A manifest's Merkle leaves are, in order, `H(QuoteData ‖ PCRDigest)` for the
+host and each VM and `H(Digest ‖ PCRValue)` for each container; an odd level
+repeats its last node. The push client retries an unreachable target and HTTP
+500, 502, 503 and 504, and never another 4xx answer or an authentication
+failure. A gRPC push always uses TLS; there is no plaintext fallback.
 
 ## 3. Invariants
 
@@ -99,30 +144,32 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
    attestor includes it in the quote, and the verifier checks it back. A quote
    whose nonce does not match is `ErrNonceMismatch` and is never accepted —
    there is no "close enough" comparison.
-2. **A quote has an expiry.** `ErrQuoteExpired` exists and is enforced;
-   signature validity alone is not sufficient.
-3. **PCR comparison is exact and total.** Every PCR named by policy must match.
-   A mismatch produces `ErrPCRMismatch` carrying `PCRMismatchDetail` — the
-   expected and actual values per index — so an operator can tell *which*
-   measurement moved.
+2. **Evidence has an age limit.** The reporting cache marks a report stale
+   once `attestation.reporting.ttl` has passed, and `Service.VerifyManifest`
+   rejects a manifest older than 24 hours or without a timestamp. The VM
+   verifier compares the quote's age when its `MaxQuoteAge` is above zero.
+3. **PCR comparison is exact.** Values are compared byte for byte. A mismatch
+   carries the index with the expected and actual value (`PCRMismatchDetail`
+   in `pkg/attestation/vm`), so an operator can tell *which* measurement
+   moved.
 4. **Workload measurements extend a PCR; they never overwrite one.** The chain
-   is append-only and its integrity is a Merkle root
-   (`ErrMerkleRootMismatch`). Rebuilding the chain from scratch and getting a
-   different root means the log was tampered with, not that the code changed.
+   is append-only: `ChainManager.VerifyChain` replays its entries and compares
+   the result with the expected PCR value (`ErrChainVerificationFailed`). A
+   manifest's own integrity is its Merkle root (`ErrMerkleRootMismatch`).
 5. **The workload chain must be initialised before use.** `ErrChainNotInitialized`
    and `ErrChainAlreadyInitialized` are both real errors: initialising twice is
    as much a bug as not initialising.
-6. **A host that has not attested cannot vouch for its workloads.**
-   `ErrHostNotAttested` and `ErrHostBindingInvalid` enforce the ordering: host
-   attestation first, then VM and container attestation bound to it.
+6. **A manifest starts with its host.** The manifest builder refuses to build
+   without a host attestation (`ErrHostNotAttested`). The VM verifier, given a
+   list of allowed hosts, refuses an EK certificate that names another one
+   (`ErrHostBindingInvalid`).
 7. **IMA verification is against PCR 10.** That is the kernel's IMA PCR and is
    not configurable; the configurable PCR (`attestation.workload.pcr`, default
-   **14**) is the *platform's* workload PCR, a different thing. Conflating them
-   is a recurring mistake.
+   **14**) is the *platform's* workload PCR, a different thing.
 8. **The scheduler is single-run.** `ErrSchedulerAlreadyRunning` and
-   `ErrSchedulerStopped` mean a scheduler is not restartable; construct a new
+   `ErrSchedulerStopped` mean a scheduler that was stopped does not start again; construct a new
    one.
-9. **The control plane is collected as an ordinary device (#472).** Its record
+9. **The control plane is collected as an ordinary device.** Its record
    is written by `device.ControlPlaneRegistrar` through the same
    `device.Register` the ACME finalize hook uses, and its quote is fetched
    through the same `NodeQuoteSource` past the same
@@ -132,7 +179,7 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
    exactly one device id and is a property of the dialling process rather
    than of a record.
 10. **A collected quote is bound to the connection it was collected over,
-    and both ends derive the binding (#482).** `NodeQuoteSource` sends the
+    and both ends derive the binding.** `NodeQuoteSource` sends the
     **bare** nonce. The node derives the binding of the connection the
     request arrived on and quotes `xkms.PeerQualifyingData(nonce, binding)`
     — `pkg/attestation/channelbind.QualifyingData`, called by every
@@ -160,7 +207,7 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
     submit its own binding just as well. Channel proof belongs to the end
     that derived the binding from its own connection.
 11. **Every quote a node produces over a TLS connection is bound to that
-    connection (#482).** Invariant 10 holds for every endpoint that quotes a
+    connection.** Invariant 10 holds for every endpoint that quotes a
     caller's nonce with the node's TPM, not only collect-host: attestation
     `GetAttestationQuote` (REST `/api/v1/attestation/quote`, QUIC `0x70`,
     gRPC, MCP), TPM `Quote` (`TPMGRPCService.Quote` behind gRPC, MCP
@@ -182,7 +229,7 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
     page prove only that the quote is bound to the binding the node returned —
     never the bare nonce — not that it is the page's own connection. Treat
     browser output as display, never as evidence another component trusts.
-12. **A quote is verified under the scheme it declares (#874).** A TPM quote
+12. **A quote is verified under the scheme it declares.** A TPM quote
     signature is bare bytes — the TPMT_SIGNATURE that names the scheme is
     stripped — and an RSA IAK signs RSASSA or RSASSA-PSS as its
     `SignatureAlgorithm` says. So `GetAttestationQuote` returns
@@ -193,9 +240,8 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
     -384 and -512. A quote declaring none or any other scheme is
     `vm.ErrUnsupportedSignatureAlgorithm`; a scheme the AK's key type cannot
     carry is `vm.ErrSignatureSchemeMismatch`. Never infer the scheme from the
-    key type: that is how every PSS quote failed as PKCS#1 v1.5. It is the
-    only quote signature check (#482): the inferring `vm.VerifyQuoteSignature`
-    is deleted, and every caller — the TPM verify handlers on each transport,
+    key type: an RSA key signs either scheme. It is the only quote signature
+    check for a bare key: every caller — the TPM verify handlers on each transport,
     the VM and container compute paths, and the workload verdict — passes
     the scheme the quote or its IAK declares. A producer reads that scheme
     with `vm.QuoteSignatureAlgorithm`, which is
@@ -209,14 +255,12 @@ IMA: `Event`, `EventLog`, `EventFilter`, `Status`.
     anchors (TCG DevID v1 r12 §8.2) and refuses a bare key by design, so it
     cannot stand in for them. The device quote verifier, which holds the
     certificate, is on that primitive ([architecture](architecture.md),
-    "Device quote verification"). Moving the rest needs an upstream entry that checks the
-    signature, nonce and PCR digest under a key the caller already trusts
-    (#482).
+    "Device quote verification").
 
 ### 3a. Signing paths that are not relay oracles
 
-Order #482 asked for every path that quotes, certifies or signs
-caller-supplied data. Those not bound above are not oracles for one reason:
+These are the paths that quote, certify or sign caller-supplied data without
+the binding of invariants 10 and 11. They are not oracles for one reason:
 nothing in this repo accepts their output as proof that the node's TPM spoke
 over a given connection.
 
@@ -240,7 +284,7 @@ Errors are typed structs in each sub-package's `errors.go`, not `fmt.Errorf`
 strings. Grouped by what a caller should do about them:
 
 **Verification failed — fail closed, always:**
-`ErrAttestationFailed`, `ErrQuoteVerificationFailed`, `ErrQuoteExpired`,
+`ErrAttestationFailed`, `ErrQuoteVerificationFailed`,
 `ErrNonceMismatch`, `ErrPCRMismatch`, `ErrManifestVerifyFailed`,
 `ErrMerkleRootMismatch`, `ErrCertificateChainInvalid`, `ErrEKCertificateInvalid`,
 `ErrHostNotAttested`, `ErrHostBindingInvalid`, `ErrManifestExpired`,
@@ -269,21 +313,18 @@ different sub-packages for the same concept; see §8).
 **Lifecycle / programming errors:**
 `ErrAttestorNotInitialized`, `ErrBuilderNotInitialized`,
 `ErrClientNotInitialized`, `ErrClientClosed`, `ErrLifecycleNotInitialized`,
-`ErrSchedulerNotInitialized`, `ErrSchedulerAlreadyRunning`,
+`ErrSchedulerAlreadyRunning`,
 `ErrSchedulerStopped`, `ErrChainNotInitialized`, `ErrChainAlreadyInitialized`,
-`ErrChainEmpty`, `ErrManifestNotFound`, `ErrNoTargetsConfigured`.
+`ErrManifestNotFound`, `ErrNoTargetsConfigured`.
 
 `pkg/ima` uses sentinel errors instead: `ErrPCRReadFailed`, `ErrPCRMismatch`,
-`ErrInvalidPCRBank` are `errors.New` values compared with `errors.Is`. Two
-styles coexist; do not "harmonise" one into the other without a decision.
+`ErrInvalidPCRBank` are `errors.New` values compared with `errors.Is`. The two
+styles coexist.
 
 **Fail-closed rule.** Every error in the first group denies. When you add a
-branch to a verifier, the default arm denies. The configured
-`attestation.policy.default-action` defaults to **`deny`**
-(`DefaultPolicyAction = DefaultActionDeny`) and that default must not be
-inverted.
+branch to a verifier, the default arm denies.
 
-**The device quote verifier keeps causes (#482).** `DeviceQuoteVerifier`
+**The device quote verifier keeps causes.** `DeviceQuoteVerifier`
 (`pkg/api/daemon`) returns an error only when it reached no verdict, and the
 error carries what stopped it: an upstream verifier error is
 `ErrAttestationFailed{Err: …}`, so `errors.Is(err, context.Canceled)` /
@@ -294,33 +335,37 @@ fold a lookup failure into it.
 
 ## 5. Configuration
 
-`config.Attestation` (`pkg/config/attestation.go:238`). YAML keys use hyphens;
+`config.Attestation` (`pkg/config/attestation.go`). YAML keys use hyphens;
 JSON uses underscores — with two exceptions where the JSON tag also uses
-hyphens (`allow-open-enrollment`, `quote-pcrs`). That inconsistency is in the
-struct tags today; it is recorded here rather than silently normalised.
+hyphens (`allow-open-enrollment`, `quote-pcrs`).
+
+Only `attestation.reporting.*` changes what platformd does. The other keys are
+parsed, and the `workload`, `manifest` and `policy` groups validated, but no
+daemon code reads their values: setting one enables, admits and refuses
+nothing.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `attestation.allow-attestor-self-ca` | bool | `false` | Permit an attestor to act as its own CA |
-| `attestation.allow-open-enrollment` | bool | `false` | Accept enrollment without prior authorisation |
-| `attestation.allowed-verifiers` | []string | empty | Verifier allowlist |
-| `attestation.insecure-port` | int | — | Plaintext attestation listener |
-| `attestation.tls-port` | int | — | TLS attestation listener |
-| `attestation.quote-pcrs` | []int32 | — | PCR set included in quotes |
-| `attestation.workload.enabled` | bool | `false` | Workload measurement on/off |
-| `attestation.workload.pcr` | int | `14` | Platform workload PCR; validated to `0..23` |
-| `attestation.workload.pcr-bank` | string | `sha256` | One of `sha1`, `sha256`, `sha384`, `sha512` |
-| `attestation.workload.include-image-digest` | bool | — | Include the image digest in the measurement |
-| `attestation.workload.include-container-id` | bool | — | Include the container ID |
-| `attestation.workload.include-workload-type` | bool | — | Include the workload type |
-| `attestation.manifest.include-vms` | bool | — | Cover VMs in the manifest |
-| `attestation.manifest.include-containers` | bool | — | Cover containers |
-| `attestation.manifest.push-enabled` | bool | `false` | Enable scheduled push |
-| `attestation.manifest.push-interval` | duration string | — | Parsed with `time.ParseDuration`; a bad value is `ErrInvalidPushInterval` |
-| `attestation.manifest.push-targets` | []string | empty | Remote verifiers |
-| `attestation.policy.engine` | string | `opa` | `opa` or `rego` |
-| `attestation.policy.policy-dir` | path | — | **Required when `engine` is set** — otherwise `ErrEmptyPolicyDir` |
-| `attestation.policy.default-action` | string | `deny` | `allow` or `deny` |
+| `attestation.allow-attestor-self-ca` | bool | `false` | Parsed; no effect |
+| `attestation.allow-open-enrollment` | bool | `false` | Parsed; no effect |
+| `attestation.allowed-verifiers` | []string | empty | Parsed; no effect |
+| `attestation.insecure-port` | int | `0` | Parsed; no effect |
+| `attestation.tls-port` | int | `0` | Parsed; no effect |
+| `attestation.quote-pcrs` | []int32 | empty | Parsed; no effect. The PCRs of a collected quote are `attestation.reporting.collector.pcrs` |
+| `attestation.workload.enabled` | bool | `false` | Requires a valid `pcr-bank` when `true` |
+| `attestation.workload.pcr` | int | `0`, read as `14` | Validated to `0..23` (`ErrInvalidPCR`) |
+| `attestation.workload.pcr-bank` | string | empty | One of `sha1`, `sha256`, `sha384`, `sha512` (`ErrInvalidPCRBank`) |
+| `attestation.workload.include-image-digest` | bool | `false` | Parsed; no effect |
+| `attestation.workload.include-container-id` | bool | `false` | Parsed; no effect |
+| `attestation.workload.include-workload-type` | bool | `false` | Parsed; no effect |
+| `attestation.manifest.include-vms` | bool | `false` | Parsed; no effect |
+| `attestation.manifest.include-containers` | bool | `false` | Parsed; no effect |
+| `attestation.manifest.push-enabled` | bool | `false` | Parsed; no effect |
+| `attestation.manifest.push-interval` | duration string | empty | Parsed with `time.ParseDuration`; a bad value is `ErrInvalidPushInterval` |
+| `attestation.manifest.push-targets` | []string | empty | Parsed; no effect |
+| `attestation.policy.engine` | string | empty | `opa` or `rego` (`ErrInvalidPolicyEngine`) |
+| `attestation.policy.policy-dir` | path | empty | **Required when `engine` is set** — otherwise `ErrEmptyPolicyDir` |
+| `attestation.policy.default-action` | string | empty | `allow` or `deny` (`ErrInvalidDefaultAction`) |
 | `attestation.reporting.enabled` | bool | `false` | Run the reporting collector on this node (a control plane) |
 | `attestation.reporting.interval` | duration | `15m` | Collector refresh cycle |
 | `attestation.reporting.ttl` | duration | `2 × interval` | Freshness window; must be ≥ `interval` (`ErrInvalidReportingInterval`) |
@@ -328,7 +373,7 @@ struct tags today; it is recorded here rather than silently normalised.
 | `attestation.reporting.collector.port` | int | `9443` | Node quote port; `ErrInvalidCollectorPort` outside 1–65535 |
 | `attestation.reporting.collector.timeout` | duration | `30s` | Bound on one collection round-trip |
 | `attestation.reporting.collector.pcrs` | []int | node default | PCR selection the node is asked to quote; `ErrInvalidPCR` outside 0–23 |
-| `attestation.reporting.collector.ca-file` | path | trust resolver `internal` class | PEM bundle the nodes' webservice certificates must chain to. Set it when nodes serve certificates from their own local CA (every node on the measured fleet does); an unusable file is a startup error, not a fall-through |
+| `attestation.reporting.collector.ca-file` | path | the platform anchor | PEM bundle the nodes' webservice certificates must chain to. Set it when nodes serve certificates from their own local CA; an unusable file is a startup error, not a fall-through |
 | `attestation.reporting.callers.strategy` | string | `reporting-servers` | `reporting-servers`, `any-attested` or `allowlist`; anything else is `ErrInvalidCallerStrategy` at startup |
 | `attestation.reporting.callers.reporting-servers` | []string | derived from the host of `acme.client.directory` | Identities (DNS SAN, else CN) admitted by `reporting-servers`. A configured list **replaces** the derived one |
 | `attestation.reporting.callers.allowlist` | []string | empty | Identities admitted by `allowlist`. Empty refuses everyone; an unparseable entry invalidates the whole list and refuses everyone |
@@ -337,24 +382,31 @@ struct tags today; it is recorded here rather than silently normalised.
 **Validation is eager and typed.** `Attestation.Validate()` walks
 `Workload`, `Manifest`, `Policy` and `Reporting` and returns `ErrInvalidPCR`,
 `ErrInvalidPCRBank`, `ErrInvalidPolicyEngine`, `ErrInvalidDefaultAction`,
-`ErrInvalidPushInterval` or `ErrEmptyPolicyDir`. A misconfigured platform fails
+`ErrInvalidPushInterval`, `ErrEmptyPolicyDir`, `ErrInvalidReportingInterval`,
+`ErrInvalidCollectorPort` or `ErrInvalidCallerStrategy`. A misconfigured platform fails
 at startup, not on the first attestation.
-
-**`allow-open-enrollment` and `allow-attestor-self-ca` both default to false and
-both should stay false outside a lab.** Either one turns a closed enrollment
-into an open one.
 
 ## 6. Persistence
 
-`Store` (`pkg/attestation/store`) holds manifests; `FileStore` is the on-disk
-implementation, rooted at a directory given to `NewFileStore`. `ListFilter`
-narrows queries. Manifests are versioned by their own contents — a rebuilt
-manifest with identical measurements is byte-identical, which is what makes
-`ErrMerkleRootMismatch` meaningful.
+`Store` (`pkg/attestation/store`) holds manifests and events. It has two
+implementations, chosen by `wireAttestationOnConfig`
+(`pkg/daemon/commands/attestation_init.go`):
 
-Device attestation reports (#226) persist beside them: `FileStore` implements
-`reporting.Store` with one atomically written file per device under
-`<root>/reports/<device_id>.json` (`PutReport`, `Reports`). The device id is
+- `DAOStore`, on the QuicBaaS storage the daemon shares with its peers, when
+  that storage exists. Shared storage that is configured but not started is
+  `ErrAttestationSharedStorageNotStarted`: the attestation services stay
+  unconfigured and the daemon continues.
+- `FileStore`, rooted at `<platform-dir>/attestation`, only on a daemon with no
+  shared storage. Manifests are `manifests/<id>.json` and events
+  `events/<id>.json`. A daemon that moves to shared storage does not import
+  them.
+
+`ListFilter` narrows manifest queries and `EventFilter` event queries; a
+listing answers newest first.
+
+Device attestation reports persist beside them: both stores implement
+`reporting.Store` (`PutReport`, `Reports`). `FileStore` writes one file per
+device, atomically, under `<root>/reports/<device_id>.json`. The device id is
 validated as a path segment (`ErrInvalidReportDeviceID`). A file that no longer
 parses is skipped on load rather than failing every other device. The cache
 warms from the store at start and keeps each report's original `CollectedAt`.
@@ -365,10 +417,10 @@ warms from the store at start and keeps each report's original `CollectedAt`.
 |---|---|---|
 | Unit | `pkg/attestation/**/*_test.go`, `pkg/ima/*_test.go` | Merkle chain, quote verification, PCR comparison, config validation, error mapping |
 | Unit (transports) | `pkg/webservice/v1/rest/attestation/*_test.go`, `pkg/api/quic/attestation_*_test.go` | Every REST route's request mapping, status and nil-service answer; the QUIC opcodes' handling, and an attestation opcode answered over a loopback QUIC connection on the production ALPN |
-| Integration | `test/integration/attestation/` | End-to-end host, VM and container attestation against a daemon; the device-report and caller-policy verbs on every transport ([CLI §7](cli.md#7-parity-gap)) |
+| Integration | `test/integration/attestation/` | End-to-end host, VM and container attestation against a daemon; the device-report and caller-policy verbs on every transport ([CLI §7](cli.md#7-tests)) |
 
-`SoftwareTPM` is the fixture that makes unit tests hardware-free. Integration
-tests that need a *real* TPM run against the development cluster, not CI.
+`SoftwareTPM` is the fixture that makes the workload chain's unit tests
+hardware-free.
 
 The push scheduler's `WithHandler` callback is its synchronisation seam: it
 fires once per completed push batch, so `scheduler_test.go` waits on pushes that
@@ -377,9 +429,9 @@ actually happened rather than asserting how many fit inside a wall-clock window
 is only a wakeup, so a wakeup dropped while nobody is waiting cannot lose a
 push. Negative cases — no manifest provider, an unchanged manifest — call
 `executePush` directly, because waiting cannot prove that something did not
-happen (issue #207).
+happen.
 
-**On-change debounce window (#241):** the first change arms a window; every
+**On-change debounce window:** the first change arms a window; every
 change the run loop hands to `handleChange` while it is armed is suppressed, so
 the window ends in one push. This is the ordinary path, not a corner: arming
 returns at once, so the run loop sees each later change of the window, and the
@@ -392,13 +444,9 @@ the scheduler carries an unexported `withChangeObserver` seam (the `onSweep`
 shape from `pkg/security/ratelimit`: fixed at construction, nil in production)
 and `TestSchedulerDebounceWindow` waits on it to pin both behaviours.
 
-**Known repo-wide gap:** there is no `CommandDefinition` type in this
-repository (grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet. Recorded, not papered over.
-
 ## 8. Naming hazards — read before writing code
 
-Three collisions will cost an afternoon each:
+Three collisions:
 
 1. **`AK` vs `AIK`.** `ErrAKNotFound` and `ErrAIKNotFound` both exist, in
    different sub-packages, for the same concept. Grep for both.
@@ -406,7 +454,7 @@ Three collisions will cost an afternoon each:
    the platform's default *workload* PCR and is configurable. They are not
    interchangeable.
 3. **`ErrPCRMismatch` and `ErrPCRReadFailed` exist twice** — as typed structs in
-   `pkg/attestation`, and as sentinel `errors.New` values in `pkg/ima`. The same
+   `pkg/attestation/vm` (`ErrPCRReadFailed` in `workload` too), and as sentinel `errors.New` values in `pkg/ima`. The same
    name, two different comparison idioms. Check which package you are in before
    deciding between a type assertion and `errors.Is`.
 
@@ -428,8 +476,7 @@ is in the event log, with that event's ID and time.
 
 platformd registers one at start-up (`streamDeviceVerdicts`,
 `pkg/api/daemon/attestation_verdict_stream.go`) that records every verdict in
-a `feed.Feed` (`pkg/attestation/verdict/feed`), which every transport follows
-(#709). gRPC over TCP and over the Unix socket serve
+a `feed.Feed` (`pkg/attestation/verdict/feed`), which every transport follows. gRPC over TCP and over the Unix socket serve
 `AttestationService.StreamDeviceVerdicts` as a server stream; REST, QUIC, MCP
 and embedded carry no server stream, so they long-poll the same feed through
 `PollDeviceVerdicts` ([api.md](api.md) §5.5), and the Go SDK turns those polls
@@ -446,7 +493,7 @@ becomes the device's report, whichever path verified it: the collector, or a
 device submitting its own quote through `AttestDevice` on any transport. A
 failed `AttestDevice` therefore replaces a collected pass in `GetDeviceReport`
 and in the persisted report, instead of leaving it to be served until it
-expires (#765). A verdict carries no per-check breakdown, so its report sets
+expires. A verdict carries no per-check breakdown, so its report sets
 every check on a pass and none on a failure, whose `message` explains it. The
 cache never lets an older verification replace a newer one: the verifier
 stamps the verdict with its `attested_at`, and the collector's full report of
@@ -487,12 +534,7 @@ gateways use the stream to withdraw a failed device's VTEPs
 ## 10. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
-- Deep dives carried over from before the migration, not re-verified in this
-  pass: [manifest.md](manifest.md), [push.md](push.md),
-  [vm-attestation.md](vm-attestation.md),
-  [workload-attestation.md](workload-attestation.md). The legacy
-  host-manifest.md, policy-engine.md and configuration.md are deleted; these
-  five files hold their content.
+- [workload-attestation.md](workload-attestation.md) — how a container launch is measured
 - Adjacent features: [`docs/vtpm/`](../vtpm/), [`docs/tpm/`](../tpm/),
   [`docs/ima/`](../ima/), [`docs/registry/`](../registry/) (attestation is the
   registry's only authentication method)

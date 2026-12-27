@@ -1,0 +1,80 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/luks.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/services/luks.ChangePassphraseResponse
+print sdk/go/services/luks.EnrollFIDO2Response
+print sdk/go/services/luks.EnrollPassphraseResponse
+print sdk/go/services/luks.EnrollRecoveryResponse
+print sdk/go/services/luks.EnrollTPMResponse
+print sdk/go/services/luks.InfoResponse
+print sdk/go/services/luks.ListSlotsResponse
+print sdk/go/services/luks.RemoveKeyResponse
+print sdk/go/services/luks.StatusResponse
+print sdk/go/services/luks.TestUnlockResponse
+
+result sdk/go/services/luks.ChangePassphraseResponse: sdk/go/services/luks.ChangePassphraseResponse
+result sdk/go/services/luks.EnrollFIDO2Response: sdk/go/services/luks.EnrollFIDO2Response
+result sdk/go/services/luks.EnrollPassphraseResponse: sdk/go/services/luks.EnrollPassphraseResponse
+result sdk/go/services/luks.EnrollRecoveryResponse: sdk/go/services/luks.EnrollRecoveryResponse
+result sdk/go/services/luks.EnrollTPMResponse: sdk/go/services/luks.EnrollTPMResponse
+result sdk/go/services/luks.InfoResponse: sdk/go/services/luks.InfoResponse
+result sdk/go/services/luks.ListSlotsResponse: sdk/go/services/luks.ListSlotsResponse
+result sdk/go/services/luks.RemoveKeyResponse: sdk/go/services/luks.RemoveKeyResponse
+result sdk/go/services/luks.StatusResponse: sdk/go/services/luks.StatusResponse
+result sdk/go/services/luks.TestUnlockResponse: sdk/go/services/luks.TestUnlockResponse
+
+type sdk/go/services/luks.ChangePassphraseResponse
+  changed bool
+
+type sdk/go/services/luks.EnrollFIDO2Response
+  slot number
+  token_id string omitempty
+
+type sdk/go/services/luks.EnrollPassphraseResponse
+  slot number
+
+type sdk/go/services/luks.EnrollRecoveryResponse
+  slot number
+  recovery_key string omitempty
+
+type sdk/go/services/luks.EnrollTPMResponse
+  slot number
+  token_id string omitempty
+
+type sdk/go/services/luks.InfoResponse
+  device string
+  uuid string omitempty
+  label string omitempty
+  version number omitempty
+  cipher string omitempty
+  key_size number omitempty
+  sector_size number omitempty
+  slots array of sdk/go/services/luks.Keyslot omitempty
+  metadata_json string omitempty
+
+type sdk/go/services/luks.Keyslot
+  slot number
+  type string omitempty
+  key_size number omitempty
+  priority number omitempty
+
+type sdk/go/services/luks.ListSlotsResponse
+  device string
+  slots array of sdk/go/services/luks.Keyslot omitempty
+
+type sdk/go/services/luks.RemoveKeyResponse
+  removed bool
+
+type sdk/go/services/luks.StatusResponse
+  device string
+  is_luks bool
+  version number omitempty
+  uuid string omitempty
+  label string omitempty
+  cipher string omitempty
+  active_slots array of number omitempty
+
+type sdk/go/services/luks.TestUnlockResponse
+  unlocked bool

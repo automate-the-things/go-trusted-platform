@@ -1,6 +1,6 @@
 # Edge Gateway — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > What an operator does with a gateway node, in the order they do it. Internals
 > are in [engineering.md](engineering.md).
 
@@ -17,11 +17,14 @@ Raft cluster.
 A gateway is configured as a set of **service sections** that are independently
 switched on:
 
-`overlay`, `edge`, `transit`, `bgp`, `firewall`, `dhcp`, `pxe`,
-`load-balancer`, `nat`, `nat64`, `tunnels`, `proxy`
+`overlay`, `edge`, `transit`, `bgp`, `anycast`, `firewall`, `dhcp`, `pxe`,
+`load-balancer`, `nat`, `nat64`, `tunnels`, `fhrp`, `hostfw`, `proxy`,
+`management_vpn`
 
-Note the spelling: **`load-balancer` is hyphenated**, the other eleven are
-single words. A misspelled section is a service that quietly does not start.
+Note the spelling: **`load-balancer` has a hyphen and `management_vpn` has an
+underscore**. The other names are single words. `proxy:` is a top-level section;
+the others are keys under `gateway:`. A misspelled key under `gateway:` is
+ignored without an error, so its service does not start.
 
 The most distinctive part is the **trusted reverse proxy**: it does not just
 terminate TLS and forward. It runs a chain of checks — client certificate,
@@ -36,7 +39,7 @@ configured twice and drifting.
 You will find `platformctl sdn gateway mode set --modes ...`, a
 `SetGatewayMode` RPC, and a `gateway_mode_set` MCP tool. They drive a deprecated
 three-value bitmask that can express only `overlay`, `edge` and `transit`. It
-is retained for compatibility during migration. Asked of `platformd`, it
+is kept for compatibility. Asked of `platformd`, it
 answers "not configured", as `gateway status` and the `gateway bgp` verbs do:
 those read a gateway in the daemon's own process, and the control plane runs
 none.
@@ -50,37 +53,52 @@ use `platformctl sdn gateway snapshot`.
 
 1. **A gateway node** running `gatewayd`, with a node identity the control plane
    recognises. A node installed from a gateway-role template (`gateway.enabled:
-   true`) gets `gatewayd` packaged by the installer and firstboot (#66):
+   true`) gets `gatewayd` from the installer and first boot:
    `/usr/sbin/gatewayd`, the OpenRC service `/etc/init.d/gatewayd` enabled in the
-   default runlevel, and `/etc/gatewayd/config.yaml` projected from the platform
-   config's `gateway:`, `sdn:`, `trust:`, `proxy:` and `control-plane:` sections.
-   The reporter's client certificate, key and CA bundle are **not** produced by
-   the platform yet (#149, #431); until they are delivered to the paths the
-   `control-plane:` section names, the reporter is rendered `enabled: false` and
-   firstboot logs the gap.
+   default runlevel, and `/etc/gatewayd/config.yaml` projected from the `gateway:`,
+   `sdn:`, `trust:`, `proxy:`, `control-plane:`, `secret-store:` and
+   `platform-ca-file:` keys of the platform config. First boot does not project
+   `process:` or `metrics:`; add those to gatewayd's own file.
+
+   The platform does **not** issue the reporter's client certificate, key and CA
+   bundle. While one of the files that the `control-plane:` section names is
+   missing, first boot writes the section with `enabled: false` and logs a
+   warning. Deliver the files, set `control-plane.enabled: true` in
+   `/etc/gatewayd/config.yaml` and restart `gatewayd`.
 2. **A control plane to fetch configuration from.** A gateway does not author
    its own desired configuration; it reports state up and pulls configuration
    down.
 3. **Zones defined** ([`docs/sdn/`](../sdn/)). IPAM pools and proxy routes are
    both checked against them.
-4. **The management VPN, ideally.** IPsec in FIPS builds, WireGuard only in
-   non-FIPS builds (today the config defines
-   only `wireguard` and the section is refused, #558), and gateways should
-   expose it by default, so administrators reach management endpoints through an
-   authenticated tunnel instead of putting an operator workstation on a data
-   zone.
+
+`gatewayd` cannot run the management VPN: an enabled `management_vpn:` section
+stops the start, because the daemon supplies no VPN runtime. Reach management
+endpoints over a management network, not from a data zone.
 
 ---
 
 ## Configuring the daemon
 
-`gatewayd serve --config /etc/gatewayd/config.yaml` reads six top-level
-sections: `gateway:` (the service sections above), `proxy:`, `trust:`,
-`sdn:`, `control-plane:`, and `secret-store:` (where keys and passwords come
-from, below). Two matter beyond the service sections:
+`gatewayd serve --config /etc/gatewayd/config.yaml` reads these top-level keys:
+
+| Key | Holds |
+|---|---|
+| `gateway:` | The gateway's `id` and `enabled`, and the service sections above. `id` is required when `enabled` is true |
+| `proxy:` | The trusted reverse proxy |
+| `trust:` | How the proxy verifies its peers |
+| `sdn:` | The OVS bridge and the environment number |
+| `control-plane:` | Telemetry and configuration exchange with the control plane, and the node identity |
+| `secret-store:` | Where [keys and passwords](#keys-and-passwords-where-they-come-from) come from |
+| `platform-ca-file` | The platform CA bundle |
+| `metrics:` | The [Prometheus endpoint](#checking-a-gateway) |
+| `process:` | [Separate processes](#running-services-in-separate-processes-process) for the services |
+| `data-dir` | The directory for the gateway's own state |
+
+An unknown key in `proxy:` or `sdn:` fails the load. In the other sections an
+unknown key is ignored without an error, so check the spelling there.
 
 ```yaml
-# The OVS datapath runtime for firewall / nat / load-balancer.
+# The OVS datapath runtime for the services that program the bridge.
 # gatewayd verifies the bridge exists; it does not create it —
 # datapath bring-up belongs to the installer or to platformd on a
 # gateway-role node.
@@ -93,13 +111,15 @@ sdn:
     id: 4                 # numbers every zone; see the note below
 
 # Periodic telemetry to the control plane over mTLS. The client
-# certificate is the gateway's IDevID-derived platform identity.
+# certificate is the gateway's platform identity.
 control-plane:
   enabled: true
   base-url: https://cp.example.com:8443
-  interval: 30s
+  interval: 30s               # telemetry; at least 1s
+  reconcile-interval: 60s     # configuration fetch; at least 1s
   cert-file: /etc/gatewayd/idevid.pem
   key-file: /etc/gatewayd/idevid-key.pem
+  ca-file: /etc/gatewayd/cp-ca.pem
 ```
 
 Addresses and VLANs in these examples follow
@@ -108,61 +128,55 @@ Addresses and VLANs in these examples follow
 same node: every zone's VLAN and subnet is derived from it, so gatewayd and
 platformd agree on the numbering without a per-VLAN list.
 
-NAT may translate to one address (`external-ip`) or, for a gateway with more
-than one ISP uplink, to one pool per uplink (#586):
+NAT translates to one address, `external-ip`. `nat:` is a key under `gateway:`:
 
 ```yaml
 nat:
   enabled: true
+  external-ip: 198.51.100.4             # required
   internal-cidr: 10.4.6.0/24
+  uplink-port: eth6                     # OVS port; defaults to the first uplink
   port-range-start: 1024
   port-range-end: 65535
-  uplinks:
-    - name: ispa
-      port: eth6                       # OVS port; defaults to name
-      addresses: ["198.51.100.4"]       # single addresses or a-b ranges
-      default: true                     # carries every unclaimed destination
-    - name: ispb
-      port: eth7
-      addresses: ["192.0.2.4-192.0.2.5"]
-      port-range-start: 2048            # overrides the NAT-wide range
-      port-range-end: 60000
-      destinations: ["192.0.2.128/25"] # leaves through ISP B
-  static:
-    - internal: 10.4.6.10
-      external: 203.0.113.4             # on the default uplink
-    - internal: 10.4.6.11
-      external: 192.0.2.6
-      uplink: ispb
+  max-sessions: 65536                   # required, above 0
 ```
 
-`static` entries are 1:1 in both directions and hairpin: an internal client
-addressing the external address reaches the inside host, and the reply comes
-back from the external address. IPv6 is never translated (the service is
-NAT44) and passes through the NAT gate untouched; `static` requires
+The section also accepts `uplinks` (one pool per ISP uplink) and `static` (1:1
+translations). gatewayd checks their values but does not apply them, and a
+section with `uplinks` and no `external-ip` fails at start. IPv6 is never
+translated (the service is NAT44) and passes through the NAT gate untouched.
+`gatewayd` refuses the section without `max-sessions`, without a
+port range whose start is below its end, and with neither `external-ip` nor
 `uplinks`.
 
 Enabling `firewall`, `nat`, or `load-balancer` without an enabled `sdn:`
 section fails startup immediately with a configuration error naming the
 service — nothing starts silently inert. Firewall and NAT additionally
-require at least one `networks:` entry with a VLAN bound to a zone: an
-empty zone matrix would enforce nothing, so it is refused rather than
-started. The `sdn:` section is only consumed when one of those services
-is enabled — a proxy-only gateway never touches OVS.
+require `sdn.environment`: it gives every zone its VLAN, and an empty zone
+matrix would enforce nothing, so it is refused rather than started. The
+firewall also requires `default-policy`, either `allow` or `deny`. `overlay`
+and `nat64` use the `sdn:` section too; a proxy-only gateway never touches
+OVS.
 
-`control-plane.cert-file`/`key-file` are required when the section is
-enabled: the client certificate is how the control plane knows which
+`overlay` cannot be enabled together with `firewall`, `nat` or
+`load-balancer`. The gateway refuses to start with that combination.
+
+`control-plane.base-url`, `cert-file` and `key-file` are required when the
+section is enabled: the client certificate is how the control plane knows which
 gateway is reporting.
 
-An enabled section reports **active** only while its backend is running:
-`overlay`, `firewall`, `nat`, `nat64`, `load-balancer`, `hostfw`, `tunnels`,
-`transit` (or a `bgp:` section), `edge`, `dhcp`, `pxe`, `proxy` and
-`management-vpn` have backends today; `management-vpn` also needs the
-assembly's VPN runtime, which gatewayd does not supply yet
-([../vpn/user.md](../vpn/user.md)). `edge` and `dhcp` need platformd: gatewayd
-dials it once at startup in the process that runs either, and a section whose
-control-plane runtime is missing stops the daemon with
-`gateway service "<name>" is enabled but cannot run: <reason>`. When `overlay` is enabled, gatewayd admits only VTEPs backed by IPAM
+An enabled section reports **active** only while its backend is running.
+Every section above has a backend except `management_vpn`, which needs a VPN
+runtime that `gatewayd` does not supply ([../vpn/user.md](../vpn/user.md)).
+
+- A section whose backend cannot run stops the daemon with
+  `gateway service "<name>" is enabled but cannot run: <reason>`.
+- `edge` and `dhcp` need platformd, and gatewayd dials it once at startup in the
+  process that runs either; a failed connection stops the start.
+- A section whose runtime is missing stops the daemon with
+  `service <name> enabled without injected runtime dependencies`.
+
+When `overlay` is enabled, gatewayd admits only VTEPs backed by IPAM
 fabric reservations and fresh platform attestation verdicts; revoked or failed
 verdicts withdraw decap. When `proxy` is enabled, the host packet filter
 (`hostfw`) admits exactly the proxy's fixed listener ports and nothing else the
@@ -176,8 +190,8 @@ gateway:
     enabled: true
     interface: zone405        # the segment the server answers on (UDP 67)
     zone: zone405             # the control-plane IPAM pool's zone, or:
-    # pool-start: 10.40.5.100 # with pool-end: the pool whose dynamic range
-    # pool-end: 10.40.5.199   # is exactly this range
+    # pool-start: 198.18.0.50 # with pool-end: the pool whose dynamic range
+    # pool-end: 198.18.0.254  # is exactly this range
     lease-duration: 1h
   pxe:
     enabled: true
@@ -186,6 +200,7 @@ gateway:
     tftp-port: 69             # 0 is 69
     kernel-path: /var/lib/gatewayd/boot/vmlinuz
     initrd-path: /var/lib/gatewayd/boot/initramfs   # same directory as the kernel
+    firmware-dir: /var/lib/gatewayd/ipxe            # holds the iPXE firmware
   edge:
     enabled: true
     listen: 0.0.0.0:7443      # onboarding listener (TCP)
@@ -194,17 +209,20 @@ gateway:
 ```
 
 - **`dhcp`** leases from the control plane's IPAM: platformd holds every
-  address, so two gateways never hand out the same address. A request the control plane cannot confirm is NAKed and
-  the client starts over. A section with neither `zone` nor both `pool-start`
-  and `pool-end` is a configuration error.
+  address, so two gateways never hand out the same address. A request the
+  control plane cannot confirm is NAKed and the client starts over. A section
+  with neither `zone` nor both `pool-start` and `pool-end` is a configuration
+  error.
 - **`pxe`** serves the kernel and initrd over HTTP and TFTP on the interface's
   address only. With `dhcp` on the same interface, DHCP offers point PXE
-  clients at it.
+  clients at it. `http-port` is required. The gateway never downloads the iPXE
+  firmware: put it in `firmware-dir` first, because a missing file fails the
+  start. An empty `firmware-dir` means the system cache directory.
 - **`edge`** admits a device only when the control plane verifies its TPM
   evidence (EK, quote and IDevID) against a fresh challenge; any error refuses
   the device. The exchange is in [api.md §10a](api.md#10a-edge-onboarding-exchange).
-  `p2p: true` and `service-discovery: true` are refused: they are designs, not
-  implemented.
+  `listen`, `max-devices` and `max-services` are required. `p2p: true` and
+  `service-discovery: true` are refused: they are not implemented.
 
 The host filter opens each section's ports only in the process that runs it.
 
@@ -232,10 +250,9 @@ node needs and no other node does:
    writes at first boot runs `modprobe jool` in `start_pre` when
    `nat64.enabled` is true, and loads nothing otherwise. A module that does
    not load is a warning there, not a failed `start_pre`: gatewayd is still
-   launched, and it refuses the `nat64:` section with
-   `ErrNAT64ModuleUnavailable` — a refused start with the reason in the log,
-   like any enabled section it cannot run, never a translator reported as
-   running.
+   launched, and it refuses the `nat64:` section. The refused start names the
+   missing kernel module in the log; the gateway never reports a translator as
+   running when it is not.
 
 ```yaml
 nat64:
@@ -287,19 +304,24 @@ translating is dropping — which means a zone that is not named here gets no
 translation. Leaving the list empty diverts every frame addressed to the
 prefix.
 
-Name resolution is not included yet: DNS64 (#602) is a separate change, so
-today an IPv6-only client needs an upstream DNS64 or its own CLAT to learn
-the synthesised addresses. The host packet filter needs nothing for the
+The client learns the synthesised addresses from DNS64. The platform's DNS
+server provides it: set `dns64:` in the DNS configuration
+([DNS64](../dns/configuration.md#dns64)) with the same prefix as
+`nat64.prefix`. Both default to `64:ff9b::/96`. A client with its own CLAT
+needs no DNS64.
+
+The host packet filter needs nothing for the
 translator: Jool translates before the input chain and the translated packet
 never reaches it, so do not list `translator-port` under `hostfw.unfiltered`.
 
-**`gateway-id` must be the certificate's Common Name.** The control plane
-does not take the reported ID on trust — it compares it to the Subject CN
-of the client certificate and refuses the request otherwise, so a gateway
-can only ever report its own state and fetch its own configuration. When
-`gateway-id` is omitted the gateway node's `id` is used and must match the
-same way. gatewayd checks this at startup and refuses to start on a
-mismatch:
+### The reporting identity
+
+**`control-plane.gateway-id` must be the certificate's Common Name.** The
+control plane does not take the reported ID on trust — it compares it to the
+Subject CN of the client certificate and refuses the request otherwise, so a
+gateway can only ever report its own state and fetch its own configuration.
+When `gateway-id` is omitted the gateway node's `id` is used and must match the
+same way. gatewayd checks this at startup and refuses to start on a mismatch:
 
 ```
 gatewayd: control-plane gateway-id "edge-01" does not match the client
@@ -376,45 +398,48 @@ fhrp:
 ```
 
 Failover from a lost master takes about three advertisement intervals plus a
-small skew; a cleanly stopped master hands over in well under a second. `ip
-addr show zone406` on each node shows who holds the address; the speaker's
-health (`fhrp.Health`) carries each group's state, priority and transition
-count, but the gateway snapshot does not report the groups yet. On a
-filtered gateway `hostfw` admits VRRP (IP protocol 112, multicast 224.0.0.18 /
-ff02::12) only on each enabled group's interface; there is no setting that
-admits it anywhere else, and none at all while `fhrp` is disabled. To serve
-on a non-owner virtual address (for example a DNS forwarder on it), set
-`accept-mode: true` on that group and declare the service in `hostfw` as an
-`extra` listener; with `accept-mode: false` the virtual address drop comes
-before every listener allowance, so an `extra` listener alone does not make
-it reachable.
+small skew; a cleanly stopped master hands over in well under a second.
+`ip addr show zone406` on each node shows who holds the address. The gateway
+snapshot does not report the groups. On a filtered gateway `hostfw` admits VRRP
+(IP protocol 112, multicast 224.0.0.18 / ff02::12) only on each enabled group's
+interface; there is no setting that admits it anywhere else, and none at all
+while `fhrp` is disabled. To serve on a non-owner virtual address (for example
+a DNS forwarder on it), set `accept-mode: true` on that group and declare the
+service in `hostfw` as an `extra` listener; with `accept-mode: false` the
+virtual address drop comes before every listener allowance, so an `extra`
+listener alone does not make it reachable.
 
 Overlay (VXLAN) segments, including the public address block, do not use
 VRRP: every gateway answers for the anycast gateway address locally (EVPN
-distributed anycast gateway). NAT failover is stateless first (#596);
-conntrack state sync is #710.
+distributed anycast gateway).
+
+A failover does not carry NAT sessions over: the gateways do not replicate
+conntrack state, so a translated connection has to be established again.
 
 ## Running services in separate processes (`process:`)
 
 On an internet edge, the parsers that face the internet should not share a
 process with the datapath. The `process:` section turns on the supervised
-model (#557): `gatewayd serve` starts each supervised process as a child,
+model: `gatewayd serve` starts each supervised process as a child,
 dropped to its own privilege class, and restarts it with backoff if it dies.
-These processes move: `routing` (`transit`, the BGP speaker), `proxy` (the
-authenticating reverse proxy, when `proxy:` enables it), `dhcp` and `pxe`
-each run as the service account and hold `CAP_NET_BIND_SERVICE` alone;
-`edge` runs as the service account with no capability; `datapath` (`firewall`, `nat`, `load-balancer`,
-`nat64`, `tunnels`, `fhrp`, `overlay`) stays root but keeps only
-`CAP_NET_ADMIN` and `CAP_NET_RAW`, and is the one process that opens OVSDB;
-`hostfw` stays root in a process of its own with `CAP_NET_ADMIN` alone;
-`vpn` (the management VPN) runs as the service account with no capability,
-so its admission listener needs a port of 1024 or above (the default is
-4433). A desired configuration pushed to the gateway goes to the `datapath`
-and `vpn` processes, and a restarted one gets the last one again: `datapath`
-reprograms its flows from it, `vpn` re-applies its enrolments and policies.
-The provisioning sections have no backend yet, so enabling one still
-stops the daemon with the section's reason, which now comes from that
-section's own child (`edge`, `dhcp` or `pxe`).
+[supervisor.md](supervisor.md) describes each process in full.
+
+| Process | Runs | Account | Capabilities |
+|---|---|---|---|
+| `datapath` | `firewall`, `nat`, `load-balancer`, `nat64`, `tunnels`, `fhrp`, `overlay` | root | `CAP_NET_ADMIN`, `CAP_NET_RAW` |
+| `hostfw` | `hostfw` | root | `CAP_NET_ADMIN` |
+| `wireguard` | The WireGuard interface of the management VPN | root | `CAP_NET_ADMIN` |
+| `routing` | `transit`: the BGP speaker | service account | `CAP_NET_BIND_SERVICE` |
+| `proxy` | The reverse proxy, when `proxy:` enables it | service account | `CAP_NET_BIND_SERVICE` |
+| `dhcp`, `pxe` | One section each | service account | `CAP_NET_BIND_SERVICE` |
+| `edge` | `edge` | service account | none |
+| `vpn` | The management VPN | service account | none |
+
+Because `vpn` holds no capability, its admission listener needs a port of 1024
+or above (the default is 4433). A desired configuration pushed to the gateway
+goes to the `datapath` and `vpn` processes, and a restarted one gets the last
+one again: `datapath` reprograms its flows from it, `vpn` re-applies its
+enrolments and policies.
 
 ```yaml
 process:
@@ -422,20 +447,23 @@ process:
   user: gatewayd              # the account the parser processes drop to
   group: gatewayd             # empty: the user's primary group
   runtime-dir: /run/gatewayd  # per-process control sockets
+  cgroup-root: /sys/fs/cgroup
   cgroup-parent: gatewayd     # "" runs without cgroup limits
   ready-timeout: 10s
   stop-timeout: 10s
   restart-budget: 5           # restarts allowed within restart-window
   restart-window: 5m
+  watchdog-interval: 0s       # how often a child must report; 0 is off
   platform-uids: []           # non-root platformd uids admitted to the
                               # datapath child's live LB/NAT64/perf calls
 ```
 
-The values shown are the defaults; `cgroup-root` defaults to `/sys/fs/cgroup`.
+The values shown are the defaults, except `enabled`, which is `false`.
+
 platformd reads the load balancer, NAT64 and perf live from the `datapath`
-process's socket (`<runtime-dir>/datapath.sock`, #660). A root platformd is
-admitted as the supervisor's uid; a platformd running as another account
-needs its uid in `platform-uids` and membership of the socket's group.
+process's socket (`<runtime-dir>/datapath.sock`). A platformd that runs as root
+is admitted; a platformd running as another account needs its uid in
+`platform-uids` and membership of the socket's group.
 platformd finds the socket through `datapath-socket` in the `gateway`
 section of **its own** `sdn:` configuration:
 
@@ -452,15 +480,17 @@ verbs answer "unavailable" and perf is measured by platformd's own OVS
 connection. Set, platformd dials the socket lazily: it starts before
 gatewayd, and a call that cannot reach the `datapath` process answers
 "unavailable" until it does.
+
 gatewayd enables the `memory` and `cpu` controllers in each `cgroup-parent`
 directory it creates; the `cgroup-root` itself must already offer them to its
 children (`cgroup.subtree_control`), which systemd does on a host and a
 container needs delegated. Each process's leaf accounting is in the gatewayd
 log: `process memory` (`memory.current`, `memory.peak`, `memory.oom_kill`) when
 the process stops, and the same `memory` fields on every `process down,
-restarting` line, so an OOM kill behind a restart and a class's real peak are
+restarting` line, so an OOM kill behind a restart and a process's real peak are
 on record. The counters belong to the leaf and carry over a relaunch. A kernel
 before 5.19 has no `memory.peak`; the log then shows `memory.peak=absent`.
+
 The account must exist, and **the configuration file and every file it names
 must be readable by it**: the child reads them after it drops privileges, and
 it exits with an error rather than start without them. For the proxy that
@@ -469,6 +499,7 @@ uses `tofu` — the pin directory `<data-dir>/trust/tofu-pins`, which the
 account must own. For `vpn` it includes the `control-plane:` certificate and
 key, through which the child records its leases. A process that has
 used up its restart budget stays down, and the gateway status reports it.
+
 The gateway snapshot still shows the BGP peers, read from the routing
 process; if that process cannot be reached, the snapshot's `bgp.error` says
 why rather than showing a speaker with no peers. The firewall, NAT, host
@@ -567,11 +598,13 @@ Standing a gateway up beside existing routers for the first time — tunnels and
 sessions against the live relays, announcing nothing — is its own procedure:
 [`docs/operations/gateway-bringup.md`](../operations/gateway-bringup.md).
 
-The transit speaker announces nothing on main, and the `platformctl sdn
-gateway bgp` verbs answer "not configured" because `platformd` holds no
-speaker. Peering, prefix filtering, ranking one relay against another with
-`local-pref`, `med` and `prepend`, and checking session state are in the
-[BGP user guide](../bgp/user.md).
+The transit speaker does not originate the prefixes in `announce:`: the section
+is the default export allowlist for peers without an `export-allow`. The one
+prefix a gateway originates itself is the `anycast:` prefix below. The
+`platformctl sdn gateway bgp` verbs answer "not configured", because
+`platformd` holds no speaker. Peering, prefix filtering, ranking one relay
+against another with `local-pref`, `med` and `prepend`, and checking session
+state are in the [BGP user guide](../bgp/user.md).
 
 ### Originating an anycast prefix (`anycast:`)
 
@@ -683,9 +716,9 @@ Field reference:
   `routing-uplinks:` does not declare, or two uplinks sharing a name or table,
   fail when the configuration loads.
 - **Rekeying.** The tunnel package can rotate an `ipsec` tunnel's keys in place,
-  but the gateway does not call it on a timer yet: `ipsec.rekey-interval` is
-  reported in the telemetry snapshot and nothing acts on it. Rotate by
-  restarting the service until a driver lands.
+  but the gateway never calls it: `ipsec.rekey-interval` (default 8h) is
+  reported in the telemetry snapshot and nothing acts on it. To rotate a key,
+  change it in the secret store and restart `gatewayd`.
 
 ## Keys and passwords: where they come from
 
@@ -718,28 +751,24 @@ gateway:
 ```
 
 A reference is `kms://<path>`. `<path>` is the secret's path as
-`platformctl secrets` shows it. Two options refine it: `?enc=base64` (or
+`platformctl kms secrets` shows it. Two options refine it: `?enc=base64` (or
 `?enc=hex`) decodes the stored text into bytes, which is what a 36-byte ESP key
 or a 32-byte WireGuard key needs, and `#<field>` picks one field out of a secret
 that holds several. Without `#<field>` the secret must hold exactly one.
 
-`kms://` is the only scheme. The second spelling the gateway once accepted for
-the same store was removed (#659); a reference that still uses it is refused at
-service start with `secrets.ErrSchemeRemoved`, whose message gives the `kms://`
-form to write instead. Any other scheme, and a bare value, is refused with
-`secrets.ErrSchemeUnsupported`.
+`kms://` is the only scheme. A reference with another scheme, and a bare value,
+is refused at service start, and the error names the reference.
 
-Store a key with `platformctl secrets`. To mint one, generate it there — the
+Store a key with `platformctl kms secrets`. To mint one, generate it there — the
 gateway only reads.
 
 Everything about this fails closed, on purpose:
 
 - No `secret-store:` section, and any service that references a secret refuses
   to start. Nothing runs with a reference where a key belongs.
-- A `secret-store:` without `platform-ca-file:` is refused
-  (`secrets.ErrTrustRequired`): the session to the store is verified against
-  the platform CA, and a gateway runs no CA of its own, so it needs the
-  platform CA bundle provisioning puts on the node:
+- A `secret-store:` without `platform-ca-file:` is refused: the session to the
+  store is verified against the platform CA, and a gateway runs no CA of its
+  own, so it needs the platform CA bundle provisioning puts on the node:
 
   ```yaml
   platform-ca-file: /etc/gatewayd/cp-ca.pem   # the platform CA bundle
@@ -748,18 +777,17 @@ Everything about this fails closed, on purpose:
   This is gatewayd's platform anchor: it verifies every platform service the
   gateway talks to — the store, platformd over grpc, the proxy's mTLS callers
   and `trust-class: platform` backends, the control-plane reporter. It is not a
-  `trust:` class; there is no strategy to choose. Both shipped gateway
+  `trust:` class; there is no strategy to choose. The shipped gateway
   templates set it; removing it means commenting `secret-store:` out too. The
   file is read at each verification, so a rotated bundle needs no restart; a
   bundle not yet delivered fails the verification naming the path.
-- A `secret-store:` without the node identity is refused
-  (`secrets.ErrClientIdentityRequired`). The session is mutual: the gateway
-  checks the store against the platform CA, and the store checks the gateway
-  by its provisioned mTLS node identity, so a store that requires a client
-  certificate knows which node is reading. That identity is the
-  `control-plane:` pair, the same certificate the telemetry reporter presents;
-  `secret-store:` has no credential of its own. The pair is needed whether or
-  not `control-plane.enabled` is on:
+- A `secret-store:` without the node identity is refused. The session is
+  mutual: the gateway checks the store against the platform CA, and the store
+  checks the gateway by its provisioned mTLS node identity, so a store that
+  requires a client certificate knows which node is reading. That identity is
+  the `control-plane:` pair, the same certificate the telemetry reporter
+  presents; `secret-store:` has no credential of its own. The pair is needed
+  whether or not `control-plane.enabled` is on:
 
   ```yaml
   control-plane:
@@ -767,15 +795,14 @@ Everything about this fails closed, on purpose:
     key-file: /etc/gatewayd/client-key.pem
   ```
 
-  A pair that does not load (`proxysvc.ErrCertificateLoadFailed`, naming the
-  cert-file) also refuses the start. Like the reporter, gatewayd reads the
+  A pair that does not load also refuses the start, with an error that names
+  the `cert-file`. Like the reporter, gatewayd reads the
   pair once at start: a renewed node certificate takes effect on restart.
 - A reference that does not resolve, or that resolves to nothing, refuses the
   service. An empty password is not a password.
 - A bare value where a reference belongs is refused rather than used as the
   secret.
-- Errors name the reference and never the material, so they are safe to paste
-  into a ticket.
+- An error about a reference names the reference, never the value it resolves to.
 
 Resolved material is handed to the kernel or to the BGP speaker and then wiped.
 
@@ -814,7 +841,7 @@ UDP backends are not probed and are treated as always healthy. A backend leaves
 the rotation after `health-check-fall` consecutive failures (default 3) and
 returns after `health-check-rise` consecutive successes (default 2);
 `vip get` shows each backend's `healthy` flag. The section must set
-`health-check-interval`, a `health-check-timeout` shorter than it, and
+`algorithm`, `health-check-interval`, a `health-check-timeout` shorter than it, and
 `max-backends` (the per-VIP cap); `gatewayd` refuses the section without them.
 VIPs can also be declared in the section itself and are installed when the
 service starts:
@@ -856,8 +883,8 @@ the client's own; everyone else's keep the real client address.
 
 **A backend `address:port` serves one VIP per protocol.** The gateway steers a
 backend's replies back to its VIP by that endpoint alone, so adding a VIP whose
-backend already serves another VIP of the same protocol is refused
-(`ErrBackendInUse`). Run the service on another port to put it behind a second
+backend already serves another VIP of the same protocol is refused.
+Run the service on another port to put it behind a second
 VIP.
 
 ---
@@ -877,11 +904,10 @@ platformctl proxy reload
 re-read a file from disk. That is how consumers learn there is a new version.
 
 Routes and pools you add this way are persisted through the platform database
-and survive a control-plane restart (#570). Routes you want under version
+and survive a control-plane restart. Routes you want under version
 control go in the control plane's `proxy:` section
-(`docs/proxy/engineering.md` §8); it is seeded at startup as the base layer and
-never overwrites a route the API changed. The gateway templates' webservice
-virtual hosts no longer proxy anything — the trusted proxy is the proxy.
+([configuration](../proxy/engineering.md#8-configuration)); it is seeded at
+startup as the base layer and never overwrites a route the API changed.
 
 When a route is reachable, or unreachable, in a way its definition does not
 explain, check the zone matrix:
@@ -955,17 +981,18 @@ problem from an idle datapath, and the status code tells you which you have.
 ## Troubleshooting
 
 **A service section does nothing and reports no error.**
-Check the spelling in configuration. `load-balancer` and `management-vpn` are
-hyphenated; the other section names are single words.
+Check the spelling in configuration. `load-balancer` has a hyphen and
+`management_vpn` an underscore; the other section names are single words. An
+unknown key under `gateway:` is ignored without an error.
 
 **Startup fails with `is enabled but cannot run`.**
-The section names a service with no implementation (`edge`, `dhcp`, `pxe`)
-or an enabled service is missing its runtime dependencies (`management-vpn`
-without a VPN runtime fails with `enabled without injected runtime
-dependencies`). The
-message carries the blocker and the tracking issue when one exists. Disable the
-section or supply the missing runtime wiring. The gateway will not start a
-service it cannot back.
+The backend of that section cannot run on this node, and the message carries the
+reason: for example, `nat64` without the Jool kernel module. Correct the cause or
+disable the section. The gateway will not start a service it cannot back.
+
+**Startup fails with `enabled without injected runtime dependencies`.**
+The daemon has no runtime for that section. `management_vpn` always fails this
+way; disable it.
 
 **Startup fails with `parsing configuration section proxy.listeners`.**
 A proxy listener `address` is not `host:port`. The host packet filter derives
@@ -992,5 +1019,6 @@ gateway fetches it. Change it at the control plane.
 
 - [cli.md](cli.md) — every verb and flag
 - [api.md](api.md) — every capability on every transport, and the gaps
-- [architecture.md](architecture.md) — the service sections, the proxy auth chain, trust boundaries
+- [architecture.md](architecture.md) — the service sections, the proxy auth
+  chain, trust boundaries
 - [`docs/sdn/`](../sdn/) — bridges, ports, port authentication, zones, overlay

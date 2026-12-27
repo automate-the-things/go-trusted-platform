@@ -1,11 +1,11 @@
 # Device Identity, Profiles and Inventory — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/device/`, `pkg/device/entities/`, `pkg/device/dao/`, `pkg/storage/quicbaas/device*.go` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/device/`, `pkg/device/entities/`, `pkg/device/dao/`, `pkg/storage/quicbaas/device*.go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
-This is the file an implementing agent works from. Every identifier below was
-read out of the source on 2026-08-18.
+This is the contract an implementer works from: the exported surface, the
+invariants, the errors and the storage behaviour of `pkg/device`.
 
 ---
 
@@ -23,17 +23,24 @@ read out of the source on 2026-08-18.
 | `pkg/device/errors.go` | Typed errors, `MessageError`, `WrappedError` |
 | `pkg/device/id.go` | `NewID()` |
 | `pkg/device/registration.go` | `Registrar`, `Registration`, `Register` — the ONE find-or-create used by ACME enrollment and by the control plane; PEM helpers and `IsRecordNotFound` |
-| `pkg/device/controlplane.go` | `ControlPlaneTPM`, `ControlPlaneRegistrar` — the control plane's own device record, read from its own TPM (#472) |
+| `pkg/device/controlplane.go` | `ControlPlaneTPM`, `ControlPlaneRegistrar` — the control plane's own device record, read from its own TPM |
+| `pkg/device/attestcert.go` | `AttestCertRecorder` — records, re-issues or clears a device's attestation certificate |
+| `pkg/device/binding.go` | `DeviceBinding`, `BindingFromDevice` — the profile identity derived from a device record |
+| `pkg/device/request.go`, `wire_id.go` | `Request`, `DecodeRequest`, `ID` — the REST device body and the string form of ids |
 | `pkg/device/sdn_integration.go` | `SDNIntegration` interface and its event types — **contract only** |
-| `pkg/device/lifecycle.go` | `LifecycleService` — operator Disable/Enable (#250); `PortEnforcer`, `ReattestationRequester` |
+| `pkg/device/lifecycle.go` | `LifecycleService` — operator Disable/Enable; `PortEnforcer`, `ReattestationRequester` |
 | `pkg/device/entities/device.go` | `Device`, `DeviceState`, `allowedTransitions`, `ErrInvalidTransition` |
 | `pkg/device/entities/profile.go` | `DeviceProfile`, `NetworkPhaseConfig`, `ProfileMatchRules`, `ACLConfig`, `DHCPPoolConfig`, `PlatformdConfigRef`, `DeviceRole`, `AuthMethod` |
 | `pkg/device/entities/template.go` | `DeviceTemplate` |
-| `pkg/device/entities/ekcert.go` | `ParseEKCertPEM`, `ValidateEKCertPEM`, `ErrEKCertNotPEM`, `ErrEKCertInvalid` |
+| `pkg/device/entities/ekcert.go` | `ParseEKCertPEM`, `ValidateEKCertPEM`, `EKSerialFromCertPEM`, `ErrEKCertNotPEM`, `ErrEKCertInvalid` |
+| `pkg/device/entities/ekidentity.go` | `EKNodeIdentity`, `IsEKNodeIdentity`, `ErrEKPublicKeyInvalid` |
+| `pkg/device/entities/profile_dice.go`, `profile_device_class.go`, `pcr_baseline.go` | DICE identity, MCU device class and PCR baseline fields of a profile |
+| `pkg/device/entities/config_yaml.go` | `MarshalConfigYAML` |
+| `pkg/device/entities/errors.go` | Entity errors |
 | `pkg/device/entities/bmc.go` | `BMCConfig`, `BMCProtocol`, its validation errors |
 | `pkg/device/entities/bmc_enrollment.go` | `BMCEnrollment` |
 | `pkg/device/entities/violation.go` | `ViolationEvent`, `ViolationSeverity`, `ViolationSource` |
-| `pkg/storage/quicbaas/device_profile.go` | `DeviceProfileDAO` implementation |
+| `pkg/storage/quicbaas/device.go`, `device_profile.go`, `device_template.go` | The three DAO implementations |
 
 ## 2. Exported surface
 
@@ -56,13 +63,14 @@ type DeviceService interface {
 `DeviceProfileService` adds `FindByMACAddress`, `FindBySerial`,
 `FindMatchingProfile`, `FindProfileForDevice` (EK binding first, else match
 rules, else `ErrNoProfileForDevice`), `AssignToDeviceWithEK`,
-`UnassignFromDevice`.
+`UnassignFromDevice`. Its `Update` also takes `...ProfileUpdateOption`; the one
+option is `ClearTLSServerName`.
 
 `DeviceTemplateService` adds `FindByName(ctx, tenantID, name)`, `ToProfile`,
 `ToProfileWithConfigOverrides`.
 
-**`FindConfigForDevice` and `AssignToDevice` are on the concrete
-`*ProfileService` only** — they are not members of the `DeviceProfileService`
+**`FindConfigForDevice`, `AssignToDevice`, `PinFirstUseEK` and `DAO` are on the
+concrete `*ProfileService` only** — they are not members of the `DeviceProfileService`
 interface. `FindConfigForDevice` has its own one-method interface,
 `ConfigForDeviceFinder`: the REST handler and the daemon's `DeviceGRPCService`
 assert the profile service they were given against it, so gRPC, Unix and the
@@ -83,9 +91,12 @@ A nil service is `ErrTemplateProfileDependency{Name}`.
 | `NewProfileService` | `(*Datastore) (*ProfileService, error)` |
 | `NewTemplateService` | `(*Datastore) (*TemplateService, error)` |
 | `NewLifecycleService` | `(DeviceService, PortEnforcer, ...LifecycleOption) (*LifecycleService, error)` |
+| `NewAttestCertRecorder` | `(DeviceService, AttestationCertificateAuthority, ...AttestCertRecorderOption) (*AttestCertRecorder, error)` |
+| `NewControlPlaneRegistrar` | `(ControlPlaneRegistrarConfig) (*ControlPlaneRegistrar, error)` |
 
-The three storage services take exactly one argument. `NewLifecycleService`
-is the package's only constructor with functional options:
+The three storage services take exactly one argument. The options of
+`NewAttestCertRecorder` are `WithAttestCertAuditor`, `WithAttestCertLogger`
+and `WithAttestCertClock`; those of `NewLifecycleService` are
 `WithLifecycleReattestation(ReattestationRequester)` and
 `WithLifecycleLogger(*slog.Logger)`. A nil `DeviceService` or `PortEnforcer`
 is `ErrLifecycleDependency`.
@@ -119,8 +130,7 @@ for it otherwise.
 
 Only one exists: `var _ DeviceTemplateService = (*TemplateService)(nil)` in
 `template_service.go`. `*Service` and `*ProfileService` carry no equivalent
-assertion — adding them is a cheap correctness win, not a defect being papered
-over here.
+assertion.
 
 ## 3. Invariants
 
@@ -133,32 +143,36 @@ over here.
    caller creating a device has no ID to supply — that is what creation
    means — so `Save` is the wrong validator for it. `Create` mints through
    `NewID()` when the incoming ID is zero, then takes the ordinary `Save`
-   path. A caller-supplied non-zero ID is honoured rather than refused, which
-   is what the REST create handler has always done; `Create` is therefore an
-   upsert on that path exactly as `Save` is, and is not a claim that the ID
-   is unused.
+   path. It defaults `State` to `registered` and both timestamps. A
+   serial another device holds is refused (`ErrDeviceSerialExists`);
+   `createLock` is held across the check and the save. `Create` does not check
+   an empty serial: `DecodeCreateRequest` and the gRPC handler refuse one
+   (`ErrDeviceSerialRequired`). A caller-supplied non-zero ID is honoured, and `Create` does not
+   check whether that ID is in use.
 
    Every transport's create verb goes through it: `CreateDevice` on the
    daemon gRPC service (which gRPC, Unix and QUIC `OpDeviceRegister` all
    reach), both MCP service providers' `DeviceRegister`, and the REST
-   `POST /api/v1/devices` handler. Until #525 each called `Save` instead, so
-   every create was refused with `InvalidArgument: invalid device ID` — 67
-   refusals in one integration run — while enrollment was unaffected because
-   `Register` assigns the ID before saving.
+   `POST /api/v1/devices` handler. Enrollment uses `Register`, which assigns
+   the ID before it saves.
 
    `Create` and `Save` answer `ErrNilDevice` for a nil device rather than
-   dereferencing it, matching `Update` and `Delete`.
+   dereferencing it; `Update` and `Delete` answer `ErrInvalidDeviceID`.
 2. **Enrollment has one registration implementation.** `device.Register` is
    find-or-create by product serial, and both callers reach it: the ACME
    order-finalize hook in `pkg/webservice/v1/registry.go` maps
    `TCGEnrollmentData` onto a `Registration`, and `ControlPlaneRegistrar` maps
-   the control plane's own TPM onto the same structure (#472). Two rules live
+   the control plane's own TPM onto the same structure. Three rules live
    inside it and nowhere else. The **serial lookup is verified**: qrdb's
    secondary-index path can return a record whose serial does not match the
    query when the index is incomplete, so a mismatched hit becomes a create
    rather than an overwrite of an unrelated device. And **an empty field is
    never written**: a re-enrollment that omits the event log, the EK
-   certificate or a public area must not erase the one already recorded.
+   certificate or a public area must not erase the one already recorded
+   (`Model` and `State = registered` are always written). And **an EK-derived
+   serial or hostname must be the identity of the enrollment's own EK
+   certificate**, or registration is refused
+   (`ErrRegistrationEKIdentityUnbound`).
    A `FindBySerial` failure that is not a not-found falls through to create —
    abandoning a device the CA has just issued certificates to would leave an
    identity nothing in the fleet can join against.
@@ -178,12 +192,10 @@ over here.
    dispatches a cryptographic verdict to the quarantine observers. Recording
    a certificate the platform cannot verify therefore converts "cannot be
    attested" into "attestation failed", and the machine takes itself off the
-   network on its next collection. The live fleet's IAK certificates were
-   issued by a pre-0.9.4 CA and carry no policy, so this is the ordinary case
-   today, not an edge case — and on a control plane registering itself (#472)
-   the machine in question is the control plane.
+   network on its next collection. On a control plane registering itself the
+   machine in question is the control plane.
 
-   The gate is deliberately narrower than `device attest-cert record` (#485),
+   The gate is deliberately narrower than `device attest-cert record`,
    which additionally chains the certificate to the platform CA and checks it
    certifies the enrolled attestation key. Those two hold by construction at
    enrollment — the CA issued the certificate moments ago over the key in the
@@ -198,36 +210,40 @@ over here.
 
    **`DeviceService.Update` merges rather than replaces.** A zero-valued
    incoming field inherits the stored value, because the REST contract carries
-   only what a caller edits and saving the entity verbatim erased everything
-   else. Two groups are protected:
+   only what a caller edits. Two groups are protected:
 
    | group | fields |
    |---|---|
    | lifecycle / liveness | `State`, `StateReason`, `Hostname`, `NetworkPortID`, `SwitchName`, `SwitchPort`, `LastHeartbeatAt`, `LastHeartbeatAddr`, `LastAttestedAt`, `ActivatedAt`, `CreatedAt`, `PriorState`, `PriorZone`, `PriorPortClass`, `BMCEnrollment` |
-   | identity / enrollment (#252, #404) | `TenantID`, `EKCert`, `AttestPub`, `AttestCert`, `IDevIDCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial` |
+   | identity / enrollment | `TenantID`, `EKCert`, `AttestPub`, `AttestCert`, `IDevIDCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial` |
 
-   The second group was missing until #252, so a `PUT /api/v1/devices/{id}`
-   that named none of them **erased the device's TPM enrollment material** —
    `EKCert` and `AttestPub` are what let an attested machine prove it is the
-   same machine — with no error and no audit trail.
-
-   `TenantID` was the sharpest case: `device.Request` has **no tenant field at
-   all**, so a REST update cannot populate it and *every* update erased it,
-   not merely the partial ones.
+   same machine, so an update that does not name them must keep them.
+   `device.Request` has **no tenant field**, so a REST update can never
+   change `TenantID`.
 
    Merging does not freeze a field — a caller sending a new value still wins,
-   which is what keeps `Model` and `Serial` editable. Clearing one of these is
+   which is what keeps `Model` and `Serial` editable. A new serial that another
+   device holds is `ErrDeviceSerialExists`. Clearing one of these is
    deliberately not expressible through `Update`; `Save` is the unrestricted
-   server-owned write path, and enrollment uses it.
+   server-owned write path, and `ClearAttestCert` is the one method that
+   empties the attestation certificate.
+
+   **`ProfileService.Update` replaces the profile but keeps what the request
+   omits** for `PCRBaseline`, `TLSServerName` (unless `ClearTLSServerName` is
+   passed; passing it with a name is `ErrTLSServerNameClearConflict`),
+   `DICEDeviceID`, `DeviceClass`, `GoldenFWHash`, `Assigned`/`AssignedAt`,
+   `TenantID`, `BMC` and `WorkloadPCR`. **`TemplateService.Update` replaces the
+   whole template** and keeps only `CreatedAt`.
 5. **IDs fit in 2^53.** `NewID()` = 21-bit seconds-since-2024 prefix `<<32` |
    32-bit process counter. Monotonic within a process; the time prefix advances
    across restarts. Every internal allocator of a device id must funnel through
    it so the wire format stays consistent.
 
    Two callers mint a device id: `Service.Create` and `Register`. Transport
-   adapters do not mint their own; the webservice create handler did, for the
-   `dev-<id>` serial it synthesised, until #484 made the serial required.
-   Profiles and templates mint at their own create sites and are unaffected.
+   adapters do not mint device ids. Profile and template ids are minted with
+   the same `NewID()` by `CreateProfileFromTemplate` and by the transports'
+   create handlers.
 6. **Template timestamps are service-managed.** `TemplateService.Save` sets
    `CreatedAt` if zero and always sets `UpdatedAt`; `Update` sets `UpdatedAt`.
    The profile service does **not** manage timestamps. The device `Service`
@@ -252,12 +268,13 @@ over here.
    `Assigned = true` and `AssignedAt = time.Now().UTC()`. Re-running it moves
    the timestamp.
 11. **Unassignment is total.** `UnassignFromDevice` clears `EKSerial`,
-   `MACAddress`, `EKCert`, `Assigned` and `AssignedAt` — it is the symmetric
-   inverse, not a partial reset.
+   `MACAddress`, `EKCert`, `DICEDeviceID`, `Assigned` and `AssignedAt`: every
+   field that binds the profile to one device. `GoldenFWHash` and
+   `DeviceClass` describe the firmware and the board, so they stay.
 12. **Lifecycle transitions are table-driven.** `DeviceState.CanTransitionTo`
     consults `allowedTransitions`; `Device.Transition` applies it and stamps
     `UpdatedAt`. `revoked` has an empty target set and is terminal.
-    `suspended → quarantined` exists for the operator Enable (#250).
+    `suspended → quarantined` exists for the operator Enable.
 
     **An operator lifecycle change is enforced first or not at all.**
     `LifecycleService` is the only operator path that changes a device's
@@ -280,12 +297,14 @@ over here.
     only for canonical spellings, so an alias never reaches storage.
 14. **Seeded templates are role-keyed.** `device.NewRoleTemplate(role, config)`
     is the single constructor for the bootstrap seeder's upload, served only
-    by the seeder router (see `docs/device/api.md` §4.1): `Name` = `Role` =
-    the canonical role string, `Config` verbatim, `ID` = `util.NewID(role)`.
+    by the seeder router (see [api.md](api.md) §4.1): `Name` = `Role` =
+    the canonical role string, `Config` verbatim, `ID` = `util.NewID([]byte(name))` of that same string.
 15. **Only device writes are serialised.** The device `Service` takes a
     per-id striped mutex (`writeLock(id)`, `writeLockStripes` stripes) around
     `Save`, `Delete`, `Update`, `ClearAttestCert` and `RecordHeartbeat`, so
-    writes to one device run one at a time within a process. `ProfileService`
+    writes to one device run one at a time within a process. `createLock`
+    also serialises `Create` and any `Update` that carries a serial, so two
+    writers cannot take one serial. `ProfileService`
     and `TemplateService` hold no lock: their read-modify-write sequences
     (`Update`, `AssignToDeviceWithEK`, `UnassignFromDevice`) are **not
     atomic** — two concurrent assignments to the same profile race.
@@ -295,13 +314,27 @@ over here.
 
 ### 4.1 Package errors (`pkg/device/errors.go`, `profile_service.go`, `service.go`)
 
+The service errors are listed here; the attestation-certificate
+(`ErrAttestCert…`), registration (`ErrRegistration…`) and control-plane
+(`ErrControlPlane…`) errors are documented on their types in `errors.go`.
+
 | Error | Type | Returned when |
 |---|---|---|
-| `ErrInvalidDeviceID` | `*MessageError` value | Device id or `device.ID` is zero, or device is nil |
-| `ErrInvalidProfileID{}` | struct | Profile id is zero, or profile is nil |
+| `ErrInvalidDeviceID` | `*MessageError` value | Device id or `device.ID` is zero; `Update` or `Delete` given a nil device |
+| `ErrNilDevice` | `*MessageError` value | `Create` or `Save` given a nil device |
+| `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity |
+| `ErrDeviceSerialRequired{}` | struct | `DecodeCreateRequest` (REST) or gRPC `CreateDevice` with no serial; not from `Service.Create` |
+| `ErrDeviceSerialExists{…}` | struct | Create or `Update` with a serial another device holds |
+| `ErrDeviceRequired{}` | struct | `FindProfileForDevice` given a nil device |
+| `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule |
+| `ErrDeviceHasNoEKCert{…}` | struct | `BindingFromDevice` on a device record with no EK certificate and no serial or MAC supplied |
+| `ErrInvalidProfileID{}` | struct | Profile id is zero, or `Update` given a nil profile |
+| `ErrTLSServerNameClearConflict{}` | struct | Profile `Update` given both a TLS server name and `ClearTLSServerName` |
+| `ErrRetiredNetworkKey{Field}` | struct | A profile that uses the name `trusted` for a network, a phase selector or a zone; the post-enrollment network is `admitted` |
+| `ErrEKCertPEMRequired{}`, `ErrEKFirstUseSpent{…}`, `ErrEKFirstUseUnguarded{…}` | struct | `PinFirstUseEK` with no certificate, on a profile whose first use is taken, or on a store with no guarded create |
 | `ErrInvalidTemplateID{}` | struct | Template id is zero |
 | `ErrNilTemplate{}` | struct | A nil `*DeviceTemplate` was passed |
-| `ErrTemplateNameRequired{}` | struct | `FindByName` called with an empty name |
+| `ErrTemplateNameRequired{}` | struct | `FindByName` or `Save` with an empty name |
 | `ErrTemplateNotFound{ID}` | struct | Declared; **not returned by `pkg/device` today** — `TemplateService.Get` wraps the DAO error instead |
 | `ErrDuplicateTemplateName{Name}` | struct | Declared; **not returned by `pkg/device` today** |
 | `ErrTemplateConfigRequired{}` | struct | Declared; **not returned by `pkg/device` today** |
@@ -317,7 +350,8 @@ over here.
 
 **`ProfileService.save` is the one call to `profileDAO.Save`**, and
 **`saveValidated` is the seam every path that can INTRODUCE invalid network
-state goes through** — `Save`, `Update`, and `AssignToDeviceWithEK` (with its
+state goes through** (it also validates the DICE fields and the device class,
+and releases the first-use claim of a profile saved armed for first use) — `Save`, `Update`, and `AssignToDeviceWithEK` (with its
 `AssignToDevice` wrapper). To reach the DAO you go through `save`; to
 introduce state you go through `saveValidated` first. That is what makes the
 enforcement claim checkable rather than aspirational; do not add a second
@@ -325,10 +359,8 @@ enforcement claim checkable rather than aspirational; do not add a second
 
 The assignment path matters precisely because it does *not* touch the network
 config: it loads a profile, sets its EK serial / MAC / assignment state, and
-writes it back. Before #133 it bypassed the validation, so a profile stored
-before the rule existed was silently re-persisted by an operation that never
-inspected its networks. Binding such a profile to real hardware is the
-direction that must be refused.
+writes it back. Binding a profile with invalid networks to real hardware is
+the direction that must be refused.
 
 **`UnassignFromDevice` deliberately does not validate**, and calls `save`
 directly. Validation guards the *introduction* of invalid state; unassign is
@@ -344,9 +376,8 @@ avoids, and activation is independently protected by the runtime guard in
 through `saveValidated`; `TestProfileService_UnassignDoesNotValidate` exists
 to catch that.
 
-Four declared-but-unreturned errors are recorded above rather than omitted:
-they are the vocabulary a future change should use, and a reader who greps for
-them deserves to know they are currently inert.
+Four of the errors above are declared but returned nowhere in `pkg/device`;
+the table marks each.
 
 `MessageError` (message, no cause) and `WrappedError` (message + `Unwrap`) are
 the two generic shapes. **Every service method that fails from storage returns
@@ -376,16 +407,15 @@ underlying DAO error — including `quicbaas.ErrNotFoundByIndex`.
 | `ViolationEvent.Validate` | Unrecognised severity or source ⇒ error, never the lenient branch. |
 | `LifecycleService.Disable` / `Enable` | No engine ⇒ `ErrLifecycleUnenforced`; no port ⇒ `ErrDeviceNotOnFabric`; a disallowed transition, a device that is not suspended, or no quarantine-role zone ⇒ refused before the port is touched. An Enable failure after `UnblockPort` re-blocks the port. |
 | `Handler.Activate` | A switch-move validation error ⇒ HTTP 500 before the SDN policy step; a physical-commit error after enforcement ⇒ HTTP 500 with the port fail-closed on the provisioning VLAN. |
-| `Handler.GetProfile` / `Handler.Activate` | Missing serial in the mTLS-populated context ⇒ 400 `ErrMissingSerial`. The serial is never taken from the request body. |
+| `Handler.GetProfile` / `Handler.Activate` | Missing serial in the mTLS-populated context ⇒ 400 `ErrMissingSerial`. The serial is never taken from the request body. `Activate` with a certificate that names no tenant ⇒ 403. |
 | Device IDevID client (`App.newIDevIDClient`: activation and heartbeat) | Refused at construction, never at the handshake: no TPM, IDevID config or platform key store ⇒ `provisioning.ErrMissingCertificate`; no public key ⇒ `app.ErrIDevIDPublicKeyMissing`; unparseable public-key bytes in the key attributes ⇒ `platform.ErrTPMSignerPublicKey`. |
-| Diskless boot (`BootCertificate` / `BootDelivery`) over Unix or MCP | Not a valid channel for boot proofs: neither carries TLS, so there is no exporter to bind the proof to. The SDK refuses with `*transport.ErrChannelBindingUnavailable` before sending; the daemon answers `ErrBootChannelRequired` without calling the boot service. No weaker binding is substituted ([architecture.md §4.5](architecture.md), [api.md §4.6](api.md#46-diskless-boot-delivery-690)). |
+| Diskless boot (`BootCertificate` / `BootDelivery`) over Unix or MCP | Not a valid channel for boot proofs: a Unix socket has no TLS, and an MCP tool call passes no TLS channel to the boot service, so there is no exporter to bind the proof to. The SDK refuses with `*transport.ErrChannelBindingUnavailable` before sending; the daemon answers `ErrBootChannelRequired` without calling the boot service. No weaker binding is substituted ([architecture.md §4.5](architecture.md#45-diskless-boot-a-proof-is-made-on-the-connection-that-carries-it), [api.md §4.6](api.md#46-diskless-boot-delivery)). |
 
 **One path is deliberately open:** `prepareSwitchTransition` returns a nil
 move when no switch service is configured or when the context carries no
-switch name/port.
-A deployment without managed switches activates devices without a VLAN move.
-That is a documented no-op, not a silent failure — but it means "activation
-succeeded" does not imply "the port moved".
+switch name/port. platformd sets neither context value, so its activation
+moves no physical port: "activation succeeded" does not imply "the port
+moved".
 
 ## 5. Configuration
 
@@ -412,16 +442,16 @@ type Config struct {
 | `shard-id` | uint64 | `0` |
 | `partition` | string | `devices` |
 
-Two package-level variables also exist: `DatastorePartition = "devices"` and
-`Configuration *Config` (a nil package global, unset by anything in
-`pkg/device`).
+No production code reads `Config` or `DefaultConfig`: platformd builds the
+`Datastore` from the storage it already holds, configured by the platform's
+own storage settings, so these keys are not settings of an installed control
+plane.
 
-**There are no device-specific environment variables.** The legacy
-`configuration.md` documented `DEVICE_QUICBAAS_BACKEND`,
-`DEVICE_QUICBAAS_DATA_DIR`, `DEVICE_QUICBAAS_WAL_DIR`, `DEVICE_SHARD_ID` and
-`DEVICE_PARTITION`; **none of those strings appears anywhere in the codebase**
-(grepped repo-wide, 2026-08-18). Configuration is file-driven. The `PLATFORMCTL_*`
-environment variables in [cli.md](cli.md) are client-side and unrelated.
+Two package-level variables also exist: `DatastorePartition = "devices"` and
+`Configuration *Config` (nil). Neither is read by production code.
+
+**There are no device-specific environment variables.** The `PLATFORMCTL_*`
+variables in [cli.md](cli.md) are client-side.
 
 Profile-level configuration knobs worth knowing:
 
@@ -468,15 +498,20 @@ Profile-level configuration knobs worth knowing:
   (`datastore.ErrTrailingData`). A number in an `any`-typed field, such as
   `DeviceProfile.Config` or `Blob.Entity`, therefore
   reads back as `json.Number`, not `float64`, and an integer above 2^53
-  round-trips exactly (#125). Consumers that re-encode a config as YAML use
+  round-trips exactly (#125). The indexed qrdb profile DAO's index reads
+  (`QRDBDeviceProfileDAO.GetByModel`, `ListByTenant`) re-read each hit by ID
+  through the same helper, because the SDK's decoder reads such numbers as
+  `float64`. Consumers that re-encode a config as YAML use
   `entities.MarshalConfigYAML`, which emits each `json.Number` as a plain YAML
   int or float with its digits unchanged; `yaml.Marshal` alone would quote it.
   JSON re-encodes need nothing: `json.Number` marshals as the number. The
   `codec_*` build tags select the SDK wire codec, which carries the stored
   bytes opaquely, so they do not change this decode.
 - A profile whose stored JSON fails to unmarshal is **skipped with a warning**,
-  not fatal (`logger.Warn("Failed to deserialize device profile", …)`). One
-  corrupt record does not take out lookup.
+  not fatal (`logger.Warn("Failed to deserialize device profile", …)`), so one
+  corrupt record does not hide a profile that matches. A scan that then matches
+  nothing returns the decode failure (`ErrDeserializationFailed`) instead of a
+  miss, because the unreadable record may be the one asked for.
 - Migration/compatibility: `NetworkPhaseConfig`, `ProfileMatchRules` and
   `PlatformdConfigRef` each carry an explicit *"Legacy fields retained for
   YAML/JSON unmarshalling of existing configs"* block (`Subnet`, `DNSServers`,
@@ -495,24 +530,19 @@ Profile-level configuration knobs worth knowing:
 | Unit — SDN contract | `pkg/device/sdn_integration_test.go` | Event/phase validation |
 | Benchmark | `pkg/device/benchmark_test.go` | Profile matching cost |
 | Transport | `pkg/webservice/v1/device/*_test.go`, `pkg/webservice/v1/rest/device/*_test.go`, `pkg/api/daemon/quic_device_*_test.go`, `pkg/api/mcp/device_profile_dispatch_test.go` | REST routing, QUIC wire compatibility, MCP dispatch |
-| Unit — operator lifecycle (#250) | `pkg/device/lifecycle_test.go`, `pkg/sdn/policy/quarantine_operator_test.go`, `pkg/api/daemon/device_grpc_lifecycle_test.go`, `pkg/webservice/v1/device/lifecycle_handler_test.go`, `pkg/api/mcp/tools_device_lifecycle_test.go`, `pkg/cli/commands/device/lifecycle_test.go`, `pkg/daemon/commands/device_lifecycle_init_test.go`, `pkg/api/grpc/method_permissions_test.go` | Port blocked before the record changes, refusals leave the port untouched, re-block on a failed Enable, gRPC/REST/QUIC/MCP status mapping, unenforced daemon refuses, every DeviceService RPC scoped |
-| Web console | `web/src/lib/device-lifecycle.test.ts`, `web/src/components/features/devices/device-table.test.tsx`, `web/src/app/(dashboard)/devices/[id]/device-detail-client.test.tsx` | The toggle sends the real lifecycle request (never a PUT), a refusal is a destructive toast, `suspended` offers Enable, `revoked` offers nothing |
-| Unit — device mTLS identity (#149) | `pkg/app/idevid_mtls_test.go`, `pkg/app/idevid_activation_test.go`, `pkg/platform/keychain_test.go` | On the go-tpm-tools simulator (needs CGO and OpenSSL headers): the IDevID signs a TLS 1.3 `CertificateVerify` (`TestTPMSigner_IDevIDSignsTLS13ClientCertificateVerify`); activation over mTLS through the real router, middleware, handler, enrollment hook and policy engine authorizes the port, and a foreign-issued certificate changes nothing (`TestDeviceActivation_IDevIDOverMTLS`); PSS options reach the TPM; construction-time signer errors |
+| Unit — operator lifecycle | `pkg/device/lifecycle_test.go`, `pkg/sdn/policy/quarantine_operator_test.go`, `pkg/api/daemon/device_grpc_lifecycle_test.go`, `pkg/webservice/v1/device/lifecycle_handler_test.go`, `pkg/api/mcp/tools_device_lifecycle_test.go`, `pkg/cli/commands/device/lifecycle_test.go`, `pkg/daemon/commands/device_lifecycle_init_test.go`, `pkg/api/grpc/method_permissions_test.go` | Port blocked before the record changes, refusals leave the port untouched, re-block on a failed Enable, gRPC/REST/QUIC/MCP status mapping, unenforced daemon refuses, every DeviceService RPC scoped |
+| Unit — device mTLS identity | `pkg/app/idevid_mtls_test.go`, `pkg/app/idevid_activation_test.go`, `pkg/platform/keychain_test.go` | On the go-tpm-tools simulator (needs CGO and OpenSSL headers): the IDevID signs a TLS 1.3 `CertificateVerify` (`TestTPMSigner_IDevIDSignsTLS13ClientCertificateVerify`); activation over mTLS through the real router, middleware, handler, enrollment hook and policy engine authorizes the port, and a foreign-issued certificate changes nothing (`TestDeviceActivation_IDevIDOverMTLS`); PSS options reach the TPM; construction-time signer errors |
 | Integration | `test/integration/device/multiprotocol_test.go` `OperatorLifecycle` | Every adapter (CLI, REST, gRPC, QUIC, MCP, Unix) refuses a device with no switch port and leaves its state unchanged. The enforced path needs an OVS port bound to a device and is covered by the unit tests above |
 
 Fault-injection seam: the DAO interfaces in `pkg/device/dao/types.go` (swap a
 fake `DeviceProfileDAO`).
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide, not only here.
-
 ## 8. Observability
 
 - **Logging.** The DAO layer logs deserialisation failures at Warn with the
-  entity id. `Handler.Activate` logs at Error for ARP lookup failure, switch
-  VLAN transition failure and port-state transition failure, and at Info on
-  success (`"Device %s activation complete: status=%s vlan=%d zone=%s port=%s"`).
+  entity id. `Handler.Activate` logs at Error for an SDN precheck or
+  activation failure, a zone mismatch and a refused or failed switch VLAN
+  transition, and at Info on success (`"Device %s activation complete: status=%s vlan=%d zone=%s port=%s"`).
   `commitSwitchTransition` logs `"Switch port %s/%s moved from VLAN %d to
   admitted VLAN %d for device %s"` at Info. `LifecycleService` logs every
   operator Disable (`"device disabled by operator"`, with the previous state

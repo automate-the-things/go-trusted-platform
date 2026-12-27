@@ -97,11 +97,11 @@ func TestMaskSize(t *testing.T) {
 		cidr     string
 		expected int
 	}{
-		{"28-bit mask", "10.0.0.0/28", 28},
-		{"24-bit mask", "10.0.0.0/24", 24},
-		{"16-bit mask", "10.0.0.0/16", 16},
-		{"8-bit mask", "10.0.0.0/8", 8},
-		{"32-bit mask", "10.0.0.0/32", 32},
+		{"28-bit mask", "198.18.0.0/28", 28},
+		{"24-bit mask", "198.18.0.0/24", 24},
+		{"16-bit mask", "198.18.0.0/16", 16},
+		{"8-bit mask", "198.0.0.0/8", 8},
+		{"32-bit mask", "198.18.0.0/32", 32},
 	}
 
 	for _, tt := range tests {

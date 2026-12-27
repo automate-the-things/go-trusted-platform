@@ -1,13 +1,8 @@
 # iPXE Network Boot — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> This file replaces the pre-convention `architecture.md`. The accurate
-> substance of that document is carried forward; the parts that had drifted
-> from the code are corrected and the corrections are listed in
-> [engineering.md](engineering.md) §9.
 
 ---
 
@@ -47,7 +42,8 @@ The narrower engineering problems on top of that:
    │  option 60/93/77   │  ipxe.efi          │  /boot.ipxe        │
    │  arch → bootfile   │  ipxe32.efi        │  /menu.ipxe        │
    │  option 43 sub-6   │  undionly.kpxe     │  /boot/{name}.ipxe │
-   │  IPAllocator       │  memory cache      │  /boot/device/     │
+   │  IPAllocator       │  snponly-aarch64   │  /boot/device/     │
+   │                    │    .efi, TFTPDir   │  /files/ /data/ …  │
    └────────────────────┴────────────────────┴────────────────────┘
 ```
 
@@ -57,22 +53,24 @@ Stage two: iPXE re-DISCOVERs, is recognised by its `iPXE` user class, and is
 handed an **HTTP URL** instead of a filename. Everything after that — menu,
 per-device script, kernel, initrd — is HTTP on the same server.
 
-`pkg/ipxe` is a **library**. It has no CLI of its own. Three things drive it:
-`pkg/bootstrap/container` (behind `cmd/pxeboot`), `pkg/compute/pxe` (the
-platform's PXE service), and `pkg/cli/commands/iso` (`platformctl iso test pxe`).
+`pkg/ipxe` is a **library**. It has no CLI of its own. Four things run a server
+from it: `pkg/bootstrap/container` (behind `cmd/pxeboot`), `pkg/compute/pxe`
+(the platform's PXE service), `pkg/sdn/gateway` (the gateway's `pxe` section,
+HTTP and TFTP only, with the gateway's own DHCP server pointing clients at it)
+and `pkg/cli/commands/iso` (`platformctl iso test pxe`, through `TestEnv`).
 
 ## 3. Rejected alternatives
 
 | Alternative | Why it was rejected |
 |---|---|
 | **Run dnsmasq / ISC dhcpd + tftpd + nginx** | Four config formats, four failure modes, and no way to answer "what will this MAC boot?" from one place. The per-device script is generated from a manifest in the same process that answers the DHCP request. |
-| **One boot filename for every client** | A UEFI binary handed to a legacy-BIOS ROM fails the TFTP load silently and the client loops DISCOVER — the operator sees nothing at all. `DefaultBootFilenameByArch` maps option-93 values `0x0000 → undionly.kpxe`, `0x0006 → ipxe32.efi`, `0x0007`/`0x0009 → ipxe.efi`. `BootFilename` survives as a single-arch fallback for architectures not in the map. |
+| **One boot filename for every client** | A UEFI binary handed to a legacy-BIOS ROM fails the TFTP load silently and the client loops DISCOVER — the operator sees nothing at all. `DefaultBootFilenameByArch` maps option-93 values `0x0000 → undionly.kpxe`, `0x0006 → ipxe32.efi`, `0x0007`/`0x0009 → ipxe.efi`, `0x000b`/`0x0016 → snponly-aarch64.efi`. `BootFilename` survives as a single-arch fallback for architectures not in the map. |
 | **Serve the kernel over TFTP** | TFTP has no windowing worth the name; a 100 MB initramfs over TFTP is minutes. The whole point of the two-stage chainload is to reach HTTP as early as possible. |
 | **Let iPXE fetch HTTPS directly** | iPXE builds without HTTPS in the common case. `/proxy/https/{host}/{path}` terminates TLS on the server — with verification mandatory and TLS 1.3 as the floor — and re-serves over plain HTTP on the boot network. |
-| **Trust that UEFI firmware will just download the offered bootfile** | It does not. Once option 60 identifies the server as a `PXEClient` server, some firmware enters Boot Server Discovery, gets no answer, and fails with PXE-E18. The DHCP reply therefore sets option 43 sub-option 6 (`PXE_DISCOVERY_CONTROL`) bit 3 — *"download the boot file named in THIS reply"* — with the `0xFF` terminator. Legacy BIOS ROMs are lenient and worked without it, which is why UEFI PXE looked broken while BIOS PXE looked fine. |
-| **Bind DHCP with an ordinary UDP socket everywhere** | On a bridged network the reply has to go to a client that does not yet have an address. `dhcp_rawconn_linux.go` provides `ServerRawConn` — an `AF_PACKET` datagram socket that builds the IP/UDP framing itself and frames each reply to the broadcast address or to the hardware address the client last spoke from (`UnknownPeerError` for anyone else). It is behind `UseRawSocket` and has a `dhcp_rawconn_stub.go` counterpart so the package still builds off Linux. The path every deployment runs is the plain UDP socket with `SO_BROADCAST` bound to the interface (#649), which reaches an addressless client through the limited broadcast; `Server` and `TestEnv` both use it. |
+| **Trust that UEFI firmware will just download the offered bootfile** | It does not. Once option 60 identifies the server as a `PXEClient` server, some firmware enters Boot Server Discovery, gets no answer, and fails with PXE-E18. The DHCP reply therefore sets option 43 sub-option 6 (`PXE_DISCOVERY_CONTROL`) bit 3 — *"download the boot file named in THIS reply"* — with the `0xFF` terminator. |
+| **Bind DHCP with an ordinary UDP socket everywhere** | On a bridged network the reply has to go to a client that does not yet have an address. `dhcp_rawconn_linux.go` provides `ServerRawConn` — an `AF_PACKET` datagram socket that builds the IP/UDP framing itself and frames each reply to the broadcast address or to the hardware address the client last spoke from (`UnknownPeerError` for anyone else). It is behind `UseRawSocket` and has a `dhcp_rawconn_stub.go` counterpart so the package still builds off Linux. The path every deployment runs is the plain UDP socket with `SO_BROADCAST` bound to the interface, which reaches an addressless client through the limited broadcast; `Server` and `TestEnv` both use it. |
 | **Respond to every DHCP client always** | That turns the boot server into a rogue DHCP server on any network it is plugged into. The default is to answer only PXE-tagged clients; `DHCPRespondToAll` is opt-in for bootstrap mode, where the server genuinely is the only DHCP server on an isolated segment. |
-| **Hard-code the boot menu** | Unknown devices get `GenerateDefaultMenu` built from the configured `BootEntry` list; known devices get `GenerateScript` built from a `DeviceBootInfo` looked up by MAC. Both are generated, neither is a file on disk. |
+| **Hard-code the boot menu** | `/menu.ipxe` is built from the configured `BootEntry` list; a known device gets `GenerateScript`, built from a `DeviceBootInfo` looked up by MAC. Both are generated on request, neither is a file on disk. |
 | **Keep the IP allocator in the DHCP server** | It is the `IPAllocator` interface with two implementations: `InMemoryAllocator` for bootstrap and test, `IPAMAllocator` for a real deployment backed by the platform's IPAM. Injected with `WithIPAllocator`, so the DHCP server never knows which it has. |
 | **Give `pkg/ipxe` its own CLI and its own device database** | Device identity, authorisation, quarantine and state belong to provisioning ([`docs/provisioning/`](../provisioning/)). `pkg/ipxe` is handed a `DeviceLookup` callback and answers with a script; it has no opinion about whether the device should be allowed to boot. |
 
@@ -84,26 +82,28 @@ platform's PXE service), and `pkg/cli/commands/iso` (`platformctl iso test pxe`)
 | Configuration and validation | `pkg/ipxe/config.go` — `ServerConfig` (aliased `Config`), `BootEntry`, `DefaultServerConfig`, `Validate`, `GetServerIP` | this repo |
 | DHCP with PXE options | `pkg/ipxe/dhcp_server.go` — `DHCPServer`, `DHCPConfig`, `DefaultBootFilenameByArch` | this repo |
 | Raw-socket DHCP transport | `pkg/ipxe/dhcp_rawconn_linux.go` / `_stub.go` — `ServerRawConn` | this repo |
+| Broadcast UDP socket for DHCP | `pkg/ipxe/dhcp_udpconn_linux.go` / `_stub.go` — `dhcpServerSocketControl` | this repo |
 | IP allocation | `pkg/ipxe/ipam_allocator.go` — `IPAllocator`, `InMemoryAllocator`, `IPAMAllocator` | this repo |
 | TFTP firmware server | `pkg/ipxe/tftp_server.go` — `TFTPServer` | this repo |
 | HTTP boot, proxy, file and config surface | `pkg/ipxe/http_server.go` — `HTTPServer`, `DeviceLookup`, `SetDeviceLookup` | this repo |
 | iPXE script generation | `pkg/ipxe/script_generator.go` — `ScriptGenerator`, `DeviceBootInfo` | this repo |
+| Open-media status (`/media/status`) | `pkg/ipxe/media_status.go`, `pkg/ipxe/media_watch.go` — `MediaStatus`, `MediaOpen`, `MediaOpener` | this repo |
+| Clock of the lease tables | `pkg/ipxe/clock.go` | this repo |
 | ISO boot-file extraction | `pkg/ipxe/iso.go` — `ExtractBootFiles` | this repo |
 | Isolated network test harness | `pkg/ipxe/testenv.go` — `TestEnv`, `TestEnvConfig` | this repo |
 | **Manifest-driven container server** | `pkg/bootstrap/container` — wraps `ipxe.Server`; the binary is `cmd/pxeboot` | this repo, separate feature |
 | **PXE device lifecycle and state machine** | `pkg/compute/pxe/` — `PXEService`, 15 RPCs | this repo — [`docs/provisioning/`](../provisioning/) |
-| **Gateway PXE section** | planned, not implemented — gatewayd refuses `pxe:` at start | this repo — [`docs/gateway/`](../gateway/) |
+| **Gateway PXE section** | `pkg/sdn/gateway/pxe_service.go` — `buildPXE`, `PXEServiceConfig`: one interface, one boot entry, firmware from `firmware-dir` only | this repo — [`docs/gateway/`](../gateway/) |
 | **DHCP wire protocol** | `github.com/insomniacslk/dhcp` | **not this repo** |
 | **TFTP wire protocol** | `github.com/pin/tftp/v3` | **not this repo** |
-| **iPXE firmware binaries** | downloaded from `boot.ipxe.org` | **not this repo** |
+| **iPXE firmware binaries** | `boot.ipxe.org` by default; the platform's own arm64 build is `build/docker/ipxe-builder` | **not this repo** (upstream), this repo (arm64) |
 | **IPAM pools** | the platform IPAM (`ipam.Allocator`) | this repo, separate feature |
 | **What the booted installer then does** | [`docs/installer/`](../installer/) | this repo, separate feature |
 
-**`cmd/pxeboot` does not import `pkg/ipxe` directly.** It builds a
-`container.ServerConfig` and calls `container.NewServer`, which is documented in
-its own source as *"wraps pkg/ipxe.Server with manifest-based boot script
-generation"*. The pre-convention document implied `pxeboot` was a thin wrapper
-over `pkg/ipxe`; the manifest layer sits in between.
+**`cmd/pxeboot` does not build an `ipxe.Server` itself.** It fills a
+`container.ServerConfig` and calls `container.NewServer`, which wraps
+`ipxe.Server` with manifest-based boot scripts. From `pkg/ipxe` it uses only
+`DefaultBindHost` and `ParseDHCPv4`.
 
 ## 5. Data flow — a bare machine to a running installer
 
@@ -128,8 +128,9 @@ over `pkg/ipxe`; the manifest layer sits in between.
       │◄───────────────────────────┤                                      │
       │ GET /boot.ipxe                                                     │
       ├────────────────────────────────────────────────────────────────────►
-      │ chain → /boot/device/<mac>.ipxe   (when a DeviceLookup is wired)   │
-      │         else → /menu.ipxe → /boot/{name}.ipxe                      │
+      │ chain /boot/device/<mac>.ipxe   (when a DeviceLookup is wired)     │
+      │   no script for this MAC → the only boot entry, inline             │
+      │                            or /menu.ipxe → /boot/{name}.ipxe       │
       │◄────────────────────────────────────────────────────────────────────
       │ GET /data/media/<set>/{vmlinuz,initramfs}-*  ·  /files/*  ·  /proxy/…
       ├────────────────────────────────────────────────────────────────────►
@@ -147,8 +148,8 @@ over `pkg/ipxe`; the manifest layer sits in between.
 same with two differences. The firmware is the platform's U-Boot (on the Pi,
 `kernel8.img` loaded by the EEPROM; in the test, `-bios u-boot.bin` on QEMU
 `virt`), whose `bootflow scan` reaches the network after the disks and
-identifies itself with option 93 = `0x000b` and vendor class `U-Boot.armv8`,
-so the OFFER names `snponly-aarch64.efi` — the platform's own iPXE build
+identifies itself with option 93 = `0x000b`; the DHCP server accepts both a
+`PXEClient` and a `U-Boot` vendor class. The OFFER names `snponly-aarch64.efi` — the platform's own iPXE build
 (`build/docker/ipxe-builder`, `ServerConfig.FirmwareOverrides`), because
 upstream's arm64 binary halts under U-Boot's polled EFI. And U-Boot carries
 the platform's Secure Boot db and verifies every EFI image it loads, so the
@@ -157,6 +158,7 @@ kernel iPXE later fetches must be signed the same way (the platform's
 aarch64 media are; `iso test pxe` signs a bare kernel itself). iPXE reports
 `${buildarch}` = `arm64`, and the boot script guards on it: an entry
 declared for another architecture is never handed to the client.
+
 **Before U-Boot: the Raspberry Pi's own bootloader.** A Pi that netboots
 has no U-Boot yet; its EEPROM (or the 3B+'s boot ROM) fetches it. The
 protocol is `pkg/rpinetboot`'s:
@@ -211,12 +213,13 @@ plain network protocols on the boot segment — none of them is one of the
 platform's six transports. `IPAMAllocator` calls out to the platform IPAM.
 `DeviceLookup` is a Go callback supplied by whoever embedded the server, which
 in the container case resolves against a manifest and in the platform case
-against the PXE device store.
+against the PXE device store. The gateway wires none: every client gets its one
+boot entry.
 
 **What is persisted.** `InMemoryAllocator` keeps leases in a map and loses them
 on restart. `IPAMAllocator` delegates and offers `SyncFromIPAM` to rebuild its
 view. Uploaded install logs go to `InstallsDir` (default `/data/installs`) as
-`{hostname}/{filename}`. Per-MAC config values go under
+`{hostname}/{filename}` or `mac/{mac}/{filename}`. Per-MAC config values go under
 `InstallsDir/config/mac/{mac}/{key}`. Firmware is loaded from and cached under
 `ServerConfig.FirmwareDir` when set, else `$XDG_CACHE_HOME/go-trusted-platform/firmware/`,
 falling back to `/var/cache/go-trusted-platform/firmware/` when the process has
@@ -224,7 +227,7 @@ no per-user cache directory. A file missing from that directory is downloaded
 from `ServerConfig.FirmwareUpstream` (default `https://boot.ipxe.org`, an
 infrastructure decision and therefore configuration) unless
 `ServerConfig.FirmwareOffline` is set, in which case a missing `ipxe.efi` is
-`ErrFirmwareUnavailable` and the server refuses to start (#590). The bootstrap
+`ErrFirmwareUnavailable` and the server refuses to start. The bootstrap
 deployer container passes the same three fields through
 (`container.ServerConfig`). Unit tests always run with a fixture directory and
 offline — a unit test never leaves the process.
@@ -249,24 +252,24 @@ Six boundaries.
    `platform_config=`, `platform_role=`, `platform_hostname=` and
    `bootstrap_strategy=` arguments that decide who the node trusts *afterwards*.
 3. **Nothing served over TFTP or HTTP is signature-verified by this
-   package.** The iPXE firmware is fetched over HTTPS from `boot.ipxe.org` on
-   first use and then cached to disk; **a poisoned cache file is served without
-   revalidation**, and there is no signature check on kernel or initrd either.
-   The integrity control downstream is UEFI Secure Boot on the installed UKI
+   package.** The iPXE firmware is fetched over HTTPS from `FirmwareUpstream`
+   on first use and kept in the firmware directory; that directory and the media
+   directories belong to whoever runs the server. The integrity control downstream is UEFI Secure Boot on the installed UKI
    ([`docs/installer/`](../installer/)), not anything here. Signing is the
    converse and is offered: with a `FirmwareSigner`, the served EFI binaries
    are Authenticode-signed with the platform's db key so a Secure Boot client
    (U-Boot with the db preseeded) accepts them — that is the *client*
-   verifying the server, and it protects the client only from a server that
-   lacks the key, not from this server serving a poisoned cache it then signs.
+   verifying the server.
 4. **`DHCPRespondToAll` makes the process a general-purpose DHCP server.**
    Enabling it on a shared network hands addresses to machines that were not
    asking for anything to do with the platform. Bootstrap mode only.
-5. **`/proxy/https/…` is an unrestricted outbound HTTPS relay on the
-   bootstrap container.** It validates only that the scheme is `https`, then
-   fetches; anything that can reach TCP 8080 can make it fetch an arbitrary
-   HTTPS URL. TLS verification is mandatory (TLS 1.3 floor, `ProxyCACertPool`
-   or the system pool), so the *fetch* is authenticated. platformd's listener
+5. **`/proxy/https/…` is an outbound HTTPS relay for the boot segment.** Only
+   `https` is accepted and TLS verification is mandatory (TLS 1.3 floor,
+   `ProxyCACertPool` or the system pool). Every listener refuses a destination
+   that resolves to a loopback, private, shared (100.64.0.0/10), link-local,
+   multicast or unspecified address, unless the URL is exactly a configured boot
+   entry's kernel, initrd or module (`proxyDestinationBlocked`,
+   `configuredBootAssetURL`). platformd's listener
    sets `DeviceFacing`: its relay fetches only the boot-entry asset URLs and
    `ProxyAllowedHosts`, checked again on every redirect hop (403 otherwise),
    so the provisioning zone's egress policy is not bypassed through it.
@@ -274,18 +277,17 @@ Six boundaries.
    `https` URL and each dialled afresh through the destination guard; a
    sixth redirect, or one to another scheme, is refused before it is
    fetched (502). Logged proxy URLs carry no query or user information.
-6. **`/config/mac/*` and `/installs/*` carry no authentication on the bootstrap
-   container.** platformd's `DeviceFacing` listener serves neither
-   `/config/mac/*` (read or write, 403) nor the `GET /installs/` index; only the
-   bootstrap container sets `UnauthenticatedConfigWrites`.
+6. **`/config/mac/*` and `/installs/*` belong to the bootstrap container's
+   isolated segment.** A bare machine has no credential to present, so the
+   segment is the control, as in boundary 1. platformd's `DeviceFacing` listener
+   serves neither `/config/mac/*` nor `/installs/*`: every read and write there
+   answers 403. Only the bootstrap container sets `UnauthenticatedConfigWrites`.
    `PUT /config/mac/{mac}/{key}` is how the orchestrator stages a node's
    hostname and its whole merged `installer.yaml`; `GET` is how the autoinstall
-   script reads it back. Anyone who can reach the port can read another node's
-   installer configuration or overwrite it before it boots. Path shape is
+   script reads it back. Path shape is
    validated (`^mac/([0-9a-f\-]{12,17})/([a-z0-9][a-z0-9._\-]{0,64})$`),
    traversal is blocked, and writes are capped at 256 KiB for config and 16 MiB
-   for install logs — but **none of that is authorisation**. Same as boundary 1:
-   the segment is the control.
+   for install logs. Those are input checks, not authorisation.
 
 ## 7. What this feature deliberately does not do
 
@@ -302,9 +304,11 @@ Six boundaries.
   the same image a CD would. Building is `pkg/iso`.
 - **It does not serve DNS.** `DHCPDNS` advertises DNS server addresses; it does
   not run one.
-- **It has no CLI surface of its own.** `platformctl` has no `pxe` command
-  group. `cmd/pxeboot` is a container entrypoint with flags, not an operator
-  CLI; `platformctl iso test pxe` is a test harness. See [cli.md](cli.md).
+- **It has no CLI surface of its own.** `platformctl pxe` drives `PXEService`,
+  not this package, and is documented in
+  [`docs/provisioning/cli.md`](../provisioning/cli.md#5-platformctl-pxe).
+  `cmd/pxeboot` is a container entrypoint with flags, not an operator CLI;
+  `platformctl iso test pxe` is a test harness. See [cli.md](cli.md).
 - **It has no platform API surface of its own.** No REST, gRPC, QUIC or MCP
   route belongs to `pkg/ipxe`. The PXE *control plane* is `PXEService` and is
   documented in [`docs/provisioning/api.md`](../provisioning/api.md); see
@@ -316,9 +320,6 @@ Six boundaries.
 ## 8. Related
 
 - [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
-- configuration.md, testing.md,
-  README.md — pre-convention documents, now deleted. These five files hold
-  their content; the corrections to them are in [engineering.md](engineering.md) §9.
 - [`docs/provisioning/`](../provisioning/) — device lifecycle, config delivery,
   the `PXEService` transport matrix
 - [`docs/installer/`](../installer/) — what the booted kernel does next

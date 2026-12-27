@@ -484,7 +484,7 @@ func TestMigrationManager964_CommandsAgainstMonitor(t *testing.T) {
 		call    func() error
 		args    map[string]interface{}
 	}{
-		{"migrate", func() error { return mm.Migrate(ctx, "tcp:10.0.0.2:4444") }, map[string]interface{}{"uri": "tcp:10.0.0.2:4444"}},
+		{"migrate", func() error { return mm.Migrate(ctx, "tcp:192.0.2.2:4444") }, map[string]interface{}{"uri": "tcp:192.0.2.2:4444"}},
 		{"migrate-incoming", func() error { return mm.MigrateIncoming(ctx, "tcp:0.0.0.0:4444") }, map[string]interface{}{"uri": "tcp:0.0.0.0:4444"}},
 		{"migrate_cancel", func() error { return mm.Cancel(ctx) }, nil},
 		{"migrate-continue", func() error { return mm.ContinueMigration(ctx) }, nil},

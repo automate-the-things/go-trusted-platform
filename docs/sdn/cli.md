@@ -1,9 +1,7 @@
 # SDN — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl sdn`, `platformctl switch` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: `platformctl sdn`, `platformctl switch` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/sdn/` and `pkg/cli/commands/switch/` on
-> 2026-10-15.
 
 ---
 
@@ -29,7 +27,7 @@ under `platformctl sdn gateway`. `pkg/cli/commands/root.go` registers `sdn`,
 
 ### Global flags
 
-`platformctl` persistent flags (`pkg/cli/commands/root.go:135`), precedence
+`platformctl` persistent flags (`init` in `pkg/cli/commands/root.go`), precedence
 **flag > environment > config file > default**:
 
 | Flag | Short | Default | Environment |
@@ -63,38 +61,44 @@ SDK's `Client.Switch()` ([api.md](api.md) §7).
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
-| `--id` | string | | **yes** | Bridge ID |
-| `--name` | string | | **yes** | Bridge name |
-| `--type` | string | | **yes** | `ovs`, `linux`, `vxlan` |
-| `--description` | string | | | Free text |
-| `--datapath-id` | string | | | OpenFlow datapath ID |
+| `--id` | string | | **yes** | A label; not used by the daemon |
+| `--name` | string | | **yes** | Bridge name in Open vSwitch |
+| `--type` | string | | **yes** | `ovs`, `linux`, `vxlan`; the daemon creates an Open vSwitch bridge for every type |
+| `--description` | string | | | Not used by the daemon |
+| `--datapath-id` | string | | | Not used by the daemon |
 | `--fail-mode` | string | | | `secure` or `standalone` |
-| `--stp` | bool | `false` | | Enable STP |
-| `--rstp` | bool | `false` | | Enable RSTP |
-| `--mtu` | int | `0` | | MTU (0 = leave default) |
+| `--stp` | bool | `false` | | Not used by the daemon |
+| `--rstp` | bool | `false` | | Not used by the daemon |
+| `--mtu` | int | `0` | | Recorded and reported; not set on the bridge |
+
+Every later command names the bridge by its name or by the UUID Open vSwitch
+gave it.
 
 **`--fail-mode secure` is the one to choose on a trusted network.** `standalone`
 makes the bridge fall back to normal L2 forwarding when the controller is
 unreachable, which is exactly the moment you do not want unmanaged forwarding.
 
 **`list`**: `--type` (`ovs`/`linux`/`vxlan`), `--status` (`up`/`down`/`error`),
-`--limit` int, `--cursor` string.
+`--limit` int, `--cursor` string. The daemon applies none of them: it returns
+every bridge.
 
-**`delete`**: `--force` (delete even with ports attached), `--delete-ports`,
-`--delete-flows`.
+**`delete`**: `--force` (delete even with ports attached), `--delete-ports`
+(the same effect as `--force`), `--delete-flows` (not used: the flows go with
+the bridge).
 
 ```bash
 platformctl sdn bridge create --id br-tenant-a --name br-tenant-a \
-    --type ovs --fail-mode secure --mtu 9000
-platformctl sdn bridge list --type ovs --status up
-platformctl sdn bridge delete br-tenant-a --delete-ports --delete-flows
+    --type ovs --fail-mode secure
+platformctl sdn bridge list
+platformctl sdn bridge delete br-tenant-a --force
 ```
 
 ---
 
 ## 3. `platformctl sdn port`
 
-Every verb requires `--bridge <bridge-id>`.
+Every verb requires `--bridge <bridge-id>`: the bridge's name or UUID.
+`<port-id>` is the port's name or UUID.
 
 | Verb | Positional | Purpose |
 |---|---|---|
@@ -109,14 +113,14 @@ Every verb requires `--bridge <bridge-id>`.
 | Flag | Type | Required | Meaning |
 |---|---|---|---|
 | `--bridge` | string | **yes** | Bridge ID |
-| `--id` | string | **yes** | Port ID |
+| `--id` | string | **yes** | A label; not used by the daemon |
 | `--name` | string | **yes** | Port name |
-| `--type` | string | **yes** | `internal`, `physical`, `tap`, `veth`, `vxlan`, `gre` |
+| `--type` | string | **yes** | `internal`, `physical`, `tap`, `veth`, `vxlan`, `gre`. `tap` creates the TAP device; `physical` and `veth` attach the kernel device that has the port's name |
 | `--tag` | int | | VLAN tag for access ports |
-| `--interface` | string | | Host interface to attach |
-| `--mac` | string | | MAC address |
-| `--mtu` | int | | MTU |
-| `--admin-state` | string | | `up` or `down` |
+| `--interface` | string | | Not used by the daemon |
+| `--mac` | string | | Not used by the daemon |
+| `--mtu` | int | | MTU of a `tap` port; not used for the other types |
+| `--admin-state` | string | | `up` or `down`; not used by the daemon on `add`. Use `set-state` |
 
 **`set-state`**
 
@@ -133,14 +137,14 @@ Every verb requires `--bridge <bridge-id>`.
 controls whether the port is administratively enabled. The eight-value
 authentication state machine (`unconnected`, `provisioning`, `enrolled`,
 `unauthorized`, `authenticating`, `authorized`, `quarantined`, `blocked`) is a
-separate axis, described in [engineering.md](engineering.md) §2, and is driven
-by IDevID certificate validation rather than by this flag.
+separate axis, described in [engineering.md](engineering.md) §2. This flag does
+not change it.
 
 ```bash
-platformctl sdn port add --bridge br-tenant-a --id p-01 --name vnet0 \
-    --type tap --tag 120 --admin-state up
-platformctl sdn port state p-01 --bridge br-tenant-a
-platformctl sdn port stats p-01 --bridge br-tenant-a --output json
+platformctl sdn port add --bridge br-tenant-a --id vnet0 --name vnet0 \
+    --type tap --tag 120
+platformctl sdn port state vnet0 --bridge br-tenant-a
+platformctl sdn port stats vnet0 --bridge br-tenant-a --output json
 ```
 
 ---
@@ -159,32 +163,39 @@ platformctl sdn port stats p-01 --bridge br-tenant-a --output json
 |---|---|---|
 | `--bridge` | string | Bridge ID (required) |
 | `--id` | string | A label for the flow, recorded in its metadata (required) |
-| `--table` | int | Flow table number (required) |
+| `--table` | int | Flow table: `0`, `1`, `2`, `3` or `255` (required). See the mapping below |
 | `--priority` | int | Flow priority (required) |
 | `--in-port` | int | Match input port |
 | `--dl-src`, `--dl-dst` | string | Match source / destination MAC |
 | `--dl-type` | int | Match ethertype |
 | `--nw-src`, `--nw-dst` | string | Match source / destination IP |
-| `--action` | string slice | Action type; repeatable |
+| `--action` | string slice | Action type; repeatable: `output`, `normal`, `flood`, `drop`, `set_vlan`, `strip_vlan`, `set_field`, `goto_table`, `controller` |
 | `--action-port` | int | Output port for the action |
 
-**`list`**: `--bridge` (required), `--table` (default `-1`, meaning all tables),
-`--limit`, `--cursor`.
+**Table numbers.** The daemon installs `--table 0`, `1`, `2` and `3` in Open
+vSwitch tables 1, 2, 3 and 4, and `255` in table 255. Any other number goes to
+Open vSwitch table 0. `flow list` shows the number given to `flow add`;
+`ovs-ofctl dump-flows` shows the Open vSwitch table.
+
+**Actions.** `output` without `--action-port`, `normal` and `flood` all become
+the Open vSwitch `NORMAL` action. The CLI has no flag for a VLAN ID, a field and
+value, or a target table: the daemon refuses `set_field` and `goto_table`, and
+`set_vlan` sets VLAN 0. Send those actions through the API ([api.md](api.md)).
+
+**`list`**: `--bridge` (required), `--table` (default `-1`), `--limit`,
+`--cursor`. The daemon applies only `--bridge`: it returns every flow of the
+bridge.
 
 **A flow's ID is its cookie.** `add` returns it as `flow-0x<cookie>` (the
 platform stamps every flow it adds with a fresh cookie), `list` reports the
-same ID, and `delete <flow-id>` and the flow-stats verbs act on exactly the
-flow carrying that cookie. The `--id` label is not an ID: an argument that is
-not `flow-<cookie>` is refused rather than handed to Open vSwitch, where it
-once matched every flow on the bridge.
-
-`--table` defaults to `-1` on `list` and `0` on `add`. On `add`, `0` is a real
-table number, not "unset".
+same ID, and `delete <flow-id>` acts on exactly the flow carrying that cookie.
+The `--id` label is not an ID: an argument that is not `flow-<cookie>` is
+refused.
 
 ```bash
 platformctl sdn flow add --bridge br-tenant-a --id f-drop-all \
     --table 0 --priority 1 --action drop
-platformctl sdn flow list --bridge br-tenant-a --table 0
+platformctl sdn flow list --bridge br-tenant-a
 ```
 
 ---
@@ -193,12 +204,15 @@ platformctl sdn flow list --bridge br-tenant-a --table 0
 
 | Verb | Positional | Flags |
 |---|---|---|
-| `create` | — | `--id` int **1–4094** (required), `--name` (required), `--description`, `--bridge` (repeatable) |
-| `delete` | `<vlan-id>` | `--bridge` (required) |
-| `list` | — | `--bridge` (filter), `--limit`, `--cursor` |
+| `create` | — | `--id` int **1–4094** (required), `--name` (required), `--description` (not stored), `--bridge` (repeatable; the daemon refuses a request without one and uses the first) |
+| `delete` | `<vlan-id>` | `--bridge` (the daemon refuses a request without it) |
+| `list` | — | `--bridge` (the daemon refuses a request without it), `--limit` and `--cursor` (not applied) |
 
 `--bridge` is a repeatable string slice on `create` and a single string on
 `delete` and `list`.
+
+`create` records the VLAN in the daemon's memory. It tags no port: use
+`sdn port add --tag`. The record is lost when the daemon restarts.
 
 ```bash
 platformctl sdn vlan create --id 120 --name tenant-a --bridge br-tenant-a
@@ -231,10 +245,11 @@ platformctl sdn vlan list --bridge br-tenant-a
 installs a policy's rules on the target bridges when it is applied, whatever
 `enabled` says. `policy apply` has no flag for rules, so a policy applied from
 the CLI installs no flows: it records the name, type, priority and bridge.
-Rules arrive through the API's `rules` field. The daemon keeps policies in
-memory; they do not survive a restart.
+Rules arrive through the API's `rules` field. The daemon stores policies in
+`sdn/policies.json` under its platform directory; they survive a restart.
 
-**`list`**: `--type`, `--target`, `--limit`, `--cursor`.
+**`list`**: `--type` and `--target` filter; `--limit` and `--cursor` are not
+applied.
 
 ```bash
 platformctl sdn policy apply --id acl-tenant-a --name tenant-a-acl \
@@ -256,7 +271,7 @@ offsets 9–99. Overlays (`platform`, `tenant`, `public`) are not zones.
 | `list` | List zones in offset order with their derived VLAN and subnets; `--lifecycle-role` filters (`provisioning`, `quarantine`) |
 | `create` | Create an owner-defined zone |
 | `update` | Tune a built-in zone's policy or replace an owner-defined zone |
-| `delete` | Delete an owner-defined zone, or omit an optional built-in (`--name`, required) |
+| `delete` | Delete an owner-defined zone, or omit an optional built-in (`--name`, required). `fabric`, `provisioning`, `quarantine` and `control-plane` cannot be omitted |
 
 **`create` / `update`** share flags:
 
@@ -279,8 +294,7 @@ change prints `restart_required`: the network plan is derived when the
 daemon starts. A malformed `--allow-to` or a half-set `--reason` /
 `--approved-by` is refused before the CLI connects.
 
-There is no `assign` verb: networks are zones, one per zone, derived from the
-environment.
+A network is a zone: each zone has one network, derived from the environment.
 
 ```bash
 platformctl sdn zone list --lifecycle-role quarantine
@@ -305,6 +319,21 @@ VXLAN/EVPN overlay inspection and VNI management.
 | `overlay tunnel list` | Tunnels |
 | `overlay mac list` / `forget <mac>` | Remote MAC table |
 
+| Command | Flag | Type | Default | Required | Meaning |
+|---|---|---|---|---|---|
+| `vni create` | `--vni` | uint32 | | **yes** | VXLAN network identifier |
+| `vni create` | `--vlan` | uint16 | | **yes** | VLAN mapped to the VNI |
+| `vni create` | `--name` | string | | | Accepted, not stored |
+| `tunnel list` | `--vni` | uint32 | `0` (all) | | Show one VNI |
+| `mac list` | `--vni` | uint32 | `0` (all) | | Show one VNI |
+| `mac forget` | `--vni` | uint32 | | **yes** | VNI the MAC was learned on |
+
+```bash
+platformctl sdn overlay status
+platformctl sdn overlay vni create --vni 10120 --vlan 120
+platformctl sdn overlay vni delete 10120
+```
+
 On platformd the overlay controller holds the local VTEP and the VNIs only:
 nothing feeds it remote VTEPs, tunnels or learned MACs, so `tunnel list` and
 `mac list` print nothing and `mac forget` answers not found. The remote VTEPs
@@ -316,23 +345,32 @@ and MACs EVPN delivers are the gateway's, read with
 
 ## 9. `platformctl switch`
 
-Physical switch management — five verbs (`list-ports`, `port-status`,
-`set-vlan`, `enable-port`, `disable-port`), deliberately narrow.
+Physical switch management. There are five verbs, one for each `SwitchService`
+RPC. None takes a positional argument.
+
+| Verb | Purpose |
+|---|---|
+| `list-ports` | List the switch's ports |
+| `port-status` | Status of one port |
+| `set-vlan` | Put an access port on a VLAN |
+| `enable-port` | Enable a port |
+| `disable-port` | Disable a port |
+
+| Flag | Type | Verbs | Required | Meaning |
+|---|---|---|---|---|
+| `--server-url` | string | all | **yes** | platformd REST API URL |
+| `--switch` | string | all | **yes** | Switch name |
+| `--port` | string | all but `list-ports` | **yes** | Port name, for example `Eth1/3` |
+| `--vlan` | int, 1–4094 | `set-vlan` | **yes** | Access VLAN |
+
+The target is `--server-url`, not the global `--server` and `--transport`. The CA
+and the client certificate come from the CLI context.
 
 ```bash
-platformctl switch --help
+platformctl switch list-ports --server-url https://platform.example.com:8443 \
+    --switch core-01
+platformctl switch set-vlan --server-url https://platform.example.com:8443 \
+    --switch core-01 --port Eth1/3 --vlan 200
 ```
 
-The surface is exactly the five `SwitchService` RPCs (list ports, get port
-status, set port VLAN, enable port, disable port). Detail
-is in [`docs/switch/`](../switch/).
-
----
-
-## 10. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository** (searched 2026-10-15), so the requirement is
-
-unmet repo-wide. Raised as an owner question in the migration report.
+Detail is in [`docs/switch/`](../switch/).

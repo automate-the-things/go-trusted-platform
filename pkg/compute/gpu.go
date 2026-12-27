@@ -255,13 +255,16 @@ const (
 //   - a device without a Data Object Exchange mailbox, or whose mailboxes
 //     offer no CMA/SPDM protocol (DOE discovery), or whose SPDM responder
 //     has no signed measurements (CAPABILITIES), has no report support:
-//     ErrGPUReportUnsupported;
+//     ErrGPUReportUnsupported, answered only once every mailbox has been
+//     asked;
 //   - otherwise it collects the device's signed SPDM measurement report
 //     (GET_MEASUREMENTS over the DOE mailbox) bound to the nonce, in
-//     format GPUReportFormatSPDM;
+//     format gpuReportFormatSPDM, after checking its signature against
+//     the device's certificate chain (verifySPDMEvidence);
 //   - a device with signed measurements whose report the host cannot
 //     collect (no common SPDM version, no certificate) is refused with
-//     ErrGPUReportUnavailable, as is any mailbox or protocol failure:
+//     ErrGPUReportUnavailable, as is any mailbox or protocol failure or
+//     a report that does not verify:
 //     a device that has a report is never recorded as one without.
 type PCIGPUAttestor struct {
 	// SysfsRoot is where the PCI device tree is read from; empty means
@@ -314,7 +317,8 @@ func (a *PCIGPUAttestor) Report(ctx context.Context, inventory GPUInventory, non
 		}}
 		evidence, err := requester.collect(ctx, nonce)
 		if errors.Is(err, errSPDMNoReport) {
-			return nil, ErrGPUReportUnsupported
+			// Another mailbox's responder may sign measurements.
+			continue
 		}
 		if err != nil {
 			return nil, &WrappedError{Msg: "failed to collect the SPDM measurements of GPU " + inventory.Address, Err: err}
@@ -324,7 +328,7 @@ func (a *PCIGPUAttestor) Report(ctx context.Context, inventory GPUInventory, non
 			return nil, &WrappedError{Msg: "failed to encode the SPDM measurements of GPU " + inventory.Address, Err: err}
 		}
 		return &GPUAttestationReport{
-			Format:      GPUReportFormatSPDM,
+			Format:      gpuReportFormatSPDM,
 			Nonce:       slices.Clone(nonce),
 			Evidence:    encoded,
 			CollectedAt: time.Now().UTC(),

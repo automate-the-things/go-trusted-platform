@@ -320,9 +320,9 @@ func TestW1_ErrSDNBridgeCreate_NilCause(t *testing.T) {
 
 func TestW1_ErrSDNIPAMPoolCreate_Error(t *testing.T) {
 	t.Parallel()
-	e := ErrSDNIPAMPoolCreate{Pool: "10.0.0.0/8", Cause: w1sentinel}
+	e := ErrSDNIPAMPoolCreate{Pool: "198.18.0.0/15", Cause: w1sentinel}
 	assert.Contains(t, e.Error(), "ipam pool")
-	assert.Contains(t, e.Error(), "10.0.0.0/8")
+	assert.Contains(t, e.Error(), "198.18.0.0/15")
 	assert.Contains(t, e.Error(), "w1: sentinel cause")
 }
 
@@ -335,9 +335,9 @@ func TestW1_ErrSDNIPAMPoolCreate_Unwrap(t *testing.T) {
 
 func TestW1_ErrSDNIPAMPoolCreate_NilCause(t *testing.T) {
 	t.Parallel()
-	e := ErrSDNIPAMPoolCreate{Pool: "192.168.0.0/24"}
+	e := ErrSDNIPAMPoolCreate{Pool: "192.0.2.0/24"}
 	assert.Nil(t, e.Unwrap())
-	assert.Contains(t, e.Error(), "192.168.0.0/24")
+	assert.Contains(t, e.Error(), "192.0.2.0/24")
 }
 
 // =============================================================================

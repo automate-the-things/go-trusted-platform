@@ -1,6 +1,6 @@
 # Platform Daemon — API
 
-> **Status: NORMATIVE** · Scope: daemon routes on every transport; the platform's transport model · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: daemon routes on every transport; the platform's transport model · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 >
 > **This file carries the canonical QUIC category-opcode table (§4).** Other
@@ -24,18 +24,22 @@
 **Unix is not a separate service surface** — it is the same gRPC service set over
 a socket. Any gRPC RPC is available on Unix under the same name.
 
-**The SDK never sends a credential in plaintext** (#837). Each adapter either
+**The SDK never sends a credential in plaintext.** Each adapter either
 honours `WithBearerToken`, `WithTLSConfig` and `WithTLSServerName` or refuses
 them with a typed error; none drops them silently:
 
 | Transport | Credentials |
 |---|---|
-| REST | TLS 1.3 only; an `http://` address is refused with `ErrInsecureTransport`. Token sent as `Authorization: Bearer`. |
-| gRPC | TLS 1.3; token sent as per-RPC metadata. |
+| REST | The SDK dials TLS 1.3 or later; an `http://` address is refused with `ErrInsecureTransport`. Token sent as `Authorization: Bearer`. |
+| gRPC | The SDK dials TLS 1.3 or later; token sent as per-RPC metadata. |
 | QUIC | TLS 1.3 (always); token framed into every request. |
-| MCP | The server serves TLS 1.3 only (#844); `https://` is the default when no scheme is given and honours all three options. A bare `http://` address gets no answer from the server, and with any of the three options set the SDK refuses it with `ErrInsecureTransport` before dialing. |
+| MCP | The server serves TLS 1.3 only; `https://` is the default when no scheme is given and honours all three options. A bare `http://` address gets no answer from the server, and with any of the three options set the SDK refuses it with `ErrInsecureTransport` before dialing. |
 | Unix | Refuses all three with `ErrUnsupportedOption`; the daemon authenticates by `SO_PEERCRED`. |
 | Embedded | Refuses all three with `ErrUnsupportedOption`; calls never leave the process. |
+
+The SDK's floor is `Options.ClientTLSConfig`. Every TCP listener
+of the daemon (REST, gRPC and MCP, `newServerTLSConfig`) and its QUIC listener
+accept TLS 1.3 only.
 
 Connecting also proves the endpoint answers: REST probes `GET /health/live` and
 MCP runs `initialize`. REST probes liveness, not the aggregate `/health`, because
@@ -44,11 +48,11 @@ MCP runs `initialize`. REST probes liveness, not the aggregate `/health`, becaus
 moves on to the next protocol instead of handing back a dead client.
 
 **The embedded transport's reach is bounded by `ServiceRegistry`**
-(`sdk/go/transport/embedded/adapter.go:32`), which has **30 service fields**: Daemon, CA,
-TPM, VTPM, Device, IAM, KMS, SDN, Compute, IDevID, Attestation, Tenant, PXE,
-DNS, Gateway, Proxy, Overlay, Registry, Cluster, EAB, Invitation,
-ConfigDelivery, Ceremony, PIV, FIDO2, BMC, Switch, Cache, Scheduler and
-Messaging, plus the `CallerContext` hook that
+(`sdk/go/transport/embedded/adapter.go`), which has one field per service:
+Daemon, CA, TPM, VTPM, Device, IAM, KMS, SDN, Compute, IDevID, Attestation,
+Tenant, PXE, DNS, Gateway, Proxy, Overlay, Registry, Cluster, EAB, Invitation,
+ConfigDelivery, Ceremony, PIV, FIDO2, BMC, NTP, LUKS, Barrier, VPN, Switch,
+Cache, Scheduler, Messaging and ObjectStorage, plus the `CallerContext` hook that
 attaches the caller's identity. platformctl's embedded hosts (the desktop
 standalone daemon and a CLI context whose transport is embedded) both start
 through `daemon.StartEmbeddedHost`, which fills each field from the daemon
@@ -57,12 +61,11 @@ daemon did not build stays nil and registers no methods. Both pass
 `appbackends.WireEmbeddedHost` as `WireBackends`, which wires the same ceremony
 backend `platformd serve` does (`appbackends.WireSDKBackends`), so the ceremony
 answers on the embedded transport too, and without an SDK client the embedded
-host refuses to start (`ErrEmbeddedHostFailed{Op: "backends"}`). Anything not in that list has **no embedded route**.
-`SwitchService` is in it (`ServiceRegistry.Switch`, #704 —
-[`docs/switch/api.md`](../switch/api.md) §2).
+host refuses to start (`ErrEmbeddedHostFailed{Op: "backends"}`). Anything not in that list has
+**no embedded route**.
 
 **An enabled transport that cannot be constructed or started stops the
-daemon (#444).** `New` returns `ErrTransportConstructionFailed` (transport name
+daemon.** `New` returns `ErrTransportConstructionFailed` (transport name
 plus the wrapped cause) when the QUIC, REST or MCP server cannot be built;
 `Start` returns the transport's typed start error; `platformd` exits non-zero.
 There is no degraded mode, so a running daemon serves every transport its
@@ -93,7 +96,7 @@ but it is only reachable after unseal and carries the `ceremony` scope on every
 token-gated listener, so it cannot bootstrap a fresh platform — `platformctl
 init` does not use it.
 
-### MCP tool results (#973)
+### MCP tool results
 
 A successful `tools/call` answers an MCP 2024-11-05 `CallToolResult`. The
 tool's output, the JSON object each feature's `api-reference-mcp.md` lists, is
@@ -118,9 +121,9 @@ this in `mcpwire.Client.CallTool`, through `mcpwire.ToolOutput`;
 that is not a `CallToolResult`, has no text block, or whose text is not JSON
 is `ErrToolResultShape`. A result with `isError` set is `ErrToolFailed`, but
 platformd never sends one: a failed call is a JSON-RPC error carrying the
-error class (below). Before #973 the server put the bare output in `result`.
+error class (below).
 
-### Error classes on MCP (#505)
+### Error classes on MCP
 
 The platform's error classes are the gRPC codes. gRPC and Unix carry them
 directly, REST and QUIC through the status tables in each feature's `api.md`.
@@ -138,6 +141,8 @@ same `status.Code` over MCP as over gRPC:
 | `NotFound` | `-32005` |
 | `AlreadyExists` | `-32006` |
 | `FailedPrecondition` | `-32007` |
+| `DeadlineExceeded` | `-32008` |
+| `Unimplemented` | `-32601` (Method not found) |
 | anything else | `-32603` (Internal error) |
 
 A failed `tools/call` or `resources/read` is classified in
@@ -146,43 +151,50 @@ A failed `tools/call` or `resources/read` is classified in
 - An error with a gRPC status anywhere in its chain (`GRPCStatus()`) uses that
   status's class. Every tool error type implements it.
 - The `Code`-carrying tool error types (`DeviceError`, `KMSError`, ...) take
-  their class from their `Code`: `*_NOT_FOUND`, `*_REQUIRED` / `*INVALID*` /
+  their class from their `Code`: `*_NOT_FOUND`, `*_ALREADY_EXISTS`, `*_REQUIRED` / `*INVALID*` /
   `*_DECODE*`, `*_SERVICE_UNAVAILABLE` / `*_NOT_CONFIGURED`, `*_NOT_RUNNING` /
   `*_NOT_INITIALIZED`.
-- A malformed argument (bad base64, a missing field checked inline), an unknown
-  tool, and a malformed resource URI are `ErrInvalidArgument`, so `-32602`.
+- A malformed argument (bad base64, a missing field checked inline) and a
+  malformed resource URI are `ErrInvalidArgument`, so `-32602`.
 - The package's sentinel errors are classified in one table
   (`sentinelClasses`): `datastore.ErrRecordNotFound` is `NotFound`, as the gRPC
   services map it; each `Err<Service>NotConfigured` is `Unavailable`; each
   `Err...Required` is `InvalidArgument`.
+- Any other error goes to the classifier all transports share
+  (`errclass.Code`, `pkg/api/errclass`), which knows the SDK and database
+  errors.
+
+A tool name the registry does not list is not a tool failure. `handleToolsCall`
+answers `-32601`, "unknown tool: <name>", before it authenticates the caller.
 
 `TestEveryToolErrorIsClassified` (`error_class_test.go`) parses the package
 and fails on an error type without `GRPCStatus()`, a sentinel missing from
 `sentinelClasses`, or a `Code` no rule classifies, unless the test's exemption
-list names it with a reason. Only a failure none of these covers is `-32603`. An unclassified tool
-(`AuthErrorToolNotClassified`, §5) is also `-32603`, because it is a gap in the
-platform's own configuration, not a caller error. Before #505 the server
-answered every tool failure with `-32603`.
+list names it with a reason. Only a failure none of these covers is `-32603`. A
+registered tool with no permission entry (`AuthErrorToolNotClassified`, §5) is
+also `-32603`, because it is a gap in the platform's own configuration, not a
+caller error.
 
 ---
 
 ## 2. Daemon capabilities
 
-gRPC: `PlatformDaemon`, 19 RPCs (`pkg/api/grpc/proto/daemon.proto`).
+gRPC: `PlatformDaemon` (`pkg/api/grpc/proto/daemon.proto`).
 REST: `/api/v1/platform` (`pkg/webservice/v1/rest/platform/router.go`).
-MCP: eleven tools.
+MCP: the `platform_health`, `platform_liveness`, `platform_readiness` and
+`platform_daemon_*` tools (`pkg/api/mcp`).
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | Status | `GET /api/v1/platform/status` | `GetStatus` | `OpDaemonStatus` (`0x89`) | `platform_daemon_status` | ✅ |
 | Health | `GET /api/v1/platform/health`; `GET /health` (status only) | `GetHealth` | `OpHealth` (`0x00`) | `platform_health` | ✅ |
-| Liveness | `GET /health/live` | `Liveness` | `OpLiveness` (`0x01`) | `platform_liveness` | ✅ |
-| Readiness | `GET /health/ready` | `Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` | ✅ |
+| Liveness | `GET /health/live`; `GET /api/v1/platform/liveness` | `Liveness` | `OpLiveness` (`0x01`) | `platform_liveness` | ✅ |
+| Readiness | `GET /health/ready`; `GET /api/v1/platform/readiness` | `Readiness` | `OpReadiness` (`0x02`) | `platform_readiness` | ✅ |
 | Version | `GET /api/v1/platform/version` | `GetVersion` | `OpDaemonVersion` (`0x8A`) | `platform_daemon_version` | ✅ |
 | System info | `GET /api/v1/platform/system` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
-| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| **Shutdown** | `POST /api/v1/platform/shutdown` (202; `graceful: false` or a non-zero `timeoutSeconds` is 400 in `serve`) | `Shutdown` (`InvalidArgument` for the same options in `serve`) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Get config | `GET /api/v1/platform/config` | `GetConfig` | `MISSING — docs/13 G7` | `platform_daemon_get_config` | ✅ |
-| Update config | `MISSING — docs/13 G7` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| Update config | `PUT /api/v1/platform/config/sections/{section}` | `UpdateConfig` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Reload config | `POST /api/v1/platform/config/reload` | `ReloadConfig` | `MISSING — docs/13 G7` | `platform_daemon_reload_config` | ✅ |
 | **Validate config** | `POST /api/v1/platform/config/validate` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | List services | `GET /api/v1/platform/services` | `ListServices` | `OpDaemonListServices` (`0x8B`) | `platform_daemon_list_services` | ✅ |
@@ -193,39 +205,50 @@ MCP: eleven tools.
 | List log services | `GET /api/v1/platform/logs/services` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | Stream logs | `GET /api/v1/platform/logs/stream` | `StreamLogs` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Stream events | `MISSING — docs/13 G7` | `StreamEvents` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
-| List entity types | `MISSING — docs/13 G7` | `ListEntityTypes` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+| List entity types | `GET /api/v1/platform/entity-types` | `ListEntityTypes` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Dump entity type | `MISSING — docs/13 G7` | `DumpEntityType` (stream) | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
+
+The full list of REST routes is generated from the built servers:
+`pkg/webservice/v1/testdata/routes.golden` for the web service and
+`pkg/api/daemon/testdata/daemon_routes.golden` for the daemon REST server.
 
 **QUIC carries eight daemon opcodes**: the probes at `0x00`–`0x02`, status,
 version, the service list and get at `0x89`–`0x8C`, and list protocols at
-`0x98`. `0x8D`–`0x8F`, once start, stop and restart, stay reserved. Everything else about running the daemon is REST,
+`0x98`. `0x8D`–`0x8F` are reserved. Everything else about running the daemon is REST,
 gRPC, MCP or embedded.
 
 **`POST /api/v1/platform/shutdown` answers 202 before the stop starts.** The
-body is an optional `ShutdownRequest`; an empty body is a graceful stop. In
-`serve` the route signals the serve loop, which always stops gracefully with
-its own timeout, so `graceful: false` and a non-zero `timeoutSeconds` are
-refused with 400 before any 202, and no stop starts. The route answers 503,
+body is an optional `ShutdownRequest`; an empty body, or an object with no
+`graceful` key (`{}`, `{"timeoutSeconds":0}`) or `graceful: null`, is a
+graceful stop. In `serve` the route signals the serve loop, which always
+stops gracefully with its own timeout, so `graceful: false` and a non-zero
+`timeoutSeconds` are refused with 400 before any 202, and no stop starts.
+The gRPC `PlatformDaemon/Shutdown` in `serve` follows the same policy: it
+needs `graceful: true` (proto3 has no default, so an unset `graceful` is
+false), answers `InvalidArgument` for `graceful: false` or a non-zero
+`timeoutSeconds` with the node still running, and on success signals the
+serve loop, so the process stops as on the REST route. The gRPC call needs a
+token with `platform:admin`, or a root peer on the Unix socket: a non-root
+local peer and a caller authenticated only by its mTLS client certificate
+both get `PermissionDenied`, and no stop starts. The REST route answers 503,
 and the capabilities listing shows it as `platform-shutdown`, when no daemon
 is wired; `POST /api/v1/platform/config/reload` does the same as
 `platform-config-reload` when no config reloader is wired.
 
-**Each operation needs the gRPC scope on every transport (#304, #317).** The
-reads (status, version, list and get service) need `platform:read`. List protocols, which has no gRPC twin,
-needs `platform:read` on QUIC and MCP. Before #317 the QUIC catalog filed these
-opcodes under a `daemon` resource no role grants
+**Each operation needs the gRPC scope on every transport.** The
+reads (status, version, list and get service) need `platform:read`. List
+protocols, which has no gRPC twin, needs `platform:read` on QUIC and MCP
 ([`docs/iam/api.md`](../iam/api.md) §8 has the full table;
 `TestDaemonProvisionScopeParity` pins it).
 
-### Services are listed, not started or stopped (#3329)
+### Services are listed, not started or stopped
 
 The service registry holds one entry for each service enabled under
-`services:` whose type is one of the seven below (`registerConfiguredServices`,
+`services:` whose type is in the table below (`registerConfiguredServices`,
 `pkg/api/daemon/daemon.go`). `platformd serve` builds each of them once and
 owns it for the life of the process, and none can be stopped and started again
 without stopping the process. The daemon therefore offers listing and status
-only: `StartService`, `StopService` and `RestartService`, which refused every
-service, are removed from every transport (row daemon, #3329).
+only. No transport has an operation that starts, stops or restarts a service.
 
 | Service | Why it has no start or stop | Status reports |
 |---|---|---|
@@ -237,19 +260,19 @@ service, are removed from every transport (row daemon, #3329).
 | `webservice` | the web services carry the REST API and cannot serve again once shut down | running while the web services serve |
 | `attestation` | attestation reporting is wired once at start-up and stopped once at exit | running when the reporter is wired |
 
-A removed verb is absent, not refused:
+A client that asks for one gets the answer for an operation that does not exist:
 
 | Transport | Answer |
 |---|---|
-| gRPC, Unix | `Unimplemented`; the proto keeps a comment where the rpcs were |
+| gRPC, Unix | `Unimplemented` |
 | REST (`/api/v1/services/{service}/…`, `/api/v1/platform/services/{service}/…`) | 404 or 405: no route |
 | QUIC | `StatusPermissionDenied` with `ErrOperationNotClassified`; `0x8D`–`0x8F` are reserved |
-| MCP | `tools/call` answers `-32603` (`InternalError`), "tool '<name>' has no permission mapping and cannot be authorized": `AuthorizeTool` refuses the name as unclassified (`AuthErrorToolNotClassified`, §5) before the registry is consulted, so the registry's unknown tool never reaches a client |
+| MCP | `tools/call` answers `-32601`, "unknown tool: <name>" |
 
 `TestServiceVerbs_AbsentOnEveryTransport` (`pkg/api/daemon`) and
 `TestNoServiceVerbThatOnlyRefuses` (`pkg/arch`) hold this.
 
-The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`), and refuses list filters with `InvalidArgument` because those routes do not honour them.
+The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`). A list filter travels as the comma-separated `types` and `statuses` query parameters (service names, `tpm`, and lower-case status names, `running`), which the daemon applies as gRPC does; a type or status with no daemon name is 400 (`InvalidArgument`).
 
 Status is read from the subsystem, never from what the registry last recorded,
 so `list` and `get` say what is actually running. Auto-start and `Shutdown`
@@ -258,8 +281,6 @@ leave these services alone.
 ---
 
 ## 3. Configuration snapshots — REST only
-
-Row `platform-configuration` in [SPEC.md](../SPEC.md) replaces the snapshots and their rollback with the history and rollback of the one configuration store, on every transport and in `platformctl`. Until that row ships, this section is what runs.
 
 | Method | Path |
 |---|---|
@@ -304,6 +325,7 @@ changing, validate before applying, roll back if wrong.
 | `0x09` | `StatusInvalidArgument` | 400 |
 | `0x0A` | `StatusUnavailable` | 503 |
 | `0x0B` | `StatusNotImplemented` | 501 |
+| `0x0C` | `StatusFailedPrecondition` | 409 |
 
 A typed refusal carries its error text as the response payload, as the gRPC
 status message and the REST body do, so a client tells one refusal from another
@@ -315,8 +337,7 @@ an untyped failure is `StatusInternalError` with no payload.
 
 The opcode is a **single byte** with a **two-level extension**: certain values
 are *category* opcodes whose sub-opcode is carried in the payload, and the daemon
-routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`). Twenty-two
-distinct values, twenty-three names:
+routes them to a dedicated handler (`pkg/api/daemon/quic_service.go`):
 
 | Opcode | Category | Notes |
 |---|---|---|
@@ -330,20 +351,21 @@ distinct values, twenty-three names:
 | `0x53` | `OpCacheCategory` | Cache through the composed go-quicbaas SDK; sub-opcodes `CacheSub*` `0x01`–`0x04`, scopes `cache:read`/`cache:write`/`cache:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
 | `0x54` | `OpSchedulerCategory` | Scheduler through the composed go-quicbaas SDK; sub-opcodes `SchedulerSub*` `0x01`–`0x0B`, scopes `scheduler:read`/`scheduler:write`/`scheduler:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
 | `0x55` | `OpMessagingCategory` | Messaging through the composed go-quicbaas SDK; sub-opcodes `MessagingSub*` `0x01`–`0x08`, scopes `messaging:read`/`messaging:write`/`messaging:delete` ([docs/sdk/api.md](../sdk/api.md) §3.5) |
-| `0x60` | `OpObjectStorageCategory` | Object storage through the composed go-quicbaas SDK; sub-opcodes `ObjectStorageSub*` `0x01`–`0x08`, scopes `objectstorage:read`/`objectstorage:write`/`objectstorage:delete` ([docs/objectstorage/api-reference-quic.md](../objectstorage/api-reference-quic.md)) |
-| `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x61` is `OpDNSCategory`, and `0x66`/`0x67` are the attestation manifest list/delete opcodes (#1686); the top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned and refused as unclassified (#704) |
-| `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)). Reclaimed from the never-implemented `OpJWTCreate` |
+| `0x60` | `OpObjectStorageCategory` | Object storage through the composed go-quicbaas SDK; sub-opcodes `ObjectStorageSub*` `0x01`–`0x08`, scopes `objectstorage:read`/`objectstorage:write`/`objectstorage:delete` ([docs/objectstorage/api.md](../objectstorage/api.md)) |
+| `0x61` | `OpDNSCategory` | DNS sub-operations ([`docs/dns/api.md`](../dns/api.md)) |
+| `0x69` | `OpVMExtendedCategory` | VM verbs (create, delete, start, stop, get, list `0x60`–`0x65`; reboot, suspend, resume `0xB6`–`0xB8`), snapshot get, create, restore, delete, list (`0xBA`–`0xBE`), attest and verify attestation (`0xB9`, `0xBF`) and operational sub-opcodes (`0xCC`–`0xD2`, including the destination-side prepare and finalize migration `0xD1`, `0xD2`), each answered by `ComputeService` ([`docs/compute/api.md`](../compute/api.md) §2, §3, §5, §6). `0x66`/`0x67` are the attestation manifest list/delete opcodes; the top-level bytes `0x62`–`0x65`, `0x68` and `0x6A` are unassigned and refused as unclassified |
+| `0x90` | `OpClusterCategory` | Cluster; sub-opcodes `ClusterSub*` `0x01`–`0x05`, one per `ClusterService` RPC, scopes `cluster:read`/`cluster:write` ([`docs/cluster/api.md`](../cluster/api.md)) |
 | `0x99` | `OpTPM2Category` | Physical TPM |
-| `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/ceremony.md`](../cli/ceremony.md) |
-| `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/cli/piv.md`](../cli/piv.md) |
+| `0x9A` | `OpCeremonyCategory` | Bootstrap ceremony; per-sub-opcode scopes in [`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony) |
+| `0x9B` | `OpPIVCategory` | PIV smartcards; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-piv) |
 | `0x9C` | `OpLUKSCategory` | LUKS volumes |
-| `0x9D` | `OpFIDO2Category` | FIDO2 tokens; scopes in [`docs/cli/fido2.md`](../cli/fido2.md) |
+| `0x9D` | `OpFIDO2Category` | FIDO2 tokens; scopes in [`docs/cli/cli.md`](../auth/cli.md#platformctl-fido2) |
 | `0x9E` | `OpTenantBarrierCategory` | Per-tenant barrier |
 | `0x9F` | `OpBMCCategory` | BMC; sub-opcodes `0x01`–`0x17`, one per `BMCService` RPC ([`docs/bmc/api.md`](../bmc/api.md)) |
 | `0xCC` | `OpSwitchCategory` | Physical switch; sub-opcodes `SwitchSub*` `0x01`–`0x05` |
 | `0xCD` | `OpKMSExtendedCategory` | KMS key-lifecycle verbs; `KMSSubSignCSR` (`0x07`) is CA Sign CSR, which requires `ca:sign-csr` (`docs/ca/api.md` §4); subs `0x08`–`0x0D` are the `DEKManagement` calls (`docs/kms/api.md` §4) |
 | `0xCE` | `OpSecretsCategory` | Secrets; sub-opcodes `SecretsSub*` `0x01`–`0x0B`: store, get, list, delete, rotation-policy set/get (`0x01`–`0x06`), then version get, version list, rotate, rollback, status (`0x07`–`0x0B`), scopes `secrets:read`/`secrets:list`/`secrets:write`/`secrets:delete` ([`docs/kms/api.md`](../kms/api.md) §4) |
-| `0xCF` | `OpProvisioningCategory` | Provisioning / config delivery. Device sub-opcodes `0x20`–`0x29` (profile assign/unassign, attestation certificate, diskless boot certificate and delivery, disable/enable, template create, profile from template, find matching profile) are routed first — [`docs/device/api.md`](../device/api.md) §3.7 |
+| `0xCF` | `OpProvisioningCategory` | Provisioning / config delivery. EAB sub-opcodes are `0x10`–`0x1A` and PXE sub-opcodes `0x30`–`0x3F`. Device sub-opcodes start at `0x20`; `0x20`–`0x29` (profile assign/unassign, attestation certificate, diskless boot certificate and delivery, disable/enable, template create, profile from template, find matching profile) are routed first — [`docs/device/api.md`](../device/api.md) §3.7 |
 
 **This is why opcode values repeat.** `OpOverlayStatus`, `OpGatewayStatus` and
 `OpLiveness` are all `0x01`: the first two are sub-opcodes inside their category,
@@ -370,9 +392,8 @@ values are unique **within a dispatch namespace**, so the by-design repeats
 above stay legal while a genuine same-namespace clash fails the build. The Go
 compiler already rejects two constants of one value in a single `switch`; what
 it cannot see is two switches sharing the top-level byte, which is what all
-seven known collisions are. Those seven are carried as an explicit ratchet
-against #386, and an entry that stops colliding fails too, so the list can only
-shrink.
+known collisions are. The test names each known collision, and an entry that
+stops colliding fails too, so the list can only shrink.
 
 ### Authorization runs before dispatch
 
@@ -402,49 +423,44 @@ Platform tokens carry an `scp` claim in the qrdb-canonical
 permissions. Enforcement is per operation: gRPC `RequireScope`, QUIC
 `AuthMiddleware.GuardRequest`, MCP `AuthorizeTool`. On QUIC the ceremony, PIV
 and FIDO2 categories also run `AuthorizeSubOpcode`, which requires a principal
-(#720, below).
+(below).
 
-All three catalogs **deny an unlisted entry** — MCP since #300, QUIC since
-#767, gRPC since #768:
+All three catalogs **deny an unlisted entry**:
 
 | Catalog | Coverage | Default for an unlisted entry |
 |---|---|---|
 | gRPC (`pkg/api/grpc/method_permissions.go`) | **every registered RPC**, unary and streaming, across every `platform.v1` service, the four quicbaas KMS services and `grpc.health.v1.Health`; a contract test keeps it that way | **denied**: the OIDC interceptor answers `PermissionDenied` (`ErrMethodNotClassified`) before it reads a token, unless the method is on the documented pre-auth list |
-| MCP (`pkg/api/mcp/authz.go`) | **all 487 registered tools** (12 of them explicitly open with `""`) | **denied**: `AuthorizeTool` refuses a tool with no map entry (`AuthErrorToolNotClassified`, reported on the wire as `-32603`); `TestEveryRegisteredToolIsClassified` (`authz_completeness_test.go`) fails if a registered tool has none (#304) |
+| MCP (`pkg/api/mcp/tool_permissions.go`, enforced in `authz.go`) | **every registered tool**; a tool open by design carries an explicit `""` | **denied**: `AuthorizeTool` refuses a tool with no map entry (`AuthErrorToolNotClassified`, reported on the wire as `-32603`); `TestEveryRegisteredToolIsClassified` (`authz_completeness_test.go`) fails if a registered tool has none |
 | QUIC (`pkg/api/quic/opcode_permissions.go`) | **every routable opcode and sub-opcode** — pinned by `pkg/api/daemon/quic_authz_contract_test.go` | **denied**: `StatusPermissionDenied`, payload `QUIC operation not classified for authorization: …` (`ErrOperationNotClassified`) |
 
 Per-service scopes are listed in each feature folder. A new RPC must carry the
 permission its twins on the other transports require: the `DeviceService`
-operator writes `DisableDevice`, `EnableDevice` and `CreateTemplate` (#873)
+operator writes `DisableDevice`, `EnableDevice` and `CreateTemplate`
 take `device:write`, as QUIC sub-opcodes `0x25`–`0x27`, MCP `device_disable`,
 `device_enable` and `device_template_create`, and the webservice REST routes do
 ([`docs/device/api.md`](../device/api.md) §7).
 
-**gRPC TCP, QUIC and REST fail closed without an authentication backend
-(#550, #312).** With `SkipIAMValidation` off, a daemon configuration under
-which no token validator can be built (no platform-token validator, no
+**gRPC TCP, QUIC and REST fail closed without an authentication backend.**
+With `SkipIAMValidation` off, a daemon configuration under which no token validator can be built (no platform-token validator, no
 QuicBaaS service, no platform JWT verifier) refuses to construct the gRPC TCP
 and QUIC servers with `ErrTransportAuthRequired`; when a validator exists the
 interceptor requires a credential unconditionally, and an anonymous call is
 `Unauthenticated`. `EnableMTLS` without a CA service or a resolvable client CA
 pool is refused the same way. The daemon REST server requires and verifies a
 client certificate at every TLS handshake (`tls.RequireAndVerifyClientCert`,
-`newServerTLSConfig` in `pkg/api/daemon/transport_auth.go`). That certificate
-is the only authentication on the routes outside the scope guard below
-(service control, provisioning, BMC, ceremony and the rest); the guarded
-routes also take a `Bearer` token, but only over that mTLS connection. So
+`newServerTLSConfig` in `pkg/api/daemon/transport_auth.go`). The guarded routes
+below also take a `Bearer` token, but only over that mTLS connection. So
 `EnableREST` requires `EnableMTLS`, checked by both `New` and
-`RESTServer.Start`. Before #550 the interceptors were
-installed with `WithRequireAuth(tokenValidator != nil)`, so the misconfigured
-state served the whole daemon API anonymously.
+`RESTServer.Start`.
 
 **The daemon REST VPN, NTP and application service routes check the RPC's
-scope (#584, #704).** mTLS at the handshake is not authorization: each
-`/api/v1/vpn/*`, `/api/v1/ntp/*`, `/api/v1/cache/*`, `/api/v1/scheduler/*` and
-`/api/v1/messaging/*` route on the daemon listener runs through
+scope.** mTLS at the handshake is not authorization: each
+`/api/v1/vpn/*`, `/api/v1/ntp/*`, `/api/v1/cache/*`, `/api/v1/scheduler/*`,
+`/api/v1/messaging/*` and object storage route on the daemon listener runs through
 `restapi.ScopeGuard` (`pkg/api/rest/route_scope.go`) and requires the scope the
 gRPC catalog gives its RPC (`vpn:read|write|admin`, `ntp:read` for status and
-sources, `ntp:write` for step, and `cache`, `scheduler` and `messaging` as in
+sources, `ntp:write` for step, and `cache`, `scheduler`, `messaging` and
+`objectstorage` as in
 [docs/sdk/api.md](../sdk/api.md) §3.5). The guard takes the credentials QUIC takes, in the same order:
 
 - a `Bearer` platform token (with its `DPoP` proof), validated by the shared
@@ -460,14 +476,14 @@ the 401 answers an invalid `Bearer` token; a request with no credential at all
 reaches the guard only under `SkipIAMValidation`, where mTLS may be off. A handler set built without a guard answers 403 on every route
 (default-deny). The guard is built by `newRESTScopeGuard`.
 
-The daemon REST tenant routes (`/api/v1/tenants/*`, #304) run behind the same
+The daemon REST tenant routes (`/api/v1/tenants/*`) run behind the same
 guard with the `tenant` scopes. They then apply the `TenantService` tenant
 binding to the authenticated caller
 ([`docs/tenant/api.md`](../tenant/api.md) §7).
 
-**The daemon REST plane serves `/api/v1/iam/*` (#997).** `SetIAMHandlers`
+**The daemon REST plane serves `/api/v1/iam/*`.** `SetIAMHandlers`
 (`pkg/api/daemon/iam_rest.go`) mounts the webservice IAM router
-(`pkg/webservice/v1/rest/iam`, all 71 routes of
+(`pkg/webservice/v1/rest/iam`, the routes of
 [`docs/iam/api.md`](../iam/api.md) §3–§5) on the daemon listener. The router is
 backed by the SDK IAM client and PEP, and the daemon supplies its
 authorization:
@@ -483,12 +499,12 @@ There are no sessions and no role check: the scope is the authorization, and
 the operator's `*:*` passes every method. A caller bound to a tenant must name
 it on a flat route (`tenant_id`); one that names none is refused, as on gRPC.
 Installer and machine certificates are not admitted to these routes: no
-`/api/v1/iam` route is on any installer or machine allowlist (#1153). The
+`/api/v1/iam` route is on any installer or machine allowlist. The
 daemon refuses to start when the IAM service is enabled and the routes cannot
 be mounted.
 
 **The daemon REST plane serves the attestation routers at
-`/api/v1/attestation/*` (#997).** `SetAttestationRouterHandlers`
+`/api/v1/attestation/*`.** `SetAttestationRouterHandlers`
 (`pkg/api/daemon/attestation_rest.go`) mounts the webservice attestation server
 router (`pkg/webservice/v1/rest/attestation`) over the daemon's
 `AttestationService`, and the reports and callers routers when the node holds a
@@ -509,7 +525,7 @@ The caller-gated quote routes (`POST .../quote`, `POST .../host`) and the
 verdicts route are the webservice's; the daemon does not mount them. The daemon
 refuses to start when the routes cannot be mounted.
 
-**The daemon REST plane serves the device operator routes (#997).**
+**The daemon REST plane serves the device operator routes.**
 `SetDeviceRouterHandlers` (`pkg/api/daemon/device_rest.go`) mounts the
 webservice device router (`pkg/webservice/v1/router`) at `/api/v1` when the
 device, profile and template services are configured: `/devices/**` (CRUD,
@@ -535,7 +551,7 @@ device routes (`/device/profile`, `/device/activate`, `/device/heartbeat`,
 stays with `SetConfigDeliveryHandler`. The daemon refuses to start when either
 device mount fails (`ErrTransportConstructionFailed`).
 
-**The daemon REST plane serves the DNS and PXE operator routes (#997).**
+**The daemon REST plane serves the DNS and PXE operator routes.**
 `SetDNSRouterHandlers` (`pkg/api/daemon/dns_rest.go`) mounts the DNS router
 (`pkg/webservice/v1/rest/dns`) at `/api/v1/dns` over the same
 `DNSServiceServer` gRPC, QUIC, MCP and Unix serve: zones, records, `resolve`,
@@ -560,11 +576,11 @@ checks each route's scope itself through the guard:
 
 Each scope is the one the gRPC catalog gives the matching rpc. A missing
 credential answers 401 and a missing scope 403. The HMAC-signed install
-webhook (`POST /api/v1/pxe/webhook/complete`, #240) and the per-MAC PXE gateway
+webhook (`POST /api/v1/pxe/webhook/complete`) and the per-MAC PXE gateway
 routes are the webservice's; the daemon does not mount them. The daemon refuses
 to start when either mount fails (`ErrTransportConstructionFailed`).
 
-**The daemon REST SDN routes check the RPC's scope (#997).** `SetSDNService`
+**The daemon REST SDN routes check the RPC's scope.** `SetSDNService`
 (`pkg/api/daemon/rest_sdn.go`) mounts the SDN handlers (`pkg/api/rest/sdn_handlers.go`,
 absolute `/api/v1/sdn` paths) on a matcher-less subrouter behind the REST scope
 guard: bridges, ports, flows, VLANs, policies and zones. Each route needs the
@@ -583,7 +599,7 @@ service the routes still mount, behind the guard, and the non-zone routes answer
 gateway (`/api/v1/sdn/gateway`) routes are separate mounts that take their
 scopes from the gRPC catalog (below).
 
-**The daemon REST ceremony, PIV, LUKS and FIDO2 routes check the RPC's scope (#997).**
+**The daemon REST ceremony, PIV, LUKS and FIDO2 routes check the RPC's scope.**
 `SetCeremonyService`, `SetPIVService`, `SetLUKSService` and `SetFIDO2Service`
 (`pkg/api/daemon/rest_service.go`) mount the `/api/v1/ceremony`,
 `/api/v1/piv`, `/api/v1/luks` and `/api/v1/fido2` routes behind the REST scope
@@ -613,7 +629,7 @@ method without a catalog scope, is refused for every caller
 | `GET /fido2/devices`, `GET /fido2/devices/wait`, `GET /fido2/devices/{device}` | `fido2:read` |
 | `POST /fido2/register`, `POST /fido2/authenticate` | `fido2:write` |
 
-**The vTPM, proxy and cluster routes take the same map (#997).**
+**The vTPM, proxy and cluster routes take the same map.**
 `SetVTPMService` (`rest_vtpm.go`), `SetProxyService` (`proxy_rest.go`) and
 `SetClusterService` (`rest_service.go`) mount `/api/v1/vtpm`, `/api/v1/proxy`
 and `/api/v1/cluster` behind the same guard. The vTPM and proxy registrars in
@@ -638,7 +654,7 @@ scope guard: `ErrCeremonyRESTUnavailable`, `ErrPIVRESTUnavailable`,
 `ErrLUKSRESTUnavailable`, `ErrFIDO2RESTUnavailable`, `ErrVTPMRESTUnavailable`,
 `ErrProxyRESTUnavailable`, `ErrClusterRESTUnavailable`) stops the daemon (`ErrTransportConstructionFailed`).
 
-**The SDN overlay and gateway routes take the same map (#997).**
+**The SDN overlay and gateway routes take the same map.**
 `SetOverlayHandlers` (`rest_service.go`) and `SetGatewayIPAMService`
 (`rest_sdn.go`) mount `/api/v1/sdn/overlay` and `/api/v1/sdn/gateway` (IPAM,
 status, mode, BGP, admitted VTEPs, LB, NAT64 and perf) on `catalogGuardedRoot`.
@@ -663,14 +679,11 @@ the daemon (`ErrTransportConstructionFailed`).
 walks the daemon REST router and sends every route a request with no
 credential; each must answer 401 unless it is on one of two named exception
 lists: `daemonPreAuthRoutes` (the health probes, [`docs/health/api.md`](../health/api.md) §7)
-and `daemonMTLSOnlyRoutes` (the mounts that rely on the listener's mTLS alone,
-known debt that #997 retires slice by slice). A route mounted without a guard
+and `daemonMTLSOnlyRoutes` (the mounts that authenticate by the listener's
+verified client certificate). A route mounted without a guard
 and not on a list fails the build.
 
-**QUIC authorizes every request before dispatch (#767).** Before #767 the QUIC
-dispatcher authenticated a token when a middleware was installed and then
-dispatched with no authorization at all: any valid token reached every
-operation, whatever its `scp`. `HandleRequest` now runs
+**QUIC authorizes every request before dispatch.** `HandleRequest` runs
 `AuthMiddleware.GuardRequest` on every request, in this order:
 
 1. **Pre-auth list.** `OpHealth`, `OpLiveness`, `OpReadiness` (probes run
@@ -683,7 +696,9 @@ operation, whatever its `scp`. `HandleRequest` now runs
    `ProvisioningSubFetchConfig`, `ProvisioningSubSignDigest` and
    `ProvisioningSubPollSession` (open on gRPC and MCP too; the service checks
    the nonce, EAB HMAC and EK binding, and the session ID is the poll
-   capability). Each entry in
+   capability). `InvitationSubGetByToken` and `InvitationSubAccept` under
+   `OpIAMCategory` pass too: the invitation token in the request is the
+   credential. Each entry in
    `preAuthOpcodes` and `preAuthSubOpcodes` carries its reason; nothing else
    is exempt.
 2. **Authentication** of the token (`StatusUnauthorized` when missing or
@@ -695,11 +710,13 @@ operation, whatever its `scp`. `HandleRequest` now runs
    sub-opcode is `StatusPermissionDenied`.
 4. **Authorization** of the pair: on the platform-token path the scope
    `"<resource>:<action>"` is enforced by `RequireScope` (wildcards apply);
-   otherwise a configured `AuthorizationChecker` decides. A scope-less
-   credential with no checker (a peer certificate admitted without a
-   principal, the legacy bool-only token validator) authorizes every *classified* operation —
-   except the ceremony, PIV and FIDO2 categories, which need a principal
-   (below).
+   otherwise the configured `AuthorizationChecker` decides. A request with
+   neither a scope set nor a checker is `StatusPermissionDenied`.
+
+The daemon pairs a validator that yields no scopes with the IAM PEP
+(`iamTokenAuthorizer`). It refuses to build the QUIC server when there is no PEP
+(`ErrTransportAuthRequired`), or when the PEP is the one of the embedded
+quicbaas SDK, which cannot decide a check (`ErrEmbeddedPEPUnavailable`).
 
 The pairs mirror the gRPC catalog and the MCP map for the same capability;
 `TestQUICAuthzContract_ScopesMatchGRPC` pins one mutating and one reading
@@ -715,7 +732,7 @@ attaches the certificate's principal; `WithQUICPeerAuthenticated` marks a
 transport-verified peer authenticated without one. `SkipIAMValidation` skips
 authentication only; unclassified operations are refused there too.
 
-**QUIC category operations need a principal (#720).** The ceremony (`0x9A`),
+**QUIC category operations need a principal.** The ceremony (`0x9A`),
 PIV (`0x9B`) and FIDO2 (`0x9D`) categories check the caller's scope per
 sub-opcode (`pkg/api/quic/phase35_auth.go`) and refuse a request that carries
 no `AuthorizedContext` with `PermissionDenied`. The QUIC auth middleware
@@ -732,55 +749,53 @@ verifier) and `SkipIAMValidation` attach none, so on those daemons the three
 categories are refused over QUIC. The Unix socket and the embedded transport
 dispatch through gRPC and never reach this check.
 
-**gRPC TCP never serves a bool-only token on its validity alone (#720, #768).**
+**gRPC TCP never serves a bool-only token on its validity alone.**
 Without the platform-token validator the gRPC TCP interceptor falls back to
 the legacy bool-only validator, which proves a token valid but yields no
-scopes. That path used to call the handler once the token validated, so any
-valid token reached `CeremonyService/Init`, `PIVService/Sign` and
-`FIDO2Service/Register` whatever its scope. The interceptor now asks the
+scopes. On that path the interceptor asks the
 `AuthorizationChecker` (the IAM PEP, `iamTokenAuthorizer`) for the method's
-catalog permission on that path, for every method, these three services
-included. Without a checker the call is `PermissionDenied`
+catalog permission, for every method. Without a checker the call is `PermissionDenied`
 (`ErrAuthorizationCheckerRequired`). Under `EnableMTLS` the verified client
 certificate is the operator principal and the interceptor is not involved.
 
-**MCP fails closed without an authorization backend (#440).** With neither the
+**MCP fails closed without an authorization backend.** With neither the
 platform-token validator nor the QuicBaaS auth adapter configured,
 `AuthorizeTool` refuses every tool that requires a permission (`-32001`, the
-message names the missing backend); only the five tools explicitly mapped to
-`""` answer. The daemon refuses to create the MCP server in that state
+message names the missing backend); only the tools explicitly mapped to
+`""` answer: the three health probes, the two invitee invitation tools,
+`iam_authenticate`, the two diskless-boot tools and the four device-side
+`provision_*` tools. The daemon refuses to create the MCP server in that state
 (`New` fails with `ErrTransportConstructionFailed` wrapping
-`ErrMCPAuthorizationBackendRequired`, #444) unless `SkipIAMValidation`, the testing-only opt-out, is set. Before #440 that
-state was a `Warn` and every registered tool was served to any caller.
+`ErrMCPAuthorizationBackendRequired`) unless `SkipIAMValidation`, the testing-only
+opt-out, is set.
 
-**MCP over HTTP serves TLS 1.3 only (#844).** The listener presents the
+**MCP over HTTP serves TLS 1.3 only.** The listener presents the
 daemon's TLS identity (`Config.TLSCertificate`, the certificate REST and gRPC
 serve) under the same mTLS policy: with `EnableMTLS` it requires and verifies
 a client certificate against the pool REST and gRPC use
 (`newServerTLSConfig`, `pkg/api/daemon/transport_auth.go`). The version is
 pinned to TLS 1.3 by the MCP server itself (`pkg/api/mcp/server.go`
 `serverTLSConfig`), per-client configs included. There is no plaintext
-listener and no option that brings one back: a plain `http://` request gets
+listener and no option that adds one: a plain `http://` request gets
 `400` from the TLS listener and never reaches tool dispatch. A daemon
 configured for MCP over HTTP without a usable certificate is refused by `New`
-(`ErrTransportConstructionFailed` wrapping `ErrTLSConfigFailed`, #444) and
+(`ErrTransportConstructionFailed` wrapping `ErrTLSConfigFailed`) and
 binds nothing, and an MCP start failure (for
 example a bind error) fails `Daemon.Start` with `MCPServerStartError` and
 rolls back what had started. `platformd serve` provisions the daemon identity
 when MCP over HTTP is the only network transport. The stdio transport binds no
-listener and needs no certificate. Before #844 the listener served plaintext
-HTTP and bearer tokens crossed the network in the clear.
+listener and needs no certificate.
 
 **The gRPC catalog maps every method.** `buildGRPCMethodPermissions` gives each
 RPC a `"<resource>:<action>"` scope using the same resource names as the QUIC
-opcode table and MCP `authz.go`. For the platform's own resources the actions
+opcode table and the MCP tool table. For the platform's own resources the actions
 are `read`, `write` and `delete`; `bmc` adds `power`, `media` and `admin`, and
 `platform` adds `admin` for `Shutdown` and `DumpEntityType`. These resources
 are:
 
 - `vtpm`, `dns`, `ntp`, `proxy`, `device`, `sdn`, `kms` and `iam`
 - `vpn`, whose actions are `read`, `write` and `admin` (posture policies)
-- `cache`, `scheduler` and `messaging`, the services platformd serves over
+- `cache`, `scheduler`, `messaging` and `objectstorage`, the services platformd serves over
   the composed go-quicbaas SDK ([docs/sdk/api.md](../sdk/api.md) §3.5)
 - `platform` (`PlatformDaemon`, including `StreamEvents`, `StreamLogs` and
   `StreamMetrics`)
@@ -788,7 +803,7 @@ are:
   `fido2`, `idevid`, `invitation`, `luks`, `pxe`, `registry`, `switch`, `tpm`
   and `tenant`
 
-**Resource families go-qrdb owns use go-qrdb's registered actions (#768).**
+**Resource families go-qrdb owns use go-qrdb's registered actions.**
 The broker can mint only a permission go-qrdb registers, so any other action in
 these families could never be held. They are `ca`, `certs`, `ceremony`, `piv`,
 `seal`, `secrets` and `trust`:
@@ -797,7 +812,7 @@ these families could never be held. They are `ca`, `certs`, `ceremony`, `piv`,
 |---|---|
 | `CAService` | `InitCA` `ca:create`; `SignCSR` `ca:sign-csr`; CA info, bundle and CRL `ca:read`; issue and renew `certs:generate`; revoke `certs:revoke`; get and verify `certs:read`; list `certs:list`; install and uninstall CA certificates `trust:write` |
 | `BarrierService` | `seal:status`, `seal:bootstrap` (`Init`, single-key and Shamir), `seal:unseal`, `seal:seal`, `seal:rekey` |
-| `CeremonyService` | claim-cert begin and complete `ceremony:claim_cert`; `ceremony:claim_share_begin`, `ceremony:claim_share_complete`, `ceremony:sign_csr` |
+| `CeremonyService` | `Init` `ceremony:initialize`; `Status` `ceremony:status`; claim-cert begin and complete `ceremony:claim_cert`; `ceremony:claim_share_begin`, `ceremony:claim_share_complete`, `ceremony:sign_csr` |
 | `PIVService` | `Sign` is `piv:use`; the rest use `piv:read`, `piv:write` or `piv:delete` |
 | `SecretsManagement` | listing is `secrets:list`; the rest use `secrets:read`, `secrets:write` or `secrets:delete` |
 
@@ -846,12 +861,11 @@ its reason:
 |---|---|
 | `grpc.health.v1.Health/Check` | The standard gRPC probe: it answers one aggregate SERVING status, and orchestrators call it without credentials |
 | `PlatformDaemon/{Liveness,Readiness}` | The platform's liveness and readiness probes: each answers a boolean — readiness the overall status too — never a component name, so it discloses no more than `Health/Check`. On the TCP skip list too ([`health/api.md`](../health/api.md) §7) |
-| `CeremonyService/{Init,Status}` | First-boot ceremony: `Init` enrolls the first custodians, so no principal exists yet to hold a token; `Status` lets them follow it |
 | `InvitationService/{GetInvitationByToken,AcceptInvitation}` | The invitation token in the request is the credential; the invitee has no platform session yet (matches the ungated REST invitee routes and MCP tools) |
 | `ConfigDeliveryService/{GetNonce,FetchConfig,SignDigest,PollSession}` | Pre-enrollment config delivery: the machine authenticates inside the request (single-use nonce, EAB HMAC, EK-certificate binding) and the session ID is the poll capability (matches the ungated REST `/provisioning` routes); the operator half — `ListSessions`, `GetSession`, `FulfillSession` — is scoped `provisioning` |
 | `DeviceService/{BootCertificate,BootDelivery}` | Diskless boot: the node holds no platform token and, for `BootCertificate`, no certificate yet; the boot service verifies the node's proof, or its chain and quote, bound to the connection. They are on the TCP skip list too, so the mTLS interceptor passes them as well |
 
-The rest of the health surface is scoped `platform:read` (#768).
+The rest of the health surface is scoped `platform:read`.
 `PlatformDaemon/GetHealth` names every component with its failure message, the
 same reconnaissance the REST `/api/v1/platform/health` route gates.
 `Health/List` enumerates the registered services, and `Health/Watch` holds a
@@ -859,59 +873,40 @@ stream open for as long as the caller likes.
 
 `PlatformIAMService` has no login method, so IAM contributes no pre-auth entry. The
 daemon's own skip list, `grpcTCPSkipMethods` in `transport_auth.go`, is handed
-to both the mTLS and the OIDC interceptor. It holds only `Health/Check`, so it
-widens neither path. Under mTLS, the gRPC TCP transport authenticates the client
+to both the mTLS and the OIDC interceptor. It holds `Health/Check`,
+`PlatformDaemon/{Liveness,Readiness}` and `DeviceService/{BootCertificate,BootDelivery}`,
+all of which are on the pre-auth list above. Under mTLS, the gRPC TCP transport authenticates the client
 certificate and does not apply the per-method scope catalog. The UDS server
 authorizes by peer credentials.
 
-MCP's 94 mapped tools are the vtpm, dns, device, profile, gateway-lb,
-gateway-perf, sdn, proxy, ntp, bmc and invitation families. The eight `vpn_*`
-tools (#584) are mapped as well, and so are the 23 `cache_*`, `scheduler_*` and
-`messaging_*` tools (#704), each with its RPC's scope
-([docs/sdk/api.md](../sdk/api.md) §3.5). The 334 unmapped
-tools are **refused, not served** — measured from the built registry on
-2026-09-05 (#412): `platform_tpm` 31, `vtpm` 26, `iam` 25, `vm` 23, `kms` 20,
-`gateway` 20, `tenant` 17, `attestation` 15, `dns` 12, `sdn` 11, `platform_eab`
-11, `container` 10, `platform_luks` 10, and smaller families. Until #304
-classifies a tool it cannot be called by any caller, which is why `platform_tpm_*`
-and `attestation_*` answer `-32603 tool '<name>' has no permission mapping` on
-the fleet. That refusal is for registered tools only: a name the registry does
-not list answers `-32601 unknown tool: <name>` before authorization (#3376). Where a capability has two tool names, frequently only the older one
-is mapped ([`docs/dns/api.md`](../dns/api.md) §3,
-[`docs/vtpm/api.md`](../vtpm/api.md) §5). Since that measurement #65 mapped
-`gateway_status` (`sdn:read`) and `gateway_mode_set` (`sdn:write`), so the
-`gateway` family has two fewer refused tools than the count above; its
-`gateway_bgp_*` tools remain unmapped
-([`docs/gateway/api.md`](../gateway/api.md) §3).
+**Every MCP tool is classified.** `PlatformTools.MCPToolPermissions`
+(`pkg/api/mcp/tool_permissions.go`) declares the permission of each platform
+tool, and `TestEveryRegisteredToolIsClassified`
+(`pkg/api/mcp/authz_completeness_test.go`) walks the built registry and fails when
+a registered tool has no entry. A registered tool without one would be refused
+with `-32603`. A name the registry does not list answers
+`-32601 unknown tool: <name>` before authorization.
 
-**MCP discovery is not gated.** Over HTTPS, `initialize` and `tools/list` read no
-token (`pkg/api/mcp/server.go` `handleInitialize`, `handleToolsList`), so an
-anonymous client receives `serverInfo` and every registered tool's schema;
-only `tools/call` runs `AuthorizeTool`. A missing token is reported as a JSON-RPC
-error inside an HTTP 200, never as HTTP 401 + `WWW-Authenticate`, although the
-server publishes the RFC 9728 protected-resource metadata that header would
-point at. Whether discovery should require the same principal as REST's
-listings is raised for the owner on #412 and is not decided here.
+**MCP listings need a principal.** `tools/list` and `resources/list`
+authenticate the caller first (`authenticateList`), with the credentials
+`tools/call` takes, and check no scope. `initialize` and `ping` are open: a
+client runs them before it can present anything. A missing token is the JSON-RPC
+error `-32001` inside an HTTP 200, not HTTP 401 with `WWW-Authenticate`. The
+server publishes its RFC 9728 protected-resource metadata, without
+authentication, at `/.well-known/oauth-protected-resource`.
 
-**The gRPC catalog defaults to deny (#768).** Before #768, about 345 RPCs had no
-entry and were served to any caller with a valid token whatever its scopes. That
-included `PlatformDaemon/Shutdown`, `UpdateConfig` and the service stop verb (since removed), and every
-BMC power and media method. The MCP half of that gap was closed by #300.
-
-**A token without scope claims is authorized by the IAM PEP (#768).** The
+**A token without scope claims is authorized by the IAM PEP.** The
 catalog is enforced against the token's `scp` claim only on the platform-token
 path (`PlatformToken.Enabled`). With platform tokens off — the default — the
 daemon's local validator (`grpcTokenValidator`) reports only that a token is
 valid, so `selectGRPCTCPAuth` pairs it with `iamTokenAuthorizer`
 (`WithAuthorizationChecker`): the token's verified subject, tenant and roles go
 to the IAM PEP, which decides the method's `"<resource>:<action>"`, exactly as
-on QUIC (#767). A token naming no tenant is denied. Without a PEP the gRPC TCP
+on QUIC. A token naming no tenant is denied. Without a PEP the gRPC TCP
 transport is refused with `ErrTransportAuthRequired`, and the OIDC interceptor
 answers `PermissionDenied` (`ErrAuthorizationCheckerRequired`) for any token
 from a claim-less validator that has no checker; a PEP error is `Unavailable`
-(`ErrAuthorizationCheckFailed`). Before this, the default configuration let
-any valid token call every classified method, `Shutdown` and the BMC power RPCs
-included.
+(`ErrAuthorizationCheckFailed`).
 
 ### Certificate-bound routes
 

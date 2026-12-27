@@ -498,7 +498,7 @@ func TestNativeOpenFlow_MultipleFlows(t *testing.T) {
 			priority: 140,
 			setupMatch: func(m *openflow.Match) {
 				m.AddEthType(0x0800)
-				m.AddIPv4Src(net.ParseIP("192.168.1.1"))
+				m.AddIPv4Src(net.ParseIP("192.0.2.1"))
 			},
 		},
 	}
@@ -723,11 +723,11 @@ func TestNativeOpenFlow_ComplexMatch(t *testing.T) {
 	flow := openflow.NewFlowMod(0)
 	flow.Priority = 1000
 
-	// Match: IPv4, TCP, src=192.168.1.10, dst_port=443
-	flow.Match.AddEthType(0x0800)                      // IPv4
-	flow.Match.AddIPProto(6)                           // TCP
-	flow.Match.AddIPv4Src(net.ParseIP("192.168.1.10")) // Source IP
-	flow.Match.AddTCPDst(443)                          // HTTPS
+	// Match: IPv4, TCP, src=192.0.2.10, dst_port=443
+	flow.Match.AddEthType(0x0800)                    // IPv4
+	flow.Match.AddIPProto(6)                         // TCP
+	flow.Match.AddIPv4Src(net.ParseIP("192.0.2.10")) // Source IP
+	flow.Match.AddTCPDst(443)                        // HTTPS
 
 	// Action: output to controller for inspection
 	outputAction := openflow.NewActionOutput(openflow.OFPPController, 128)

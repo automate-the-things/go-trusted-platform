@@ -46,6 +46,13 @@ surfaces:
     owner: pkg/api/daemon
     guard: rest-daemon-route-golden
 
+  - name: pre-unseal-rest-api
+    description: The routes platformd serves on its loopback HTTP listener and its Unix socket before the barrier is unsealed (/healthz, /init, /unseal) and the methods each accepts.
+    version: release
+    level: stable
+    owner: pkg/api/daemon
+    guard: rest-init-route-golden
+
   - name: platformctl-commands
     description: The platformctl commands and their flags, flag types and defaults.
     version: release
@@ -116,6 +123,10 @@ guards:
   - id: rest-daemon-route-golden
     status: built
     test: pkg/api/daemon.TestDaemonREST_EveryRouteStillExists
+
+  - id: rest-init-route-golden
+    status: built
+    test: pkg/api/daemon.TestInitOnlyServer_EveryRouteStillExists
 
   - id: sdk-api-diff
     status: built

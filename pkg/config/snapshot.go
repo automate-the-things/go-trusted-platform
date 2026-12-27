@@ -89,15 +89,20 @@ var secretKeyHints = []string{
 // (/api/v1/platform/config) or via Service.GetConfigTree for transport
 // callers (gRPC / QUIC / MCP / Unix) once protos are extended.
 func LoadConfigTree(redactSecrets bool) ConfigTree {
-	settings := viper.AllSettings()
+	configFileMu.Lock()
+	settings, _ := deepCopyValue(viper.AllSettings()).(map[string]interface{})
+	used := viper.ConfigFileUsed()
+	format := viperFormat()
+	configFileMu.Unlock()
+
 	redactedKeys := []string{}
 	if redactSecrets {
 		redactInPlace(settings, "", &redactedKeys)
 		sort.Strings(redactedKeys)
 	}
 	sources := []ConfigSource{}
-	if p := viper.ConfigFileUsed(); p != "" {
-		sources = append(sources, ConfigSource{Path: p, Format: viperFormat()})
+	if used != "" {
+		sources = append(sources, ConfigSource{Path: used, Format: format})
 	}
 	return ConfigTree{
 		Sources:       sources,
@@ -105,6 +110,49 @@ func LoadConfigTree(redactSecrets bool) ConfigTree {
 		GeneratedAt:   time.Now().UTC(),
 		RedactedKeys:  redactedKeys,
 		SecretsHidden: redactSecrets,
+	}
+}
+
+// deepCopyValue copies the maps and slices of a Viper settings value, so
+// a caller may change the copy (redactInPlace does) without touching what
+// Viper still holds. redactInPlace walks only map[string]interface{} and
+// []interface{}, so every map becomes the former (keys through fmt.Sprint)
+// and every slice whose elements can hold a map or a slice becomes the
+// latter. Other slices keep their type. Nil stays nil and empty stays
+// empty. Leaves are returned as they are.
+func deepCopyValue(v interface{}) interface{} {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return map[string]interface{}(nil)
+		}
+		out := make(map[string]interface{}, rv.Len())
+		for it := rv.MapRange(); it.Next(); {
+			out[fmt.Sprint(it.Key().Interface())] = deepCopyValue(it.Value().Interface())
+		}
+		return out
+	case reflect.Slice:
+		switch rv.Type().Elem().Kind() {
+		case reflect.Map, reflect.Interface, reflect.Slice, reflect.Array:
+			if rv.IsNil() {
+				return []interface{}(nil)
+			}
+			out := make([]interface{}, rv.Len())
+			for i := range out {
+				out[i] = deepCopyValue(rv.Index(i).Interface())
+			}
+			return out
+		default:
+			if rv.IsNil() {
+				return v
+			}
+			out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			reflect.Copy(out, rv)
+			return out.Interface()
+		}
+	default:
+		return v
 	}
 }
 
@@ -364,6 +412,27 @@ func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor s
 		}
 	}
 	sections, reloadErr = reloadFromDisk(target)
+	return
+}
+
+// ApplySectionWithSnapshot is ApplySection preceded by a pre-update
+// snapshot capture, both under one hold of configFileMu, so two
+// concurrent updates can never both snapshot the same old state (a
+// rollback of the second would then lose the first). If store is nil no
+// snapshot is taken. A snapshot failure is non-fatal: the update still
+// runs and the failure is returned in snapErr.
+func ApplySectionWithSnapshot(store SnapshotStore, target interface{}, section string, values map[string]string, persist bool, actor string) (sections []string, snapshotID string, snapErr error, applyErr error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	if store != nil {
+		snap, err := captureCurrent(store, "pre-update", actor)
+		if err != nil {
+			snapErr = err
+		} else {
+			snapshotID = snap.ID
+		}
+	}
+	sections, applyErr = applySection(target, section, values, persist)
 	return
 }
 

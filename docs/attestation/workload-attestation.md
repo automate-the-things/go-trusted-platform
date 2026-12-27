@@ -1,472 +1,104 @@
 # Workload Attestation
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
-> The `pkg/attestation/workload` measurement chain and lifecycle API; [architecture.md](architecture.md) is normative.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> How workloads are measured; [architecture.md](architecture.md) is normative.
 
-Workload attestation tracks workloads through WorkloadPCR extensions, creating a tamper-evident chain of the workloads started on a host. No daemon path imports `pkg/attestation/workload`: containers are measured by `pkg/compute/container`'s `ContainerAttestor`, and VM boots are not measured into this chain. Container launches are specified to be measured only through go-quicbaas `measured-launch`, into its one launch register (row `attestation`); the register and log described here are the platform's own container attestor, which is removed when that seam lands.
+Two pieces of code measure workloads, and they do not share a log:
 
-> **Note:** WorkloadPCR refers to the configurable PCR index used for workload measurements. The default is PCR 14, but this can be configured via `attestation.workload.pcr` in the platform configuration or overridden per-device in the Device Profile.
+| Piece | Package | Used by `platformd` |
+|---|---|---|
+| Container attestor | `pkg/compute/container` | Yes. It measures every container the orchestrator launches on a host with a TPM. |
+| Workload chain | `pkg/attestation/workload` | No. It is a library; no daemon path imports it, and VM boots are not measured into it. |
 
-## Overview
-
-The workload attestation system extends the platform's hardware root of trust to encompass dynamic workloads. Each time a container starts, the platform extends WorkloadPCR with a measurement of the workload's identity. This creates an ordered, tamper-evident log that can be verified by remote attestation.
-
-Package: `pkg/attestation/workload/`
-
-## Key Types
-
-### WorkloadType
-
-Identifies the type of workload being measured.
-
-```go
-type WorkloadType string
-
-const (
-    WorkloadTypeContainer WorkloadType = "container"
-    WorkloadTypeVM        WorkloadType = "vm"
-)
-```
-
-### WorkloadMeasurement
-
-Represents data to be measured into WorkloadPCR.
-
-```go
-type WorkloadMeasurement struct {
-    WorkloadType WorkloadType  // Type of workload (container, vm)
-    WorkloadID   string        // Unique identifier (container ID, VM UUID)
-    ImageDigest  string        // Cryptographic digest of image/disk
-}
-```
-
-### ChainEntry
-
-Represents a single entry in the workload chain.
-
-```go
-type ChainEntry struct {
-    Index          uint64        // Sequence number in the chain
-    Timestamp      time.Time     // When the measurement was taken
-    WorkloadType   WorkloadType  // Type of workload
-    WorkloadID     string        // Unique identifier
-    ImageDigest    string        // Image/disk digest
-    Digest         []byte        // Computed measurement digest
-    PCRValue       []byte        // PCR value after extension
-    HashAlgorithm  string        // Hash algorithm used
-}
-```
-
-## Interfaces
-
-### ChainManager
-
-Manages the workload attestation chain.
-
-```go
-type ChainManager interface {
-    // Initialize sets up the chain manager with configuration.
-    Initialize(ctx context.Context, config *config.WorkloadConfig) error
-
-    // ExtendPCR extends WorkloadPCR with a workload measurement.
-    ExtendPCR(ctx context.Context, measurement *WorkloadMeasurement) (*ChainEntry, error)
-
-    // GetChain returns all entries in the current chain.
-    GetChain() []*ChainEntry
-
-    // VerifyChain verifies the chain matches the current PCR value.
-    VerifyChain(ctx context.Context) (bool, error)
-
-    // ReadPCR reads the current WorkloadPCR value.
-    ReadPCR(ctx context.Context) ([]byte, error)
-
-    // Close releases resources.
-    Close() error
-}
-```
-
-### LifecycleHook
-
-Provides hooks for workload lifecycle events.
-
-```go
-type LifecycleHook interface {
-    // OnWorkloadStart is called when a workload starts.
-    OnWorkloadStart(ctx context.Context, wt WorkloadType, id, imageDigest string) error
-
-    // OnWorkloadStop is called when a workload stops.
-    OnWorkloadStop(ctx context.Context, wt WorkloadType, id string) error
-}
-```
-
-## Usage
-
-### Basic Chain Management
-
-```go
-import (
-    "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/workload"
-    "github.com/jeremyhahn/go-trusted-platform/pkg/config"
-)
-
-// Create chain manager
-cm := workload.NewChainManager(
-    workload.WithTPMDevice(tpmDevice),
-    workload.WithLogger(logger),
-)
-
-// Initialize
-cfg := &config.WorkloadConfig{
-    Enabled: true,
-    PCR:     14,
-    PCRBank: "sha256",
-}
-if err := cm.Initialize(ctx, cfg); err != nil {
-    log.Fatal(err)
-}
-defer cm.Close()
-
-// Extend PCR with container measurement
-measurement := &workload.WorkloadMeasurement{
-    WorkloadType: workload.WorkloadTypeContainer,
-    WorkloadID:   "abc123",
-    ImageDigest:  "sha256:def456...",
-}
-entry, err := cm.ExtendPCR(ctx, measurement)
-if err != nil {
-    log.Fatal(err)
-}
-
-fmt.Printf("Extended WorkloadPCR, new value: %x\n", entry.PCRValue)
-```
-
-### Lifecycle Management
-
-```go
-import "github.com/jeremyhahn/go-trusted-platform/pkg/attestation/workload"
-
-// Create lifecycle manager
-lm, err := workload.NewLifecycleManager(
-    chainManager,
-    &config.WorkloadConfig{Enabled: true, PCR: 14},
-    workload.WithLifecycleLogger(logger),
-)
-if err != nil {
-    log.Fatal(err)
-}
-defer lm.Close()
-
-// Handle container start
-err = lm.OnWorkloadStart(ctx,
-    workload.WorkloadTypeContainer,
-    "container-xyz",
-    "sha256:abc123...",
-)
-
-// Check active workloads
-active := lm.GetActiveWorkloads()
-fmt.Printf("Active workloads: %d\n", len(active))
-
-// Handle container stop
-err = lm.OnWorkloadStop(ctx,
-    workload.WorkloadTypeContainer,
-    "container-xyz",
-)
-
-// Get event history
-history := lm.GetEventHistory()
-for _, event := range history {
-    fmt.Printf("%s: %s %s\n", event.Type, event.WorkloadType, event.WorkloadID)
-}
-```
-
-### Chain Verification
-
-```go
-// Verify chain integrity
-valid, err := cm.VerifyChain(ctx)
-if err != nil {
-    log.Fatal(err)
-}
-
-if valid {
-    fmt.Println("Chain verified successfully")
-} else {
-    fmt.Println("Chain verification failed - possible tampering")
-}
-
-// Get current chain
-chain := cm.GetChain()
-for _, entry := range chain {
-    fmt.Printf("[%d] %s: %s (digest: %x)\n",
-        entry.Index,
-        entry.WorkloadType,
-        entry.WorkloadID,
-        entry.Digest,
-    )
-}
-```
-
-## WorkloadPCR Extension Formula
-
-When a workload starts, the measurement digest is computed as:
-
-```
-digest = SHA256(workload_type || workload_id || image_digest)
-```
-
-The PCR is then extended:
-
-```
-PCR[14]_new = SHA256(PCR[14]_current || digest)
-```
-
-## Chain Growth Example
-
-```
-Initial State (boot):
-  PCR[14] = 0x0000...0000 (all zeros)
-
-Extension 1 (Container A starts):
-  digest_1 = SHA256("container" || "container-a" || "sha256:abc...")
-  PCR[14] = SHA256(PCR[14] || digest_1)
-         = 0x3a7b...c4e2
-
-Extension 2 (VM B starts):
-  digest_2 = SHA256("vm" || "vm-b" || "sha256:def...")
-  PCR[14] = SHA256(PCR[14] || digest_2)
-         = 0x8f12...9d3a
-
-Extension 3 (Container C starts):
-  digest_3 = SHA256("container" || "container-c" || "sha256:ghi...")
-  PCR[14] = SHA256(PCR[14] || digest_3)
-         = 0x2c5e...a1b7
-```
-
-## Chain Properties
-
-| Property | Description |
-|----------|-------------|
-| Order-dependent | Same workloads in different order produce different PCR values |
-| Tamper-evident | Cannot remove or reorder entries without detection |
-| Verifiable | Can replay the chain to verify the current PCR value |
-| Auditable | Provides complete history of workload lifecycle events |
-
-## Configuration
-
-### WorkloadConfig
-
-```go
-type WorkloadConfig struct {
-    Enabled           bool   // Enable workload attestation
-    PCR               int    // PCR to use (default: 14)
-    PCRBank           string // PCR bank (sha256, sha384)
-    IncludeImageDigest   bool // Include image digest in measurement
-    IncludeContainerID   bool // Include container ID in measurement
-    IncludeWorkloadType  bool // Include workload type in measurement
-}
-```
-
-### YAML Configuration
-
-```yaml
-attestation:
-  workload:
-    enabled: true
-    pcr: 14
-    pcr-bank: sha256
-    include-image-digest: true
-    include-container-id: true
-    include-workload-type: true
-```
-
-## Error Types
-
-| Error | Description |
-|-------|-------------|
-| `ErrChainNotInitialized` | Chain manager not initialized |
-| `ErrLifecycleNotInitialized` | Lifecycle manager not initialized |
-| `ErrPCRExtendFailed` | TPM PCR extend operation failed |
-| `ErrChainVerificationFailed` | Chain does not match current PCR |
-| `ErrInvalidConfig` | Invalid configuration |
-| `ErrContextCanceled` | Operation canceled via context |
+Both extend PCR 14 by default. PCR 10 is the kernel's IMA PCR and is never
+extended by the platform.
 
 ## Container Workload Attestation
 
-Container attestation uses an event-log approach where WorkloadPCR holds an aggregate measurement and a measurement log tracks individual containers.
-
-### MeasurementLog Structure
-
-The measurement log tracks per-container measurements for attestation verification.
-
-```go
-type MeasurementLog struct {
-    Entries []MeasurementEntry
-}
-
-type MeasurementEntry struct {
-    ContainerID    string              // Unique container identifier
-    ContainerName  string              // Human-readable container name
-    Timestamp      time.Time           // When the measurement was recorded
-    EventType      MeasurementEventType // CREATE, START, STOP, REMOVE
-    Image          string              // Image reference (create events)
-    ImageDigest    string              // Canonical OCI digest, "sha256:<64 hex>"
-    ConfigDigest   string              // orchestration.ContainerConfigDigest
-    CumulativeHash []byte              // Hash extended to WorkloadPCR
-}
-```
-
-`ImageDigest` is the registry manifest digest resolved through the go-quicbaas
-SDK, and `ConfigDigest` is `orchestration.ContainerConfigDigest`; both are
-canonical OCI digest strings. The cumulative hash covers those strings, so any
-golden PCR set captured before the digests took this form no longer matches and
-must be recaptured from a current measurement log.
-
-### MeasurementEntry Event Types
-
-| Event Type | Constant | Description |
-|------------|----------|-------------|
-| CREATE | `EventContainerCreate` | Container created with image/config hashes |
-| START | `EventContainerStart` | Container execution started |
-| STOP | `EventContainerStop` | Container execution stopped |
-| REMOVE | `EventContainerRemove` | Container removed from system |
-
-```go
-type MeasurementEventType int
-
-const (
-    EventContainerCreate MeasurementEventType = iota
-    EventContainerStart
-    EventContainerStop
-    EventContainerRemove
-)
-```
-
 ### Container Attestation Flow
 
-```mermaid
-sequenceDiagram
-    participant Client
-    participant Orchestrator
-    participant MeasurementLog
-    participant TPM
-    participant Verifier
+On a host with a TPM and a supported container runtime, the orchestrator measures
+each container in this order:
 
-    Client->>Orchestrator: Create Container
-    Orchestrator->>Orchestrator: Hash image layers
-    Orchestrator->>Orchestrator: Hash container config
-    Orchestrator->>MeasurementLog: Append entry
-    Orchestrator->>TPM: Extend WorkloadPCR
+1. The image reference is resolved to its content digest.
+2. The launch configuration is derived once and hashed into `ConfigDigest`.
+3. A `container_create` entry with both digests is extended into the PCR and
+   appended to the log. When this fails, the container is removed and the call
+   returns `UnmeasuredLaunchError`.
+4. A `container_start` entry is extended and appended **before** the container
+   runs.
+5. `container_stop` and `container_remove` entries follow at the end of its life.
 
-    Note over MeasurementLog: Log tracks individual<br/>container measurements
+The PCR is extended before the entry is appended. An extension with no entry
+makes a later replay fail; an entry with no extension is never written.
 
-    Client->>Orchestrator: Request Attestation
-    Orchestrator->>TPM: Generate Quote (WorkloadPCR)
-    Orchestrator->>Client: Quote + Measurement Log
+On a host with a TPM but no supported container runtime, every launch is refused.
+On a host without a TPM, containers run and are not measured.
 
-    Client->>Verifier: Verify Attestation
-    Verifier->>Verifier: Replay log to compute expected PCR
-    Verifier->>Verifier: Compare with quoted PCR
-    Verifier->>Client: Attestation Result
-```
+`platformd` keeps the log in memory. A restart of the daemon starts an empty log
+while the PCR keeps its value, so the replay no longer matches the PCR until the
+host boots again. `OrchestratorConfig.MeasurementLogPath` makes the orchestrator
+write its log to a file when it closes; `platformd` does not set it.
 
-### Attestation Flow Details
+### MeasurementEntry
 
-**1. Container Create:**
+| Field | Contents |
+|---|---|
+| `ContainerID`, `ContainerName` | The container |
+| `Timestamp` | When the entry was made |
+| `EventType` | See the table below |
+| `Image` | The image reference |
+| `ImageDigest` | The image content digest (create entries) |
+| `ConfigDigest` | The launch configuration digest (create entries) |
+| `CumulativeHash` | The entry hash |
+| `Description` | Text for people |
 
-```
-a. Hash image layers -> imageDigest
-b. Hash container config (env, mounts, caps) -> configDigest
-c. Compute entryHash = SHA256(containerID || imageDigest || configDigest)
-d. Extend WorkloadPCR with entryHash
-e. Append entry to measurement log
-```
-
-**2. Container Start/Stop/Remove:**
-
-```
-a. Record event in measurement log
-b. Extend WorkloadPCR with event hash
-```
-
-**3. Remote Attestation:**
-
-```
-a. Generate TPM quote over WorkloadPCR
-b. Provide measurement log to verifier
-c. Verifier replays log to compute expected WorkloadPCR value
-d. Compare computed value with quoted value
-e. Individual container measurements extracted from log
-```
-
-### Verification Implementation
-
-```go
-// VerifyAttestation verifies a container's attestation by replaying the log
-func (o *Orchestrator) VerifyAttestation(ctx context.Context, containerID string,
-    quote *tpm.Quote, log *MeasurementLog) (*AttestationResult, error) {
-
-    // 1. Replay log to compute expected WorkloadPCR
-    expectedPCR := computeExpectedPCR(log)
-
-    // 2. Verify quote signature with AIK
-    if err := o.tpm.VerifyQuote(quote); err != nil {
-        return nil, err
-    }
-
-    // 3. Compare PCR values
-    if !bytes.Equal(expectedPCR, quote.PCRs[14]) {
-        return nil, ErrPCRMismatch
-    }
-
-    // 4. Extract individual container measurement from log
-    entry := log.FindEntry(containerID)
-    return &AttestationResult{
-        ContainerID:  containerID,
-        ImageDigest:  entry.ImageDigest,
-        ConfigDigest: entry.ConfigDigest,
-        Verified:     true,
-    }, nil
-}
-```
+| `MeasurementEventType` | Recorded |
+|---|---|
+| `container_create` | When a container is created |
+| `container_start` | Before a container starts |
+| `container_stop` | When a container stops |
+| `container_remove` | When a container is removed |
+| `container_exec`, `config_change` | Valid values; the orchestrator does not record them |
 
 ### Computing Expected PCR Value
 
-To verify attestation, replay all log entries to compute the expected WorkloadPCR value:
-
-```go
-func computeExpectedPCR(log *MeasurementLog) []byte {
-    // Start with zero-initialized PCR
-    pcr := make([]byte, 32) // SHA-256
-
-    for _, entry := range log.Entries {
-        // PCR[14]_new = SHA256(PCR[14]_current || entry.CumulativeHash)
-        h := sha256.New()
-        h.Write(pcr)
-        h.Write(entry.CumulativeHash)
-        pcr = h.Sum(nil)
-    }
-
-    return pcr
-}
+```
+entry hash   = SHA256(ContainerID || ImageDigest || ConfigDigest || EventType)
+expected PCR = 32 zero bytes, then for each entry: SHA256(expected PCR || entry hash)
 ```
 
-### Container Measurement Example
+An empty digest adds nothing to the entry hash. `ComputeEntryHash` computes the
+first line and `ComputeExpectedPCRFromLog` the second. `Timestamp`,
+`ContainerName`, `Image` and `Description` are not covered by the hash.
 
-```
-Container Create Event:
-  ContainerID:  "abc123def456"
-  ImageDigest:  sha256:e3b0c44298fc1c149afbf4c8996fb924...
-  ConfigDigest: sha256:7d865e959b2466918c9863afca942d0f...
+### Verification
 
-  CumulativeHash = SHA256(
-    "abc123def456" ||
-    sha256:e3b0c44298fc1c149afbf4c8996fb924... ||
-    sha256:7d865e959b2466918c9863afca942d0f...
-  )
+`ContainerAttestor` (`pkg/compute/container/attestation.go`) has two entry points:
 
-  PCR[14]_new = SHA256(PCR[14]_old || CumulativeHash)
-```
+| Method | What it checks |
+|---|---|
+| `Attest(ctx, containerID, log)` | Finds the container's create entry, replays the log, takes a quote over a fresh nonce and compares the workload PCR with the replayed value. |
+| `VerifyAttestation` | The same, and the quote's signature against the host's attestation key. |
+
+| Option | Default |
+|---|---|
+| `WithPCRIndex` | 14 (`DefaultPCRIndex`) |
+| `WithMeasurementBank` | `sha256` |
+| `WithThreadSafeMeasurementLog` | A new empty log |
+| `WithAttestingRuntime` | None: `Attest` returns `AttestationRuntimeUnavailableError` |
+| `WithQuoteVerifier` | None: `VerifyAttestation` returns `QuoteVerifierUnavailableError` |
+
+| Error | Meaning |
+|---|---|
+| `ErrMeasurementLogInvalid` | The log or an entry is not usable |
+| `ErrContainerNotFound` | The log has no create entry for the container |
+| `ErrQuoteVerificationFailed` | The quote's signature did not verify |
+| `UnmeasuredLaunchError` | A launch was refused because it could not be measured; it carries the container, the stage and the cause |
+| `MeasurementDigestError` | An entry's image or configuration digest is not valid |
+
+How the host itself is checked before a container is accepted is in
+[architecture.md](architecture.md), "Container attestation".
 
 ### One Derivation: What Is Launched Is What Is Measured
 
@@ -483,15 +115,6 @@ launch path did not derive.
 
 `OrchestratorContainerSpec.ToAttestationSpec` is a convenience over that same
 path (`newLaunchConfig(spec).AttestationSpec()`), not a second derivation.
-
-This replaced two independent derivations of the same thing. The launch path
-appended a `/dev/tpm0` bind mount whenever `TPMAccess` was set, while the
-measurement path mapped only `spec.Mounts`. Two specifications differing only
-by `TPMAccess` therefore produced the **same** configuration digest while one
-of them received the platform's root of trust — granting a workload the host
-TPM did not change its measurement. That was one instance of a class: any
-field wired into the launch derivation but not the measurement derivation
-escaped measurement silently. There is now nothing to keep in step.
 
 Two consequences of measuring the launch configuration are worth stating:
 
@@ -535,35 +158,18 @@ these fields and nothing else:
 | **Added capabilities** | `CapAdd` | Sorted before hashing: order is not significant |
 | **Dropped capabilities** | `CapDrop` | Sorted before hashing: order is not significant |
 | Auto-remove | `AutoRemove` | |
-| Trust label | `TrustLabel` | Lets one image+config carry two measured identities |
 
 The container **name** is deliberately excluded: it is a per-instance
 identifier, so two identically configured containers with different names
 measure identically.
 
 The bold rows are the ones that decide how much of the host a workload can
-reach. Privileged, added capabilities, dropped capabilities and mount type were
-once smuggled into the digest through reserved `trustedplatform.io/*` labels
-because the SDK container spec had no fields for them; those fields now exist
-upstream in `sdk/go/orchestration` and are hashed directly, so the label
-carrier has been deleted. Nothing may be folded into a label to get it
-measured; the fix for an unmeasured field is to add it to the SDK spec and its
-digest upstream.
+reach. Nothing may be folded into a label to get it measured: an unmeasured
+field is measured by adding it to the SDK container spec and its digest.
 
-Because the digest input changed again — the measurement is now taken over the
-effective launch configuration, so the TPM device mount is included and the
-command and arguments are hashed as one argv — any previously recorded
-`ConfigDigest`, `CumulativeHash`, golden PCR 14 value or stored measurement log
-is **stale and must be recaptured** from a re-measured launch. There is exactly
-one measurement format; there is no versioning, format gate or migration path
-for the old values.
-
-Making the standalone generators emit the measured launch configuration, and
-deleting the runtime's host-level TPM default, did **not** change the digest
-input again: `AttestationSpec` projects the same fields it did before, resource
-limits are not among them, and the deleted knob only ever affected what the
-runtime applied, never what was hashed. Golden values recaptured after the
-single-derivation refactor remain valid.
+A change to any measured field changes `ConfigDigest`. A golden value recorded
+before the change must be recorded again from a new launch. There is one
+measurement format, with no version field.
 
 #### Measurement gaps
 
@@ -572,8 +178,8 @@ Two kinds of field are outside `ConfigDigest`, and the distinction matters.
 **Upstream gaps.** The field changes what the container can reach, but the SDK
 container spec has no field for it. Each names the upstream field that would
 close it. Closing one means adding that field to
-`go-quicbaas/pkg/orchestration` and its `ContainerConfigDigest` — never
-smuggling the value through a label — and recapturing golden values again.
+`go-quicbaas/pkg/orchestration` and its `ContainerConfigDigest`, and then
+recording golden values again.
 
 | Field | Why it matters | Closed by |
 |-------|----------------|-----------|
@@ -591,11 +197,11 @@ Measuring them would make golden values brittle without protecting anything.
 
 | Field | Why it is not measured |
 |-------|-----------------------|
-| `Resources` | CPU, memory and process limits can starve a workload but cannot change what it runs or what it can reach. They are carried on the effective launch configuration and applied by **every** launch path — the podman backend and a generated systemd unit or rc script alike — so no supervisor runs a differently constrained container than another. Unlike the upstream gaps above this is a decision, not a missing field: adding `orchestration.ContainerSpec.Resources` upstream would let them be measured, but availability limits are deliberately kept out of the workload's identity |
+| `Resources` | CPU, memory and process limits can starve a workload but cannot change what it runs or what it can reach. They are carried on the effective launch configuration and the podman backend applies them. This is a decision, not a missing field |
 | `RestartPolicy` | Lifecycle, not integrity, and inert: nothing in the launch path reads the field |
-| `HealthCheck` | Inert: no code path applies it, so the command cannot reach a container. It **would** be integrity-relevant if wired, because the runtime would execute it inside the container; `TestLaunchConfig_MeasurementCoverage` will demand it be measured on the day it is |
+| `HealthCheck` | Inert: no code path applies it, so the command cannot reach a container. If it were applied it would have to be measured, because the runtime would execute it inside the container |
 | `Annotations` | Inert metadata with no consumer. `Labels` are measured and are where measured metadata belongs |
-| `Service` | Selects the supervisor (platformd or an init service), not the container's contents or privileges. See the caveat below |
+| `Service` | Selects who supervises the container, not its contents or privileges. Only embedded supervision is accepted; see below |
 | Stop timeout | Bounds how long a stop waits: availability only |
 
 `TestOrchestratorContainerSpec_MeasurementGaps` and
@@ -605,59 +211,94 @@ added to either the specification or the launch configuration, both fail the
 tests and force this table, the `AttestationSpec` doc comment and the
 classification to be updated together.
 
-#### Standalone service mode launches the measured configuration
+#### Standalone service mode is refused
 
-`Service.Mode: standalone` writes a systemd unit or an rc script, and both start
-the container's effective launch configuration — the same `*PodmanContainerConfig`
-`newLaunchConfig` derives for the embedded path and `AttestationSpec` measures.
-`podmanRunArgs` (`launch_command.go`) is the ONE rendering of that value as a
-command line, and each generator emits it verbatim; the specification is read
-only to derive the value, never to build a command line a second time.
+`platformd` starts and supervises every container it measures. It generates no
+systemd unit and no rc script, so there is no second launch path that could run
+a configuration other than the measured one.
 
-This closed a third derivation and an attestation bypass. Each generator used to
-walk the specification itself, omitting capabilities, the user, the working
-directory, the argv tail, the hostname and the TPM device grant, and applying
-resource limits the backend never received. In standalone mode the container
-systemd started was therefore **not** the container that had been measured: the
-measurement attested a configuration that never ran. Embedded mode was
-unaffected.
+`ServiceConfig.Validate` returns `ErrStandaloneModeUnsupported` when the mode is
+`standalone`, and when a `standalone` block is present under any mode. An empty
+mode means `embedded`.
 
-Three properties keep the paths together:
+## Workload Chain Library
 
-- The TPM grant renders as `--device /dev/tpm0:/dev/tpm0`, from the same mount
-  predicate the backend's device request uses, so the grant cannot be measured
-  and then not applied — or applied and not measured.
-- Fields the podman adapter drops (`Entrypoint`, `AutoRemove`, `DNS`,
-  `DNSSearch`) are not rendered either, so neither supervisor applies something
-  the other does not.
-- `TestPodmanRunArgs_LaunchCoverage` enumerates every field of the launch
-  configuration by reflection and requires each to be rendered on the command
-  line or proven inert by the backend projection dropping it too. Wiring a field
-  into the backend without rendering it into the generated service fails the
-  test.
+Package `pkg/attestation/workload`. It keeps an ordered list of workload starts
+and extends each into a PCR.
 
-### Integration with Container Orchestrator
+### Measurement formula
 
-The Container Orchestrator (`pkg/compute/container/`) provides:
+```
+digest  = HASH(workload_type || "|" || workload_id || "|" || image_digest)
+new PCR = HASH(current PCR || digest)
+```
 
-| File | Purpose |
-|------|---------|
-| `attestation.go` | TPM WorkloadPCR extension operations |
-| `measurement_log.go` | Per-container measurement tracking |
+`HASH` is the algorithm of the configured bank.
 
-### Event-Log Approach Benefits
+### Types
 
-| Benefit | Description |
-|---------|-------------|
-| Unlimited containers | Single PCR supports any number of containers |
-| Individual tracking | Each container measurement recoverable from log |
-| Standard approach | Follows TCG measured boot patterns |
-| Audit capability | Log can be persisted and audited |
-| Remote verification | Verifier can validate any container in the log |
+| Type | Fields |
+|---|---|
+| `WorkloadType` | `container`, `vm` |
+| `WorkloadMeasurement` | `WorkloadType`, `WorkloadID`, `ImageDigest`. `Validate` requires a known type and an ID. |
+| `ChainEntry` | `Timestamp`, `WorkloadType`, `WorkloadID`, `ImageDigest`, `Digest`, `PCRValue` (after this entry) |
+| `ChainStatistics` | `TotalEntries`, `VMCount`, `ContainerCount`, `FirstEntryTime`, `LastEntryTime`, `CurrentPCRValue` |
+
+### ChainManager
+
+`NewChainManager(opts...)` with `WithTPMDevice` and `WithLogger`.
+
+| Method | Effect |
+|---|---|
+| `Initialize(ctx, cfg)` | Must be called once before any other method |
+| `ExtendPCR(ctx, measurement)` | Extends the PCR and appends an entry |
+| `GetChainHistory()` | Returns a copy of the entries |
+| `VerifyChain(ctx, expectedPCRValue)` | Replays the entries from zero and compares |
+| `GetCurrentPCRValue(ctx)` | The PCR value; computed from the entries when there is no TPM device |
+| `GetStatistics()` | Counts and times |
+| `Reset(ctx)` | Clears the entries. It does not change the PCR. |
+| `Close()` | Releases the chain |
+
+`SoftwareTPM` satisfies the TPM interface for tests. It is not a root of trust.
+
+### LifecycleManager
+
+`NewLifecycleManager(chain, cfg, opts...)` with `WithLifecycleLogger`. It
+implements `LifecycleHook`: `OnWorkloadStart` measures the workload, and
+`OnWorkloadStop` records an event without changing the PCR. `GetActiveWorkloads`,
+`GetEventHistory`, `IsWorkloadActive`, `GetEventCount` and
+`GetActiveWorkloadCount` read its state.
+
+### WorkloadConfig
+
+| Field | YAML key under `attestation.workload` | Default |
+|---|---|---|
+| `Enabled` | `enabled` | `false` |
+| `PCR` | `pcr` | 14 |
+| `PCRBank` | `pcr-bank` | `sha256` |
+| `IncludeImageDigest`, `IncludeContainerID`, `IncludeWorkloadType` | `include-image-digest`, `include-container-id`, `include-workload-type` | No effect: the digest always covers all three values |
+
+These keys configure the library only. `platformd` reads them from its
+configuration file and nothing acts on them; they do not change the PCR the
+container attestor uses.
+
+Banks are `sha256`, `sha384` and `sha512`, and `sha1` except in a FIPS build.
+
+### Errors
+
+| Error | Returned when |
+|---|---|
+| `ErrChainNotInitialized`, `ErrChainAlreadyInitialized` | `Initialize` was not called, or was called twice |
+| `ErrInvalidWorkloadType`, `ErrInvalidWorkloadID` | The measurement is not valid |
+| `ErrInvalidConfig`, `ErrInvalidHashAlgorithm` | The configuration or the bank is not valid |
+| `ErrPCRExtensionFailed`, `ErrPCRReadFailed`, `ErrTPMNotAvailable` | The TPM operation failed |
+| `ErrChainVerificationFailed` | The replay does not match the expected value |
+| `ErrLifecycleNotInitialized` | The lifecycle manager has no usable chain or is closed |
+| `ErrContextCanceled` | The context ended |
 
 ## Related Documentation
 
-- [Architecture](architecture.md) - Attestation architecture overview
-- [VM Attestation](vm-attestation.md) - vTPM quote generation for VMs
-- [Manifest](manifest.md) - Aggregating attestations
-- [API Reference](api.md) - REST/gRPC APIs
+- [Architecture](architecture.md)
+- [Engineering contract](engineering.md)
+- [API](api.md)
+- [Container orchestrator](../compute/container-orchestrator.md)

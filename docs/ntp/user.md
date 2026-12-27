@@ -1,6 +1,6 @@
 # Time Synchronization — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -177,10 +177,6 @@ server name at an address no `allow` entry covers, the client completes the
 NTS-KE handshake — the certificate is fine — and is then refused time. The
 clock never moves and nothing about the configuration looks wrong.
 
-That is not hypothetical. On the reference fleet the internal zone published
-`cp` at the control plane's **management** address while the rendered
-`chrony.conf` allowed only the trusted and provisioning `/24`s.
-
 platformd resolves every configured server name at bring-up and at each
 certificate renewal. When the resolved address falls outside the allow list it
 logs a warning and drives the `ntp` health component to **degraded** with the
@@ -253,12 +249,12 @@ platformctl health
 ```
 
 **`orphan-fallback` only means something on a node that also serves.** It keeps
-the node usable as a last-resort reference at a low stratum when no upstream is
+the node usable as a last-resort reference at `local-stratum` (default 10) when no upstream is
 reachable.
 
 **Changing the configuration requires a platformd restart.** There is no reload
 verb, on any transport. Edit the section, restart, and the next `Apply` renders
-and restarts chronyd — but only if the rendered text actually changed, so a
+and restarts chronyd — but only if the rendered text or the NTS material changed, so a
 restart never disturbs a clock that is already converged.
 
 **Do not hand-edit `/etc/chrony/chrony.conf`.** It carries a header saying it is
@@ -299,7 +295,8 @@ stratum               3
 leap status           Normal
 offset (s)            0.000114237
 root dispersion (s)   0.001204811
-last sync             2026-08-18T09:12:40Z
+root delay (s)        0.004327118
+last sync             2030-01-15T09:12:40Z
 mode                  both
 reference             time.example.com
 sources               2/3 reachable
@@ -433,9 +430,9 @@ platformctl attestation reports list
 
 ```
 DEVICE   SERIAL   VERDICT    FRESH   AGE   CLOCK      BASELINE   COLLECTED
-9        SN-9     verified   fresh   42s   synced     signed     2026-09-06T02:00:01Z
-12       SN-12    verified   fresh   51s   UNSYNCED   signed     2026-09-06T02:00:01Z
-15       SN-15    verified   fresh   38s   unknown    signed     2026-09-06T02:00:01Z
+9        SN-9     verified   fresh   42s   synced     signed     2030-01-15T02:00:01Z
+12       SN-12    verified   fresh   51s   UNSYNCED   signed     2030-01-15T02:00:01Z
+15       SN-15    verified   fresh   38s   unknown    signed     2030-01-15T02:00:01Z
 ```
 
 `unknown` and `UNSYNCED` are different facts and are never merged. `UNSYNCED`
@@ -538,10 +535,11 @@ control socket is returning partial output — check the platformd log for
 `ntp: malformed tracking output`.
 
 **A node lost time across a reboot.**
-Set `rtc.write-back: true`. The platform then writes the corrected system time
-back to the hardware clock once the gate confirms sync, so the next cold boot
-starts sane even before the network is up. A write-back failure is logged, not
-fatal.
+Set `rtc.write-back: true`. chrony then keeps the hardware clock near the system
+clock (`rtcsync`), and platformd also writes the corrected time to it once, when
+the startup gate confirms sync. That one write needs `block-until-synced: true`.
+The next cold boot then starts sane even before the network is up. A write-back
+failure is logged, not fatal.
 
 ---
 

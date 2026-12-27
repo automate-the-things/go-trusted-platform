@@ -1,6 +1,6 @@
 # ACME External Account Binding — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -8,16 +8,17 @@
 
 ## 1. Package layout
 
-`pkg/eab/` — five non-test files:
+`pkg/eab/` — the non-test files:
 
 | File | Holds |
 |---|---|
 | `types.go` | `Status`, `Credential`, `GenerateParams`, the `Service` interface, the length/expiry constants |
 | `service.go` | `DefaultService`, the canonical implementation |
 | `entity.go` | `EABCredential`, the storage entity |
-| `dao.go` | The `DAO` interface and `QuicBaaSDAO` |
+| `dao.go` | The `DAO` interface and `QuicBaaSDAO`, the DAO the platform uses |
+| `qrdb_dao.go` | `QRDBDAO`, an indexed DAO that the platform does not use |
 | `delivery.go` | `Delivery`, `ExportedCredential`, QR / file / URL rendering |
-| `errors.go` | Eleven typed errors |
+| `errors.go` | The typed errors of §4 |
 
 ## 2. Exported surface
 
@@ -79,7 +80,7 @@ const DefaultCredentialExpiry = 24 * time.Hour
 `DefaultService.Generate`.** `Generate` only sets an expiry when
 `params.ExpiresIn > 0`; a zero `ExpiresIn` produces a credential with a zero
 `ExpiresAt`, which `IsExpired` reports as *never expiring*. The constant is
-available for callers to pass in; nothing defaults to it. Verified 2026-08-18.
+available for callers to pass in; nothing defaults to it.
 
 ### The `Service` interface (`types.go`)
 
@@ -144,6 +145,14 @@ type QuicBaaSDAO struct { *quicbaas.GenericDAO[*EABCredential]; /* ... */ }
 func NewQuicBaaSDAO(storage quicbaas.Storage, logger *logging.Logger, opts ...quicbaas.DAOOption) *QuicBaaSDAO
 ```
 
+```go
+type QRDBDAO struct { /* unexported fields */ }
+func NewQRDBDAO(store quicbaassdk.QRDBKVStore, logger *logging.Logger) (*QRDBDAO, error)
+```
+
+The platform's service registry builds the service on `NewQuicBaaSDAO`
+(`pkg/platform/service/registry.go`).
+
 The entity type name registered with the store is the unexported constant
 `entityTypeEABCredential = "EABCredential"`.
 
@@ -182,17 +191,19 @@ optional size field can be passed straight through.
 
 ## 3. Invariants
 
-1. **The HMAC key is returned on exactly one path.**
+1. **The `hmac_key` field is filled on exactly one path.**
    `eabCredentialToPb(cred, includeHMACKey bool)` in
    `pkg/api/daemon/eab_grpc_service.go` is called with `true` only from
-   `CreateCredential`. Every other RPC passes `false`.
+   `CreateCredential`. Every other RPC passes `false`. The QR code and the
+   enrollment URL embed the key.
 2. **`Generate` never reuses a KeyID.** 16 bytes of `crypto/rand`, `base64url`
-   without padding. Uniqueness is probabilistic, not enforced by a store
-   constraint.
+   without padding. Uniqueness is probabilistic: `QuicBaaSDAO` does not enforce
+   it.
 3. **HMAC comparison is constant time.** `subtle.ConstantTimeCompare` in
    `Validate`. Do not replace it.
-4. **Terminal statuses are terminal.** `Revoke`, `MarkUsed` and the expiry
-   write-back move a credential out of `StatusActive`; nothing moves it back.
+4. **Nothing returns a credential to `StatusActive`.** `Revoke` and `MarkUsed`
+   do not look at the current status, so a revoked credential can become used
+   and a used one revoked; neither is ever valid again.
 5. **`Validate` checks the HMAC key before the status.** A wrong key on a
    revoked credential reports `ErrInvalidCredential`, not `ErrCredentialRevoked`
    — status is only disclosed to a caller that already proved possession.
@@ -232,10 +243,12 @@ Transport-level errors raised by the service wrapper
 | `ErrEABNotConfigured` | No backing `eab.Service` — every RPC returns `codes.Unavailable` |
 | `ErrEABDeliveryNotConfigured` | No `eab.Delivery` — QR / URL RPCs return `codes.Unavailable` |
 
-MCP argument errors (`pkg/api/mcp/eab_tools.go`), all plain `errors.New`
+MCP errors (`pkg/api/mcp/eab_tools.go`), all plain `errors.New`
 sentinels: `ErrEABNotConfigured`, `ErrEABCredentialIDRequired`,
 `ErrEABKeyIDRequired`, `ErrEABHMACKeyRequired`, `ErrEABProfileIDRequired`,
-`ErrEABTenantIDRequired`.
+`ErrEABTenantIDRequired`. The provider (`pkg/api/daemon/mcp_eab.go`) adds
+`ErrEABInvalidHMACKey` and `ErrEABUnsupportedStatusFilter`, and wraps every
+failure in `ErrEABToolFailure`, which carries the gRPC class.
 
 ### gRPC status mapping
 
@@ -266,25 +279,10 @@ raised only by the file-writing delivery helpers, which no RPC calls.
 - **The RPC surface fails closed when unconfigured**: `requireService` /
   `requireDelivery` return `codes.Unavailable`, never `Unimplemented`, never a
   panic.
-- **The pre-enrollment consumer does NOT fail closed when EAB is unconfigured.**
-  `pkg/provisioning/configdelivery/service.go`:
-
-  ```go
-  func (s *Service) verifyNonceAndEAB(ctx context.Context, nonce, eabKeyID, eabHMAC string) error {
-      if !s.nonceStore.Validate(nonce) {
-          return ErrNonceExpired{}
-      }
-      if s.eabService != nil {
-          // ... base64 decode, then s.eabService.Validate
-      }
-      return nil
-  }
-  ```
-
-  With `s.eabService == nil` the EAB pair is required to be *present*
-  (`validateIdentityFields` rejects empty `eab_key_id` / `eab_hmac`) but is
-  never checked. Deployments that rely on EAB to gate pre-enrollment must
-  confirm the service is wired.
+- **The credential is bound to the device's profile.**
+  `configdelivery.verifyEABBinding` refuses a valid credential whose `ProfileID`
+  is not the resolved profile's, or whose `TenantID` differs from the tenant the
+  profile names (`ErrEABProfileMismatch`).
 
 ## 5. Configuration
 
@@ -294,12 +292,12 @@ indirectly:
 | Input | Source | Effect |
 |---|---|---|
 | Backing service | `App.ServiceRegistry().EABService()` — non-nil only when the DAO factory is QuicBaaS-backed | nil ⇒ all RPCs `Unavailable` |
-| Delivery base URL | `configdelivery.ProvisionBaseURL(app.FQDN(), <REST port>)` → `https://<fqdn>:<port>` | empty ⇒ `ToURL` returns `ErrInvalidCredential{Reason: "base URL not configured"}` |
+| Delivery base URL | `configdelivery.ProvisionBaseURL(app.FQDN(), <REST port>)` → `https://<fqdn>:<port>` | empty ⇒ `ToURL` and `ToURLWithPath` return `ErrInvalidCredential{Reason: "base URL not configured"}` |
 | QR size | `DeliveryConfig.QRCodeSize`, or the per-request `size` argument | ≤ 0 ⇒ 256 |
 | Expiry | per-credential `expires_in_seconds` | 0 ⇒ no expiry |
 | HMAC key length | per-credential `hmac_key_length` | 0 ⇒ 32; 1–31 ⇒ `ErrInvalidCredential` |
 
-No environment variables read this feature. Verified 2026-08-18.
+No environment variable configures this feature.
 
 ## 6. Persistence
 
@@ -314,8 +312,11 @@ Entity type `EABCredential`, stored through
   is absent or returns nothing. That fallback is O(n) in credential count on
   every pre-enrollment request; it is correct but it is not free.
 - `FindByProfileID`, `FindByTenantID` and `FindExpired` are **always** full paged
-  scans with an in-memory filter. There is no index on `ProfileID`, `TenantID`
-  or `ExpiresAt`.
+  scans with an in-memory filter in `QuicBaaSDAO`. It does not use the `index`
+  tags that `EABCredential` declares on `ProfileID`, `TenantID`, `ExpiresAt` and
+  `Status`; `QRDBDAO` does.
+- `HMACKey` has no encryption of its own. The storage layer's tenant encryption
+  protects it at rest.
 - `DeleteExpired` deletes one at a time and logs-and-continues on individual
   failures, returning the count actually deleted.
 
@@ -334,11 +335,12 @@ JSON surface.
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/eab/{types,entity,errors,service,dao,delivery}_test.go` | Status round-trip, param validation, lifecycle transitions, constant-time compare, DAO scan fallbacks, QR/URL/file rendering |
+| Unit | `pkg/eab/{types,entity,errors,service,dao,qrdb_dao,delivery,coverage_964}_test.go` | Status round-trip, param validation, lifecycle transitions, constant-time compare, DAO scan fallbacks, QR/URL/file rendering |
 | Service wrapper | `pkg/api/daemon/eab_grpc_service_test.go` | Error→status mapping, nil-service and nil-delivery guards, HMAC-key suppression |
-| MCP | `pkg/api/daemon/mcp_eab_test.go`, `pkg/api/mcp/eab_dispatch_test.go` | Tool dispatch, argument validation, provider-absent behaviour |
+| Tenant rule | `pkg/api/daemon/{eab_tenant_authz,mcp_eab_tenant}_test.go` | A caller stays in its own tenant on gRPC and MCP |
+| MCP | `pkg/api/daemon/{mcp_eab,mcp_eab_parity}_test.go`, `pkg/api/mcp/{eab_dispatch,authz_eab}_test.go` | Tool dispatch, argument validation, scopes, provider-absent behaviour, same answers as gRPC |
 | QUIC | `pkg/api/daemon/quic_eab_test.go` | Sub-opcode dispatch under `0xCF` |
-| REST | `pkg/webservice/v1/rest/eab/router_test.go` | Route registration and ordering |
+| REST | `pkg/webservice/v1/rest/eab/{router,handlers,sdk_roundtrip}_test.go` | Route registration and ordering, handlers, SDK round trip |
 | SDK | `sdk/go/transport/{rest,quic,mcp}/eab_test.go`, `sdk/go/transport/embedded/dispatch_test.go` | Per-transport client parity |
 | Integration | `test/integration/provision/multiprotocol_test.go`, `seeding.go` | End-to-end pre-enrollment with a seeded credential |
 
@@ -346,10 +348,7 @@ Fault-injection seams: the `DAO` interface (substitute a failing store), the
 `EABServicer` / `EABDeliveryServicer` interfaces (substitute nil to exercise the
 `Unavailable` guards).
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide. It is moot here — this
-feature has no CLI verbs ([cli.md](cli.md)).
+This feature has no CLI verbs of its own ([cli.md](cli.md)).
 
 ## 9. Observability
 
@@ -357,10 +356,12 @@ feature has no CLI verbs ([cli.md](cli.md)).
   during `Validate` (`"Failed to update expired credential status"`, with `id`
   and `error`).
 - `QuicBaaSDAO.DeleteExpired` logs a `Warn` per failed delete.
+- `EABGRPCService` logs `eab credential revoked` with `credential_id` and
+  `revoker_id` for every revocation over gRPC, REST, QUIC, Unix or embedded, and
+  an error line when create, QR code or enrollment URL fails.
 - The daemon logs `"EAB gRPC service registered"` with
   `service=platform.v1.EABService` at startup.
-- There are **no metrics** for issuance, validation success or validation
-  failure. A brute-force attempt against KeyIDs is not currently visible.
+- There are no EAB-specific metrics.
 - **Never log `Credential.HMACKey`, `ExportedCredential.HMACKey`, the `hmac`
   query parameter, or QR-code bytes.** They are the credential.
 

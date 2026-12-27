@@ -1,11 +1,8 @@
 # Component Health — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl health` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl health` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
-
-Read out of `pkg/cli/commands/health.go` and `pkg/cli/commands/root.go` on
-2026-08-18.
 
 ---
 
@@ -16,7 +13,7 @@ platformctl health    Show platform health status
 ```
 
 **One verb, no subcommands, no positional arguments.** It is registered directly
-on the `platformctl` root (`root.go:163`), not under a command group.
+on the `platformctl` root (`rootCmd`), not under a command group.
 
 ## 2. Flags
 
@@ -29,14 +26,13 @@ component that is not healthy** — its name, its status, and its message. The
 full per-component table, healthy components included, needs `--detailed`.
 
 The component list is fetched either way: `--detailed` is passed through to the
-RPC as `GetHealthRequest.Detailed`, which the server ignores, and it gates the
-table rendering client-side.
+RPC as `GetHealthRequest.Detailed`, which the server ignores, and it decides on
+the client whether the table is printed.
 
-The unhealthy lines exist because a bare "Overall Health: DEGRADED" names
-nothing, so finding the cause took a second command that an operator had to
-know to run. A fleet ran time-unsynced from enrolment that way (#509): the
-`ntp` component was reporting `time-unsynced` the whole time, one flag away
-from being read.
+**The component lines and the table need the embedded, Unix or gRPC
+transport.** Over REST, QUIC and MCP the command calls the open probe, which
+answers the overall status alone, so `--detailed` prints no table there
+([api.md](api.md) §4).
 
 ### Global flags
 
@@ -55,8 +51,9 @@ from being read.
 | `--no-color` | | `false` | `NO_COLOR` | Disable coloured output |
 
 **Which verbs work without a server.** `health` is a client verb: it needs a
-reachable `platformd`. `--transport embedded` runs the services in-process and
-is the only way to use it with no daemon listening.
+reachable `platformd`. `--transport embedded` starts `platformd` inside the
+`platformctl` process and is the only way to use it with no daemon listening
+([`docs/daemon/cli.md`](../daemon/cli.md)).
 
 ## 3. Output
 
@@ -65,7 +62,7 @@ gRPC `PlatformDaemon.GetHealth` RPC — and renders by `--output`:
 
 | `--output` | Rendering |
 |---|---|
-| `json`, `yaml` | The whole `daemonsvc.HealthInfo` document, components included regardless of `--detailed` |
+| `json`, `yaml` | The whole `daemonsvc.HealthInfo` document, with every component the transport returned regardless of `--detailed` |
 | `table` | Coloured overall line, then one line per non-healthy component; with `--detailed`, the full `Component / Status / Message` table instead |
 | anything else | `cli.ErrInvalidOutputFormat` |
 
@@ -94,8 +91,7 @@ columns are not a stable interface.
 **The table shows three columns — `Component`, `Status`, `Message`.**
 `ComponentHealth.Details`, the field that carries the actually diagnostic
 content (stratum, certificate expiry, listen address, connection counts), is
-**not rendered in table form at all**, and `HealthInfo` as returned by the gRPC
-projection does not carry it either. No other transport carries it today
+**not shown in any output format**: no transport carries it
 ([api.md](api.md) §5).
 
 ## 4. Exit codes
@@ -109,7 +105,7 @@ against `$?`.
 ## 5. Examples
 
 ```bash
-# Overall verdict only
+# Overall verdict, plus each component that is not healthy
 platformctl health
 
 # Overall verdict plus the per-component table
@@ -119,7 +115,7 @@ platformctl health --detailed
 platformctl --transport unix --output json health
 
 # Against a remote daemon
-platformctl --server platform.example.com:<grpc-port> --output json health
+platformctl --server platform.example.com:10443 --output json health
 
 # No daemon running: run the services in-process
 platformctl --transport embedded health --detailed
@@ -136,12 +132,4 @@ test "$(platformctl --output json health | jq -r .status)" = "HEALTHY"
 | `ComponentHealth.Details` | No transport carries it — [api.md](api.md) §5 |
 | Liveness / readiness probes | REST `GET /health/live` / `/health/ready`, gRPC `PlatformDaemon/Liveness` / `Readiness`, QUIC `OpLiveness` / `OpReadiness`, MCP `platform_liveness` / `platform_readiness` |
 | Registering or removing a checker | Embedded Go only (`Daemon.RegisterHealthChecker`) |
-| Listing registered checker names | Embedded Go only (`Registry.List`) |
-
-## 7. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so that
-requirement is unmet — repo-wide, not only for health. It is recorded here
-rather than quietly marked satisfied.
+| Listing registered checker names | No verb of its own; `platformctl health --detailed` names every component. Embedded Go: `Registry.List` |

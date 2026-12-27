@@ -1,6 +1,6 @@
 # Barrier — Operator Guide
 
-> **Status: NORMATIVE** · Scope: operating the platform barrier and finding the per-tenant barrier · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: operating the platform barrier and finding the per-tenant barrier · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · user (this file).
@@ -19,7 +19,8 @@ The model is described in [architecture.md](architecture.md).
 
 - Add a `barrier:` section to the daemon configuration. **Without it, `platformd`
   does not wait for the barrier at all.**
-- Choose `barrier.seal_strategy`. The default is `software`, a passphrase. For
+- Choose `barrier.seal_strategy`. The default is `software`: one secret,
+  the user PIN you give at `/init`. For
   M-of-N officer shares, set `shamir` with `shamir_threshold` and `shamir_shares`.
   [engineering.md §3](engineering.md#3-configuration) lists every key.
 - There is no automatic unseal. Plan to unseal by hand whenever the barrier is sealed.
@@ -59,8 +60,9 @@ Officers who will hold the shares, each with a CSR for their own key:
 `platformctl init --officer alice=alice.csr ...` builds this for you. The full
 request is in [api.md §2](api.md#2-the-barrier-gate).
 
-**Keep the user PIN.** The gate uses it as the barrier secret, so it is what
-you unseal with later.
+**Keep the user PIN.** Unless the strategy is `shamir`, the gate uses it as the
+barrier secret, so it is what you unseal with later. With `shamir`, only a quorum
+of officer shares unseals the barrier.
 
 When the barrier reports `unsealed`, the gate closes and the normal transports
 start. `/init` works once: while the gate is open on an initialized node, it answers `409`.
@@ -94,10 +96,12 @@ neither field answers `400`.
 While shares are still arriving, `/healthz` and the `/unseal` response report
 `unsealing`.
 
-The quicbaas daemon can also be unsealed directly with
+If `quicbaas.transport` connects `platformd` to a separate quicbaasd, you can
+unseal that daemon directly with
 `platformctl barrier unseal --passphrase <pp>` or
 `platformctl barrier unseal-shares --shares-file <shares-file>`.
-`platformd` notices within about a second and releases the gate.
+`platformd` notices within about a second and releases the gate. With the
+default `embedded` transport the store runs inside `platformd`, so use the gate.
 
 ## Checking status on a running node
 
@@ -106,8 +110,7 @@ platformctl barrier status
 ```
 
 This asks quicbaasd. To ask `platformd`, call `BarrierService.GetStatus`
-through the platform SDK (`sdk/go/services/barrier`); platformctl has no verb
-for it.
+through the platform Go SDK; platformctl has no verb for it.
 
 ## Sealing
 
@@ -119,15 +122,21 @@ platformctl barrier seal -y       # no prompt
 Every data-plane read and write fails until the next unseal. Sealing takes no
 PIN; `--so-pin` is rejected.
 
+Sealing a running node does not reopen the gate. Unseal it with
+`platformctl barrier unseal` or `unseal-shares` on a separate quicbaasd, or with
+`BarrierService.Unseal` on `platformd`.
+
 ## Rekeying
 
+Rekeying works only on a Shamir barrier, and only while it is unsealed. Give both
+`--threshold` and `--total`, even to keep the current numbers:
+
 ```sh
-platformctl barrier rekey --so-pin <so-pin>                          # keep the layout
-platformctl barrier rekey --so-pin <so-pin> --threshold 3 --total 7  # new M-of-N
+platformctl barrier rekey --so-pin <so-pin> --threshold 3 --total 5
 ```
 
-New shares are sealed to the enrolled Security
-Officers. Nothing is printed; each officer claims a share with
+Every earlier share stops working, claimed or not. New shares are sealed to the
+enrolled Security Officers. Nothing is printed; each officer claims a share with
 `platformctl ceremony claim-share begin` and `complete`, described in
 [`docs/bootstrap/`](../bootstrap/).
 
@@ -141,7 +150,7 @@ upstream recovery share claim; platformctl has no verb for it:
 platformctl barrier recovery generate --threshold 3 --total 5 --so-pin <so-pin>
 ```
 
-Recover with a quorum of recovery shares:
+Unseal a sealed barrier with a quorum of recovery shares:
 
 ```sh
 platformctl barrier recovery recover --share <s1> --share <s2> --share <s3>
@@ -161,6 +170,7 @@ does not change that. If quicbaasd is not at `/run/quicbaas.sock`, set
 | Symptom | Cause |
 |---|---|
 | `platformd` never stops at the gate | No `barrier:` section in the configuration |
+| `/init` answers `500` for the configured strategy | `barrier.seal_strategy` is `none`; choose another |
 | `/unseal` answers `409` with state `uninitialized` | Run `/init` first |
 | `platformctl barrier ...` fails with `ErrQuicBaaSNotConfigured` | No quicbaasd address; see above |
 | `platformctl barrier init` rejects `--so-pin` | The strategy is `none`, or `--user-pin` is missing; see [cli.md §4](cli.md#4-validation) |

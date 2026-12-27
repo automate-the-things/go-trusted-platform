@@ -285,7 +285,7 @@ func (m *mockPXEService) Status() *pxe.ServiceStatus {
 		Running:          m.running,
 		DeviceCount:      len(m.devices),
 		StartTime:        time.Now().Add(-time.Hour),
-		IPXEServerAddr:   "192.168.1.1:69",
+		IPXEServerAddr:   "192.0.2.1:69",
 		QuarantineVLAN:   100,
 		ProvisioningVLAN: 200,
 	}
@@ -2483,7 +2483,7 @@ func TestPXEGRPCService_StatusToProto(t *testing.T) {
 			Running:          true,
 			DeviceCount:      5,
 			StartTime:        now,
-			IPXEServerAddr:   "192.168.1.1:69",
+			IPXEServerAddr:   "192.0.2.1:69",
 			QuarantineVLAN:   100,
 			ProvisioningVLAN: 200,
 		}
@@ -2493,7 +2493,7 @@ func TestPXEGRPCService_StatusToProto(t *testing.T) {
 		require.NotNil(t, result)
 		assert.True(t, result.GetRunning())
 		assert.Equal(t, int32(5), result.GetDeviceCount())
-		assert.Equal(t, "192.168.1.1:69", result.GetIpxeServerAddr())
+		assert.Equal(t, "192.0.2.1:69", result.GetIpxeServerAddr())
 		assert.Equal(t, uint32(100), result.GetQuarantineVlan())
 		assert.Equal(t, uint32(200), result.GetProvisioningVlan())
 	})

@@ -1627,23 +1627,23 @@ func TestHandleCreateProfile(t *testing.T) {
 			Networks: map[string]*NetworkPhaseConfigRequest{
 				"provisioning": {
 					VLAN:       100,
-					StaticIP:   "192.168.1.10",
-					Gateway:    "192.168.1.1",
+					StaticIP:   "198.51.100.10",
+					Gateway:    "198.51.100.1",
 					DNS:        []string{"8.8.8.8", "8.8.4.4"},
 					AuthMethod: "cert",
 				},
 				"control-plane": {
 					VLAN:       200,
-					StaticIP:   "10.0.0.10",
-					Gateway:    "10.0.0.1",
-					DNS:        []string{"10.0.0.2"},
+					StaticIP:   "192.0.2.10",
+					Gateway:    "192.0.2.1",
+					DNS:        []string{"192.0.2.2"},
 					AuthMethod: "mTLS",
 				},
 				"quarantine": {
 					VLAN:       999,
-					StaticIP:   "172.16.0.10",
-					Gateway:    "172.16.0.1",
-					DNS:        []string{"172.16.0.2"},
+					StaticIP:   "203.0.113.10",
+					Gateway:    "203.0.113.1",
+					DNS:        []string{"203.0.113.2"},
 					AuthMethod: "none",
 				},
 			},
@@ -1796,7 +1796,7 @@ func TestHandleListProfiles(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultEnrollmentNetwork: {
 					VLAN:     100,
-					StaticIP: "192.168.1.10",
+					StaticIP: "198.51.100.10",
 				},
 			},
 			MatchRules: &entities.ProfileMatchRules{
@@ -1979,15 +1979,15 @@ func TestHandleUpdateProfile(t *testing.T) {
 			Networks: map[string]*NetworkPhaseConfigRequest{
 				"provisioning": {
 					VLAN:     100,
-					StaticIP: "192.168.1.10",
+					StaticIP: "198.51.100.10",
 				},
 				"control-plane": {
 					VLAN:     200,
-					StaticIP: "10.0.0.10",
+					StaticIP: "192.0.2.10",
 				},
 				"quarantine": {
 					VLAN:     999,
-					StaticIP: "172.16.0.10",
+					StaticIP: "203.0.113.10",
 				},
 			},
 			MatchRules: &ProfileMatchRulesRequest{
@@ -2519,8 +2519,8 @@ func TestNetworkConfigConversion(t *testing.T) {
 
 		req := &NetworkPhaseConfigRequest{
 			VLAN:       100,
-			StaticIP:   "192.168.1.10",
-			Gateway:    "192.168.1.1",
+			StaticIP:   "198.51.100.10",
+			Gateway:    "198.51.100.1",
 			DNS:        []string{"8.8.8.8"},
 			AuthMethod: "cert",
 		}
@@ -2528,8 +2528,8 @@ func TestNetworkConfigConversion(t *testing.T) {
 		result := h.networkRequestToEntity(req)
 		require.NotNil(t, result)
 		assert.Equal(t, uint16(100), result.VLAN)
-		assert.Equal(t, "192.168.1.10", result.StaticIP)
-		assert.Equal(t, "192.168.1.1", result.Gateway)
+		assert.Equal(t, "198.51.100.10", result.StaticIP)
+		assert.Equal(t, "198.51.100.1", result.Gateway)
 		assert.Equal(t, []string{"8.8.8.8"}, result.DNS)
 		assert.Equal(t, entities.AuthMethod("cert"), result.AuthMethod)
 	})
@@ -2550,18 +2550,18 @@ func TestNetworkConfigConversion(t *testing.T) {
 
 		entity := &entities.NetworkPhaseConfig{
 			VLAN:       200,
-			StaticIP:   "10.0.0.10",
-			Gateway:    "10.0.0.1",
-			DNS:        []string{"10.0.0.2"},
+			StaticIP:   "192.0.2.10",
+			Gateway:    "192.0.2.1",
+			DNS:        []string{"192.0.2.2"},
 			AuthMethod: "mTLS",
 		}
 
 		result := h.networkEntityToResponse(entity)
 		require.NotNil(t, result)
 		assert.Equal(t, uint16(200), result.VLAN)
-		assert.Equal(t, "10.0.0.10", result.StaticIP)
-		assert.Equal(t, "10.0.0.1", result.Gateway)
-		assert.Equal(t, []string{"10.0.0.2"}, result.DNS)
+		assert.Equal(t, "192.0.2.10", result.StaticIP)
+		assert.Equal(t, "192.0.2.1", result.Gateway)
+		assert.Equal(t, []string{"192.0.2.2"}, result.DNS)
 		assert.Equal(t, "mTLS", result.AuthMethod)
 	})
 }

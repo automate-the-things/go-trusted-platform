@@ -124,6 +124,26 @@ func (d *QRDBGenericDAO[E]) classifyGetError(ctx context.Context, id uint64, sto
 	return fmt.Errorf("qrdb generic dao %q: entity %d changed during read", d.entityType, id)
 }
 
+// exact re-reads entities an index query answered, through Get, so that
+// they decode with datastore.DecodeEntity: the SDK's decoder reads numbers in
+// any-typed fields as float64 and rounds integers above 2^53. An entity
+// deleted since the query is dropped.
+func (d *QRDBGenericDAO[E]) exact(ctx context.Context, found []E) ([]E, error) {
+	out := make([]E, 0, len(found))
+	for _, entity := range found {
+		got, err := d.Get(ctx, entity.EntityID())
+		if err != nil {
+			var missing ErrNotFound
+			if errors.As(err, &missing) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, got)
+	}
+	return out, nil
+}
+
 // Delete removes an entity; deleting a missing entity is not an error.
 func (d *QRDBGenericDAO[E]) Delete(ctx context.Context, entity E) error {
 	return d.dao.Delete(ctx, entity)

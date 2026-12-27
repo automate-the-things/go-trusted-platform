@@ -1151,6 +1151,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		return ErrServeStartup{Phase: "ACME configuration", Cause: err}
 	}
 
+	// The Shutdown RPC follows the serve loop's policy, as the REST route
+	// does: refuse what the loop cannot honour, signal the loop otherwise.
+	setServeShutdownPolicy(platformDaemon.Service(), sigChan)
 	if err := platformDaemon.Start(ctx); err != nil {
 		logger.Error(err, "Failed to start platform daemon")
 		cmd.PrintErrln(fmt.Sprintf("Failed to start platform daemon: %v", err))
@@ -1171,6 +1174,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	})
 
 	var wg sync.WaitGroup
+	var webServers []webServer // drained after the stop signal
 	for _, wsConfig := range App.WebServices {
 		wg.Add(1)
 
@@ -1606,6 +1610,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			wsConfig,
 			restHandlerRegistry,
 			wsKeyAttrs)
+		webServers = append(webServers, webserver)
 
 		// Let certificate renewal put a new certificate into service on this
 		// listener. Without it the sweep issues certificates the endpoint never
@@ -1660,6 +1665,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 
 	logger.Info("Shutdown signal received")
 	cmd.Println("\nShutting down...")
+
+	// The web handlers use the switches and the daemon, so drain them first.
+	drainWebServers(webServers)
 
 	if noiseServer != nil {
 		if stopErr := noiseServer.Stop(ctx); stopErr != nil {
@@ -1925,6 +1933,9 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 		"mcp", listeners.MCP.Address(),
 	)
 
+	// The Shutdown RPC follows the serve loop's policy, as the REST route
+	// does: refuse what the loop cannot honour, signal the loop otherwise.
+	setServeShutdownPolicy(d.Service(), sigChan)
 	if err := d.Start(ctx); err != nil {
 		logger.Error(err, "Failed to start daemon")
 		cmd.PrintErrln(fmt.Sprintf("Failed to start daemon: %v", err))
