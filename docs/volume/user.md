@@ -41,7 +41,9 @@ The settings, the errors and the rest of the NBD configuration are in
   from a storage class.
 - **Live migration on volumes.** Live migration needs the shared-storage
   declaration described in [compute/user.md](../compute/user.md#migrating-a-vm).
-- **NFS root.**
+- **A state volume for a diskless node.** A node with `boot_model: diskless`
+  keeps nothing but its TPM's keys over a restart. There is no NFS root, and
+  none is planned.
 
 There is no `platformctl` verb for volumes. The plan for the rest is
 [docs/plans/92.md](../plans/92.md).
