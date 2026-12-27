@@ -79,8 +79,8 @@ var (
 	// constants.
 	ErrUnknownCarrier = errors.New("ipsec: unknown tunnel carrier")
 	// ErrInvalidEndpoints is returned when a tunnel's two endpoints are not
-	// two different unicast addresses of one family.
-	ErrInvalidEndpoints = errors.New("ipsec: tunnel endpoints are not two unicast addresses of one family")
+	// two different unicast addresses of the family its carrier runs over.
+	ErrInvalidEndpoints = errors.New("ipsec: tunnel endpoints are not two unicast addresses of the carrier's family")
 	// ErrTunnelNotProtected is returned when Session names a tunnel that
 	// Protect did not take, or that Release gave up.
 	ErrTunnelNotProtected = errors.New("ipsec: tunnel is not protected")
