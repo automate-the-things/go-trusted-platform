@@ -1,3 +1,16 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package provider
 
 import (
@@ -20,11 +33,11 @@ func reachable(transport string) Target {
 }
 
 // check returns a check with the given name and function.
-func check(name string, run func(context.Context, *Node) error) Check {
+func check(name string, run func(context.Context, *Node) (string, error)) Check {
 	return Check{Name: name, Description: name + " holds", Run: run}
 }
 
-func passes(context.Context, *Node) error { return nil }
+func passes(context.Context, *Node) (string, error) { return "", nil }
 
 // newSuite returns a suite of the given checks and fails the test when one of
 // them is refused.
@@ -56,9 +69,9 @@ func TestSuite_AddedCheckRuns(t *testing.T) {
 	suite := newSuite(t, check("first", passes))
 
 	var ran []string
-	err := suite.Add(check("added", func(_ context.Context, node *Node) error {
+	err := suite.Add(check("added", func(_ context.Context, node *Node) (string, error) {
 		ran = append(ran, node.Transport)
-		return nil
+		return "", nil
 	}))
 	if err != nil {
 		t.Fatalf("Add: %v", err)
@@ -79,8 +92,8 @@ func TestSuite_AddedCheckRuns(t *testing.T) {
 
 func TestSuite_FailedCheckNamesItsReason(t *testing.T) {
 	report := newSuite(t,
-		check("broken", func(context.Context, *Node) error {
-			return errors.New("the disk is full")
+		check("broken", func(context.Context, *Node) (string, error) {
+			return "", errors.New("the disk is full")
 		}),
 		check("after", passes),
 	).Run(context.Background(), reachable("grpc"))
@@ -102,9 +115,9 @@ func TestSuite_FailedCheckNamesItsReason(t *testing.T) {
 
 func TestSuite_UnreachableNodeIsAFailure(t *testing.T) {
 	ran := false
-	report := newSuite(t, check("asks", func(context.Context, *Node) error {
+	report := newSuite(t, check("asks", func(context.Context, *Node) (string, error) {
 		ran = true
-		return nil
+		return "", nil
 	})).Run(context.Background(), Target{
 		Transport: "quic",
 		Open: func(context.Context) (*Node, error) {
@@ -132,8 +145,8 @@ func TestSuite_UnreachableNodeIsAFailure(t *testing.T) {
 }
 
 func TestSuite_SkippedCheckIsNotAPass(t *testing.T) {
-	skips := check("skips", func(context.Context, *Node) error {
-		return Skip("the node has no such hardware")
+	skips := check("skips", func(context.Context, *Node) (string, error) {
+		return "", Skip("the node has no such hardware")
 	})
 
 	alone := newSuite(t, skips).Run(context.Background(), reachable("grpc"))
@@ -166,7 +179,7 @@ func TestSuite_ReportWithNoCheckIsNotAPass(t *testing.T) {
 
 func TestSuite_PanicIsAFailedCheck(t *testing.T) {
 	report := newSuite(t,
-		check("panics", func(context.Context, *Node) error { panic("no such index") }),
+		check("panics", func(context.Context, *Node) (string, error) { panic("no such index") }),
 		check("after", passes),
 	).Run(context.Background(), reachable("grpc"))
 
@@ -185,9 +198,9 @@ func TestSuite_CheckPastItsTimeIsAFailedCheck(t *testing.T) {
 
 	suite := newSuite(t,
 		// This one does not look at its context, so the suite has to leave it.
-		check("hangs", func(context.Context, *Node) error {
+		check("hangs", func(context.Context, *Node) (string, error) {
 			<-release
-			return nil
+			return "", nil
 		}),
 		check("after", passes),
 	)
@@ -220,8 +233,8 @@ func TestSuite_AddRefusesWhatCannotBeReported(t *testing.T) {
 }
 
 func TestReport_JSONFieldNames(t *testing.T) {
-	report := newSuite(t, check("broken", func(context.Context, *Node) error {
-		return errors.New("why")
+	report := newSuite(t, check("broken", func(context.Context, *Node) (string, error) {
+		return "", errors.New("why")
 	})).Run(context.Background(), reachable("grpc"))
 
 	got, err := json.Marshal(report)

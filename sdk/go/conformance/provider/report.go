@@ -1,3 +1,16 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package provider
 
 import "errors"
@@ -23,8 +36,8 @@ type Result struct {
 	Transport   string `json:"transport"`
 	Status      Status `json:"status"`
 
-	// Reason says why the check failed or was skipped. It is empty for a
-	// check that passed.
+	// Reason says why the check failed or was skipped. For a check that passed
+	// it says what the node answered, when that needs a word, and may be empty.
 	Reason string `json:"reason"`
 }
 
@@ -50,12 +63,12 @@ func newReport() *Report {
 }
 
 // add records what a check returned on a transport.
-func (r *Report) add(c Check, transport string, err error) {
+func (r *Report) add(c Check, transport, note string, err error) {
 	result := Result{Check: c.Name, Description: c.Description, Transport: transport}
 	var skip *skipError
 	switch {
 	case err == nil:
-		result.Status = StatusPassed
+		result.Status, result.Reason = StatusPassed, note
 		r.PassedChecks++
 	case errors.As(err, &skip):
 		result.Status, result.Reason = StatusSkipped, err.Error()

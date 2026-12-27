@@ -35,6 +35,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -2009,7 +2010,7 @@ func translateErrorToGRPC(err error) error {
 		if !ok {
 			code = codes.Unknown
 		}
-		return status.Error(code, restErrorMessage(e.Body))
+		return withErrorReason(status.New(code, restErrorMessage(e.Body)), e.Body)
 
 	case ErrClientClosed:
 		return status.Error(codes.Unavailable, e.Error())
@@ -2040,6 +2041,32 @@ func restErrorMessage(body string) string {
 		return body
 	}
 	return payload.Error
+}
+
+// errorInfoDomain is the domain of the reasons platformd sends.
+const errorInfoDomain = "go-trusted-platform"
+
+// withErrorReason returns the error of st with the reason and the service that
+// a REST error body names, as the google.rpc.ErrorInfo the same answer carries
+// over gRPC. So a caller tells a service that is not configured from one that
+// is down on both, without reading the message.
+func withErrorReason(st *status.Status, body string) error {
+	var payload struct {
+		Reason  string `json:"reason"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Reason == "" {
+		return st.Err()
+	}
+	info := &errdetails.ErrorInfo{Reason: payload.Reason, Domain: errorInfoDomain}
+	if payload.Service != "" {
+		info.Metadata = map[string]string{"service": payload.Service}
+	}
+	detailed, err := st.WithDetails(info)
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
 }
 
 // Ensure Adapter implements transport.Adapter interface.
