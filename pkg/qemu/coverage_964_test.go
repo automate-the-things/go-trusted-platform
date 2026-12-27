@@ -381,11 +381,20 @@ func TestSnapshotManager964_HumanMonitorErrors(t *testing.T) {
 			require.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
 			assert.Equal(t, "s1", target.Name)
 		}},
+		{"restore of a snapshot QEMU says does not exist", `{"return":"Error: Snapshot 's1' does not exist in one or more devices\r\n"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			require.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
+			assert.Equal(t, "s1", target.Name)
+		}},
 		{"restore reports failure", `{"return":"Error: cannot load"}`, func(t *testing.T, sm *SnapshotManager) {
 			var target ErrSnapshotRestoreFailed
 			assert.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
 		}},
 		{"delete of missing snapshot", `{"return":"Snapshot 's1' not found"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
+		}},
+		{"delete of a snapshot QEMU says does not exist", `{"return":"Error: Snapshot 's1' does not exist in one or more devices\r\n"}`, func(t *testing.T, sm *SnapshotManager) {
 			var target ErrSnapshotNotFound
 			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
 		}},

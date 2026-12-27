@@ -38,7 +38,7 @@ go-trusted-platform builds seven binaries, one per directory under `cmd/`:
 * [YubiHSM](https://www.yubico.com/products/hardware-security-module/)
 * Other PKCS #11 HSM
 
-    For FIPS compliance, a FIPS certified token is required.
+    A FIPS deployment needs a token that has its own FIPS 140 validation.
 
 ### Makefile
 

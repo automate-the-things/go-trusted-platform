@@ -119,11 +119,11 @@ type Server struct {
 	shutdown chan struct{}
 	wg       sync.WaitGroup
 
-	// stdin lines, read by one goroutine that outlives Stop: a blocked read
-	// of stdin cannot be interrupted, and a second reader would take lines
-	// from the first.
-	stdinOnce  sync.Once
-	stdinLines chan []byte
+	// Lines of each stdio input, read by one goroutine per reader that
+	// outlives Stop: a blocked read of stdin cannot be interrupted, and a
+	// second goroutine on the same reader would take lines from the first.
+	inputMu    sync.Mutex
+	inputLines map[io.Reader]chan []byte
 
 	// HTTP server for HTTP transport, and the listener it serves TLS on
 	httpServer   *http.Server
@@ -262,37 +262,46 @@ func (s *Server) startStdioTransport() error {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.handleStdioRequests()
+		s.handleStdioRequests(os.Stdin, os.Stdout)
 	}()
 
 	return nil
 }
 
-// readStdin returns the lines of stdin. The channel closes at the end of the
-// input. The first call starts the reader; a line read while the server is
-// stopped waits for the next Start.
-func (s *Server) readStdin() <-chan []byte {
-	s.stdinOnce.Do(func() {
-		lines := make(chan []byte)
-		s.stdinLines = lines
-		scanner := bufio.NewScanner(os.Stdin)
-		go func() {
-			defer close(lines)
-			for scanner.Scan() {
-				lines <- bytes.Clone(scanner.Bytes())
-			}
-			if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
-				s.logger.Errorf("Error reading from stdin: %v", err)
-			}
-		}()
-	})
-	return s.stdinLines
+// readLines returns the lines of in. The channel closes at the end of the
+// input. The first call for a reader starts its goroutine; a line read while
+// the server is stopped waits for the next call with the same reader.
+func (s *Server) readLines(in io.Reader) <-chan []byte {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+
+	if lines, ok := s.inputLines[in]; ok {
+		return lines
+	}
+	lines := make(chan []byte)
+	if s.inputLines == nil {
+		s.inputLines = make(map[io.Reader]chan []byte)
+	}
+	s.inputLines[in] = lines
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(in)
+		for scanner.Scan() {
+			lines <- bytes.Clone(scanner.Bytes())
+		}
+		if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
+			s.logger.Errorf("Error reading from stdin: %v", err)
+		}
+	}()
+	return lines
 }
 
-// handleStdioRequests handles JSON-RPC requests from stdin and writes responses to stdout.
-func (s *Server) handleStdioRequests() {
-	lines := s.readStdin()
-	encoder := json.NewEncoder(os.Stdout)
+// handleStdioRequests handles JSON-RPC requests from in, one a line, and
+// writes responses to out. It returns at the end of in, or when the server
+// stops, also while in is idle.
+func (s *Server) handleStdioRequests(in io.Reader, out io.Writer) {
+	lines := s.readLines(in)
+	encoder := json.NewEncoder(out)
 
 	for {
 		select {
@@ -307,8 +316,8 @@ func (s *Server) handleStdioRequests() {
 			}
 
 			// Parse JSON-RPC request
-			var req mcpwire.JSONRPCRequest
-			if err := json.Unmarshal(line, &req); err != nil {
+			req, err := decodeRequestLine(line)
+			if err != nil {
 				resp := s.makeErrorResponse(nil, mcpwire.ParseError, "Parse error", err.Error())
 				if err := encoder.Encode(resp); err != nil {
 					s.logger.Errorf("Failed to write error response: %v", err)
@@ -318,8 +327,8 @@ func (s *Server) handleStdioRequests() {
 
 			// stdio has no request to end with its client, so each call
 			// runs for RequestTimeout or its tool's reply window.
-			ctx, cancel := s.stdioContext(&req)
-			resp := s.handleRequest(ctx, &req)
+			ctx, cancel := s.stdioContext(req)
+			resp := s.handleRequest(ctx, req)
 			cancel()
 
 			// Write response
@@ -431,8 +440,8 @@ func (s *Server) handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse JSON-RPC request
-	var req mcpwire.JSONRPCRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeRequest(json.NewDecoder(r.Body))
+	if err != nil {
 		resp := s.makeErrorResponse(nil, mcpwire.ParseError, "Parse error", err.Error())
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
@@ -446,7 +455,7 @@ func (s *Server) handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	ctx := channelbind.WithConnectionTLS(ContextWithToken(r.Context(), token), channelbind.TransportMCP, r.TLS)
 
 	// Handle request
-	resp := s.handleRequest(ctx, &req)
+	resp := s.handleRequest(ctx, req)
 
 	// The server's write timeout bounds writing the reply, not the call: a
 	// graceful VM stop waits up to the guest's power-down window, as long as

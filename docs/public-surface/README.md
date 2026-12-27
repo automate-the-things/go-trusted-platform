@@ -12,7 +12,7 @@ A public surface is anything a party outside one platform release depends on: a 
 - **Until the version 1 release-candidate freeze** (`frozen: false`), any surface may change with no compatibility or migration code. Each change is still visible: its guard fails until the golden file or fixture is updated in the same change, and the diff of that file is what the reviewer reads.
 - **From the freeze** (`frozen: true`, set with the version 1 release candidate), within a major version:
   - no surface is removed and none changes incompatibly; change is additive only;
-  - a deprecated name stays for a deprecation period, and the release notes of the release that deprecates it state that period;
+  - a deprecated name keeps working until the next major version and through at least two minor releases after the one that deprecates it, and the release notes name its replacement;
   - an upgrade from the previous release is tested in CI;
   - a guard on a `stable` surface fails the build on an incompatible change even when its golden file was updated, because it also compares with the golden file of the last release.
 

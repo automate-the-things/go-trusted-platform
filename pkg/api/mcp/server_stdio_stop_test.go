@@ -15,7 +15,10 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -95,6 +98,41 @@ func TestServer_StdioStopsAndRestarts(t *testing.T) {
 		t.Fatal("the restarted server did not answer")
 	}
 	stopWithin(t, server)
+}
+
+// Each input has its own lines: a call with another reader answers that
+// reader's request, and a request the first reader holds waits for the next
+// call with the first reader.
+func TestServer_StdioInputsStayApart(t *testing.T) {
+	config := DefaultConfig()
+	config.Transport = "stdio"
+	server := NewServer(newMockServiceProvider(), config, newTestLogger())
+	request := func(id int) string {
+		return fmt.Sprintf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"tools/list\"}\n", id)
+	}
+
+	first, client := io.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	server.readLines(first)
+	// The write returns once the first reader's goroutine has the line.
+	if _, err := client.Write([]byte(request(1))); err != nil {
+		t.Fatalf("write the first request: %v", err)
+	}
+
+	var out bytes.Buffer
+	server.handleStdioRequests(strings.NewReader(request(2)), &out)
+	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "\"id\":2") {
+		t.Fatalf("second reader's answer = %q, want only the reply to request 2", got)
+	}
+
+	if err := client.Close(); err != nil {
+		t.Fatalf("close the first input: %v", err)
+	}
+	out.Reset()
+	server.handleStdioRequests(first, &out)
+	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "\"id\":1") {
+		t.Fatalf("first reader's answer = %q, want only the reply to request 1", got)
+	}
 }
 
 // Stop before Start, and a second Stop, answer an error and leave the server

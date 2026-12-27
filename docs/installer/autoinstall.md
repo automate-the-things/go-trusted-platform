@@ -27,8 +27,11 @@ In order of execution:
 1. Resolve device config (priority chain — §2)
 2. Resolve hostname (priority chain — §3)
 3. Pick the target: `/dev/nbd0` on a `diskless-nbd` node
-   (`nbd_install_target`; no local disk is scanned), otherwise the first
-   non-removable, writable disk of at least 8 GB
+   (`nbd_install_target`; no local disk is scanned), otherwise the
+   `disk.device` of the resolved config, and only when that is empty the
+   first non-removable, writable disk of at least 8 GB.
+   `platformctl install configured-disk` reads the config, with the loader
+   `install system` uses
 4. Run `platformctl install system`, which:
    - partitions the target disk (GPT, EFI + LUKS-wrapped root);
    - formats the filesystems (FAT32 EFI, ext4 root on LVM inside LUKS);
@@ -217,7 +220,9 @@ First boot kills keyslot 0.
 | Stage | Failure | Autoinstall behavior |
 |-------|---------|----------------------|
 | Config resolve | No source has a config | Logs "No installer configuration found, using defaults" and installs with the built-in defaults |
-| Target | No local disk qualifies (not a `diskless-nbd` node) | `error`: stops before the installer runs |
+| Target | The resolved config cannot be read or is not a valid configuration | `error`: stops before the installer runs; no disk is scanned |
+| Target | The configured `disk.device` is not a block device | `error`: stops before the installer runs; no other disk is chosen |
+| Target | `disk.device` is empty and no local disk qualifies (not a `diskless-nbd` node) | `error`: stops before the installer runs |
 | Target | `diskless-nbd` node that did not enrol | The installer refuses with `ErrorTypeEnrollment` before the TPM or the export is touched; uploads log; **stops in the installer** ([engineering](engineering.md#enrolling-before-the-attach)) |
 | Target | `diskless-nbd` node whose `/dev/nbd0` is not attached to its export | The installer refuses with `ErrorTypeNBDTarget` before the TPM or the export is touched; uploads log; **stops in the installer** ([engineering](engineering.md#attaching-before-the-install)) |
 | Partition | Target disk missing or too small | Aborts; uploads log with the exit code; **stops in the installer** |

@@ -225,7 +225,7 @@ platformctl iso profile validate myconfig.yaml
 |---------|-------------|
 | `dev` | Development workstation with debug enabled and relaxed security |
 | `production` | Production server with balanced security and integrity lockdown |
-| `fips` | FIPS 140-3 compliant with FIPS mode and integrity lockdown |
+| `fips` | FIPS mode and integrity lockdown |
 | `production-hs` | High-security production with FIPS and confidentiality lockdown |
 
 
