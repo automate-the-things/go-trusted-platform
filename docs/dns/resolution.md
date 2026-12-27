@@ -1,6 +1,6 @@
 # DNS Resolution
 
-> **Status: REFERENCE** · Last verified: 2026-12-27
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > How the DNS wire plugin and the resolve API answer queries, as built in
 > `pkg/dns/plugin.go`, `parser.go` and `resolve.go`.
 

@@ -1,6 +1,6 @@
 # DNS Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/dns/` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `pkg/dns/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
