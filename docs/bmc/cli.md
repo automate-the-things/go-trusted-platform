@@ -492,9 +492,9 @@ the error is printed.
 
 ## 13. Exit codes and output
 
-`0` on success, non-zero on failure. `--output json` is the parseable form;
-the `table` renderer is for humans and its columns are not a stable interface.
-The `bmc` verbs have no YAML renderer: `--output yaml` prints the table form.
+`0` on success, non-zero on failure. `--output json` and `--output yaml` are
+the parseable forms, with the same field names; the `table` renderer is for
+humans and its columns are not a stable interface.
 Interactive prompts (password entry, SPKI confirmation) go to **stderr**, so
 `--output json` piped to a parser stays clean.
 
