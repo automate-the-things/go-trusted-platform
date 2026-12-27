@@ -34,8 +34,10 @@ data-driven quirk registry that keeps every vendor name out of the control
 paths.**
 
 - `bmc.Client` (`pkg/bmc/types.go`) is the whole out-of-band control surface:
-  power, boot device, virtual media, sensors, system info, SOL console, UEFI
-  boot-entry clear, close. Both `ipmiClient` and `redfishClient` implement it.
+  power, boot device, virtual media, sensors, system info, hardware identity,
+  TPM EK certificate, SOL console, UEFI boot-entry clear, system event log,
+  close. No supported vendor exposes the EK certificate, so that call returns
+  `ErrEKNotExposed`. Both `ipmiClient` and `redfishClient` implement it.
 - `bmc.Service` (`pkg/bmc/service.go`) is the profile-facing layer: it resolves
   a device profile ID to a `*bmc.Config` through a `ProfileStore`, builds a
   client through a `ClientFactory`, and caches it in a `sync.Map` keyed by
@@ -55,15 +57,15 @@ paths.**
   fallback from the resolved quirk's `CertBackendFallback` chain.
 - **The trust lifecycle is a ceremony with recorded steps**, not a boolean.
   `App.EnrollBMC` (`pkg/app/bmc_enroll.go`) returns a `BMCEnrollResult` whose
-  `Steps []BMCEnrollStep` records every step's outcome — including the ones
-  that were skipped, and why. A partial ceremony still returns a complete audit
-  trail.
+  `Steps []BMCEnrollStep` records the outcome of every step that was reached —
+  including the ones that were skipped, and why. A ceremony that stops at a
+  failed step still returns the steps up to and including that one.
 
 ### Alternatives rejected
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Shell out to `ipmitool` / `racadm` / `smcipmitool`** | Every vendor tool is a separate binary with a separate packaging story, and none of them exist inside a minimal container image. `pkg/bmc` implements IPMI 2.0 RMCP+ (RAKP handshake, HMAC-SHA1/SHA256 authentication, HMAC-SHA1-96/SHA256-128 integrity, AES-CBC-128 confidentiality) in pure Go with no CGO and no external binaries — stated in `pkg/bmc/doc.go`. |
+| **Shell out to `ipmitool` / `racadm` / `smcipmitool`** | Every vendor tool is a separate binary with a separate packaging story, and none of them exist inside a minimal container image. `pkg/bmc` implements IPMI 2.0 RMCP+ (RAKP handshake, HMAC-SHA1/SHA256 authentication, HMAC-SHA1-96/SHA256-128 integrity, AES-CBC-128 confidentiality) in pure Go with no CGO and no external binaries — stated in `pkg/bmc/doc.go`. SHA-256 is offered first and SHA-1 only when the controller refuses it. A build with the `fips` tag offers SHA-256 only, so an older controller is reachable there over Redfish and not over IPMI. |
 | **Redfish only** | X10-era ATEN firmware advertises a Redfish service root whose `EthernetInterfaces` collection is empty, whose `CertificateService` rejects uploads, and whose `VirtualMedia.EjectMedia` returns 404. Redfish-only would have stranded the hardware the platform is developed on. |
 | **IPMI only** | IPMI has no virtual media, no certificate management, and no structured inventory. The `ipmiClient` therefore lazily constructs an embedded Redfish sub-client (`ensureRedfishClient`, port 443, same credentials and `TLSProvider`) for exactly those operations. |
 | **`if vendor == VendorSupermicro` branches inside the control paths** | This is what the code used to do for cert-backend fallback; the comment in `AutoCertManager.wireFallbackBackend` calls the quirk chain "the data-driven replacement for the previous inline `vendor == VendorSupermicro` branch". Adding a board must be a data-only change, or every new board is a new code review of the boot path. |
@@ -139,11 +141,13 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
 
 The client cache is `sync.Map` with `LoadOrStore`: two concurrent requests for
 the same profile may both construct a client, and the loser closes its own copy
-rather than taking a lock across a network dial.
+rather than taking a lock across a network dial. `Service.Invalidate` drops and
+closes the cached client of a profile, so the next call reads the profile
+again; a client that was built from an older configuration is not cached.
 
 **What crosses a host boundary:** the RMCP+ / HTTPS leg to the BMC, on the
 out-of-band management network. **What is persisted:** nothing on this path —
-`bmc.Service` holds no state beyond the client cache.
+`bmc.Service` keeps only the client cache and its locks, in memory.
 
 ### 4.2 The enrollment ceremony (`platformctl bmc enroll --profile-id 7`)
 
@@ -153,17 +157,21 @@ platformctl ──gRPC──▶ BMCService.EnrollBMC ──▶ App.EnrollBMC(dev
   step "trust"               resolve TLS via trust.Resolver (ClassBMC)
   step "factory-cert"        AutoCertManager.GetWebCertificate → live leaf,
                              SPKI SHA-256 + DER SHA-256 captured as metadata
-  step "credentials"         CredentialStore.Put("bmc/<name>", Credentials)
+  step "credentials"         CredentialStore.Create("<address>", Credentials),
+                             only when no account is stored for that address
   step "replace-certificate" issueBMCCertificateCore: fresh ECDSA key → CSR →
                              ACME dns-01 (or local CA) → AutoCertManager
                              .ReplaceWebCertificate → BMC restarts its web server
-  step "dns-register"        A record  <hostname>-bmc.<zone>
+  step "dns-register"        address record  <label>-bmc.<zone>, where <label> is
+                             the BMC address with "." and ":" written as "-"
   step "dane-publish"        TLSA records for the deployed leaf (and CA)
   step "device-stamp"        Device.BMCEnrollment persisted
 ```
 
-Every step appends a `BMCEnrollStep{Name, OK, Detail}` whether it ran, was
-skipped, or failed. `BMCEnrollResult.FactoryCertPEM` is returned to the caller
+Every step that is reached appends a `BMCEnrollStep{Name, OK, Detail}` whether
+it ran, was skipped, or failed. A failed step ends the ceremony, and the steps
+after it are not in the list. `dane-publish` is the exception: its failure is
+recorded and the ceremony goes on. `BMCEnrollResult.FactoryCertPEM` is returned to the caller
 and **never written to disk server-side** — the client writes the backup if
 `--backups-dir` is set.
 
@@ -326,8 +334,7 @@ see [engineering.md](engineering.md) §6.
 - **It does not implement BMC hardware attestation.** `pkg/bmc/attestation`
   defines `AttestationProvider`, `Evidence`, `Policy`, `Verifier`, a vendor
   dispatch registry and three backends — and **nothing in the platform imports
-  it**. `pkg/bmc/CLAUDE.md` calls it "preserved scaffolding, no real
-  implementation until RoT-capable hardware available".
+  it**. No attestation of a BMC is available today.
 
 ## 7. Vendor quirks — how a board gets supported
 
@@ -508,8 +515,10 @@ it.
                           BMC, over Redfish or Supermicro CGI
 ```
 
-ACME is the only issuer. Without an ACME client, issuance fails with
-`ErrBMCACMEIssuerUnavailable`.
+ACME is the only issuer for the certificate of the node's own BMC. Without an
+ACME client, issuance fails with `ErrBMCACMEIssuerUnavailable`. The enrollment
+ceremony uses the ACME client when there is one and the local CA when there is
+none.
 
 ### Why dns-01, not http-01
 
