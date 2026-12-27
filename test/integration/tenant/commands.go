@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // TenantCommands defines the interface for tenant operations across all protocols
@@ -142,10 +143,29 @@ type InvitationData struct {
 
 // CreateTenantOptions contains options for creating a tenant
 type CreateTenantOptions struct {
-	Name        string            `json:"name"`
-	DisplayName string            `json:"display_name,omitempty"`
-	Labels      map[string]string `json:"labels,omitempty"`
-	Annotations map[string]string `json:"annotations,omitempty"`
+	Name           string            `json:"name"`
+	DisplayName    string            `json:"display_name,omitempty"`
+	IsolationClass string            `json:"isolation_class,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	Annotations    map[string]string `json:"annotations,omitempty"`
+}
+
+// unknownIsolationClass is a number that names no isolation class.
+const unknownIsolationClass = platformv1.TenantIsolationClass(99)
+
+// isolationClassToPb is the value the protobuf transports carry for a word. A
+// word that names no class travels as a number that names none either.
+func isolationClassToPb(word string) platformv1.TenantIsolationClass {
+	switch word {
+	case "":
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED
+	case "shared-network":
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK
+	case "dedicated-cluster":
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER
+	default:
+		return unknownIsolationClass
+	}
 }
 
 // CreateTenantResult contains the result of tenant creation
