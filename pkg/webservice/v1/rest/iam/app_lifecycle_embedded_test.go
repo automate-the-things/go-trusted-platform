@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	qbiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,6 +42,31 @@ func quicbaasSDKVersion(t *testing.T) string {
 	}
 	t.Fatal("github.com/jeremyhahn/go-quicbaas/sdk/go is not a dependency of the test binary")
 	return ""
+}
+
+
+// embeddedAppAuth answers the embedded QuicBaaS's own OAuth2 application
+// manager and store: the server side that authenticates a client by its
+// credentials (ValidateClientCredentials) and keeps the hash of its secret.
+// The SDK exposes neither, so the test reaches them through the same
+// structural assertion the SDK's embedded transport makes.
+func embeddedAppAuth(t *testing.T, f *quicbaas.Factory) (*qbiam.AppManager, qbiam.AppStorage) {
+	t.Helper()
+	srv := f.EmbeddedServer()
+	require.NotNil(t, srv, "the factory runs an embedded QuicBaaS")
+	provider, ok := srv.Service().(interface {
+		GetAppManager(ctx context.Context) (*qbiam.AppManager, error)
+		GetAppStorage(ctx context.Context) (qbiam.AppStorage, error)
+	})
+	require.True(t, ok, "the embedded QuicBaaS serves the OAuth2 application manager")
+	ctx := context.Background()
+	mgr, err := provider.GetAppManager(ctx)
+	require.NoError(t, err, "GetAppManager")
+	require.NotNil(t, mgr, "the embedded QuicBaaS has an application manager")
+	store, err := provider.GetAppStorage(ctx)
+	require.NoError(t, err, "GetAppStorage")
+	require.NotNil(t, store, "the embedded QuicBaaS has an application store")
+	return mgr, store
 }
 
 // TestAppLifecycleOverSDKRESTOnEmbedded is the acceptance of SPEC row
@@ -134,15 +160,42 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 		assert.Equal(t, "docs-v2/", got.GetApp().GetResourcePrefix(), "the updated prefix is stored")
 	}
 
+	// Rotation is proven on the credential the backend authenticates the
+	// client with, not on the reply alone: a fresh string in the reply
+	// while the original secret still authenticates is no rotation.
+	appAuth, appStore := embeddedAppAuth(t, f)
+	storedSecret := func() string {
+		t.Helper()
+		stored, err := appStore.GetApp(ctx, clientID)
+		require.NoError(t, err, "the store reads the application")
+		return stored.ClientSecret
+	}
+	authenticates := func(secret string) bool {
+		t.Helper()
+		ok, err := appAuth.ValidateClientCredentials(ctx, clientID, secret)
+		return err == nil && ok
+	}
+	secretBefore := storedSecret()
+	if !pinned {
+		require.NotEmpty(t, secretBefore, "register stores the hash of the client secret")
+		require.True(t, authenticates(app.GetClientSecret()), "the registration secret authenticates the client")
+	}
 	rotated, err := client.RotateAppSecret(ctx, &platformv1.RotateIAMAppSecretRequest{TenantId: tenant, ClientId: clientID})
 	if pinned {
 		require.Error(t, err, "rotate")
 		assert.Equal(t, codes.Unimplemented, status.Code(err), "rotate: %v", err)
+		// The registration secret never reaches the caller on the pinned
+		// SDK, so the stored credential itself is compared: a refused
+		// rotation leaves it as it was.
+		assert.Equal(t, secretBefore, storedSecret(), "a refused rotation leaves the stored credential")
 	} else {
 		require.NoError(t, err, "rotate")
 		assert.Equal(t, clientID, rotated.GetClientId())
 		assert.NotEmpty(t, rotated.GetClientSecret())
 		assert.NotEqual(t, app.GetClientSecret(), rotated.GetClientSecret(), "rotation answers a new secret")
+		assert.NotEqual(t, secretBefore, storedSecret(), "rotation replaces the stored credential")
+		assert.True(t, authenticates(rotated.GetClientSecret()), "the replacement secret authenticates the client")
+		assert.False(t, authenticates(app.GetClientSecret()), "the original secret is refused after rotation")
 	}
 
 	// Another tenant's application: tenant-a's session is refused on every
