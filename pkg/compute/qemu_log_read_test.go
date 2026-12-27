@@ -415,6 +415,16 @@ func TestStreamVMLogs_SameLinesAsThePages(t *testing.T) {
 		assert.Equal(t, got, streamLogs(t, orch, VMLogOptions{TailLines: 9}))
 	})
 
+	t.Run("longer than the largest page", func(t *testing.T) {
+		want := numberedLines(2*maxLogPageLines + 1)
+		orch, _, _ := newLogVM(t, true, strings.Join(want, "\n")+"\n")
+		got, sizes := readPages(t, orch, VMLogRequest{Lines: maxLogPageLines})
+		assert.Equal(t, []int{maxLogPageLines, maxLogPageLines, 1}, sizes)
+		streamed := streamLogs(t, orch, VMLogOptions{})
+		assert.Equal(t, want, messages(streamed))
+		assert.Equal(t, got, streamed)
+	})
+
 	t.Run("a follow, across a new run", func(t *testing.T) {
 		orch, inst, path := newLogVM(t, true, "one\ntw")
 		cov964SwapEvents(t, func(context.Context, *QEMUOrchestrator, *qemuInstance, func(LogEntry)) error { return nil })
