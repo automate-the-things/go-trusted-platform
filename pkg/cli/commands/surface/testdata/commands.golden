@@ -1363,6 +1363,7 @@ command platformctl diskimage netboot
   flag --webui string default=""
   flag --work-dir string default="work"
   flag --x86-binaries-dir string default=""
+  flag --x86-ipxe string default="build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi"
 
 command platformctl diskimage netboot-initfs hidden
   flag --flavour string default=""
