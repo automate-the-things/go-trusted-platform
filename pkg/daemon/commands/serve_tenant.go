@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	quicbaasservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 // platformTenantManager builds the platform tenant.Manager the daemon serves
@@ -45,18 +47,21 @@ import (
 // /api/v1/tenants route and refused tenant requests on QUIC (#730).
 //
 // The manager attaches a VRF to each tenant it creates when the SDN
-// configuration gives a network plan. DEK isolation and quotas stay off
-// until they are constructed at startup too (#3330).
+// configuration gives a network plan, and keeps the tenants' limits in the
+// platform's store (#4112). DEK isolation and quota enforcement stay off until
+// they are constructed at startup too (#3330).
 func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 	if a == nil {
 		return nil
 	}
-	return tenantManagerOverSDK(logger, a.QuicBaaSSDKClient(), platformTenantID(a), a.SDNConfig)
+	return tenantManagerOverSDK(logger, a.QuicBaaSSDKClient(), a.QuicBaaSService(), platformTenantID(a), a.SDNConfig)
 }
 
 // tenantManagerOverSDK builds the manager of platformTenantManager over the
-// platform's SDK client, system tenant and SDN configuration.
-func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, systemTenant string, sdnConfig *sdn.Config) *tenant.Manager {
+// platform's SDK client, embedded service, system tenant and SDN
+// configuration. The tenants' limits are kept through svc; a nil svc keeps
+// them in memory.
+func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, svc quicbaasservice.QuicBaaS, systemTenant string, sdnConfig *sdn.Config) *tenant.Manager {
 	if sdk == nil {
 		logger.Warn("platform tenant manager not wired: QuicBaaS SDK client unavailable")
 		return nil
@@ -76,7 +81,15 @@ func tenantManagerOverSDK(logger *logging.Logger, sdk quicbaassdk.Client, system
 	if network == nil {
 		logger.Info("tenants get no VRF: the SDN configuration has no network plan")
 	}
-	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), network)
+	// quotaStore stays an untyped nil without a store, which the manager
+	// reads as limits kept in memory.
+	var quotaStore quota.RecordStore
+	if store, err := platformquicbaas.NewQuotaStore(svc); err != nil {
+		logger.Warn("tenant quotas are not stored and are lost at a restart", "error", err)
+	} else {
+		quotaStore = store
+	}
+	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), network, quotaStore)
 	if err != nil {
 		logger.Warn("failed to construct platform tenant manager", "error", err)
 		return nil
@@ -239,14 +252,15 @@ func platformTenantID(a *app.App) string {
 // newIAMOnlyTenantManager constructs a tenant.Manager over the IAM tenant
 // client with the subsystems that are not yet constructed at startup turned
 // off, so NewManager does not refuse it for a missing DEK dependency. A nil
-// network attaches no VRFs.
-func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, network tenant.NetworkIdentity) (*tenant.Manager, error) {
+// network attaches no VRFs, and a nil quota store keeps the limits in memory.
+func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, network tenant.NetworkIdentity, qs quota.RecordStore) (*tenant.Manager, error) {
 	cfg := tenant.DefaultConfig()
 	cfg.EnableDEKIsolation = false
 	return tenant.NewManager(&tenant.ManagerConfig{
 		IAMTenantClient: tc,
 		IAMRoleClient:   rc,
 		Network:         network,
+		QuotaStore:      qs,
 		Config:          cfg,
 		Logger:          slog.Default(),
 	})

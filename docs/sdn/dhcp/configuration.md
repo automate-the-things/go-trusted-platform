@@ -1,6 +1,6 @@
 # DHCP Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The gatewayd `dhcp:` and `pxe:` sections, platformd's `sdn.dhcp`, and the Go types.
 
 Two daemon sections name DHCP. gatewayd's `dhcp:` runs the server; platformd's
@@ -22,13 +22,13 @@ gateway:
     lease-duration: 24h
 ```
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| enabled | bool | Serve DHCP |
-| interface | string | Interface to serve; required |
-| zone | string | Zone whose IPAM pool supplies the addresses |
-| pool-start / pool-end | string | Select the pool whose dynamic range is exactly this one; both or neither |
-| lease-duration | duration | Lease time; `0` or absent is 24 hours |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| enabled | bool | `false` | Serve DHCP |
+| interface | string | — (required) | Interface to serve |
+| zone | string | empty | Zone whose IPAM pool supplies the addresses |
+| pool-start / pool-end | string | empty | Select the pool whose dynamic range is exactly this one; both or neither |
+| lease-duration | duration | 24 hours | Lease time; `0` is the default |
 
 A section with neither `zone` nor a full range, or with half a range, is
 refused with `ErrConfigurationInvalid`.
@@ -68,16 +68,16 @@ gateway:
     initrd-path: /var/lib/gatewayd/boot/initramfs
 ```
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| enabled | bool | Serve boot files |
-| interface | string | Interface whose IPv4 address the HTTP and TFTP servers bind |
-| firmware-dir | string | Directory of iPXE firmware; empty is the iPXE cache directory. Nothing is downloaded |
-| http-port | int | HTTP port, 1-65535; required |
-| tftp-port | int | TFTP port; `0` is 69 |
-| kernel-path / initrd-path | string | Boot files; both required, in the same directory |
-| config-server-url | string | Passed to the kernel as `platform_config=` |
-| bootstrap-strategy | string | Passed to the kernel as `bootstrap_strategy=` |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| enabled | bool | `false` | Serve boot files |
+| interface | string | — (required) | Interface whose IPv4 address the HTTP and TFTP servers bind |
+| firmware-dir | string | the iPXE cache directory | Directory of iPXE firmware. Nothing is downloaded |
+| http-port | int | — (required) | HTTP port, 1-65535 |
+| tftp-port | int | 69 | TFTP port; `0` is the default |
+| kernel-path / initrd-path | string | — (required) | Boot files, both in the same directory |
+| config-server-url | string | empty | Passed to the kernel as `platform_config=` |
+| bootstrap-strategy | string | empty | Passed to the kernel as `bootstrap_strategy=` |
 
 The HTTP server publishes the directory of the kernel under `/files/` and the
 boot script at `/boot.ipxe`.
@@ -92,10 +92,10 @@ sdn:
     interface: "eth0"
 ```
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| enabled | bool | Log the zones this host is placed to serve |
-| interface | string | Named in the log line; nothing is bound |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| enabled | bool | `false` | Log the zones this host is placed to serve |
+| interface | string | empty | Named in the log line; nothing is bound |
 
 A zone is logged when its policy lists the `dhcp` service and the host holds
 an address in it. Without one, platformd logs a warning. No DHCP is served
@@ -188,7 +188,7 @@ defer server.Stop(ctx)
 
 ## See Also
 
-- [README](architecture.md#who-runs-the-dhcp-server) — Service overview
+- [Who runs the DHCP server](architecture.md#who-runs-the-dhcp-server) — Service overview
 - [Architecture](architecture.md) — Component design
 - [IPAM Configuration](../ipam/configuration.md) — Pool definitions
 - [Gateway user guide](../../gateway/user.md) — The other `gateway:` sections

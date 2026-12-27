@@ -1,6 +1,6 @@
 # Container Orchestrator
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Deep dive on `pkg/compute/container`: the attested container engine, OPA policy, SDN networking and service modes.
 
 Container lifecycle management with TPM-based attestation and policy enforcement.
@@ -19,9 +19,14 @@ builds the engine itself passes them as options:
 
 | Part | Option | Without it |
 |---|---|---|
-| OPA policy (built-in and custom modules) | `WithLifecyclePolicyEvaluator` | `EvaluatePolicy` allows every spec |
+| OPA policy (built-in and custom modules) | `WithLifecyclePolicyEvaluator`, with `OrchestratorConfig.EnablePolicy` for the check in `Create` | `EvaluatePolicy` allows every spec, and `Create` checks no policy |
 | Image pull and signature verification | `WithImageManager` | `VerifyImage` returns `ErrImageManagerUnavailable`; `PullImage` pulls through podman |
 | SDN container networking (OVS ports, VLANs, OpenFlow rules) | `WithLifecycleNetworkManager` | the container gets no OVS port |
+
+The policy and network options take the interfaces `LifecyclePolicyEvaluator`
+and `LifecycleNetworkManager`. `ContainerPolicyEvaluator` and
+`SDNNetworkManager` have other method names and do not satisfy them, so the
+program that builds the engine also writes a small adapter for each.
 
 ## Architecture
 
@@ -61,7 +66,7 @@ through `container.ComputeOrchestrator`
 (`pkg/compute/container/compute_orchestrator.go`), which presents the
 platform-wide `compute.Orchestrator` interface (device-profile lifecycle,
 OVS network attach/detach, 802.1X port authentication) on top of the engine
-and forwards the capability verbs (`Logs`, `Attest`, `VerifyAttestation`,
+and forwards the capability verbs (`Exec`, `Metrics`, `Attach`, `Logs`, `Attest`, `VerifyAttestation`,
 `EvaluatePolicy`, `PullImage`, `VerifyImage`) so API layers can reach them via
 capability type assertions.
 
@@ -69,9 +74,10 @@ Key wiring facts:
 
 - `platformd serve` constructs the orchestrator in both the webservices and
   daemon-only paths (`pkg/daemon/commands/serve.go`,
-  `newComputeOrchestrator`).
-- When the host TPM is available, `container.NewHostTPMProvider(App.TPM)`
-  (backed by the go-xkms SDK `TrustedPlatformModule`) fills the go-quicbaas
+  `newComputeOrchestrator`). `compute.provider` selects the backend; empty
+  means `local-container`, which is this orchestrator.
+- When the host TPM is available, the registered factory (`register.go`)
+  calls `container.NewHostTPMProvider` with it. The provider (backed by the go-xkms SDK `TrustedPlatformModule`) fills the go-quicbaas
   `orchestration.HostTPM` seam and enables workload measurement into PCR 14
   plus IAK-signed quote attestation. The orchestrator additionally builds
   the SDK trust stack (`container.NewTrustStack`), which supplies image
@@ -97,6 +103,7 @@ Key wiring facts:
   (`pkg/daemon/commands/attestation_init.go`).
 
   The attestor is installed only when this node has:
+  - the embedded QuicBaaS server;
   - its own device record (`attestation.reporting.enabled`);
   - a host TPM;
   - a container runtime binary.
@@ -111,6 +118,10 @@ Key wiring facts:
   and is applied by `buildContainerSpec` before measurement; the runtime and
   manager carry no TPM default of their own, so there is no way to hand a
   container the host TPM outside its measured configuration.
+- `platformd` creates a container from a device profile. `buildContainerSpec`
+  sets only the name, the image, the environment, the labels and `TPMAccess`;
+  the other fields of `OrchestratorContainerSpec` are for programs that use the
+  engine as a library.
 - platformd generates no systemd unit or OpenRC script. Containers run through
   the podman manager inside the daemon.
 - The OVS client exists only when the OVS socket is detected (same gating as
@@ -124,7 +135,9 @@ Live container RPCs per protocol:
 |-----------|------|------|------|-----|
 | Create/Start/Stop/Delete/Get/List | ComputeService RPCs | `/api/v1/compute/containers*` | direct + category sub-opcodes | `container_*` tools |
 | Attest (incl. attest-on-create) | `AttestContainer` | `POST .../{id}/attest` | `OpContainerAttest` (0xEC) sub-opcode under compute extended category 0x69 | `container_attest` |
-| Logs (streaming) | `GetContainerLogs` (server streaming) | `GET .../{id}/logs` (SSE with `follow=true`) | `OpContainerLogs` (0xAF direct, also via category) | `container_logs` (snapshot) |
+| Exec | `ExecContainer` | `POST .../{id}/exec` | sub-opcode under category 0x69 | `container_exec` |
+| Metrics | `GetContainerMetrics` | `GET .../{id}/metrics` | sub-opcode under category 0x69 | `container_metrics` |
+| Logs (streaming) | `GetContainerLogs` (server streaming) | no route; `platformd` does not mount one | `OpContainerLogs` (0xAF direct, also via category) | `container_logs` (snapshot) |
 
 QUIC note: the direct container opcodes 0xEC and 0xFC-0xFF are shadowed by
 the PXE ranges in the top-level dispatcher, so remote clients send them as
@@ -206,6 +219,10 @@ type ServiceConfig struct {
     Standalone *StandaloneConfig
 }
 ```
+
+The engine does not pass `Annotations`, `RestartPolicy`, `HealthCheck`, a
+mount's `Propagation` or the network's `ExtraHosts` to the runtime. Setting them
+has no effect on the container.
 
 `ContainerNetworkConfig` and `SDNConfig` are under
 [Network Configuration](#network-configuration).
@@ -429,6 +446,7 @@ its artifact is not evidence. An orchestrator with no `ImageManager` returns
 ### Verification
 
 ```go
+// Excerpt: the nil checks and most result fields are left out.
 func (a *ContainerAttestor) VerifyAttestation(ctx context.Context,
     containerID string, log *ThreadSafeMeasurementLog) (*AttestationVerificationResult, error) {
 
@@ -437,14 +455,17 @@ func (a *ContainerAttestor) VerifyAttestation(ctx context.Context,
     // Tier 1 (SDK): take a fresh quote and compare it against that value.
     evidence, err := a.Attest(ctx, containerID, log)
     if err != nil {
-        return nil, err // orchestration.PCRMismatchError on drift
+        result.Error = err.Error()
+        return result, err // orchestration.PCRMismatchError on drift
     }
 
     // Tier 3: bind the quote to this device's IAK.
     if err := a.verifier.VerifyQuote(ctx, evidence.Quoted, evidence.Signature); err != nil {
-        return nil, ErrQuoteVerificationFailed
+        return result, ErrQuoteVerificationFailed
     }
-    ...
+
+    result.Verified = true
+    return result, nil
 }
 ```
 
@@ -544,10 +565,17 @@ type OPAImageInfo struct {
 ### Policy Evaluation Flow
 
 1. `Create` validates the specification and checks that the name is free.
-2. The evaluator builds the policy input from the specification.
-3. It evaluates the built-in modules (when enabled) and the loaded ones.
-4. In `enforce` mode a denial fails the create with `ErrPolicyDenied`. In
-   `audit` mode the denial is logged and the create goes on.
+2. With `EnablePolicy` set and an evaluator installed, `Create` calls
+   `LifecyclePolicyEvaluator.EvaluateContainerSpec`. The adapter builds the
+   `OPAPolicyInput` from the specification and calls
+   `ContainerPolicyEvaluator.Evaluate`.
+3. `Evaluate` runs the built-in modules (when enabled) and the modules that
+   `LoadPolicies` loaded. In `disabled` mode it allows without running any.
+4. `ShouldBlock` tells the adapter whether a denial blocks: yes in `enforce`
+   mode, no in `audit` mode. The adapter logs an audited denial; the evaluator
+   does not.
+5. When the adapter answers "not allowed", `Create` fails with
+   `ErrPolicyDenied`.
 
 ## SDN/OpenFlow Network Integration
 
@@ -612,6 +640,9 @@ Security groups are registered by name with the `SecurityGroupManager`
    the port again.
 4. Install the `OpenFlowRules`, then the flows of each security group.
    `GetContainerNetworkInfo` reports the number installed in `FlowCount`.
+
+`IPAddress` and `MACAddress` are recorded in the network information. This
+setup does not configure them on the port.
 
 ## Service Modes
 
