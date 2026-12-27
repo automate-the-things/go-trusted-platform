@@ -1,3 +1,16 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 // Package provider checks that a running node keeps the public contract of the
 // platform, on each transport it is asked on.
 //
@@ -13,6 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 )
 
 // DefaultCheckTimeout is the time one check has on one transport.
@@ -22,6 +37,10 @@ const DefaultCheckTimeout = 30 * time.Second
 type Node struct {
 	// Transport is the name of the transport the client uses.
 	Transport string
+
+	// Client is the SDK client on that transport. The suite closes it when the
+	// last check has run.
+	Client platform.Client
 }
 
 // Target is one transport on which the suite asks the node.
@@ -31,15 +50,29 @@ type Target struct {
 
 	// Open connects to the node. The suite calls it once per run.
 	Open func(ctx context.Context) (*Node, error)
-
-	// Close releases what Open made. It may be nil.
-	Close func() error
 }
 
-// CheckFunc asks the node and returns nil when the check holds, an error made
-// by Skip when it does not apply to this node, and any other error when it
-// fails. It must end when its context ends, and must not change the node.
-type CheckFunc func(ctx context.Context, node *Node) error
+// SDKTarget returns the target that connects with the SDK over one protocol.
+// The caller imports the SDK's package of that transport, which registers it.
+func SDKTarget(protocol platform.Protocol, opts ...platform.Option) Target {
+	return Target{
+		Transport: protocol.String(),
+		Open: func(ctx context.Context) (*Node, error) {
+			client, err := platform.NewClient(ctx, append(opts[:len(opts):len(opts)], platform.WithOnlyProtocol(protocol))...)
+			if err != nil {
+				return nil, err
+			}
+			return &Node{Transport: protocol.String(), Client: client}, nil
+		},
+	}
+}
+
+// CheckFunc asks the node. It returns a nil error when the check holds, an
+// error made by Skip when it does not apply to this node, and any other error
+// when it fails. The string is what the report says about a check that holds;
+// it may be empty. The function must end when its context ends, and must not
+// change the node.
+type CheckFunc func(ctx context.Context, node *Node) (string, error)
 
 // Check is one statement about a node.
 type Check struct {
@@ -109,19 +142,20 @@ func (s *Suite) runTarget(ctx context.Context, target Target, report *Report) {
 	node, err := s.open(ctx, target)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", ErrUnreachable, err)
-	} else if target.Close != nil {
+	} else if node.Client != nil {
 		// The checks only read, so a close that fails loses nothing and says
 		// nothing about the node's contract.
-		defer func() { _ = target.Close() }()
+		defer func() { _ = node.Client.Close() }()
 	}
 	for _, c := range s.checks {
 		if err != nil {
-			report.add(c, target.Transport, err)
+			report.add(c, target.Transport, "", err)
 			continue
 		}
-		report.add(c, target.Transport, s.bounded(ctx, func(ctx context.Context) error {
+		note, checkErr := bounded(ctx, s.limit(), func(ctx context.Context) (string, error) {
 			return c.Run(ctx, node)
-		}))
+		})
+		report.add(c, target.Transport, note, checkErr)
 	}
 }
 
@@ -130,52 +164,54 @@ func (s *Suite) open(ctx context.Context, target Target) (*Node, error) {
 	if target.Open == nil {
 		return nil, errNoOpen
 	}
-	opened := make(chan *Node, 1)
-	err := s.bounded(ctx, func(ctx context.Context) error {
-		node, err := target.Open(ctx)
-		if err != nil {
-			return err
-		}
-		if node == nil {
-			return errNoNode
-		}
-		opened <- node
-		return nil
-	})
+	node, err := bounded(ctx, s.limit(), target.Open)
 	if err != nil {
 		return nil, err
 	}
-	return <-opened, nil
+	if node == nil {
+		return nil, errNoNode
+	}
+	return node, nil
 }
 
-// bounded calls run and returns its error. A panic is an error, and so is a
+// limit returns the time of one check.
+func (s *Suite) limit() time.Duration {
+	if s.CheckTimeout <= 0 {
+		return DefaultCheckTimeout
+	}
+	return s.CheckTimeout
+}
+
+// bounded calls run and returns its result. A panic is an error, and so is a
 // call that has not returned when its time is over: that call is left behind,
 // because Go cannot end it.
-func (s *Suite) bounded(ctx context.Context, run func(context.Context) error) error {
-	limit := s.CheckTimeout
-	if limit <= 0 {
-		limit = DefaultCheckTimeout
-	}
+func bounded[T any](ctx context.Context, limit time.Duration, run func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
-	done := make(chan error, 1)
+	type outcome struct {
+		value T
+		err   error
+	}
+	done := make(chan outcome, 1)
 	go func() {
 		defer func() {
 			if cause := recover(); cause != nil {
-				done <- fmt.Errorf("%w: %v", ErrCheckPanicked, cause)
+				done <- outcome{err: fmt.Errorf("%w: %v", ErrCheckPanicked, cause)}
 			}
 		}()
-		done <- run(ctx)
+		value, err := run(ctx)
+		done <- outcome{value: value, err: err}
 	}()
 
+	var none T
 	select {
-	case err := <-done:
-		return err
+	case got := <-done:
+		return got.value, got.err
 	case <-ctx.Done():
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%w (%s)", ErrCheckTimeout, limit)
+			return none, fmt.Errorf("%w (%s)", ErrCheckTimeout, limit)
 		}
-		return ctx.Err()
+		return none, ctx.Err()
 	}
 }
