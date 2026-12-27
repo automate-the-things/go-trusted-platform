@@ -1359,7 +1359,7 @@ NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/kubenet/ ./pk
 test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
-.PHONY: test-kube-reader build-kube-reader
+.PHONY: test-kube-reader build-kube-reader build-kube-nodes
 ## test-kube-reader: Unit tests of the nested kubernetes module (the platformctl-kube-reader plugin)
 #
 # kubernetes/ is a nested module so client-go is never in the root module's
@@ -1371,6 +1371,10 @@ test-kube-reader:
 ## build-kube-reader: Build the live-cluster reader plugin next to platformctl
 build-kube-reader:
 	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platformctl-kube-reader -ldflags="-w -s" ./cmd/platformctl-kube-reader
+
+## build-kube-nodes: Build the program that cordons and drains a node next to platformctl
+build-kube-nodes:
+	cd kubernetes && CGO_ENABLED=0 $(GOBIN)/go build -v -o $(abspath $(dir $(PLATFORMCTL)))/platform-kube-nodes -ldflags="-w -s" ./cmd/platform-kube-nodes
 
 .PHONY: test-nonbd
 ## test-nonbd: Unit tests of the !nbd build: the packages that split on the nbd tag, with nbd dropped from BUILD_TAGS (#2608)
