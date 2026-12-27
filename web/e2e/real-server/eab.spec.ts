@@ -210,6 +210,8 @@ test.describe('EAB credentials', () => {
         await qr.click();
         const qrResp = await shown;
         expect(qrResp.ok(), `GetCredentialQRCode answers ok: ${await refusalText(qrResp)}`).toBe(true);
+        // The page asks for the image at 256 pixels.
+        expect(new URL(qrResp.url()).searchParams.get('size'), 'the QR code is asked for at 256 pixels').toBe('256');
         const body = unwrapPayload<{ qrCode?: string; contentType?: string }>(await qrResp.json());
         await expect(adminPage.getByTestId('eab-qrcode')).toHaveAttribute(
           'src',
