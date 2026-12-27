@@ -20,6 +20,10 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -29,10 +33,15 @@ import (
 type filteringServices struct {
 	services []*platformv1.ServiceInfo
 	asked    *platformv1.ListServicesRequest
+	// listErr, when set, is what ListServices answers.
+	listErr error
 }
 
 func (f *filteringServices) ListServices(_ context.Context, req *platformv1.ListServicesRequest) (*platformv1.ListServicesResponse, error) {
 	f.asked = req
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	in := func(t platformv1.ServiceType, st platformv1.ServiceStatus) bool {
 		typeOK, statusOK := len(req.GetTypes()) == 0, len(req.GetStatuses()) == 0
 		for _, want := range req.GetTypes() {
@@ -119,5 +128,26 @@ func TestListServices_RefusesABadFilter(t *testing.T) {
 				t.Fatalf("manager asked %v, want no request", mgr.asked)
 			}
 		})
+	}
+}
+
+// TestListServices_ManagerInvalidArgumentIsBadRequest requires a filter the
+// route parses but the manager refuses as InvalidArgument to be 400, after
+// the manager received it (#3577).
+func TestListServices_ManagerInvalidArgumentIsBadRequest(t *testing.T) {
+	mgr := tpmRunningDNSStopped()
+	mgr.listErr = status.Error(codes.InvalidArgument, "type filter value names no daemon service type")
+	pr, root := newMountedRouter(t)
+	pr.SetServicesManager(mgr)
+	rec := serve(root, http.MethodGet, "/api/v1/platform/services?types=tpm&statuses=running", "", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d (body %s), want 400", rec.Code, rec.Body.String())
+	}
+	want := &platformv1.ListServicesRequest{
+		Types:    []platformv1.ServiceType{platformv1.ServiceType_SERVICE_TYPE_TPM},
+		Statuses: []platformv1.ServiceStatus{platformv1.ServiceStatus_SERVICE_STATUS_RUNNING},
+	}
+	if !proto.Equal(mgr.asked, want) {
+		t.Fatalf("manager asked %v, want %v", mgr.asked, want)
 	}
 }

@@ -63,7 +63,7 @@ ifneq ($(APK_SIGNING_KEY),)
 KEY_DIR  := $(dir $(abspath $(APK_SIGNING_KEY)))
 KEY_NAME := $(notdir $(APK_SIGNING_KEY))
 else
-KEY_DIR  := $(EPHEMERAL_KEY_DIR)
+KEY_DIR  := $(EPHEMERAL_KEY_DIR)/
 KEY_NAME := $(EPHEMERAL_KEY)
 endif
 
