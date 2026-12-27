@@ -228,7 +228,8 @@ Template (this directory)
 
 Each layer wins over the one above it. A non-empty `platform:` value
 (`domain`, `hostmaster`, `tenant_id`, `environment`) replaces the template's
-example value, and a node's own overrides still win over it. Keys that a node
+example value, and a node's own overrides still win over it. An override that
+only repeats the `platform:` value is refused. Keys that a node
 entry has its own field for (`os.hostname`, `network.interfaces` and the
 `bmc:` address, username, password and protocol) are refused in an override.
 
