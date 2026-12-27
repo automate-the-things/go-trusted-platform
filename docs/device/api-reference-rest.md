@@ -1,6 +1,6 @@
 # Device REST API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The device, profile, template and diskless-boot REST routes, their scopes and bodies.
 
 Base URL: `https://localhost:8443/api/v1`
@@ -21,7 +21,7 @@ with the scope listed for each path ([`docs/daemon/api.md`](../daemon/api.md) §
 | GET | `/devices/serial/{serial}` | `device:read` | Find by serial |
 | POST | `/devices/{id}/attest` | `device:write` | Verify submitted quote evidence (see below) |
 | POST | `/devices/{id}/attest/challenge` | `device:write` | Issue a single-use nonce for one attestation (see below) |
-| POST | `/devices/{id}/attest-cert/record` | `device:write` | Record the device's attestation certificate without re-enrolling (admin; fail-closed on `tcg-cap-verifiedTPMRestricted`; body `{"reissue": bool, "clear_on_refusal": bool}` optional; `409` when a clear loses its compare-and-clear) — [api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling-473) |
+| POST | `/devices/{id}/attest-cert/record` | `device:write` | Record the device's attestation certificate without re-enrolling (admin; fail-closed on `tcg-cap-verifiedTPMRestricted`; body `{"reissue": bool, "clear_on_refusal": bool}` optional; `409` when a clear loses its compare-and-clear) — [api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling) |
 | POST | `/devices/{id}/disable` | `device:write` | Block the device's switch port and record it `suspended` (admin; body `{"reason": "<text>"}` optional, at most 256 bytes; `409` when nothing can enforce it) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
 | POST | `/devices/{id}/enable` | `device:write` | Re-admit a `suspended` device to the quarantine zone and request re-attestation (admin; no body; `409` when the device is not suspended) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
 
@@ -83,14 +83,32 @@ they answer an error, never a pass.
 
 ## Diskless Boot Endpoints
 
-Machine-facing, called by a diskless node's platformd during startup — not an
-operator API, so REST only. Request/response shapes, refusal rules and status
+Machine-facing: a diskless node's platformd calls them during startup. gRPC and
+QUIC serve the same two calls; Unix and MCP refuse them, because a proof needs
+a TLS connection to be bound to. Request/response shapes, refusal rules and status
 codes: [api.md §4.6](api.md#46-diskless-boot-delivery).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/device/boot/certificate` | IDevID key proof over the connection (no client certificate) | The IDevID chain recorded at enrollment; body `{"identity": "<name>", "signature": "<base64>"}`. Every unproven request gets one identical 403 |
 | POST | `/device/boot` | mTLS (IDevID) | Attested, channel-bound delivery of the node's IDevID chain, IAK certificate, CA bundle and profile; body `{"evidence": "<base64 DeviceQuoteEvidence>"}` |
+
+## Enrolled Device Endpoints
+
+Machine-facing. The device serial comes from the verified IDevID client
+certificate, never from the body, and no scope applies. These three answer
+plain JSON without the envelope.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/device/profile` | mTLS (IDevID) | The device's own network profile: `serialNumber`, `admittedNetwork`, `provisioningNetwork`, `acls`, `rateLimit`; `404` when no profile matches |
+| POST | `/device/activate` | mTLS (IDevID) | Apply the admission policy to the device's port. Answers `{"status", "vlan", "transitionedAt"}` with `status` `activated` or `quarantined`; failures are in [architecture.md §4.4](architecture.md#44-activation-identity-becomes-network-access) |
+| POST | `/device/heartbeat` | mTLS (IDevID) | Record liveness; the body is ignored. Answers `{"device_id", "serial", "received_at"}`, with `device_id` a JSON number; `404` for an unregistered device |
+
+`GET /api/v1/devices/config` hands a booting machine its configuration as YAML,
+by `mac` or `serial`. It has no authentication and is served only by a listener
+whose `surface` is `provisioning`; every other listener answers `404`
+([architecture.md §4.2](architecture.md#42-boot-the-machine-asks-who-it-is)).
 
 ## Profile Endpoints
 
@@ -110,7 +128,7 @@ the plural `/devices/`; no path is served under both
 | GET | `/device/profiles/mac/{mac}` | `device:read` | Find by MAC address |
 | GET | `/device/profiles/serial/{serial}` | `device:read` | Find by serial |
 | GET | `/device/profiles/find-config` | `device:read` | Find the config for a device (EK serial / MAC) |
-| POST | `/device/activate-json` | `device:write` | Activate a device (JSON body) |
+| POST | `/device/activate-json` | `device:write` | Report the VLAN a device would be admitted to (JSON body, [below](#check-a-devices-admission)) |
 | POST | `/device/profiles/{id}/assign` | `device:write` | Bind profile to a device identity (EK serial / MAC), optionally prestaging the EK certificate |
 | POST | `/device/profiles/{id}/unassign` | `device:write` | Clear a profile's device binding |
 
@@ -187,12 +205,17 @@ Content-Type: application/json
   "serial": "SRV-2024-001",
   "model": "TrustedServer-v2",
   "ek_cert": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
-  "attest_pub": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
+  "attest_pub": "<hex TPMT_PUBLIC>",
   "attest_cert": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
-  "signing_pub": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----",
+  "signing_pub": "<hex TPMT_PUBLIC>",
   "hash_algo_id": 11
 }
 ```
+
+`attest_pub` and `signing_pub` are the TPM public areas of the attestation key
+and the IDevID key, in hex, as enrollment records them. They are stored as
+sent; recording an attestation certificate later refuses an `attest_pub` that
+does not parse.
 
 `attest_cert` is the PEM IAK/AK certificate the platform CA issued at
 enrollment; enrollment records it automatically
@@ -373,6 +396,13 @@ path is `platformctl device profile update <id> --tls-server-name <name>` (or
 The remaining fields are `zone`, `event_log` (base64), `platformd_config`
 (`config_type`, `reference`, `config_name`, `config_path`, `version`),
 `ek_first_use`, `dice_device_id`, `device_class` and `golden_fw_hash`.
+
+`match_rules` takes `mac_prefix`, `serial_prefix`, `model`, `model_pattern`
+(exact model), `serial_pattern` (serial prefix), `manufacturer_match`,
+`tpm_vendor` and `custom_attributes`. The last three are stored, but no lookup
+evaluates them. A network also takes `static_ip`, `subnet`, `dns_servers`,
+`dhcp`, `zone` and `acls` (`priority`, `protocol`, `src_ip`, `dst_ip`,
+`src_port`, `dst_port`, `action`).
 
 ### Get Profile
 
@@ -556,6 +586,22 @@ POST /api/v1/device/profiles/1/unassign
 
 Response `200 OK`: the updated profile (with `assigned: false` and the
 identity fields cleared).
+
+### Check a Device's Admission
+
+```http
+POST /api/v1/device/activate-json
+Content-Type: application/json
+
+{"serial": "SRV-2024-001", "mac_address": "00:25:90:ff:aa:02"}
+```
+
+`serial` is required and must name a registered device. The profile is found by
+the match rules, from the address, the serial and the device's model. Response
+`200 OK`: `{"status": "activated", "vlan": 100, "transitioned_at": "<time>"}`,
+where `vlan` is that of the profile's post-enrollment network, or `0` when it
+has none. **Despite its name the call changes nothing**: no state, port or
+switch moves. A `revoked` or `suspended` device is `409`.
 
 ## Error Responses
 
