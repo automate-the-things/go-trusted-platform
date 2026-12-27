@@ -49,22 +49,39 @@ type IdentityProvider interface {
 	TunnelIdentity(ctx context.Context) (*TunnelIdentity, error)
 }
 
-// validate checks the identity can authenticate local: a certificate whose
-// IP subject alternative names include local, a key to sign with, and a
-// chain that ends in its root. Every CA a pushed CRL may come from is then
-// in the chain, the root included.
-func (id *TunnelIdentity) validate(local netip.Addr) error {
+// CertificateAddressError names a local address the tunnel certificate does
+// not carry. It unwraps to ErrCertificateAddress.
+type CertificateAddressError struct {
+	Address netip.Addr
+}
+
+// Error implements error.
+func (e *CertificateAddressError) Error() string {
+	return ErrCertificateAddress.Error() + " " + e.Address.String()
+}
+
+// Unwrap returns ErrCertificateAddress.
+func (e *CertificateAddressError) Unwrap() error { return ErrCertificateAddress }
+
+// validate checks the identity can authenticate every address of locals: a
+// certificate whose IP subject alternative names include each of them, a
+// key to sign with, and a chain that ends in its root. Every CA a pushed
+// CRL may come from is then in the chain, the root included. The first
+// address missing is named by a CertificateAddressError.
+func (id *TunnelIdentity) validate(locals ...netip.Addr) error {
 	if id == nil || len(id.Chain) == 0 || id.Chain[0] == nil {
 		return ErrNoCertificate
 	}
 	if len(id.Token.KeyID) == 0 {
 		return ErrNoKeyID
 	}
-	if !slices.ContainsFunc(id.Chain[0].IPAddresses, func(ip net.IP) bool {
-		addr, ok := netip.AddrFromSlice(ip)
-		return ok && addr.Unmap() == local
-	}) {
-		return ErrCertificateAddress
+	for _, local := range locals {
+		if !slices.ContainsFunc(id.Chain[0].IPAddresses, func(ip net.IP) bool {
+			addr, ok := netip.AddrFromSlice(ip)
+			return ok && addr.Unmap() == local
+		}) {
+			return &CertificateAddressError{Address: local}
+		}
 	}
 	if len(id.Chain) < 2 || !isRoot(id.Chain[len(id.Chain)-1]) {
 		return ErrNoRoot
