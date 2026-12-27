@@ -58,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
@@ -1016,6 +1017,17 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// servicer is set every RPC returns Unavailable.
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
+
+	// The network topology names this host by its cluster node id and has the
+	// overlay's tunnels.
+	topologyHostname := ""
+	if config.App != nil {
+		topologyHostname = config.App.Hostname
+	}
+	sdnService.setTopologySource(topologySource{
+		host:    func() topology.Identity { return clusterTopologyHost(clusterBackend, topologyHostname) },
+		tunnels: func() []topology.Tunnel { return overlayTopologyTunnels(overlayCtrl) },
+	})
 
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
