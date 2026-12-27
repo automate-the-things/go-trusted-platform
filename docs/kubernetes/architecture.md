@@ -239,7 +239,8 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 - With the default a volume on a confidential node is confidential and integrity-protected (go-luks2 `integrity`): whoever holds the storage cannot read it, and a changed block fails to read. The tenant may set the mode to none for a volume; its record and the node's attestation manifest state it, and a tenant's policy may refuse it. No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
 - Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). On the API front a PersistentVolumeClaim becomes a volume claim in a native document (plugin `quicbaas.kube`), served by the same volume row.
-- Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
+- A claim for many writers is served by a share of go-quicbaas's file service, through the same driver with a StorageClass of type `share` (`kubernetes-shared-files`): the files are sealed by the node that mounts them, inside the guest on a confidential node, and the service and the storage hold ciphertext. An old copy of a file or of a share put back is refused, which no volume can promise.
+- A volume has one writer. Out of scope: many writers on a volume, and snapshots through the Kubernetes API.
 
 ### 5.3 Identity and authorization
 
