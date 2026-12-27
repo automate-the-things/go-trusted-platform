@@ -496,7 +496,7 @@ func appFailureReply(err error, failText string) (reply appReply, notFound bool)
 		case sdkerrors.CodeNotFound:
 			return appReply{}, true
 		case sdkerrors.CodeUnavailable, sdkerrors.CodeSealed, sdkerrors.CodeNotInitialized:
-			return appReply{code: codes.Unavailable, text: appBackendUnavailableText}, false
+			return appReply{code: codes.Unavailable, text: appBackendUnavailableText, service: wrappedNotConfiguredService(qb.Err)}, false
 		default:
 			return appReply{code: grpcCodeOf(qb.Code), text: failText}, false
 		}
@@ -530,6 +530,25 @@ func notConfiguredServiceOf(st *status.Status) string {
 		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
 			return info.GetMetadata()["service"]
 		}
+	}
+	return ""
+}
+
+// wrappedNotConfiguredService answers the service a cause an SDK error wraps
+// names as not configured: an embedded ServiceNotConfiguredError, or a gRPC
+// status carrying the SERVICE_NOT_CONFIGURED ErrorInfo, anywhere in cause's
+// chain; "" when cause names none (#3416). An SDK Unavailable wrapping
+// either keeps the SERVICE_NOT_CONFIGURED discriminator on its 503.
+func wrappedNotConfiguredService(cause error) string {
+	if cause == nil {
+		return ""
+	}
+	var notConfigured *embedded.ServiceNotConfiguredError
+	if errors.As(cause, &notConfigured) && notConfigured != nil {
+		return notConfigured.Service
+	}
+	if st, ok := status.FromError(cause); ok {
+		return notConfiguredServiceOf(st)
 	}
 	return ""
 }
