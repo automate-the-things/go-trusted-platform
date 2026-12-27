@@ -14,6 +14,7 @@
 package webservice
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -112,7 +113,9 @@ func TestPlaintextHandler_LoopbackOnlyMayServeTheRouter(t *testing.T) {
 }
 
 func TestPlaintextHandler_RefusesAnExposedPlaintextOnlyListener(t *testing.T) {
-	for _, host := range []string{"", "0.0.0.0", "::", "198.51.100.140", "cp.example.internal"} {
+	// The private LAN address 10.0.0.1 is the subject of the refusal: a LAN
+	// interface is not loopback, so a plaintext-only listener must refuse it.
+	for _, host := range []string{"", "0.0.0.0", "::", "198.51.100.140", "10.0.0.1", "cp.example.internal"} {
 		t.Run("bind-host="+host, func(t *testing.T) {
 			server := newPlaintextTestServer(&v1.Config{Name: "internal", Port: 9080, BindHost: host})
 			_, err := server.plaintextHandler()
@@ -232,5 +235,37 @@ func TestShutdown_DrainsThePlaintextServer(t *testing.T) {
 		assert.ErrorIs(t, err, http.ErrServerClosed)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the plaintext server was not drained by Shutdown")
+	}
+}
+
+// TestDrainHTTPServer_ClosesWhatOutlivesTheDrain pins that a request still
+// open when the drain ends, such as an idle log stream, is cancelled and its
+// connection closed.
+func TestDrainHTTPServer_ClosesWhatOutlivesTheDrain(t *testing.T) {
+	serving, cancelled := make(chan struct{}), make(chan struct{})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		close(serving)
+		<-r.Context().Done()
+		close(cancelled)
+	})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	<-serving
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	assert.ErrorIs(t, drainHTTPServer(ctx, srv), context.DeadlineExceeded)
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the open request was not cancelled")
 	}
 }

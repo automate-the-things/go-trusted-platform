@@ -42,6 +42,37 @@ type GroupClient interface {
 // Compile-time check: Client implements GroupClient.
 var _ GroupClient = (*Client)(nil)
 
+// ConntrackFlusher deletes connection tracking entries through a bridge.
+type ConntrackFlusher interface {
+	// FlushConntrackZone deletes every entry of a conntrack zone.
+	FlushConntrackZone(ctx context.Context, bridgeName string, zone uint16) error
+}
+
+// Compile-time check: Client implements ConntrackFlusher.
+var _ ConntrackFlusher = (*Client)(nil)
+
+// FlushConntrackZone deletes every entry of a conntrack zone. Zones belong
+// to the datapath, so the entries other bridges of it made go as well.
+func (c *Client) FlushConntrackZone(ctx context.Context, bridgeName string, zone uint16) error {
+	if bridgeName == "" {
+		return ErrInvalidBridgeName
+	}
+
+	if err := c.ensureConnected(ctx); err != nil {
+		return err
+	}
+
+	ofClient, err := c.getOpenFlowClient(ctx, bridgeName)
+	if err != nil {
+		return &WrappedError{Msg: "failed to get OpenFlow client", Err: err}
+	}
+
+	if err := ofClient.FlushConntrackZone(ctx, zone); err != nil {
+		return &WrappedError{Msg: "failed to flush conntrack zone", Err: err}
+	}
+	return nil
+}
+
 // AddGroup installs a new OpenFlow group entry on a bridge.
 func (c *Client) AddGroup(ctx context.Context, bridgeName string, group *openflow.GroupMod) error {
 	if bridgeName == "" {

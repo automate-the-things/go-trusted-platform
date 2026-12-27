@@ -221,6 +221,7 @@ tenant, err := iamClient.CreateTenant(ctx, &platformv1.CreateIAMTenantRequest{
 ```
 
 `IAMTenantSettings.max_users` is accepted and not forwarded to the backend. The
+MCP tool `iam_create_tenant` refuses a value outside 0 to 2147483647. The
 embedded backend stores no tenant settings, so `mfa_required` has no effect
 there. Users, groups, roles, policies and applications each belong to one
 tenant.

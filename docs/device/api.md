@@ -1113,7 +1113,8 @@ it, before the boot service runs — an empty nonce never reaches it:
   node has none yet); `BootDelivery` and every other RPC or QUIC opcode are
   refused (`Unauthenticated` / `StatusUnauthorized`) without a verified
   certificate. A certificate that does not chain to the client CA fails the
-  handshake. On QUIC the handshake and the request authenticator verify
+  handshake. No listener with mutual TLS resumes a session: every connection
+  makes a full handshake. On QUIC the handshake and the request authenticator verify
   against one client CA pool, read once when the daemon is constructed.
   Both boot calls therefore share one listener.
 - A TLS-terminating proxy or load balancer in front of the control plane breaks
@@ -1470,14 +1471,20 @@ unassigned opcode in the device range. An operation with no scope entry is
 
 | Handler set | Function | Differences from the table |
 |---|---|---|
-| Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | a nil service is `500`, not `503` |
+| Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | the device classification below; a nil service is `500`, not `503` |
 | Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | adds `ErrTemplateNameRequired` → 400 and `ErrNoMatchingConfig` → 404 |
-| Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | a missing service is `503` |
-| Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | `ErrProfileVLANsNotDistinct` → 400; "not found" → 404; "already exists" or "duplicate" → 409; an invalid id → 400; anything else → 500 `ErrProfileOperationFailed`; a missing service → 503 |
+| Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | the device classification below; a missing service is `503` |
+| Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | the device classification below; a missing service is `503` |
 
-`ErrProfileVLANsNotDistinct` is matched **by type** with `errors.As`, so a
-wrapped instance maps identically. A new typed error must be added to
-`deviceStatusError` and to the REST functions above.
+`handleServiceError`, `writeDeviceError` and `writeProfileError` share one
+classification, `deviceclass.Code` (`pkg/api/errclass/deviceclass`). It decides
+**by type**, so a wrapped error maps as the bare one does, and never by text: an
+invalid id or a refused profile is 400, a typed miss 404, a taken serial or a
+typed store conflict 409, and everything else 500. A storage fault whose message
+says "not found" is 500. The daemon mounts the webservice routes first, so
+`handleServiceError` also answers `/api/v1/devices` there. A new typed error must
+be added to `deviceStatusError`, `deviceclass.Code` and, when a route of
+`handleServiceErr` returns it, that function.
 `ErrDuplicateTemplateName` is declared in `pkg/device/errors.go` and never
 returned: creating a second template with an existing name succeeds.
 

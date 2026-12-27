@@ -125,4 +125,73 @@ describe('CAService request bodies', () => {
       });
     });
   });
+
+  // POST /api/v1/ca/sign-csr decodes a protojson SignCSRRequest (csrPem,
+  // validDays); TestSDKJSSignCSRBody sends this exact body through the
+  // real handler.
+  describe('signCSR', () => {
+    const csrPem = '-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n';
+
+    it('posts csrPem and validDays to /v1/ca/sign-csr and returns the certificate answer', async () => {
+      const answer = {
+        success: true,
+        data: { certificate: { serial: '0a1b', pem: 'LS0tLS1CRUdJTg==' } },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(answer);
+
+      const result = await service.signCSR({ csrPem, validDays: 30 });
+
+      expect(mockClient.post).toHaveBeenCalledTimes(1);
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 });
+      expect(result).toBe(answer);
+    });
+
+    it('leaves validDays out when it is not given', async () => {
+      await service.signCSR({ csrPem });
+
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem });
+    });
+
+    it('returns the 403 of a caller without the ca:sign-csr scope as it is', async () => {
+      const refusal = {
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'signing a CSR requires a platform token with the ca:sign-csr scope',
+          status: 403,
+        },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      const result = await service.signCSR({ csrPem, validDays: 30 });
+
+      expect(result).toBe(refusal);
+    });
+  });
+
+  describe('verifyCertificate', () => {
+    it('returns the revoked flag the server answers', async () => {
+      const answer = {
+        success: true,
+        data: {
+          status: { success: true, message: '' },
+          valid: false,
+          chain: [],
+          errors: ['certificate revoked'],
+          warnings: [],
+          timestamp: '2026-12-23T10:00:00Z',
+          revoked: true,
+        },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(answer);
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
+
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/certificates/verify', {
+        certificatePem: 'pem',
+        verifyRevocation: true,
+      });
+      expect(result.data?.revoked).toBe(true);
+    });
+  });
 });

@@ -30,7 +30,8 @@ All paths are under `/api/v1/acme` (`ACMERouter.RegisterRoutes`,
 
 ## Supported Challenge Types
 
-`webservices[].acme.challenges` accepts these names and no others:
+`webservices[].acme.challenges` accepts these names and no others, and of them
+`device-attest-01` only in a build that has its verifier:
 
 | Challenge | Description | Use case |
 |-----------|-------------|----------|
@@ -38,12 +39,14 @@ All paths are under `/api/v1/acme` (`ACMERouter.RegisterRoutes`,
 | `dns-01` | DNS TXT record validation | Hosts without a reachable HTTP port |
 | `enroll-01` | TPM credential activation | IAK and IDevID issuance |
 | `endorse-01` | EK certificate issuance | A TPM without a manufacturer EK certificate |
-| `device-attest-01` | Device attestation | Accepted in the list, but this build has no verifier for it: the server logs it and does not offer it |
+| `device-attest-01` | Device attestation | Not offered yet: this build has no verifier for it, so `platformd` does not start when it is listed |
 
-`platformd` refuses to start when an enabled `acme` block lists any other name,
-including a port-suffixed one such as `http-8080`, or sets
-`device-attest.allow-not-secure` while `device-attest-01` has no verifier or is
-not listed (`buildChallengeMap`, `pkg/daemon/commands/serve.go`).
+`platformd` refuses to start when an enabled `acme` block lists
+`device-attest-01` while it has no verifier, or any other name, including a
+port-suffixed one such as `http-8080`; the error names the challenge
+(`buildChallengeMap`, `pkg/daemon/commands/serve.go`). It also refuses
+`device-attest.allow-not-secure` when `device-attest-01` is not listed. The
+configurations under `configs/platform` list only what the build serves.
 
 ## enroll-01 Challenge Flow
 
