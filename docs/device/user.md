@@ -370,6 +370,68 @@ socket. Nothing is recorded and the port is not touched.
 
 ---
 
+## The keys of a profile file
+
+`platformctl device profile` has no flag that takes a whole profile file. Its
+`--config-file` takes the platform config of the machine, not a profile, and
+the control plane keeps profiles in its own store. The selectors below are
+fields of the profile request over REST, with underscores in place of hyphens
+(`enrollment_network`): see [api.md](api.md) §3.5.
+
+One command reads a profile from a YAML file: the two-VM test
+`platformctl iso test client-server`
+([`docs/installer/cli.md`](../installer/cli.md) §3.2). It takes one file for
+each VM:
+
+```bash
+sudo platformctl iso test client-server --use-ovs --dynamic-network \
+    --server-profile server.yaml \
+    --client-profile client.yaml
+```
+
+The files take effect only with `--dynamic-network`, and `--user-network`
+ignores them. The command uses these keys:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enrollment-network` | string | `provisioning` | Client file: the entry of `networks` the client VM starts in |
+| `post-enrollment-network` | string | `admitted` | Server file: the entry of `networks` the server VM runs in |
+| `networks.<name>.vlan` | integer | none: the port gets no VLAN | VLAN ID of the VM's port. Used only with `--use-ovs` |
+| `networks.<name>.static_ip` | string | none | Address of the VM, without a prefix length |
+| `networks.<name>.gateway` | string | the gateway of the built-in test network | Gateway of the test network. The client file's value counts only without a server file |
+| `networks.<name>.dhcp_pool.network` | string (CIDR) | none | Subnet of the test network |
+| `networks.<name>.dhcp_pool.range_start` | string | none | Address of the VM when `static_ip` is not set |
+| `networks.<name>.subnet` | string (CIDR) | none | Older form: the subnet when `dhcp_pool.network` is not set; its first address is the VM's when neither `static_ip` nor `range_start` is set |
+
+The keys directly under the profile use hyphens; the keys inside a network use
+underscores. A key the command does not know is ignored without a warning, so
+check the spelling.
+
+```yaml
+# server.yaml
+post-enrollment-network: servers
+networks:
+  servers:
+    vlan: 200
+    static_ip: 192.0.2.10
+    gateway: 192.0.2.1
+    dhcp_pool:
+      network: 192.0.2.0/24
+```
+
+- **The named entry must exist.** A server file without its post-enrollment
+  network, or a client file without its enrollment network, stops the command
+  with `missing network configuration for phase`.
+- **Each entry needs an address.** Set `static_ip`, `dhcp_pool.range_start` or
+  `subnet`. With only `static_ip`, the subnet is the `/24` around it (`/64` for
+  IPv6).
+- **All addresses must lie in one subnet.** It comes from the server file, or
+  from the client file when there is no server file. The command refuses a
+  gateway, server or client address outside it, so give both files, and a
+  `gateway` in the server file, when you change the subnet.
+
+---
+
 ## Troubleshooting
 
 **"at least one of ek_serial or mac_address is required".**
