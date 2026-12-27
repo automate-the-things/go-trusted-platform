@@ -70,6 +70,8 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 | REST, web service (`pkg/webservice/v1/rest/tenant`) | `isolationClass` | the gRPC enum names | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
 | MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
 
+A stored word that is neither class is shown as no class.
+
 The class is read-only: no create or update request takes it, and no tenant is
 given one yet.
 

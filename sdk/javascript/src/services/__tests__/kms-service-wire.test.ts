@@ -661,6 +661,20 @@ describe('KMSService crypto wire shapes', () => {
     ['no ciphertext', { source_key_version: 1, dest_key_version: 2 }, 'MALFORMED_CIPHERTEXT'],
     ['a ciphertext that is not base64', { source_key_version: 1, dest_key_version: 2, ciphertext: '!!!!' }, 'MALFORMED_CIPHERTEXT'],
     ['no key versions', { ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a negative source key version', { source_key_version: -1, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a negative destination key version', { source_key_version: 1, dest_key_version: -1, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a fractional source key version', { source_key_version: 1.5, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a fractional destination key version', { source_key_version: 1, dest_key_version: 1.5, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['an unsafe source key version', { source_key_version: Number.MAX_SAFE_INTEGER + 1, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['an unsafe destination key version', { source_key_version: 1, dest_key_version: Number.MAX_SAFE_INTEGER + 1, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a NaN source key version', { source_key_version: Number.NaN, dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a NaN destination key version', { source_key_version: 1, dest_key_version: Number.NaN, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a text source key version', { source_key_version: '1', dest_key_version: 2, ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a text destination key version', { source_key_version: 1, dest_key_version: '1', ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+    ['a nonce that is not base64', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: '!!!!' }, 'MALFORMED_NONCE'],
+    ['an empty nonce', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: '' }, 'MALFORMED_NONCE'],
+    ['a null nonce', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: null }, 'MALFORMED_NONCE'],
+    ['a nonce that is no text', { source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3', nonce: {} }, 'MALFORMED_NONCE'],
   ])('rewrap refuses an answer with %s', async (_name, data, code) => {
     answer(mockClient, 'post', data);
     const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
