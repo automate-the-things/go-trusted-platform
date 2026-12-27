@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vrf"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
+	platformquicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 )
 
@@ -220,7 +221,7 @@ func (c vrfKVClient) List(ctx context.Context, entityType string, pageSize uint6
 	if err != nil {
 		return nil, "", err
 	}
-	return resp.Entities, resp.NextPageToken, nil
+	return resp.Entities, platformquicbaas.NextPageToken(pageSize, len(resp.Entities), resp.NextPageToken), nil
 }
 
 // platformTenantID returns the platform's operating tenant — the firstboot

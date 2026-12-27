@@ -98,7 +98,7 @@ func (c *sdkIPAMClient) List(ctx context.Context, entityType string, pageSize ui
 	if err != nil {
 		return nil, "", err
 	}
-	return resp.Entities, resp.NextPageToken, nil
+	return resp.Entities, quicbaas.NextPageToken(pageSize, len(resp.Entities), resp.NextPageToken), nil
 }
 
 // Query searches for entities using secondary indexes.
