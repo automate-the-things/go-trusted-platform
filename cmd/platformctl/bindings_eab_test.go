@@ -51,6 +51,8 @@ type eabServer struct {
 	cln     *platformv1.CleanupExpiredEABCredentialsResponse
 	gotVal  *platformv1.ValidateEABCredentialRequest
 	val     *platformv1.ValidateEABCredentialResponse
+	gotCrt  *platformv1.CreateEABCredentialRequest
+	crt     *platformv1.CreateEABCredentialResponse
 	err     error
 }
 
@@ -454,6 +456,65 @@ func TestEABBinding_ValidateCredentialReturnsTheRefusal(t *testing.T) {
 
 	if _, err := binding.ValidateCredential("kid-7", "c2VjcmV0"); err == nil {
 		t.Fatal("ValidateCredential = nil error, want the server's refusal")
+	}
+}
+
+func (s *eabServer) CreateCredential(_ context.Context, req *platformv1.CreateEABCredentialRequest) (*platformv1.CreateEABCredentialResponse, error) {
+	s.gotCrt = req
+	return s.crt, s.err
+}
+
+func TestEABBinding_CreateCredentialReturnsTheCredential(t *testing.T) {
+	server := &eabServer{crt: &platformv1.CreateEABCredentialResponse{
+		Credential: &platformv1.EABCredential{Id: 9, KeyId: "kid-9", HmacKey: "c2VjcmV0"},
+	}}
+	binding := eabBindingOver(t, server)
+
+	cred, err := binding.CreateCredential(3, "tenant-a", 3600, 48)
+	if err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+	if cred.GetId() != 9 || cred.GetHmacKey() != "c2VjcmV0" {
+		t.Fatalf("credential = %v, want credential 9 with its HMAC key", cred)
+	}
+	got := server.gotCrt
+	if got.GetProfileId() != 3 || got.GetTenantId() != "tenant-a" ||
+		got.GetExpiresInSeconds() != 3600 || got.GetHmacKeyLength() != 48 {
+		t.Fatalf("request = %v, want profile 3, tenant-a, 3600 s, 48 bytes", got)
+	}
+}
+
+func TestEABBinding_CreateCredentialNeedsAProfileAndTenant(t *testing.T) {
+	server := &eabServer{}
+	binding := eabBindingOver(t, server)
+
+	if _, err := binding.CreateCredential(0, "tenant-a", 0, 0); !errors.Is(err, ErrEABProfileRequired) {
+		t.Fatalf("no profile: err = %v, want ErrEABProfileRequired", err)
+	}
+	if _, err := binding.CreateCredential(3, "", 0, 0); !errors.Is(err, ErrEABTenantRequired) {
+		t.Fatalf("no tenant: err = %v, want ErrEABTenantRequired", err)
+	}
+	if _, err := binding.CreateCredential(3, "tenant-a", -1, 0); !errors.Is(err, ErrEABNegativeExpiry) {
+		t.Fatalf("negative expiry: err = %v, want ErrEABNegativeExpiry", err)
+	}
+	if server.gotCrt != nil {
+		t.Fatalf("request = %v, want none sent", server.gotCrt)
+	}
+}
+
+func TestEABBinding_CreateCredentialRefusesAnEmptyAnswer(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{crt: &platformv1.CreateEABCredentialResponse{}})
+
+	if _, err := binding.CreateCredential(3, "tenant-a", 0, 0); !errors.Is(err, ErrEABNoCredentialCreated) {
+		t.Fatalf("err = %v, want ErrEABNoCredentialCreated", err)
+	}
+}
+
+func TestEABBinding_CreateCredentialReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("unavailable")})
+
+	if _, err := binding.CreateCredential(3, "tenant-a", 0, 0); err == nil {
+		t.Fatal("CreateCredential = nil error, want the server's refusal")
 	}
 }
 
