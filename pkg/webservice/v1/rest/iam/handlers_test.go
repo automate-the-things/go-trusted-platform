@@ -4055,21 +4055,26 @@ func TestListApps_NotFoundTextIsNoMiss(t *testing.T) {
 // TestAppRoutes_MissPointerFormIs404 proves an application or tenant miss is
 // a 404 through an application route whether the IAM client answers the
 // value or a pointer to it, wrapped or not: a pointer miss is never read as
-// a server fault (#3336).
+// a server fault (#3336). A list takes no application: only its tenant miss
+// is a 404 there, and an application miss in either form is a 500.
 func TestAppRoutes_MissPointerFormIs404(t *testing.T) {
 	t.Parallel()
 	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "gone"}
 	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
 	// The pointers held as error: a caller that returns one wraps it as is.
 	var appMissPtr, tenantMissPtr error = &appMiss, &tenantMiss
-	for name, miss := range map[string]error{
-		"app value":              appMiss,
-		"app pointer":            appMissPtr,
-		"wrapped app pointer":    fmt.Errorf("get app: %w", appMissPtr),
-		"tenant value":           tenantMiss,
-		"tenant pointer":         tenantMissPtr,
-		"wrapped tenant pointer": fmt.Errorf("get app: %w", tenantMissPtr),
+	for name, tc := range map[string]struct {
+		miss       error
+		listStatus int
+	}{
+		"app value":              {appMiss, http.StatusInternalServerError},
+		"app pointer":            {appMissPtr, http.StatusInternalServerError},
+		"wrapped app pointer":    {fmt.Errorf("get app: %w", appMissPtr), http.StatusInternalServerError},
+		"tenant value":           {tenantMiss, http.StatusNotFound},
+		"tenant pointer":         {tenantMissPtr, http.StatusNotFound},
+		"wrapped tenant pointer": {fmt.Errorf("get app: %w", tenantMissPtr), http.StatusNotFound},
 	} {
+		miss := tc.miss
 		iamClient := &mockIAMClient{
 			getAppFn: func(context.Context, string, string) (*iamsdk.Application, error) {
 				return nil, miss
@@ -4086,7 +4091,37 @@ func TestAppRoutes_MissPointerFormIs404(t *testing.T) {
 		handlers, writer = newTestHandlers(iamClient, &mockPEPClient{})
 		req = createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
 		handlers.ListApps(httptest.NewRecorder(), req)
-		assert.Equal(t, http.StatusNotFound, writer.lastStatus, "list: %s", name)
+		assert.Equal(t, tc.listStatus, writer.lastStatus, "list: %s", name)
+	}
+}
+
+// TestListApps_AppMissIsNoListMiss proves a list, which takes no
+// application, answers an IAM client's ErrAppNotFound, by value or pointer,
+// as a server fault (500), while its tenant miss stays a 404.
+func TestListApps_AppMissIsNoListMiss(t *testing.T) {
+	t.Parallel()
+	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "gone"}
+	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
+	var appMissPtr, tenantMissPtr error = &appMiss, &tenantMiss
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"app value":      {appMiss, http.StatusInternalServerError},
+		"app pointer":    {appMissPtr, http.StatusInternalServerError},
+		"tenant value":   {tenantMiss, http.StatusNotFound},
+		"tenant pointer": {tenantMissPtr, http.StatusNotFound},
+	} {
+		listErr := tc.err
+		iamClient := &mockIAMClient{
+			listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) {
+				return nil, listErr
+			},
+		}
+		handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+		handlers.ListApps(httptest.NewRecorder(), req)
+		assert.Equal(t, tc.status, writer.lastStatus, name)
 	}
 }
 
