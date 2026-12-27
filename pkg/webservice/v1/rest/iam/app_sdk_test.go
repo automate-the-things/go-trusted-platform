@@ -359,11 +359,11 @@ func (c *storeMissAppsClient) App() iamsdk.AppClient { return c.apps }
 // error (#3404).
 func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	t.Parallel()
-	// The store's uncoded missing-record error is never confirmed as a miss:
-	// it cannot tell a deleted record from a missing shard (row 8, 503).
+	// The store's uncoded missing-record error is a candidate miss that a
+	// second list decides, as an explicit NotFound is (row 8).
 	for _, storeMiss := range []error{storeRecordMiss(), fmt.Errorf("get app: %w", storeRecordMiss())} {
-		assert.False(t, confirmedAppMiss(storeMiss), "%v", storeMiss)
-		assert.Equal(t, errAppLookupIncomplete{}, appMissErrorOf(storeMiss), "%v", storeMiss)
+		assert.True(t, confirmedAppMiss(storeMiss), "%v", storeMiss)
+		assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: "c1"}, appMissErrorOf(storeMiss), "%v", storeMiss)
 	}
 	for _, miss := range []error{
 		status.Error(codes.NotFound, "no such app"),
