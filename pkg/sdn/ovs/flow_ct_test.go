@@ -194,9 +194,10 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		flow *FlowMod
-		want *openflow.FlowMod
+		name    string
+		flow    *FlowMod
+		printed string // the match as printed; empty: as written
+		want    *openflow.FlowMod
 	}{
 		{
 			name: "ct gate flow",
@@ -317,6 +318,135 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 					openflow.NewInstructionApplyActions(openflow.NewActionGroup(7)))
 			}),
 		},
+		// The numbers and the values of these fields are written out, so that a
+		// changed field number or length does not change both sides.
+		{
+			name: "ipv4 reply",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x0800,ct_state=+est+trk,ct_nw_proto=6,ct_nw_src=192.0.2.0/24,ct_nw_dst=198.51.100.7,ct_tp_dst=443",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x08, 0x00}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{6}, nil)
+				f.Match.AddField(0x0001, 120, []byte{192, 0, 2, 0}, []byte{255, 255, 255, 0})
+				f.Match.AddField(0x0001, 121, []byte{198, 51, 100, 7}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x01, 0xbb}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "ipv4 reply to a port range",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x0800,ct_state=+est+trk,ct_nw_proto=6,ct_nw_src=192.0.2.0/24,ct_nw_dst=198.51.100.7,ct_tp_dst=0x0400/0xfc00",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x08, 0x00}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{6}, nil)
+				f.Match.AddField(0x0001, 120, []byte{192, 0, 2, 0}, []byte{255, 255, 255, 0})
+				f.Match.AddField(0x0001, 121, []byte{198, 51, 100, 7}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x04, 0x00}, []byte{0xfc, 0x00})
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "ipv6 reply",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x86dd,ct_state=+est+trk,ct_nw_proto=17,ct_ipv6_src=2001:db8::/32,ct_ipv6_dst=2001:db8::7,ct_tp_dst=443",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{17}, nil)
+				f.Match.AddField(0x0001, 122, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+				f.Match.AddField(0x0001, 123, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x07}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x01, 0xbb}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "ipv6 reply to a port range",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 100,
+				Match:    "dl_type=0x86dd,ct_state=+est+trk,ct_nw_proto=17,ct_ipv6_src=2001:db8::/32,ct_ipv6_dst=2001:db8::7,ct_tp_dst=0x0400/0xfc00",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 100, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x0001, 105, []byte{0, 0, 0, 0x22}, []byte{0, 0, 0, 0x22})
+				f.Match.AddField(0x0001, 119, []byte{17}, nil)
+				f.Match.AddField(0x0001, 122, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+				f.Match.AddField(0x0001, 123, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x07}, nil)
+				f.Match.AddField(0x0001, 125, []byte{0x04, 0x00}, []byte{0xfc, 0x00})
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "arp reply",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 200,
+				Match:    "dl_type=0x0806,arp_op=2,arp_spa=192.0.2.5,arp_tpa=192.0.2.6,arp_sha=02:00:00:00:00:05",
+				Actions:  "goto_table:30",
+			},
+			want: buildStructured(40, 200, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x08, 0x06}, nil)
+				f.Match.AddField(0x8000, 21, []byte{0, 2}, nil)
+				f.Match.AddField(0x8000, 22, []byte{192, 0, 2, 5}, nil)
+				f.Match.AddField(0x8000, 23, []byte{192, 0, 2, 6}, nil)
+				f.Match.AddField(0x8000, 24, []byte{0x02, 0, 0, 0, 0, 0x05}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "neighbour advertisement",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 200,
+				Match:    "dl_type=0x86dd,nw_proto=58,icmpv6_type=136,icmpv6_code=0,nd_target=2001:db8::5,nd_tll=02:00:00:00:00:05",
+				Actions:  "goto_table:30",
+			},
+			printed: "dl_type=0x86dd,nw_proto=58,icmp_type=136,icmp_code=0,nd_target=2001:db8::5,nd_tll=02:00:00:00:00:05",
+			want: buildStructured(40, 200, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x8000, 10, []byte{58}, nil)
+				f.Match.AddField(0x8000, 29, []byte{136}, nil)
+				f.Match.AddField(0x8000, 30, []byte{0}, nil)
+				f.Match.AddField(0x8000, 31, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05}, nil)
+				f.Match.AddField(0x8000, 33, []byte{0x02, 0, 0, 0, 0, 0x05}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
+		{
+			name: "neighbour solicitation",
+			flow: &FlowMod{
+				Table:    40,
+				Priority: 200,
+				Match:    "dl_type=0x86dd,nw_proto=58,icmpv6_type=135,icmpv6_code=0,nd_target=2001:db8::5,nd_sll=02:00:00:00:00:05",
+				Actions:  "goto_table:30",
+			},
+			printed: "dl_type=0x86dd,nw_proto=58,icmp_type=135,icmp_code=0,nd_target=2001:db8::5,nd_sll=02:00:00:00:00:05",
+			want: buildStructured(40, 200, func(f *openflow.FlowMod) {
+				f.Match.AddField(0x8000, 5, []byte{0x86, 0xdd}, nil)
+				f.Match.AddField(0x8000, 10, []byte{58}, nil)
+				f.Match.AddField(0x8000, 29, []byte{135}, nil)
+				f.Match.AddField(0x8000, 30, []byte{0}, nil)
+				f.Match.AddField(0x8000, 31, []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05}, nil)
+				f.Match.AddField(0x8000, 32, []byte{0x02, 0, 0, 0, 0, 0x05}, nil)
+				f.Instructions = append(f.Instructions, openflow.NewInstructionGotoTable(30))
+			}),
+		},
 	}
 
 	for _, tt := range tests {
@@ -330,6 +460,19 @@ func TestConvertToOpenFlow_ConntrackRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, wantBytes, gotBytes)
+
+			// And back: the match lies behind the 48 bytes of the header and
+			// the fixed body.
+			decoded := openflow.NewMatch()
+			require.NoError(t, decoded.UnmarshalBinary(gotBytes[48:]))
+			printed := tt.printed
+			if printed == "" {
+				printed = tt.flow.Match
+			}
+			assert.Equal(t, printed, formatMatchString(decoded))
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, printed))
+			assert.Equal(t, got.Match.Fields, again.Fields)
 		})
 	}
 }
@@ -493,4 +636,181 @@ func TestDeleteFlowStrict_Validation(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to get OpenFlow client")
 	})
+}
+
+// TestParseMatchString_ConnectionOrigin tests the fields of a connection's
+// original direction against the bytes the switch reads.
+func TestParseMatchString_ConnectionOrigin(t *testing.T) {
+	const v4, v6 = "ip,ct_state=+trk+est,", "ipv6,ct_state=+trk+est,"
+	ones16 := []byte{
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	}
+	host6 := []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05}
+	net6 := []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	mask32 := []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+
+	cases := []struct {
+		prefix, token string
+		formatted     string // the token as printed; empty: as written
+		field         uint8
+		value, mask   []byte
+		canonical     string
+	}{
+		{v4, "ct_nw_proto=0", "", 119, []byte{0}, nil, "0001:77:0:00/"},
+		{v4, "ct_nw_proto=6", "", 119, []byte{6}, nil, "0001:77:0:06/"},
+		{v6, "ct_nw_proto=255", "", 119, []byte{255}, nil, "0001:77:0:ff/"},
+		{v4, "ct_nw_src=192.0.2.5", "", 120, []byte{192, 0, 2, 5}, nil, "0001:78:0:c0000205/"},
+		{v4, "ct_nw_src=192.0.2.0/24", "", 120, []byte{192, 0, 2, 0}, []byte{255, 255, 255, 0}, "0001:78:1:c0000200/ffffff00"},
+		{v4, "ct_nw_src=192.0.2.5/24", "ct_nw_src=192.0.2.0/24", 120, []byte{192, 0, 2, 0}, []byte{255, 255, 255, 0}, "0001:78:1:c0000200/ffffff00"},
+		{v4, "ct_nw_src=192.0.2.5/32", "", 120, []byte{192, 0, 2, 5}, []byte{255, 255, 255, 255}, "0001:78:0:c0000205/"},
+		{v4, "ct_nw_dst=198.51.100.7", "", 121, []byte{198, 51, 100, 7}, nil, "0001:79:0:c6336407/"},
+		{v4, "ct_nw_dst=198.51.100.0/25", "", 121, []byte{198, 51, 100, 0}, []byte{255, 255, 255, 128}, "0001:79:1:c6336400/ffffff80"},
+		{v6, "ct_ipv6_src=2001:db8::5", "", 122, host6, nil, "0001:7a:0:20010db8000000000000000000000005/"},
+		{v6, "ct_ipv6_src=2001:db8::/32", "", 122, net6, mask32, "0001:7a:1:20010db8000000000000000000000000/ffffffff000000000000000000000000"},
+		{v6, "ct_ipv6_src=2001:db8::5/128", "ct_ipv6_src=2001:db8::5", 122, host6, nil, "0001:7a:0:20010db8000000000000000000000005/"},
+		{v6, "ct_ipv6_dst=2001:db8::5", "", 123, host6, nil, "0001:7b:0:20010db8000000000000000000000005/"},
+		{v6, "ct_ipv6_dst=2001:db8::5/32", "ct_ipv6_dst=2001:db8::/32", 123, net6, mask32, "0001:7b:1:20010db8000000000000000000000000/ffffffff000000000000000000000000"},
+		{v4, "ct_tp_dst=443", "", 125, []byte{0x01, 0xbb}, nil, "0001:7d:0:01bb/"},
+		{v6, "ct_tp_dst=0x0400/0xfc00", "", 125, []byte{0x04, 0x00}, []byte{0xfc, 0x00}, "0001:7d:1:0400/fc00"},
+		{v4, "ct_tp_dst=443/0xffff", "ct_tp_dst=443", 125, []byte{0x01, 0xbb}, nil, "0001:7d:0:01bb/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.token, func(t *testing.T) {
+			m := openflow.NewMatch()
+			require.NoError(t, parseMatchString(m, tc.prefix+tc.token))
+			require.Len(t, m.Fields, 3)
+			f := m.Fields[2]
+			assert.Equal(t, uint16(0x0001), f.Class)
+			assert.Equal(t, tc.field, f.Field)
+			assert.Equal(t, tc.value, f.Value)
+			assert.Equal(t, tc.mask != nil, f.HasMask)
+			assert.Equal(t, len(tc.value)+len(tc.mask), int(f.Length))
+			if tc.mask != nil {
+				assert.Equal(t, tc.mask, f.Mask)
+			}
+
+			want := tc.formatted
+			if want == "" {
+				want = tc.token
+			}
+			formatted := formatMatchString(m)
+			assert.Contains(t, splitTopLevel(formatted), want, "formatted %q", formatted)
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, formatted))
+			assert.Equal(t, m.Fields, again.Fields)
+
+			canonical, err := CanonicalMatch(tc.token)
+			require.NoError(t, err)
+			assert.Equal(t, tc.canonical, canonical)
+			written, err := CanonicalMatch(tc.prefix + tc.token)
+			require.NoError(t, err)
+			printed, err := CanonicalMatch(formatted)
+			require.NoError(t, err)
+			assert.Equal(t, written, printed)
+		})
+	}
+
+	// A field the parser never builds: a value or a mask of another length is
+	// not printed, and a mask that is no prefix is printed whole.
+	for _, tc := range []struct {
+		field       uint8
+		value, mask []byte
+		want        string
+	}{
+		{119, []byte{0, 6}, nil, ""},
+		{120, host6, nil, ""},
+		{120, []byte{192, 0, 2, 5}, []byte{255}, ""},
+		{121, []byte{192, 0, 2, 5}, []byte{255, 0, 0, 255}, "ct_nw_dst=192.0.2.5/255.0.0.255"},
+		{122, []byte{192, 0, 2, 5}, nil, ""},
+		{123, host6, ones16[:4], ""},
+		{123, host6, ones16, "ct_ipv6_dst=2001:db8::5/128"},
+		{125, []byte{1}, nil, ""},
+		{125, []byte{1, 0}, []byte{1}, ""},
+	} {
+		m := openflow.NewMatch()
+		m.AddField(openflow.OFPXMCNxm1, tc.field, tc.value, tc.mask)
+		assert.Equal(t, tc.want, formatMatchString(m), "field %d value %x mask %x", tc.field, tc.value, tc.mask)
+	}
+}
+
+// TestParseMatchString_ConnectionOriginRefused tests that a value a field does
+// not take is refused by the name of the field.
+func TestParseMatchString_ConnectionOriginRefused(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"ct_nw_proto", ""},
+		{"ct_nw_proto", "tcp"},
+		{"ct_nw_proto", "-1"},
+		{"ct_nw_proto", "256"},
+		{"ct_nw_proto", "6/0xff"},
+		{"ct_nw_src", ""},
+		{"ct_nw_src", "2001:db8::5"},
+		{"ct_nw_src", "2001:db8::/32"},
+		{"ct_nw_src", "::ffff:192.0.2.5"},
+		{"ct_nw_src", "192.0.2.0/33"},
+		{"ct_nw_dst", ""},
+		{"ct_nw_dst", "2001:db8::5"},
+		{"ct_nw_dst", "192.0.2.0/"},
+		{"ct_ipv6_src", ""},
+		{"ct_ipv6_src", "192.0.2.5"},
+		{"ct_ipv6_src", "192.0.2.0/24"},
+		{"ct_ipv6_src", "2001:db8::/129"},
+		{"ct_ipv6_src", "2001:db8::5%eth0"},
+		{"ct_ipv6_dst", ""},
+		{"ct_ipv6_dst", "192.0.2.5"},
+		{"ct_tp_dst", ""},
+		{"ct_tp_dst", "65536"},
+		{"ct_tp_dst", "443/0"},
+		{"ct_tp_dst", "0x0401/0xfc00"},
+		{"ct_tp_dst", "0x0400/0x1fc00"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			err := parseMatchString(openflow.NewMatch(), "ct_state=+trk+est,"+tc.key+"="+tc.value)
+			var msgErr *MessageError
+			require.ErrorAs(t, err, &msgErr)
+			assert.Contains(t, msgErr.Msg, "invalid "+tc.key)
+		})
+	}
+}
+
+// TestParseMatchString_KeepsWrittenOrder tests that the fields reach the
+// switch in the order they are written: it checks the prerequisites of a field
+// against the fields before it.
+func TestParseMatchString_KeepsWrittenOrder(t *testing.T) {
+	type id struct {
+		class uint16
+		field uint8
+	}
+	for _, tc := range []struct {
+		match string
+		want  []id
+	}{
+		{"arp,arp_op=1,arp_spa=192.0.2.5,arp_tpa=192.0.2.6,arp_sha=02:00:00:00:00:05",
+			[]id{{0x8000, 5}, {0x8000, 21}, {0x8000, 22}, {0x8000, 23}, {0x8000, 24}}},
+		{"icmp6,icmpv6_type=135,icmpv6_code=0,nd_target=2001:db8::5,nd_sll=02:00:00:00:00:05",
+			[]id{{0x8000, 5}, {0x8000, 10}, {0x8000, 29}, {0x8000, 30}, {0x8000, 31}, {0x8000, 32}}},
+		{"icmp6,icmpv6_type=136,icmpv6_code=0,nd_target=2001:db8::5,nd_tll=02:00:00:00:00:05",
+			[]id{{0x8000, 5}, {0x8000, 10}, {0x8000, 29}, {0x8000, 30}, {0x8000, 31}, {0x8000, 33}}},
+		{"ip,ct_state=+trk+est+rpl,ct_nw_src=192.0.2.0/24,ct_nw_dst=198.51.100.7,ct_nw_proto=6,ct_tp_dst=443",
+			[]id{{0x8000, 5}, {1, 105}, {1, 120}, {1, 121}, {1, 119}, {1, 125}}},
+	} {
+		t.Run(tc.match, func(t *testing.T) {
+			m := openflow.NewMatch()
+			require.NoError(t, parseMatchString(m, tc.match))
+			// The order holds on the wire and after the formatter too.
+			data, err := m.MarshalBinary()
+			require.NoError(t, err)
+			decoded := openflow.NewMatch()
+			require.NoError(t, decoded.UnmarshalBinary(data))
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, formatMatchString(m)))
+			for _, match := range []*openflow.Match{m, decoded, again} {
+				got := make([]id, 0, len(match.Fields))
+				for _, f := range match.Fields {
+					got = append(got, id{f.Class, f.Field})
+				}
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
 }

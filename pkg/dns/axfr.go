@@ -30,6 +30,27 @@ import (
 // a secondary when validating/signing TSIG timestamps (RFC 8945 §5.2).
 const tsigFudge = 300
 
+// maxTransferPayload bounds the uncompressed records of one transfer message.
+// A DNS message over TCP holds at most 65535 bytes, so a larger zone is sent
+// as several messages (RFC 5936 §2.2).
+const maxTransferPayload = 32 * 1024
+
+// transferBatches splits a zone transfer, in order, into the records of each
+// message. It answers at least one batch.
+func transferBatches(records []dns.RR) [][]dns.RR {
+	var batches [][]dns.RR
+	start, size := 0, 0
+	for i, rr := range records {
+		length := dns.Len(rr)
+		if i > start && size+length > maxTransferPayload {
+			batches = append(batches, records[start:i])
+			start, size = i, 0
+		}
+		size += length
+	}
+	return append(batches, records[start:])
+}
+
 // transferKeys maps the canonical TSIG key name to its base64 secret for
 // every secondary authorized to pull zone transfers. It is populated during
 // CoreDNS plugin setup from Config.Transfer and mirrors the dnsserver TSIG
@@ -121,19 +142,24 @@ func (cp TrustedPlatformPlugin) handleZoneTransfer(
 		return cp.refuseTransfer(ctx, w, r, qname, "the zone has no SOA record")
 	}
 
-	// Build the full-zone answer in RFC 5936 order and sign the reply with
-	// the request's key so the secondary can authenticate the response.
+	// Build the full-zone answer in RFC 5936 order and sign every message
+	// with the request's key so the secondary can authenticate the response.
 	records := BuildZoneTransfer(zone)
 
-	msg := new(dns.Msg)
-	msg.SetReply(r)
-	msg.Authoritative = true
-	msg.Answer = records
-	msg.SetTsig(tsig.Hdr.Name, canonicalTSIGAlgorithm(tsig.Algorithm), tsigFudge, time.Now().Unix())
+	for _, batch := range transferBatches(records) {
+		msg := new(dns.Msg)
+		msg.SetReply(r)
+		msg.Authoritative = true
+		msg.Answer = batch
+		msg.SetTsig(tsig.Hdr.Name, canonicalTSIGAlgorithm(tsig.Algorithm), tsigFudge, time.Now().Unix())
 
-	if err := w.WriteMsg(msg); err != nil {
-		Configuration.Logger.Error(&WrappedError{Msg: "failed to write AXFR response", Err: err})
-		return dns.RcodeServerFailure, err
+		if err := w.WriteMsg(msg); err != nil {
+			Configuration.Logger.Error(&WrappedError{Msg: "failed to write AXFR response", Err: err})
+			return dns.RcodeServerFailure, err
+		}
+		// Messages after the first sign only the TSIG timers over the
+		// previous MAC (RFC 8945 §5.3.1).
+		w.TsigTimersOnly(true)
 	}
 
 	Configuration.Logger.Info("Served zone transfer",
