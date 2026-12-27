@@ -124,7 +124,8 @@ takes:
 
 No record verb writes an SOA, DNSKEY, DS, RRSIG or NSEC-family record: the SOA
 is set at zone creation, and `dnssec sign` makes the rest. Writing one returns `ErrRecordTypeNotWritable`.
-These types can still be read with `record list --type`.
+`record list` does not show them either: with one of these types in `--type` it
+returns an empty list. Ask the DNS server itself (`dig`) to see them.
 
 The proto has no single-record read, so `record get` lists the zone's records
 of `--type` and keeps the ones whose stored name is exactly `--name`. If none match, it returns
