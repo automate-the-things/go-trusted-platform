@@ -57,7 +57,7 @@ func init() {
 }
 
 // zoneArgs sends a zone config under its pb JSON names. The tools have no
-// omit argument (deleting a built-in zone omits it) and hold the offset in
+// omit argument (built-in zones are read-only) and hold the offset in
 // a byte, so a config needing either is refused.
 func zoneArgs(method string, config *platformv1.NetworkZoneConfig) (map[string]interface{}, error) {
 	if config.GetOmit() {

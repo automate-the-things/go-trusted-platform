@@ -195,7 +195,8 @@ var (
 
 	// ErrGatewayPreconditionFailed is returned when the host cannot carry
 	// a configured gateway service until an operator acts on it, such as
-	// a kernel without the NAT64 translator module. It is gRPC's
+	// a kernel without the NAT64 translator module, and when a request
+	// changes a read-only built-in zone or plan pool. It is gRPC's
 	// FailedPrecondition, bridged to StatusInvalidRequest as the other
 	// QUIC delegates bridge it, and is never a retryable StatusUnavailable
 	// or a daemon-fault StatusInternalError.
@@ -577,8 +578,8 @@ type CreateNetworkZoneOptions struct {
 	PrivilegedAccess *NetworkZonePrivilegedAccessInfo `codec:"privileged_access,omitempty"`
 }
 
-// UpdateNetworkZoneOptions contains options for updating a network zone:
-// tuning a built-in zone's policy or replacing an owner-defined zone.
+// UpdateNetworkZoneOptions contains options for replacing an owner-defined
+// network zone.
 type UpdateNetworkZoneOptions struct {
 	Offset           uint8                            `codec:"offset,omitempty"`
 	PortClasses      []string                         `codec:"port_classes,omitempty"`
@@ -1651,8 +1652,9 @@ func (e ErrGatewayEncodingFailed) Unwrap() error {
 
 // GatewayZoneError carries a zone service failure to the QUIC client: Kind
 // is the sentinel that selects the status byte (ErrGatewayZoneNotFound,
-// ErrGatewayZoneAlreadyExists or ErrGatewayZoneInvalid) and Cause the
-// service error whose message the client sees.
+// ErrGatewayZoneAlreadyExists, ErrGatewayZoneInvalid or
+// ErrGatewayPreconditionFailed for a read-only zone) and Cause the service
+// error whose message the client sees.
 type GatewayZoneError struct {
 	Kind  error
 	Cause error
@@ -1846,8 +1848,8 @@ func (e ErrGatewayIPAMWindowDetail) Error() string {
 // Unwrap lets errors.Is match ErrGatewayIPAMWindow.
 func (e ErrGatewayIPAMWindowDetail) Unwrap() error { return ErrGatewayIPAMWindow }
 
-// ErrGatewayPreconditionDetail carries the host's own reason a gateway
-// service cannot run; errors.Is(err, ErrGatewayPreconditionFailed) holds
+// ErrGatewayPreconditionDetail carries the reason a gateway service cannot
+// run or a pool cannot change; errors.Is(err, ErrGatewayPreconditionFailed) holds
 // for it.
 type ErrGatewayPreconditionDetail struct {
 	// Reason is the underlying refusal.

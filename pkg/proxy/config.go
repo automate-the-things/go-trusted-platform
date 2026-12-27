@@ -56,36 +56,6 @@ type Config struct {
 	Defaults  AuthDefaults        `yaml:"defaults,omitempty" json:"defaults,omitempty" mapstructure:"defaults"`
 }
 
-// ControlPlaneConfig is the platformd `proxy:` section: the routes, pools and
-// auth defaults the control plane owns and hands to every gateway through the
-// proxy sync loop (#570, ruling R4). Listeners are deliberately absent — a
-// listener is a gatewayd-local bind and lives in gatewayd's own `proxy:`
-// section. The file is the base layer of the platform proxy store: an entry
-// whose ID the store already holds (authored over the API) is kept as
-// stored; an absent one is seeded.
-type ControlPlaneConfig struct {
-	Routes   []RouteConfig       `yaml:"routes,omitempty" json:"routes,omitempty" mapstructure:"routes"`
-	Pools    []BackendPoolConfig `yaml:"pools,omitempty" json:"pools,omitempty" mapstructure:"pools"`
-	Defaults AuthDefaults        `yaml:"defaults,omitempty" json:"defaults,omitempty" mapstructure:"defaults"`
-}
-
-// validationListener stands in for the gatewayd-local listener a
-// ControlPlaneConfig does not carry, so Config.Validate can check routes and
-// pools on their own.
-var validationListener = ListenerConfig{ID: "control-plane-validation", Address: "127.0.0.1:0"}
-
-// Validate checks the control-plane section with the same rules the engine
-// applies to a full configuration; it normalizes route Hosts in place.
-func (c *ControlPlaneConfig) Validate() error {
-	full := Config{
-		Listeners: []ListenerConfig{validationListener},
-		Routes:    c.Routes,
-		Pools:     c.Pools,
-		Defaults:  c.Defaults,
-	}
-	return full.Validate()
-}
-
 // ListenerConfig describes a single TCP listen address.
 type ListenerConfig struct {
 	ID        string   `yaml:"id" json:"id" mapstructure:"id"`

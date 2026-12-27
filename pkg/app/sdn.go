@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"slices"
 	"sort"
 	"strings"
@@ -163,9 +162,10 @@ func (app *App) initSDN(ctx context.Context) error {
 		}
 	}
 
-	// The controller owns IPAM: it seeds the plan's pools (one per zone,
-	// plus the IPAM ranges) and the explicit sdn.ipam.pools. A node with
-	// an explicit ipam section seeds the same set, create-if-missing.
+	// The controller owns IPAM: it creates the plan's pools (one per zone,
+	// plus the IPAM ranges) when they are missing. A node with an explicit
+	// ipam section creates the same set. No pool comes from the
+	// configuration: every other pool is made through the API.
 	if app.SDNConfig.Controller || app.SDNConfig.IPAM != nil {
 		if err := app.initIPAMPools(ctx); err != nil {
 			return err
@@ -380,9 +380,6 @@ func (app *App) initSDNLinks(ctx context.Context) error {
 	if err := app.validateSDNConfig(); err != nil {
 		return ErrSDNConfigValidation{Cause: err}
 	}
-	// Every zone path into control-plane or management beyond the
-	// reference is an audited override: record it on every load.
-	app.SDNConfig.LogPrivilegedPaths(app.Logger.Slog())
 
 	app.Logger.Info("Initializing SDN controller",
 		slog.Bool("controller", app.SDNConfig.Controller))
@@ -776,8 +773,9 @@ func (app *App) reconcileBridgeDatapath(ctx context.Context, client ovsBridgeDat
 var ipamBackendFactory = map[string]func(ctx context.Context, app *App) (ipam.Allocator, error){}
 
 // initIPAMPools creates the IPAM allocator using the configured backend and
-// seeds pools from config using create-if-missing semantics. Existing pools
-// with the same name are left untouched. Nothing is ever deleted.
+// creates the network plan's pools in it when they are missing. Existing
+// pools with the same name are left untouched and nothing is ever deleted.
+// The allocator the transports get serves the plan's pools read-only.
 func (app *App) initIPAMPools(ctx context.Context) error {
 	// The checked name of a backend given as a secret reference.
 	backendName, ok := app.sdnIPAMBackend()
@@ -795,41 +793,45 @@ func (app *App) initIPAMPools(ctx context.Context) error {
 		return err
 	}
 
-	if err := app.seedIPAMPools(ctx, allocator); err != nil {
-		return err
-	}
-
-	app.ipamAllocator = allocator
-	return nil
-}
-
-// seedIPAMPools creates the network plan's pools and the explicit
-// sdn.ipam.pools in allocator using create-if-missing semantics: a pool that
-// already exists in the backend is left exactly as it is, and nothing is
-// ever deleted. It is split out of initIPAMPools so the seeding contract can
-// be exercised against a caller-supplied allocator without substituting a
-// backend constructor in the package-level ipamBackendFactory registry.
-func (app *App) seedIPAMPools(ctx context.Context, allocator ipam.Allocator) error {
-	pools, err := app.ipamSeedPools()
+	planPools, err := app.seedIPAMPools(ctx, allocator)
 	if err != nil {
 		return err
 	}
+
+	app.ipamAllocator = ipam.WithReadOnlyPools(allocator, planPools)
+	return nil
+}
+
+// seedIPAMPools creates the network plan's pools in allocator using
+// create-if-missing semantics: a pool that already exists in the backend is
+// left exactly as it is, and nothing is ever deleted. It returns the stored
+// IDs of the plan's pools. It is split out of initIPAMPools so the seeding contract can
+// be exercised against a caller-supplied allocator without substituting a
+// backend constructor in the package-level ipamBackendFactory registry.
+func (app *App) seedIPAMPools(ctx context.Context, allocator ipam.Allocator) ([]string, error) {
+	pools, err := app.ipamSeedPools()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(pools))
 	for _, pool := range pools {
 		if existing, err := allocator.GetPoolByName(ctx, pool.Name); err == nil && existing != nil {
 			if drift := poolDrift(existing, pool); drift != nil {
-				return drift
+				return nil, drift
 			}
+			ids = append(ids, existing.ID)
 			app.Logger.Debug("IPAM pool already exists in backend, skipping seed",
 				slog.String("pool", pool.Name))
 			continue
 		}
 
 		if err := allocator.CreatePool(ctx, pool); err != nil {
-			return ErrSDNIPAMPoolCreate{
+			return nil, ErrSDNIPAMPoolCreate{
 				Pool:  pool.Name,
 				Cause: err,
 			}
 		}
+		ids = append(ids, pool.ID)
 
 		app.Logger.Info("Created IPAM pool",
 			slog.String("pool", pool.Name),
@@ -837,7 +839,7 @@ func (app *App) seedIPAMPools(ctx context.Context, allocator ipam.Allocator) err
 			slog.String("zone", pool.Zone))
 	}
 
-	return nil
+	return ids, nil
 }
 
 // poolDrift compares a stored pool with the pool the seed wants under the
@@ -861,9 +863,9 @@ func poolDrift(stored, want *ipam.Pool) error {
 	return ErrSDNIPAMPoolDrift{Pool: want.Name, Stored: describe(stored), Plan: describe(want)}
 }
 
-// ipamSeedPools returns the pools to seed: the network plan's pools first
-// (zone pools carry the zone, the gateway and the reserved gateway address,
-// and a dynamic range from .50), then the explicit sdn.ipam.pools.
+// ipamSeedPools returns the pools to seed: the network plan's pools. Zone
+// pools carry the zone, the gateway and the reserved gateway address, and a
+// dynamic range from .50.
 func (app *App) ipamSeedPools() ([]*ipam.Pool, error) {
 	plan := app.SDNConfig.Plan()
 	if plan == nil {
@@ -882,25 +884,6 @@ func (app *App) ipamSeedPools() ([]*ipam.Pool, error) {
 			RangeEnd:    p.RangeEnd,
 			Description: "derived from the network plan",
 		})
-	}
-	if app.SDNConfig.IPAM != nil {
-		for i := range app.SDNConfig.IPAM.Pools {
-			cfg := &app.SDNConfig.IPAM.Pools[i]
-			pool := &ipam.Pool{
-				ID:                   cfg.Name,
-				Name:                 cfg.Name,
-				CIDR:                 cfg.CIDR,
-				Gateway:              cfg.Gateway,
-				Zone:                 cfg.Zone,
-				RangeStart:           cfg.RangeStart,
-				RangeEnd:             cfg.RangeEnd,
-				DefaultLeaseDuration: cfg.LeaseDuration,
-			}
-			if cfg.Gateway.IsValid() {
-				pool.Reserved = []netip.Prefix{netip.PrefixFrom(cfg.Gateway, cfg.Gateway.BitLen())}
-			}
-			out = append(out, pool)
-		}
 	}
 	return out, nil
 }

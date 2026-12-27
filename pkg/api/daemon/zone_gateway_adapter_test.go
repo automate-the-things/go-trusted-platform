@@ -54,8 +54,8 @@ func TestQUICGatewayListNetworkZones_Reproduction(t *testing.T) {
 	ctx := context.Background()
 
 	// Build the real ZoneService seeded from defaults (9 built-in zones).
-	zoneSvc, err := gateway.NewZoneService(nil, nil)
-	require.NoError(t, err, "NewZoneService must succeed with nil seed")
+	zoneSvc, err := gateway.NewZoneService(nil)
+	require.NoError(t, err, "NewZoneService must succeed without an environment")
 
 	// Build the real IPAM memory backend used by the daemon.
 	ipamAlloc := ipamBackends.NewMemoryBackend()
@@ -116,7 +116,7 @@ func TestQUICGatewayListNetworkZones_Reproduction(t *testing.T) {
 func TestQUICGatewayListNetworkZones_FilterByRole(t *testing.T) {
 	ctx := context.Background()
 
-	zoneSvc, err := gateway.NewZoneService(nil, nil)
+	zoneSvc, err := gateway.NewZoneService(nil)
 	require.NoError(t, err)
 
 	ipamAlloc := ipamBackends.NewMemoryBackend()

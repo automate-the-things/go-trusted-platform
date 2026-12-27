@@ -475,66 +475,6 @@ func applyLocalQEMUSettings(dst, src *compute.OrchestratorConfig) {
 	dst.SharedStorage = src.SharedStorage
 }
 
-// seedSDNVLANsFromConfig walks the zones of the network plan and calls
-// SeedVLAN on the running SDN service for each zone VLAN. The bridge name +
-// UUID come from the live OVS state so the seeded entries link back to the
-// actual bridge the operator's bond materialized.
-//
-// SeedVLAN registers the VLAN in the in-memory map only; port-tag
-// application still happens via CreateVLAN or a future controller.
-// This shortest-path reconciliation makes the Networking → VLANs page
-// list the environment's zone VLANs after a deploy.
-func seedSDNVLANsFromConfig(logger *logging.Logger, a *app.App, sdnSvc *daemon.SDNService) {
-	if a == nil || sdnSvc == nil {
-		return
-	}
-	if a.SDNConfig == nil || a.SDNConfig.Plan() == nil {
-		return
-	}
-
-	// Look up the configured OVS bridge. The platform's installer
-	// always materializes exactly one OVS bridge per node (a.SDNConfig
-	// .OVS.Bridge), so we don't need to round-trip OVS to enumerate.
-	bridgeName := ""
-	if a.SDNConfig.OVS != nil {
-		bridgeName = a.SDNConfig.OVS.Bridge
-	}
-	if bridgeName == "" {
-		logger.Warn("SDN VLAN seeding skipped: no OVS bridge configured")
-		return
-	}
-
-	// Pull the live bridges so we know the UUID to attach VLANs to.
-	listResp, err := sdnSvc.ListBridges(context.Background(), &platformv1.ListBridgesRequest{})
-	if err != nil {
-		logger.Warn("SDN VLAN seeding: failed to list bridges",
-			"error", err)
-		return
-	}
-	var bridgeID string
-	for _, b := range listResp.GetBridges() {
-		if b.GetConfig().GetName() == bridgeName {
-			bridgeID = b.GetId()
-			break
-		}
-	}
-	if bridgeID == "" {
-		logger.Warn("SDN VLAN seeding: configured bridge not found in OVS",
-			"bridge", bridgeName)
-		return
-	}
-
-	for _, z := range a.SDNConfig.Plan().Zones() {
-		if _, err := sdnSvc.SeedVLAN(bridgeName, bridgeID, uint32(z.VLAN), string(z.Zone)); err != nil {
-			logger.Warn("SDN VLAN seeding: SeedVLAN failed",
-				"zone", z.Zone, "vlan", z.VLAN, "error", err)
-			continue
-		}
-		logger.Info("SDN VLAN seeded from the network plan",
-			"zone", z.Zone, "vlan", z.VLAN, "bridge", bridgeName)
-	}
-}
-
 // initVTPMServiceOnConfig populates cfg.VTPMService from App.VTPMConfig,
 // defaulting to a fresh &vtpm.Config{} when no explicit `vtpm:` block is
 // present in config.yaml. vtpm.Config.ApplyDefaults fills BaseDir
@@ -1494,13 +1434,6 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			}
 			if svc := platformDaemon.SDNService(); svc != nil {
 				params.SDNService = svc
-				// Reconcile configured VLANs into the in-memory SDN
-				// service so ListVLANs reflects the operator's intent.
-				// Without this seeding the WebUI Networking → VLANs
-				// page shows an empty table even when subnets define
-				// vlan-id values that the platform has already turned
-				// into IPAM pools.
-				seedSDNVLANsFromConfig(logger, App, svc)
 			}
 		}
 		// vtpm.VTPMService is wired by the daemon-only path (config.VTPMService)

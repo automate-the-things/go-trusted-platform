@@ -159,6 +159,17 @@ func (e ErrIPAMPoolHasAllocations) Error() string {
 	return fmt.Sprintf("IPAM pool has active allocations: %s", e.ID)
 }
 
+// ErrIPAMPoolReadOnly is returned when a request changes or deletes a pool
+// the network plan derives.
+type ErrIPAMPoolReadOnly struct {
+	// Reason is the underlying refusal; it names the pool.
+	Reason string
+}
+
+func (e ErrIPAMPoolReadOnly) Error() string {
+	return "ipam: " + e.Reason
+}
+
 // ErrIPAMCIDRImmutable is returned when attempting to change the CIDR of a pool.
 type ErrIPAMCIDRImmutable struct{}
 
@@ -1116,6 +1127,8 @@ func (h *GatewayHandlers) writeGatewayError(w http.ResponseWriter, operation str
 	case ErrIPAMPoolAlreadyExists:
 		statusCode = http.StatusConflict
 	case ErrIPAMPoolHasAllocations:
+		statusCode = http.StatusConflict
+	case ErrIPAMPoolReadOnly:
 		statusCode = http.StatusConflict
 	case ErrIPAMCIDRImmutable:
 		statusCode = http.StatusBadRequest

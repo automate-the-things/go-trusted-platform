@@ -214,12 +214,17 @@ func labZone() zone.ZoneConfig {
 	}
 }
 
-// newEnvZoneService returns a zone service in environment 4 whose audit log
-// is captured in the returned buffer.
-func newEnvZoneService(t *testing.T, seed []zone.ZoneConfig) (*zoneService, *bytes.Buffer) {
+// newEnvZoneService returns a zone service in environment 4 that holds the
+// given owner-defined zones and whose audit log, from then on, is captured in
+// the returned buffer.
+func newEnvZoneService(t *testing.T, zones ...zone.ZoneConfig) (*zoneService, *bytes.Buffer) {
 	t.Helper()
-	svc, err := NewZoneService(seed, &netplan.Environment{ID: 4})
+	svc, err := NewZoneService(&netplan.Environment{ID: 4})
 	require.NoError(t, err)
+	for _, z := range zones {
+		_, _, err := svc.Create(context.Background(), z)
+		require.NoError(t, err)
+	}
 	zs := svc.(*zoneService)
 	var buf bytes.Buffer
 	zs.logger = slog.New(slog.NewJSONHandler(&buf, nil))
@@ -237,7 +242,7 @@ func zoneNames(recs []*ZoneRecord) []zone.Zone {
 // TestNewZoneService_Builtins seeds the nine built-ins in offset order
 // without an environment (no numbering).
 func TestNewZoneService_Builtins(t *testing.T) {
-	svc, err := NewZoneService(nil, nil)
+	svc, err := NewZoneService(nil)
 	require.NoError(t, err)
 	recs, err := svc.List(context.Background(), "")
 	require.NoError(t, err)
@@ -251,37 +256,18 @@ func TestNewZoneService_Builtins(t *testing.T) {
 	}
 }
 
-// TestNewZoneService_SeedErrors refuses an invalid seed and a seed the
-// environment cannot number.
-func TestNewZoneService_SeedErrors(t *testing.T) {
-	_, err := NewZoneService([]zone.ZoneConfig{{Name: "trusted", Offset: 9, PortClasses: []zone.PortClass{zone.PortClassGateway}}}, nil)
+// TestNewZoneService_EnvironmentError refuses an environment that cannot
+// number the built-in zones.
+func TestNewZoneService_EnvironmentError(t *testing.T) {
+	_, err := NewZoneService(&netplan.Environment{ID: 41})
 	var verr ErrZoneValidation
 	require.True(t, errors.As(err, &verr), "got %v", err)
-	var reserved zone.ErrReservedZoneName
-	assert.True(t, errors.As(err, &reserved))
-
-	_, err = NewZoneService(nil, &netplan.Environment{ID: 41})
-	require.True(t, errors.As(err, &verr), "got %v", err)
-}
-
-// TestNewZoneService_SeedWithResolvedSet accepts an already-resolved set
-// (what sdn.Config.ResolvedZones returns) and keeps the owner zone.
-func TestNewZoneService_SeedWithResolvedSet(t *testing.T) {
-	resolved, err := zone.Resolve([]zone.ZoneConfig{labZone()})
-	require.NoError(t, err)
-	svc, _ := newEnvZoneService(t, resolved)
-	recs, err := svc.List(context.Background(), "")
-	require.NoError(t, err)
-	require.Len(t, recs, 10)
-	assert.Equal(t, zone.Zone("lab"), recs[9].Config.Name)
-	require.NotNil(t, recs[9].Numbering)
-	assert.Equal(t, uint16(409), recs[9].Numbering.VLAN)
 }
 
 // TestZoneService_Create adds an owner zone with its numbering and reports
 // a restart.
 func TestZoneService_Create(t *testing.T) {
-	svc, _ := newEnvZoneService(t, nil)
+	svc, _ := newEnvZoneService(t)
 	rec, restart, err := svc.Create(context.Background(), labZone())
 	require.NoError(t, err)
 	assert.True(t, restart, "the plan is derived at startup")
@@ -296,7 +282,7 @@ func TestZoneService_Create(t *testing.T) {
 
 // TestZoneService_Create_Errors covers every refusal on create.
 func TestZoneService_Create_Errors(t *testing.T) {
-	svc, _ := newEnvZoneService(t, nil)
+	svc, _ := newEnvZoneService(t)
 	ctx := context.Background()
 
 	_, _, err := svc.Create(ctx, zone.ZoneConfig{Name: zone.ZoneStorage})
@@ -331,7 +317,7 @@ func TestZoneService_Create_Errors(t *testing.T) {
 		})
 	}
 
-	block40, err := NewZoneService(nil, &netplan.Environment{ID: 40})
+	block40, err := NewZoneService(&netplan.Environment{ID: 40})
 	require.NoError(t, err)
 	high := labZone()
 	high.Offset = 95
@@ -353,7 +339,7 @@ func TestZoneService_Create_Errors(t *testing.T) {
 // TestZoneService_Create_AuditsPrivilegedPath writes an audit record for a
 // path into control-plane opened by an override.
 func TestZoneService_Create_AuditsPrivilegedPath(t *testing.T) {
-	svc, buf := newEnvZoneService(t, nil)
+	svc, buf := newEnvZoneService(t)
 	cfg := labZone()
 	cfg.AllowTo = []zone.ZonePath{{Zone: zone.ZoneControlPlane, Services: []string{"dns"}}}
 	cfg.PrivilegedAccess = &zone.PrivilegedAccess{Reason: "lab resolver", ApprovedBy: "owner"}
@@ -375,81 +361,85 @@ func TestZoneService_Create_AuditsPrivilegedPath(t *testing.T) {
 	assert.True(t, found, "privileged path audit record: %s", buf.String())
 }
 
-// TestZoneService_Update tunes a built-in (identity kept) and replaces an
-// owner zone.
+// TestZoneService_Update replaces an owner zone.
 func TestZoneService_Update(t *testing.T) {
-	svc, _ := newEnvZoneService(t, []zone.ZoneConfig{labZone()})
-	ctx := context.Background()
-
-	rec, restart, err := svc.Update(ctx, zone.ZoneStorage, zone.ZoneConfig{Isolate: true, Services: []string{"nvme-tcp"}})
-	require.NoError(t, err)
-	assert.True(t, restart)
-	assert.Equal(t, zone.OffsetStorage, rec.Config.Offset)
-	assert.Equal(t, []string{"nvme-tcp"}, rec.Config.Services)
-	assert.Equal(t, uint16(407), rec.Numbering.VLAN)
+	kept := labZone()
+	kept.Name, kept.Offset = "kept", 10
+	svc, _ := newEnvZoneService(t, labZone(), kept)
 
 	moved := labZone()
 	moved.Offset = 20
-	rec, _, err = svc.Update(ctx, "lab", moved)
+	rec, restart, err := svc.Update(context.Background(), "lab", moved)
 	require.NoError(t, err)
+	assert.True(t, restart)
 	assert.Equal(t, uint16(420), rec.Numbering.VLAN)
 	assert.False(t, rec.UpdatedAt.Before(rec.CreatedAt))
+	assert.Equal(t, zone.Offset(10), svc.ZoneIndex()["kept"].Offset, "the other owner zone is unchanged")
 }
 
 // TestZoneService_Update_Errors covers every refusal on update.
 func TestZoneService_Update_Errors(t *testing.T) {
-	svc, _ := newEnvZoneService(t, nil)
+	svc, _ := newEnvZoneService(t, labZone())
 	ctx := context.Background()
+	before := svc.ZoneIndex()
 
 	_, _, err := svc.Update(ctx, "nowhere", zone.ZoneConfig{})
 	var nf ErrZoneNotFound
 	require.True(t, errors.As(err, &nf))
 
 	var verr ErrZoneValidation
-	_, _, err = svc.Update(ctx, zone.ZoneStorage, zone.ZoneConfig{Name: zone.ZoneBackup})
+	renamed := labZone()
+	renamed.Name = "lab2"
+	_, _, err = svc.Update(ctx, "lab", renamed)
 	require.True(t, errors.As(err, &verr), "renaming is refused")
 
-	_, _, err = svc.Update(ctx, zone.ZoneStorage, zone.ZoneConfig{Offset: 30})
-	var ident zone.ErrBuiltinIdentity
-	require.True(t, errors.As(err, &ident), "a built-in cannot be renumbered: got %v", err)
+	omitted := labZone()
+	omitted.Omit = true
+	_, _, err = svc.Update(ctx, "lab", omitted)
+	require.True(t, errors.As(err, &verr), "removal goes through Delete")
 
-	_, _, err = svc.Update(ctx, zone.ZoneBackup, zone.ZoneConfig{Omit: true})
-	require.True(t, errors.As(err, &verr), "omission goes through Delete")
+	low := labZone()
+	low.Offset = 3
+	_, _, err = svc.Update(ctx, "lab", low)
+	var offset zone.ErrOwnerZoneOffset
+	require.True(t, errors.As(err, &offset), "got %v", err)
 
-	before, err := svc.List(ctx, "")
-	require.NoError(t, err)
-	_, _, err = svc.Update(ctx, zone.ZoneStorage, zone.ZoneConfig{Offset: 30})
-	require.Error(t, err)
-	after, err := svc.List(ctx, "")
-	require.NoError(t, err)
-	assert.Equal(t, zoneNames(before), zoneNames(after), "a refused mutation changes nothing")
+	assert.Equal(t, before, svc.ZoneIndex(), "a refused mutation changes nothing")
 }
 
-// TestZoneService_Delete removes an owner zone and omits an optional
-// built-in; required built-ins and unknown zones are refused.
+// TestZoneService_BuiltinsAreReadOnly refuses to change or remove each
+// built-in zone, optional ones included.
+func TestZoneService_BuiltinsAreReadOnly(t *testing.T) {
+	svc, _ := newEnvZoneService(t)
+	ctx := context.Background()
+	before := svc.ZoneIndex()
+
+	for _, z := range zone.Defaults() {
+		t.Run(string(z.Name), func(t *testing.T) {
+			_, _, err := svc.Update(ctx, z.Name, zone.ZoneConfig{Isolate: true})
+			assert.Equal(t, ErrZoneReadOnly{Name: z.Name}, err)
+			_, err = svc.Delete(ctx, z.Name)
+			assert.Equal(t, ErrZoneReadOnly{Name: z.Name}, err)
+		})
+	}
+	assert.Equal(t, before, svc.ZoneIndex())
+}
+
+// TestZoneService_Delete removes an owner zone and leaves the others; an
+// unknown zone is refused.
 func TestZoneService_Delete(t *testing.T) {
-	tuned := zone.ZoneConfig{Name: zone.ZoneStorage, Isolate: true}
-	svc, _ := newEnvZoneService(t, []zone.ZoneConfig{tuned, labZone()})
+	kept := labZone()
+	kept.Name, kept.Offset = "kept", 10
+	svc, _ := newEnvZoneService(t, labZone(), kept)
 	ctx := context.Background()
 
 	restart, err := svc.Delete(ctx, "lab")
 	require.NoError(t, err)
 	assert.True(t, restart)
-
-	restart, err = svc.Delete(ctx, zone.ZoneBackup)
-	require.NoError(t, err)
-	assert.True(t, restart)
 	recs, err := svc.List(ctx, "")
 	require.NoError(t, err)
-	assert.NotContains(t, zoneNames(recs), zone.ZoneBackup)
 	assert.NotContains(t, zoneNames(recs), zone.Zone("lab"))
-	assert.Contains(t, zoneNames(recs), zone.ZoneStorage, "other operator entries survive a delete")
-
-	_, err = svc.Delete(ctx, zone.ZoneFabric)
-	var verr ErrZoneValidation
-	require.True(t, errors.As(err, &verr))
-	var req zone.ErrOmitRequired
-	assert.True(t, errors.As(err, &req))
+	assert.Contains(t, zoneNames(recs), zone.Zone("kept"), "other owner zones survive a delete")
 
 	_, err = svc.Delete(ctx, "nowhere")
 	var nf ErrZoneNotFound
@@ -459,7 +449,7 @@ func TestZoneService_Delete(t *testing.T) {
 // TestZoneService_List_FilterByLifecycleRole returns only the holder of a
 // lifecycle role.
 func TestZoneService_List_FilterByLifecycleRole(t *testing.T) {
-	svc, _ := newEnvZoneService(t, nil)
+	svc, _ := newEnvZoneService(t)
 	recs, err := svc.List(context.Background(), zone.LifecycleRoleQuarantine)
 	require.NoError(t, err)
 	assert.Equal(t, []zone.Zone{zone.ZoneQuarantine}, zoneNames(recs))
@@ -468,7 +458,7 @@ func TestZoneService_List_FilterByLifecycleRole(t *testing.T) {
 // TestZoneService_SnapshotsAreDetached verifies callers cannot mutate the
 // service through returned records or the index.
 func TestZoneService_SnapshotsAreDetached(t *testing.T) {
-	svc, _ := newEnvZoneService(t, nil)
+	svc, _ := newEnvZoneService(t)
 	ctx := context.Background()
 	recs, err := svc.List(ctx, "")
 	require.NoError(t, err)
@@ -484,7 +474,7 @@ func TestZoneService_SnapshotsAreDetached(t *testing.T) {
 // TestZoneView_RoundTrip converts a record to its JSON view and the spec
 // back to a config.
 func TestZoneView_RoundTrip(t *testing.T) {
-	svc, _ := newEnvZoneService(t, nil)
+	svc, _ := newEnvZoneService(t)
 	cfg := labZone()
 	cfg.InternetIngress = false
 	cfg.IsolateFrom = []zone.Zone{zone.ZoneStorage}
@@ -517,7 +507,7 @@ func TestZoneView_RoundTrip(t *testing.T) {
 func TestZoneNumberingView_IPv6(t *testing.T) {
 	ula, err := netip.ParsePrefix("fd12:3456:789a::/48")
 	require.NoError(t, err)
-	svc, err := NewZoneService(nil, &netplan.Environment{ID: 4, ULA: ula})
+	svc, err := NewZoneService(&netplan.Environment{ID: 4, ULA: ula})
 	require.NoError(t, err)
 	recs, err := svc.List(context.Background(), zone.LifecycleRoleProvisioning)
 	require.NoError(t, err)
@@ -528,6 +518,9 @@ func TestZoneNumberingView_IPv6(t *testing.T) {
 func TestZoneService_ErrorStrings(t *testing.T) {
 	assert.Contains(t, ErrZoneNotFound{Name: "lab"}.Error(), `"lab"`)
 	assert.Contains(t, ErrZoneAlreadyExists{Name: "lab"}.Error(), `"lab"`)
+	assert.Contains(t, ErrZoneReadOnly{Name: "fabric"}.Error(), `"fabric"`)
+	assert.ErrorIs(t, ErrZoneReadOnly{Name: "fabric"}, ErrZoneReadOnly{})
+	assert.NotErrorIs(t, ErrZoneNotFound{Name: "fabric"}, ErrZoneReadOnly{})
 	cause := zone.ErrEmptyZoneName{}
 	verr := ErrZoneValidation{Cause: cause}
 	assert.Contains(t, verr.Error(), cause.Error())

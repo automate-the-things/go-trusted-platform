@@ -1428,7 +1428,6 @@ func pxeSectionApp() *app.App {
 	return &app.App{SDNConfig: &sdn.Config{
 		Enabled:     true,
 		Environment: &netplan.Environment{ID: 4},
-		Zones:       zone.Defaults(),
 	}}
 }
 
@@ -1510,34 +1509,13 @@ func TestPXEGRPCServiceFromConfig_DaemonPXESection(t *testing.T) {
 	})
 }
 
-// A configuration that only tunes one built-in zone carries a partial
-// zones list (an operator override without offsets); the PXE backend
-// builds its plan from the resolved zones, so enabling PXE still starts
-// (#1694, Codex round 17).
-func TestPXEGRPCServiceFromConfig_PartialZoneOverride(t *testing.T) {
+// The PXE backend builds its plan from the environment and the built-in zones,
+// so enabling PXE starts on a validated config and on one that has no plan
+// yet (#1694).
+func TestPXEGRPCServiceFromConfig_PlanFromEnvironment(t *testing.T) {
 	ctx := operatorContext()
 	logger := logging.DefaultLogger()
 
-	partialApp := func(t *testing.T) *app.App {
-		t.Helper()
-		var override zone.ZoneConfig
-		for _, z := range zone.Defaults() {
-			if z.Name == zone.ZoneControlPlane {
-				override = z
-			}
-		}
-		require.Equal(t, zone.ZoneControlPlane, override.Name)
-		// An override, not a full definition: no offset, port classes or
-		// lifecycle role, only the tunable policy fields.
-		override.Offset = 0
-		override.PortClasses = nil
-		override.LifecycleRole = ""
-		return &app.App{SDNConfig: &sdn.Config{
-			Enabled:     true,
-			Environment: &netplan.Environment{ID: 4},
-			Zones:       []zone.ZoneConfig{override},
-		}}
-	}
 	section := func(t *testing.T) *pxe.DaemonConfig {
 		return &pxe.DaemonConfig{
 			Enabled:         true,
@@ -1560,14 +1538,14 @@ func TestPXEGRPCServiceFromConfig_PartialZoneOverride(t *testing.T) {
 	}
 
 	t.Run("validated", func(t *testing.T) {
-		a := partialApp(t)
+		a := pxeSectionApp()
 		require.NoError(t, a.SDNConfig.Validate())
 		require.NotNil(t, a.SDNConfig.Plan())
 		starts(t, a)
 	})
 
 	t.Run("unvalidated", func(t *testing.T) {
-		starts(t, partialApp(t))
+		starts(t, pxeSectionApp())
 	})
 }
 
@@ -1611,12 +1589,9 @@ func (p *pxeRecordingPort) SetPortVLAN(_ context.Context, _ string, v int64) err
 // pxeSectionApp, driving port.
 func pxeTestFlowManager(t *testing.T, port *pxeRecordingPort) *policy.ZoneFlowManager {
 	t.Helper()
-	zones, env := zoneServiceSeed(pxeSectionApp())
+	env := zoneServiceEnvironment(pxeSectionApp())
 	require.NotNil(t, env)
-	if len(zones) == 0 {
-		zones = zone.Defaults()
-	}
-	plan, err := netplan.New(*env, zones)
+	plan, err := netplan.New(*env, zone.Defaults())
 	require.NoError(t, err)
 	zfm, err := policy.NewZoneFlowManager(policy.ZoneFlowManagerConfig{
 		BridgeName: "br-pxe", FlowController: port, PortController: port, Plan: plan,
@@ -1705,12 +1680,9 @@ func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, *ipxetest.Listeners, 
 	t.Helper()
 	section := pxeEnabledSection(t)
 	require.NoError(t, os.WriteFile(filepath.Join(section.FirmwareDir, "ipxe.efi"), []byte("test firmware"), 0o600))
-	zones, env := zoneServiceSeed(pxeSectionApp())
+	env := zoneServiceEnvironment(pxeSectionApp())
 	require.NotNil(t, env)
-	if len(zones) == 0 {
-		zones = zone.Defaults()
-	}
-	plan, err := netplan.New(*env, zones)
+	plan, err := netplan.New(*env, zone.Defaults())
 	require.NoError(t, err)
 	cfg, err := section.ToServiceConfig(plan)
 	require.NoError(t, err)
@@ -1995,12 +1967,9 @@ func TestPXEGRPC_BootingAllowsEveryProvisioningBootPort(t *testing.T) {
 // usable address, otherwise the provisioning zone's own addresses, never a
 // destination in another zone.
 func TestPXEGRPC_BootPortsReachOnlyTheBootServer(t *testing.T) {
-	zones, env := zoneServiceSeed(pxeSectionApp())
+	env := zoneServiceEnvironment(pxeSectionApp())
 	require.NotNil(t, env)
-	if len(zones) == 0 {
-		zones = zone.Defaults()
-	}
-	plan, err := netplan.New(*env, zones)
+	plan, err := netplan.New(*env, zone.Defaults())
 	require.NoError(t, err)
 	prov, err := plan.MustZone(zone.ZoneProvisioning)
 	require.NoError(t, err)
@@ -2100,12 +2069,9 @@ func TestPXEGRPC_BootPortsReachOnlyTheBootServer(t *testing.T) {
 // reach the storage zone, which the default matrix denies to provisioning
 // (#1896 Codex round 1).
 func TestPXEGRPC_BootingDeviceReachesNoStorageAddressOverHTTP(t *testing.T) {
-	zones, env := zoneServiceSeed(pxeSectionApp())
+	env := zoneServiceEnvironment(pxeSectionApp())
 	require.NotNil(t, env)
-	if len(zones) == 0 {
-		zones = zone.Defaults()
-	}
-	plan, err := netplan.New(*env, zones)
+	plan, err := netplan.New(*env, zone.Defaults())
 	require.NoError(t, err)
 	storage, err := plan.MustZone(zone.ZoneStorage)
 	require.NoError(t, err)
@@ -2167,12 +2133,9 @@ func TestPXEGRPC_BootingDeviceReachesNoStorageAddressOverHTTP(t *testing.T) {
 // the storage gateway; with no acme-servers TCP 443 opens to the boot
 // server addresses, the same destinations the boot HTTP port got.
 func TestPXEGRPC_BootingDeviceReachesConfiguredDNSAndACME(t *testing.T) {
-	zones, env := zoneServiceSeed(pxeSectionApp())
+	env := zoneServiceEnvironment(pxeSectionApp())
 	require.NotNil(t, env)
-	if len(zones) == 0 {
-		zones = zone.Defaults()
-	}
-	plan, err := netplan.New(*env, zones)
+	plan, err := netplan.New(*env, zone.Defaults())
 	require.NoError(t, err)
 	storage, err := plan.MustZone(zone.ZoneStorage)
 	require.NoError(t, err)
@@ -2267,12 +2230,9 @@ func TestPXEGRPC_BootingDeviceReachesConfiguredDNSAndACME(t *testing.T) {
 // the manager's sdn.ovs.bridge is refused at startup (#1694).
 func TestDaemonPXEBackendRefusesABridgeMismatch(t *testing.T) {
 	ctx := operatorContext()
-	zones, env := zoneServiceSeed(pxeSectionApp())
+	env := zoneServiceEnvironment(pxeSectionApp())
 	require.NotNil(t, env)
-	if len(zones) == 0 {
-		zones = zone.Defaults()
-	}
-	plan, err := netplan.New(*env, zones)
+	plan, err := netplan.New(*env, zone.Defaults())
 	require.NoError(t, err)
 	port := &pxeRecordingPort{}
 	flows, err := policy.NewZoneFlowManager(policy.ZoneFlowManagerConfig{
@@ -2313,12 +2273,9 @@ func TestDaemonStopWaitsForAPXECallInFlight(t *testing.T) {
 	}
 	for name, stop := range cases {
 		t.Run(name, func(t *testing.T) {
-			zones, env := zoneServiceSeed(pxeSectionApp())
+			env := zoneServiceEnvironment(pxeSectionApp())
 			require.NotNil(t, env)
-			if len(zones) == 0 {
-				zones = zone.Defaults()
-			}
-			plan, err := netplan.New(*env, zones)
+			plan, err := netplan.New(*env, zone.Defaults())
 			require.NoError(t, err)
 			cfg, err := pxeEnabledSection(t).ToServiceConfig(plan)
 			require.NoError(t, err)

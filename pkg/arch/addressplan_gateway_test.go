@@ -44,14 +44,6 @@ type gatewayFixtureExemption struct {
 // line: any other private address in the same file is a finding, and an entry
 // whose line is gone is stale.
 var gatewayFixtureExempt = map[string]gatewayFixtureExemption{
-	"pkg/sdn/config_test.go": {
-		reason: "validates pools against the ranges the reference plan derives from netplan.DefaultBase",
-		lines: []string{
-			`{Name: "tenant-a", CIDR: netip.MustParsePrefix("10.4.192.0/24")},`,
-			`{"zone subnet", sdn.PoolConfig{Name: "x", CIDR: netip.MustParsePrefix("10.4.6.0/25")}, func(t *testing.T, err error) {`,
-			`{"platform hosts range", sdn.PoolConfig{Name: "x", CIDR: netip.MustParsePrefix("10.4.144.0/24")}, func(t *testing.T, err error) {`,
-		},
-	},
 	"pkg/sdn/gateway/commands/assembly_test.go": {
 		reason: "open pull requests edit this file; a later slice fixes it",
 		lines: []string{

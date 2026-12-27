@@ -96,7 +96,8 @@ type BootstrapConfig struct {
 	// required.
 	Environment *netplan.Environment `yaml:"environment,omitempty"`
 	// Zones tunes built-in zone policy and declares owner-defined zones
-	// (offsets 9-99), exactly as sdn.zones does in a platform config.
+	// (offsets 9-99) for the network the bootstrap builds. A platform
+	// config has no such section: its zones are made through the API.
 	Zones     []zone.ZoneConfig    `yaml:"zones,omitempty"`
 	Switch    *SwitchConfig        `yaml:"switch,omitempty"`
 	Platform  PlatformGlobalConfig `yaml:"platform"`

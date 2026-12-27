@@ -22,6 +22,8 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -70,6 +72,8 @@ var sentinelClasses = []struct {
 }{
 	{datastore.ErrRecordNotFound, codes.NotFound},
 	{dns.ErrZoneAlreadyExists, codes.AlreadyExists},
+	{gateway.ErrZoneReadOnly{}, codes.FailedPrecondition},
+	{ipam.ErrPoolReadOnly, codes.FailedPrecondition},
 
 	{ErrDeviceProfileNotConfigured, codes.Unavailable},
 	{ErrBMCNotConfigured, codes.Unavailable},

@@ -81,7 +81,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/prompt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	localcertstore "github.com/jeremyhahn/go-trusted-platform/pkg/store/certstore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
@@ -611,17 +610,11 @@ type App struct {
 	// the value is a property of the silicon and cannot change for the
 	// life of the part, so re-reading it per certificate request would be
 	// a TPM round-trip for a constant.
-	tpmManufacturerCode string
-	TPMCertStore        xkmssdk.TPMCertificateStorer `yaml:"-" json:"-" mapstructure:"-"`
-	TPMConfig           xkmssdk.TPMConfig            `yaml:"tpm" json:"tpm" mapstructure:"tpm" swaggerignore:"true"`
-	WebServiceConfig    *v1.Config                   `yaml:"webservice" json:"webservice" mapstructure:"webservice"`
-	WebServices         []*v1.Config                 `yaml:"webservices" json:"webservices" mapstructure:"webservices"`
-	// Proxy is the control plane's `proxy:` section: the routes, pools and
-	// auth defaults the trusted reverse proxy serves, seeded into the
-	// platform proxy store at startup (file = base layer, the API wins per
-	// ID) and handed to every gateway through the proxy sync loop (#570,
-	// ruling R4). Listeners are gatewayd-local and are not here.
-	Proxy                   *proxy.ControlPlaneConfig         `yaml:"proxy,omitempty" json:"proxy,omitempty" mapstructure:"proxy"`
+	tpmManufacturerCode     string
+	TPMCertStore            xkmssdk.TPMCertificateStorer      `yaml:"-" json:"-" mapstructure:"-"`
+	TPMConfig               xkmssdk.TPMConfig                 `yaml:"tpm" json:"tpm" mapstructure:"tpm" swaggerignore:"true"`
+	WebServiceConfig        *v1.Config                        `yaml:"webservice" json:"webservice" mapstructure:"webservice"`
+	WebServices             []*v1.Config                      `yaml:"webservices" json:"webservices" mapstructure:"webservices"`
 	WebServiceKeyAttributes map[string]*xkmssdk.KeyAttributes `yaml:"-" json:"-" mapstructure:"-"`
 	// Provisioning is the `provisioning:` section: the admin settings of
 	// pre-enrolment config delivery, such as `require-ek` (#2608). Nil keeps

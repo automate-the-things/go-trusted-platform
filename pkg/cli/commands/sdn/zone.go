@@ -34,7 +34,7 @@ func NewZoneCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 Every environment has nine built-in zones at fixed offsets (transit,
 fabric, management, hypervisor, quarantine, provisioning, control-plane,
-storage, backup). Their policy can be tuned; their numbering cannot.
+storage, backup). The code defines them and they are read-only.
 Owner-defined zones take offsets 9-99 and join the gateway and/or
 hypervisor port class. Overlays (platform, tenant, public) are not zones.
 
@@ -48,10 +48,10 @@ Examples:
   # Create an owner-defined zone at offset 9 on the hypervisor trunk
   platformctl sdn zone create --name lab --offset 9 --port-class hypervisor --isolate
 
-  # Tune a built-in zone's policy
-  platformctl sdn zone update --name storage --isolate --allow-to storage:nvme-tcp
+  # Replace an owner-defined zone
+  platformctl sdn zone update --name lab --offset 20 --port-class hypervisor --isolate
 
-  # Delete an owner-defined zone (or omit an optional built-in)
+  # Delete an owner-defined zone
   platformctl sdn zone delete --name lab`,
 	}
 
@@ -223,13 +223,12 @@ func newZoneUpdateCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Update a network zone",
-		Long: `Tune a built-in zone's policy or replace an owner-defined zone.
+		Long: `Replace an owner-defined zone.
 
-The flags replace the zone's policy as a whole. A built-in keeps its
-offset, port classes, lifecycle role and OOB flag; changing them is refused.
+The flags replace the zone as a whole. A built-in zone is read-only:
+updating it is refused.
 
 Examples:
-  platformctl sdn zone update --name storage --isolate --allow-to storage:nvme-tcp
   platformctl sdn zone update --name lab --offset 20 --port-class hypervisor`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runZoneUpdate(getFlags(), &f)
@@ -246,9 +245,9 @@ func newZoneDeleteCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete",
 		Short: "Delete a network zone",
-		Long: `Delete an owner-defined zone, or omit an optional built-in zone.
+		Long: `Delete an owner-defined zone.
 
-fabric, provisioning, quarantine and control-plane cannot be removed.
+A built-in zone is read-only: deleting it is refused.
 
 Examples:
   platformctl sdn zone delete --name lab`,

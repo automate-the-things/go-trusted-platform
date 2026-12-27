@@ -24,21 +24,15 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
-// TestZoneServiceSeed_ConfiguredZonesReachTheService seeds the zone service
-// with the configured owner zone and environment.
-func TestZoneServiceSeed_ConfiguredZonesReachTheService(t *testing.T) {
-	a := &app.App{SDNConfig: &sdn.Config{
-		Enabled:     true,
-		Environment: &netplan.Environment{ID: 4},
-		Zones: []zone.ZoneConfig{{
-			Name: "lab", Offset: 9, PortClasses: []zone.PortClass{zone.PortClassHypervisor}, Isolate: true,
-		}},
-	}}
-	seed, env := zoneServiceSeed(a)
-	if env == nil || env.ID != 4 || len(seed) != 1 {
-		t.Fatalf("seed %v env %v", seed, env)
+// TestZoneServiceEnvironment_NumbersTheBuiltinZones numbers the zone service
+// from the configured environment; at start it holds only the built-in zones.
+func TestZoneServiceEnvironment_NumbersTheBuiltinZones(t *testing.T) {
+	a := &app.App{SDNConfig: &sdn.Config{Enabled: true, Environment: &netplan.Environment{ID: 4}}}
+	env := zoneServiceEnvironment(a)
+	if env == nil || env.ID != 4 {
+		t.Fatalf("environment %v, want 4", env)
 	}
-	svc, err := gateway.NewZoneService(seed, env)
+	svc, err := gateway.NewZoneService(env)
 	if err != nil {
 		t.Fatalf("NewZoneService: %v", err)
 	}
@@ -46,22 +40,24 @@ func TestZoneServiceSeed_ConfiguredZonesReachTheService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	found := false
-	for _, r := range recs {
-		if r.Config.Name == "lab" {
-			found = true
-		}
+	if len(recs) != len(zone.Defaults()) {
+		t.Fatalf("%d zones, want the %d built-ins", len(recs), len(zone.Defaults()))
 	}
-	if !found {
-		t.Fatal("the configured owner zone must reach the zone service")
+	for _, r := range recs {
+		if !zone.IsBuiltin(r.Config.Name) {
+			t.Errorf("zone %s is not a built-in", r.Config.Name)
+		}
+		if r.Numbering == nil {
+			t.Errorf("zone %s has no numbering", r.Config.Name)
+		}
 	}
 }
 
-// TestZoneServiceSeed_DisabledOrAbsent yields no seed.
-func TestZoneServiceSeed_DisabledOrAbsent(t *testing.T) {
+// TestZoneServiceEnvironment_DisabledOrAbsent yields no environment.
+func TestZoneServiceEnvironment_DisabledOrAbsent(t *testing.T) {
 	for _, a := range []*app.App{nil, {}, {SDNConfig: &sdn.Config{Enabled: false, Environment: &netplan.Environment{ID: 4}}}} {
-		if seed, env := zoneServiceSeed(a); seed != nil || env != nil {
-			t.Fatalf("want nil seed, got %v %v", seed, env)
+		if env := zoneServiceEnvironment(a); env != nil {
+			t.Fatalf("want no environment, got %v", env)
 		}
 	}
 }

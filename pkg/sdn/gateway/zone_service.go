@@ -62,8 +62,26 @@ func (e ErrZoneNotFound) Error() string {
 	return fmt.Sprintf("zone: zone %q not found", e.Name)
 }
 
+// ErrZoneReadOnly is returned when a mutation names a built-in zone. The
+// code defines the built-in zones and serves them read-only, so no request
+// changes or removes one.
+type ErrZoneReadOnly struct {
+	Name zone.Zone
+}
+
+// Error implements the error interface.
+func (e ErrZoneReadOnly) Error() string {
+	return fmt.Sprintf("zone: built-in zone %q is read-only", e.Name)
+}
+
+// Is matches an ErrZoneReadOnly of any zone.
+func (e ErrZoneReadOnly) Is(target error) bool {
+	_, ok := target.(ErrZoneReadOnly)
+	return ok
+}
+
 // ErrZoneAlreadyExists is returned when a zone with the given name already
-// exists. Built-in zones always exist: tune one with Update instead.
+// exists. Built-in zones always exist.
 type ErrZoneAlreadyExists struct {
 	Name zone.Zone
 }
@@ -92,8 +110,7 @@ func (e ErrZoneValidation) Unwrap() error { return e.Cause }
 // =============================================================================
 
 // ZoneRecord is an in-process zone entry managed by ZoneService. Config is
-// the resolved zone (a built-in with its tuned policy, or an owner-defined
-// zone). Numbering is the zone's derived numbering; it is nil when the
+// the resolved zone (a built-in or an owner-defined zone). Numbering is the zone's derived numbering; it is nil when the
 // service has no environment.
 type ZoneRecord struct {
 	Config    zone.ZoneConfig
@@ -107,24 +124,24 @@ type ZoneRecord struct {
 // =============================================================================
 
 // ZoneService manages the runtime zone set: the nine built-in underlay
-// zones with their tuned policy, plus owner-defined zones at offsets 9-99.
-// Every mutation re-resolves the operator entries onto the built-ins and
+// zones, which the code defines and which are read-only, plus owner-defined
+// zones at offsets 9-99. It is the only writer of the owner-defined zones
+// (SPEC row platform-writer-class): the node configuration declares none.
+// Every mutation re-resolves the owner-defined zones beside the built-ins and
 // re-runs zone.Validate and, when the service has an environment,
 // netplan.New, so a mutation that breaks the policy invariants or the
-// numbering is refused. The network plan is derived at daemon startup, so
-// every accepted mutation reports restartRequired.
+// numbering is refused. Every accepted mutation reports restartRequired.
 type ZoneService interface {
 	// Create adds an owner-defined zone. Returns ErrZoneAlreadyExists when
 	// the name is present (built-in zones always are).
 	Create(ctx context.Context, cfg zone.ZoneConfig) (*ZoneRecord, bool, error)
 
-	// Update tunes a built-in zone's policy or replaces an owner-defined
-	// zone. Returns ErrZoneNotFound when the zone does not exist.
+	// Update replaces an owner-defined zone. Returns ErrZoneNotFound when
+	// the zone does not exist and ErrZoneReadOnly for a built-in zone.
 	Update(ctx context.Context, name zone.Zone, cfg zone.ZoneConfig) (*ZoneRecord, bool, error)
 
-	// Delete removes an owner-defined zone, or omits an optional built-in
-	// (the built-ins the platform needs cannot be removed). Returns
-	// ErrZoneNotFound when the zone does not exist.
+	// Delete removes an owner-defined zone. Returns ErrZoneNotFound when
+	// the zone does not exist and ErrZoneReadOnly for a built-in zone.
 	Delete(ctx context.Context, name zone.Zone) (bool, error)
 
 	// List returns all zones in offset order, optionally filtered by
@@ -140,8 +157,7 @@ type ZoneService interface {
 // =============================================================================
 
 // zoneService is the concrete in-process implementation of ZoneService.
-// entries are the operator entries (tuned built-ins, omissions and
-// owner-defined zones); resolved is entries merged onto the built-ins.
+// entries are the owner-defined zones; resolved is the built-ins and entries.
 type zoneService struct {
 	mu        sync.RWMutex
 	env       *netplan.Environment
@@ -156,32 +172,30 @@ type zoneService struct {
 // Compile-time interface assertion.
 var _ ZoneService = (*zoneService)(nil)
 
-// NewZoneService creates a ZoneService seeded with the configured operator
-// zone entries (sdn.zones, or the resolved set — resolving a resolved set is
-// a no-op). env is the node's environment (sdn.environment); when non-nil
-// every candidate set is also numbered with netplan.New and the records
-// carry their numbering. A nil seed yields the built-in set.
-func NewZoneService(seed []zone.ZoneConfig, env *netplan.Environment) (ZoneService, error) {
+// NewZoneService creates a ZoneService that holds the built-in zones and no
+// owner-defined zone. env is the node's environment (sdn.environment); when
+// non-nil every candidate set is also numbered with netplan.New and the
+// records carry their numbering.
+func NewZoneService(env *netplan.Environment) (ZoneService, error) {
 	s := &zoneService{
 		env:       env,
 		createdAt: make(map[zone.Zone]time.Time),
 		updatedAt: make(map[zone.Zone]time.Time),
 		logger:    slog.Default(),
 	}
-	entries := cloneZones(seed)
-	resolved, plan, err := s.derive(entries)
+	resolved, plan, err := s.derive(nil)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	s.commit(entries, resolved, plan, now)
+	s.commit(nil, resolved, plan, now)
 	for _, z := range resolved {
 		s.createdAt[z.Name] = now
 	}
 	return s, nil
 }
 
-// derive resolves entries onto the built-ins, validates the result and,
+// derive resolves entries beside the built-ins, validates the result and,
 // when the service has an environment, derives its plan.
 func (s *zoneService) derive(entries []zone.ZoneConfig) ([]zone.ZoneConfig, *netplan.Plan, error) {
 	resolved, err := zone.Resolve(entries)
@@ -247,13 +261,16 @@ func (s *zoneService) Create(_ context.Context, cfg zone.ZoneConfig) (*ZoneRecor
 	return rec, true, nil
 }
 
-// Update tunes a built-in or replaces an owner-defined zone.
+// Update replaces an owner-defined zone.
 func (s *zoneService) Update(_ context.Context, name zone.Zone, cfg zone.ZoneConfig) (*ZoneRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if _, exists := s.find(name); !exists {
 		return nil, false, ErrZoneNotFound{Name: name}
+	}
+	if zone.IsBuiltin(name) {
+		return nil, false, ErrZoneReadOnly{Name: name}
 	}
 	if cfg.Name == "" {
 		cfg.Name = name
@@ -284,7 +301,7 @@ func (s *zoneService) Update(_ context.Context, name zone.Zone, cfg zone.ZoneCon
 	return rec, true, nil
 }
 
-// Delete removes an owner-defined zone or omits an optional built-in.
+// Delete removes an owner-defined zone.
 func (s *zoneService) Delete(_ context.Context, name zone.Zone) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -292,13 +309,11 @@ func (s *zoneService) Delete(_ context.Context, name zone.Zone) (bool, error) {
 	if _, exists := s.find(name); !exists {
 		return false, ErrZoneNotFound{Name: name}
 	}
-
-	var entries []zone.ZoneConfig
 	if zone.IsBuiltin(name) {
-		entries = replaceEntry(s.entries, zone.ZoneConfig{Name: name, Omit: true})
-	} else {
-		entries = removeEntry(s.entries, name)
+		return false, ErrZoneReadOnly{Name: name}
 	}
+
+	entries := removeEntry(s.entries, name)
 	resolved, plan, err := s.derive(entries)
 	if err != nil {
 		return false, err
@@ -393,23 +408,15 @@ func (s *zoneService) logPrivileged(cfg zone.ZoneConfig) {
 	}
 }
 
-// replaceEntry returns entries with the entry named cfg.Name replaced by cfg
-// (or cfg appended when absent).
+// replaceEntry returns entries with the entry named cfg.Name replaced by cfg.
 func replaceEntry(entries []zone.ZoneConfig, cfg zone.ZoneConfig) []zone.ZoneConfig {
-	out := make([]zone.ZoneConfig, 0, len(entries)+1)
-	replaced := false
-	for _, e := range entries {
-		if e.Name == cfg.Name {
-			out = append(out, cfg)
-			replaced = true
-			continue
+	out := cloneZones(entries)
+	for i := range out {
+		if out[i].Name == cfg.Name {
+			out[i] = cloneZones([]zone.ZoneConfig{cfg})[0]
 		}
-		out = append(out, e)
 	}
-	if !replaced {
-		out = append(out, cfg)
-	}
-	return cloneZones(out)
+	return out
 }
 
 // removeEntry returns entries without the entry named name.

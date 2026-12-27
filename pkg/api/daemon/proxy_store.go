@@ -97,10 +97,11 @@ type ProxyStoreStatus struct {
 
 // ProxyStore is the platformd-side source of truth for reverse-proxy routes
 // and backend pools that gatewayd instances sync. It follows the runtime
-// zone-service store pattern: an in-process, mutex-guarded map seeded empty
-// (or from config by the daemon wiring) with every mutation re-validated
-// through pkg/proxy Config.Validate — the single source of truth for
-// configuration rules.
+// zone-service store pattern: an in-process, mutex-guarded map that starts
+// empty or from its persistence, with every mutation re-validated through
+// pkg/proxy Config.Validate — the single source of truth for configuration
+// rules. The API is the only writer: no configuration file seeds it (SPEC
+// row platform-writer-class).
 //
 // The version counter increases monotonically on every successful mutation
 // and on Reload so pollers can detect changes with a single comparison.
@@ -153,40 +154,6 @@ func NewPersistentProxyStore(ctx context.Context, persist ProxyPersistence) (*Pr
 		s.bumpLocked()
 	}
 	return s, nil
-}
-
-// SeedFromConfig applies the platformd `proxy:` section as the base layer:
-// a pool or route whose ID the store already holds is kept as stored (the
-// API-authored record wins), an absent one is created and persisted. Pools
-// go first so routes can reference them. It returns how many entries were
-// added. A section the engine would refuse is rejected whole.
-func (s *ProxyStore) SeedFromConfig(ctx context.Context, cfg *proxy.ControlPlaneConfig) (int, error) {
-	if cfg == nil {
-		return 0, nil
-	}
-	if err := cfg.Validate(); err != nil {
-		return 0, err
-	}
-	added := 0
-	for _, pool := range cfg.Pools {
-		if s.hasPool(pool.ID) {
-			continue
-		}
-		if _, _, err := s.CreatePool(ctx, pool); err != nil {
-			return added, ErrProxySeed{Kind: "pool", ID: pool.ID, Cause: err}
-		}
-		added++
-	}
-	for _, route := range cfg.Routes {
-		if s.hasRoute(route.ID) {
-			continue
-		}
-		if _, _, err := s.CreateRoute(ctx, route); err != nil {
-			return added, ErrProxySeed{Kind: "route", ID: route.ID, Cause: err}
-		}
-		added++
-	}
-	return added, nil
 }
 
 // validationListener is a synthetic listener injected into candidate configs
@@ -509,20 +476,4 @@ func (s *ProxyStore) persistPool(ctx context.Context, pool proxy.BackendPoolConf
 		return ErrProxyPersist{Kind: "pool", ID: pool.ID, Cause: err}
 	}
 	return nil
-}
-
-// hasPool reports whether a pool with id is in the working set.
-func (s *ProxyStore) hasPool(id string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	_, ok := s.pools[id]
-	return ok
-}
-
-// hasRoute reports whether a route with id is in the working set.
-func (s *ProxyStore) hasRoute(id string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	_, ok := s.routes[id]
-	return ok
 }

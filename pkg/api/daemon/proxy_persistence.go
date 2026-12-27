@@ -76,18 +76,3 @@ func (e ErrProxyPersist) Error() string {
 
 // Unwrap returns the cause.
 func (e ErrProxyPersist) Unwrap() error { return e.Cause }
-
-// ErrProxySeed is returned when a `proxy:` section entry cannot be seeded.
-type ErrProxySeed struct {
-	Kind  string
-	ID    string
-	Cause error
-}
-
-// Error implements the error interface.
-func (e ErrProxySeed) Error() string {
-	return fmt.Sprintf("proxy store: seeding %s %q from the proxy: section failed: %v", e.Kind, e.ID, e.Cause)
-}
-
-// Unwrap returns the cause.
-func (e ErrProxySeed) Unwrap() error { return e.Cause }

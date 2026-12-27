@@ -499,6 +499,8 @@ func (s *gatewayRESTService) mapIPAMError(err error) error {
 		return rest.ErrIPAMPoolAlreadyExists{}
 	case errors.Is(err, ipam.ErrPoolHasAllocations):
 		return rest.ErrIPAMPoolHasAllocations{}
+	case errors.Is(err, ipam.ErrPoolReadOnly):
+		return rest.ErrIPAMPoolReadOnly{Reason: err.Error()}
 	case errors.Is(err, ipam.ErrPoolExhausted):
 		return rest.ErrIPAMPoolExhausted{}
 	case isIPAMWindowError(err):

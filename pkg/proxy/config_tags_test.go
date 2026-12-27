@@ -24,7 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const controlPlaneYAML = `
+const routesAndPoolsYAML = `
 defaults:
   attestation-max-age: 10m
   backend-zone: control-plane
@@ -53,11 +53,19 @@ routes:
     preserve-host: true
 `
 
-// TestControlPlaneConfig_DecodesHyphenatedKeys pins the YAML contract the
-// platformd proxy: section and the persisted entities share (#570).
-func TestControlPlaneConfig_DecodesHyphenatedKeys(t *testing.T) {
-	var cfg ControlPlaneConfig
-	require.NoError(t, yaml.Unmarshal([]byte(controlPlaneYAML), &cfg))
+// withListener decodes doc into a Config that has the listener Validate asks
+// for, so a test states routes and pools alone.
+func withListener(t *testing.T, doc string) Config {
+	t.Helper()
+	cfg := Config{Listeners: []ListenerConfig{{ID: "l", Address: "127.0.0.1:0"}}}
+	require.NoError(t, yaml.Unmarshal([]byte(doc), &cfg))
+	return cfg
+}
+
+// TestConfig_DecodesHyphenatedKeys pins the YAML keys of the engine's routes
+// and pools (#570).
+func TestConfig_DecodesHyphenatedKeys(t *testing.T) {
+	cfg := withListener(t, routesAndPoolsYAML)
 	require.NoError(t, cfg.Validate())
 
 	require.Len(t, cfg.Routes, 1)
@@ -85,7 +93,7 @@ func TestControlPlaneConfig_DecodesHyphenatedKeys(t *testing.T) {
 	assert.Equal(t, "control-plane", cfg.Defaults.BackendZone)
 }
 
-func TestControlPlaneConfig_ValidateFailsClosed(t *testing.T) {
+func TestConfig_ValidateFailsClosed(t *testing.T) {
 	cases := map[string]struct {
 		yaml string
 		want error
@@ -127,18 +135,12 @@ routes:
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			var cfg ControlPlaneConfig
-			require.NoError(t, yaml.Unmarshal([]byte(c.yaml), &cfg))
+			cfg := withListener(t, c.yaml)
 			err := cfg.Validate()
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, c.want), "got %v", err)
 		})
 	}
-}
-
-func TestControlPlaneConfig_EmptyIsValid(t *testing.T) {
-	var cfg ControlPlaneConfig
-	assert.NoError(t, cfg.Validate())
 }
 
 // TestConfig_JSONRoundTrip pins the json tags the persistent store encodes

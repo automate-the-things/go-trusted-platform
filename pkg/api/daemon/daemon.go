@@ -465,8 +465,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 	// Create zone service — always available (in-memory, no OVS dependency).
 	var zoneSvcInstance gateway.ZoneService
-	zoneSeed, zoneEnv := zoneServiceSeed(config.App)
-	if zs, zErr := gateway.NewZoneService(zoneSeed, zoneEnv); zErr == nil {
+	if zs, zErr := gateway.NewZoneService(zoneServiceEnvironment(config.App)); zErr == nil {
 		zoneSvcInstance = zs
 		logger.Info("Zone service initialized")
 	} else {
@@ -610,9 +609,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	logger.Info("Gateway service initialized and registered successfully")
 
 	// Create the shared Proxy gRPC service. The store is persistent through
-	// the platform DAO seam when the daemon has a DAO factory, and seeded
-	// from the control plane's proxy: section; a section the engine would
-	// refuse is a startup error, never a half-served proxy (#570). The zone
+	// the platform DAO seam when the daemon has a DAO factory; a stored set
+	// the engine would refuse is a startup error, never a half-served proxy
+	// (#570). The zone
 	// matrix degrades to Unavailable when no zone service exists. The same
 	// instance backs the REST, QUIC and MCP proxy transports.
 	proxyStore, err := buildProxyStore(config, logger)
@@ -2008,19 +2007,13 @@ func pxeGRPCServiceFromConfigWithStore(ctx context.Context, logger *logging.Logg
 	if section == nil || !section.Enabled {
 		return svc, nil
 	}
-	// SDNConfig.Zones holds the raw operator overrides; the plan is built
-	// from the resolved zones (the overrides merged onto the built-ins), as
-	// sdn.Config.Validate builds it, so a config that tunes one zone still
-	// carries quarantine and provisioning at their built-in offsets.
+	// A config that was not validated has no plan yet; it is built from the
+	// built-in zones, as sdn.Config.Validate builds it.
 	var plan *netplan.Plan
 	if a != nil && a.SDNConfig != nil && a.SDNConfig.Enabled && a.SDNConfig.Environment != nil {
 		plan = a.SDNConfig.Plan()
 		if plan == nil {
-			resolved, err := zone.Resolve(a.SDNConfig.Zones)
-			if err != nil {
-				return nil, err
-			}
-			p, err := netplan.New(*a.SDNConfig.Environment, resolved)
+			p, err := netplan.New(*a.SDNConfig.Environment, zone.Defaults())
 			if err != nil {
 				return nil, err
 			}

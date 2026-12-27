@@ -14,16 +14,15 @@
 // Package sdn provides software-defined networking configuration and
 // orchestration for the trusted platform.
 //
-// The sdn section declares an environment (sdn.environment) and the zone
-// policy (sdn.zones); every VLAN, subnet, IPAM pool and port-class VLAN list
-// is derived from them by package netplan. Validate builds that plan.
+// The sdn section declares an environment (sdn.environment); every VLAN,
+// subnet, IPAM pool and port-class VLAN list of the built-in zones is derived
+// from it by package netplan. Validate builds that plan. The section declares
+// no zone and no pool: an operator's zones and pools are objects of the API
+// (SPEC row platform-writer-class).
 package sdn
 
 import (
 	"fmt"
-	"log/slog"
-	"net/netip"
-	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric"
 	ipsecconfig "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
@@ -49,29 +48,6 @@ type ErrInvalidBridge struct{}
 // Error implements the error interface.
 func (ErrInvalidBridge) Error() string { return "sdn: ovs bridge name is required" }
 
-// ErrInvalidPoolName indicates an IPAM pool has an empty name.
-type ErrInvalidPoolName struct{}
-
-// Error implements the error interface.
-func (ErrInvalidPoolName) Error() string { return "sdn: ipam pool name is required" }
-
-// ErrInvalidPoolCIDR indicates an IPAM pool has an invalid CIDR.
-type ErrInvalidPoolCIDR struct{}
-
-// Error implements the error interface.
-func (ErrInvalidPoolCIDR) Error() string { return "sdn: ipam pool cidr is invalid" }
-
-// ErrDuplicatePoolName indicates two IPAM pools share the same name.
-type ErrDuplicatePoolName struct {
-	// Name is the duplicated pool name.
-	Name string
-}
-
-// Error implements the error interface.
-func (e ErrDuplicatePoolName) Error() string {
-	return fmt.Sprintf("sdn: duplicate ipam pool name %q", e.Name)
-}
-
 // ErrEnvironmentRequired indicates an enabled SDN section has no
 // environment: nothing can be numbered without one.
 type ErrEnvironmentRequired struct{}
@@ -79,48 +55,6 @@ type ErrEnvironmentRequired struct{}
 // Error implements the error interface.
 func (ErrEnvironmentRequired) Error() string {
 	return "sdn: sdn.environment is required when sdn is enabled (the environment number E numbers every zone)"
-}
-
-// ErrPoolNameReserved indicates an explicit IPAM pool takes the name of a
-// pool the network plan derives (a zone or an IPAM range).
-type ErrPoolNameReserved struct {
-	// Pool is the offending pool name.
-	Pool string
-}
-
-// Error implements the error interface.
-func (e ErrPoolNameReserved) Error() string {
-	return fmt.Sprintf("sdn: ipam pool %q is derived from the network plan and cannot be declared", e.Pool)
-}
-
-// ErrPoolOverlap indicates an explicit IPAM pool overlaps a pool the network
-// plan derives, or a reserved range.
-type ErrPoolOverlap struct {
-	// Pool is the explicit pool.
-	Pool string
-	// CIDR is its prefix.
-	CIDR netip.Prefix
-	// Other names what it overlaps.
-	Other string
-}
-
-// Error implements the error interface.
-func (e ErrPoolOverlap) Error() string {
-	return fmt.Sprintf("sdn: ipam pool %q (%s) overlaps %s", e.Pool, e.CIDR, e.Other)
-}
-
-// ErrPoolZoneUndeclared indicates an IPAM pool carries a zone that is not in
-// the resolved zone set.
-type ErrPoolZoneUndeclared struct {
-	// Pool is the pool name with the bad zone.
-	Pool string
-	// Zone is the undeclared zone name.
-	Zone string
-}
-
-// Error implements the error interface.
-func (e ErrPoolZoneUndeclared) Error() string {
-	return fmt.Sprintf("sdn: ipam pool %q references undeclared zone %q", e.Pool, e.Zone)
 }
 
 // ErrIPAMBackendUnconfigured indicates the "quicbaas" backend was requested
@@ -171,18 +105,12 @@ type Config struct {
 	// Required when Enabled; every VLAN, subnet and pool is derived from it.
 	Environment *netplan.Environment `yaml:"environment,omitempty" json:"environment,omitempty" mapstructure:"environment"`
 
-	// Zones tunes the policy of the built-in underlay zones and declares
-	// owner-defined zones (offsets 9-99). When absent the built-in set
-	// (transit, fabric, management, hypervisor, quarantine, provisioning,
-	// control-plane, storage, backup) is used unchanged.
-	Zones []zone.ZoneConfig `yaml:"zones,omitempty" json:"zones,omitempty" mapstructure:"zones"`
-
 	// OVS configures the Open vSwitch connection.
 	OVS *OVSConfig `yaml:"ovs,omitempty" json:"ovs,omitempty" mapstructure:"ovs"`
 
 	// IPAM configures IP address management. The plan's pools (one per
-	// zone, plus the IPAM ranges) are seeded automatically; IPAM.Pools adds
-	// explicit pools beside them.
+	// zone, plus the IPAM ranges) are created automatically and are
+	// read-only; every other pool is made through the API.
 	IPAM *IPAMConfig `yaml:"ipam,omitempty" json:"ipam,omitempty" mapstructure:"ipam"`
 
 	// DHCP configures the DHCP server.
@@ -284,7 +212,7 @@ func (c *Config) Validate() error {
 		return ErrEnvironmentRequired{}
 	}
 
-	resolved, err := zone.Resolve(c.Zones)
+	resolved, err := zone.Resolve(nil)
 	if err != nil {
 		return err
 	}
@@ -294,12 +222,6 @@ func (c *Config) Validate() error {
 	plan, err := netplan.New(*c.Environment, resolved)
 	if err != nil {
 		return err
-	}
-
-	if c.IPAM != nil {
-		if err := c.IPAM.validateAgainstPlan(plan, resolved); err != nil {
-			return err
-		}
 	}
 
 	if c.Fabric != nil {
@@ -323,25 +245,6 @@ func (c *Config) Validate() error {
 	c.resolvedZones = resolved
 	c.plan = plan
 	return nil
-}
-
-// LogPrivilegedPaths writes one audit record for every zone path into
-// control-plane or management that goes beyond the reference defaults,
-// naming the override that permits it. Callers invoke it after Validate,
-// every time the SDN configuration is loaded.
-func (c *Config) LogPrivilegedPaths(logger *slog.Logger) {
-	if c == nil || logger == nil {
-		return
-	}
-	for _, p := range zone.PrivilegedPaths(c.resolvedZones) {
-		logger.Warn("sdn: privileged zone path opened by an audited override",
-			slog.Bool("audit", true),
-			slog.String("from", string(p.From)),
-			slog.String("to", string(p.To)),
-			slog.Any("services", p.Services),
-			slog.String("reason", p.Access.Reason),
-			slog.String("approved_by", p.Access.ApprovedBy))
-	}
 }
 
 // OVSConfig configures the Open vSwitch connection.
@@ -436,13 +339,6 @@ type IPAMConfig struct {
 	// ASN is the Autonomous System Number for this platform. Used by BGP
 	// and public subnet announcements.
 	ASN uint32 `yaml:"asn,omitempty" json:"asn,omitempty" mapstructure:"asn"`
-
-	// Pools lists explicit pools beside the ones the network plan derives
-	// (for example a public block or an overlay subnet carved from the
-	// tenant default range). They are seed-only: at control-plane startup a
-	// pool is created if it does not exist in the backend, and an existing
-	// pool is never deleted or mutated.
-	Pools []PoolConfig `yaml:"pools,omitempty" json:"pools,omitempty" mapstructure:"pools"`
 }
 
 // Validate checks the IPAM configuration for correctness.
@@ -450,20 +346,7 @@ func (c *IPAMConfig) Validate() error {
 	if c == nil {
 		return nil
 	}
-	if err := validateIPAMBackend(c.Backend); err != nil {
-		return err
-	}
-	seen := make(map[string]struct{}, len(c.Pools))
-	for i := range c.Pools {
-		if err := c.Pools[i].Validate(); err != nil {
-			return err
-		}
-		if _, ok := seen[c.Pools[i].Name]; ok {
-			return ErrDuplicatePoolName{Name: c.Pools[i].Name}
-		}
-		seen[c.Pools[i].Name] = struct{}{}
-	}
-	return nil
+	return validateIPAMBackend(c.Backend)
 }
 
 // validateIPAMBackend accepts only the backends platformd builds. Any other
@@ -476,82 +359,6 @@ func validateIPAMBackend(name string) error {
 	default:
 		return ErrIPAMBackendUnknown{Backend: name}
 	}
-}
-
-// validateAgainstPlan checks the explicit pools against the network plan:
-// no explicit pool takes a derived pool's name or overlaps a derived pool
-// or a reserved range, and every explicit zone is declared.
-func (c *IPAMConfig) validateAgainstPlan(plan *netplan.Plan, resolved []zone.ZoneConfig) error {
-	declared := make(map[zone.Zone]struct{}, len(resolved))
-	for _, z := range resolved {
-		declared[z.Name] = struct{}{}
-	}
-	derived := plan.Pools()
-	for _, p := range c.Pools {
-		if p.Zone != "" {
-			if _, ok := declared[zone.Zone(p.Zone)]; !ok {
-				return ErrPoolZoneUndeclared{Pool: p.Name, Zone: p.Zone}
-			}
-		}
-		for _, d := range derived {
-			if p.Name == d.Name {
-				return ErrPoolNameReserved{Pool: p.Name}
-			}
-			if p.CIDR.Overlaps(d.Prefix) {
-				return ErrPoolOverlap{Pool: p.Name, CIDR: p.CIDR, Other: "derived pool " + d.Name + " " + d.Prefix.String()}
-			}
-		}
-		for _, r := range plan.Reserved() {
-			if p.CIDR.Overlaps(r) {
-				return ErrPoolOverlap{Pool: p.Name, CIDR: p.CIDR, Other: "reserved range " + r.String()}
-			}
-		}
-	}
-	return nil
-}
-
-// PoolConfig defines an explicit IP address pool seed entry. The entry is
-// seed-only: the pool is created in the backend if it does not already
-// exist, and an existing pool with the same name is left untouched.
-type PoolConfig struct {
-	// Name is the unique name for this pool.
-	Name string `yaml:"name" json:"name" mapstructure:"name"`
-
-	// CIDR is the network prefix for this pool.
-	CIDR netip.Prefix `yaml:"cidr" json:"cidr" mapstructure:"cidr"`
-
-	// Gateway is the default gateway address for this pool.
-	Gateway netip.Addr `yaml:"gateway" json:"gateway" mapstructure:"gateway"`
-
-	// Zone optionally classifies the pool under a declared zone. Overlay
-	// pools carry none: overlays are not zones.
-	Zone string `yaml:"zone,omitempty" json:"zone,omitempty" mapstructure:"zone"`
-
-	// DNS is the list of DNS server addresses.
-	DNS []netip.Addr `yaml:"dns,omitempty" json:"dns,omitempty" mapstructure:"dns"`
-
-	// RangeStart is the first dynamically allocatable address in the pool.
-	RangeStart netip.Addr `yaml:"range-start,omitempty" json:"range_start,omitempty" mapstructure:"range-start"`
-
-	// RangeEnd is the last dynamically allocatable address in the pool.
-	RangeEnd netip.Addr `yaml:"range-end,omitempty" json:"range_end,omitempty" mapstructure:"range-end"`
-
-	// LeaseDuration is the default DHCP lease duration for this pool.
-	LeaseDuration time.Duration `yaml:"lease-duration,omitempty" json:"lease_duration,omitempty" mapstructure:"lease-duration"`
-
-	// DHCP enables DHCP serving from this pool.
-	DHCP bool `yaml:"dhcp" json:"dhcp" mapstructure:"dhcp"`
-}
-
-// Validate checks the pool configuration.
-func (c *PoolConfig) Validate() error {
-	if c.Name == "" {
-		return ErrInvalidPoolName{}
-	}
-	if !c.CIDR.IsValid() {
-		return ErrInvalidPoolCIDR{}
-	}
-	return nil
 }
 
 // DHCPConfig configures the DHCP server.

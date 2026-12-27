@@ -506,8 +506,8 @@ func (r *ToolRegistry) registerGatewayTools() {
 }
 
 // registerGatewayZoneTools registers MCP tools for the underlay zones of the
-// reference network: the built-in zones (policy tunable, numbering fixed)
-// and owner-defined zones at offsets 9-99.
+// reference network: the built-in zones (read-only) and
+// owner-defined zones at offsets 9-99.
 func (r *ToolRegistry) registerGatewayZoneTools() {
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "gateway_zone_list",
@@ -536,12 +536,12 @@ func (r *ToolRegistry) registerGatewayZoneTools() {
 				},
 				"offset": map[string]interface{}{
 					"type":        "integer",
-					"description": "Offset in the environment block: 9-99 for an owner-defined zone (built-in offsets 0-8 are fixed)",
+					"description": "Offset in the environment block: 9-99 (offsets 0-8 are the built-in zones')",
 				},
 				"port_classes": map[string]interface{}{
 					"type":        "array",
 					"items":       map[string]interface{}{"type": "string"},
-					"description": "Switch port classes carrying the zone (owner-defined zones: gateway and/or hypervisor; fixed for built-ins)",
+					"description": "Switch port classes carrying the zone (gateway and/or hypervisor)",
 				},
 				"internet_ingress": map[string]interface{}{
 					"type":        "boolean",
@@ -596,7 +596,7 @@ func (r *ToolRegistry) registerGatewayZoneTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "gateway_zone_update",
-		Description: "Tune a built-in zone's policy or replace an owner-defined zone. Built-in identity (offset, port classes, lifecycle role, oob) cannot change. Returns restart_required.",
+		Description: "Replace an owner-defined zone. A built-in zone is read-only. Returns restart_required.",
 		InputSchema: map[string]interface{}{
 			"type":     "object",
 			"required": []string{"name"},
@@ -607,12 +607,12 @@ func (r *ToolRegistry) registerGatewayZoneTools() {
 				},
 				"offset": map[string]interface{}{
 					"type":        "integer",
-					"description": "Offset in the environment block: 9-99 for an owner-defined zone (built-in offsets 0-8 are fixed)",
+					"description": "Offset in the environment block: 9-99 (offsets 0-8 are the built-in zones')",
 				},
 				"port_classes": map[string]interface{}{
 					"type":        "array",
 					"items":       map[string]interface{}{"type": "string"},
-					"description": "Switch port classes carrying the zone (owner-defined zones: gateway and/or hypervisor; fixed for built-ins)",
+					"description": "Switch port classes carrying the zone (gateway and/or hypervisor)",
 				},
 				"internet_ingress": map[string]interface{}{
 					"type":        "boolean",
@@ -667,7 +667,7 @@ func (r *ToolRegistry) registerGatewayZoneTools() {
 
 	r.addTool(mcpwire.ToolDefinition{
 		Name:        "gateway_zone_delete",
-		Description: "Delete an owner-defined zone or omit an optional built-in. fabric, provisioning, quarantine and control-plane cannot be removed.",
+		Description: "Delete an owner-defined zone. A built-in zone is read-only and cannot be deleted.",
 		InputSchema: map[string]interface{}{
 			"type":     "object",
 			"required": []string{"name"},
