@@ -14,6 +14,9 @@
 package commands
 
 import (
+	"bytes"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -517,6 +520,56 @@ func TestGetCommonFlagsDefaults(t *testing.T) {
 
 	if flags.NoColor {
 		t.Error("expected NoColor to be false")
+	}
+}
+
+// Every context verb works on the configuration file. When the default file
+// exists but cannot be parsed they fail and leave it as it is, instead of
+// saving the built-in defaults over the operator's contexts.
+func TestContextVerbsKeepAnUnparsableConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := cli.DefaultConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const broken = "contexts: [unterminated\n\t: :"
+	savedPath, savedFormat, savedConfig, savedErr := configPath, outputFormat, config, configLoadErr
+	t.Cleanup(func() {
+		configPath, outputFormat, config, configLoadErr = savedPath, savedFormat, savedConfig, savedErr
+		rootCmd.SetOut(nil)
+		rootCmd.SetErr(nil)
+		rootCmd.SetArgs(nil)
+	})
+	configPath, outputFormat = "", "table"
+
+	for _, args := range [][]string{
+		{"context", "add", "lab", "--type", "remote", "--server", "192.0.2.10:8443"},
+		{"context", "use", "local"},
+		{"context", "delete", "local"},
+		{"context", "list"},
+		{"context", "current"},
+	} {
+		t.Run(args[1], func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			rootCmd.SetOut(&out)
+			rootCmd.SetErr(&out)
+			rootCmd.SetArgs(args)
+			err := rootCmd.Execute()
+			var parseErr cli.ErrConfigParseFailed
+			if !errors.As(err, &parseErr) {
+				t.Errorf("%v error = %T %v; want cli.ErrConfigParseFailed", args, err, err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != broken {
+				t.Errorf("%v rewrote the configuration file: %q", args, data)
+			}
+		})
 	}
 }
 

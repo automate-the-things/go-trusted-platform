@@ -21,7 +21,7 @@ The roles agree with [kubernetes architecture §4.1](../kubernetes/architecture.
 | Endorsement (§8.2) | The AMD key chain: ARK, ASK, and VCEK or VLEK, which signs the report | go-xkms's purpose-classified root store; verified by go-xkms `confidential-vm-appraisal`, never here |
 | Reference Values (§8.3) | Launch measurement, guest policy (debug off, required VMPL) and the minimum TCB (the floor) | go-xkms reference-values store (signed CoRIM, per tenant); the platform's evidence policy (`pkg/policy/opa`, `policies/vm.rego`) consumes the result |
 | Freshness (§10.2) | A Verifier nonce carried in the report data | The single-use server challenge of `pkg/api/daemon` (`device_attest_challenge.go`) and the channel binding of `pkg/attestation/channelbind` ([§4](#4-report-data)) |
-| Layered attestation (§3.2) | The guest's vTPM, counted only when the SNP report binds it | The `in-guest-vtpm` row (SVSM vTPM); the binding is slice 4 ([§6](#6-vtpm)) |
+| Layered attestation (§3.2) | The guest's vTPM, counted only when the SNP report binds it | The `in-guest-vtpm` row (SVSM vTPM); the binding check is slice 5 ([§6](#6-vtpm)) |
 | Verifier | Appraisal of report, chain and Reference Values | go-xkms `confidential-vm-appraisal` (go-xkms #2892), through the go-quicbaas SDK |
 | Attestation Result | The appraisal verdict | Recorded by `pkg/attestation/verdict` and `pkg/attestation/reporting` at the VM level |
 | Relying Party | Key release, certificate issuance, port admission | go-xkms, the SDN ([kubernetes architecture §4.1](../kubernetes/architecture.md#41-roles)) |
@@ -66,7 +66,7 @@ The present pattern for TPM evidence, which the SNP path reuses:
 
 So the value to carry is 32 bytes. **How those 32 bytes fill the 64-byte field is a proposal, to be fixed with the upstream verifier**, which compares REPORT_DATA:
 
-- Proposed: bytes 0 to 31 hold SHA-256(nonce || binding), as `channelbind` computes it; bytes 32 to 63 are zero, or hold the vTPM key digest if slice 4 rules candidate (b) ([§6](#6-vtpm)).
+- Proposed: bytes 0 to 31 hold SHA-256(nonce || binding), as `channelbind` computes it; bytes 32 to 63 are zero. The layout of the report data for a `report-bound` register and for an SVSM service attestation is go-xkms's (`measurement-register`, `confidential-vm-appraisal`), and wins over this proposal where they differ ([§6](#6-vtpm)).
 - The layout is go-xkms's to compare, so it is recorded in go-xkms `confidential-vm-appraisal` and quoted here; the platform does not compare report data on its own.
 
 ## 5. Fail closed
@@ -93,11 +93,12 @@ A host swtpm (the `vtpm` feature's bundle, [vtpm architecture](../vtpm/architect
 
 The `in-guest-vtpm` row of [docs/SPEC.md](../SPEC.md) says: SEV-SNP guests launch from one measured IGVM image with the SVSM vTPM once KVM planes are upstream, with ephemeral state; a host swtpm is refused for the class. Acceptance there is on recorded evidence first, then on an SNP host; it is hardware-blocked until then.
 
-How an SNP guest's vTPM evidence is bound to its SNP report is slice 4 and needs an owner ruling. The candidates, from the plan; this document chooses none:
+The relation is settled. An SNP guest's measurement register is guest-owned, and is one of two classes of go-xkms `measurement-register`:
 
-- (a) an in-guest vTPM at a privileged VMPL (SVSM), its endorsement key bound in the SNP report;
-- (b) the host swtpm bundle kept, with a digest of its attestation key in the SNP report data, accepting only quotes from that key;
-- (c) no vTPM for SNP guests, the SNP report only.
+- `report-bound`: the node agent keeps the register in the guest and every SNP report binds its head in the report data. It is the class on a host with a released upstream kernel and on a cloud instance, and it ships first. A compromised guest kernel can forge later entries, a compromised host cannot, and the appraisal result says so.
+- `svsm-vtpm`: the vTPM of an SVSM at the most privileged guest level (`in-guest-vtpm`). Its quote counts only when an SNP report from that level binds its key. It is added when a released upstream kernel can host such a guest; no patched host kernel is carried.
+
+The host swtpm is never the register of an SNP guest, with or without a digest of its key in the report data: it is refused for the class. A provider's vTPM beside the guest is treated the same way. The whole model is [confidential-node/threat-model.md](../confidential-node/threat-model.md).
 
 ## 7. Launch
 

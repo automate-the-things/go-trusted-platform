@@ -1460,6 +1460,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.PlatformIAMService/CreateGroup":     tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodPost),
 	"/platform.v1.PlatformIAMService/ListGroups":      tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodGet),
 	"/platform.v1.PlatformIAMService/CheckPermission": tenantItemRoute("/api/v1/iam/tenants/{tenant}/permissions/check", http.MethodPost),
+
+	// The tenant list reads its page from ?limit= and ?offset= only. As a
+	// flat GET route the page travelled in a body the server never reads,
+	// so every page was the first 50 tenants.
+	"/platform.v1.PlatformIAMService/ListTenants": {
+		path:   "/api/v1/iam/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "pagination.page_size"},
+			{name: "offset", field: "pagination", encode: paginationOffset},
+		},
+	},
 }
 
 // itemRoute constructs a templated route for a singular accessor: the
@@ -1622,7 +1634,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	// and CheckPermission are templated routes above: the daemon's tenant
 	// guard reads the tenant from the path, never the body.
 	"/platform.v1.PlatformIAMService/CreateTenant": {"/api/v1/iam/tenants", http.MethodPost},
-	"/platform.v1.PlatformIAMService/ListTenants":  {"/api/v1/iam/tenants", http.MethodGet},
 
 	// GetCurrentUser was removed (#415): iam.proto declares no such rpc, and
 	// its path /iam/users/current routed to GetUser with id="current".
@@ -1673,7 +1684,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.TPMService/GetPlatformAttributes": {"/api/v1/tpm/platform", http.MethodGet},
 	"/platform.v1.TPMService/ExtendPCR":             {"/api/v1/tpm/pcrs/extend", http.MethodPost},
 	"/platform.v1.TPMService/GetEventLog":           {"/api/v1/tpm/eventlog", http.MethodGet},
-	"/platform.v1.TPMService/GetPCRs":               {"/api/v1/tpm/pcrs", http.MethodGet},
+	"/platform.v1.TPMService/GetPCRs":               {"/api/v1/tpm/pcrs", http.MethodPost},
 	"/platform.v1.TPMService/DefineNVRAM":           {"/api/v1/tpm/nvram", http.MethodPost},
 	"/platform.v1.TPMService/GetRandom":             {"/api/v1/tpm/random", http.MethodPost},
 

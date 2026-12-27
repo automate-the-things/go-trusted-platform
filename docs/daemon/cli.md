@@ -15,7 +15,7 @@ These hold for every `platformctl` verb unless a section below says otherwise.
 | code | meaning |
 |---|---|
 | `0` | Success. A parent group run with no subcommand (`platformctl service`) prints its help and exits 0. |
-| `1` | Any error: bad flag, bad argument, unreachable daemon, failed RPC. `main.go` prints `Error: <message>` to stderr. |
+| `1` | Any error: bad flag, bad argument, unreachable daemon, failed RPC. `main.go` prints `Error: <message>` to stderr. A reply that refuses the operation also exits 1, but the command has already printed it to stdout, so nothing is added on stderr. |
 | `2` | Panic. No verb is known to reach it today. |
 
 The root command sets `SilenceUsage`, so a failed verb prints only the error
@@ -166,7 +166,9 @@ quicbaas connection's TLS files `quicbaas_ca_cert`, `quicbaas_client_cert` and
 `remote` also accepts `protocol`, `quicbaas_addr` and `quicbaas_transport`.
 
 **The `context` verbs write back to the file they read** — the `--config` path
-when given, else `~/.platformctl/config.yaml` — see §4.6.
+when given, else `~/.platformctl/config.yaml` — see §4.6. When that file exists
+but cannot be loaded they fail and leave it unchanged; they never use the
+built-in defaults in its place.
 
 ---
 

@@ -171,7 +171,8 @@ func (h *WebAuthnRestHandler) writeInvitationStatusError(w http.ResponseWriter, 
 // writeRegistrationError maps tenant orchestration errors to HTTP codes.
 func (h *WebAuthnRestHandler) writeRegistrationError(w http.ResponseWriter, r *http.Request, err error) {
 	switch err.(type) {
-	case service.ErrUserAlreadyExists:
+	case service.ErrUserAlreadyExists,
+		service.ErrInvitationRedemptionInProgress:
 		h.writeConflictError(w, r, err)
 	case service.ErrInvitationNotFound:
 		h.responseWriter.Error404(w, r, err)

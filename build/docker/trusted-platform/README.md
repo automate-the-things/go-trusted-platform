@@ -14,7 +14,9 @@ configuration: start from a deployment profile in [`configs/platform/templates/`
 | Variable Name | Description                                              | Default Value      |
 |---------------|----------------------------------------------------------|--------------------|
 | `APPNAME`     | Image name prefix.                                       | `trusted-platform` |
-| `PLATFORMD`   | Binary name copied out of the builder images.            | `platformd`        |
+| `PLATFORMD`   | Name prefix of the per-architecture binary copies.       | `platformd`        |
+| `BINARY_AMD64` | Host-built amd64 `platformd` the images carry.          | `../../../bin/platformd` |
+| `BINARY_ARM64` | Host-built arm64 `platformd` the images carry.          | `../../../bin/aarch64/platformd` |
 | `VOLUME`      | Host directory created for the runtime `etc/log/data`.   | `./trusted-data`   |
 
 ### Targets
@@ -23,7 +25,7 @@ configuration: start from a deployment profile in [`configs/platform/templates/`
 |----------------|--------------------------------------------------------------------------|
 | `default`      | `clean`, `volume`, `binaries`, `build-debian` and `build-alpine`.         |
 | `volume`       | Creates `$(VOLUME)/etc`, `log` and `data`.                               |
-| `binaries`     | Copies the static `platformd` binaries out of the alpine builder images. |
+| `binaries`     | Copies the host-built static binaries (root `make build` and `make build-arm64`) to `platformd-amd64` and `platformd-arm64`. |
 | `build-debian` | Builds the Debian runtime image for amd64 and arm64.                     |
 | `build-alpine` | Builds the Alpine runtime image for amd64 and arm64.                     |
 | `clean`        | Removes the volume and the copied binaries.                              |

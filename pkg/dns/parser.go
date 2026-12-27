@@ -73,13 +73,14 @@ var recordParserFuncs = map[uint16]RecordParserFunc{
 			if !ownerMatchesQuery(r.Name, qname, zone.Name) {
 				continue
 			}
-			// .To16() guarantees the 16-byte AAAA wire form. Also
-			// fix the Rrtype which was previously set to dns.TypeA
+			// ParseIP gives the 16-byte AAAA wire form; an IPv4
+			// address is not one (it would go out IPv4-mapped).
+			// Also fix the Rrtype which was previously set to dns.TypeA
 			// (copy-paste from the IPv4 branch) — strict resolvers
 			// rejected AAAA answers because the header type didn't
 			// match the rdata format.
-			ip := net.ParseIP(r.Value).To16()
-			if ip == nil {
+			ip := net.ParseIP(r.Value)
+			if ip == nil || ip.To4() != nil {
 				continue
 			}
 			recs = append(recs, &dns.AAAA{
@@ -367,7 +368,7 @@ var recordParserFuncs = map[uint16]RecordParserFunc{
 				Iterations: r.Iterations,
 				SaltLength: uint8(len(r.Salt) / 2),
 				Salt:       r.Salt,
-				HashLength: uint8(len(r.NextHashed)),
+				HashLength: nsec3SHA1HashLength,
 				NextDomain: r.NextHashed,
 				TypeBitMap: r.TypeBitMap,
 			})
