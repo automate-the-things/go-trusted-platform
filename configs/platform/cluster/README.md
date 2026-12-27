@@ -170,19 +170,18 @@ join mode.
 
 ## Service Routing
 
-The servers hold the reverse proxy's routes and backend pools in their top-level
-`proxy:` section. Each server seeds its proxy store from it at startup; an entry
-the store already holds is kept. gatewayd terminates the client connections and
-gets the routes from the control plane; its listeners belong in its own proxy
-section, which the gateway examples do not carry. See
-[docs/proxy/user.md](../../../docs/proxy/user.md).
+The reverse proxy's routes and backend pools are made through the API, once the
+control plane answers. No server's file declares one: platformd refuses a
+`proxy:` section. gatewayd terminates the client connections and gets the routes
+from the control plane; its listeners belong in its own proxy section, which the
+gateway examples do not carry.
+[docs/proxy/user.md](../../../docs/proxy/user.md#routes-for-a-server-cluster) has
+the `platformctl` commands for the routes of this cluster:
 
 | Route | Hosts | Backends | Authentication |
 |---|---|---|---|
-| `client-workloads` | `custom.example.com`, `custom.example.internal` | `https://client1.example.internal:9443`, `https://client2.example.internal:9443`, `https://client3.example.internal:9443` | `mtls`, with an IDevID, from the `trusted` zone |
-| `console` | `serverN.example.com`, `serverN.example.internal` | `https://serverN.example.internal:8443` | `public`: the console authenticates its own users |
-
-`serverN` is the server whose file declares the route.
+| `client-workloads` | `custom.example.com`, `custom.example.internal` | `https://client1.example.internal:9443`, `https://client2.example.internal:9443`, `https://client3.example.internal:9443` | `mtls`, with an IDevID, from the `control-plane` zone |
+| `console-serverN`, one per server | `serverN.example.com`, `serverN.example.internal` | `https://serverN.example.internal:8443` | `public`: the console authenticates its own users |
 
 The load balancer section sets a health-check interval of 5 seconds and a
 timeout of 3 seconds.

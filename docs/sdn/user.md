@@ -47,21 +47,22 @@ checks a certificate's chain to the platform anchor and that it is an IDevID
 
 ## The order to build things in
 
-The zones and their numbering come from the configuration, not from commands:
-`sdn.environment` numbers the nine built-in zones, and `sdn.zones` tunes their
-policy or adds owner-defined zones. Start from a template under
-`configs/platform/templates/`, set your environment number and ULA, and check
-what the plan derived:
+The code defines the nine built-in zones and serves them read-only, and
+`sdn.environment` numbers them. No configuration file holds a zone or a pool.
+Start from a template under `configs/platform/templates/`, set your environment
+number and ULA, and check what the plan derived:
 
 ```bash
 # The resolved zones, with each one's VLAN, subnets and gateway
 platformctl sdn zone list
 ```
 
-An owner-defined zone can be added at runtime too. The daemon checks it and
-holds it in memory only. It builds the network plan from the configuration at
-startup, so the answer says `restart_required: true` and a restart drops the
-runtime entry. To put a zone on the network, add it to `sdn.zones` and restart:
+You add your own zone with a command. **It does not reach the network yet:** the
+daemon checks it and holds it in memory only, and the network plan is built at
+startup from the built-in zones. The answer says `restart_required: true`, but a
+restart drops the zone. Until zones are stored, one you create appears in
+`platformctl sdn zone list` and in the reverse proxy's zone matrix, and gets no
+VLAN on a switch or a host:
 
 ```bash
 platformctl sdn zone create --name lab --offset 9 --port-class hypervisor --isolate \

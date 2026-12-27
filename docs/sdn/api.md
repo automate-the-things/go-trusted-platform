@@ -257,15 +257,15 @@ What each transport answers:
 
 The zone operations manage the **underlay zones** of the
 [reference network](../architecture/reference-network.md): the nine built-in
-zones at offsets x00–x08 (policy tunable, numbering fixed) and owner-defined
+zones at offsets x00–x08 (read-only) and owner-defined
 zones at offsets 9–99. Overlays (`platform`, `tenant`, `public`) are not zones
 and cannot be created here.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | Create owner-defined zone | `POST /api/v1/sdn/zones` | `CreateNetworkZone` | gateway category (`0x2F`), sub-opcode `0x11` | `gateway_zone_create` | yes |
-| Tune / replace zone | `PUT /api/v1/sdn/zones/{name}` | `UpdateNetworkZone` | sub-opcode `0x12` | `gateway_zone_update` | yes |
-| Delete zone (omit optional built-in) | `DELETE /api/v1/sdn/zones/{name}` | `DeleteNetworkZone` | sub-opcode `0x13` | `gateway_zone_delete` | yes |
+| Replace owner-defined zone | `PUT /api/v1/sdn/zones/{name}` | `UpdateNetworkZone` | sub-opcode `0x12` | `gateway_zone_update` | yes |
+| Delete owner-defined zone | `DELETE /api/v1/sdn/zones/{name}` | `DeleteNetworkZone` | sub-opcode `0x13` | `gateway_zone_delete` | yes |
 | List zones with numbering | `GET /api/v1/sdn/zones` (`?lifecycle_role=`) | `ListNetworkZones` | sub-opcode `0x10` | `gateway_zone_list` | yes |
 
 Every zone record carries `name`, `offset`, `port_classes`,
@@ -279,19 +279,20 @@ Every mutation re-resolves the zone set onto the built-ins and re-runs zone
 and numbering validation; a refused mutation changes nothing. The rules a
 mutation must satisfy:
 
-- a built-in keeps its offset, port classes, lifecycle role and OOB flag;
+- a built-in zone is read-only: an update or a delete is refused (gRPC
+  `FailedPrecondition`, HTTP 409);
 - an owner-defined zone takes a unique offset in 9–99 and joins the
   `gateway` and/or `hypervisor` port class;
 - `platform`, `tenant`, `public` and `trusted` are reserved names;
 - an `allow_to` path into `control-plane` or `management` beyond the
   reference defaults needs `privileged_access` with `reason` and
   `approved_by`; the service writes an audit record (`audit=true`,
-  compliance `AU-2,AC-4`) for it;
-- `fabric`, `provisioning`, `quarantine` and `control-plane` cannot be
-  deleted; deleting another built-in omits it.
+  compliance `AU-2,AC-4`) for it.
 
-Every accepted mutation returns `restart_required: true`: the network plan
-and the flow matrix are derived at daemon startup.
+Every accepted mutation returns `restart_required: true`, but an owner-defined
+zone is held in memory only: a restart drops it, and the network plan is built
+at startup from the built-in zones
+([configuration.md](configuration.md#runtime-zone-crud)).
 
 Networks are zones: netplan derives exactly one network per zone.
 

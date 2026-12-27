@@ -13,7 +13,7 @@
 | File | Holds |
 |---|---|
 | `proxy.go` | `Engine`, `New`, `Reload`, `Status`, `compile`, `mergeAuthDefaults` |
-| `config.go` | `Config`, `ControlPlaneConfig` (the platformd `proxy:` section: routes, pools, defaults), `ListenerConfig`, `RouteConfig`, `AuthRequirements`, `AuthDefaults`, `BackendPoolConfig`, `BackendConfig`, `BackendTLSConfig`, `Validate` |
+| `config.go` | `Config`, `ListenerConfig`, `RouteConfig`, `AuthRequirements`, `AuthDefaults`, `BackendPoolConfig`, `BackendConfig`, `BackendTLSConfig`, `Validate` |
 | `deps.go` | `Deps`, `AuthChain`, `AuthDecision`, `ClientIdentity`, `ChainCapabilities`, `CapabilityReporter`, `TrustResolver`, `AuditSink`, `checkFailClosed`, `checkRouteCapabilities` |
 | `authchain.go` | `Chain`, `NewAuthChain`, `AuthChainConfig`, `MTLSAuthenticator`, `ZoneExtractor`, `MatrixProvider`, `PolicyZoneExtractor`, the `Reason*` constants |
 | `tokenauth.go` | `TokenAuthenticator`, `TokenAuthRequest`, `TokenPrincipal`, `bearerToken`, `requestHTU` |
@@ -492,8 +492,8 @@ store lock before mutating memory. The backend is `QuicBaaSProxyPersistence`
 (`proxy_persistence_quicbaas.go`): two entity types, `ProxyRoute` and `ProxyPool`,
 one record per ID, the entity ID being FNV-1a 64 of the route/pool string ID so
 `Save` is an upsert and `Delete` needs no lookup. **Renaming an entity type
-orphans every record** — that is the key layout. The `proxy:` section is applied
-by `SeedFromConfig` (pools before routes, existing IDs kept). `NewProxyStore()` is
+orphans every record** — that is the key layout. No configuration
+section feeds the store. `NewProxyStore()` is
 the in-memory double, used by tests and by a daemon whose DAO
 factory is absent or has no live quicbaas client. The `version` is not persisted:
 a restart with a non-empty set starts at 1.

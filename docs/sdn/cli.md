@@ -282,16 +282,16 @@ offsets 9–99. Overlays (`platform`, `tenant`, `public`) are not zones.
 |---|---|
 | `list` | List zones in offset order with their derived VLAN and subnets; `--lifecycle-role` filters (`provisioning`, `quarantine`) |
 | `create` | Create an owner-defined zone |
-| `update` | Tune a built-in zone's policy or replace an owner-defined zone |
-| `delete` | Delete an owner-defined zone, or omit an optional built-in (`--name`, required). `fabric`, `provisioning`, `quarantine` and `control-plane` cannot be omitted |
+| `update` | Replace an owner-defined zone. A built-in zone is read-only |
+| `delete` | Delete an owner-defined zone (`--name`, required). A built-in zone is read-only |
 
 **`create` / `update`** share flags:
 
 | Flag | Type | Meaning |
 |---|---|---|
 | `--name` | string | Zone name (required); not `platform`, `tenant`, `public` or `trusted` |
-| `--offset` | uint8 | Owner-defined zones: 9–99. A built-in's offset is fixed |
-| `--port-class` | string, repeatable | Owner-defined zones: `gateway` and/or `hypervisor`. Fixed for built-ins |
+| `--offset` | uint8 | Owner-defined zones: 9–99 |
+| `--port-class` | string, repeatable | Owner-defined zones: `gateway` and/or `hypervisor` |
 | `--internet-ingress` | bool | Zone accepts internet ingress traffic |
 | `--isolate-from` | string, repeatable | Zone this zone never sends to |
 | `--allow-to` | string, repeatable | Allowed path: `zone` or `zone:service[,service...]` |
@@ -302,8 +302,8 @@ offsets 9–99. Overlays (`platform`, `tenant`, `public`) are not zones.
 | `--reason`, `--approved-by` | string | `privileged_access`: required together for an `--allow-to` path into `control-plane` or `management` beyond the reference defaults; the daemon audits it |
 
 The flags of `update` replace the zone's policy as a whole. Every accepted
-change prints `restart_required`: the network plan is derived when the
-daemon starts. A malformed `--allow-to` or a half-set `--reason` /
+change prints `restart_required`, but the daemon holds the zone in memory only
+and a restart drops it ([configuration.md](configuration.md#runtime-zone-crud)). A malformed `--allow-to` or a half-set `--reason` /
 `--approved-by` is refused before the CLI connects.
 
 A network is a zone: each zone has one network, derived from the environment.

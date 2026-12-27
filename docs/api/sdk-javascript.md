@@ -763,10 +763,10 @@ const lab = await client.sdn.createNetworkZone({
   isolate: true,
 });
 
-// Tune or replace a zone
+// Replace an owner-defined zone (a built-in zone is read-only: 409)
 await client.sdn.updateNetworkZone('lab', { offset: 12, port_classes: ['hypervisor'], isolate: false });
 
-// Delete a zone (deleting an optional built-in omits it)
+// Delete an owner-defined zone
 const removed = await client.sdn.deleteNetworkZone('lab');
 ```
 

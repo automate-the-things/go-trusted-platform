@@ -822,26 +822,12 @@ There is no `trusted` zone. Trust is carried by identity: OVS and the overlay
 admit only a device with a valid IDevID. After enrollment a device's port
 carries the zones of its role's port class (`gateway` or `hypervisor`).
 
-### Overriding zone policy
+### Zone policy
 
-Override files can supply a `zones:` block to tune a built-in zone's policy,
-or to add an owner-defined zone at offset 09–99:
-
-```yaml
-sdn:
-  zones:
-    - name: storage                 # tune a built-in: replaces its policy
-      isolate: true
-      services: [storage]
-      allow_to: [{zone: storage, services: [storage]}]
-    - name: lab                     # an owner-defined zone: VLAN 409 in environment 4
-      offset: 9
-      port_classes: [hypervisor]
-      isolate: true
-```
-
-Only list zones whose policy you need to change. A built-in zone's offset,
-port classes and lifecycle role cannot be changed.
+No template or override file holds a zone: platformd refuses a file that names
+`sdn.zones`. The built-in zones and their policy are read-only. An owner-defined
+zone, at offset 09–99, is made through the API or with
+`platformctl sdn zone create` ([SDN: using it](sdn/user.md)).
 
 ### Site numbering that departs from the reference
 

@@ -83,13 +83,13 @@ Pools carry a `Zone string` field that links them to the platform's SDN zone top
 
 ```
 Pool.Zone ───────────────────────────────────────────────► Allocation.Zone
-(the zone of a plan-derived zone pool, or an explicit pool's)   (stamped on Allocate)
+(the zone of a plan-derived zone pool, or an operator's pool's)   (stamped on Allocate)
 ```
 
 Zone pools are derived from the network plan (`pkg/sdn/netplan`), one per
-underlay zone, so their zone is always declared. An explicit pool in
-`sdn.ipam.pools` with a zone not in the resolved set fails
-`sdn.Config.Validate()` with `ErrPoolZoneUndeclared`.
+underlay zone, so their zone always exists, and they are read-only
+(`WithReadOnlyPools`). Any other pool is made through the API and carries the
+zone its creator gave it.
 
 ### Allocation Window
 

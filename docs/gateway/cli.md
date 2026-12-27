@@ -187,9 +187,11 @@ a pool's range under live allocations would orphan them. A pool with the wrong
 CIDR is replaced, not edited.
 
 `--zone` names an underlay zone such as `control-plane` or `provisioning`
-([`../architecture/reference-network.md`](../architecture/reference-network.md)). It
-must be a zone that exists. The SDN configuration file is refused when it
-declares a pool in an undeclared zone (`ErrPoolZoneUndeclared`).
+([`../architecture/reference-network.md`](../architecture/reference-network.md)).
+Name a zone that exists: the platform does not check it.
+
+The pools of the network plan, one per zone and per IPAM range, are read-only:
+`update` and `delete` refuse them.
 
 ### `ipam` allocations
 

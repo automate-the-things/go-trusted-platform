@@ -104,7 +104,7 @@ either way.
 ## Pools
 
 Each zone's pool is derived from `sdn.environment`; its dynamic range starts
-at host number 50. Further pools come from `sdn.ipam.pools`. See
+at host number 50. Further pools are made through the API. See
 [IPAM Configuration](../ipam/configuration.md).
 
 ## Go configuration types
