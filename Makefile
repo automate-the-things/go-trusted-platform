@@ -178,7 +178,7 @@ endif
 # -nbd-* flags). Every binary built here keeps NBD; a binary built without
 # the tag holds no NBD code and refuses a diskless-nbd node with
 # disklessroot.ErrNBDNotBuilt (#2608). `make test-nonbd` tests that build.
-BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
+BUILD_TAGS := iam rest quic mcp gms_pure_go opa nbd
 
 # go-quicbaas tags.
 #
@@ -853,9 +853,8 @@ build-no-web:
 # Both configurations, because neither is a superset of the other. The tagged
 # build is the shipped one, and it alone reaches the tagged-only code. But this
 # tree also carries files selected by the ABSENCE of a tag — pkg/api/daemon's
-# iam_service_stub.go and cluster_service_stub.go are `//go:build !iam` and
-# `!cluster`, and !awscompute, !azurecompute, !fips, !gcpcompute, !key_safety
-# and !platform_web exist too. Every one of those files is
+# iam_service_stub.go is `//go:build !iam`, and !awscompute, !azurecompute,
+# !fips, !gcpcompute, !key_safety and !platform_web exist too. Every one of those files is
 # invisible to the tagged build and compiled only by the untagged one. Dropping
 # either pass leaves a live surface unchecked.
 #
@@ -1827,7 +1826,7 @@ integration-test-bootstrap: build-devcontainer
 # the multi-protocol transports plus the QUIC wire codecs. It deliberately
 # omits the optional crypto-backend tags (pkcs8/frost/pkcs11/...) so a
 # time-sync test run never depends on hardware-backend build variants.
-NTP_TAGS := iam rest quic mcp cluster codec_json codec_msgpack codec_cbor
+NTP_TAGS := iam rest quic mcp codec_json codec_msgpack codec_cbor
 
 ## test-ntp: Run time-synchronization unit tests across every transport
 .PHONY: test-ntp
