@@ -16,7 +16,7 @@ method in process, so the three share a column.
 
 The BGP capabilities are five methods of `platform.v1.GatewayService`
 (`pkg/api/grpc/proto/gateway.proto`). They are implemented by
-`pkg/api/daemon/gateway_grpc_service.go`.
+`pkg/api/daemon/gateway_bgp_grpc.go`.
 
 | Capability | gRPC / Unix / embedded | REST (webservice) | REST (daemon) | QUIC (`0x2F`) | MCP | Permission (gRPC, QUIC, MCP) |
 |---|---|---|---|---|---|---|
@@ -28,7 +28,7 @@ The BGP capabilities are five methods of `platform.v1.GatewayService`
 
 Where each column is defined:
 
-- **gRPC:** the methods are in `gateway_grpc_service.go`; permissions are in
+- **gRPC:** the methods are in `gateway_bgp_grpc.go`; permissions are in
   `pkg/api/grpc/method_permissions.go`.
 - **Embedded:** `registerGatewayHandlers` (`sdk/go/transport/embedded/dispatch.go`).
 - **REST (webservice listener):** `pkg/webservice/v1/rest/gateway/router.go`.
@@ -67,21 +67,39 @@ Request fields:
 
 ## 2. Behaviour on main
 
-`platformd` holds no speaker: `GatewayService.SetBGPSpeaker` has no production
-caller. So every method answers Unavailable, "BGP speaker not configured on this
-node" (`serviceNotConfigured`). REST answers 503. The daemon's REST listener
-has its own text for it: "gateway feature not configured: bgp"
-(`gatewayBGPRESTError`). The two write methods validate their arguments
-first:
+`platformd` holds no speaker. The five methods answer from gatewayd's
+`routing` process, which runs the transit speaker. `platformd` dials that
+process over its local socket, `routing.sock`, in the directory of the socket
+that `sdn.gateway.datapath-socket` names
+([gateway user guide](../gateway/user.md)). The caller's permission is checked
+before `platformd` makes the call.
+
+A method that has no speaker to answer from is refused. All three refusals are
+gRPC Unavailable and REST 503; the `reason` of the gRPC `ErrorInfo` detail and
+the text tell them apart:
+
+| Case | gRPC message | `ErrorInfo` reason | Daemon REST text |
+|---|---|---|---|
+| The gateway has no `bgp:` section, or `platformd` names no gateway socket | "BGP speaker not configured on this node" | `SERVICE_NOT_CONFIGURED` | "gateway feature not configured: bgp" |
+| The speaker is configured and stopped | "the configured BGP speaker is not running", with the cause when it is known | `BGP_SPEAKER_STOPPED` | "BGP is unavailable: " and the gRPC message |
+| The routing process cannot be reached | "the gateway's routing process did not answer: " and the cause | `BGP_ROUTING_UNREACHABLE` | "BGP is unavailable: " and the gRPC message |
+
+The mapping is `bgpErrToGRPC` for gRPC and `gatewayBGPRESTError` for the
+daemon's REST listener. When the routing process does not answer, `platformd`
+asks the `datapath` process whether the gateway has BGP at all, so a gateway
+without it is not reported as unreachable.
+
+The two write methods validate their arguments first:
 
 | Method | Checks, in order |
 |---|---|
-| `AnnouncePrefix` | `prefix` empty → InvalidArgument "prefix is required"; unparsable → InvalidArgument "invalid prefix"; bad `next_hop` → InvalidArgument "invalid next_hop"; then "not configured" |
-| `WithdrawPrefix` | `prefix` empty → InvalidArgument "prefix is required"; unparsable → InvalidArgument "invalid prefix"; then "not configured" |
+| `AnnouncePrefix` | `prefix` empty → InvalidArgument "prefix is required"; unparsable → InvalidArgument "invalid prefix"; bad `next_hop` → InvalidArgument "invalid next_hop"; then the three refusals above |
+| `WithdrawPrefix` | `prefix` empty → InvalidArgument "prefix is required"; unparsable → InvalidArgument "invalid prefix"; then the three refusals above |
 
-With a speaker attached, the two write methods answer Unavailable "BGP speaker
-is not running" when it is stopped. `ListAnnouncedPrefixes` lists the
-speaker's Adj-RIB-Out, IPv4 and then IPv6.
+`AnnouncePrefix` without a `next_hop` announces the gateway's own address of
+each session as the next hop. `ListAnnouncedPrefixes` lists the prefixes the
+speaker originates, IPv4 and then IPv6. Routes learned from a peer are not in
+it.
 
 A gateway's BGP state is read through the gateway snapshot
 ([cli.md §2](cli.md#2-platformctl-sdn-gateway-snapshot)).
