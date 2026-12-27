@@ -260,9 +260,10 @@ two, because a test inside `pkg/installer` alone cannot see this seam.
 ([engineering.md §10](engineering.md#10-behaviour-to-know)).
 
 The install trace is `/tmp/install.log`. On failure the wrapper dumps it
-to the console. It is uploaded per §5 whenever a sink resolves. Use
-`console=ttyS1,115200` on X10 hardware or `console=ttyS0,115200` on
-generic hardware to watch over BMC serial-over-LAN.
+to the console. It is uploaded per §5 whenever a sink resolves. The ISO's
+default command line has a console on both `ttyS0` and `ttyS1`, so the
+output is visible over BMC serial-over-LAN on either port. Supermicro X10
+boards use `ttyS0`.
 
 ---
 
