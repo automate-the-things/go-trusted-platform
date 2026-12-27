@@ -47,7 +47,7 @@ short forms and no subcommands.
 | `--dhcp-server-ip` | string | `""` | **yes** | DHCP server IP address |
 | `--dhcp-range-start` | string | `""` | **yes** | First allocatable address |
 | `--dhcp-range-end` | string | `""` | **yes** | Last allocatable address |
-| `--config-dir` | string | `/data/configs` | no | Directory of per-device configs |
+| `--config-dir` | string | `/data/configs` | no | Directory served over HTTP at `/files/` |
 | `--interface` | string | `eth0` | no | Network interface to bind |
 | `--bind-host` | string | `""` | no | Address the HTTP and TFTP servers bind; empty is every interface. DHCP stays on the unspecified address, scoped to `--interface` ([engineering.md](engineering.md)). The container sets it from `BOOTSTRAP_BIND_HOST` |
 | `--http-port` | int | `8080` | no | HTTP server port |
