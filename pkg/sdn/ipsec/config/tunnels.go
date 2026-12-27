@@ -80,8 +80,18 @@ func (c *TunnelsConfig) Validate() error {
 	if c.CertificateFile == "" {
 		return &ConfigError{Section: tunnelsSection, Field: "certificate-file", Err: ErrRequired}
 	}
-	return inSection(tunnelsSection, c.overlay().Validate())
+	// charon fetches no CRL itself and checks revocation strictly: without
+	// one no peer would ever be accepted.
+	if len(c.CRLFiles) == 0 {
+		return &ConfigError{Section: tunnelsSection, Field: "crl-files", Err: ErrRequired}
+	}
+	return InTunnels(c.overlay().Validate())
 }
+
+// InTunnels reports err, when it refuses a field the overlay section shares
+// with gateway.tunnel-ipsec, under the latter's name. Any other error is
+// returned as it is.
+func InTunnels(err error) error { return inSection(tunnelsSection, err) }
 
 // overlay is the section as an overlay section, so that one set of rules
 // and defaults serves both. The keys only the overlay has hold values its

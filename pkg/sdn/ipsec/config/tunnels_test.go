@@ -42,7 +42,7 @@ func TestTunnelsConfig_Validate(t *testing.T) {
 			c.CPOutageTolerance = 8 * time.Hour
 			c.CertLifetime = 24 * time.Hour
 		}, "", nil},
-		{"no CRL files", func(c *TunnelsConfig) { c.CRLFiles = nil }, "", nil},
+		{"no CRL files", func(c *TunnelsConfig) { c.CRLFiles = nil }, "crl-files", ErrRequired},
 		{"relative socket", func(c *TunnelsConfig) { c.VICISocket = "charon.vici" }, "vici-socket", ErrRelativePath},
 		{"missing certificate", func(c *TunnelsConfig) { c.CertificateFile = "" }, "certificate-file", ErrRequired},
 		{"relative certificate", func(c *TunnelsConfig) { c.CertificateFile = "tunnel.pem" }, "certificate-file", ErrRelativePath},
