@@ -18,12 +18,57 @@ interface DaemonBindingInterface {
   GetServiceStatus(name: string): Promise<Record<string, unknown>>;
 }
 
+/** Protobuf timestamp as encoding/json writes it. */
+export interface ProtoTimestamp {
+  seconds?: number;
+  nanos?: number;
+}
+
+/** platform.v1.EABCredential as the Go EABBinding returns it (snake_case JSON). */
+export interface EABCredential {
+  id?: number;
+  key_id?: string;
+  hmac_key?: string;
+  profile_id?: number;
+  tenant_id?: string;
+  status?: number;
+  expires_at?: ProtoTimestamp;
+  created_at?: ProtoTimestamp;
+  used_at?: ProtoTimestamp;
+}
+
+export interface EABBindingInterface {
+  ListCredentials(
+    tenantID: string,
+    activeOnly: boolean,
+  ): Promise<{ credentials?: EABCredential[]; total?: number }>;
+  GetCredential(id: number): Promise<EABCredential>;
+  GetCredentialByKeyID(keyID: string): Promise<EABCredential>;
+  CreateCredential(
+    profileID: number,
+    tenantID: string,
+    expiresInSeconds: number,
+    hmacKeyLength: number,
+  ): Promise<EABCredential>;
+  ValidateCredential(
+    keyID: string,
+    hmacKey: string,
+  ): Promise<{ valid?: boolean; credential?: EABCredential; error_message?: string }>;
+  RevokeCredential(id: number, revokerID: number): Promise<void>;
+  DeleteCredential(id: number): Promise<void>;
+  MarkCredentialUsed(id: number): Promise<void>;
+  GetCredentialQRCode(id: number, size: number): Promise<string>;
+  GetEnrollmentURL(id: number, path: string): Promise<string>;
+  CleanupExpiredCredentials(tenantID: string): Promise<number>;
+}
+
 declare global {
   interface Window {
     go: {
       main: {
         ConnectionBinding: ConnectionBindingInterface;
         DaemonBinding: DaemonBindingInterface;
+        EABBinding: EABBindingInterface;
       };
     };
   }
@@ -35,6 +80,10 @@ export function getConnectionBinding(): ConnectionBindingInterface {
 
 export function getDaemonBinding(): DaemonBindingInterface {
   return window.go.main.DaemonBinding;
+}
+
+export function getEABBinding(): EABBindingInterface {
+  return window.go.main.EABBinding;
 }
 
 export function isWailsReady(): boolean {
