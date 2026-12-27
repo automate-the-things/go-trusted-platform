@@ -184,11 +184,16 @@ func TestList_ReplyWithoutAListIsAnError(t *testing.T) {
 }
 
 func TestList_CancelledContextEndsTheCall(t *testing.T) {
-	arrived := make(chan struct{})
+	arrived, release := make(chan struct{}), make(chan struct{})
 	client := newTestClient(t, func(_ http.ResponseWriter, r *http.Request) {
 		close(arrived)
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
 	})
+	// Runs before the server closes, which waits for the handler.
+	t.Cleanup(func() { close(release) })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
