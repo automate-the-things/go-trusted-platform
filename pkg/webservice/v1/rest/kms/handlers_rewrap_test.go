@@ -13,13 +13,19 @@
 package kms
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
 const rewrapPath = "/api/v1/kms/rewrap"
@@ -140,6 +146,58 @@ func TestRewrap_RefusesBadBody(t *testing.T) {
 	}
 }
 
+// TestRewrap_CiphertextIsNotLogged: the caller receives the wrapped copy while
+// the debug log of the same response holds only the redaction marker.
+func TestRewrap_CiphertextIsNotLogged(t *testing.T) {
+	var logged bytes.Buffer
+	logger := logging.NewLogger(slog.LevelDebug, &logged)
+	h := NewHandlers(logger, nil, &fakeRewrapCrypto{}, nil, nil, response.NewResponseWriter(logger, nil))
+
+	w := serveDataKey(h.Rewrap, rewrapPath,
+		`{"source_key_id":"kek","destination_key_id":"kek","ciphertext":"`+b64("sealed")+`"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	var got RewrapResponse
+	decodeEnvelope(t, w, &got)
+	if string(got.Ciphertext) != "resealed" || string(got.Nonce) != "new-nonce" {
+		t.Fatalf("answer = %+v, want the new ciphertext and nonce", got)
+	}
+	for _, secret := range []string{b64("resealed"), b64("new-nonce")} {
+		if strings.Contains(logged.String(), secret) {
+			t.Errorf("the debug log holds %q:\n%s", secret, logged.String())
+		}
+	}
+	if !strings.Contains(logged.String(), "[redacted: response carries key material]") {
+		t.Errorf("the debug log has no redaction marker:\n%s", logged.String())
+	}
+}
+
+// TestRewrap_BodyLimit: a body at the limit is served, and one byte more is
+// refused with 413 before anything reaches the crypto service.
+func TestRewrap_BodyLimit(t *testing.T) {
+	body := `{"source_key_id":"kek","destination_key_id":"kek","ciphertext":"` + b64("sealed") + `"}`
+	atLimit := body + strings.Repeat(" ", maxRewrapBodyBytes-len(body))
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+	}{
+		"at the limit":   {atLimit, http.StatusOK},
+		"over the limit": {atLimit + " ", http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			crypto := &fakeRewrapCrypto{}
+			w := serveDataKey(newSignTestHandlers(crypto).Rewrap, rewrapPath, tc.body)
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d (body: %s)", w.Code, tc.status, w.Body.String())
+			}
+			if served := crypto.rewrapReq != nil; served != (tc.status == http.StatusOK) {
+				t.Fatalf("request reached the crypto service = %t with status %d", served, w.Code)
+			}
+		})
+	}
+}
+
 func TestRewrap_NoCryptoClient(t *testing.T) {
 	w := serveDataKey(newSignTestHandlers(nil).Rewrap, rewrapPath,
 		`{"source_key_id":"kek","destination_key_id":"kek","ciphertext":"`+b64("sealed")+`"}`)
@@ -153,6 +211,39 @@ func TestRewrap_UnknownKey(t *testing.T) {
 		`{"source_key_id":"gone","destination_key_id":"gone","ciphertext":"`+b64("sealed")+`"}`)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404 (body: %s)", w.Code, w.Body.String())
+	}
+}
+
+// TestRewrap_TypedErrorStatus: a typed SDK error answers with the status of
+// its class, although its text does not name the class in words.
+func TestRewrap_TypedErrorStatus(t *testing.T) {
+	const op, msg = "crypto.Rewrap", "refused by the key service"
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+	}{
+		"invalid input":       {sdkerrors.NewInvalidInput(op, msg), http.StatusBadRequest},
+		"unauthorized":        {sdkerrors.NewUnauthorized(op, msg), http.StatusUnauthorized},
+		"forbidden":           {sdkerrors.NewForbidden(op, msg), http.StatusForbidden},
+		"not found":           {sdkerrors.NewNotFound(op, msg), http.StatusNotFound},
+		"precondition failed": {sdkerrors.NewPreconditionFailed(op, msg), http.StatusConflict},
+		"rate limited":        {sdkerrors.NewRateLimited(op, msg), http.StatusTooManyRequests},
+		"unimplemented":       {sdkerrors.NewUnimplemented(op, msg), http.StatusNotImplemented},
+		"sealed":              {sdkerrors.NewSealed(op, msg), http.StatusServiceUnavailable},
+		"unavailable":         {sdkerrors.NewUnavailable(op, msg), http.StatusServiceUnavailable},
+		"timeout":             {sdkerrors.NewTimeout(op, msg), http.StatusGatewayTimeout},
+		"internal":            {sdkerrors.NewInternal(op, msg), http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := serveDataKey(newSignTestHandlers(&fakeRewrapCrypto{err: tc.err}).Rewrap, rewrapPath,
+				`{"source_key_id":"kek","destination_key_id":"kek","ciphertext":"`+b64("sealed")+`"}`)
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d (body: %s)", w.Code, tc.status, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), msg) {
+				t.Errorf("body %s does not carry the service's message", w.Body.String())
+			}
+		})
 	}
 }
 

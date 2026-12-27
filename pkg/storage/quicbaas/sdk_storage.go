@@ -114,9 +114,9 @@ func (s *SDKStorage) get(ctx context.Context, entityType string, id uint64, shar
 	if err != nil {
 		// QuicBaaS returns an error (not Found=false) for missing keys.
 		// Convert to the Storage interface convention: found=false, no error.
-		// Check both typed errors and string patterns since errors may be
-		// wrapped through multiple transport layers.
-		if IsNotFound(err) || isNotFoundString(err) {
+		// The error's type decides, never its text: every transport types a
+		// miss, and a fault may say "not found" too ("leader not found").
+		if IsNotFound(err) {
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -202,8 +202,8 @@ func (s *SDKStorage) SDK() quicbaas.Client {
 }
 
 // isNotFoundString checks if an error message indicates a not-found condition.
-// This is a fallback for errors wrapped through multiple transport layers
-// where typed error matching via errors.As may not work.
+// Only the embedded guarded release uses it, where deleting an absent key is
+// no error. A read must not: it would report a storage fault as a miss.
 func isNotFoundString(err error) bool {
 	if err == nil {
 		return false

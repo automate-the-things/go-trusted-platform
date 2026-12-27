@@ -233,7 +233,9 @@ the same anchor root.
 
 The tunnel certificate is still supplied by the operator as a file: it is
 not issued from the node's enrolled identity (IDevID/LDevID). The anchor
-check above is what refuses a certificate from another CA.
+check above is what refuses a certificate from another CA. On a confidential
+node go-xkms issues the certificate on an affirming appraisal, and overlay IPsec
+is always on (row `confidential-node`, planned).
 
 | Step | VICI command | Body |
 |------|--------------|------|

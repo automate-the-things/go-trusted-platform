@@ -179,16 +179,18 @@ func (b *TenantBinding) GetQuotas(tenantID string) (map[string]interface{}, erro
 	return protoToMap(resp)
 }
 
-// UpdateQuotas updates the quotas for a tenant.
-func (b *TenantBinding) UpdateQuotas(tenantID string) (map[string]interface{}, error) {
+// UpdateQuotas updates a tenant's quotas from an UpdateQuotasRequest body.
+func (b *TenantBinding) UpdateQuotas(body map[string]interface{}) (map[string]interface{}, error) {
+	req := &platformv1.UpdateQuotasRequest{}
+	if err := decodeProxyRequest(body, req); err != nil {
+		return nil, err
+	}
 	cl, err := b.getClient()
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := cl.Tenant().UpdateQuotas(b.conn.ctx, &platformv1.UpdateQuotasRequest{
-		TenantId: tenantID,
-	})
+	resp, err := cl.Tenant().UpdateQuotas(b.conn.ctx, req)
 	if err != nil {
 		return nil, err
 	}
