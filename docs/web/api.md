@@ -101,7 +101,8 @@ given.
 for a service that is not wired, `unimplemented` for a route whose backend does
 not serve the operation, or `blocked: integration`. The backend checks of one
 request have a deadline of 5 seconds. With the `debug` flag, `debugRoutes()` also
-logs the route table.
+logs the route table. The Go SDK reads the list with `client.Capabilities(ctx)`
+([user guide](../sdk/user.md#what-the-server-offers)).
 
 **`/api/v1/platform/service-registry`** returns
 `{"services": [...], "total": N, "configured": M}` — one entry per service the
@@ -518,8 +519,11 @@ console makes against the routes the server registers.
 
 ### EABService (`eab.proto`)
 
-The platformctl view enables each control when it is connected and does not read
-the server's capabilities, so a server-side refusal shows when the call is made.
+The platformctl binding (`EABBinding.Capabilities`, `cmd/platformctl/bindings_eab.go`)
+returns the EAB operations in the server's `GET /api/v1/capabilities` list and has
+no list of its own: a disabled operation carries the server's reason, and one the
+server lacks is absent. The list is REST only, so on any other connection the call
+returns an error and the view has no operation to offer.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
