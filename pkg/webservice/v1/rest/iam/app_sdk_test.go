@@ -354,13 +354,18 @@ type storeMissAppsClient struct {
 func (c *storeMissAppsClient) App() iamsdk.AppClient { return c.apps }
 
 // TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound proves only a confirmed
-// miss is folded into ErrAppNotFound: any other upstream failure keeps its
-// own error (#3404).
+// explicit NotFound is folded into ErrAppNotFound: the store's uncoded miss
+// is the fixed 503 lookup, and any other upstream failure keeps its own
+// error (#3404).
 func TestQuicBaaSIAMAdapter_GetAppMissIsAppNotFound(t *testing.T) {
 	t.Parallel()
+	// The store's uncoded missing-record error is never confirmed as a miss:
+	// it cannot tell a deleted record from a missing shard (row 8, 503).
+	for _, storeMiss := range []error{storeRecordMiss(), fmt.Errorf("get app: %w", storeRecordMiss())} {
+		assert.False(t, confirmedAppMiss(storeMiss), "%v", storeMiss)
+		assert.Equal(t, errAppLookupIncomplete{}, appMissErrorOf(storeMiss), "%v", storeMiss)
+	}
 	for _, miss := range []error{
-		storeRecordMiss(),
-		fmt.Errorf("get app: %w", storeRecordMiss()),
 		status.Error(codes.NotFound, "no such app"),
 		sdkerrors.NewNotFound("iam.app.get", "no such app"),
 		fmt.Errorf("get app: %w", sdkerrors.NewNotFound("iam.app.get", "no such app")),

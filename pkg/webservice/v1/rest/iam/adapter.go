@@ -869,31 +869,32 @@ func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, r
 }
 
 // GetApp answers the tenant's application clientID (docs/plans/3336.md).
-// Upstream looks an app up by client ID alone, and the pinned List skips a
-// record it cannot read and sets TotalCount to what it returned, so no list
-// proves an application absent (#3416). The tenant's list is read once
-// (readTenantApps): a failed list answers the list's own failure (rows 3 to
-// 6), a nil one errAppLookupIncomplete (row 7). The Get then decides every
-// ID: an application whose record names another tenant, or none at all, is
-// ErrAppNotFound, so a foreign and an absent ID answer alike (rows 1 and 2);
-// an unlisted ID whose Get answers a miss is ErrAppNotFound, and one whose
-// Get fails otherwise answers that failure. A listed ID whose Get answers a
-// miss is decided by a second list (row 8, appMissError).
+// The tenant's list is read once (readTenantApps) and decides ownership
+// alone (rules 1 and 2): a failed list answers the list's own failure (rows
+// 3 to 6); an ID the list does not hold answers ErrAppNotFound when the list
+// is complete (rows 1 and 2) and errAppLookupIncomplete when it is not (row
+// 7), with no Get, so a foreign and an absent ID answer alike and no lookup
+// touches another tenant's records. Get runs only for a held ID, and an
+// application whose record names another tenant, or none at all, is still
+// ErrAppNotFound (row 2's second guard). A held ID whose Get answers a miss
+// is decided by appMissError (row 8). The pinned List skips a record it
+// cannot read, so such an ID answers as absent (#3416).
 func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
 	listing, err := a.readTenantApps(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
+	if !listing.held {
+		// No Get runs for an ID the tenant's list does not hold, so a
+		// foreign ID is never looked up in another tenant's records and
+		// answers exactly as an absent one (rules 1 and 2).
+		if !listing.complete {
+			return nil, errAppLookupIncomplete{}
+		}
+		return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+	}
 	app, err := a.client.App().Get(ctx, tenantID, clientID)
 	if err != nil {
-		if !listing.held {
-			// The list does not hold the ID and the lookup by ID misses
-			// too: both sources agree it is absent (#3416).
-			if isAppMissCandidate(err) {
-				return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
-			}
-			return nil, err
-		}
 		if missErr := a.appMissError(ctx, tenantID, clientID, err); missErr != nil {
 			return nil, missErr
 		}
@@ -929,8 +930,9 @@ func (a *QuicBaaSIAMAdapter) readTenantApps(ctx context.Context, tenantID, clien
 // tenantAppListing is what one read of the tenant's list says of an ID:
 // held, that the list holds it as the tenant's; complete, that the list
 // returned at least as many applications as its TotalCount. A complete list
-// that does not hold the ID is still no proof of absence: the pinned List
-// skips a record it cannot read and counts only what it returned (#3416).
+// that does not hold the ID answers it absent; the pinned List skips a
+// record it cannot read and counts only what it returned, so such a record
+// answers absent too (#3416, older than this row).
 type tenantAppListing struct {
 	held     bool
 	complete bool
@@ -950,28 +952,28 @@ func tenantListsApp(apps []iamsdk.Application, tenantID, clientID string) bool {
 }
 
 // appMissError answers the error a Get, Update, Delete or RotateSecret
-// failure err on the tenant's ID stands for when it is a candidate
-// application miss (isAppMissCandidate), and nil when it is none
-// (docs/plans/3336.md row 8). A second list decides every candidate
-// (confirmAppMiss).
+// failure err on the tenant's held ID stands for when it is an application
+// miss, and nil when it is none (docs/plans/3336.md row 8). Only an explicit
+// NotFound code (the SDK's own, then a gRPC status) is a candidate miss, and
+// a second list decides it (confirmAppMiss); any other explicit code is
+// none. The embedded store's uncoded missing-record error is
+// errAppLookupIncomplete (503): it never proves the application deleted.
 func (a *QuicBaaSIAMAdapter) appMissError(ctx context.Context, tenantID, clientID string, err error) error {
-	if !isAppMissCandidate(err) {
-		return nil
-	}
-	return a.confirmAppMiss(ctx, tenantID, clientID)
-}
-
-// isAppMissCandidate reports whether err is a candidate application miss.
-// An explicit code decides first: the SDK's own error, then a gRPC status,
-// so only NotFound is a candidate and any other code (Unavailable, Unknown)
-// is none, whatever it wraps. With no explicit code, only the embedded
-// store's typed missing-record error (isStoreRecordMiss) is a candidate. No
-// error text decides.
-func isAppMissCandidate(err error) bool {
 	if notFound, ok := explicitNotFound(err); ok {
-		return notFound
+		if !notFound {
+			return nil
+		}
+		return a.confirmAppMiss(ctx, tenantID, clientID)
 	}
-	return isStoreRecordMiss(err)
+	if isStoreRecordMiss(err) {
+		// The pinned embedded GetApp falls back to the legacy key and
+		// answers that key's miss whatever the tenant's shard answered,
+		// and the pinned List skips the record it cannot read: this error
+		// cannot tell a deleted record from a missing shard, so no second
+		// list confirms it as a miss (#3416).
+		return errAppLookupIncomplete{}
+	}
+	return nil
 }
 
 // confirmAppMiss reads the tenant's list a second time (docs/plans/3336.md
@@ -1036,8 +1038,8 @@ func explicitNotFound(err error) (notFound, ok bool) {
 // backend answers it as a bare store error, never inside an SDK error. Only
 // the type and its code decide, never any "not_found" in a message. The
 // pinned store answers both an absent record and a missing shard this way,
-// so it is a candidate miss only: confirmAppMiss confirms it before any caller
-// reads it as an absent application.
+// so on an application lookup it is never an application miss
+// (appMissError answers it errAppLookupIncomplete).
 func isStoreRecordMiss(err error) bool {
 	var dbErr *quicbaassdk.DatabaseError
 	return errors.As(err, &dbErr) && dbErr.Code == quicbaassdk.ErrNotFound
