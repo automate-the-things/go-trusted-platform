@@ -59,12 +59,14 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **registry** — an attestation-gated OCI registry with no registry key on the daemon's disk; the copy is removed when go-quicbaas `oci-registry` lands — [#3188](../../issues/3188) — open
 - **luks** — the LUKS service on a real backend — [#1692](../../issues/1692) — open
 - **tenant** — tenant VRFs and the platform-services VRF — [#301](../../issues/301) — open
+- **tenant-quota-store** — a tenant's platform quotas stored once for the cluster and checked in every create path — [#4112](../../issues/4112) — open
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#1095](../../issues/1095) — open
 - **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
 - **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
 - **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#92](../../issues/92) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [Raspberry Pi templates](configs/platform/templates/dedicated/raspberrypi/README.md) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; every extension contract of the platform stable at version 1 — [#2993](../../issues/2993) — open
+- **reference-standards** — every pinned standard at its publisher's current version, and the implementing packages on that text — [#4104](../../issues/4104) — open
 - **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
 - **attestation** — a device's standing from go-xkms: the daemon answers go-xkms's challenges with its keeper, a device that runs nothing of ours is asked by go-xkms's engine; enforcement, the verbs, both SDKs and the command line read go-xkms's record; the platform's collector, report stores and first-use baseline are removed in one release with the nodes (slices `standing-from-go-xkms` to `reporting-removed`) — [docs/plans/device-standing-and-tpm-auto.md](docs/plans/device-standing-and-tpm-auto.md) — blocked: waits on the go-quicbaas re-export of go-xkms `attestation-keeper`, `identity-standing`, `reference-value-sets` and `attestation-verdict-api`
 - **sdn** — the quarantine manager places a hold on a device it quarantines or blocks, as the source `platform`, and lifts it on restore — [docs/plans/device-standing-and-tpm-auto.md](docs/plans/device-standing-and-tpm-auto.md) — blocked: waits on the go-quicbaas re-export of go-xkms `identity-standing`
@@ -179,6 +181,10 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — open
 - **iam-policy-read-back** — a policy read returns the YAML document the policy was created with — [#3334](../../issues/3334) — open
 - **iam-policy-test** — `TestPolicy` answers the decision of the stack's policy engine — [#3335](../../issues/3335) — open
+- **vm-network-attach** — attach a running or stopped virtual machine to a further network and detach it, on every transport — [#4115](../../issues/4115) — open
+- **sdn-topology** — one read call for hosts, bridges, ports, links and counts, on every transport; the console's topology view draws from it — [#4116](../../issues/4116) — open
+- **compute-logs-rest** — the logs of a machine and of a container as a paged REST read; the console stays a gRPC stream — [#4117](../../issues/4117) — open
+- **relay-tunnel-ikev2** — the gateway's IPsec tunnels to its transit relays keyed by IKEv2, through the service the overlay has — [#4118](../../issues/4118) — open
 - **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 
 ## Future
