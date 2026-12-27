@@ -20,7 +20,8 @@ certificate-authority:
   # Upstream field; platformd does NOT forward it (see note below)
   default-validity-days: 365
 
-  # Add localhost and 127.0.0.1 to every issued certificate (development)
+  # Add localhost and this host's non-loopback IPv4 addresses to the TLS
+  # certificates that platformd requests for its web services (development)
   include-localhost-sans: true
 
   # Refuse a software-backed CA key with an empty password. Read but not yet
@@ -146,15 +147,18 @@ up a CA:
 ## Identity Configuration
 
 Each CA in the hierarchy is configured as an entry in the `identity` array.
+Every identity needs `subject.cn`, a `valid` above 0 (in years) and at least one
+entry in `keys`. The shipped platform files also set `is-root: true` on the
+root, identity 0.
 
 ### Subject Configuration
 
 | Field        | Type   | Description                      | Required |
 |--------------|--------|----------------------------------|----------|
 | cn           | string | Common Name                      | Yes      |
-| organization | string | Organization (O)                 | Yes      |
+| organization | string | Organization (O)                 | No       |
 | organizational-unit | string | Organizational Unit (OU)  | No       |
-| country      | string | Country (C) - 2-letter code      | Yes      |
+| country      | string | Country (C) - 2-letter code      | No       |
 | province     | string | State/Province (ST)              | No       |
 | locality     | string | Locality/City (L)                | No       |
 | address      | string | Street Address                   | No       |
@@ -164,11 +168,18 @@ Each CA in the hierarchy is configured as an entry in the `identity` array.
 
 `sans` takes `dns`, `ips`, `email` and `uris` (string lists) and
 `hardware-module` (the RFC 4108 hardware module name for TPM/HSM device
-identities).
+identities). `hardware-module` is decoded, but it is not written into the CA
+certificate.
 
 ### Key Configuration
 
-Each CA identity supports multiple keys for different algorithms and storage backends:
+Each CA identity takes a list of keys, and at least one is required. The first
+key is the CA key: the CA certificate holds it, and the CA signs with it. For
+the root, platformd also generates the other keys, one per algorithm. For the
+intermediate it ignores them.
+
+An RSA key has 2048 or 4096 bits, and an ECDSA key uses P-256 or P-384. A `size`
+below 4096 gives a 2048-bit key, and `P-521` gives a P-384 key.
 
 ```yaml
 identity:
@@ -193,7 +204,7 @@ identity:
 
     # Define keys for this CA (supports multiple algorithms/stores)
     keys:
-      # PKCS#8 RSA with PSS padding
+      # PKCS#8 RSA, PKCS#1 v1.5 signatures (use SHA256-RSA-PSS for PSS padding)
       - algorithm: RSA
         rsa:
           size: 2048
@@ -217,7 +228,7 @@ identity:
       # PKCS#8 ECDSA
       - algorithm: ECDSA
         ecc:
-          curve: P-256              # P-256, P-384, P-521
+          curve: P-256              # P-256 or P-384
         signature-algorithm: ECDSA-SHA256
         hash: SHA-256
         store: software
@@ -236,8 +247,6 @@ identity:
 
       # PKCS#8 Ed25519
       - algorithm: Ed25519
-        ecc:
-          curve: P-256
         signature-algorithm: Ed25519
         hash: SHA-256
         store: software
@@ -332,7 +341,7 @@ webservices:
       challenges:
         - enroll-01           # TPM attestation for IDevID
         - dns-01              # DNS TXT record validation
-        - endorse-01          # EK certificate installation
+        - endorse-01          # EK certificate for a TPM that has none
         - http-01             # Standard HTTP validation
 
     jwt:
@@ -393,6 +402,14 @@ webservices:
           - admin@example.com
 ```
 
+`challenges` takes `http-01`, `dns-01`, `enroll-01`, `endorse-01` and
+`device-attest-01`. platformd refuses to start when the list holds any other
+name, or `device-attest-01` in a build that has no verifier for it.
+
+`certificate.acme.challenge` decides who issues the TLS certificate of the
+webservice. When it is set, platformd requests the certificate over ACME. When
+it is absent, the local CA issues it.
+
 ## EK Trust Anchors and the AK Root
 
 > **Status: NOT YET IN EFFECT.** Neither part below can be configured with the
@@ -443,7 +460,8 @@ that carries TCG OIDs (TCG DevID v1.10 §4).
 ## Revocation and Extensions
 
 There is no `revocation:`, `policy:` or `ca.database` block. Revocation
-pointers and policy OIDs are set per identity:
+pointers and the path length are set per identity. The URLs of an identity go
+into the certificates that this CA issues and into its own CA certificate:
 
 | Key | Type | Meaning |
 |-----|------|---------|
@@ -451,9 +469,10 @@ pointers and policy OIDs are set per identity:
 | `crl-validity-days` | int | Validity of a generated CRL (default 7) |
 | `ocsp-servers` | list | OCSP responder URLs written into issued certificates (AIA) |
 | `issuing-certificate-urls` | list | Issuer certificate URLs (AIA) |
-| `policy-identifiers` | list | Certificate policy OIDs |
-| `max-path-length`, `max-path-length-zero` | int, bool | Path length constraint |
-| `parent-ca` | string | CN of the parent CA, for an intermediate |
+| `policy-identifiers` | list | Certificate policy OIDs. Decoded, but not written into any certificate today |
+| `max-path-length` | int | Number of CAs allowed below this one. When it is 0 or absent, the certificate has no path length limit, unless `max-path-length-zero` is set |
+| `max-path-length-zero` | bool | Writes a path length limit of 0 |
+| `parent-ca` | string | Decoded, but not used: platformd always signs identity 1 with identity 0 |
 
 Certificates and revocation records are kept in the platform certificate store,
 not a database ([architecture.md](architecture.md) §Persistence).
@@ -616,8 +635,10 @@ certificate-authority:
 ## Configuration Validation
 
 There is no `platformctl ca validate-config` and `ca init` has no `--dry-run`.
-`platformctl ca init` initializes the CA from the loaded configuration
-(`--force` re-initializes); see [cli.md](cli.md).
+`platformctl ca init` asks platformd to initialize the CA from the
+configuration that platformd loaded. When a CA exists already, the command
+reports it and changes nothing, and `--force` is refused; see
+[cli.md](cli.md#ca-init).
 
 ## Related Documentation
 
