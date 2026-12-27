@@ -604,6 +604,11 @@ GOLANGCI_LINT_VERSION       := $(call tools-module-version,$(GOLANGCI_LINT_SRC),
 ACTIONLINT_SRC              := build/tools-src/actionlint
 ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),github.com/rhysd/actionlint)
 
+# buf compares the gRPC API's .proto files with the base commit's
+# (`make check-proto-breaking`) and is pinned and built the same way.
+BUF_SRC                     := build/tools-src/buf
+BUF_VERSION                 := $(call tools-module-version,$(BUF_SRC),github.com/bufbuild/buf)
+
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
@@ -622,7 +627,7 @@ GOSEC_VERSION               := $(call tools-module-version,$(GOSEC_SRC),github.c
 
 # An empty version would build into an unstamped directory and print a blank
 # pin; stop at parse time instead, naming the variable.
-$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
+$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION BUF_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
 GOSEC_DIR                   := $(BUILD_DIR)/tools/gosec-$(GOSEC_VERSION)
 GOSEC                       := $(GOSEC_DIR)/gosec
 
@@ -677,6 +682,12 @@ ACTIONLINT_TIMEOUT          ?= 10m
 # must not have to remember. Prefixing the invocation would leave the next one
 # silently back on the shared cache.
 export GOLANGCI_LINT_CACHE  := $(abspath $(BUILD_DIR)/tools/golangci-lint-cache)
+# The toolchain image bakes buf at BUF_BAKED (the Dockerfile's buf stage). The
+# path carries the version, so a binary of another version is never taken for
+# this pin; without the baked one, buf is built into BUF_DIR like actionlint.
+BUF_BAKED                   := /usr/local/lib/buf-$(BUF_VERSION)/buf
+BUF_DIR                     := $(BUILD_DIR)/tools/buf-$(BUF_VERSION)
+BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
 
 COVERAGE_FILE               := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML               := $(COVERAGE_DIR)/coverage.html
@@ -3385,6 +3396,11 @@ fmt-check:
 	fi
 	@echo "$(GREEN)✓ All files are properly formatted$(RESET)"
 
+.PHONY: check-proto-breaking
+## check-proto-breaking: Fail on a breaking change of the gRPC API since HEAD^1 (or PROTO_BREAKING_BASE) that does not raise WireVersion by one
+check-proto-breaking: $(BUF)
+	@BUF=$(abspath $(BUF)) bash scripts/check-proto-breaking.sh
+
 .PHONY: check-go-build-tags
 ## check-go-build-tags: Fail if a target ci-template calls drops GO_BUILD_TAGS (#960)
 #
@@ -3582,6 +3598,11 @@ GOVULN_ALLOW := GO-2026-4736
 # verdict is already known and it is not run. Only an imported ID outside the
 # allowlist runs the symbol scan, which decides as before whether the code calls
 # it; if that scan cannot complete, the target fails.
+#
+# A module that only pins a tool (build/tools-src/*) has no package for ./... to
+# match, which govulncheck refuses, so there both steps scan the pattern `tool`,
+# the packages its go.mod names. When go list fails, ./... stays and
+# govulncheck reports the error.
 .PHONY: vuln
 ## vuln: Run vulnerability scan with govulncheck (allowlist: GOVULN_ALLOW)
 vuln:
@@ -3597,7 +3618,13 @@ vuln:
 			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
 			exit 1; \
 		fi; \
-		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
+		PATTERN=./...; \
+		if PKGS=$$(cd "$$1" && go list $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>/dev/null) && [ -z "$$PKGS" ] && \
+			TOOLS=$$(cd "$$1" && go list tool 2>/dev/null) && [ -n "$$TOOLS" ]; then \
+			PATTERN=tool; \
+			echo "$(CYAN)  $$1 has no package of its own; scanning the pattern tool: $$(echo $$TOOLS)$(RESET)"; \
+		fi; \
+		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) $$PATTERN 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
 			echo "$(RED)✗ govulncheck -scan $$2 could not complete in $$1 (exit $$STATUS)$(RESET)"; \
@@ -3782,6 +3809,16 @@ $(ACTIONLINT):
 	@echo "$(CYAN)$(BOLD)→ Installing actionlint $(ACTIONLINT_VERSION) (built with this module's toolchain)...$(RESET)"
 	@mkdir -p $(ACTIONLINT_DIR)
 	@go build -C $(ACTIONLINT_SRC) -mod=readonly -o $(abspath $(ACTIONLINT)) github.com/rhysd/actionlint/cmd/actionlint
+
+.PHONY: install-buf
+## install-buf: Build the pinned buf (nothing to do where the toolchain image bakes it)
+install-buf: $(BUF)
+	@echo "$(GREEN)  ✓ buf $(BUF_VERSION) at $(BUF)$(RESET)"
+
+$(BUF_DIR)/buf:
+	@echo "$(CYAN)$(BOLD)→ Installing buf $(BUF_VERSION) (built with this module's toolchain)...$(RESET)"
+	@mkdir -p $(BUF_DIR)
+	@go build -C $(BUF_SRC) -mod=readonly -o $(abspath $(BUF_DIR)/buf) github.com/bufbuild/buf/cmd/buf
 
 .PHONY: install-gocovmerge
 ## install-gocovmerge: Install gocovmerge for merging coverage files
