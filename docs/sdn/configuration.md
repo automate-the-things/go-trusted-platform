@@ -607,7 +607,7 @@ sdn:
 | `overlay.vtep-address` | string | the platform's public IPv4 address | Local tunnel endpoint address. Ignored with `overlay.ipsec` enabled: the endpoint is then the IPsec local address. Without this key and a public IPv4 address, an enabled overlay does not start |
 | `overlay.ipsec` | object | none | See [overlay/configuration.md](overlay/configuration.md) |
 | `gateway.enabled` | bool | `false` | Accepted; nothing reads it |
-| `gateway.datapath-socket` | string | none | gatewayd's datapath socket, normally `/run/gatewayd/datapath.sock`. When empty, the load-balancer and NAT64 operations are unavailable |
+| `gateway.datapath-socket` | string | none | gatewayd's datapath socket, normally `/run/gatewayd/datapath.sock`. The BGP operations use `routing.sock` in the same directory. When empty, the load-balancer, NAT64 and BGP operations are unavailable |
 | `fabric` | object | none | Physical switches, see [fabric/configuration.md](fabric/configuration.md) |
 
 ### `ipam.pools:` — explicit pools
