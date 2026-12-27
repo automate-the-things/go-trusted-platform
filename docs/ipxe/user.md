@@ -429,7 +429,7 @@ the other server and run this one with `--dhcp-proxy`.
 **iPXE loads, chainloads fine, then "Could not boot: Not found".**
 The boot script names a kernel or initrd the server does not have. Find the 404
 in the request log: a `/data/…` path is a file under `--data-dir`, a `/files/…`
-path one under the server's local files directory.
+path one under `--config-dir` (default `/data/configs`).
 
 **The platform API answers 503 `SERVICE_NOT_CONFIGURED` on `/api/v1/pxe/*`.**
 Not a fault: the PXE service is not enabled on that node. It runs where

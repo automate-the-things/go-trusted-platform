@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for physical switches · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operator tasks for physical switches · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -204,8 +204,9 @@ platformctl switch port-status \
     --server-url https://platform.example.com:8443 --switch core-01 --port Eth1/3
 ```
 
-Both report mode, VLANs, whether the port is enabled, and its link state. Only
-`list-ports` reports the description.
+Both report mode, access VLAN, whether the port is enabled, and its link state.
+Only `list-ports` reports the description. Only `port-status` reports a trunk's
+VLANs, and it leaves out ranges such as `10-20`: read those on the switch.
 
 `port-status` for a port the switch does not have fails with a parse error
 ("not in interface status"), which REST returns as a 500. Use `list-ports` to
