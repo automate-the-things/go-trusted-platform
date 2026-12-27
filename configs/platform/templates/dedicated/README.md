@@ -144,6 +144,10 @@ search <public-domain> <internal-domain>
 nameserver 127.0.0.1
 ```
 
+The gateway and compute templates for the Supermicro X10 and the Raspberry Pi
+name two upstreams under `network.dnsmasq.upstream-servers`: the internal zone
+goes to port 9053 and every other query to port 8053 of the control plane.
+
 The bootstrap orchestrator fills the search list from the node's resolved
 `domain` and `internal-domain`, then `platform.domain` and
 `platform.internal_domain` in `bootstrap.yaml`, each name once.
@@ -471,8 +475,7 @@ trust:
 ```
 
 See [`docs/device-templates.md`](../../../../docs/device-templates.md#bmc-trust-chain-trustbmc)
-for the full chain semantics, TLSA naming convention, and deprecated field
-replacements (`bmc.skip-tls-verify` and `bmc.ca-cert-path`).
+for the full chain semantics and the TLSA naming convention.
 
 ---
 
