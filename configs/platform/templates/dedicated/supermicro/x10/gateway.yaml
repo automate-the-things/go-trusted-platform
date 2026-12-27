@@ -487,19 +487,10 @@ sdn:
     overrides:
       - {zone: management, subnet: 198.51.100.0/24}
       - {zone: provisioning, subnet: 192.0.2.0/24}
-  # zones: the built-in zones (transit, fabric, management, hypervisor,
-  # quarantine, provisioning, control-plane, storage, backup) need no entry.
-  # An entry tunes a built-in's policy or declares an owner-defined zone at
-  # an offset from 09 to 99, for example:
-  #   zones:
-  #     - name: lab
-  #       offset: 9
-  #       port_classes: [hypervisor]
-  #       isolate: true
-  #       allow_to: [{zone: storage, services: [storage]}]
-  # A path into control-plane or management beyond the reference defaults
-  # also needs privileged_access: {reason: ..., approved_by: ...}, which is
-  # logged as an audit record whenever the configuration loads.
+  # The code defines the built-in zones (transit, fabric, management,
+  # hypervisor, quarantine, provisioning, control-plane, storage, backup).
+  # This file declares no zone: an owner-defined zone is made through the
+  # API (docs/sdn/user.md).
   ovs:
     socket: /var/run/openvswitch/db.sock
     # br-fabric carries the physical trunk and the host's zone addresses.
@@ -511,7 +502,6 @@ sdn:
       - OpenFlow15
   ipam:
     backend: quicbaas
-    pools: []
   dhcp:
     enabled: false
   overlay:
@@ -998,7 +988,7 @@ webservices:
         email:
           - hostmaster@gw.example.com
     # Virtual-host reverse proxying moved to the trusted proxy (#570, ruling R4):
-    # routes and pools live in the control plane's top-level `proxy:` section
+    # routes and pools are made through the control plane's API (docs/proxy/user.md)
     # and reach gatewayd through the proxy sync loop. The webservice serves
     # only its own console, API and ACME surfaces here.
 
@@ -1069,6 +1059,6 @@ webservices:
         email:
           - hostmaster@gw.example.com
     # Virtual-host reverse proxying moved to the trusted proxy (#570, ruling R4):
-    # routes and pools live in the control plane's top-level `proxy:` section
+    # routes and pools are made through the control plane's API (docs/proxy/user.md)
     # and reach gatewayd through the proxy sync loop. The webservice serves
     # only its own console, API and ACME surfaces here.

@@ -24,6 +24,9 @@ var (
 	ErrPoolCIDROverlaps = errors.New("pool CIDR overlaps with existing pool")
 	// ErrPoolHasAllocations indicates the pool cannot be deleted due to active allocations.
 	ErrPoolHasAllocations = errors.New("pool has active allocations")
+	// ErrPoolReadOnly indicates the pool is derived from the network plan and
+	// cannot be changed or deleted.
+	ErrPoolReadOnly = errors.New("pool is derived from the network plan and is read-only")
 
 	// ErrAllocationNotFound indicates the requested allocation does not exist.
 	ErrAllocationNotFound = errors.New("allocation not found")

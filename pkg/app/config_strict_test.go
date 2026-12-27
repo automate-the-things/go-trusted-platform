@@ -46,25 +46,6 @@ sdn:
   enabled: true
   environment: {id: 4, ula: fd12:3456:789a::/48}
   ovs: {socket: /var/run/openvswitch/db.sock, bridge: br-fabric}
-proxy:
-  pools:
-    - {id: web, backends: [{url: "https://198.18.1.30:8443"}]}
-  routes:
-    - id: web
-      path-prefix: /
-      pool: web
-      auth: {mode: token, required-scopes: ["proxy:read"], attestation-max-age: 5m}
-`
-
-// strictRolesProxy is a proxy route still naming the removed required-roles
-// (#926); the load must fail on it, not ignore it.
-const strictRolesProxy = `
-proxy:
-  routes:
-    - id: web
-      path-prefix: /
-      pool: web
-      auth: {mode: token, required-roles: [admin]}
 `
 
 const strictStalePlatform = `
@@ -102,9 +83,6 @@ func TestCheckPlatformConfigYAML(t *testing.T) {
 
 	err = CheckPlatformConfigYAML([]byte("sdn:\n  enabled: true\n  networks: []\n  transit: {vlan: 10}\n"))
 	assert.Equal(t, []string{"sdn.networks", "sdn.transit"}, unknownPaths(t, err))
-
-	err = CheckPlatformConfigYAML([]byte(strictRolesProxy))
-	assert.Equal(t, []string{"proxy.routes[0].auth.required-roles"}, unknownPaths(t, err))
 }
 
 func platformViper(t *testing.T, doc string) *viper.Viper {
@@ -125,9 +103,6 @@ func TestCheckPlatformConfigViper(t *testing.T) {
 
 	err = CheckPlatformConfigViper(platformViper(t, "sdn:\n  enabled: true\n  networks: []\n  transit: {vlan: 10}\n"))
 	assert.ElementsMatch(t, []string{"sdn.networks", "sdn.transit"}, unknownPaths(t, err))
-
-	err = CheckPlatformConfigViper(platformViper(t, strictRolesProxy))
-	assert.Equal(t, []string{"proxy.routes[0].auth.required-roles"}, unknownPaths(t, err))
 }
 
 // TestCheckPlatformConfig_RetiredCAKey: certificate-authority.platform-ca
@@ -196,6 +171,48 @@ func TestCheckPlatformConfig_RetiredCAKeyRepresentations(t *testing.T) {
 			}
 			assert.Equal(t, []string{retiredPath}, unknownPaths(t, viperErr))
 			assert.Equal(t, []string{retiredPath}, unknownPaths(t, yamlErr))
+			var target *config.ErrUnknownConfigKeys
+			require.ErrorAs(t, yamlErr, &target)
+			assert.Equal(t, tc.line, target.Keys[0].Line)
+		})
+	}
+}
+
+// TestCheckPlatformConfig_APIObjectSections: the sections that once wrote
+// objects the API owns are refused on both loader paths with the key named,
+// however little they hold (SPEC row platform-writer-class).
+func TestCheckPlatformConfig_APIObjectSections(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		doc  string
+		path string
+		line int // 0: accepted
+	}{
+		{name: "proxy", doc: "hostname: cp-01\nproxy:\n  routes: [{id: web, path-prefix: /, pool: web}]\n", path: "proxy", line: 2},
+		{name: "proxy defaults alone", doc: "proxy:\n  defaults: {backend-zone: trusted}\n", path: "proxy", line: 1},
+		{name: "proxy in another case", doc: "Proxy:\n  pools: []\n", path: "proxy", line: 1},
+		{name: "empty proxy", doc: "proxy: {}\n", path: "proxy", line: 1},
+		{name: "null proxy", doc: "proxy:\n", path: "proxy", line: 1},
+		{name: "ipam pools", doc: "sdn:\n  ipam:\n    backend: memory\n    pools: [{name: vms, cidr: 192.0.2.0/24}]\n", path: "sdn.ipam.pools", line: 4},
+		{name: "empty ipam pools", doc: "sdn:\n  ipam:\n    pools: []\n", path: "sdn.ipam.pools", line: 3},
+		{name: "null ipam pools", doc: "sdn:\n  ipam:\n    backend: memory\n    pools:\n", path: "sdn.ipam.pools", line: 4},
+		{name: "zones", doc: "sdn:\n  zones: [{name: lab, offset: 9}]\n", path: "sdn.zones", line: 2},
+		{name: "empty zones", doc: "sdn:\n  zones: []\n", path: "sdn.zones", line: 2},
+
+		{name: "proxy key of another section", doc: "webservice:\n  proxy: 1\n"},
+		{name: "longer key", doc: "proxy-protocol: 1\n"},
+		{name: "ipam without pools", doc: "sdn:\n  ipam: {backend: memory}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yamlErr := CheckPlatformConfigYAML([]byte(tc.doc))
+			viperErr := CheckPlatformConfigViper(platformViper(t, tc.doc))
+			if tc.line == 0 {
+				require.NoError(t, yamlErr)
+				require.NoError(t, viperErr)
+				return
+			}
+			assert.Equal(t, []string{tc.path}, unknownPaths(t, viperErr))
+			assert.Equal(t, []string{tc.path}, unknownPaths(t, yamlErr))
 			var target *config.ErrUnknownConfigKeys
 			require.ErrorAs(t, yamlErr, &target)
 			assert.Equal(t, tc.line, target.Keys[0].Line)

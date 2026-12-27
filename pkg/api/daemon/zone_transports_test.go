@@ -35,7 +35,7 @@ import (
 // envZoneService is a zone service numbered in environment 4.
 func envZoneService(t *testing.T) gateway.ZoneService {
 	t.Helper()
-	svc, err := gateway.NewZoneService(nil, &netplan.Environment{ID: 4})
+	svc, err := gateway.NewZoneService(&netplan.Environment{ID: 4})
 	require.NoError(t, err)
 	return svc
 }
@@ -79,11 +79,13 @@ func TestSDNServiceZones_GRPC(t *testing.T) {
 	assert.Equal(t, "quarantine", list.GetZones()[0].GetConfig().GetName())
 
 	updated, err := s.UpdateNetworkZone(ctx, &platformv1.UpdateNetworkZoneRequest{
-		Name:   "storage",
-		Config: &platformv1.NetworkZoneConfig{Isolate: true, Services: []string{"nvme-tcp"}},
+		Name: "lab",
+		Config: &platformv1.NetworkZoneConfig{
+			Offset: 20, PortClasses: []string{"hypervisor"}, Isolate: true, Services: []string{"nvme-tcp"},
+		},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, uint32(7), updated.GetZone().GetConfig().GetOffset(), "a built-in keeps its offset")
+	assert.Equal(t, uint32(20), updated.GetZone().GetConfig().GetOffset())
 	assert.True(t, updated.GetZone().GetRestartRequired())
 
 	deleted, err := s.DeleteNetworkZone(ctx, &platformv1.DeleteNetworkZoneRequest{Name: "lab"})
@@ -122,8 +124,17 @@ func TestSDNServiceZones_GRPCErrors(t *testing.T) {
 	assert.Equal(t, codes.NotFound, code(err))
 	_, err = s.DeleteNetworkZone(ctx, &platformv1.DeleteNetworkZoneRequest{})
 	assert.Equal(t, codes.InvalidArgument, code(err))
-	_, err = s.DeleteNetworkZone(ctx, &platformv1.DeleteNetworkZoneRequest{Name: "fabric"})
-	assert.Equal(t, codes.InvalidArgument, code(err), "a required built-in cannot be removed")
+	_, err = s.DeleteNetworkZone(ctx, &platformv1.DeleteNetworkZoneRequest{Name: "nowhere"})
+	assert.Equal(t, codes.NotFound, code(err))
+	for _, z := range zone.Defaults() {
+		_, err = s.UpdateNetworkZone(ctx, &platformv1.UpdateNetworkZoneRequest{
+			Name: string(z.Name), Config: &platformv1.NetworkZoneConfig{Isolate: true},
+		})
+		assert.Equal(t, codes.FailedPrecondition, code(err), "update built-in %s", z.Name)
+		assert.Contains(t, err.Error(), "read-only")
+		_, err = s.DeleteNetworkZone(ctx, &platformv1.DeleteNetworkZoneRequest{Name: string(z.Name)})
+		assert.Equal(t, codes.FailedPrecondition, code(err), "delete built-in %s", z.Name)
+	}
 
 	assert.Equal(t, codes.Internal, code(sdnMapZoneError(errors.New("boom"))))
 }
@@ -173,9 +184,17 @@ func TestMCPZoneProviders(t *testing.T) {
 			assert.True(t, view.RestartRequired)
 			assert.Equal(t, uint16(409), view.Numbering.VLAN)
 
-			out, err = p.GatewayNetworkZoneUpdate(ctx, "storage", &mcp.NetworkZoneUpdateRequest{Isolate: true})
+			out, err = p.GatewayNetworkZoneUpdate(ctx, "lab", &mcp.NetworkZoneUpdateRequest{
+				Offset: 20, PortClasses: []string{"gateway"}, Isolate: true,
+			})
 			require.NoError(t, err)
-			assert.Equal(t, uint8(7), out.(gateway.ZoneView).Offset)
+			assert.Equal(t, uint8(20), out.(gateway.ZoneView).Offset)
+			for _, z := range zone.Defaults() {
+				_, err = p.GatewayNetworkZoneUpdate(ctx, string(z.Name), &mcp.NetworkZoneUpdateRequest{Isolate: true})
+				assert.ErrorIs(t, err, gateway.ErrZoneReadOnly{}, "update built-in %s", z.Name)
+				_, err = p.GatewayNetworkZoneDelete(ctx, string(z.Name))
+				assert.ErrorIs(t, err, gateway.ErrZoneReadOnly{}, "delete built-in %s", z.Name)
+			}
 
 			zones, err := p.GatewayNetworkZoneList(ctx, "")
 			require.NoError(t, err)
@@ -218,7 +237,7 @@ func TestMCPZoneProviders(t *testing.T) {
 // TestZoneVLAN_NoEnvironment refuses a VLAN lookup the service cannot
 // number.
 func TestZoneVLAN_NoEnvironment(t *testing.T) {
-	svc, err := gateway.NewZoneService(nil, nil)
+	svc, err := gateway.NewZoneService(nil)
 	require.NoError(t, err)
 	_, err = zoneVLAN(context.Background(), svc, "provisioning")
 	var unavailable ErrServiceNotAvailable
@@ -248,12 +267,19 @@ func TestQUICZoneAdapters_CRUD(t *testing.T) {
 			assert.Equal(t, []string{"storage"}, created.IsolateFrom)
 			assert.Equal(t, "owner", created.PrivilegedAccess.ApprovedBy)
 
-			updated, err := a.UpdateNetworkZone(ctx, "storage", &quic.UpdateNetworkZoneOptions{Isolate: true, Services: []string{"nvme-tcp"}})
+			updated, err := a.UpdateNetworkZone(ctx, "lab", &quic.UpdateNetworkZoneOptions{
+				Offset: 20, PortClasses: []string{"hypervisor"}, Isolate: true, Services: []string{"nvme-tcp"},
+			})
 			require.NoError(t, err)
-			assert.Equal(t, uint8(7), updated.Offset)
-			cleared, err := a.UpdateNetworkZone(ctx, "backup", nil)
-			require.NoError(t, err, "nil options clear a built-in's policy; its identity stays")
-			assert.Equal(t, uint8(8), cleared.Offset)
+			assert.Equal(t, uint8(20), updated.Offset)
+			_, err = a.UpdateNetworkZone(ctx, "lab", nil)
+			assert.ErrorIs(t, err, quic.ErrGatewayZoneInvalid, "nil options carry no offset")
+			for _, z := range zone.Defaults() {
+				_, err = a.UpdateNetworkZone(ctx, string(z.Name), &quic.UpdateNetworkZoneOptions{Isolate: true})
+				assert.ErrorIs(t, err, quic.ErrGatewayPreconditionFailed, "update built-in %s", z.Name)
+				_, err = a.DeleteNetworkZone(ctx, string(z.Name))
+				assert.ErrorIs(t, err, quic.ErrGatewayPreconditionFailed, "delete built-in %s", z.Name)
+			}
 
 			zones, err := a.ListNetworkZones(ctx, "")
 			require.NoError(t, err)
@@ -267,8 +293,8 @@ func TestQUICZoneAdapters_CRUD(t *testing.T) {
 			assert.ErrorIs(t, err, quic.ErrGatewayZoneAlreadyExists)
 			_, err = a.UpdateNetworkZone(ctx, "nowhere", &quic.UpdateNetworkZoneOptions{})
 			assert.ErrorIs(t, err, quic.ErrGatewayZoneNotFound)
-			_, err = a.DeleteNetworkZone(ctx, "fabric")
-			assert.ErrorIs(t, err, quic.ErrGatewayZoneInvalid)
+			_, err = a.DeleteNetworkZone(ctx, "nowhere")
+			assert.ErrorIs(t, err, quic.ErrGatewayZoneNotFound)
 		})
 	}
 

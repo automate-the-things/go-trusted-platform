@@ -2949,8 +2949,8 @@ func (m *MCPServiceProvider) GatewayNetworkZoneCreate(ctx context.Context, req *
 	return rec.View(restartRequired), nil
 }
 
-// GatewayNetworkZoneUpdate tunes a built-in zone or replaces an
-// owner-defined zone.
+// GatewayNetworkZoneUpdate replaces an owner-defined zone; a built-in is
+// read-only.
 func (m *MCPServiceProvider) GatewayNetworkZoneUpdate(ctx context.Context, name string, req *mcp.NetworkZoneUpdateRequest) (interface{}, error) {
 	if m.zoneService == nil {
 		return nil, ErrServiceNotAvailable{Service: "zone"}
@@ -2962,8 +2962,8 @@ func (m *MCPServiceProvider) GatewayNetworkZoneUpdate(ctx context.Context, name 
 	return rec.View(restartRequired), nil
 }
 
-// GatewayNetworkZoneDelete deletes an owner-defined zone or omits an
-// optional built-in.
+// GatewayNetworkZoneDelete deletes an owner-defined zone; a built-in is
+// read-only.
 func (m *MCPServiceProvider) GatewayNetworkZoneDelete(ctx context.Context, name string) (bool, error) {
 	if m.zoneService == nil {
 		return false, ErrServiceNotAvailable{Service: "zone"}

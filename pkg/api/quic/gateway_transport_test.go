@@ -127,7 +127,7 @@ func (s *testTransportGatewayService) ListAllocations(_ context.Context, _ strin
 }
 
 // ListNetworkZones returns the 9 built-in zones — the same count the integration
-// daemon exposes after gateway.NewZoneService(nil, nil).
+// daemon exposes after gateway.NewZoneService(nil).
 func (s *testTransportGatewayService) ListNetworkZones(_ context.Context, _ string) ([]*NetworkZoneInfo, error) {
 	now := time.Now().Unix()
 	names := []string{"transit", "fabric", "management", "hypervisor", "quarantine", "provisioning", "control-plane", "storage", "backup"}

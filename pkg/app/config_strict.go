@@ -22,7 +22,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/proxy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
 )
 
@@ -35,16 +34,15 @@ type strictSection struct {
 
 // strictSections are the sections checked for unknown keys on every loader
 // path. Pre-release, a key the schema no longer has (sdn.networks,
-// sdn.transit, network.subnets, proxy route required-roles …) must fail the
-// load, not be ignored.
+// sdn.transit, network.subnets …) must fail the load, not be ignored.
 var strictSections = []strictSection{
 	{name: "network", target: func() any { return &installer.NetworkConfig{} }},
 	{name: "sdn", target: func() any { return &sdn.Config{} }},
-	{name: "proxy", target: func() any { return &proxy.ControlPlaneConfig{} }},
 }
 
-// retiredKey is one key of a section that is not checked as a whole, refused
-// by name because the shipped files carried it and it was never read.
+// retiredKey is one key of a section that is not checked as a whole, or, with
+// an empty key, a whole section, refused by name because the shipped files
+// carried it and platformd does not read it.
 type retiredKey struct {
 	section string
 	key     string
@@ -55,8 +53,12 @@ type retiredKey struct {
 // accepts (require-password, quantum-safe, system-cert-pool …), and each
 // needs its own decision. platform-ca is refused alone: it looked like the
 // choice of the issuing CA, which is selected-ca, and was silently ignored.
+// proxy is refused whole: the reverse proxy's routes and pools are made
+// through the API, and a node's file is no second writer of them (SPEC row
+// platform-writer-class). gatewayd's own file keeps its proxy: section.
 var retiredKeys = []retiredKey{
 	{section: "certificate-authority", key: "platform-ca"},
+	{section: "proxy"},
 }
 
 // CheckPlatformConfigViper refuses unknown keys in the strictly checked
@@ -74,7 +76,12 @@ func CheckPlatformConfigViper(v *viper.Viper) error {
 }
 
 // path is the key's full viper path.
-func (r *retiredKey) path() string { return r.section + "." + r.key }
+func (r *retiredKey) path() string {
+	if r.key == "" {
+		return r.section
+	}
+	return r.section + "." + r.key
+}
 
 // refusal is the error for r found at line (0 when unknown).
 func (r *retiredKey) refusal(line int) error {

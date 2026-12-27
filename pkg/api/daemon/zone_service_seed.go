@@ -16,16 +16,15 @@ package daemon
 import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
-// zoneServiceSeed returns what the zone service starts from: the configured
-// sdn.zones and sdn.environment, so the operator's zones and numbering reach
-// every transport. Both are nil when SDN is absent or disabled; the zone
-// service then serves the built-in zones without numbering.
-func zoneServiceSeed(a *app.App) ([]zone.ZoneConfig, *netplan.Environment) {
+// zoneServiceEnvironment returns the sdn.environment that numbers the zone
+// service's zones on every transport. It is nil when SDN is absent or
+// disabled; the zone service then serves the built-in zones without
+// numbering. The configuration file declares no zone.
+func zoneServiceEnvironment(a *app.App) *netplan.Environment {
 	if a == nil || a.SDNConfig == nil || !a.SDNConfig.Enabled {
-		return nil, nil
+		return nil
 	}
-	return a.SDNConfig.Zones, a.SDNConfig.Environment
+	return a.SDNConfig.Environment
 }

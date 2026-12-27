@@ -849,7 +849,8 @@ func ipamErrToGRPC(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, ipam.ErrIPAlreadyAllocated):
 		return status.Error(codes.AlreadyExists, err.Error())
-	case errors.Is(err, ipam.ErrPoolHasAllocations):
+	case errors.Is(err, ipam.ErrPoolHasAllocations),
+		errors.Is(err, ipam.ErrPoolReadOnly):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ipam.ErrPoolExhausted):
 		return status.Error(codes.ResourceExhausted, err.Error())

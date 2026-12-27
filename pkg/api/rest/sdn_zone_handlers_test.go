@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 )
 
 // zoneRouter returns a router with the zone routes backed by a real zone
@@ -36,7 +37,7 @@ import (
 func zoneRouter(t *testing.T) *mux.Router {
 	t.Helper()
 	base := netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 0, 0, 0}), 8)
-	svc, err := gateway.NewZoneService(nil, &netplan.Environment{ID: 18, Base: base})
+	svc, err := gateway.NewZoneService(&netplan.Environment{ID: 18, Base: base})
 	require.NoError(t, err)
 	h := NewSDNHandlers(nil, slog.Default())
 	h.SetZoneService(svc)
@@ -57,7 +58,7 @@ func zoneCall(t *testing.T, r *mux.Router, method, path string, body any) *httpt
 }
 
 // TestZoneHandlers_Lifecycle creates an owner zone, lists it with its
-// derived numbering, tunes a built-in, and deletes the owner zone.
+// derived numbering, replaces it, and deletes it.
 func TestZoneHandlers_Lifecycle(t *testing.T) {
 	r := zoneRouter(t)
 
@@ -80,13 +81,13 @@ func TestZoneHandlers_Lifecycle(t *testing.T) {
 	require.Len(t, list.Zones, 1)
 	assert.Equal(t, "provisioning", list.Zones[0].Name)
 
-	w = zoneCall(t, r, http.MethodPut, "/api/v1/sdn/zones/storage", NetworkZoneUpdateRequest{
-		Isolate: true, Services: []string{"nvme-tcp"},
+	w = zoneCall(t, r, http.MethodPut, "/api/v1/sdn/zones/lab", NetworkZoneUpdateRequest{
+		Offset: 20, PortClasses: []string{"hypervisor"}, Isolate: true, Services: []string{"nvme-tcp"},
 	})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var updated NetworkZoneResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &updated))
-	assert.Equal(t, uint8(7), updated.Offset, "a built-in keeps its offset")
+	assert.Equal(t, uint8(20), updated.Offset)
 	assert.Equal(t, []string{"nvme-tcp"}, updated.Services)
 
 	w = zoneCall(t, r, http.MethodDelete, "/api/v1/sdn/zones/lab", nil)
@@ -111,9 +112,7 @@ func TestZoneHandlers_Errors(t *testing.T) {
 			Name: "lab", Offset: 9, PortClasses: []string{"gateway"},
 			AllowTo: []gateway.ZonePathSpec{{Zone: "control-plane"}},
 		}, http.StatusBadRequest},
-		{"renumber a built-in", http.MethodPut, "/api/v1/sdn/zones/storage", NetworkZoneUpdateRequest{Offset: 30}, http.StatusBadRequest},
 		{"update unknown", http.MethodPut, "/api/v1/sdn/zones/nowhere", NetworkZoneUpdateRequest{}, http.StatusNotFound},
-		{"delete a required built-in", http.MethodDelete, "/api/v1/sdn/zones/fabric", nil, http.StatusBadRequest},
 		{"delete unknown", http.MethodDelete, "/api/v1/sdn/zones/nowhere", nil, http.StatusNotFound},
 	}
 	for _, tc := range tests {
@@ -121,6 +120,15 @@ func TestZoneHandlers_Errors(t *testing.T) {
 			w := zoneCall(t, r, tc.method, tc.path, tc.body)
 			assert.Equal(t, tc.want, w.Code, w.Body.String())
 		})
+	}
+
+	for _, z := range zone.Defaults() {
+		path := "/api/v1/sdn/zones/" + string(z.Name)
+		w := zoneCall(t, r, http.MethodPut, path, NetworkZoneUpdateRequest{Isolate: true})
+		assert.Equal(t, http.StatusConflict, w.Code, "update built-in: %s", w.Body.String())
+		assert.Contains(t, w.Body.String(), "read-only")
+		w = zoneCall(t, r, http.MethodDelete, path, nil)
+		assert.Equal(t, http.StatusConflict, w.Code, "delete built-in: %s", w.Body.String())
 	}
 
 	for path, method := range map[string]string{

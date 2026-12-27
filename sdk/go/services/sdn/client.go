@@ -376,8 +376,8 @@ func (c *Client) CreateNetworkZone(ctx context.Context, req *platformv1.CreateNe
 	return resp.Zone, nil
 }
 
-// UpdateNetworkZone tunes a built-in zone's policy or replaces an
-// owner-defined zone.
+// UpdateNetworkZone replaces an owner-defined zone. The daemon refuses a
+// built-in zone with FailedPrecondition: built-ins are read-only.
 func (c *Client) UpdateNetworkZone(ctx context.Context, req *platformv1.UpdateNetworkZoneRequest) (*platformv1.NetworkZone, error) {
 	resp, err := c.grpc.UpdateNetworkZone(ctx, req)
 	if err != nil {
@@ -386,8 +386,8 @@ func (c *Client) UpdateNetworkZone(ctx context.Context, req *platformv1.UpdateNe
 	return resp.Zone, nil
 }
 
-// DeleteNetworkZone deletes an owner-defined zone or omits an optional
-// built-in.
+// DeleteNetworkZone deletes an owner-defined zone. The daemon refuses a
+// built-in zone with FailedPrecondition: built-ins are read-only.
 func (c *Client) DeleteNetworkZone(ctx context.Context, name string) (bool, error) {
 	resp, err := c.grpc.DeleteNetworkZone(ctx, &platformv1.DeleteNetworkZoneRequest{Name: name})
 	if err != nil {

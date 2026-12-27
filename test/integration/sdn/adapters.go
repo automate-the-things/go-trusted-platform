@@ -157,7 +157,7 @@ type SDNTestAdapter interface {
 	// CreateZone creates a new network trust zone.
 	CreateZone(ctx context.Context, req ZoneCreateRequest) (*ZoneEntry, error)
 
-	// UpdateZone tunes a built-in zone or replaces an owner-defined zone.
+	// UpdateZone replaces an owner-defined zone; a built-in is read-only.
 	UpdateZone(ctx context.Context, name string, req ZoneUpdateRequest) (*ZoneEntry, error)
 
 	// DeleteZone deletes a network trust zone by name.

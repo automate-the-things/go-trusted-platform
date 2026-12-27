@@ -29,7 +29,7 @@ import (
 // newTestZoneService returns a zone service seeded with the built-in zones.
 func newTestZoneService(t *testing.T) gateway.ZoneService {
 	t.Helper()
-	zs, err := gateway.NewZoneService(nil, nil)
+	zs, err := gateway.NewZoneService(nil)
 	if err != nil {
 		t.Fatalf("NewZoneService: %v", err)
 	}

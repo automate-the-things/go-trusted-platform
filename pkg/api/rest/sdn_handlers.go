@@ -647,6 +647,8 @@ func (h *SDNHandlers) handleUpdateNetworkZone(w http.ResponseWriter, r *http.Req
 		switch err.(type) {
 		case gateway.ErrZoneNotFound:
 			h.writeError(w, http.StatusNotFound, err)
+		case gateway.ErrZoneReadOnly:
+			h.writeError(w, http.StatusConflict, err)
 		case gateway.ErrZoneValidation:
 			h.writeError(w, http.StatusBadRequest, err)
 		default:
@@ -678,6 +680,8 @@ func (h *SDNHandlers) handleDeleteNetworkZone(w http.ResponseWriter, r *http.Req
 		switch err.(type) {
 		case gateway.ErrZoneNotFound:
 			h.writeError(w, http.StatusNotFound, err)
+		case gateway.ErrZoneReadOnly:
+			h.writeError(w, http.StatusConflict, err)
 		case gateway.ErrZoneValidation:
 			h.writeError(w, http.StatusBadRequest, err)
 		default:

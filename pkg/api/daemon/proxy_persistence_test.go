@@ -196,69 +196,12 @@ func TestProxyStore_WritesThroughBeforeMutating(t *testing.T) {
 	assert.Empty(t, p.pools)
 }
 
-func TestProxyStore_SeedFromConfig(t *testing.T) {
-	ctx := context.Background()
-	p := newFakePersistence()
-	p.pools["api"] = testPool("api")
-	existing := testRoute("console", "api")
-	existing.PathPrefix = "/stored"
-	p.routes["console"] = existing
-	store, err := NewPersistentProxyStore(ctx, p)
-	require.NoError(t, err)
-
-	fromFile := testRoute("console", "api")
-	fromFile.PathPrefix = "/from-file"
-	cfg := &proxy.ControlPlaneConfig{
-		Pools:  []proxy.BackendPoolConfig{testPool("api"), testPool("registry")},
-		Routes: []proxy.RouteConfig{fromFile, testRoute("registry", "registry")},
-	}
-	added, err := store.SeedFromConfig(ctx, cfg)
-	require.NoError(t, err)
-	assert.Equal(t, 2, added, "one new pool and one new route")
-
-	kept, err := store.Route(ctx, "console")
-	require.NoError(t, err)
-	assert.Equal(t, "/stored", kept.PathPrefix, "an API-authored record wins over the file")
-	_, err = store.Route(ctx, "registry")
-	assert.NoError(t, err)
-	assert.Contains(t, p.pools, "registry")
-
-	again, err := store.SeedFromConfig(ctx, cfg)
-	require.NoError(t, err)
-	assert.Equal(t, 0, again, "seeding is idempotent")
-
-	added, err = store.SeedFromConfig(ctx, nil)
-	require.NoError(t, err)
-	assert.Equal(t, 0, added)
-}
-
-func TestProxyStore_SeedFromConfig_FailsClosed(t *testing.T) {
-	ctx := context.Background()
-	store := NewProxyStore()
-	bad := &proxy.ControlPlaneConfig{Routes: []proxy.RouteConfig{testRoute("r", "nope")}}
-	_, err := store.SeedFromConfig(ctx, bad)
-	assert.ErrorIs(t, err, proxy.ErrUnknownPoolID)
-	routes, _, _ := store.Routes(ctx)
-	assert.Empty(t, routes, "nothing from a refused section is seeded")
-
-	p := newFakePersistence()
-	pstore, err := NewPersistentProxyStore(ctx, p)
-	require.NoError(t, err)
-	p.saveErr = errors.New("write refused")
-	_, err = pstore.SeedFromConfig(ctx, &proxy.ControlPlaneConfig{Pools: []proxy.BackendPoolConfig{testPool("p")}})
-	var seedErr ErrProxySeed
-	require.True(t, errors.As(err, &seedErr))
-	assert.Equal(t, "pool", seedErr.Kind)
-}
-
 func TestProxyErrors_Messages(t *testing.T) {
 	cause := errors.New("cause")
 	assert.Contains(t, ErrProxyStoreLoad{Cause: cause}.Error(), "cause")
 	assert.ErrorIs(t, ErrProxyStoreLoad{Cause: cause}, cause)
 	assert.Contains(t, ErrProxyPersist{Kind: "pool", ID: "p", Cause: cause}.Error(), `pool "p"`)
 	assert.ErrorIs(t, ErrProxyPersist{Cause: cause}, cause)
-	assert.Contains(t, ErrProxySeed{Kind: "route", ID: "r", Cause: cause}.Error(), `route "r"`)
-	assert.ErrorIs(t, ErrProxySeed{Cause: cause}, cause)
 	assert.NotEmpty(t, ErrProxyPersistenceRequired{}.Error())
 }
 
@@ -742,21 +685,19 @@ func TestBuildProxyStore_InMemoryWithoutAFactory(t *testing.T) {
 	assert.Nil(t, platformStorage(&Config{}))
 }
 
-func TestBuildProxyStore_SeedsFromTheAppSection(t *testing.T) {
+// TestBuildProxyStore_StartsEmpty: the daemon start writes no route and no
+// pool; the API is their only writer.
+func TestBuildProxyStore_StartsEmpty(t *testing.T) {
 	ctx := context.Background()
-	app := &app.App{Proxy: &proxy.ControlPlaneConfig{
-		Pools:  []proxy.BackendPoolConfig{testPool("console")},
-		Routes: []proxy.RouteConfig{testRoute("console", "console")},
-	}}
-	store, err := buildProxyStore(&Config{App: app}, logging.DefaultLogger())
+	store, err := buildProxyStore(&Config{App: &app.App{}}, logging.DefaultLogger())
 	require.NoError(t, err)
-	routes, _, err := store.Routes(ctx)
+	routes, version, err := store.Routes(ctx)
 	require.NoError(t, err)
-	assert.Len(t, routes, 1)
-
-	app.Proxy = &proxy.ControlPlaneConfig{Routes: []proxy.RouteConfig{testRoute("r", "nope")}}
-	_, err = buildProxyStore(&Config{App: app}, logging.DefaultLogger())
-	assert.ErrorIs(t, err, proxy.ErrUnknownPoolID, "a refused section is a startup error")
+	assert.Empty(t, routes)
+	assert.Zero(t, version)
+	pools, _, err := store.Pools(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, pools)
 }
 
 // TestNewProxyGRPCServiceWithStore_WritesThrough proves the shared gRPC

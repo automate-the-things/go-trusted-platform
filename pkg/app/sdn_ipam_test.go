@@ -72,12 +72,8 @@ func TestInitIPAMPools_MemoryDefault(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	app := newSDNTestApp(t, &sdn.IPAMConfig{
-		// Backend intentionally empty → should default to memory.
-		Pools: []sdn.PoolConfig{
-			{Name: "public", CIDR: netip.MustParsePrefix("203.0.113.0/24")},
-		},
-	})
+	// Backend intentionally empty → should default to memory.
+	app := newSDNTestApp(t, &sdn.IPAMConfig{})
 
 	if err := app.initIPAMPools(ctx); err != nil {
 		t.Fatalf("initIPAMPools: %v", err)
@@ -85,8 +81,8 @@ func TestInitIPAMPools_MemoryDefault(t *testing.T) {
 	if app.ipamAllocator == nil {
 		t.Fatal("ipamAllocator must be set after initIPAMPools")
 	}
-	if _, err := app.ipamAllocator.GetPoolByName(ctx, "public"); err != nil {
-		t.Fatalf("explicit pool: %v", err)
+	if _, err := app.ipamAllocator.GetPoolByName(ctx, "control-plane"); err != nil {
+		t.Fatalf("plan pool: %v", err)
 	}
 }
 
@@ -734,40 +730,44 @@ func TestIPAMSeedPools_NeedsPlan(t *testing.T) {
 	if _, err := app.ipamSeedPools(); !errors.As(err, new(sdn.ErrEnvironmentRequired)) {
 		t.Fatalf("want ErrEnvironmentRequired, got %v", err)
 	}
-	if err := app.seedIPAMPools(context.Background(), backends.NewMemoryBackend()); err == nil {
+	if _, err := app.seedIPAMPools(context.Background(), backends.NewMemoryBackend()); err == nil {
 		t.Fatal("seeding without a plan must fail")
 	}
 }
 
-// TestInitIPAMPools_ExplicitPoolReservesGateway seeds an explicit pool with
-// its zone, range, lease and the gateway reserved.
-func TestInitIPAMPools_ExplicitPoolReservesGateway(t *testing.T) {
+// TestInitIPAMPools_PlanPoolsAreReadOnly creates only the plan's pools,
+// refuses to change or delete each of them, and leaves a pool made through the
+// allocator writable.
+func TestInitIPAMPools_PlanPoolsAreReadOnly(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	app := newSDNTestApp(t, &sdn.IPAMConfig{
-		Backend: "memory",
-		Pools: []sdn.PoolConfig{{
-			Name:       "lab",
-			CIDR:       netip.MustParsePrefix("203.0.113.0/24"),
-			Gateway:    netip.MustParseAddr("203.0.113.1"),
-			Zone:       "storage",
-			RangeStart: netip.MustParseAddr("203.0.113.100"),
-			RangeEnd:   netip.MustParseAddr("203.0.113.200"),
-		}},
-	})
+	app := newSDNTestApp(t, &sdn.IPAMConfig{Backend: "memory"})
 	if err := app.initIPAMPools(ctx); err != nil {
 		t.Fatalf("initIPAMPools: %v", err)
 	}
-	pool, err := app.ipamAllocator.GetPoolByName(ctx, "lab")
+	pools, err := app.ipamAllocator.ListPools(ctx)
 	if err != nil {
-		t.Fatalf("GetPoolByName: %v", err)
+		t.Fatalf("ListPools: %v", err)
 	}
-	if pool.Zone != "storage" || pool.RangeStart.String() != "203.0.113.100" {
-		t.Errorf("pool = %+v", pool)
+	if want := len(app.SDNConfig.Plan().Pools()); len(pools) != want {
+		t.Fatalf("%d pools, want the plan's %d", len(pools), want)
 	}
-	if len(pool.Reserved) != 1 || pool.Reserved[0].String() != "203.0.113.1/32" {
-		t.Errorf("reserved = %v", pool.Reserved)
+	for _, pool := range pools {
+		if err := app.ipamAllocator.UpdatePool(ctx, pool); !errors.Is(err, ipam.ErrPoolReadOnly) {
+			t.Errorf("update %s: %v, want ErrPoolReadOnly", pool.Name, err)
+		}
+		if err := app.ipamAllocator.DeletePool(ctx, pool.ID); !errors.Is(err, ipam.ErrPoolReadOnly) {
+			t.Errorf("delete %s: %v, want ErrPoolReadOnly", pool.Name, err)
+		}
+	}
+
+	lab := &ipam.Pool{ID: "lab", Name: "lab", CIDR: netip.MustParsePrefix("203.0.113.0/24")}
+	if err := app.ipamAllocator.CreatePool(ctx, lab); err != nil {
+		t.Fatalf("CreatePool: %v", err)
+	}
+	if err := app.ipamAllocator.DeletePool(ctx, lab.ID); err != nil {
+		t.Fatalf("DeletePool: %v", err)
 	}
 }
 
@@ -779,9 +779,6 @@ func TestInitIPAMPools_SeedIdempotent(t *testing.T) {
 	ctx := context.Background()
 	app := newSDNTestApp(t, &sdn.IPAMConfig{
 		Backend: "memory",
-		Pools: []sdn.PoolConfig{
-			{Name: "idem-pool", CIDR: netip.MustParsePrefix("203.0.113.0/24")},
-		},
 	})
 
 	if err := app.initIPAMPools(ctx); err != nil {
@@ -791,7 +788,7 @@ func TestInitIPAMPools_SeedIdempotent(t *testing.T) {
 	// Allocate an IP so we can detect if the pool was recreated (which would
 	// wipe the allocation).
 	alloc, err := app.ipamAllocator.Allocate(ctx, &ipam.AllocationRequest{
-		PoolID:   "idem-pool",
+		PoolID:   "control-plane",
 		DeviceID: "probe-device",
 	})
 	if err != nil {
@@ -804,7 +801,7 @@ func TestInitIPAMPools_SeedIdempotent(t *testing.T) {
 	// in ipamBackendFactory — that map is read by every concurrent
 	// initIPAMPools caller and writing it from a test is a data race (#37).
 	existingAllocator := app.ipamAllocator
-	if err := app.seedIPAMPools(ctx, existingAllocator); err != nil {
+	if _, err := app.seedIPAMPools(ctx, existingAllocator); err != nil {
 		t.Fatalf("second seedIPAMPools: %v", err)
 	}
 
@@ -838,7 +835,7 @@ func TestInitIPAMPools_ExistingPoolNotOverwritten(t *testing.T) {
 	}
 
 	app := newSDNTestApp(t, nil)
-	if err := app.seedIPAMPools(ctx, existingBackend); err != nil {
+	if _, err := app.seedIPAMPools(ctx, existingBackend); err != nil {
 		t.Fatalf("seedIPAMPools: %v", err)
 	}
 
@@ -865,7 +862,7 @@ func TestSeedIPAMPools_RefusesDrift(t *testing.T) {
 		t.Fatalf("CreatePool: %v", err)
 	}
 	app := newSDNTestApp(t, nil)
-	err := app.seedIPAMPools(ctx, backend)
+	_, err := app.seedIPAMPools(ctx, backend)
 	var target ErrSDNIPAMPoolDrift
 	if !errors.As(err, &target) || target.Pool != "provisioning" {
 		t.Fatalf("want ErrSDNIPAMPoolDrift{provisioning}, got %v", err)
@@ -890,7 +887,7 @@ func TestSeedIPAMPools_CreateFailure(t *testing.T) {
 	}
 	app := newSDNTestApp(t, nil)
 	var target ErrSDNIPAMPoolCreate
-	if err := app.seedIPAMPools(ctx, backend); !errors.As(err, &target) {
+	if _, err := app.seedIPAMPools(ctx, backend); !errors.As(err, &target) {
 		t.Fatalf("want ErrSDNIPAMPoolCreate, got %v", err)
 	}
 }

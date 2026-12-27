@@ -421,7 +421,7 @@ webservices:
         email:
           - hostmaster@gateway.example.com
     # Virtual-host reverse proxying moved to the trusted proxy (#570, ruling R4):
-    # routes and pools live in the control plane's top-level `proxy:` section
+    # routes and pools are made through the control plane's API (docs/proxy/user.md)
     # and reach gatewayd through the proxy sync loop. The webservice serves
     # only its own console, API and ACME surfaces here.
 
@@ -474,7 +474,7 @@ webservices:
         email:
           - hostmaster@gateway.example.com
     # Virtual-host reverse proxying moved to the trusted proxy (#570, ruling R4):
-    # routes and pools live in the control plane's top-level `proxy:` section
+    # routes and pools are made through the control plane's API (docs/proxy/user.md)
     # and reach gatewayd through the proxy sync loop. The webservice serves
     # only its own console, API and ACME surfaces here.
 

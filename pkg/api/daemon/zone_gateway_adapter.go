@@ -158,6 +158,8 @@ func mapZoneToQUICError(err error) error {
 		return quic.GatewayZoneError{Kind: quic.ErrGatewayZoneAlreadyExists, Cause: err}
 	case gateway.ErrZoneValidation:
 		return quic.GatewayZoneError{Kind: quic.ErrGatewayZoneInvalid, Cause: err}
+	case gateway.ErrZoneReadOnly:
+		return quic.GatewayZoneError{Kind: quic.ErrGatewayPreconditionFailed, Cause: err}
 	default:
 		return err
 	}
@@ -701,6 +703,8 @@ func mapIPAMToQUICError(err error) error {
 		// The QUIC handler maps this string through gatewayErrorResponse;
 		// wrap it so callers get an informative InternalError.
 		return quic.ErrGatewayPoolExhausted
+	case errors.Is(err, ipam.ErrPoolReadOnly):
+		return quic.ErrGatewayPreconditionDetail{Reason: err.Error()}
 	case errors.Is(err, ipam.ErrInvalidCIDR),
 		errors.Is(err, ipam.ErrInvalidGateway):
 		return quic.ErrGatewayInvalidPoolCIDR
