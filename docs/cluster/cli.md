@@ -1,6 +1,6 @@
 # Cluster — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/cli/commands/cluster/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/cli/commands/cluster/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -197,7 +197,10 @@ list: the printed `ClusterStatusSummary` has no nodes field. Use `cluster nodes`
 to see nodes.
 
 The first line is `Cluster is healthy` only when the cluster state is healthy;
-otherwise it is `Cluster health degraded`.
+otherwise it is `Cluster health degraded`. The daemon does not know node health
+and never reports a healthy state ([user.md](user.md)), so against today's daemon
+the first line is `Cluster health degraded` and `Voter Count` is `0`, also for a
+cluster that works.
 
 ### `cluster nodes`
 
