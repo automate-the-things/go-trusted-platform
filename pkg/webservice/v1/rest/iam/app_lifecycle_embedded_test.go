@@ -229,6 +229,8 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 		GrantTypes:   []iamsdk.GrantType{iamsdk.GrantTypeAuthorizationCode},
 	})
 	require.NoError(t, err, "register in %s", other)
+	theirSecretBefore := storedSecretOf(theirs.ClientID)
+	require.NotEmpty(t, theirSecretBefore, "register stores the foreign application's credential")
 	_, err = client.GetApp(ctx, &platformv1.GetIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID})
 	assert.Equal(t, codes.NotFound, status.Code(err), "foreign get: %v", err)
 	_, err = client.UpdateApp(ctx, &platformv1.UpdateIAMAppRequest{TenantId: tenant, ClientId: theirs.ClientID, Name: "mine"})
@@ -243,6 +245,13 @@ func TestAppLifecycleOverSDKRESTOnEmbedded(t *testing.T) {
 	still, err := adapter.GetApp(ctx, other, theirs.ClientID)
 	require.NoError(t, err, "the foreign application survives the refusals")
 	assert.Equal(t, "theirs", still.Name)
+	// The refused rotation must not have replaced the owner's credential
+	// before answering NotFound: the stored credential is unchanged and the
+	// owner's secret still authenticates.
+	assert.Equal(t, theirSecretBefore, storedSecretOf(theirs.ClientID), "the refused foreign rotation leaves the owner's stored credential")
+	if theirs.ClientSecret != "" {
+		assert.True(t, authenticatesAs(theirs.ClientID, theirs.ClientSecret), "the owner's secret still authenticates after the refused rotation")
+	}
 
 	before, err := adapter.ListApps(ctx, tenant, 0, 0)
 	require.NoError(t, err, "list before delete")
