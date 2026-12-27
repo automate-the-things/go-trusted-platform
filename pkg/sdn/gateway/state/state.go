@@ -299,8 +299,10 @@ type BGPState struct {
 	ReceivedPrefixes  int      `json:"received_prefixes"`
 	// Peers is one entry per configured neighbour, sorted by address.
 	Peers []BGPPeerState `json:"peers,omitempty"`
-	// Error is why the peer detail is missing: set when the BGP speaker
-	// runs in a supervised child the snapshot could not reach (#557).
+	// Error is why the peer detail is missing: the BGP speaker is
+	// configured and not running, its session table could not be read, or
+	// it runs in a supervised child the snapshot could not reach (#557).
+	// Empty beside no peers is a speaker that has none.
 	Error string `json:"error,omitempty"`
 }
 
