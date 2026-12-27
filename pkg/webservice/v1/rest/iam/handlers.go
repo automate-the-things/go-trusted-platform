@@ -340,21 +340,6 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 		protorest.WriteError(w, r, h.respWriter, err)
 		return
 	}
-	// A policy the caller sent that does not validate is a 400 whatever
-	// its reason names (a rule field called not_found included).
-	var invalidSpec ErrInvalidPolicySpec
-	if errors.As(err, &invalidSpec) {
-		h.respWriter.Error400(w, r, err)
-		return
-	}
-	// An application miss reaches the handler only as ErrAppNotFound: the
-	// adapter folds the store's missing-record error into it, so the
-	// store's own text is never read as a missing REST resource here.
-	var appMiss ErrAppNotFound
-	if errors.As(err, &appMiss) {
-		h.respWriter.Error404(w, r, appMiss)
-		return
-	}
 	errStr := err.Error()
 	switch {
 	case strings.Contains(errStr, "not found"):

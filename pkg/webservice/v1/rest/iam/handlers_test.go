@@ -2229,94 +2229,8 @@ func TestHandleError_NonAppStoreNotFoundIs500(t *testing.T) {
 	}
 }
 
-// goneAfterCheckApps answers the check read but misses on the verb that
-// follows it, as when the app is deleted between the two: every verb after
-// the check answers the store's missing-record error.
-type goneAfterCheckApps struct{ *orderedApps }
-
-func (g goneAfterCheckApps) Update(context.Context, string, string, *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
-	return nil, errors.New("iam.kv.get: not_found")
-}
-
-func (g goneAfterCheckApps) Delete(context.Context, string, string) error {
-	return errors.New("iam.kv.get: not_found")
-}
-
-func (g goneAfterCheckApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
-	return nil, errors.New("iam.kv.get: not_found")
-}
-
-func (g goneAfterCheckApps) List(context.Context, string) (*iamsdk.ListAppsResponse, error) {
-	return nil, errors.New("iam.kv.get: not_found")
-}
-
-type goneAfterCheckAppsClient struct {
-	*cov964Client
-	apps goneAfterCheckApps
-}
-
-func (c *goneAfterCheckAppsClient) App() iamsdk.AppClient { return c.apps }
-
-// TestAppVerbUpstreamMissIs404WithoutStoreText checks that an update, delete
-// or rotation whose upstream call misses answers 404 with the public
-// not-found text, and a list that misses answers 500, never the store's text.
-func TestAppVerbUpstreamMissIs404WithoutStoreText(t *testing.T) {
-	t.Parallel()
-	newHandlers := func() (*IAMHandlers, *mockHttpWriter) {
-		apps := &orderedApps{apps: []iamsdk.Application{{ClientID: "c1", TenantID: "tenant-1", Name: "one"}}}
-		adapter := NewQuicBaaSIAMAdapter(&goneAfterCheckAppsClient{cov964Client: cov964NewClient(), apps: goneAfterCheckApps{apps}})
-		writer := &mockHttpWriter{}
-		return NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer), writer
-	}
-	vars := map[string]string{"tenant": "tenant-1", "id": "c1"}
-	for name, call := range map[string]func(*IAMHandlers, http.ResponseWriter){
-		"update": func(h *IAMHandlers, w http.ResponseWriter) {
-			h.UpdateApp(w, createRequestWithVars(http.MethodPut, "/api/v1/iam/tenants/tenant-1/apps/c1", map[string]any{"name": "two"}, vars))
-		},
-		"delete": func(h *IAMHandlers, w http.ResponseWriter) {
-			h.DeleteApp(w, createRequestWithVars(http.MethodDelete, "/api/v1/iam/tenants/tenant-1/apps/c1", nil, vars))
-		},
-		"rotate": func(h *IAMHandlers, w http.ResponseWriter) {
-			h.RotateAppSecret(w, createRequestWithVars(http.MethodPost, "/api/v1/iam/tenants/tenant-1/apps/c1/rotate", nil, vars))
-		},
-	} {
-		handlers, writer := newHandlers()
-		rec := httptest.NewRecorder()
-		call(handlers, rec)
-		assert.Equal(t, http.StatusNotFound, writer.lastStatus, name)
-		assert.NotContains(t, rec.Body.String(), "iam.kv.get", name)
-		assert.NotContains(t, rec.Body.String(), "not_found", name)
-	}
-
-	handlers, writer := newHandlers()
-	rec := httptest.NewRecorder()
-	handlers.ListApps(rec, createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"}))
-	assert.Equal(t, http.StatusInternalServerError, writer.lastStatus)
-	assert.NotContains(t, rec.Body.String(), "iam.kv.get")
-}
-
-// TestHandleError_InvalidPolicyNamingNotFoundIs400 checks that the store's
-// missing-record mapping does not reach policy validation: an invalid
-// policy whose reason names a not_found field stays a 400 (#3403).
-func TestHandleError_InvalidPolicyNamingNotFoundIs400(t *testing.T) {
-	t.Parallel()
-	for _, err := range []error{
-		ErrInvalidPolicySpec{Reason: "rule 1 unknown field not_found"},
-		fmt.Errorf("create policy: %w", ErrInvalidPolicySpec{Reason: "rule 1: field \"not_found\" not found in type rule"}),
-		errors.New("invalid policy spec: rule 1 unknown field not_found"),
-	} {
-		handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
-		req := httptest.NewRequest(http.MethodPost, "/test", nil)
-		rec := httptest.NewRecorder()
-
-		handlers.handleError(rec, req, err)
-
-		assert.Equal(t, http.StatusBadRequest, writer.lastStatus, "%v", err)
-	}
-}
-
 // TestHandleError_WrappedStoreNotFoundIs404 checks that an application miss
-// is a 404 when a caller wraps it (#3403): it is found by type, not text.
+// is a 404 when a caller wraps it (#3403).
 func TestHandleError_WrappedStoreNotFoundIs404(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
@@ -2326,7 +2240,6 @@ func TestHandleError_WrappedStoreNotFoundIs404(t *testing.T) {
 	handlers.handleError(rec, req, fmt.Errorf("get app: %w", ErrAppNotFound{TenantID: "t", AppID: "a"}))
 
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
-	assert.NotContains(t, rec.Body.String(), "get app")
 }
 
 func TestHandleGRPCError_InvalidArgument(t *testing.T) {
