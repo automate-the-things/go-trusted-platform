@@ -890,6 +890,7 @@ Every error in this feature is a typed struct or a package sentinel;
 `HealthWaitTimeoutError{Cause, LastProbe}` (unwraps to both — `errors.Is` on the
 context error still works, and the message carries the last probe failure, e.g.
 an `x509` verification error, instead of a bare deadline),
+`HealthProbeFailures` (a list: the last probe error of every candidate address),
 `CABundleUnavailableError{Hostname, Attempts, Cause, LastErr}` (same shape, for
 the pre-probe capture),
 `ControlPlaneStaticIPRequiredError{Hostname}`, `ControlPlaneTLSNameUnknownError{}`,
