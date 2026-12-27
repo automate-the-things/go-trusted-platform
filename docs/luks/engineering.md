@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/api/daemon/luks_*.go`, `pkg/app/backends/luks*.go`, `sdk/go/services/luks`, `pkg/cli/commands/luks`; §9–§10 cover every go-luks2 call site · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/api/daemon/luks_*.go`, `pkg/app/backends/luks*.go`, `sdk/go/services/luks`, `pkg/cli/commands/luks`; §9–§10 cover every go-luks2 call site · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -89,12 +89,14 @@
    `ChangePassphrase` keeps the KDF type of the slot, so in FIPS mode
    `checkLUKSRotationKDF` reads the header first and refuses the change with
    `ErrLUKSRotationKDFNotApproved` when the slot's KDF or hash is not approved.
-   It fails closed: an unreadable header, a missing slot or a slot with no KDF
-   is refused too.
+   It fails closed: an unreadable header, a missing slot, a slot with no KDF
+   or a PBKDF2 slot that names no hash is refused too.
 5. **New slot detection.** After `AddKey`, the backend reports the slot that was
    absent from the pre-call snapshot. If none is found it fails with
    `ErrLUKSNewSlotNotFound`; it never guesses the highest slot, which can name
-   a keyslot the enrollment did not write.
+   a keyslot the enrollment did not write. A failed read of the slot list is
+   tried once more; if that fails too, the error says that the new keyslot is
+   still on the volume, without a token.
 6. **Key-type classification.** A type derived from the slot's token wins over
    the keyslot's own type. Token and keyslot types map as follows:
 
@@ -116,7 +118,7 @@
    included, wherever a passphrase is asked for. A slot enrolled before this
    rule holds the raw key bytes and does not open with the text: enroll a new
    recovery key and remove the old slot.
-8. **A keyslot is never left without its token.** FIDO2 and TPM enrollment write
+8. **A failed token write removes the keyslot.** FIDO2 and TPM enrollment write
    the token through `writeEnrollToken`. If the token cannot be written
    (go-luks2 returns `ErrMetadataTooLarge` when the fixed JSON area is
    full) or the handler returned none (`ErrLUKSTokenMissing`), the new keyslot
@@ -268,18 +270,22 @@ adapters against a stub backend, and the wiring by
 | `pkg/app/backends/luks_test.go`, `luks_backend_test.go`, `luks_fido2_handler_test.go`, `luks_tpm_handler_test.go`, `luks_tpm_platform_test.go`, `luks_fips_test.go`, `luks_fips_header_test.go` | backend, handlers, FIPS policy on a real header |
 | `pkg/app/backends/luks_lock_test.go` | the per-volume lock |
 | `pkg/app/backends/luks_upgrade_test.go` | staged image verification and swap, `.tpmpolicy` record I/O |
+| `pkg/app/backends/luks_new_slot_test.go` | a failed read of the slot list after `AddKey` is retried, and a slot that cannot be found is reported |
 | `pkg/app/backends/luks_token_test.go` | slot detection, token write and rollback (`ErrMetadataTooLarge`, failed rollback), `AddRecoveryKey` slot; file-backed images, no loop device |
 | `pkg/app/backends/luks_integration_test.go` | enroll and test against a loopback LUKS2 volume |
 | `pkg/installer/mapped_name_test.go`, `pkg/storage/drive/types_test.go` | mapping names `Unlock` would refuse are rejected before the disk is formatted |
 | `pkg/installer/release_test.go`, `pkg/boot/commands/closeinstaller_test.go`, `pkg/firstboot/close_mapping_test.go` | mapping close and its `Lock` errors (`ErrMappingBusy`, `ErrVolumeNotUnlocked`) |
 | `pkg/arch/luks_keyslot_policy_test.go` | every keyslot call applies the FIPS policy |
 | `pkg/cli/commands/luks/luks_test.go` | verb tree and flag declarations |
+| `pkg/cli/commands/luks/enroll_recovery_output_test.go` | `--output` stays the format flag of `enroll-recovery` |
 | `test/integration/luks/` (`make integration-test-luks`) | CLI, REST, gRPC, QUIC, MCP and Unix adapters; needs `cryptsetup` and root for the loopback volume |
 
-The integration suite accepts a typed not-implemented declaration, *not
-configured* and *root required* as a pass, so a green run proves wire reachability
-only. Its REST adapter runs through the SDK REST transport. It has no embedded
-adapter.
+The integration suite runs all ten operations on a loopback LUKS2 volume on
+every transport it drives, and each must give a real answer: *not configured*
+and *root required* fail it. Only `EnrollFIDO2` and `EnrollTPM` may be refused,
+with the typed "not wired" or "hardware unavailable" error and an unchanged
+slot list, on a host that has no authenticator or no TPM. Its REST adapter runs
+through the SDK REST transport. It has no embedded adapter.
 
 `pkg/api/daemon/luks_rest_sdk_test.go` runs the SDK REST transport against the
 daemon's real REST router, backed by an in-memory `LUKSBackend`, for all ten

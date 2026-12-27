@@ -1,6 +1,6 @@
 # Bootstrap — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl init`, `platformctl bootstrap`, `platformctl firstboot`, `platform-initrd` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl init`, `platformctl bootstrap`, `platformctl firstboot`, `platform-initrd` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -81,7 +81,7 @@ code, and nothing is resent to the `Location` it names.
 | `--so-pin` | | `PLATFORMCTL_SO_PIN` | SO PIN; required unless `--barrier-strategy=none` |
 | `--user-pin` | | `PLATFORMCTL_USER_PIN` | User PIN; required unless `--barrier-strategy=none`. It is the barrier secret, so platformd refuses an init without one with `400` before anything is minted |
 | `--barrier-strategy` | `software` | `PLATFORMCTL_BARRIER_STRATEGY` | `software`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`, `none`. Sent as `credential_seal_strategy`, the strategy the ceremony seals credentials with. It does **not** choose the barrier's strategy: platformd initializes the barrier with its configured `barrier.seal_strategy` ([`../barrier/api.md`](../barrier/api.md#post-init)). With `shamir` the `--shares` / `--threshold` quorum is sent too, and a platformd configured for `shamir` splits the barrier with it |
-| `--shares`, `--threshold` | | `PLATFORMCTL_SHARES`, `PLATFORMCTL_THRESHOLD` | Shamir quorum; required for, and only accepted with, `shamir` |
+| `--shares`, `--threshold` | | `PLATFORMCTL_SHARES`, `PLATFORMCTL_THRESHOLD` | Shamir quorum; required for, and only accepted with, `shamir`. The threshold is at least 2 and at most `--shares` |
 | `--officer` | | | `username=path/to/csr.pem`, repeated once per share; required for, and only accepted with, `shamir`. Each officer's CSR file is read before `/init` is sent and sent as `officers` ([`../barrier/api.md`](../barrier/api.md#post-init)); the gate refuses a CSR that does not parse or is not self-signed. A count other than `--shares`, a malformed value, a repeated username or an unreadable file fails the command (`ErrOfficerCount`, `ErrInvalidOfficerFlag`, `ErrOfficerCSRUnreadable`) and nothing is sent |
 | `--hostname` | | `PLATFORMCTL_HOSTNAME` | CN for the issued certificate |
 | `--sans` | | `PLATFORMCTL_SANS` | Comma-separated extra DNS / IP SANs |
@@ -176,6 +176,10 @@ Output on success is a result block naming the phase, the duration, per-stage
 booleans, and a per-node table (hostname, role, MAC, BMC, status, error). On
 failure the same block is printed **before** the error is returned, so a partial
 run is still readable; the `Phase:` line names where it stopped.
+
+`SIGINT` (Ctrl-C) and `SIGTERM` stop the run. If it has not stopped 30 seconds
+later, the command prints the stacks of all goroutines to stderr and fails with
+`ErrBootstrapShutdownStuck`.
 
 ---
 
@@ -273,7 +277,12 @@ answers 200 for everything.
 `unknown` is not a network problem. It means the control plane's CA bundle could
 not be fetched and verified, so the command refused to probe over an unverified
 TLS connection and produce a green result it could not stand behind. A warning
-naming the cause is printed to stderr.
+naming the cause is printed to stderr. A control-plane node also reads `unknown`
+when the command cannot tell which TLS name its certificate carries.
+
+Every other node is dialed by its hostname. When its certificate does not name
+that hostname, the TLS check fails and the node reads `unreachable`, although
+the port answered.
 
 ---
 
@@ -511,9 +520,9 @@ certificate (`ErrDirectBundleNoCA`). A rejected bundle is never installed,
 so an existing `--cert-path` file is left as it was. On success it prints the
 path, the size and the number of CA certificates. It does not verify a chain
 between the certificates. With `--install-to-system-trust` it writes the bundle
-to `--cert-path` (a failure returns `ErrTrustInstallFailed`); run the OS
-trust-store update (for example `update-ca-certificates`) afterwards, as with
-`bootstrap trust`.
+to `--cert-path` (a failure returns `ErrTrustInstallFailed`). Unlike
+`bootstrap trust`, it does not update the system trust store: run the OS
+command (for example `update-ca-certificates`) afterwards.
 
 The stubs are a divergence between the locked surface and the implementation.
 It is recorded here and in [engineering.md](engineering.md) §7 item 5 rather than
@@ -589,9 +598,12 @@ and read the *status*, not the value.
 The platform recognises the URI schemes `kms://`, `remote-kms://`, `env://`,
 `idevid://`, `file://`, `dynamic://`, `xkms://`, plus `credential://` and
 `autogen://`, which the go-quicbaas registry resolves (`IsSecretURI`,
-`pkg/bootstrap/secrets.go`). `secrets status`, `verify` and `migrate` count only
-`kms://`, `remote-kms://`, `env://` and `idevid://` values as already migrated
-(`isSecretURI` in `pkg/cli/commands/bootstrap/helpers.go`). A short `kms://`
+`pkg/bootstrap/secrets.go`). `secrets status` and `verify` see only
+`kms://`, `remote-kms://`, `env://` and `idevid://` values
+(`isSecretURI` in `pkg/cli/commands/bootstrap/helpers.go`); `migrate` finds those
+and `file://`. It skips `kms://` values, and it cannot read `remote-kms://` and
+`idevid://` values, so one of them stops the migration unless you pass
+`--force`. A short `kms://`
 path is expanded into `tenants/<tenant>/nodes/<node>/secrets/` when both IDs are
 known (`ExpandShortKMSPath`).
 
@@ -604,32 +616,32 @@ normally invoked by a service unit, not by hand.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--luks-device` | string | `""` | LUKS device path; auto-detected when empty |
-| `--tpm-auto-unseal` | bool | `true` | Seal the key to the TPM |
-| `--tpm-only` | bool | `false` | Remove the password keyslot after sealing |
-| `--swtpm-state-dir` | string | `/var/lib/swtpm` | Software-TPM state directory |
-| `--efi-mount` | string | `/boot/efi` | EFI partition mount point |
-| `--pcrs` | uint slice | `nil` | PCRs to seal against; read from configuration when unset |
+| `--luks-device` | string | `""` | LUKS root device path. Firstboot does not detect it, so always pass it; the service does |
+| `--tpm-auto-unseal` | bool | `true` | No effect; firstboot always seals the key to the TPM |
+| `--tpm-only` | bool | `false` | No effect; see below |
+| `--swtpm-state-dir` | string | `/var/lib/swtpm` | No effect |
+| `--efi-mount` | string | `/boot/efi` | Only logged; the EFI partition is always `/boot/efi` |
+| `--pcrs` | uint slice | `nil` | PCR list to record in `pcr-banks` when the installer configuration has none; read from configuration when unset |
 | `--config` | string | `""` | Platform configuration file |
 | `--fips` | bool | `false` | Parsed but not read ([FIPS mode](../fips/cli.md)) |
 | `--verbose`, `-v` | bool | `false` | Verbose logging |
 | `--debug` | bool | `false` | Debug logging |
-| `--platform-dir` | string | `/var/lib/trusted-platform` | Platform data directory |
-| `--config-dir` | string | `/etc/trusted-platform` | Configuration directory |
-| `--log-dir` | string | `/var/log/trusted-platform` | Log directory |
-| `--ca-dir` | string | `""` | CA data directory; defaults to `<platform-dir>/ca` |
-| `--tpm-path` | string | `/dev/tpmrm0` | TPM device |
-| `--xkms-dir` | string | `/etc/trusted-platform/xkms` | Key-management storage directory |
+| `--platform-dir` | string | `/var/lib/trusted-platform` | Parsed but not read |
+| `--config-dir` | string | `/etc/trusted-platform` | Directory whose `config.yaml` is searched for `seal-pcrs` after `--config` |
+| `--log-dir` | string | `/var/log/trusted-platform` | Parsed but not read |
+| `--ca-dir` | string | `""` | Parsed but not read |
+| `--tpm-path` | string | `/dev/tpmrm0` | Only logged; it does not select the TPM |
+| `--xkms-dir` | string | `/etc/trusted-platform/xkms` | Parsed but not read |
 
 ```bash
-platformctl firstboot
 platformctl firstboot --luks-device /dev/sda2
-platformctl firstboot --luks-device /dev/sda2 --tpm-only
-platformctl firstboot --pcrs 0,1,2,3,7
+platformctl firstboot --luks-device /dev/sda2 --pcrs 7,11
 ```
 
-**There is no default PCR set.** With no `--pcrs` and no `seal-pcrs` in
-configuration the command refuses to run rather than sealing against a guess.
+**There is no default PCR list.** With no `--pcrs` and no `seal-pcrs` in
+configuration the command refuses to run. The list is recorded, not enforced:
+the platform policy decides which PCRs bind the seal
+([architecture](architecture.md#phase-3a--node-first-boot-on-the-node-concurrent-with-the-wait-above)).
 Resolution order is `--pcrs`, then `seal-pcrs` / `tpm.seal-pcrs` /
 `installer.seal-pcrs` in the first configuration file found.
 
@@ -641,11 +653,12 @@ default, NIST SP 800-88: one random pass plus TRIM), 3 (DoD 5220.22-M) or 7
 wipes: it always preserves the container for that boot to destroy
 (`pkg/firstboot/strategy.go`).
 
-**`--tpm-only` removes the password keyslot.** After that the disk unlocks only
-via the TPM. If the PCR policy stops matching — firmware update, bootloader
-change — the recovery key is the only way in.
+**Sealing always removes the install-time passphrase** (keyslot 0), with or
+without `--tpm-only`. After that only the TPM-sealed key and the recovery key
+open the disk, and the recovery key only when the configured strategy kept it.
+If the TPM policy stops matching, the recovery key is the only way in.
 
-**Exit codes carry meaning.** Zero means sealed. Non-zero with a
+**Exit codes carry meaning.** Zero means sealed, or that there was nothing to do. Non-zero with a
 `FIRSTBOOT INCOMPLETE` message means LUKS was unlocked with the plain key but
 sealing did **not** complete: the PCR banks file was not written and the daemon
 will fail at startup. That is why the exit code is non-zero — so the service
@@ -702,7 +715,7 @@ wired, so the attach fails.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--reseal-pcrs` | bool | `true` | Recorded but not read; recovery does not reseal the TPM-PCR key |
-| `--fido2` | bool | **`true`** | Offer FIDO2 unlock; `--fido2=false` leaves the password |
+| `--fido2` | bool | **`true`** | Offer FIDO2 as an unlock method. It is used only when an authenticator is present |
 | `--interactive` | bool | `false` | Interactive recovery menu |
 
 ```bash
@@ -712,18 +725,24 @@ platform-initrd recovery --device /dev/sda2 --interactive
 ```
 
 **`--fallback` defaults to true**, which enables the ordered unlock chain
-TPM-PCR → TPM-Upgrade → FIDO2 (when an authenticator is present) → Password.
+TPM-PCR → TPM-Upgrade → FIDO2 (when an authenticator is present) → Keyfile
+(when the installer container is mounted) → Password.
 Disabling it registers none of them: only the first-boot `Keyfile` strategy
 remains, so an enrolled node cannot unlock at all (`registerDefaultStrategies`
 in `pkg/initrd/initrd.go`).
 
-**`recovery` unlocks with a FIDO2 key or the password**, after the first-boot key
-file `/mnt/installer/luks-key.bin` when that is present. It does not try the TPM
-methods, because it has no seal PCRs of the node to unseal with. The
-`--interactive` menu offers a password unlock, TPM diagnostics, the current PCR
-values, an emergency shell and a reboot; it has no FIDO2 entry. Its password
-entry asks for the passphrase twice and uses the second answer. The log is
+**`recovery` unlocks with a key file, FIDO2 or a passphrase.** It tries the
+first-boot key file `/mnt/installer/luks-key.bin`, then FIDO2 (unless
+`--fido2=false`), then asks for the LUKS passphrase. It does not try the
+TPM-sealed keys, and it works on a node whose TPM is missing or does not open.
+The unlock timeout is 300 seconds. Its log is
 `/var/log/platformd/recovery.log`.
+
+**The `--interactive` menu** replaces that sequence. It offers a passphrase
+unlock, TPM diagnostics, the current PCR values, a reseal entry that always
+refuses (see below), an emergency shell and a reboot. The PCR entry shows no
+saved values to compare with. The TPM entries answer `no TPM available` when
+there is no TPM. The menu ends with an error when its input ends.
 
 **`recovery` never reseals.** The initrd cannot store a new seal, so a fallback
 unlock leaves the TPM-PCR key as it was and the next boot falls back again until

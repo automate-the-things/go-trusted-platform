@@ -1,6 +1,6 @@
 # Platform Tenancy — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -14,6 +14,7 @@
 | `manager.go` | `Manager` — the service; `NewManager(cfg *ManagerConfig)` |
 | `entity.go` | The tenant entity |
 | `state.go` | The five-state lifecycle and its transition map |
+| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today |
 | `access.go` | The access rules every transport shares: `AuthorizeTenantAccess`, `AuthorizeCrossTenant`, `AuthorizeNameLookup` |
 | `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
 | `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
@@ -66,6 +67,11 @@ Three properties that follow, and that callers depend on:
 An invalid transition is `ErrInvalidTransition`; a state value outside the five
 is `ErrInvalidState`.
 
+**A `created` tenant can be neither suspended nor resumed.** Both calls return
+`ErrInvalidTransition`. `CreateTenant` leaves a new tenant `active`, but every
+tenant reads as `created` after a restart (§6), and no manager call moves a
+tenant from `created` to `active`. Such a tenant can still be deleted.
+
 ## 3. Quotas
 
 `ComputeQuota` (`quotas.go`) carries **limits and usage in the same struct**:
@@ -84,8 +90,9 @@ prospective allocation against all five.
 `NetworkQuota` holds bridges, ports and bandwidth in Mbps, and `StorageQuota`
 holds volume capacity in GB and snapshots, in the same way.
 
-**A limit of `0` means no capacity.** The CLI's `usage` table prints it as
-unlimited, but the server admits nothing against it.
+**A limit of `0` means no capacity.** The CLI tables of `tenant show`,
+`tenant quotas get`, `tenant quotas set` and `tenant usage` print it as
+`unlimited`, but the server admits nothing against it.
 
 **A unit mismatch to watch.** The memory field is `MaxMemoryMB` — **megabytes** —
 while the CLI flag is `--max-memory-gb`, which the CLI multiplies by 1024.
@@ -115,10 +122,11 @@ Typed structs, plus two sentinels:
 `ErrNilBarrierStatus` (a value of `ErrNilBarrierStatusType`).
 
 **Typed:** `ErrTenantExists`, `ErrTenantNotFound`, `ErrInvalidRequest`,
-`ErrInvalidState`, `ErrInvalidTransition`, `ErrStorageFailed`,
-`ErrQuotaExceeded`, `ErrResourceLimitReached`, `ErrDEKOperationFailed`,
-`ErrDefaultRolesFailed`, `ErrConfigValidation`, `ErrBarrierOperationFailed`,
-`ErrBarrierNotSupported`, `MessageError`.
+`ErrInvalidState`, `ErrInvalidIsolationClass`, `ErrInvalidTransition`,
+`ErrStorageFailed`, `ErrQuotaExceeded`, `ErrResourceLimitReached`,
+`ErrDEKOperationFailed`, `ErrDefaultRolesFailed`, `ErrConfigValidation`,
+`ErrBarrierOperationFailed`, `ErrBarrierNotSupported`, `MessageError`,
+`WrappedError`.
 
 **Access refusals** (`access.go`): `ErrTenantForbidden`, `ErrTenantSystemOnly`,
 `ErrNameLookupDenied`. The `quota/` package has its own errors.
@@ -135,8 +143,10 @@ unusual; compare it with `errors.Is` like any other sentinel.
 1. **A tenant's IAM record, default roles and DEK are created together.**
    `CreateTenant` registers a rollback for each step, so a failure of the roles
    (`ErrDefaultRolesFailed`) or the DEK (`ErrDEKOperationFailed`) removes the IAM
-   record rather than leaving a partially constructed tenant. A per-tenant
-   barrier that fails to initialise is logged and can be initialised later.
+   record rather than leaving a partially constructed tenant. The rollback runs
+   even when the request was cancelled or timed out, for at most 30 seconds. A
+   per-tenant barrier that fails to initialise is logged and can be initialised
+   later.
 2. **A tenant owns no network resource.** Suspension and resumption are state
    changes only.
 3. **Quota checks precede allocation.** `CheckQuota` exists as its own RPC so a
@@ -149,8 +159,9 @@ unusual; compare it with `errors.Is` like any other sentinel.
    `GetUsage` likewise refuses an unknown tenant.
 4. **DEK rotation makes a new key version.** `RotateTenantDEKWithOptions` returns
    the old and the new version in a `DEKRotationResult`. With `background` set it
-   may start re-encryption of the data sealed under the old version; the DEK
-   status reports the progress.
+   may start re-encryption of the data sealed under the old version. The DEK
+   status then says only that re-encryption is in progress; it carries no
+   counts.
 5. **Suspension is reversible; deletion is not.** See §2.
 6. **DEK bytes never pass through this package.** DEK operations go through
    `TenantDEKClient`, which names a DEK by its path and delegates to the stack's
@@ -169,6 +180,17 @@ SDK's tenant update rewrites the IAM name to the display name, so a by-name
 lookup that falls back to IAM never replaces a cached record: a name the cached
 record does not carry is `ErrTenantNotFound`.
 
+`GetTenant` and `GetTenantByName` return `ErrTenantNotFound` when IAM has no such
+record, and `ErrStorageFailed` when IAM cannot answer.
+
+A read from IAM fills the cache only where it holds no record for the tenant, so
+it never overwrites the state or quotas of a cached one. A tenant whose create
+is still running, or was rolled back, is not cached by a read.
+
+`Sync` stores the tracked usage and removes expired quota reservations. It
+returns `ErrStorageFailed` when the usage could not be stored; the expired
+reservations are removed in that case too.
+
 The `keyspace.go` helpers compose paths only. A caller stores the value under the
 path in the parameter store (`params/`) or the secret store (`secrets/`); the
 first-boot LUKS recovery escrow (`pkg/app/firstboot_handoff.go`) uses them.
@@ -182,6 +204,8 @@ first-boot LUKS recovery escrow (`pkg/app/firstboot_handoff.go`) uses them.
 | Unit | `test/integration/tenant/cli_exec_test.go` | The CLI adapter's flag rendering and JSON parsing, untagged, in `make test` |
 | Integration | `test/integration/tenant/` | Lifecycle, quotas, DEK and barrier operations against a running daemon, on all six transports |
 | Integration | `test/integration/tenant/initial_admin_test.go`, `foreign_tenant_test.go` | The owner invitation's refusals: `platformctl tenant invite-owner` for an unknown tenant or with no `--email`, a request with no email on gRPC, REST, QUIC, MCP and Unix (`TestTenantInviteOwner_MissingEmail_MultiProtocol`), the Unix-socket operator told to sign in (`TestTenantInviteOwner_UnixCallerNotSignedIn`), and a caller of another tenant refused on gRPC, REST, MCP and QUIC (`TestForeignTenant_InviteOwnerRefused`) |
+| Integration | `test/integration/tenant/isolation_test.go` | An update, a suspension or a quota change of one tenant leaves another as it was. One system caller makes every call, so it checks no access refusal; the invitation, user and authorization subtests assert none either |
+| Integration | `test/integration/tenant/foreign_tenant_test.go` | A caller of another tenant refused tenant creation, the tenant list and another tenant's IAM users (`TestForeignTenant_IAM`) |
 
 The transition table and `HasCapacity` are pure functions and are the cheapest
 things in the feature to test exhaustively; do so before touching either.
@@ -206,9 +230,9 @@ with no IAM identity — the Unix-socket operator — with `ErrCallerNotSignedIn
 
 ## 8. Observability
 
-`GetUsage` reports consumption against limits; `GetTenantDEKStatus` reports key
-state; `GetTenantBarrierStatus` reports barrier state. All three are read-only
-and safe to poll.
+`GetUsage` reports consumption, and `GetQuotas` the limits; `GetTenantDEKStatus`
+reports key state; `GetTenantBarrierStatus` reports barrier state. All four are
+read-only and safe to poll.
 
 Unseal keys pass through `--key-hex` / `--key-base64` on the CLI. **They must not
 be logged**, and a shell that records history will record them, so do not type an
@@ -227,9 +251,9 @@ configured in code with `tenant.Config` (`pkg/tenant/config.go`), built from
 | `DefaultStorageQuota` | `StorageQuota` | 2048 GB volumes, 100 snapshots | Storage quota a new tenant gets unless the request carries one |
 | `EnableDEKIsolation` | `bool` | `true` | Create a per-tenant DEK at tenant creation; `NewManager` refuses to start without a DEK client when it is on |
 | `DEKAlgorithm` | `string` | `aes-256-gcm` | Empty means the backend default; otherwise one of `aes-128-gcm`, `aes-192-gcm`, `aes-256-gcm`, `chacha20-poly1305`, `xchacha20-poly1305` |
-| `DEKMaxOperations` | `uint64` | `0` (unlimited) | Operations before rotation is due |
-| `DEKMaxBytes` | `uint64` | `0` (unlimited) | Bytes encrypted before rotation is due |
-| `DEKWarningPercent` | `int32` | `80` | Usage percentage at which DEK status reports a warning |
+| `DEKMaxOperations` | `uint64` | `0` | No effect: the manager does not pass it to the DEK |
+| `DEKMaxBytes` | `uint64` | `0` | No effect: the manager does not pass it to the DEK |
+| `DEKWarningPercent` | `int32` | `80` | No effect beyond the range check below: the DEK status reports no usage warning |
 
 `Config.Validate` rejects negative quota limits with `ErrConfigValidation`. It
 checks the DEK fields — an unsupported `DEKAlgorithm`, a `DEKWarningPercent`
@@ -244,7 +268,8 @@ DEK client, no tenant barrier client, no quota enforcer and no usage tracker:
 
 | Operation | Result on platformd |
 |---|---|
-| Create, read, update, delete, suspend, resume, quotas | Work |
+| Create, read, update, delete, quotas | Work |
+| Suspend, resume | Work until a restart; after it the tenant is `created` and both are refused (§2) |
 | Rotate DEK, DEK status | `ErrInvalidRequest` *"DEK isolation is not enabled"* |
 | Barrier init, barrier unseal | `ErrInvalidRequest` *"tenant barrier client is not configured"* |
 | Barrier seal, barrier status | `ErrBarrierNotSupported` |

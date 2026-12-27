@@ -1,6 +1,6 @@
 # BMC — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for `platformctl bmc` and the BMC REST surface · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operator tasks for `platformctl bmc` and the BMC REST surface · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -29,7 +29,8 @@ defaults and putting them under the platform's control.
 1. **Network reachability.** IPMI is UDP `623`. Redfish and vendor CGI are HTTPS
    `443`. **You will need both**, even for a profile configured as IPMI: virtual
    media has no IPMI equivalent, so the platform quietly opens an HTTPS
-   connection to the same host on 443 for it.
+   connection to the same host on 443 for it. The HTTPS side must speak TLS 1.3;
+   the platform refuses a BMC that offers only older versions.
 2. **A BMC account.** Username and password. Do not put the password on a
    command line; use `--bmc-pass-file` with the file at mode `0600`, or a
    `kms://` reference in configuration.
@@ -176,6 +177,10 @@ set one by hand, clear it by hand.
 
 **Virtual media needs HTTPS to the BMC even on an IPMI profile.** If mounting
 fails while power control works, check that port 443 is reachable, not port 623.
+In standalone mode pass `--bmc-protocol redfish` for the media commands:
+`--bmc-pin` and `--bmc-ca-file` apply to a Redfish connection, so with
+`--bmc-protocol ipmi` the HTTPS side trusts only the system roots and refuses a
+self-signed BMC certificate.
 
 Clean up when you are done:
 
@@ -204,6 +209,9 @@ platformctl bmc console --bmc-host bmc.example.com --bmc-user ADMIN \
     --bmc-pass-file "$XDG_CONFIG_HOME/platform/bmc.pass" --bmc-protocol ipmi \
     --log-file /var/log/sol-node-01.log
 ```
+
+The file is created with mode `0600`, and an existing file is overwritten.
+`Ctrl+C` stops the capture.
 
 Drive a recovery without a human, one line at a time:
 
@@ -420,6 +428,12 @@ you are on hardware without an entry, the symptom is the tell.
 There is no way to skip BMC certificate verification, and that is the design.
 Supply `--bmc-pin` (get it from `bmc cert get` on a terminal) or
 `--bmc-ca-file`. The two are mutually exclusive.
+
+**"... does not speak TLS 1.3; a peer without TLS 1.3 is refused."**
+The BMC's web server offers only older TLS versions. No flag or setting lowers
+the minimum. Update the BMC firmware to a release with TLS 1.3. IPMI power,
+boot-device, sensor and console commands do not use TLS and still work with
+`--bmc-protocol ipmi`.
 
 **"bmc: password file `<path>` has insecure mode `<mode>` (require 0600 or stricter)."**
 `--bmc-pass-file` requires mode `0600` or stricter. `chmod 600` it. The file is
