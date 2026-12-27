@@ -12,7 +12,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 ## Complete
 - **barrier** — data at rest behind one encryption layer with init, unseal and seal — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **bmc** — out-of-band control over IPMI and Redfish with a pinned BMC certificate — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **bootstrap** — a seed with control-plane, gateway and compute templates, the EK policy, EK retrieval through the BMC, and every NBD package behind one build tag — [docs/bootstrap/](docs/bootstrap/) — done
+- **bootstrap** — a seed with control-plane, gateway and compute templates, the EK policy, EK certificates named in `bootstrap.yaml`, and every NBD package behind one build tag — [docs/bootstrap/](docs/bootstrap/) — done
 - **ca** — the stack's CA and ACME, re-exported through the go-quicbaas SDK — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **device** — profiles and enrolled devices, checked against each other — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
