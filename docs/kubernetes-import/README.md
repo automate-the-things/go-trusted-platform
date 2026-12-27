@@ -1,6 +1,6 @@
 # Kubernetes import
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: `platformctl kube import` exists in a build with the `kubernetes` tag. It reads and checks its input, then stops with a `NotShippedError` that names this row; it translates nothing (`pkg/cli/commands/kube`). Without the tag it fails with `ErrNotBuilt`. Plugin `quicbaas.kube` is not in this repository.

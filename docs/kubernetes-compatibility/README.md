@@ -1,6 +1,6 @@
 # Kubernetes compatibility evidence
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: no compatibility job runs and no matrix is published. Plugin `quicbaas.kube` is not in this repository.

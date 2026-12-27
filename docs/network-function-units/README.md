@@ -1,6 +1,6 @@
 # Network function units
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today no code on main attaches a unit to the SDN as a network function, and there is no service chain. The edge gateway's own firewall and NAT services (`pkg/sdn/gateway/services`) are part of gatewayd, not plugin units.

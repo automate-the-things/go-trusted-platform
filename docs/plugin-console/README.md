@@ -1,6 +1,6 @@
 # Plugin console
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today no code on main serves or frames a plugin's front end. The console's sources are in the trusted-platform-console repository; this repository holds the server that can serve the built console (`WebServerV1` in `pkg/webservice`).

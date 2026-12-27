@@ -1,6 +1,6 @@
 # Seed in bootstrap
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today `platformctl bootstrap` exists without support for a signed seed. Its `seed` phase (`Seeder` in `pkg/bootstrap/seeder.go`) uploads role templates and per-node profiles to the control plane, which is not the seed this page means.

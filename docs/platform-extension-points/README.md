@@ -1,9 +1,9 @@
 # Platform extension points
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. Today no code on main registers an extension point or talks to an extension host. `sdk/go/plugin/unit` holds the host-facing listener and state interfaces for a unit (`unit.Host`); nothing in the platform uses it yet.
+Planned, not built. Today no code on main registers an extension point or talks to an extension host. `sdk/go/plugin/unit` holds the host side of a unit (`unit.Host`): it opens only the listen addresses the unit's grant names, and keeps the unit's state in the system tenant's store. Nothing in the platform uses it yet.
 
 ## Scope
 

@@ -1,6 +1,6 @@
 # Confidential node
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: a virtual machine can have a vTPM, which the host quotes (`pkg/attestation/vm`). No code attests an AMD SEV-SNP or Intel TDX guest, and no platform node runs as a confidential VM.

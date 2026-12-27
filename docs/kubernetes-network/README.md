@@ -1,6 +1,6 @@
 # Kubernetes network
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned. Today: no code attaches a Pod sandbox to the SDN, and a running platform gives no tenant a VRF of its own. Two libraries exist, and nothing uses them yet: `pkg/kubenet` reserves a cluster's Pod and service ranges in the tenant's IPAM, under the `kubernetes` build tag, and `pkg/sdn/vrf` assigns a VRF to a tenant.

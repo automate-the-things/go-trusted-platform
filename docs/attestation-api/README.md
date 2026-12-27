@@ -1,6 +1,6 @@
 # Attestation API
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: `platformctl attestation` lists and reads stored device reports and host attestation manifests, and follows device verdicts. There is no auditor bundle and no transparency-log proof.

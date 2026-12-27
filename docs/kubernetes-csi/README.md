@@ -1,6 +1,6 @@
 # Kubernetes CSI facade
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: there is no CSI driver. `pkg/storage/volume` holds the storage class configuration, and `Resolver.Provider` answers `ErrNoProviderFactory` until it is given a provider factory.

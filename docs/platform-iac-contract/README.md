@@ -1,6 +1,6 @@
 # Platform infrastructure-as-code contract
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today the SDK has a client per service (`sdk/go/services`), and no contract test checks that every settable field of a kind can be read back.

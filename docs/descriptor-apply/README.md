@@ -1,6 +1,6 @@
 # Descriptor apply
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: `platformctl` has no `apply` and no `diff` command. The only `apply` is `platformctl sdn policy apply`, which is not part of this row.

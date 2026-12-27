@@ -1,6 +1,6 @@
 # Kubernetes controllers
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Planned, not built. Today: this repository holds no Kubernetes controller. Plugin `quicbaas.kube` is not in this repository.
