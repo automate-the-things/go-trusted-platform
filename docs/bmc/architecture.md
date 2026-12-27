@@ -473,7 +473,7 @@ note because they encode failure modes that are invisible without them:
 
 | Shape | How BMC config is resolved | What is reachable |
 |---|---|---|
-| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except the SOL console, MAC discovery and the in-process calls that [api.md](api.md) §4 and §5 name, such as the UEFI boot-entry clear |
+| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except the SOL console, MAC discovery, the system event log and the in-process calls that [api.md](api.md) §4 and §5 name, such as the UEFI boot-entry clear |
 | **Daemon, node-local identity** | Top-level `bmc:` block in the platformd YAML → `app.BMCConfig` (`*bmc.Config`) | Certificate issuance, deployment and scheduled renewal for *this node's own* BMC |
 | **Standalone (`--bmc-host`)** | Built in-process from CLI flags (`newStandaloneConfig`) | Power, boot device, virtual media, sensors, system info, cert get/replace, users, SOL console, MAC discovery. No audit log, no persistence |
 
