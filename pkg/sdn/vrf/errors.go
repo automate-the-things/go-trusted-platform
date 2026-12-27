@@ -60,6 +60,19 @@ func (e ErrRecord) Error() string {
 	return fmt.Sprintf("vrf: stored record %d: %s", e.ID, e.Reason)
 }
 
+// ErrPageToken is returned when the store's client answers a list with a page
+// token it already returned. Following it would never end, and stopping there
+// would leave records out, whose numbers would then be handed out twice.
+type ErrPageToken struct {
+	// Token is the repeated page token.
+	Token string
+}
+
+// Error implements error.
+func (e ErrPageToken) Error() string {
+	return fmt.Sprintf("vrf: list repeated page token %q", e.Token)
+}
+
 // ErrTenantID is returned when a tenant id is empty.
 type ErrTenantID struct{}
 
