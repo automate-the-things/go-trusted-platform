@@ -194,7 +194,7 @@ type stubAttestationServer struct {
 	platformv1.UnimplementedAttestationServiceServer
 }
 
-// stubDeviceGRPCServer brings POST /devices/{id}/attest under the audit.
+// stubDeviceGRPCServer brings POST /platform/devices/{id}/attest under the audit.
 //
 // Wiring it is the point, not a formality: the route registers only when a
 // DeviceServiceServer is present, so a fixture that left this nil would omit
@@ -581,16 +581,16 @@ var pendingRoutes = map[string]string{
 	// than gated, because implementing the ruled seam is that issue's work,
 	// not #165's.
 	//
-	// The second route, POST /devices/templates/{id:[0-9]+}/create-profile,
+	// The second route, POST /platform/devices/templates/{id:[0-9]+}/create-profile,
 	// was believed not to appear in the walk. It does -- it is in the golden
 	// -- and the audit passed it only because the old probe could not reach
 	// a numeric-pattern route (#420). It is reachable, unauthenticated, and
 	// carries the same ruling as the first.
 	//
-	// The seeder's GET /devices/config is not in this table: it is mounted
+	// The seeder's GET /platform/devices/config is not in this table: it is mounted
 	// only on the provisioning surface, never on the full one (#177).
-	"POST /api/v1/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
-	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
+	"POST /api/v1/platform/devices/templates":                            "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS.",
+	"POST /api/v1/platform/devices/templates/{id:[0-9]+}/create-profile": "#121/#176 — bootstrap seeder; ruled to present admin@system over mTLS. Hidden from the audit until #420 made the probe pattern-aware.",
 
 	// /provisioning was split by principal in slice 3: the session views and
 	// fulfilment took the admin gate, and these stay open because a machine at
@@ -684,7 +684,7 @@ var pendingRoutes = map[string]string{
 // stops the next one hiding behind the same assumption.
 //
 // Slice 3 additionally wired the bootstrap seeder's template and profile
-// services, which brings /devices/{config,templates} under the assertion.
+// services, which brings /platform/devices/{config,templates} under the assertion.
 // Those are ungated by ruling rather than by omission — see pendingRoutes.
 //
 // The guard those routes register behind — `templateService != nil &&
@@ -2215,7 +2215,7 @@ func TestTenantRoutes_CrossTenantOperationsAreSystemOnly(t *testing.T) {
 // attestation route both EXISTS in the finished route table and sits behind
 // the admin gate.
 //
-// The existence half is the one that matters. POST /devices/{id}/attest
+// The existence half is the one that matters. POST /platform/devices/{id}/attest
 // registers only when a DeviceServiceServer is wired, so a fixture that left
 // it nil would produce a route table without the route — and the default-deny
 // walk would then pass by never seeing it. That is precisely the blind spot
@@ -2226,7 +2226,7 @@ func TestTenantRoutes_CrossTenantOperationsAreSystemOnly(t *testing.T) {
 func TestRegisterRoutes_DeviceAttestIsRegisteredAndGated(t *testing.T) {
 	router := newGatedTestRouter(t, &testHandlerRegistry{tokenHandler: &anonymousAuth{}})
 
-	const route = "POST /api/v1/devices/{id}/attest"
+	const route = "POST /api/v1/platform/devices/{id}/attest"
 
 	var found bool
 	for _, r := range testutil.WalkRoutes(t, router) {
