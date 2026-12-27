@@ -207,7 +207,7 @@ positions described above are unchanged. See
 | `0x04` | `StatusInternalError` | 500 | Resolver or key-store failure |
 | `0x06` | `StatusAlreadyExists` | 409 | `ErrZoneAlreadyExists`: create zone of a name that is already a zone, whichever tenant holds it (gRPC `ALREADY_EXISTS`, REST 409 on `POST /api/v1/dns/zones`; the stored zone is unchanged), and `Register` of a taken name |
 | `0x07` | `StatusPermissionDenied` | 403 | Missing `dns:*` scope |
-| `0x09` | `StatusInvalidArgument` | 400 | `ErrRecordTypeNotSupported`, `ErrInvalidResolverAddress`, `ErrInvalidResolverPort` |
+| `0x09` | `StatusInvalidArgument` | 400 | A required field is empty, `ErrRecordTypeNotSupported`, or a record value that is refused (below) |
 | `0x0A` | `StatusUnavailable` | 503 | No DNS backend: the daemon has no `dns:` section |
 
 With no backend, every DNS call answers the not-configured error before it
@@ -228,7 +228,8 @@ zone does not hold (`ErrRecordNotFound`); neither changes the zone. An update
 checks the new record before it removes the old one, so a refused update
 keeps the old record.
 
-`ErrNoResolverServers`, `ErrZoneSubdomainsNoInternalServer` and
+`ErrNoResolverServers`, `ErrInvalidResolverAddress`,
+`ErrInvalidResolverPort`, `ErrZoneSubdomainsNoInternalServer` and
 `ErrZoneSubdomainsNoNetworkZones` are **load-time** errors — the service does not
 start rather than answering requests badly.
 
@@ -460,6 +461,10 @@ POST /api/v1/dns/register
 ```
 
 Returns `{"status": {"success": true, "message": "registration successful"}, "zone": { ... }}`.
+When the name lies directly in the configured internal or public zone, the
+server adds an A or AAAA record to that zone. For any other name it creates a
+new zone, with an SOA record, an NS record, and address records for the zone
+itself, `ns1` and the host. A zone made this way has `internal` set to `true`.
 Which names may be registered is set by the `allow-*registration` keys
 ([configuration.md](configuration.md)).
 
@@ -558,7 +563,7 @@ of type `RECORD_TYPE_TLSA`.
 | `UpdateRecord` | `zone_name`, `old_record`, `new_record` | `status`, `zone` |
 | `ListRecords` | `zone_name`, `type`, `pagination` | `records`, `pagination` |
 | `SignZone` | `zone_name` | `status`, `zone` |
-| `GetDNSSECStatus` | `zone_name` | `status` (`enabled`, `zone_signed`, `keys`, `ds_records`, `algorithm`, `key_size`) |
+| `GetDNSSECStatus` | `zone_name` | `status` (`enabled`, `zone_signed`, `keys`, `ds_records`, and `algorithm` and `key_size`, which the server does not fill) |
 | `Resolve` | `fqdn`, `type` | `records`, `authoritative` |
 | `Register` | `fqdn`, `ip` | `status`, `zone` |
 
@@ -591,8 +596,11 @@ message Record {
 
 `RecordType` runs from `RECORD_TYPE_A` (1) to `RECORD_TYPE_NSEC3PARAM` (16).
 A zone's `RecordSet` carries `soa` and one repeated field per type
-(`a_records`, `aaaa_records`, `tlsa_records`, …), including the DNSSEC types a
-signed zone holds.
+(`a_records`, `aaaa_records`, `tlsa_records`, …). Of the DNSSEC types the
+server fills `dnskey_records`, `ds_records` and `rrsig_records`; it leaves
+`nsec_records`, `nsec3_records` and `nsec3param_records` empty. `ListRecords`
+returns the nine types a `Record` can hold, and no records for the other
+types.
 
 ### Example
 
@@ -701,7 +709,9 @@ register.
 
 - **Daemon-native opcodes** (`0x22`, `0x23`, `0x27`, `0x2A`, `0x2C`) carry the
   flat snake_case fields in the table. `0x22` deletes the record and adds it
-  again with `value`; `ttl` defaults to 3600, and `priority` is not read. In
+  again with `value`, which has the form the
+  [older MCP tools](#older-family) take; `ttl` defaults to 3600, and
+  `priority` is not read. In
   `0x22` and `0x23` `name` is the record's FQDN: `zone` is required, but the
   record is looked up by `name` alone.
 - `0x2A` answers an empty `internal_domain` or `public_domain` when that
@@ -765,7 +775,7 @@ The response carries proto field names; gRPC status codes pass through.
 | `dns_record_get` | `ListRecords`, filtered, every page | `dns:read` | `zone_name`, `type`, `name` |
 | `dns_record_list` | `ListRecords` | `dns:read` | `zone_name` (optional `type`, `pagination`) |
 | `dns_record_update` | `UpdateRecord` | `dns:write` | `zone_name`, `old_record`, `new_record` |
-| `dns_record_delete` | `DeleteRecord` | `dns:delete` | `zone_name`, `name` |
+| `dns_record_delete` | `DeleteRecord` | `dns:delete` | `zone_name`, `name`, `type` (the tool schema does not mark `type` as required, but a call without it is `InvalidArgument`) |
 | `dns_lookup` | `Resolve` | `dns:read` | `fqdn` |
 | `dns_zone_sign` | `SignZone` | `dns:write` | `zone_name` |
 | `dns_zone_dnssec_status` | `GetDNSSECStatus` | `dns:read` | `zone_name` |
@@ -811,8 +821,11 @@ the RDATA in zone-file form (`10 5 5060 sip.example.com.`,
 `0 issue "letsencrypt.org"`, `3 1 1 <hex>`). A value that does not parse is
 `ErrInvalidRecordValue`. `dns_resolve` answers in the same forms
 (`Service.AddRecord`, `pkg/dns/record_kinds.go`).
-`dns_add_record` returns `{"success": true}`; `dns_resolve` returns
-`{"results": [...]}`; `dns_list_zones` returns `{"zones": [...]}`.
+`dns_create_zone`, `dns_delete_zone`, `dns_add_record` and
+`dns_delete_record` return `{"success": true}`; `dns_resolve` returns
+`{"results": [...]}`; `dns_list_zones` returns `{"zones": [...]}`;
+`dns_list_records` returns `{"records": [...]}`; `dns_get_record` returns the
+record.
 
 ```json
 {
