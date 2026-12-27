@@ -213,11 +213,7 @@ topology_start() {
     # Create working directory
     mkdir -p "$work_dir"
 
-    # Generate Docker Compose file if it doesn't exist
-    if [ ! -f "$compose_file" ]; then
-        info "Generating docker-compose file for $preset..."
-        generate_compose_file "$preset" "$compose_file"
-    fi
+    refresh_compose_file "$preset" "$compose_file"
 
     # Start with Docker Compose
     info "Starting containers..."
@@ -333,6 +329,32 @@ topology_logs() {
         info "Capturing logs for node: $node in topology: $name"
         docker-compose -f "$compose_file" -p "${COMPOSE_PROJECT}-${name}" logs "$node"
     fi
+}
+
+# Bring the Docker Compose file of a preset up to date. A file that an earlier
+# start left with another configuration is replaced, and what that start
+# created is removed first: Docker Compose does not move an existing network
+# to another subnet (#3591).
+refresh_compose_file() {
+    local preset="$1"
+    local compose_file="$2"
+    local new_file="${compose_file}.new"
+
+    generate_compose_file "$preset" "$new_file"
+
+    if [ -f "$compose_file" ]; then
+        if [ "$(<"$compose_file")" = "$(<"$new_file")" ]; then
+            rm -f "${new_file:?}"
+            return 0
+        fi
+        warn "The docker-compose file for $preset is out of date, replacing it..."
+        docker-compose -f "$compose_file" -p "${COMPOSE_PROJECT}-${preset}" down --remove-orphans ||
+            warn "Failed to remove the containers and networks of the old file"
+    else
+        info "Generating docker-compose file for $preset..."
+    fi
+
+    mv -f "${new_file:?}" "${compose_file:?}"
 }
 
 # Generate a Docker Compose file for a preset

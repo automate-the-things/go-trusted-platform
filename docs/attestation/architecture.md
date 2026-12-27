@@ -20,14 +20,13 @@ A **three-level chain**:
 
 1. **Host** — measured boot, rooted in the physical TPM and recorded in a host
    manifest.
-2. **VM** — attested against its own virtual TPM, bound to an attested host.
+2. **VM** — attested against its own virtual TPM.
 3. **Container** — measured before it starts, with the measurement held in a
    platform PCR.
 
 Each level means something only when the level below it verified. The manifest
-builder refuses to build without a host attestation (`ErrHostNotAttested`), and
-the VM verifier refuses an endorsement certificate that names a host outside its
-list of allowed hosts (`ErrHostBindingInvalid`).
+builder refuses to build without a host attestation (`ErrHostNotAttested`). A VM
+quote does not yet prove which host the VM runs on (row `vtpm-host-binding`).
 
 Three measurement sources feed the chain: the **TPM event log** (firmware and
 bootloader, the early PCRs), **Linux IMA** (files the kernel opened, PCR 10) and

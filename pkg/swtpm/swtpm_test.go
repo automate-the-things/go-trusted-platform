@@ -195,12 +195,15 @@ func TestInitialize(t *testing.T) {
 			tpmState := fake.setupArgs[slices.Index(fake.setupArgs, "--tpmstate")+1]
 			assert.NotEqual(t, stateDir, tpmState, "swtpm_setup must run in a scratch directory")
 			assert.NoDirExists(t, tpmState, "the scratch directory must be removed")
+			setupLog := fake.setupArgs[slices.Index(fake.setupArgs, "--logfile")+1]
 			assert.Equal(t, []string{
 				"--tpm2",
 				"--tpmstate", tpmState,
 				"--pcr-banks", "sha256,sha384,sha512",
 				"--overwrite",
+				"--logfile", setupLog,
 			}, fake.setupArgs)
+			assert.NoFileExists(t, setupLog, "the setup log must be removed")
 
 			data, err := os.ReadFile(filepath.Join(stateDir, "tpm2-00.permall"))
 			require.NoError(t, err)
@@ -213,7 +216,7 @@ func TestInitialize(t *testing.T) {
 }
 
 // TestInitialize_RelativeStateDirIsAbsolute verifies that a relative state
-// directory (the e2e suite's "test-integration-e2e/server/tpm") reaches
+// directory ("work/server/tpm") reaches
 // swtpm_setup and swtpm as an absolute path, as the system temp directory
 // path did before the setup directory moved beside the state directory.
 func TestInitialize_RelativeStateDirIsAbsolute(t *testing.T) {
@@ -257,6 +260,89 @@ func TestInitializeSetupFails(t *testing.T) {
 	assert.Contains(t, err.Error(), errFakeSetup.Error())
 	assert.Contains(t, err.Error(), "fake setup stderr")
 	assert.False(t, swtpm.IsInitialized())
+}
+
+// TestInitializeSetupFails_ReportsSWTPMLog runs a swtpm_setup that fails like
+// the real one: its stderr says only that swtpm exited, and the reason is in
+// the --logfile it hands to swtpm. The error must carry the reason, and the
+// log must sit in the system temp directory (not beside the state, which a
+// host policy may refuse swtpm) and be removed.
+func TestInitializeSetupFails_ReportsSWTPMLog(t *testing.T) {
+	const reason = "SWTPM_NVRAM_Lock_Dir: Could not open lockfile: Permission denied"
+	binDir := t.TempDir()
+	script := `#!/bin/sh
+while [ $# -gt 0 ]; do
+  [ "$1" = --logfile ] && log="$2"
+  shift
+done
+[ -n "$log" ] && echo "` + reason + `" >> "$log"
+echo "/usr/bin/swtpm exit with status 256: " >&2
+exit 1
+`
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "swtpm_setup"), []byte(script), 0o755))
+	t.Setenv("PATH", binDir)
+
+	for _, debug := range []bool{false, true} {
+		t.Run(map[bool]string{false: "quiet", true: "debug"}[debug], func(t *testing.T) {
+			var setupLog string
+			host := tools{
+				lookPath: (&fakeTools{}).lookPath,
+				runSetup: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+					if i := slices.Index(args, "--logfile"); i >= 0 {
+						setupLog = args[i+1]
+						info, err := os.Stat(setupLog)
+						require.NoError(t, err)
+						assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+					}
+					return runSWTPMSetup(ctx, args, stdout, stderr)
+				},
+			}
+			s, err := newSWTPM(&Config{StateDir: filepath.Join(t.TempDir(), "tpm"), Debug: debug}, logging.DefaultLogger(), host)
+			require.NoError(t, err)
+			watch := watchTempDir(t)
+
+			err = s.Initialize(context.Background())
+
+			require.ErrorIs(t, err, ErrInitFailed)
+			assert.Contains(t, err.Error(), reason)
+			assert.Contains(t, err.Error(), "swtpm exit with status 256")
+			assert.Equal(t, watch, filepath.Dir(setupLog))
+			assertEmptyDir(t, watch)
+		})
+	}
+}
+
+// TestInitialize_WithoutSetupLog verifies that a system temp directory that
+// cannot hold the log does not stop the setup.
+func TestInitialize_WithoutSetupLog(t *testing.T) {
+	fake := &fakeTools{}
+	s := newFakeSWTPM(t, &Config{StateDir: filepath.Join(t.TempDir(), "tpm")}, fake)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+
+	require.NoError(t, s.Initialize(context.Background()))
+
+	assert.NotContains(t, fake.setupArgs, "--logfile")
+	assert.True(t, s.IsInitialized())
+}
+
+// TestInitializeSetupFails_LogUnreadable verifies that a log that is gone
+// when the setup fails is reported beside the setup's own error.
+func TestInitializeSetupFails_LogUnreadable(t *testing.T) {
+	host := tools{
+		lookPath: (&fakeTools{}).lookPath,
+		runSetup: func(_ context.Context, args []string, _, _ io.Writer) error {
+			require.NoError(t, os.Remove(args[slices.Index(args, "--logfile")+1]))
+			return errFakeSetup
+		},
+	}
+	s, err := newSWTPM(&Config{StateDir: filepath.Join(t.TempDir(), "tpm")}, logging.DefaultLogger(), host)
+	require.NoError(t, err)
+
+	err = s.Initialize(context.Background())
+
+	require.ErrorIs(t, err, ErrInitFailed)
+	assert.Contains(t, err.Error(), errFakeSetup.Error())
+	assert.Contains(t, err.Error(), "swtpm log: unreadable")
 }
 
 // TestInitializeWithContext verifies that the caller's context reaches
