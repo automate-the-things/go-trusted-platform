@@ -1188,7 +1188,8 @@ fields under proto names:
 
 ```json
 {"device_id":"42","state":"quarantined","previous_state":"suspended",
- "state_reason":"","reattestation_requested":true}
+ "state_reason":"operator: re-enabled; awaiting re-attestation",
+ "reattestation_requested":true}
 ```
 
 `reattestation_requested` is `false` on Disable, and on Enable when no
@@ -1472,7 +1473,7 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
 | `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
-| `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6) |
+| `FailedPrecondition` | `0x01` `StatusInvalidRequest` | 409 | A refused Disable or Enable (§4.7); no certificate candidate passed (§4.5); a refused attestation challenge (§4.4); no channel to bind a boot proof to (§4.6); `ActivateDevice` for a `revoked` or `suspended` device; assigning a profile to a device whose stored EK certificate gives no binding |
 | `Unauthenticated` | `0x03` `StatusUnauthorized` | 401 | Token missing or invalid; missing or unverified mTLS client certificate |
 | `PermissionDenied` | `0x07` `StatusPermissionDenied` | 403 | Missing `device:*` scope; a challenge issued to another tenant; a refused boot proof |
 | `Unavailable` | `0x0A` `StatusUnavailable` | 503 | A service the operation needs is not wired into the daemon; `ErrTemplateProfileDependency` |
@@ -1490,6 +1491,7 @@ unassigned opcode in the device range. An operation with no scope entry is
 |---|---|---|
 | Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | the device classification below; a nil service is `500`, not `503` |
 | Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | adds `ErrTemplateNameRequired` → 400 and `ErrNoMatchingConfig` → 404 |
+| Webservice attest, challenge, attest-cert, disable and enable routes (`pkg/webservice/v1/device/attestcert_handler.go`) | `writeGRPCStatusError` | the gRPC code of the operation decides, as in the table, but `Unavailable` is `500`, not `503` |
 | Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | the device classification below; a missing service is `503` |
 | Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | the device classification below; a missing service is `503` |
 
@@ -1512,10 +1514,11 @@ a full platform config; a very large config reaches that ceiling.
 
 ## 9. Pagination
 
-`ListDevices` and `ListProfiles` page their results; the total in the reply is
-also how `CountDevices`/`CountProfiles` are satisfied over QUIC.
-Over REST the query parameters are `page` and `page_size` (at most 100) and the
-reply carries `pagination` with `page`, `page_size`, `total`, `total_pages` and
+`ListDevices`, `ListProfiles` and `ListTemplates` page their results; the total
+in the reply is also how `CountDevices`/`CountProfiles` are satisfied over QUIC.
+Over REST the query parameters are `page` (default 1), `page_size` (default 25,
+at most 100 on the webservice routes) and `sort_order` (`desc` for descending
+key order, else ascending). The reply carries `pagination` with `page`, `page_size`, `total`, `total_pages` and
 `has_more`; the SDK renames `total` to `total_items` (§1b). The CLI defaults are
 `--page 1 --page-size 20`; the MCP `profile_list_all` default is `page 1,
 page_size 50`. Always paginate.
