@@ -157,6 +157,33 @@ func (b *EABBinding) RevokeCredential(id, revokerID uint64) error {
 	return nil
 }
 
+// ValidateCredential asks the server whether keyID and its HMAC key form a
+// valid EAB credential. An invalid pair is not an error: the response says
+// Valid false and carries the server's reason in ErrorMessage.
+func (b *EABBinding) ValidateCredential(keyID, hmacKey string) (*platformv1.ValidateEABCredentialResponse, error) {
+	if keyID == "" {
+		return nil, ErrEABKeyIDRequired
+	}
+	if hmacKey == "" {
+		return nil, ErrEABHMACKeyRequired
+	}
+	eab, err := b.eabClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := eab.ValidateCredential(b.conn.ctx, &platformv1.ValidateEABCredentialRequest{
+		KeyId:   keyID,
+		HmacKey: hmacKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetValid() && resp.GetCredential() == nil {
+		return nil, ErrEABValidWithoutCredential
+	}
+	return resp, nil
+}
+
 // CleanupExpiredCredentials deletes the expired credentials of tenantID
 // (every tenant the caller may manage when empty) and returns how many the
 // server deleted.
@@ -275,6 +302,13 @@ func (e *NoQRCodeError) Error() string {
 
 // ErrEABKeyIDRequired is returned when an EAB key ID lookup has no key ID.
 var ErrEABKeyIDRequired = errors.New("platformctl: an EAB key ID is required")
+
+// ErrEABHMACKeyRequired is returned when a validation has no HMAC key.
+var ErrEABHMACKeyRequired = errors.New("platformctl: an EAB HMAC key is required")
+
+// ErrEABValidWithoutCredential is returned when the server says a key is
+// valid but names no credential for it.
+var ErrEABValidWithoutCredential = errors.New("platformctl: the EAB service reported a valid key with no credential")
 
 // NoCredentialForKeyError is returned when the EAB service answers a key ID
 // lookup without a credential.
