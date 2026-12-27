@@ -405,7 +405,7 @@ func (s *RESTServer) SetAppServiceHandlers(servers restapi.AppServiceServers, gu
 //
 // attestSvc is the in-process DeviceService gRPC implementation, which owns
 // the platform's single DeviceQuoteVerifier. Passing it is what makes
-// POST /api/v1/devices/{id}/attest verify a quote; without it the route is
+// POST /api/v1/platform/devices/{id}/attest verify a quote; without it the route is
 // not registered at all. Before #403 the REST package carried its own
 // "verifier" that returned true for any input, so this route reported every
 // device attested.
