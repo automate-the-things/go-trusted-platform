@@ -264,7 +264,6 @@ func TestAppMethodsOverSDKREST_ProductionAdapterForeignApp(t *testing.T) {
 	assert.Zero(t, apps.updates)
 }
 
-
 // storeMissApps answers an absent client ID with the embedded IAM store's
 // own missing-record error, as the pinned embedded QuicBaaS does.
 type storeMissApps struct{ *orderedApps }
