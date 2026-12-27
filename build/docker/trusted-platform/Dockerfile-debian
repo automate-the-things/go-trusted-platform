@@ -5,6 +5,9 @@ ARG BUILD_DIR="/builder"
 
 FROM $BASE_IMAGE
 
+# An ARG before FROM is outside the stage: declare it again to use it in COPY.
+ARG PLATFORMD
+
 LABEL maintainer="Jeremy Hahn <maintainer@example.com>"
 
 ENV DEBIAN_FRONTEND=noninteractive

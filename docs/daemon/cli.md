@@ -166,7 +166,9 @@ quicbaas connection's TLS files `quicbaas_ca_cert`, `quicbaas_client_cert` and
 `remote` also accepts `protocol`, `quicbaas_addr` and `quicbaas_transport`.
 
 **The `context` verbs write back to the file they read** — the `--config` path
-when given, else `~/.platformctl/config.yaml` — see §4.6.
+when given, else `~/.platformctl/config.yaml` — see §4.6. When that file exists
+but cannot be loaded they fail and leave it unchanged; they never use the
+built-in defaults in its place.
 
 ---
 

@@ -10,7 +10,7 @@
 
 | File | Holds |
 |---|---|
-| `config.go` | `ServerConfig` (alias `Config`), `BootEntry`, `DefaultServerConfig`, `DefaultConfig`, `Validate`, `GetServerIP`, the `Default*` constants |
+| `config.go` | `ServerConfig` (alias `Config`), `BootEntry`, `EFISigner`, `DefaultServerConfig`, `DefaultConfig`, `Validate`, `GetServerIP`, `ParseDHCPv4`, `EntriesForArchitecture`, `ClientArchitectures`, the `Default*` constants |
 | `server.go` | `Server`, `NewServer`, `Start`, `Stop`, `Ready`, `WaitForReady`, `IsRunning`, `ServerIP`, `HTTPServer`, `RunWithSignals` |
 | `dhcp_server.go` | `DHCPServer`, `DHCPConfig`, `NewDHCPServer`, `DHCPServerOption`, `WithIPAllocator`, `WithPacketConnFactory`, `SetConnFactory`, `SetAllocator`, `GetAllocator`, `PacketConnFactory`, `DefaultPacketConnFactory`, `DefaultBootFilenameByArch` |
 | `dhcp_rawconn_linux.go` | `ServerRawConn` over `AF_PACKET` (build-tagged Linux) |
@@ -24,6 +24,7 @@
 | `media_status.go` | `MediaOpener`, `MediaOpen`, `MediaStatus` and the `/media/status` handler: which processes have files under `DataDir` open |
 | `media_watch.go` | `mediaWatcher`, the sampler behind `/media/status` |
 | `clock.go` | The time source of the lease tables, replaceable in tests |
+| `hook.go` | Lets the repository's own tests replace the HTTP and TFTP listeners of a `ServerConfig` through `internal/ipxehook` |
 | `testenv.go` | `TestEnv`, `TestEnvConfig`, `DefaultTestEnvConfig`, `NewTestEnv`, `Setup`, `Start`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network` |
 | `errors.go` | Sentinels, structured error types, `MessageError`, `WrappedError`, `SentinelCauseError` (§5) |
 
@@ -216,8 +217,10 @@ directory holding an extracted ISO.**
     `ExternalURL`, then `DHCPServerIP`, then a `BindHost` that names one
     address, then the first non-loopback IPv4 address on `Interface`, then the first non-loopback IPv4 on any up, non-loopback
     interface.
-12. **Route registration order matters.** `/boot/device/` is registered before
-    `/boot/`, so a device script is not swallowed by the boot-entry handler.
+12. **The longest matching route wins.** The routes are on an `http.ServeMux`,
+    so `/boot/device/` takes a device script before the boot-entry handler on
+    `/boot/`, whatever the order of registration. With no `DeviceLookup` wired,
+    `/boot/device/…` falls to the boot-entry handler and is a 404.
 13. **The `/data/` and `/files/` routes are conditional** on `DataDir` and
     `LocalFilesDir` being non-empty. Setting `DataDir: ""` disables the endpoint
     entirely, and a script that names a kernel under `/data/` then chainloads
@@ -282,7 +285,7 @@ from `cmd/pxeboot` flags plus a manifest, `pkg/compute/pxe` and
 | `DHCPGateway` | string | `""` (no router option) |
 | `DHCPDNS` | `[]string` | `nil` (no option 6) |
 | `DHCPLeaseTime` | `time.Duration` | `DefaultLeaseTime` = 1 h |
-| `DHCPPort` | int | `0` → `DefaultDHCPPort` = `67` |
+| `DHCPPort` | int | `DefaultDHCPPort` = `67`; `0` also means 67 |
 | `DHCPServerIP` | string | `""` → auto-detected |
 | `DHCPRespondToAll` | bool | `false` |
 | `DHCPProxyOnly` | bool | `false`; `true` offers boot options without an address, on a segment that already has DHCP |

@@ -1166,16 +1166,20 @@ func (m *Manager) BarrierManager() *barrier.Manager {
 // Sync and cache operations
 // ---------------------------------------------------------------------------
 
-// Sync synchronizes manager state with external systems.
+// Sync synchronizes manager state with external systems. A usage counter
+// that could not be stored is returned as an error, after the remaining steps
+// have run.
 func (m *Manager) Sync(ctx context.Context) error {
 	m.logger.Info("synchronizing manager state")
 
 	// Sync usage tracker
+	var syncErr error
 	if m.usageTracker != nil {
 		if err := m.usageTracker.SyncAll(ctx); err != nil {
 			m.logger.Error("failed to sync usage tracker",
 				slog.Any("error", err),
 			)
+			syncErr = ErrStorageFailed{Operation: "sync usage", Err: err}
 		}
 	}
 
@@ -1187,6 +1191,10 @@ func (m *Manager) Sync(ctx context.Context) error {
 				slog.Int("count", cleaned),
 			)
 		}
+	}
+
+	if syncErr != nil {
+		return syncErr
 	}
 
 	m.logger.Info("manager state synchronized")

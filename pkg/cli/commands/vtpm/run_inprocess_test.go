@@ -67,6 +67,9 @@ type fakeVTPMServer struct {
 	stopStatus *platformv1.Status
 	value      []byte
 	chunks     [][]byte
+	// afterChunks runs once ExportBundle has sent chunks, before the
+	// stream ends.
+	afterChunks func() error
 
 	mu       sync.Mutex
 	requests []proto.Message
@@ -165,6 +168,11 @@ func (s *fakeVTPMServer) ExportBundle(req *platformv1.ExportBundleRequest, strea
 	failure := s.record(req)
 	for _, chunk := range s.chunks {
 		if err := stream.Send(&platformv1.ExportBundleResponse{Data: chunk}); err != nil {
+			return err
+		}
+	}
+	if s.afterChunks != nil {
+		if err := s.afterChunks(); err != nil {
 			return err
 		}
 	}

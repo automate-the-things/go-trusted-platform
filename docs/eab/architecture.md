@@ -1,6 +1,6 @@
 # ACME External Account Binding — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -81,13 +81,14 @@ URL with the pair in query parameters.
 
 1. An operator (or an automation) calls `CreateCredential` with a `profile_id`,
    a `tenant_id`, and optionally `expires_in_seconds` and `hmac_key_length`.
-2. `DefaultService.Generate` reads 32 bytes of `crypto/rand` for the HMAC key and
-   16 for the KeyID, and persists an `EABCredential` through the DAO into
+2. `DefaultService.Generate` reads `crypto/rand` for the HMAC key (32 bytes, or
+   the `hmac_key_length` of the request) and for the KeyID (16 bytes), and persists an `EABCredential` through the DAO into
    QuicBaaS-backed storage.
 3. The response carries the HMAC key `base64url`-encoded in `hmac_key`.
 4. Optionally the operator renders the credential for the device:
    `GetCredentialQRCode` (PNG bytes) or `GetEnrollmentURL` (a URL with `kid`,
-   `hmac` and `profile` query parameters).
+   `hmac` and `profile` query parameters; when the request gives a `path`, only
+   `kid` and `hmac`).
 
 ### Consuming — pre-enrollment
 
