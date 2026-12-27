@@ -25,8 +25,8 @@ The `platformctl iso create` command performs all build steps in sequence:
    keys, FIPS artifacts, web UI), and the live-ISO half rewrites Alpine's
    initramfs and GRUB so the ISO boots straight into the autoinstaller. A disk
    image builder reuses `StageMedia` alone and supplies its own boot chain.
-   Each name in the build config's `installer.extra_packages` must be in the
-   mirror's APKINDEX, either as a package's own name or as a name a package
+   Each extra package the image target names (the Raspberry Pi image names its
+   boot firmware and smart-card packages; an ISO names none) must be in the mirror's APKINDEX, either as a package's own name or as a name a package
    provides (`cmd:<command>`, `so:<library>`, `pc:<module>`), as `apk add`
    accepts; the providing package is carried in the pre-fetched repository.
    A name the index neither has nor provides fails the build, since the node
@@ -115,7 +115,7 @@ Selected flags; [cli.md](cli.md) §3.1 lists them all.
 |------|---------|-------------|
 | `--alpine-version` | 3.22.2 | Alpine Linux version to download |
 | `--mirror` | http://mirror.cs.odu.edu/alpine | Alpine Linux mirror URL |
-| `--arch` | x86_64 | Target architecture, `x86_64` or `aarch64` (GOARCH aliases accepted). Selects the Alpine ISO and apk repository, the minirootfs, and the ELF machine every bundled binary must have — an `x86_64` `platformd` next to an `aarch64` build fails with `BinaryArchMismatchError`. FIPS builds are x86_64 only (the FIPS kernel and OpenSSL provider are container-built for that architecture). |
+| `--arch` | x86_64 | Target architecture, `x86_64` or `aarch64`. Selects the Alpine ISO and apk repository, the minirootfs, and the ELF machine every bundled binary must have — an `x86_64` `platformd` next to an `aarch64` build fails with `BinaryArchMismatchError`. FIPS builds are x86_64 only (the FIPS kernel and OpenSSL provider are container-built for that architecture). |
 | `--platform-type` | server | Platform type: 'server' or 'client' |
 | `--platform-config` | (none) | Path to platformd.yaml template (baked into ISO). When it and `--config-server` are both unset: `$PLATFORM_CONFIG_DIR/templates/single-node/default.yaml`; with `PLATFORM_CONFIG_DIR` unset, the in-tree public template `configs/platform/templates/single-node/default.yaml` |
 | `--overrides` | (none) | Path to override YAML (deep-merged onto `--platform-config` template before baking) |
@@ -201,6 +201,68 @@ is no legacy BIOS path. It is a GPT hybrid (`-isohybrid-gpt-basdat`), so the
 same file boots from USB.
 
 
+### Settings in a configuration file
+
+`iso create` and `iso customize` read a YAML file given with `--config`. The
+keys stand at the top level of the file. A key left out keeps its default, and
+an unknown key is ignored without an error.
+
+```yaml
+platform-config-file: configs/platform/templates/single-node/default.yaml
+pre-fetch: true
+lockdown: true
+apk-mirror: http://192.0.2.10:8080
+```
+
+```bash
+platformctl iso create --config iso-build.yaml
+```
+
+The two commands combine the file with their flags in different ways, so read
+the last column. "File only" means that no flag changes the value once a file
+is given. This also holds for flags of `iso create` that have the same purpose:
+with `--config` it ignores `--pre-fetch`, `--apk-mirror`, `--webui` and
+`--key-backend`, and takes the file's value or the default below.
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `alpine-version` | string | `3.22.2` | Alpine Linux version. `iso create`: `--alpine-version` wins when it is not `3.22.2`. `iso customize`: file only |
+| `alpine-mirror` | string | `https://dl-cdn.alpinelinux.org/alpine` | Alpine mirror the build downloads from. `iso customize`: file only. `iso create` uses `--mirror` and its default instead |
+| `architecture` | string | `x86_64` | Target architecture, `x86_64` or `aarch64`. `iso create`: `--arch` wins when it is not `x86_64`. `iso customize`: file only |
+| `output-iso` | string | (none) | Output ISO file name for `iso create`; `--output` wins. Unset means the generated name |
+| `output-label` | string | `TRUSTED_PLATFORM` | Volume label the ISO's GRUB searches for. `iso customize`: file only, and `iso build --label` must name the same label. `iso create` always uses `TRUSTED_PLATFORM` |
+| `work-dir` | string | `work` | Working directory for `iso create`; `--work-dir` wins when it is not `work`. `iso customize` always uses its `--work-dir` |
+| `platform-config-file` | string | (none) | Platform configuration baked into the ISO. `iso create`: the file wins over `--platform-config` and `--overrides`. `iso customize`: `--platform-config` wins |
+| `platformd-binary` | string | `platformd` beside `platformctl` | `platformd` to put on the ISO. It must exist. `iso create`: file only. `iso customize`: `--platformd-binary` wins |
+| `platformctl-binary` | string | the running `platformctl` | `platformctl` to put on the ISO; `--platformctl-binary` wins |
+| `platformctl-static-binary` | string | (none) | Static `platformctl` to put on the ISO; `--platformctl-static-binary` wins. Unset means none is installed |
+| `webui-path` | string | (none) | Web UI directory or tarball to put on the ISO. File only |
+| `ca-bundle-path` | string | (none) | CA bundle (PEM) to put on the ISO. `iso create`: `--ca-bundle` wins. `iso customize`: file only |
+| `keys-dir` | string | `secure-boot-keys` in the work directory | Secure Boot keys directory; `--keys-dir` wins. It must exist when `generate-keys` is `false` |
+| `generate-keys` | bool | `true` | Generate missing Secure Boot keys. `iso create` always uses `--generate-keys`. `iso customize` never generates keys; there `false` only makes a missing `keys-dir` an error |
+| `key-backend` | string | `file` | Backend `iso create` generates the Secure Boot keys with; same values as `--key-backend`. File only |
+| `secure-boot` | bool | `false` | Secure Boot support. `iso create` always uses `--secure-boot`. `iso customize`: file only |
+| `tpm-auto-unseal` | bool | `false` | TPM auto-unseal. `iso create` always uses `--tpm-unseal`. `iso customize`: file only |
+| `luks-tpm-only` | bool | `false` | LUKS encryption, unlocked without a password fallback. `iso create` always uses `--luks`. `iso customize`: file only |
+| `fips` | bool | `false` | FIPS mode, `x86_64` only. `iso create` always uses `--fips`. `iso customize`: file only |
+| `enable-fido2` | bool | `false` | FIDO2 security key support. `iso create` always uses `--fido2`. `iso customize`: file only |
+| `tpm-auto-upgrade-seal` | bool | `true` | Pass `--tpm-auto-upgrade-seal` to the installer when it runs without a configuration file. File only |
+| `lockdown` | bool | `false` | Turn on kernel lockdown in `confidentiality` mode. File only |
+| `root-fs` | string | `lvm` | Root filesystem layout, `lvm` or `ext4`. File only |
+| `network-served` | bool | `false` | Leave private Secure Boot keys off the media, for media served over a network. The build fails when the media itself would have to carry the signing key. File only |
+| `pre-fetch` | bool | `false` | Put all packages on the ISO for an offline installation. `iso create`: file only, so set `true` to keep what the command does without a file. `iso customize` always uses `--pre-fetch` (default `true`) |
+| `apk-mirror` | string | (none) | Package mirror the node uses at install time when it has no install media. Unset means the public Alpine mirror. File only |
+| `platform-apk-dir` | string | (none) | Directory with the strongSwan packages to put on the ISO. `iso create`: `--platform-apk-dir` wins. `iso customize`: file only. The file must also set `pre-fetch: true`, and `platform-config-file` when it sets `config-server-url` |
+| `config-server-url` | string | (none) | Base URL the node fetches its configuration from. `iso create`: `--config-server` wins. `iso customize`: file only |
+| `bootstrap-strategy` | string | (none) | Trust bootstrap strategy: `dane`, `noise`, `spki` or `auto`. `iso create`: `--bootstrap-strategy` wins when it is not `auto`. `iso customize`: file only |
+| `bootstrap-dns` | string | (none) | DNS server for DANE TLSA lookups. `iso create`: `--bootstrap-dns` wins. `iso customize`: file only |
+| `bootstrap-noise-key` | string | (none) | Noise server public key, hex-encoded. `iso create`: `--bootstrap-noise-key` wins. `iso customize`: file only |
+| `bootstrap-spki-pin` | string | (none) | SHA-256 SPKI pin of the server certificate. `iso create`: `--bootstrap-spki-pin` wins. `iso customize`: file only |
+| `debug` | bool | `false` | Debug output of `iso customize`; `--debug` turns it on too. `iso create` always uses `--debug` |
+
+The `bootstrap-*` keys take effect only together with a config server.
+
+
 ## Installation Profiles
 
 The `platformctl iso profile` verbs run locally ([cli.md](cli.md) §4):
@@ -262,7 +324,7 @@ platformctl iso test all --iso trusted-alpine-1.0.0-x86_64.iso
 | `--secure-boot` | true | Enable UEFI Secure Boot |
 | `--fido2` | false | Enable FIDO2/CanoKey device emulation |
 | `--fido2-mode` | canokey | FIDO2 mode: canokey, u2f-emulated, or u2f-passthru |
-| `--network` | auto | Network mode: user, bridge, or none |
+| `--network` | auto-detected | Network mode: user, bridge, or none |
 | `--timeout` | 0 (none) | Stop QEMU and the software TPM and fail when the guest has not powered off within this duration (per VM run); headless runs set it |
 
 
