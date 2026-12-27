@@ -809,10 +809,9 @@ func TestCoverageFinalCertToQUIC(t *testing.T) {
 
 func TestCoverageFinalEncodePublicKeyPEM(t *testing.T) {
 	t.Parallel()
-	// This function is a placeholder that returns ("", nil)
 	result, err := encodePublicKeyPEM(nil)
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
+	if err == nil {
+		t.Error("expected an error for a key without attributes")
 	}
 	if result != "" {
 		t.Errorf("expected empty string, got %q", result)

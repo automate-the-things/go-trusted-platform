@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -116,11 +117,14 @@ type Monitor struct {
 	socketPath string
 	timeout    time.Duration
 	logger     *logging.Logger
-	monitor    *qmp.SocketMonitor
 	connected  atomic.Bool
 
+	// mu guards monitor and the event fields: Close may run while another
+	// goroutine sends a command or subscribes.
+	mu      sync.Mutex
+	monitor *qmp.SocketMonitor
+
 	// Event handling
-	eventChan    <-chan qmp.Event
 	eventHandler EventHandler
 	eventCancel  context.CancelFunc
 }
@@ -167,8 +171,10 @@ func (m *Monitor) Connect(ctx context.Context) error {
 		return ErrMonitorHandshakeFailed{Cause: err}
 	}
 
+	m.mu.Lock()
 	m.monitor = mon
 	m.connected.Store(true)
+	m.mu.Unlock()
 
 	m.logger.Infof("Connected to QMP socket: %s (QEMU %s)", m.socketPath, mon.Version.String())
 
@@ -181,22 +187,25 @@ func (m *Monitor) Close() error {
 		return nil
 	}
 
+	m.mu.Lock()
+	mon, cancel := m.monitor, m.eventCancel
+	m.monitor, m.eventCancel = nil, nil
+	m.connected.Store(false)
+	m.mu.Unlock()
+
 	// Cancel event listener if running
-	if m.eventCancel != nil {
-		m.eventCancel()
-		m.eventCancel = nil
+	if cancel != nil {
+		cancel()
 	}
 
 	m.logger.Debug("Disconnecting from QMP socket")
 
-	if m.monitor != nil {
-		if err := m.monitor.Disconnect(); err != nil {
+	if mon != nil {
+		if err := mon.Disconnect(); err != nil {
 			m.logger.Warnf("Error disconnecting from QMP: %v", err)
 		}
-		m.monitor = nil
 	}
 
-	m.connected.Store(false)
 	m.logger.Info("Disconnected from QMP socket")
 
 	return nil
@@ -205,6 +214,17 @@ func (m *Monitor) Close() error {
 // IsConnected returns true if the monitor is currently connected.
 func (m *Monitor) IsConnected() bool {
 	return m.connected.Load()
+}
+
+// current returns the connected socket monitor, or ErrMonitorNotConnected once
+// Close has taken it.
+func (m *Monitor) current() (*qmp.SocketMonitor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.monitor == nil {
+		return nil, ErrMonitorNotConnected{}
+	}
+	return m.monitor, nil
 }
 
 // Status returns the current VM status.
@@ -312,20 +332,22 @@ func (m *Monitor) BlockDevices(ctx context.Context) ([]BlockDevice, error) {
 
 // Version returns the QEMU version information.
 func (m *Monitor) Version() (*qmp.Version, error) {
-	if !m.connected.Load() {
-		return nil, ErrMonitorNotConnected{}
+	mon, err := m.current()
+	if err != nil {
+		return nil, err
 	}
 
-	return m.monitor.Version, nil
+	return mon.Version, nil
 }
 
 // Capabilities returns the QMP capabilities reported by QEMU.
 func (m *Monitor) Capabilities() ([]string, error) {
-	if !m.connected.Load() {
-		return nil, ErrMonitorNotConnected{}
+	mon, err := m.current()
+	if err != nil {
+		return nil, err
 	}
 
-	return m.monitor.Capabilities, nil
+	return mon.Capabilities, nil
 }
 
 // QueryCommands returns a list of all QMP commands supported by this QEMU instance.
@@ -372,9 +394,14 @@ func (m *Monitor) SubscribeEvents(ctx context.Context, handler EventHandler) err
 
 	m.logger.Debug("Subscribing to QMP events")
 
+	mon, err := m.current()
+	if err != nil {
+		return err
+	}
+
 	// Get event channel from monitor
 	eventCtx, cancel := context.WithCancel(ctx)
-	events, err := m.monitor.Events(eventCtx)
+	events, err := mon.Events(eventCtx)
 	if err != nil {
 		cancel()
 		if err == qmp.ErrEventsNotSupported {
@@ -383,18 +410,27 @@ func (m *Monitor) SubscribeEvents(ctx context.Context, handler EventHandler) err
 		return ErrMonitorCommandFailed{Command: "subscribe-events", Cause: err}
 	}
 
-	m.eventChan = events
+	m.mu.Lock()
+	if m.monitor != mon {
+		// Close ran meanwhile and did not see this subscription.
+		m.mu.Unlock()
+		cancel()
+		return ErrMonitorNotConnected{}
+	}
 	m.eventHandler = handler
 	m.eventCancel = cancel
+	m.mu.Unlock()
 
 	// Start event listener goroutine
-	go m.listenEvents(eventCtx)
+	go m.listenEvents(eventCtx, events)
 
 	return nil
 }
 
 // UnsubscribeEvents stops the event subscription.
 func (m *Monitor) UnsubscribeEvents() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.eventCancel != nil {
 		m.eventCancel()
 		m.eventCancel = nil
@@ -420,7 +456,12 @@ func (m *Monitor) runCommand(cmd qmp.Command) ([]byte, error) {
 		return nil, ErrMonitorCommandFailed{Command: cmd.Execute, Cause: err}
 	}
 
-	resp, err := m.monitor.Run(rawCmd)
+	mon, err := m.current()
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := mon.Run(rawCmd)
 	if err != nil {
 		return nil, ErrMonitorCommandFailed{Command: cmd.Execute, Cause: err}
 	}
@@ -429,19 +470,22 @@ func (m *Monitor) runCommand(cmd qmp.Command) ([]byte, error) {
 }
 
 // listenEvents runs in a goroutine to dispatch events to the handler.
-func (m *Monitor) listenEvents(ctx context.Context) {
+func (m *Monitor) listenEvents(ctx context.Context, events <-chan qmp.Event) {
 	for {
 		select {
 		case <-ctx.Done():
 			m.logger.Debug("Event listener stopped")
 			return
-		case event, ok := <-m.eventChan:
+		case event, ok := <-events:
 			if !ok {
 				m.logger.Debug("Event channel closed")
 				return
 			}
-			if m.eventHandler != nil {
-				m.eventHandler(event)
+			m.mu.Lock()
+			handler := m.eventHandler
+			m.mu.Unlock()
+			if handler != nil {
+				handler(event)
 			}
 		}
 	}

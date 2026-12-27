@@ -236,7 +236,6 @@ refuses a backbone-issued session:
 | Session creation — `jwt.RestHandler.CreateSession` | The roles come from the same IAM read as a refresh, and `401 ErrInvalidToken` answers when it fails. The platform user is still found by email, and a user outside the session's tenant is refused. Tests: `TestCreateSession_ResolvesABackboneSession`, `TestCreateSession_BackboneSessionFailsClosedOnIAM`, `TestCreateSession_BackboneSessionRefusesAnotherTenantsUser` |
 | `POST /api/v1/invitations` — `rest/invitation` `resolveUserID` | Resolves no inviter (0) when the body names none; `InvitationService.Create` refuses it (`ErrInvalidInvitation`, "inviter ID is required") rather than recording an invitation from nobody. The tenant is the session's, which is the workspace |
 | Tenant middleware — `middleware/tenant` `ExtractTenantContext` | `401 ErrMissingUserClaim`. Only tests construct it (`NewMiddleware`) |
-| Legacy invitation handler — `webservice/v1/invitation` | `401` "missing user context". Only tests import the package |
 | `InvitationService.Accept`, MCP `platform_invitation_accept` | Not session-derived: the redeemer's platform user id comes from registration (`RegisterInvitedUser`) or the tool's `user_id` argument, and 0 is refused |
 
 No renewal credential reaches the client. The backbone mints one alongside its

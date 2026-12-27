@@ -27,9 +27,12 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	daemonpkg "github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app/backends"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
 
@@ -65,15 +68,72 @@ func GetServiceEndpoints() *ServiceEndpoints {
 	}
 }
 
-// isHardwareRefusal reports whether err is one of the LUKS backend's typed
-// refusals of a FIDO2 or TPM enrolment on a host without the hardware. No
-// other error is accepted from those enrolments.
-func isHardwareRefusal(err error) bool {
-	return surface.IsDeclaredRefusal(err,
+// EnvLUKSFIDO2CredentialID names a credential, in hex, that the host's
+// authenticator issued for platformd's relying party. A host with an
+// authenticator must set it: no other credential can be enrolled.
+const EnvLUKSFIDO2CredentialID = "PLATFORM_LUKS_FIDO2_CREDENTIAL_ID"
+
+// unissuedFIDO2CredentialID is well-formed and was issued by no
+// authenticator, so only a host without the hardware can answer it properly.
+const unissuedFIDO2CredentialID = "6d756c746970726f746f636f6c2d63726564"
+
+// fido2Credential returns the credential to enrol and whether the host's
+// authenticator issued it.
+func fido2Credential() (id string, issued bool) {
+	if id := os.Getenv(EnvLUKSFIDO2CredentialID); id != "" {
+		return id, true
+	}
+	return unissuedFIDO2CredentialID, false
+}
+
+// checkFIDO2Enrolment judges the answer to a FIDO2 enrolment. An issued
+// credential must be enrolled, and an unissued one must be refused for
+// missing hardware. Any other answer is returned as an error.
+func checkFIDO2Enrolment(issued bool, err error) error {
+	switch {
+	case issued && err != nil:
+		return fmt.Errorf("enrol the credential of %s: %w", EnvLUKSFIDO2CredentialID, err)
+	case issued, isFIDO2HardwareRefusal(err):
+		return nil
+	case err == nil:
+		return errors.New("a credential no authenticator issued was enrolled")
+	default:
+		return fmt.Errorf("not a refusal for missing hardware; with an authenticator present set %s to a credential it issued: %w",
+			EnvLUKSFIDO2CredentialID, err)
+	}
+}
+
+// isFIDO2HardwareRefusal reports whether err is the typed refusal of a FIDO2
+// enrolment on a host without an authenticator.
+func isFIDO2HardwareRefusal(err error) bool {
+	return isUnavailable(err) && surface.IsDeclaredRefusal(err,
 		backends.ErrLUKSFIDO2NotWired,
+		backends.ErrLUKSHardwareUnavailable,
+	)
+}
+
+// isTPMHardwareRefusal reports whether err is the typed refusal of a TPM
+// enrolment on a host without a TPM.
+func isTPMHardwareRefusal(err error) bool {
+	return isUnavailable(err) && surface.IsDeclaredRefusal(err,
 		backends.ErrLUKSTPMNotWired,
 		backends.ErrLUKSHardwareUnavailable,
 	)
+}
+
+// isUnavailable reports whether err carries its transport's "unavailable"
+// status: the QUIC status byte, the gRPC status platformctl prints, or the
+// gRPC status the SDK gives a gRPC, REST or MCP answer.
+func isUnavailable(err error) bool {
+	var quicErr quicStatusError
+	if errors.As(err, &quicErr) {
+		return quicErr.Status == quicwire.StatusUnavailable
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return strings.Contains(err.Error(), "code = "+codes.Unavailable.String()+" desc = ")
+	}
+	return status.Code(err) == codes.Unavailable
 }
 
 // isPINRefusal reports whether err is the daemon's refusal of a PIN-required
@@ -146,6 +206,16 @@ func attachLoop(ctx context.Context, backing string) (string, error) {
 	return "", lastErr
 }
 
+// luksFormatArgs returns the cryptsetup arguments that format device as LUKS2.
+// Slot 0 gets PBKDF2 with SHA-256, which a daemon in FIPS mode rotates as well
+// as any other. --batch-mode and --force-password skip the interactive
+// confirmation and warnings.
+func luksFormatArgs(device string) []string {
+	return []string{"luksFormat", "--batch-mode", "--force-password",
+		"--pbkdf", "pbkdf2", "--hash", "sha256", "--iter-time", "100",
+		"--type", "luks2", device}
+}
+
 // NewLoopDevice creates a 32 MiB sparse file (a LUKS2 header reserves the
 // first 16 MiB), attaches it to a loop device,
 // and formats it as LUKS2 via "cryptsetup luksFormat". Returns the device
@@ -183,11 +253,8 @@ func NewLoopDevice(ctx context.Context) (*LoopDevice, error) {
 	}
 	passphrase := fmt.Sprintf("%x", passBytes)
 
-	// cryptsetup luksFormat expects the passphrase on stdin. Use --batch-mode
-	// + --force-password to skip the interactive confirmation + warnings.
-	format := exec.CommandContext(ctx, "cryptsetup", "luksFormat", "--batch-mode",
-		"--force-password", "--pbkdf", "argon2id", "--iter-time", "100",
-		"--type", "luks2", device)
+	// cryptsetup luksFormat expects the passphrase on stdin.
+	format := exec.CommandContext(ctx, "cryptsetup", luksFormatArgs(device)...)
 	format.Stdin = strings.NewReader(passphrase)
 	var ferr bytes.Buffer
 	format.Stderr = &ferr
@@ -215,6 +282,18 @@ func (d *LoopDevice) TestPassphrase(ctx context.Context, slot int32, passphrase 
 		return fmt.Errorf("cryptsetup open --test-passphrase slot %d: %w: %s", slot, err, out)
 	}
 	return nil
+}
+
+// cryptsetupBadPassphrase is cryptsetup's exit status for a passphrase that
+// opens no keyslot.
+const cryptsetupBadPassphrase = 2
+
+// isBadPassphrase reports whether err is cryptsetup's answer that the
+// passphrase is wrong. A command that did not start, was killed or failed for
+// another reason gives no such answer.
+func isBadPassphrase(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == cryptsetupBadPassphrase
 }
 
 // Cleanup detaches the loop device and removes the backing file. Safe to

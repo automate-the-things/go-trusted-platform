@@ -234,8 +234,8 @@ receives it (`CompilePosturePolicy`).
 ### What is persisted
 
 The modules of `pkg/policy/store`, in the platform store. Everything else is
-in the binary, on disk or in memory: the engine's data store is `inmem.New()`
-and its statistics are in-process atomics.
+in the binary, on disk or in memory: each evaluation has an `inmem.New()` data
+store of its own, and the engine's statistics are in-process atomics.
 
 ---
 
@@ -267,11 +267,11 @@ and its statistics are in-process atomics.
    still returns the `allow` decision. Absence of violations does not mean
    absence of a problem.
 
-6. **`EvaluateWithData` writes caller-supplied data into the shared store.**
-   Each key becomes a storage path (`/key`), added or replaced in a transaction
-   on the engine's single `inmem` store. Use `Evaluate` unless you need
-   external data and it is the same for every evaluation. No component calls
-   `EvaluateWithData`.
+6. **`EvaluateWithData` binds the caller's data to that evaluation.** Each key
+   becomes a storage path (`/key`) in an `inmem` store made for the call and
+   dropped with it. A concurrent or later evaluation never reads it, so a caller
+   passes its data on every call. Apart from `Evaluate`, which passes no data, no
+   component calls `EvaluateWithData`.
 
 7. **The engine is not an access decision point.** It decides whether evidence is
    acceptable: a proxied request's zone, attestation and method, a VPN client's
