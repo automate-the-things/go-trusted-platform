@@ -312,21 +312,31 @@ func (h *IAMHandlers) consistentTenant(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// handleAppError writes an application verb's failure. A miss is decided by
-// its type alone: ErrAppNotFound and ErrTenantNotFound (or an explicit
-// NotFound code, see explicitNotFound) are 404, and any other
-// failure whose text merely says "not found" (a backend's own diagnostic) is a
-// server fault, 500, never a 404 read from its words (#3336). Every other
-// failure is mapped as handleError maps it.
+// handleAppError writes an application verb's failure. An explicit code (a
+// gRPC status or an SDK error, see explicitNotFound) decides first: NotFound
+// is 404 and any other code is mapped as handleError maps it, whatever it
+// wraps. Without one, a miss is decided by its type alone: ErrAppNotFound
+// and ErrTenantNotFound are 404, and any other failure whose text merely
+// says "not found" (a backend's own diagnostic) is a server fault, 500,
+// never a 404 read from its words (#3336). Every 404 carries a fixed body
+// built from the request, never the backend error's text.
 func (h *IAMHandlers) handleAppError(w http.ResponseWriter, r *http.Request, err error) {
-	if isAppOrTenantMiss(err) {
-		h.respWriter.Error404(w, r, err)
+	// An explicit code decides first: NotFound is a miss, and any other
+	// code (Unavailable, Unknown) is mapped as it is, whatever it wraps.
+	if notFound, explicit := explicitNotFound(err); explicit {
+		if notFound {
+			h.respWriter.Error404(w, r, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
+			return
+		}
+		h.mapError(w, r, err, false)
 		return
 	}
-	// An IAM client that answers its own explicit NotFound code (a gRPC
-	// status or an SDK error) is a miss by that code, never by its text.
-	if notFound, explicit := explicitNotFound(err); explicit && notFound {
-		h.respWriter.Error404(w, r, err)
+	if isTenantMiss(err) {
+		h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
+		return
+	}
+	if isAppOrTenantMiss(err) {
+		h.respWriter.Error404(w, r, ErrAppNotFound{TenantID: h.getTenantID(r), AppID: h.getAppID(r)})
 		return
 	}
 	h.mapError(w, r, err, false)
@@ -346,25 +356,39 @@ func isAppOrTenantMiss(err error) bool {
 		(errors.As(err, &tenantMissPtr) && tenantMissPtr != nil)
 }
 
-// handleListAppsError maps a list failure: a list takes no application, so
-// its only miss is the tenant (ErrTenantNotFound by value or pointer, or an
-// explicit NotFound code). An ErrAppNotFound in either form is a server
-// fault, never a 404.
+// isTenantMiss reports whether err carries a tenant miss, by value
+// (ErrTenantNotFound) or by pointer, wrapped or not.
+func isTenantMiss(err error) bool {
+	var tenantMiss ErrTenantNotFound
+	var tenantMissPtr *ErrTenantNotFound
+	return errors.As(err, &tenantMiss) || (errors.As(err, &tenantMissPtr) && tenantMissPtr != nil)
+}
+
+// handleListAppsError maps a list failure: an explicit code decides first
+// (NotFound is the unknown tenant, any other code is mapped as it is). A
+// list takes no application, so its only miss is the tenant
+// (ErrTenantNotFound by value or pointer); an ErrAppNotFound in either form
+// is a server fault, never a 404. A 404 carries a fixed body built from the
+// request, never the backend error's text.
 func (h *IAMHandlers) handleListAppsError(w http.ResponseWriter, r *http.Request, err error) {
+	// An explicit code decides first: NotFound is the unknown tenant, and
+	// any other code is mapped as it is, whatever it wraps.
+	if notFound, explicit := explicitNotFound(err); explicit {
+		if notFound {
+			h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
+			return
+		}
+		h.mapError(w, r, err, false)
+		return
+	}
 	var appMiss ErrAppNotFound
 	var appMissPtr *ErrAppNotFound
 	if errors.As(err, &appMiss) || (errors.As(err, &appMissPtr) && appMissPtr != nil) {
 		h.respWriter.Error500(w, r, err)
 		return
 	}
-	var tenantMiss ErrTenantNotFound
-	var tenantMissPtr *ErrTenantNotFound
-	if errors.As(err, &tenantMiss) || (errors.As(err, &tenantMissPtr) && tenantMissPtr != nil) {
-		h.respWriter.Error404(w, r, err)
-		return
-	}
-	if notFound, explicit := explicitNotFound(err); explicit && notFound {
-		h.respWriter.Error404(w, r, err)
+	if isTenantMiss(err) {
+		h.respWriter.Error404(w, r, ErrTenantNotFound{TenantID: h.getTenantID(r)})
 		return
 	}
 	h.mapError(w, r, err, false)

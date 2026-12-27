@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -876,7 +875,7 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 	if err != nil {
 		// A confirmed miss answers the same error as another tenant's app:
 		// the store's own diagnostic would tell the two apart (#3404).
-		if isAppMiss(err) {
+		if a.isAppMiss(ctx, tenantID, clientID, err) {
 			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
 		}
 		return nil, err
@@ -887,18 +886,37 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 	return app, nil
 }
 
-// isAppMiss reports whether err is the backend's confirmed answer that no
-// application has the client ID: the SDK's own not-found error first, then
-// a gRPC NotFound, then the embedded store's typed missing-record error,
-// read only when the error carries no explicit code. No error text decides:
-// an untyped error whose message is the store's is another failure, so a
-// caller can never tell an application's existence from a message. Any
-// other failure is passed through as it is.
-func isAppMiss(err error) bool {
+// isAppMiss reports whether err is the backend's confirmed answer that the
+// tenant holds no application with clientID. An explicit code decides first:
+// the SDK's own error, then a gRPC status, so NotFound is a miss and any
+// other code (Unavailable, Unknown) is none, whatever it wraps. With no
+// explicit code, only the embedded store's typed missing-record error
+// (isStoreRecordMiss) may be a miss, and only once confirmed: the pinned
+// SDK answers a missing shard under the same type and code, and nothing it
+// exposes tells the two apart. The tenant's applications are listed, and
+// the miss is confirmed only when that list succeeds and holds no
+// application with clientID; a failed or contradicting list leaves err a
+// server fault. No error text decides: an untyped error whose message is
+// the store's is another failure, so a caller can never tell an
+// application's existence from a message. Any other failure is passed
+// through as it is.
+func (a *QuicBaaSIAMAdapter) isAppMiss(ctx context.Context, tenantID, clientID string, err error) bool {
 	if notFound, ok := explicitNotFound(err); ok {
 		return notFound
 	}
-	return isStoreRecordMiss(err)
+	if !isStoreRecordMiss(err) {
+		return false
+	}
+	resp, listErr := a.client.App().List(ctx, tenantID)
+	if listErr != nil || resp == nil {
+		return false
+	}
+	for i := range resp.Applications {
+		if resp.Applications[i].ClientID == clientID {
+			return false
+		}
+	}
+	return true
 }
 
 // explicitNotFound reads the explicit code err carries, the SDK's own
@@ -920,28 +938,17 @@ func explicitNotFound(err error) (notFound, ok bool) {
 }
 
 // isStoreRecordMiss reports whether err carries the embedded IAM store's
-// typed answer for an absent record (e.g. the read of a deleted
-// application): the pinned SDK's *DatabaseError with code ErrNotFound, as
-// pkg/storage/quicbaas reads an entity miss. The embedded backend answers it
-// as a bare store error, never inside an SDK error. Only the type and its
-// code decide, never any "not_found" in a message; a shard miss under the
-// same code is no record miss.
+// typed not-found answer: the pinned SDK's *DatabaseError with code
+// ErrNotFound, as pkg/storage/quicbaas reads an entity miss. The embedded
+// backend answers it as a bare store error, never inside an SDK error. Only
+// the type and its code decide, never any "not_found" in a message. The
+// pinned store answers both an absent record and a missing shard this way,
+// so it is a candidate miss only: isAppMiss confirms it before any caller
+// reads it as an absent application.
 func isStoreRecordMiss(err error) bool {
 	var dbErr *quicbaassdk.DatabaseError
-	if !errors.As(err, &dbErr) || dbErr.Code != quicbaassdk.ErrNotFound {
-		return false
-	}
-	// The embedded store answers an absent record with no cause (its text
-	// is "iam.kv.get: not_found") or with a plain message cause. The pinned
-	// store answers a missing shard under the same ErrNotFound code with a
-	// typed cause: any typed cause is a store fault, never an absent record,
-	// read by the cause's type and never its text.
-	return dbErr.Err == nil || reflect.TypeOf(dbErr.Err) == plainErrorType
+	return errors.As(err, &dbErr) && dbErr.Code == quicbaassdk.ErrNotFound
 }
-
-// plainErrorType is the type of a message-only error (errors.New), the
-// cause the store's own not-found constructors carry.
-var plainErrorType = reflect.TypeOf(errors.New(""))
 
 // errAppListRecordMissing replaces the embedded store's missing-record
 // diagnostic on a list: a record the tenant's index names is gone, which is
@@ -1010,7 +1017,7 @@ func (a *QuicBaaSIAMAdapter) UpdateApp(ctx context.Context, tenantID, clientID s
 	if err != nil {
 		// An application deleted after the check above answers the same
 		// miss as one that was never there.
-		if isAppMiss(err) {
+		if a.isAppMiss(ctx, tenantID, clientID, err) {
 			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
 		}
 		a.noteUnsupported(opUpdateApp, err)
@@ -1026,7 +1033,7 @@ func (a *QuicBaaSIAMAdapter) DeleteApp(ctx context.Context, tenantID, clientID s
 	if err := a.client.App().Delete(ctx, tenantID, clientID); err != nil {
 		// An application deleted after the check above answers the same
 		// miss as one that was never there.
-		if isAppMiss(err) {
+		if a.isAppMiss(ctx, tenantID, clientID, err) {
 			return ErrAppNotFound{TenantID: tenantID, AppID: clientID}
 		}
 		return err
@@ -1045,7 +1052,7 @@ func (a *QuicBaaSIAMAdapter) RotateAppSecret(ctx context.Context, tenantID, clie
 	if err != nil {
 		// An application deleted after the read above answers the same
 		// miss as one that was never there.
-		if isAppMiss(err) {
+		if a.isAppMiss(ctx, tenantID, clientID, err) {
 			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
 		}
 		a.noteUnsupported(opRotateAppSecret, err)

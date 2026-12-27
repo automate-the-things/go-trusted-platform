@@ -2035,6 +2035,99 @@ func TestGetApp_Success(t *testing.T) {
 	assert.Equal(t, http.StatusOK, writer.lastStatus)
 }
 
+// getAppAnswering runs the GetApp handler for tenant-1's client-abc over an
+// IAM client that answers err, and returns the writer and the reply body.
+func getAppAnswering(t *testing.T, err error) (*mockHttpWriter, string) {
+	t.Helper()
+	iamClient := &mockIAMClient{
+		getAppFn: func(context.Context, string, string) (*iamsdk.Application, error) { return nil, err },
+	}
+	handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+	req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps/client-abc", nil, map[string]string{"tenant": "tenant-1", "id": "client-abc"})
+	rec := httptest.NewRecorder()
+	handlers.GetApp(rec, req)
+	return writer, rec.Body.String()
+}
+
+// TestHandleAppError_ExplicitCodeDecidesFirst proves an explicit
+// non-NotFound code (a gRPC status or an SDK error) decides over an
+// application or tenant miss it wraps: it answers the status mapError gives
+// that code, never a 404 (#3336).
+func TestHandleAppError_ExplicitCodeDecidesFirst(t *testing.T) {
+	t.Parallel()
+	bare, _ := getAppAnswering(t, status.Error(codes.Unavailable, "down"))
+	require.NotEqual(t, http.StatusNotFound, bare.lastStatus)
+	appMiss := ErrAppNotFound{TenantID: "tenant-1", AppID: "client-abc"}
+	tenantMiss := ErrTenantNotFound{TenantID: "tenant-1"}
+	for name, err := range map[string]error{
+		"grpc unavailable wrapping an app miss":    fmt.Errorf("lookup: %w: %w", status.Error(codes.Unavailable, "down"), appMiss),
+		"grpc unavailable wrapping a tenant miss":  fmt.Errorf("lookup: %w: %w", status.Error(codes.Unavailable, "down"), tenantMiss),
+		"sdk unavailable wrapping an app miss":     sdkerrors.Wrap(appMiss, sdkerrors.CodeUnavailable, "iam.app.get", "down"),
+		"sdk unavailable wrapping an app miss ptr": sdkerrors.Wrap(&appMiss, sdkerrors.CodeUnavailable, "iam.app.get", "down"),
+	} {
+		writer, _ := getAppAnswering(t, err)
+		assert.Equal(t, bare.lastStatus, writer.lastStatus, name)
+	}
+}
+
+// TestHandleAppError_NotFoundBodyIsFixed proves every 404 an application
+// handler writes carries a fixed body built from the request: a backend
+// NotFound, or a miss whose own text names other IDs, never puts the
+// backend's diagnostic in the reply (#3336).
+func TestHandleAppError_NotFoundBodyIsFixed(t *testing.T) {
+	t.Parallel()
+	const leak = "backend-diagnostic-7f3a"
+	for name, err := range map[string]error{
+		"grpc not found":        status.Error(codes.NotFound, leak),
+		"sdk not found":         sdkerrors.NewNotFound("iam.app.get", leak),
+		"wrapped sdk not found": fmt.Errorf("%s: %w", leak, sdkerrors.NewNotFound("iam.app.get", leak)),
+		"wrapped app miss":      fmt.Errorf("%s: %w", leak, ErrAppNotFound{TenantID: leak, AppID: leak}),
+		"wrapped app miss ptr":  errors.Join(errors.New(leak), &ErrAppNotFound{TenantID: leak, AppID: leak}),
+		"wrapped tenant miss":   fmt.Errorf("%s: %w", leak, ErrTenantNotFound{TenantID: leak}),
+	} {
+		writer, body := getAppAnswering(t, err)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, name)
+		assert.NotContains(t, body, leak, name)
+		assert.NotContains(t, writer.lastError.Error(), leak, name)
+		if name == "wrapped tenant miss" {
+			assert.Equal(t, ErrTenantNotFound{TenantID: "tenant-1"}, writer.lastError, name)
+		} else {
+			assert.Equal(t, ErrAppNotFound{TenantID: "tenant-1", AppID: "client-abc"}, writer.lastError, name)
+		}
+	}
+}
+
+// TestHandleListAppsError_ExplicitCodeAndFixedBody proves a list's explicit
+// non-NotFound code decides over a tenant miss it wraps, and its 404 carries
+// the request's tenant, never the backend's text (#3336).
+func TestHandleListAppsError_ExplicitCodeAndFixedBody(t *testing.T) {
+	t.Parallel()
+	const leak = "backend-diagnostic-7f3a"
+	list := func(err error) (*mockHttpWriter, string) {
+		iamClient := &mockIAMClient{
+			listAppsFn: func(context.Context, string, int32, int32) (*ListAppsResponse, error) { return nil, err },
+		}
+		handlers, writer := newTestHandlers(iamClient, &mockPEPClient{})
+		req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-1/apps", nil, map[string]string{"tenant": "tenant-1"})
+		rec := httptest.NewRecorder()
+		handlers.ListApps(rec, req)
+		return writer, rec.Body.String()
+	}
+	bare, _ := list(status.Error(codes.Unavailable, "down"))
+	require.NotEqual(t, http.StatusNotFound, bare.lastStatus)
+	writer, _ := list(sdkerrors.Wrap(ErrTenantNotFound{TenantID: "tenant-1"}, sdkerrors.CodeUnavailable, "iam.app.list", "down"))
+	assert.Equal(t, bare.lastStatus, writer.lastStatus)
+	for name, err := range map[string]error{
+		"grpc not found":      status.Error(codes.NotFound, leak),
+		"wrapped tenant miss": fmt.Errorf("%s: %w", leak, ErrTenantNotFound{TenantID: leak}),
+	} {
+		writer, body := list(err)
+		assert.Equal(t, http.StatusNotFound, writer.lastStatus, name)
+		assert.Equal(t, ErrTenantNotFound{TenantID: "tenant-1"}, writer.lastError, name)
+		assert.NotContains(t, body, leak, name)
+	}
+}
+
 func TestUpdateApp_Success(t *testing.T) {
 	t.Parallel()
 	iamClient := &mockIAMClient{
