@@ -102,6 +102,8 @@ func TestNew_MountsIdentityKMSAndOverlayGroups(t *testing.T) {
 	require.NotNil(t, d.iamTokenService)
 	assert.Same(t, d.iamTokenService, d.concreteRestServer.iamTokens,
 		"REST must verify tokens with the service the other transports use")
+	assert.NotNil(t, d.concreteRestServer.authFactorUsers,
+		"New does not pass AuthFactorUsers, so certificate issuance refuses every request")
 
 	// SetIAMHandlers reads the token service once, so the pointer above does
 	// not show that the mounted route has a verifier: ask the route.

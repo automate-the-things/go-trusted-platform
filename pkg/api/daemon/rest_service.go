@@ -32,7 +32,11 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
+	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
+	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
@@ -50,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restca "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/ca"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
+	restkms "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/kms"
 	restregistry "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/registry"
 	switchapi "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/switch"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -104,6 +109,13 @@ type RESTServer struct {
 	authFactorMu       sync.Mutex
 	authFactorHandlers *restapi.AuthFactorHandlers
 	authFactorPEP      restapi.AuthFactorPEP
+	// authFactorUsers looks up the account a certificate is issued to
+	// (SetAuthFactorUsers), guarded by authFactorMu.
+	authFactorUsers restapi.AuthFactorUsers
+	// kmsHandlers serves the platform KMS contract (SetKMSHandlers): the
+	// routes the KMS router does not have, its rewrap route, and its
+	// generate and import routes when the body carries a key_spec.
+	kmsHandlers *restapi.KMSHandlers
 	// registryMaxPushBytes overrides the image push body cap when non-zero.
 	registryMaxPushBytes int64
 }
@@ -463,18 +475,76 @@ func (s *RESTServer) SetTenantHandlers(manager restapi.TenantManagerInterface, g
 	s.logger.Info("Tenant REST routes registered")
 }
 
-// SetKMSHandlers wires the KMS REST handlers onto the daemon's REST router so
-// /api/v1/kms/* endpoints are served. The service delegates to the same
+// SetKMSHandlers mounts the platform KMS handlers' own routes: the bare-path
+// crypto routes that name the key in the body, export, batch and status
+// (KMSHandlers.RegisterAliasRoutes). The service delegates to the same
 // QuicBaaS SDK KMS and Crypto clients used by the gRPC, QUIC, MCP, and
 // embedded transports, so keys created via REST are visible everywhere else
-// and vice-versa. Mirrors SetDeviceHandlers / SetTenantHandlers.
-func (s *RESTServer) SetKMSHandlers(service restapi.KMSService) {
+// and vice-versa.
+//
+// Each route runs behind the guard of the KMS router (SetKMSRouter), with the
+// scope of the operation it names and the caller's tenant bound: an alias is
+// never a way around the permission its {name} form needs.
+//
+// The handlers also answer the KMS router's generate and import routes for a
+// body that carries a key_spec (serveKMSKeySpec), and its rewrap route
+// (serveKMSRewrap).
+func (s *RESTServer) SetKMSHandlers(service restapi.KMSService, guard *restapi.ScopeGuard) {
 	if service == nil {
 		return
 	}
-	handlers := restapi.NewKMSHandlers(service, s.logger)
-	handlers.RegisterRoutes(s.router)
-	s.logger.Info("KMS REST routes registered")
+	s.kmsHandlers = restapi.NewKMSHandlers(service, s.logger)
+	s.kmsHandlers.RegisterAliasRoutes(s.tenantBoundCatalogAPI(guard, s.kmsPlatformTenantGate))
+	s.logger.Info("KMS REST alias routes registered")
+}
+
+// SetKMSRouter mounts the KMS routes of docs/kms/api.md, the contract the SDK
+// REST transport and the integration REST adapter speak: the key name in the
+// path of the crypto routes (POST /api/v1/kms/sign/{name}), the stored DEKs
+// under /deks and the secrets under /secrets. It is the webservice listener's
+// KMS router, so both REST listeners answer one contract. A path this router
+// does not serve (the bare-path crypto routes, export, batch, status)
+// is SetKMSHandlers'. A nil client answers its routes 503, never 404.
+//
+// Every route runs behind guard and needs the scope the gRPC catalog gives
+// the method it serves (catalogRouteRPCs): with no credential it answers 401,
+// without the scope 403, and a route with no mapping fails closed.
+func (s *RESTServer) SetKMSRouter(kms kmsclient.Client, crypto cryptoclient.Client, dek dekclient.Client, secrets secretsclient.Client, guard *restapi.ScopeGuard) {
+	logger := logging.NewFromSlog(s.logger)
+	api := s.tenantBoundCatalogAPI(guard, s.kmsPlatformTenantGate)
+	api.Use(s.serveKMSKeySpec, s.serveKMSRewrap)
+	restkms.NewKMSRouter(logger, kms, crypto, dek, secrets, response.NewResponseWriter(logger, nil)).
+		RegisterRoutes(api)
+	s.logger.Info("KMS REST routes registered (docs/kms/api.md contract)")
+}
+
+// kmsPlatformTenantOnlyRoutes are the KMS key routes the tenant-bound router
+// serves to the platform tenant only: the pinned upstream GetKeyMetadata,
+// UpdateKeyMetadata and SetKeyPolicy look the key up by ID without tenant
+// scoping, so binding the caller's tenant does not stop a tenant from reading
+// or changing another tenant's key policy and metadata.
+var kmsPlatformTenantOnlyRoutes = map[string]bool{
+	restBasePath + "/kms/keys/{name}/policy":   true,
+	restBasePath + "/kms/keys/{name}/metadata": true,
+}
+
+// kmsPlatformTenantGate refuses the DEK routes and the key policy and
+// metadata routes to every tenant but the platform's. The embedded go-quicbaas
+// DEK store is keyed by path alone and ignores the tenant, so binding the
+// caller's tenant does not isolate DEKs; the key policy and metadata routes
+// are refused for the reason kmsPlatformTenantOnlyRoutes gives.
+func (s *RESTServer) kmsPlatformTenantGate(callerTenantID, route string) error {
+	dek := strings.HasPrefix(route, restBasePath+"/kms/deks")
+	if !dek && !kmsPlatformTenantOnlyRoutes[route] {
+		return nil
+	}
+	if s.config != nil && callerTenantID == s.config.PlatformTenantID {
+		return nil
+	}
+	if !dek {
+		return restapi.ErrRouteForbidden{Scope: route, Reason: "the key policy and metadata routes serve the platform tenant only until the KMS service scopes them by tenant"}
+	}
+	return restapi.ErrRouteForbidden{Scope: route, Reason: "the DEK routes serve the platform tenant only until the DEK store enforces tenant ownership"}
 }
 
 // SetComputeHandlers wires the compute (VM and container) REST handlers onto
@@ -543,6 +613,20 @@ func (s *RESTServer) SetOverlayHandlers(svc restapi.OverlayServiceInterface, gua
 	return nil
 }
 
+// SetAuthFactorUsers sets the IAM user directory the auth-factor issuance
+// route binds each certificate to: the target account's username becomes
+// the CN and its tenant the OU, and only an active account is issued one.
+// Called before or after SetCAHolder; with no directory the route refuses
+// every request.
+func (s *RESTServer) SetAuthFactorUsers(users restapi.AuthFactorUsers) {
+	s.authFactorMu.Lock()
+	defer s.authFactorMu.Unlock()
+	s.authFactorUsers = users
+	if s.authFactorHandlers != nil {
+		s.authFactorHandlers.WithUsers(users)
+	}
+}
+
 // SetCAHandlers wires the CA REST handlers onto the daemon's REST router so
 // /api/v1/ca/* endpoints are served. The handlers wrap the production CA
 // (quicbaasca.CACertificateAuthority) via CAAuthorityAdapter, which delegates to
@@ -600,9 +684,12 @@ func (s *RESTServer) SetCAHolder(holder *CAHolder, guard *restapi.ScopeGuard) {
 		}
 		return ca
 	}
+	// Issuance binds each certificate to the target account it looks up in
+	// IAM (authFactorUsers); with no user directory it refuses.
 	authFactorHandlers := restapi.NewAuthFactorHandlers(nil, s.logger).WithCASource(authFactorSource)
 	s.authFactorMu.Lock()
 	authFactorHandlers.SetAuthorization(s.authFactorPEP, authFactorPrincipal)
+	authFactorHandlers.WithUsers(s.authFactorUsers)
 	s.authFactorHandlers = authFactorHandlers
 	s.authFactorMu.Unlock()
 	// Issuance runs behind the REST scope guard: authorize authenticates the

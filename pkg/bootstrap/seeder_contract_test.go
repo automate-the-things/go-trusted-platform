@@ -750,8 +750,9 @@ func TestSeederContract_PresentsClientCertificate(t *testing.T) {
 }
 
 // seederScopePeers admits a verified client certificate with fixed scopes,
-// as the daemon's REST mTLS authenticator does: it gives an administrator's
-// certificate the operator scope "*:*" (pkg/api/daemon mtlsOperatorScope).
+// standing in for the daemon's REST mTLS authenticator, which grants a
+// certificate the scopes IAM allows its principal (pkg/api/daemon
+// iamCertificatePrincipals).
 type seederScopePeers struct {
 	scopes []string
 }
