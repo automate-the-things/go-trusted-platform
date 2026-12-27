@@ -39,8 +39,8 @@ Nothing in the platform installs the links.
 
 ## (b) One OS process per service
 
-`Definitions` in `pkg/sdn/gateway/process` holds the nine process classes. The
-supervisor runs all nine.
+`Definitions` in `pkg/sdn/gateway/process` holds the ten process classes. The
+supervisor runs all ten.
 
 | Process | Services | Class | Capabilities | Address families | Memory | CPU |
 |---|---|---|---|---|---|---|
@@ -52,6 +52,7 @@ supervisor runs all nine.
 | `edge` | `edge` | parser | none | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
 | `dhcp` | `dhcp` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
 | `pxe` | `pxe` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
+| `inspection` | `inspection` | parser | none | Unix, IPv4, IPv6, netlink | 1 GiB | 2 cores |
 | `vpn` | `management-vpn` | parser | none | Unix, IPv4, IPv6 | 256 MiB | 1 core |
 
 A **kernel** process programs the kernel and runs as user ID 0 with the
