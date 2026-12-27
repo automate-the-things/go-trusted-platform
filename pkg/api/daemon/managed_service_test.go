@@ -330,15 +330,16 @@ var removedVerbTransports = map[string]removedVerbTransport{
 		_, err := registry.ExecuteTool(context.Background(), tool, map[string]interface{}{"name": "tpm"})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unknown tool")
-		// A client sends tools/call, which AuthorizeTool answers before the
-		// registry: a name with no permission entry is refused fail-closed
-		// as unclassified, -32603, and the IAM PEP is never asked.
+		// A client sends tools/call, which looks the name up in the registry
+		// before authorization: a name it does not list is the caller's
+		// error, -32601 method not found naming the tool, and the IAM PEP
+		// is never asked (#3376).
 		resp, checks := callMCPToolAs(t, provider, "daemon:write", mcpTestTenant, tool,
 			map[string]interface{}{"name": "tpm"})
 		assert.Zero(t, checks, "the IAM PEP decided the removed tool %s", tool)
 		require.NotNil(t, resp.Error, "tools/call %s answered %v, want an error", tool, resp.Result)
-		assert.Equal(t, mcpwire.InternalError, resp.Error.Code)
-		assert.Equal(t, "tool '"+tool+"' has no permission mapping and cannot be authorized", resp.Error.Message)
+		assert.Equal(t, mcpwire.MethodNotFound, resp.Error.Code)
+		assert.Equal(t, "unknown tool: "+tool, resp.Error.Message)
 	},
 }
 

@@ -1340,6 +1340,19 @@ func (r *ToolRegistry) addTool(tool mcpwire.ToolDefinition) {
 	r.tools = append(r.tools, tool)
 }
 
+// HasTool reports whether name is a tool this registry lists. tools/call
+// answers MethodNotFound for a name it does not, before authorization: an
+// unknown tool is the caller's error, as gRPC answers Unimplemented and REST
+// 404 (#3376).
+func (r *ToolRegistry) HasTool(name string) bool {
+	for i := range r.tools {
+		if r.tools[i].Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // ListTools returns all registered tools.
 func (r *ToolRegistry) ListTools() []mcpwire.ToolDefinition {
 	return r.tools

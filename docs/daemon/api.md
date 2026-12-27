@@ -864,7 +864,8 @@ tools are **refused, not served** — measured from the built registry on
 11, `container` 10, `platform_luks` 10, and smaller families. Until #304
 classifies a tool it cannot be called by any caller, which is why `platform_tpm_*`
 and `attestation_*` answer `-32603 tool '<name>' has no permission mapping` on
-the fleet. Where a capability has two tool names, frequently only the older one
+the fleet. That refusal is for registered tools only: a name the registry does
+not list answers `-32601 unknown tool: <name>` before authorization (#3376). Where a capability has two tool names, frequently only the older one
 is mapped ([`docs/dns/api.md`](../dns/api.md) §3,
 [`docs/vtpm/api.md`](../vtpm/api.md) §5). Since that measurement #65 mapped
 `gateway_status` (`sdn:read`) and `gateway_mode_set` (`sdn:write`), so the
