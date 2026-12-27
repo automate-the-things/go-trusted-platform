@@ -265,13 +265,20 @@ func TestAppMethodsOverSDKREST_ProductionAdapterForeignApp(t *testing.T) {
 	assert.Zero(t, apps.updates)
 }
 
-// storeMissApps answers an absent client ID with the embedded IAM store's
-// own missing-record error, as the pinned embedded QuicBaaS does.
-type storeMissApps struct{ *orderedApps }
+// storeMissApps answers an absent client ID with miss, or, when miss is
+// nil, with the embedded IAM store's own missing-record error, as the
+// pinned embedded QuicBaaS does.
+type storeMissApps struct {
+	*orderedApps
+	miss error
+}
 
 func (s storeMissApps) Get(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
 	app, err := s.orderedApps.Get(ctx, tenantID, clientID)
 	if err != nil {
+		if s.miss != nil {
+			return nil, s.miss
+		}
 		return nil, errors.New("iam.kv.get: not_found")
 	}
 	return app, nil
@@ -280,15 +287,31 @@ func (s storeMissApps) Get(ctx context.Context, tenantID, clientID string) (*iam
 // TestAppMethodsOverSDKREST_AbsentAndForeignAppAlike proves a caller cannot
 // tell another tenant's application from an absent one: the same client ID
 // answers the same public error on every verb before and after its owner
-// deletes it, though the store answers its own diagnostic for the miss
-// (#3404).
+// deletes it, whatever the upstream answers for the miss: the embedded
+// store's own diagnostic, the SDK's own NotFound or a gRPC NotFound, each
+// with its own text (#3404, #3406).
 func TestAppMethodsOverSDKREST_AbsentAndForeignAppAlike(t *testing.T) {
 	t.Parallel()
+	for name, miss := range map[string]error{
+		"store text":     nil,
+		"sdk not found":  sdkerrors.NewNotFound("iam.app.get", "no such app"),
+		"grpc not found": status.Error(codes.NotFound, "no such app"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			absentAndForeignAppAlike(t, miss)
+		})
+	}
+}
+
+// absentAndForeignAppAlike runs TestAppMethodsOverSDKREST_AbsentAndForeignAppAlike
+// with an upstream that answers miss for an absent client ID.
+func absentAndForeignAppAlike(t *testing.T, miss error) {
 	const tenant = "tenant-a"
 	apps := &orderedApps{apps: []iamsdk.Application{
 		{ClientID: "x9", TenantID: "tenant-b", Name: "theirs"},
 	}}
-	adapter := NewQuicBaaSIAMAdapter(&storeMissAppsClient{cov964Client: cov964NewClient(), apps: storeMissApps{apps}})
+	adapter := NewQuicBaaSIAMAdapter(&storeMissAppsClient{cov964Client: cov964NewClient(), apps: storeMissApps{orderedApps: apps, miss: miss}})
 	conn := sdkRESTConnection(t, adminSessionIAMServer(t, adapter, &mockPEPClient{}))
 	client := platformv1.NewPlatformIAMServiceClient(conn)
 	ctx := context.Background()
@@ -315,6 +338,7 @@ func TestAppMethodsOverSDKREST_AbsentAndForeignAppAlike(t *testing.T) {
 		assert.Equal(t, foreign[i].Code(), absent[i].Code(), "verb %d", i)
 		assert.Equal(t, foreign[i].Message(), absent[i].Message(), "verb %d answers the same text for a foreign and an absent app", i)
 		assert.NotContains(t, absent[i].Message(), "iam.kv.get", "verb %d leaks the store diagnostic", i)
+		assert.NotContains(t, absent[i].Message(), "no such app", "verb %d leaks the upstream's miss text", i)
 	}
 	assert.Empty(t, apps.rotated)
 	assert.Empty(t, apps.deleted)
@@ -368,14 +392,21 @@ func TestAppMethodsOverSDKREST_SecretOnlyAtRegister(t *testing.T) {
 	}
 	iamClient := &mockIAMClient{
 		registerAppFn: func(_ context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
+		sdkerrors.NewNotFound("iam.app.get", "no such app"),
+		fmt.Errorf("get app: %w", sdkerrors.NewNotFound("iam.app.get", "no such app")),
 			return withSecret(tenantID, "c1", req.Name), nil
 		},
 		getAppFn: func(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+	// An explicit failure code decides before any text (#3406).
 			return withSecret(tenantID, clientID, "app"), nil
 		},
 		updateAppFn: func(_ context.Context, tenantID, clientID string, req *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
 			return withSecret(tenantID, clientID, req.Name), nil
 		},
+		status.Error(codes.Unavailable, "lookup failed: iam.kv.get: not_found"),
+		status.Error(codes.Unavailable, "iam.kv.get: not_found"),
+		sdkerrors.NewUnavailable("iam.app.get", "iam.kv.get: not_found"),
+		sdkerrors.Wrap(errors.New("iam.kv.get: not_found"), sdkerrors.CodeUnavailable, "iam.app.get", "lookup failed"),
 		// A backend that hands back the secrets on a list: the platform
 		// still never answers them.
 		listAppsFn: func(_ context.Context, tenantID string, _, _ int32) (*ListAppsResponse, error) {
