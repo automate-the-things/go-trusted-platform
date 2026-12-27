@@ -135,3 +135,56 @@ func TestBuildInitramfs_KeepsNothingOfTheRun(t *testing.T) {
 	assert.Equal(t, "platform-initrd-elf", string(entries[5].data))
 	assert.Equal(t, uint32(0o100755), entries[5].fields[cpioMode])
 }
+
+// The names of one file stay one file, whichever name dracut wrote the
+// content under, and a file of the same number on another device stays apart.
+func TestReproducibleCPIO_KeepsHardLinks(t *testing.T) {
+	var built [][]byte
+	for _, order := range [][]string{{"b", "a"}, {"a", "b"}} {
+		archive := newcEntry(order[0], 0o100755, 9, 0, 2, 1, 1, "")
+		archive = append(archive, newcEntry(order[1], 0o100755, 9, 0, 2, 1, 1, "shared")...)
+		archive = append(archive, newcEntry("c", 0o100644, 9, 0, 1, 1, 2, "other")...)
+		archive = append(archive, newcEntry(cpioTrailer, 0, 0, 0, 1, 0, 0, "")...)
+		entries, err := parseCPIO(archive)
+		require.NoError(t, err)
+		built = append(built, reproducibleCPIO(entries, []byte("initrd"), 5))
+	}
+
+	assert.Equal(t, built[0], built[1])
+	entries, err := parseCPIO(built[0])
+	require.NoError(t, err)
+	require.Len(t, entries, 6)
+	assert.Equal(t, entries[0].fields[cpioIno], entries[1].fields[cpioIno])
+	assert.Equal(t, uint32(2), entries[1].fields[cpioNlink])
+	assert.Empty(t, entries[0].data)
+	assert.Equal(t, "shared", string(entries[1].data))
+	assert.NotEqual(t, entries[0].fields[cpioIno], entries[2].fields[cpioIno])
+	assert.Equal(t, "other", string(entries[2].data))
+}
+
+// An archive that cannot be written again whole is refused, and the
+// initramfs dracut left stays as it was.
+func TestBuildInitramfs_RefusesWhatItCannotRewrite(t *testing.T) {
+	whole := dracutArchive(false, 7)
+	noBin := append(newcEntry("init", 0o100755, 1, 0, 1, 1, 1, "x"), newcEntry(cpioTrailer, 0, 0, 0, 1, 0, 0, "")...)
+	for name, archive := range map[string][]byte{
+		"cut short":         whole[:len(whole)-200],
+		"a second archive":  append(bytes.Clone(whole), whole...),
+		"no /bin directory": noBin,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree, _ := installedTree(t, archive)
+
+			_, err := tree.BuildInitramfs(context.Background(), testCmdline, testInitrdEpoch)
+
+			var format *InitramfsFormatError
+			require.ErrorAs(t, err, &format)
+			left, err := os.ReadFile(filepath.Join(tree.Dir, "boot", "initramfs-"+testKernelVersion))
+			require.NoError(t, err)
+			assert.Equal(t, archive, left)
+		})
+	}
+	_, err := reproducibleCompressor("lzop -d")
+	var format *InitramfsFormatError
+	assert.ErrorAs(t, err, &format)
+}

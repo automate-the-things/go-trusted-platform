@@ -74,8 +74,8 @@ func (t BootTree) Stub() (string, error) {
 
 // OSRelease is the release text a unified kernel image of the tree carries.
 func (t BootTree) OSRelease() (string, error) {
-	if _, err := t.installer(); err != nil {
-		return "", err
+	if t.Config == nil || t.Config.OS == nil {
+		return "", ErrInvalidConfig("the installed tree has no OS configuration")
 	}
 	return generateOSRelease(t.Config.OS), nil
 }
