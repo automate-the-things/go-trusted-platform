@@ -458,6 +458,16 @@ func TestParseSnapshotLine(t *testing.T) {
 		assert.Equal(t, "snap1", snap.Name)
 	})
 
+	t.Run("size and unit as two words", func(t *testing.T) {
+		line := "1         snap1          256 MiB 2024-01-15 10:30:00 00:05:30.123          --"
+		snap, err := sm.parseSnapshotLine(line)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(256*1024*1024), snap.VMStateSize)
+		assert.Equal(t, time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC), snap.Date)
+		assert.Equal(t, uint64(330), snap.VMClockSec)
+		assert.Equal(t, uint64(123000000), snap.VMClockNsec)
+	})
+
 	t.Run("too few fields", func(t *testing.T) {
 		line := "1 snap1 256M"
 		_, err := sm.parseSnapshotLine(line)

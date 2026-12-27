@@ -102,8 +102,8 @@ volume rule adds go-blockstore and go-objstore.
 ## 4. What is not built
 
 - **A block store provider.** No factory builds `drbd`, or any go-blockstore
-  provider on go-qrdb's volume pools. It waits for a volume API in the
-  go-quicbaas SDK (go-quicbaas#195) and the platform's adoption of the tag
+  provider. It waits for go-quicbaas's volume service (go-quicbaas
+  `volume-service`) in its SDK and the platform's adoption of the tag
   that carries it. The `replicated` class resolves to an error until then.
 - **A `volume` section in the platformd configuration.** platformd has no
   storage classes and builds no `Resolver`.
@@ -119,10 +119,8 @@ volume rule adds go-blockstore and go-objstore.
 - **NFS root.** There is no NFS root; the boot models are `sd`, `diskless`
   and `diskless-nbd`.
 
-How each of these is to be built is in the [plan](../plans/92.md). Four points
-are undecided: which SDK tier carries volumes, whose attestation admits a mount,
-who changes a replica's role during a migration, and what NFS root is. The plan
-lists them, and this folder does not answer them.
+How each of these is to be built, and the one question that is open (what NFS
+root is), are in [docs/plans/92.md](../plans/92.md).
 
 ## 5. Options not taken
 

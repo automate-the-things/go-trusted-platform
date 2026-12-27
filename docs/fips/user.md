@@ -29,7 +29,8 @@ make build WITH_FIPS=1
 
 - `WITH_FIPS=1` selects the FIPS implementations.
 - It also links in the Go Cryptographic Module the Makefile pins as
-  `FIPS_MODULE`, v1.26.0. `go version -m bin/platformd` shows it as
+  `FIPS_MODULE`. Built on the Go Cryptographic Module v1.26.0, NIST certificate
+  5581, run in its approved mode. Section 4 turns that mode on. `go version -m bin/platformd` shows it as
   `GOFIPS140=v1.26.0-<hash>`. A `GOFIPS140` you set yourself is replaced.
 - Never pass the tag through `BUILD_TAGS=` on the command line. That drops every
   other tag. Use `WITH_FIPS=1`.

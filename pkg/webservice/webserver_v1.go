@@ -186,6 +186,11 @@ type WebServerV1 struct {
 	// because startHTTPS runs on its own goroutine, and Shutdown closes
 	// and joins it.
 	h3 atomic.Pointer[h3Listener]
+	// h3Mutex orders opening the HTTP/3 listener against Shutdown, and
+	// h3Stopped, which it guards, is set once Shutdown has looked for the
+	// listener: none is opened after that.
+	h3Mutex   sync.Mutex
+	h3Stopped bool
 	// surface and limits are resolved once from config (#571); limiter is
 	// the per-source token bucket both listeners share, nil when none.
 	surface             string
@@ -295,11 +300,11 @@ func (server *WebServerV1) Shutdown() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if server.plainServer != nil {
-		if err := server.plainServer.Shutdown(ctx); err != nil {
+		if err := drainHTTPServer(ctx, server.plainServer); err != nil {
 			server.logger.Warn("webserver: plaintext listener did not drain", slog.String("error", err.Error()))
 		}
 	}
-	if err := server.httpServer.Shutdown(ctx); err != nil {
+	if err := drainHTTPServer(ctx, server.httpServer); err != nil {
 		server.logger.Warn("webserver: TLS listener did not drain", slog.String("error", err.Error()))
 	}
 	if err := server.shutdownHTTP3(ctx); err != nil {
@@ -312,12 +317,50 @@ func (server *WebServerV1) Shutdown() {
 	}
 }
 
+// drainHTTPServer waits, within ctx, for the in-flight requests of srv, then
+// closes the connections that are left, which cancels the contexts of their
+// requests. It does not wait for a handler that ignores its context.
+func drainHTTPServer(ctx context.Context, srv *http.Server) error {
+	err := srv.Shutdown(ctx)
+	if err == nil {
+		return nil
+	}
+	return errors.Join(err, srv.Close())
+}
+
+// listenHTTP3 opens the UDP socket h3Server will serve and keeps it for
+// Shutdown. It returns http.ErrServerClosed, and opens nothing, once Shutdown
+// has run.
+func (server *WebServerV1) listenHTTP3(h3Server *http3.Server, network, address string) (*h3Listener, error) {
+	server.h3Mutex.Lock()
+	defer server.h3Mutex.Unlock()
+	if server.h3Stopped {
+		return nil, http.ErrServerClosed
+	}
+	udpConn, err := net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	h3 := &h3Listener{server: h3Server, conn: udpConn, done: make(chan struct{})}
+	server.h3.Store(h3)
+	return h3, nil
+}
+
+// stopHTTP3Listen makes listenHTTP3 open nothing from now on and returns the
+// listener it opened before, or nil.
+func (server *WebServerV1) stopHTTP3Listen() *h3Listener {
+	server.h3Mutex.Lock()
+	defer server.h3Mutex.Unlock()
+	server.h3Stopped = true
+	return server.h3.Load()
+}
+
 // shutdownHTTP3 drains the HTTP/3 server startHTTPS opened within ctx,
 // closes it when the drain fails or ctx expires, waits for its Serve
-// goroutine to return, then releases the UDP socket. It does nothing when
-// startHTTPS never ran.
+// goroutine to return, then releases the UDP socket. When startHTTPS has not
+// opened it yet, shutdownHTTP3 keeps it from doing so.
 func (server *WebServerV1) shutdownHTTP3(ctx context.Context) error {
-	h3 := server.h3.Load()
+	h3 := server.stopHTTP3Listen()
 	if h3 == nil {
 		return nil
 	}
@@ -1058,21 +1101,22 @@ func (server *WebServerV1) startHTTPS() {
 	}
 
 	// Listen for UDP traffic for HTTP/3
-	udpConn, err := net.ListenPacket(tlsListenerCfg.Network("udp"), sTlsAddr)
+	h3, err := server.listenHTTP3(h3Server, tlsListenerCfg.Network("udp"), sTlsAddr)
+	if errors.Is(err, http.ErrServerClosed) {
+		server.logger.Info("webserver: shut down before the TLS listeners opened")
+		return
+	}
 	if err != nil {
 		server.logger.Fatalf("Failed to start HTTP/3 server: %v", err)
 	}
-
-	h3 := &h3Listener{server: h3Server, conn: udpConn, done: make(chan struct{})}
-	server.h3.Store(h3)
 
 	go func() {
 		defer close(h3.done)
 		server.logger.Info(
 			"Listening for incoming HTTP/3 connections",
-			slog.String("udp", udpConn.LocalAddr().String()))
+			slog.String("udp", h3.conn.LocalAddr().String()))
 
-		if err := h3Server.Serve(udpConn); err != nil && !isServerClosed(err) {
+		if err := h3Server.Serve(h3.conn); err != nil && !isServerClosed(err) {
 			server.logger.Fatalf("HTTP/3 server error: %v", err)
 		}
 	}()
