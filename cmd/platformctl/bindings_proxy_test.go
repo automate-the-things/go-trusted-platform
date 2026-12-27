@@ -406,6 +406,74 @@ func TestProxyBinding_NotConnected(t *testing.T) {
 	}
 }
 
+// Disconnecting while the views are calling the proxy neither races nor
+// panics: each call is answered, or refused by name once the client is gone.
+func TestProxyBinding_DisconnectDuringCalls(t *testing.T) {
+	for range 50 {
+		server := &proxyServer{responses: map[string]proto.Message{
+			"GetProxyStatus": &platformv1.GetProxyStatusResponse{Version: 1},
+		}}
+		binding := proxyBindingOver(t, server)
+
+		answered := make(chan struct{})
+		refused := make(chan error, 1)
+		go func() {
+			defer close(refused)
+			_, err := binding.GetProxyStatus()
+			close(answered)
+			for err == nil {
+				_, err = binding.GetProxyStatus()
+			}
+			refused <- err
+		}()
+
+		<-answered
+		if err := binding.conn.Disconnect(); err != nil {
+			t.Fatalf("Disconnect: %v", err)
+		}
+		err := <-refused
+		var notConnected *NotConnectedError
+		var unavailable *ServiceUnavailableError
+		if !errors.As(err, &notConnected) && !errors.As(err, &unavailable) {
+			t.Fatalf("err = %v, want NotConnectedError or ServiceUnavailableError", err)
+		}
+	}
+}
+
+// closingClient is a client whose Close runs onClose.
+type closingClient struct {
+	platform.Client
+	onClose func()
+}
+
+func (c *closingClient) Close() error {
+	c.onClose()
+	return nil
+}
+
+// Disconnect takes the client out before it closes it: a call that starts
+// during the close is refused as not connected, and a client stored during the
+// close is kept.
+func TestConnectionBinding_DisconnectTakesTheClientOutFirst(t *testing.T) {
+	conn := NewConnectionBinding(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var next platform.Client = &closingClient{onClose: func() {}}
+	var closing platform.Client = &closingClient{onClose: func() {
+		var notConnected *NotConnectedError
+		if _, err := conn.loadClient(); !errors.As(err, &notConnected) {
+			t.Errorf("loadClient during Close: err = %v, want NotConnectedError", err)
+		}
+		conn.SetClient(&next)
+	}}
+	conn.SetClient(&closing)
+
+	if err := conn.Disconnect(); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if got, err := conn.loadClient(); err != nil || got != &next {
+		t.Fatalf("client after Disconnect = %p, %v, want the client stored meanwhile %p", got, err, &next)
+	}
+}
+
 // A client that has been closed serves no services: Proxy() is nil, and
 // every method refuses by name instead of dereferencing it.
 func TestProxyBinding_NoProxyService(t *testing.T) {
