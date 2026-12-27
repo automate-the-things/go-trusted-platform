@@ -14,38 +14,63 @@
 package daemon
 
 import (
+	"errors"
+	"path/filepath"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 )
 
-// gatewayBackendOptions picks the gateway service's load-balancer, NAT64 and
-// perf backends (#660). With a datapath socket configured, all three are the
-// gatewayd datapath child, reached over live IPC on the #557 supervisor seam:
+// routingSocketName is the control socket of gatewayd's routing process,
+// which its supervisor puts beside the datapath process's.
+const routingSocketName = "routing.sock"
+
+// gatewayIPCClients are platformd's live IPC clients to gatewayd.
+type gatewayIPCClients struct {
+	datapath *ipc.Client
+	routing  *ipc.Client
+}
+
+// Close releases both clients.
+func (c *gatewayIPCClients) Close() error {
+	return errors.Join(c.datapath.Close(), c.routing.Close())
+}
+
+// gatewayBackendOptions picks the gateway service's load-balancer, NAT64,
+// perf and BGP backends (#660). With a datapath socket configured, the first
+// three are the gatewayd datapath child, reached over live IPC on the #557
+// supervisor seam, and BGP is the routing child on the socket beside it:
 // every API read and control action goes to the process that owns the
 // state, and a child that is not running reports unavailable. The IPC perf
 // replaces localPerf. Without a socket only localPerf (OVS on this host, may
-// be nil) is wired, and the load-balancer and NAT64 verbs stay unavailable.
+// be nil) is wired, and the load-balancer, NAT64 and BGP verbs stay
+// unavailable.
 //
-// The returned client is nil when no socket is configured; the caller owns
-// it and closes it on shutdown.
-func gatewayBackendOptions(datapathSocket string, localPerf GatewayPerfInterface) ([]GatewayServiceOption, *ipc.Client, error) {
+// The returned clients are nil when no socket is configured; the caller owns
+// them and closes them on shutdown.
+func gatewayBackendOptions(datapathSocket string, localPerf GatewayPerfInterface) ([]GatewayServiceOption, *gatewayIPCClients, error) {
 	if datapathSocket == "" {
 		if localPerf == nil {
 			return nil, nil, nil
 		}
 		return []GatewayServiceOption{WithPerf(localPerf)}, nil, nil
 	}
-	client, err := ipc.Dial(datapathSocket)
+	datapath, err := ipc.Dial(datapathSocket)
 	if err != nil {
 		return nil, nil, err
 	}
+	routing, err := ipc.Dial(filepath.Join(filepath.Dir(datapathSocket), routingSocketName))
+	if err != nil {
+		return nil, nil, errors.Join(err, datapath.Close())
+	}
 	return []GatewayServiceOption{
-		WithLoadBalancer(client),
-		WithNAT64(client),
-		WithPerf(client),
-	}, client, nil
+		WithLoadBalancer(datapath),
+		WithNAT64(datapath),
+		WithPerf(datapath),
+		WithBGP(ipc.NewRoutingClient(routing, datapath)),
+	}, &gatewayIPCClients{datapath: datapath, routing: routing}, nil
 }
 
-// closeGatewayIPC releases the gatewayd IPC client on shutdown. It is a
+// closeGatewayIPC releases the gatewayd IPC clients on shutdown. It is a
 // no-op when no datapath socket is configured.
 func (d *Daemon) closeGatewayIPC() {
 	if d.gatewayIPC == nil {

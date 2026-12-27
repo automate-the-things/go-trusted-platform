@@ -40,19 +40,18 @@ type withdrawRecordingSpeaker struct {
 	withdrawn []netip.Prefix
 }
 
-func (s *withdrawRecordingSpeaker) WithdrawPrefix(ctx context.Context, prefix netip.Prefix) error {
+func (s *withdrawRecordingSpeaker) BGPWithdraw(ctx context.Context, prefix netip.Prefix) error {
 	s.withdrawn = append(s.withdrawn, prefix)
-	return s.mockBGPSpeaker.WithdrawPrefix(ctx, prefix)
+	return s.mockBGPSpeaker.BGPWithdraw(ctx, prefix)
 }
 
 // newBGPWithdrawRESTClient serves the webservice gateway router
 // (pkg/webservice/v1/rest/gateway/router.go) over TLS, backed by a real
 // GatewayService, and returns the SDK's REST adapter as a gateway client
 // together with that service, so a test can compare REST with gRPC.
-func newBGPWithdrawRESTClient(t *testing.T, speaker BGPSpeakerInterface) (platformv1.GatewayServiceClient, *GatewayService) {
+func newBGPWithdrawRESTClient(t *testing.T, speaker GatewayBGPInterface) (platformv1.GatewayServiceClient, *GatewayService) {
 	t.Helper()
-	svc := NewGatewayService()
-	svc.SetBGPSpeaker(speaker)
+	svc := NewGatewayService(WithBGP(speaker))
 
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent, api := newWebserviceRESTMux()

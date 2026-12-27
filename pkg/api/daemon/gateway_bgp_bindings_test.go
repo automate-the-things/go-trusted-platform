@@ -473,11 +473,11 @@ type bgpParityTransports struct {
 	mcp  *MCPServiceProvider
 }
 
-func newBGPParityTransports(t *testing.T, speaker BGPSpeakerInterface) bgpParityTransports {
+func newBGPParityTransports(t *testing.T, speaker GatewayBGPInterface) bgpParityTransports {
 	t.Helper()
 	svc := NewGatewayService()
 	if speaker != nil {
-		svc.SetBGPSpeaker(speaker)
+		WithBGP(speaker)(svc)
 	}
 	logger := logging.DefaultLogger()
 	adapter := newFullGatewayQUICAdapter(ipamBackends.NewMemoryBackend(), nil, nil, nil, svc, nil)
@@ -640,7 +640,7 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 	}
 	speaker.paths[bgp.AFamilyIPv4Unicast] = paths
 	svc := NewGatewayService()
-	svc.SetBGPSpeaker(speaker)
+	WithBGP(speaker)(svc)
 	logger := logging.DefaultLogger()
 	bundle := testutil.GenerateTestTLSBundle(t)
 	handler := newTestQUICServiceHandler(logger, mtlsQUICAuth(t, bundle), WithQUICGatewayHandler(
