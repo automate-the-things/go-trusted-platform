@@ -118,6 +118,41 @@ func (b *EABBinding) GetEnrollmentURL(id uint64, path string) (string, error) {
 	return resp.GetUrl(), nil
 }
 
+// MarkCredentialUsed records that credential id has been consumed by an
+// ACME account binding, so the server refuses it for any later one.
+func (b *EABBinding) MarkCredentialUsed(id uint64) error {
+	eab, err := b.eabClient()
+	if err != nil {
+		return err
+	}
+	resp, err := eab.MarkCredentialUsed(b.conn.ctx, &platformv1.MarkEABCredentialUsedRequest{
+		CredentialId: id,
+	})
+	if err != nil {
+		return err
+	}
+	if status := resp.GetStatus(); status != nil && !status.GetSuccess() {
+		return &EABStatusError{ID: id, Message: status.GetMessage()}
+	}
+	return nil
+}
+
+// EABStatusError reports that the EAB service answered a write on a
+// credential with a failed status.
+type EABStatusError struct {
+	ID      uint64
+	Message string
+}
+
+// Error returns a human-readable description.
+func (e *EABStatusError) Error() string {
+	msg := "platformctl: the EAB service refused the change to credential " + strconv.FormatUint(e.ID, 10)
+	if e.Message != "" {
+		msg += ": " + e.Message
+	}
+	return msg
+}
+
 // NoEnrollmentURLError is returned when the EAB service answers an
 // enrollment URL request without a URL.
 type NoEnrollmentURLError struct {
