@@ -450,7 +450,7 @@ For issues specific to:
 ## Version Information
 
 - Base Image: Debian Bookworm
-- Go: 1.25.5
+- Go: 1.27.5
 - QEMU: Debian Bookworm package
 - OVS: Latest from Debian Bookworm repository
 - swtpm: Latest from Debian Bookworm repository
