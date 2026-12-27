@@ -69,23 +69,9 @@ func (s *PasswordStrategy) CanUnlock(ctx context.Context, volume *luks.VolumeCon
 func (s *PasswordStrategy) Unlock(ctx context.Context, volume *luks.VolumeConfig) error {
 	s.logger.Infof("Attempting password unlock for %s", volume.DevicePath)
 
-	// Check if password prompts are disabled (automated mode)
-	if s.platform.Config.DisablePasswordPrompt {
-		fmt.Fprintf(os.Stderr, "[PASSWORD-STRATEGY] Prompts disabled in automated mode\n")
-		s.logger.Info("Password prompts disabled in automated mode, skipping")
-		return &MessageError{Msg: "password prompts disabled in automated mode"}
-	}
-
-	// Find password key slots
-	var passwordSlots []luks.KeySlot
-	for _, slot := range volume.KeySlots {
-		if slot.Type == luks.UnlockPassword {
-			passwordSlots = append(passwordSlots, slot)
-		}
-	}
-
-	if len(passwordSlots) == 0 {
-		return &MessageError{Msg: "no password key slots configured"}
+	passwordSlots, err := s.promptSlots(volume)
+	if err != nil {
+		return err
 	}
 
 	// Prompt for password
@@ -97,6 +83,37 @@ func (s *PasswordStrategy) Unlock(ctx context.Context, volume *luks.VolumeConfig
 		return &WrappedError{Msg: "failed to read password", Err: err}
 	}
 
+	return s.unlockWith(ctx, volume, passwordSlots, password)
+}
+
+// promptSlots returns the volume's password slots, or an error when there is
+// no reason to ask for a password: prompts are disabled or no slot takes one.
+func (s *PasswordStrategy) promptSlots(volume *luks.VolumeConfig) ([]luks.KeySlot, error) {
+	// Check if password prompts are disabled (automated mode)
+	if s.platform.Config.DisablePasswordPrompt {
+		fmt.Fprintf(os.Stderr, "[PASSWORD-STRATEGY] Prompts disabled in automated mode\n")
+		s.logger.Info("Password prompts disabled in automated mode, skipping")
+		return nil, &MessageError{Msg: "password prompts disabled in automated mode"}
+	}
+
+	// Find password key slots
+	var passwordSlots []luks.KeySlot
+	for _, slot := range volume.KeySlots {
+		if slot.Type == luks.UnlockPassword {
+			passwordSlots = append(passwordSlots, slot)
+		}
+	}
+
+	if len(passwordSlots) == 0 {
+		return nil, &MessageError{Msg: "no password key slots configured"}
+	}
+
+	return passwordSlots, nil
+}
+
+// unlockWith opens the volume with a password already read: each password slot
+// first, then any slot.
+func (s *PasswordStrategy) unlockWith(ctx context.Context, volume *luks.VolumeConfig, passwordSlots []luks.KeySlot, password []byte) error {
 	// Try each password slot
 	for _, slot := range passwordSlots {
 		select {
@@ -113,7 +130,7 @@ func (s *PasswordStrategy) Unlock(ctx context.Context, volume *luks.VolumeConfig
 			KeySlot:       &slot.Index,
 		}
 
-		err = s.platform.LUKS.Open(ctx, volume.DevicePath, volume.MappingName, password, openOpts)
+		err := s.platform.LUKS.Open(ctx, volume.DevicePath, volume.MappingName, password, openOpts)
 		if err == nil {
 			s.logger.Infof("Successfully unlocked %s with password slot %d",
 				volume.DevicePath, slot.Index)
@@ -125,7 +142,7 @@ func (s *PasswordStrategy) Unlock(ctx context.Context, volume *luks.VolumeConfig
 
 	// Try without specifying a slot (let go-luks2 try all)
 	s.logger.Debug("Trying password without slot specification")
-	err = s.platform.LUKS.Open(ctx, volume.DevicePath, volume.MappingName, password, &luks.OpenOptions{
+	err := s.platform.LUKS.Open(ctx, volume.DevicePath, volume.MappingName, password, &luks.OpenOptions{
 		AllowDiscards: volume.AllowDiscards,
 		Timeout:       volume.Timeout,
 	})

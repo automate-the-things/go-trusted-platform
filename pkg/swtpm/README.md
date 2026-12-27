@@ -238,7 +238,9 @@ swtpm. `make test` runs them. The tests that need the real binaries
 ### Initialization Flow
 
 1. Create state directory if it doesn't exist
-2. Run `swtpm_setup` with TPM2 and PCR bank configuration
+2. Run `swtpm_setup` with TPM2 and PCR bank configuration. A failure's error
+   carries what `swtpm_setup` and `swtpm` logged, from a log file in the system
+   temporary directory that is removed afterwards
 3. Generate TPM state files in the state directory
 
 ### Daemon Management

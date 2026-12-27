@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -62,7 +63,10 @@ type Client struct {
 	restBaseURL   string
 	httpClient    *http.Client
 	grpcTransport transport.Adapter
-	authToken     string
+
+	// authMu guards authToken: SetAuthToken may run while calls are made.
+	authMu    sync.RWMutex
+	authToken string
 }
 
 // ClientConfig holds configuration for creating an invitation client.
@@ -135,8 +139,11 @@ func NewGRPCClient(conn transport.Adapter) (*Client, error) {
 	})
 }
 
-// SetAuthToken sets the authentication token for API calls.
+// SetAuthToken sets the authentication token for API calls. It is safe to
+// call while other calls are made.
 func (c *Client) SetAuthToken(token string) {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
 	c.authToken = token
 }
 
@@ -410,8 +417,11 @@ func (c *Client) revokeREST(ctx context.Context, id uint64) error {
 func (c *Client) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.authToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	c.authMu.RLock()
+	token := c.authToken
+	c.authMu.RUnlock()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 }
 
