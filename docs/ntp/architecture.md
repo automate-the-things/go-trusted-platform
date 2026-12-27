@@ -1,6 +1,6 @@
 # Time Synchronization — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -45,12 +45,13 @@ Two design commitments follow from "we do not implement NTP":
 - **Configuration is explicit.** An absent or disabled `ntp:` section means
   platformd **never touches chrony**. It does not install a default, does not
   render a file, does not restart anything. `Config.Active()` gates the whole
-  subsystem, and every service method returns `ErrDisabled` when it is false.
+  subsystem. When it is false, `Apply`, `Status`, `Sources` and `Step` return
+  `ErrDisabled`, and `WaitForSync` returns at once without an error.
 
 ### The startup gate
 
-`App.StartNTP` runs **after network bring-up (`initSDN`) and before TPM/CA
-initialization**. That position is the whole point: TPM and CA initialization
+`App.StartNTP` runs **after network bring-up (`initSDN`, then `StartDNS`) and
+before TPM/CA initialization**. That position is the whole point: TPM and CA initialization
 make trust decisions, so they must not run against a bogus clock.
 
 When `consume.startup-gate.block-until-synced` is set, bring-up polls chronyd
@@ -70,7 +71,7 @@ The degraded state is visible in three places:
 
 | Surface | What it shows |
 |---|---|
-| The `ntp` health component | `degraded`, message `time-unsynced`. `platformctl health` names every non-healthy component in its DEFAULT view, not only under `--detailed`, and the console's health page renders `degraded` as degraded rather than collapsing it to down |
+| The `ntp` health component | `degraded` with the message `time-unsynced` when the clock is not synchronised, and `time-unsynced: <reason>` after an anomaly. `unhealthy` with `time-unsynced: <error>` when chronyd does not answer the status poll within 5 s. A serve-name finding adds its own `<kind>: …` text. `platformctl health` names every non-healthy component in its DEFAULT view, not only under `--detailed` |
 | The attestation report | `time_synced` beside each verdict, recorded by the collector at collection time. Three states: true, false, and ABSENT when the device did not answer — an unreadable clock is not a wrong clock |
 | The startup log | the gate's warning line, once per boot |
 
@@ -113,7 +114,7 @@ The degraded state is visible in three places:
 | **The NTP protocol, clock discipline, NTS-KE** | **chrony**, a packaged OpenRC service | **not this repo, not this stack** |
 | **The `ntp` health component** | `pkg/api/daemon/ntp_health_checker.go`, registered into `pkg/health` | this repo — see [`docs/health/`](../health/) |
 | The node clock state served to the attestation collector (`GET /api/v1/attestation/clock`) | `pkg/webservice/v1/rest/attestation/clock_router.go`, adapter in `pkg/daemon/commands/attestation_clock.go` | the attestation feature — see [`docs/attestation/api.md`](../attestation/api.md) §2. It is a READ-ONLY projection of `Status`; the privileged clock verbs stay on this feature's operator-gated routes |
-| **NTS certificate and key issuance** | first boot: `App.ProvisionNTSKeys` (pkg/app) generates a self-signed NTS-KE server certificate + key into the KMS before the fail-closed secret walk, because the `kms://` references are keypair material nothing else creates; it also snapshots the `kms://` object paths before the secrets engine resolves the config in place, and the `nts-server` renewal target registers from that snapshot. The target's authority is the certificate chronyd actually serves on the NTS-KE port (loopback inspection dial): a self-signed served certificate is due immediately (upgraded to platform-CA-issued on the first sweep), an unreadable endpoint is due for redeploy, and expiry renews thereafter. Reissue writes the new pair to the KMS key-first, then deploys through `Service.RotateNTSMaterial` — a serialized, service-locked rotation that BORROWS the material for exactly one deployment (the shared config is never mutated at runtime, and no plaintext copy of the renewed key outlives the call — the service keeps only SHA-256 digests to verify the published store on later applies, never regressing it), publishes the pair atomically through the versioned material store (`nts.d/<version>` + `current` symlink swap), and restarts chronyd — deployment failure is renewal failure, so the sweep converges | **provisioning: pkg/app; consumption: this feature** |
+| **NTS certificate and key issuance** | first boot: `App.ProvisionNTSKeys` (pkg/app) generates a self-signed NTS-KE server certificate + key into the KMS before the fail-closed secret walk, because the `kms://` references are keypair material nothing else creates. It acts only when `cert-uri` and `key-uri` are both `kms://` references; one without the other is an error. A pair that is missing, incomplete or does not match is generated again at the next boot. It also snapshots the `kms://` object paths before the secrets engine resolves the config in place, and the `nts-server` renewal target registers from that snapshot. The target's authority is the certificate chronyd actually serves on the NTS-KE port (loopback inspection dial): a self-signed served certificate is due immediately (upgraded to platform-CA-issued on the first sweep), an unreadable endpoint is due for redeploy, and expiry renews thereafter. Reissue writes the new pair to the KMS key-first, then deploys through `Service.RotateNTSMaterial` — a serialized, service-locked rotation that BORROWS the material for exactly one deployment (the shared config is never mutated at runtime, and no plaintext copy of the renewed key outlives the call — the service keeps only SHA-256 digests to verify the published store on later applies, never regressing it), publishes the pair atomically through the versioned material store (`nts.d/<version>` + `current` symlink swap), and restarts chronyd — deployment failure is renewal failure, so the sweep converges | **provisioning: pkg/app; consumption: this feature** |
 
 **One backend instance serves every transport.** `NTPBackend` is held by the
 daemon and shared by the gRPC service, both REST routers, the QUIC category
@@ -128,6 +129,9 @@ implementation to drift.
 
 ```
 initSDN (network up)
+    │
+    ▼
+App.StartDNS
     │
     ▼
 App.StartNTP
@@ -271,8 +275,8 @@ Hand edits are overwritten on the next `Apply`.
    [protected-memory.md](../security/protected-memory.md).
 
    The renewal sweep's NTS-KE inspection dial (`ntsServedCertificate`) is
-   the one `InsecureSkipVerify` in this feature and is on the Makefile's
-   `check-insecure-tls` allowlist. It is the same **capture-only** pattern
+   the one `InsecureSkipVerify` in this feature and is on the allowlist of
+   `scripts/check-insecure-tls.sh`, which `make check-insecure-tls` runs. It is the same **capture-only** pattern
    the platform already permits for `captureAndConfirmSPKI` and
    `fetchControlPlaneCABundle`: it connects to loopback on `ntp.serve.nts.port`
    (default `4460`, the same port rendered into chrony.conf as `ntsport`), exchanges
@@ -311,9 +315,11 @@ Hand edits are overwritten on the next `Apply`.
    `admin` role on the webservice listener), and refuses when no source is reachable (`ErrNoReachableSource`)
    rather than stepping toward stale data.
 
-7. **The health surface is public.** `ntp` component details — stratum, offset,
-   reachable source counts, anomaly reason, and any serve-name finding — reach
-   unauthenticated health probes. That is intentional and none of it is
+7. **The health message is public.** The probes carry the overall status only,
+   and the `ntp` component's details (stratum, offset, source counts) cross no
+   transport. Its status and message do: `/api/v1/health` on the daemon's own
+   listener lists them without a permission check, so an anomaly reason or a
+   serve-name finding is readable there. That is intentional and none of it is
    secret: a serve-name finding names a DNS name, an address and the allow
    list, all of which the node already publishes by answering (or refusing) on
    them. See [`docs/health/architecture.md`](../health/architecture.md) §5.
@@ -326,7 +332,7 @@ RFC 8915 reconciles:
 | Statement | Configuration | Enforced against |
 |---|---|---|
 | "I am `cp.example.internal`" | `serve.nts.server-names` → the certificate SANs | the name the client wrote |
-| "I answer 10.4.6.0/24 and 192.0.2.0/24" | `serve.listen-networks` → `allow` directives | the packet's source address |
+| "I answer 198.51.100.0/24 and 192.0.2.0/24" | `serve.listen-networks` → `allow` directives | the packet's source address |
 
 When the name resolves outside the allow list, the handshake succeeds and the
 time is refused. The failure is worse than a handshake failure precisely
@@ -388,8 +394,7 @@ serving-side misconfiguration and reads as its own degraded reason.
   restarts chronyd when it changes (`Service.Apply` — the renewal deploy
   path).
 - **It does not touch chrony when the section is absent or disabled.** No
-  default configuration is installed, nothing is restarted, and every service
-  method returns `ErrDisabled`.
+  default configuration is installed and nothing is restarted.
 - **It does not expose chrony's runtime command set.** Only `Step`.
 - **It does not decide whether an anomaly is hardware or attack.** It reports
   the correction and its magnitude and marks the node degraded.
