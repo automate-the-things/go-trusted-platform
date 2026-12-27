@@ -26,7 +26,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -245,8 +244,7 @@ func daemonServerSANs(a *app.App) daemonSANs {
 
 // ErrChallengeVerifierUnavailable is returned at start-up when a web
 // service's ACME configuration asks for a challenge this build has no
-// verifier for: an unknown challenge type, or device-attest-01 with its
-// admission policy (device-attest.allow-not-secure) set while
+// verifier for: an unknown challenge type, or device-attest-01 while
 // newDeviceAttestVerifier is nil.
 var ErrChallengeVerifierUnavailable = errors.New("acme: a configured challenge has no verifier in this build")
 
@@ -257,15 +255,13 @@ var ErrChallengeVerifierUnavailable = errors.New("acme: a configured challenge h
 //
 // device-attest-01 is registered when it is listed and
 // newDeviceAttestVerifier is set; the verifier is built with deviceAttest,
-// the admission policy (allow-not-secure) of row #1095. While the
-// constructor is nil the challenge is not offered: it is returned in
-// unregistered for the caller to log, and when the admission policy is set
-// (a policy no verifier would enforce) buildChallengeMap fails with
-// ErrChallengeVerifierUnavailable instead. An unknown challenge type fails
-// the same way.
-func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) (map[string]quicbaassdk.ACMEChallengeVerifierFunc, []string, error) {
+// the admission policy (allow-not-secure) of row #1095. A listed challenge
+// with no verifier in this build, device-attest-01 while the constructor is
+// nil or an unknown challenge type, fails with
+// ErrChallengeVerifierUnavailable, so every challenge a configuration names
+// is offered.
+func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.ACMEDeviceAttestConfig) (map[string]quicbaassdk.ACMEChallengeVerifierFunc, error) {
 	challengeMap := make(map[string]quicbaassdk.ACMEChallengeVerifierFunc)
-	var unregistered []string
 
 	for _, challengeType := range challenges {
 		switch challengeType {
@@ -292,30 +288,23 @@ func buildChallengeMap(challenges []string, ca tcgEnrollmentCA, deviceAttest v1.
 				continue
 			}
 			if newDeviceAttestVerifier == nil {
-				if deviceAttest.AllowNotSecure {
-					return nil, nil, fmt.Errorf("%w: %s with device-attest.allow-not-secure set", ErrChallengeVerifierUnavailable, challengeType)
-				}
-				if !slices.Contains(unregistered, challengeType) {
-					unregistered = append(unregistered, challengeType)
-				}
-				continue
+				return nil, fmt.Errorf("%w: %s", ErrChallengeVerifierUnavailable, challengeType)
 			}
 			challengeMap[v1.ChallengeDeviceAttest01] = newDeviceAttestVerifier(deviceAttest)
 		default:
-			return nil, nil, fmt.Errorf("%w: unknown challenge type %q", ErrChallengeVerifierUnavailable, challengeType)
+			return nil, fmt.Errorf("%w: unknown challenge type %q", ErrChallengeVerifierUnavailable, challengeType)
 		}
 	}
 
-	return challengeMap, unregistered, nil
+	return challengeMap, nil
 }
 
 // acmeChallengeMaps is the start-up preflight of every web service's ACME
 // configuration. It runs before the daemon opens any listener, checks each
 // enabled ACME block (ValidateDeviceAttest, then buildChallengeMap), logs the
-// listed challenges that are not offered and the soft-root warning, and
-// returns each web service's challenge map keyed by its name ("default" when
-// unnamed). The first refused configuration is returned as the error, so
-// nothing is served from an invalid policy.
+// soft-root warning, and returns each web service's challenge map keyed by
+// its name ("default" when unnamed). The first refused configuration is
+// returned as the error, so nothing is served from an invalid policy.
 func acmeChallengeMaps(webServices []*v1.Config, ca tcgEnrollmentCA, logger *logging.Logger) (map[string]map[string]quicbaassdk.ACMEChallengeVerifierFunc, error) {
 	maps := make(map[string]map[string]quicbaassdk.ACMEChallengeVerifierFunc)
 	for _, ws := range webServices {
@@ -329,19 +318,13 @@ func acmeChallengeMaps(webServices []*v1.Config, ca tcgEnrollmentCA, logger *log
 		if err := ws.ACME.ValidateDeviceAttest(); err != nil {
 			return nil, fmt.Errorf("webservice %s: %w", name, err)
 		}
-		challengeMap, unregistered, err := buildChallengeMap(ws.ACME.Challenges, ca, ws.ACME.DeviceAttest)
+		challengeMap, err := buildChallengeMap(ws.ACME.Challenges, ca, ws.ACME.DeviceAttest)
 		if err != nil {
 			return nil, fmt.Errorf("webservice %s: %w", name, err)
 		}
-		if logger != nil {
-			if len(unregistered) > 0 {
-				logger.Warn("ACME challenges configured but not offered: this build has no verifier for them",
-					"name", name, "challenges", unregistered)
-			}
-			if ws.ACME.DeviceAttest.AllowNotSecure {
-				logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
-					"name", name)
-			}
+		if logger != nil && ws.ACME.DeviceAttest.AllowNotSecure {
+			logger.Warn("ACME device-attest-01 admits notSecure (soft-rooted) DICE devices; use only on a dedicated bench instance",
+				"name", name)
 		}
 		maps[name] = challengeMap
 	}
@@ -351,9 +334,9 @@ func acmeChallengeMaps(webServices []*v1.Config, ca tcgEnrollmentCA, logger *log
 // newDeviceAttestVerifier builds the ACME device-attest-01 verifier with the
 // admission policy of the web service. It stays nil until main adopts the
 // go-quicbaas SDK tag that carries the DICE evidence verifier (row #1095,
-// docs/plans/1095.md open question 1); while nil, device-attest-01 is not
-// registered and a web service setting device-attest.allow-not-secure is
-// refused at start-up. Tests swap it to observe the policy handed over.
+// docs/plans/1095.md open question 1); while nil, a web service that lists
+// device-attest-01 is refused at start-up. Tests swap it to observe the
+// policy handed over.
 var newDeviceAttestVerifier func(policy v1.ACMEDeviceAttestConfig) quicbaassdk.ACMEChallengeVerifierFunc
 
 // =============================================================================

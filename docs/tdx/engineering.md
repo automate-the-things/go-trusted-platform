@@ -1,6 +1,6 @@
 # Intel TDX: engineering
 
-> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Code
@@ -8,6 +8,10 @@
 | Path | Purpose |
 |---|---|
 | `pkg/policy/opa/policies/vm.rego` | The `confidential_vm` rule over the names in [architecture.md](architecture.md#the-confidential-vm-decision) |
+
+The platform never verifies a TD quote itself. `pkg/arch/layerguard_test.go`
+fails when a file of this module imports the `verify` or `validate` package of
+`github.com/google/go-tdx-guest`.
 
 ## Policy data
 
@@ -20,7 +24,8 @@ class is confidential.
 ## Tests
 
 `make test-pkg PKG=./pkg/policy/opa/` runs them; they need the `opa` build tag,
-which the Makefile sets.
+which the Makefile sets. In a build without the tag every engine operation
+returns `ErrOPANotBuilt`; `make test-noopa` covers that build.
 
 | Test | Covers |
 |---|---|

@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -31,7 +31,7 @@ the provisioning transports.
 | `pkg/provisioning/configdelivery/` | `service.go`, `handler.go`, `nonce.go`, `sign.go`, `settings.go`, `types.go`, `errors.go`: config delivery before enrollment |
 | `pkg/provisioning/baremetal/` | `service.go`, `config.go`, `types.go`, `errors.go`, `doc.go`: the BMC-driven install workflow (§3.1) |
 | `pkg/compute/pxe/` | `service.go`, `config.go`, `types.go`, `vlan.go`, `errors.go`, and the device state in `state*.go` and `device_store.go`: the PXE device lifecycle |
-| `pkg/ipxe/` | `server.go`, `config.go`, `dhcp_server.go`, `tftp_server.go`, `http_server.go`, `script_generator.go`, `ipam_allocator.go`, `iso.go`, `media_status.go`, `media_watch.go`, `clock.go`, `testenv.go`, `errors.go`, and the DHCP sockets `dhcp_rawconn_{linux,stub}.go`, `dhcp_udpconn_{linux,stub}.go` |
+| `pkg/ipxe/` | `server.go`, `config.go`, `dhcp_server.go`, `tftp_server.go`, `http_server.go`, `script_generator.go`, `hook.go`, `ipam_allocator.go`, `iso.go`, `media_status.go`, `media_watch.go`, `clock.go`, `testenv.go`, `errors.go`, and the DHCP sockets `dhcp_rawconn_{linux,stub}.go`, `dhcp_udpconn_{linux,stub}.go` |
 | `pkg/installer/` | The OS installer, see §4 |
 
 `dhcp_rawconn_stub.go` and `dhcp_udpconn_stub.go` are the non-Linux stubs; the
@@ -131,6 +131,12 @@ its config from the first source that answers:
 | 3 | The config embedded in the ISO, `/media/cdrom/configs/installer.yaml` |
 | 4 | Built-in installer defaults |
 
+The script then picks the disk to install on. A `diskless-nbd` node installs onto
+its network block device. Any other node uses the `disk.device` of its config,
+which `platformctl install configured-disk` reads. The script searches for a
+disk only when the config names none
+([`docs/installer/autoinstall.md`](../installer/autoinstall.md) §1).
+
 `autoinstall.sh` does not use the config delivery
 API. An embedded config must contain `seal-pcrs:`. The kernel parameters are
 listed in
@@ -203,7 +209,8 @@ Three facts matter to provisioning:
    platform.**
 5. **A PXE device follows a fixed state table** (`ValidTransitions`,
    `pkg/compute/pxe/state.go`). Every state can move to `failed` or
-   `quarantined`, and both put the port under quarantine flows. The way back to
+   `quarantined`, except that `unknown` cannot move to `quarantined`. Both put
+   the port under quarantine flows. The way back to
    `discovered` is `Retry`, which counts against `max-retries`.
 6. **`UpdateState` cannot set `authorized`, `enrolled` or `discovered`.** Those
    states belong to `Authorize`, `SetDeviceEnrolled` and `Retry`

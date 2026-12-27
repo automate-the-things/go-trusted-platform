@@ -160,7 +160,9 @@ verifyResponse, err := client.VerifyQuote(ctx, verifyRequest)
 TPMS_ATTEST magic and type, compares `extraData` with the nonce (or with
 SHA-256(nonce || channel_binding) when a binding is given), and verifies the
 signature under `signature_algorithm`; an absent or unknown algorithm is
-refused. Empty `quote` or `signature` is `InvalidArgument`. It does not compare
+refused. Always send the nonce you chose; a binding without a nonce is refused. An unreadable AK
+key gives `verified` = `false`. Empty `quote` or `signature` is
+`InvalidArgument`. It does not compare
 `expected_pcrs` and does not fill `actual_pcrs`: steps 3 and 4 are left to the
 caller.
 
@@ -175,7 +177,10 @@ type for IDevID certificate issuance.
   configuration, an open TPM and the platform CA; without one of them it
   returns `ErrEnrollmentUnavailable`. `acme.client.enrollment.challenge` selects
   enroll-01 or endorse-01. One enrollment may take at most 5 minutes. It stores
-  the issued IAK and IDevID certificates and imports the issuing chain.
+  the issued IAK and IDevID certificates and imports the issuing chain. It then
+  fetches the device's provisioning profile and activates it; a failure there is
+  logged and does not fail the enrollment. Without `acme.client.enrollment`,
+  `CompletePlatformIdentity` issues both certificates from the local platform CA.
 - **Server side:** the daemon registers the `enroll-01` verifier
   (`buildChallengeMap`, `pkg/daemon/commands/serve.go`) when the web service's
   ACME `challenges` list names it.
@@ -392,7 +397,7 @@ decision.
 
 ## Related Documentation
 
-- [README](user.md#capabilities-and-default-keys) - TPM module overview
+- [User guide](user.md#capabilities-and-default-keys) - TPM module overview
 - [Architecture](architecture.md) - TPM integration details
 - [Sealing](engineering.md#sealing-and-pcr-policies) - PCR-based data protection
 - [PCRs](engineering.md#pcr-assignments) - Platform Configuration Register reference

@@ -18,6 +18,12 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [bgp/rfc4724.txt](bgp/rfc4724.txt) | Graceful Restart Mechanism for BGP | RFC 4724, January 2007 | `pkg/sdn/bgp/`; see [bgp/README.md](bgp/README.md) |
 
+## Container storage
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [csi/spec.md](csi/spec.md) | Container Storage Interface (CSI) | v1.14.0, 17 November 2026 | planned, row `kubernetes-csi`; see [csi/README.md](csi/README.md) |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.

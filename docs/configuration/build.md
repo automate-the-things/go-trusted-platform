@@ -1,6 +1,6 @@
 # Build Docs
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Building the go-trusted-platform binaries and the installer ISO from source.
 
 ## Binary Architecture
@@ -38,7 +38,7 @@ go-trusted-platform builds seven binaries, one per directory under `cmd/`:
 * [YubiHSM](https://www.yubico.com/products/hardware-security-module/)
 * Other PKCS #11 HSM
 
-    For FIPS compliance, a FIPS certified token is required.
+    A FIPS deployment needs a token that has its own FIPS 140 validation.
 
 ### Makefile
 
@@ -49,13 +49,13 @@ Every target writes to `bin/`.
 | `make build` | Build platformd, platformctl, gatewayd and deployer-pin as fully static binaries (`CGO_ENABLED=0`); `platformctl-static` is a copy of platformctl |
 | `make build-debug` | Build platformd and platformctl static and unoptimized, for a debugger (`CGO_ENABLED=1`) |
 | `make build-no-web` | Skip the web asset step and build the `make build` binaries dynamically linked (`CGO_ENABLED=1`) |
-| `make build-arm64` | Build platformd and platformctl for linux/arm64 into `bin/aarch64/` |
+| `make build-arm64` | Build platformd, platformctl and `platformctl-static` for linux/arm64 into `bin/aarch64/` |
 | `make build-gatewayd` | Build gatewayd only |
 | `make build-deployer-pin` | Build deployer-pin only |
 | `make build-deploy-agent` | Build deploy-agent, which `make build` does not |
 | `make platform-initrd` | Build static platform-initrd (boot/recovery only) |
 | `make binaries` | Build the `make build` binaries plus platform-initrd |
-| `make rpi-binaries` | Build the linux/arm64 platformd, platformctl, platform-initrd and gatewayd |
+| `make rpi-binaries` | Build the `make build-arm64` binaries plus platform-initrd and gatewayd for linux/arm64 into `bin/aarch64/` |
 
 `WITH_PKCS11=1` adds the PKCS #11 key backend, which needs cgo.
 [build-tags.md](build-tags.md) lists the build

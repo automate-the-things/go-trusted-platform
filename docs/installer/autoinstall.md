@@ -1,6 +1,6 @@
 # Autoinstall Script Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The embedded `autoinstall.sh`: config and hostname resolution, log upload and failure handling.
 
 Reference for `autoinstall.sh` — the shell script that runs inside the
@@ -16,7 +16,7 @@ script, change that function.
 
 For the bootstrap-level context in which autoinstall runs, see
 `docs/architecture/bootstrap-flow.md` and
-`docs/bootstrap/architecture.md` (Phase 3 · Control plane).
+`docs/bootstrap/architecture.md` (Data flow — day zero through first boot).
 
 ---
 
@@ -24,12 +24,19 @@ For the bootstrap-level context in which autoinstall runs, see
 
 In order of execution:
 
-1. Resolve device config (priority chain — §2)
-2. Resolve hostname (priority chain — §3)
+1. Bring up the network, mount the install CD and install the Alpine packages
+   the installer needs. On a network boot (`platform_bin_url`) the script
+   downloads the CD's payload instead
+2. Resolve device config (priority chain — §2)
 3. Pick the target: `/dev/nbd0` on a `diskless-nbd` node
-   (`nbd_install_target`; no local disk is scanned), otherwise the first
-   non-removable, writable disk of at least 8 GB
-4. Run `platformctl install system`, which:
+   (`nbd_install_target`; no local disk is scanned), otherwise the
+   `disk.device` of the resolved config, and only when that is empty the
+   first of `/dev/sda`, `/dev/sdb`, `/dev/sdc`, `/dev/nvme0n1` and `/dev/vda`
+   that is not removable, is writable and holds at least 8 GB.
+   `platformctl install configured-disk` reads the config, with the loader
+   `install system` uses
+4. Resolve hostname (priority chain — §3)
+5. Run `platformctl install system`, which:
    - partitions the target disk (GPT, EFI + LUKS-wrapped root);
    - formats the filesystems (FAT32 EFI, ext4 root on LVM inside LUKS);
    - installs the UKI and tools;
@@ -37,8 +44,10 @@ In order of execution:
      first-boot sealing (§7);
    - creates a UEFI boot entry, keeping the fallback bootloader path
      if that fails.
-5. Upload install.log to the deployer (§5)
-6. Run the `after-install` action — `poweroff` by default, or `reboot`
+6. Add the deployer's CA bundle to the installed system's trust store, when
+   `http://<sink>/config/mac/<mac>/ca-bundle.pem` serves one
+7. Upload install.log to the deployer (§5)
+8. Run the `after-install` action — `poweroff` by default, or `reboot`
 
 ---
 
@@ -118,9 +127,12 @@ port 8080 on the DHCP server, else on the default gateway.
 
 PRIO 1 reads the first of these that exists: `/etc/platformd/install.yaml`,
 `/etc/platformd/config.yaml`, `/media/cdrom/configs/installer.yaml`,
-`/mnt/cdrom/configs/installer.yaml`. It does not read the config fetched in §2.
-If the chain ends in a live-environment name such as `localhost` or `alpine`,
-the node is named `trusted-platform`.
+`/mnt/cdrom/configs/installer.yaml`. On a network boot
+the third file is the config fetched in §2, because `stage_node_config` put it
+there; on a real CD it is the baked config, and the fetched one is not read.
+The name is lowercased, and a character other than a letter, a digit, a dot or a
+hyphen becomes a hyphen. If the chain ends in nothing, or in a live-environment
+name such as `localhost` or `alpine`, the node is named `trusted-platform`.
 
 Implementation: `resolve_platform_hostname()`, embedded shell in
 `pkg/iso/customize.go`.
@@ -138,6 +150,7 @@ by `autoinstall.sh`:
 | `platform_hostname=<name>` | Hostname override (PRIO 0 of hostname chain) |
 | `platform_debug_sink=<host:port>` | Deployer HTTP sink for install-log + /config/mac fetches |
 | `platform_apk_mirror=<url>` | Package mirror, passed to the installer as `--mirror` |
+| `platform_bin_url=<url>` | Media set of a network boot: the script downloads `payload.list` and every file it names, and checks each SHA-256 digest |
 | `platform_debug=1` | Selects the debug install settings |
 
 `pkg/iso` also bakes `bootstrap_strategy`, `bootstrap_dns`,
@@ -196,6 +209,30 @@ key that first boot seals to the TPM. Keyslot 2 holds the recovery key,
 which is handled per `recovery-key-strategy` ([factory-reset.md](factory-reset.md)).
 First boot kills keyslot 0.
 
+### Drive and install settings
+
+These keys go in the device config (§2), the file `platformctl install system`
+reads with `--config`. Where a key also has a flag, a
+flag that is set explicitly wins.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `disk.efi-partition-size` | integer, MiB | `538` | Size of the ESP. The root partition starts after it |
+| `disk.lvm-logical-volume` | string | `root` | Name of the root logical volume. Used only with `disk.root-filesystem: lvm` |
+| `disk.encryption.mapped-name` | string | `cryptroot` | Device-mapper name under which the installer opens the LUKS2 container. A bad name is refused before the disk is changed |
+| `os.filesystem-type` | `lvm` or `ext4` | `disk.root-filesystem` | Decides which packages are installed: `lvm` adds the LVM tools. It does not change the disk layout |
+| `os.lockdown-mode` | `integrity` or `confidentiality` | `confidentiality` | Sets `lockdown=` on the kernel command line. Used only with `os.lockdown: true`. Any other value logs a warning and gives `confidentiality` |
+| `os.platformd-binary` | string, a path | none | The `platformd` file copied to `/usr/bin/platformd`. Without it the installer takes `platformd-bin/platformd` from the first of `/media/cdrom`, `/media/usb` and `/mnt/cdrom` that has it. An ISO built with a `platformd` binary passes `--platformd-binary`, which wins over this key |
+| `os.webui-install-path` | string, a path | `/var/lib/trusted-platform/public_html` | Directory on the installed system for the web UI. It has no effect when the install media carries no web UI |
+| `seal-pcrs` | list of integers | none; required | TPM PCRs the LUKS key is sealed to, for example `[7, 11]`. The installer writes the list to `pcr-banks` on the ESP. At first boot `disk.encryption.tpm.seal-pcrs` wins when it is set |
+
+A fetched config without `seal-pcrs` is not installed on the target: the
+installer takes the config baked into the media instead. The install fails when
+that one has no `seal-pcrs` either.
+
+`platformctl iso profile generate` writes these settings with underscores, for
+example `efi_size`. `install system` does not read that spelling.
+
 ---
 
 ## 7. TPM Sealing at First Boot
@@ -216,8 +253,12 @@ First boot kills keyslot 0.
 
 | Stage | Failure | Autoinstall behavior |
 |-------|---------|----------------------|
+| Packages | A package the installer needs cannot be installed | `error`: stops before the installer runs |
+| Payload | On a network boot, a payload file is missing or does not match its digest | `error`: stops before the installer runs |
 | Config resolve | No source has a config | Logs "No installer configuration found, using defaults" and installs with the built-in defaults |
-| Target | No local disk qualifies (not a `diskless-nbd` node) | `error`: stops before the installer runs |
+| Target | The resolved config cannot be read or is not a valid configuration | `error`: stops before the installer runs; no disk is scanned |
+| Target | The configured `disk.device` is not a block device | `error`: stops before the installer runs; no other disk is chosen |
+| Target | `disk.device` is empty and no local disk qualifies (not a `diskless-nbd` node) | `error`: stops before the installer runs |
 | Target | `diskless-nbd` node that did not enrol | The installer refuses with `ErrorTypeEnrollment` before the TPM or the export is touched; uploads log; **stops in the installer** ([engineering](engineering.md#enrolling-before-the-attach)) |
 | Target | `diskless-nbd` node whose `/dev/nbd0` is not attached to its export | The installer refuses with `ErrorTypeNBDTarget` before the TPM or the export is touched; uploads log; **stops in the installer** ([engineering](engineering.md#attaching-before-the-install)) |
 | Partition | Target disk missing or too small | Aborts; uploads log with the exit code; **stops in the installer** |
@@ -255,16 +296,17 @@ two, because a test inside `pkg/installer` alone cannot see this seam.
 ([engineering.md §10](engineering.md#10-behaviour-to-know)).
 
 The install trace is `/tmp/install.log`. On failure the wrapper dumps it
-to the console. It is uploaded per §5 whenever a sink resolves. Use
-`console=ttyS1,115200` on X10 hardware or `console=ttyS0,115200` on
-generic hardware to watch over BMC serial-over-LAN.
+to the console. It is uploaded per §5 whenever a sink resolves. The ISO's
+default command line has a console on both `ttyS0` and `ttyS1`, so the
+output is visible over BMC serial-over-LAN on either port. Supermicro X10
+boards use `ttyS0`.
 
 ---
 
 ## 10. See Also
 
 - `docs/architecture/bootstrap-flow.md` — overall bootstrap architecture
-- `docs/bootstrap/architecture.md` (Phase 3 · Control plane) — orchestrator side of config delivery
+- `docs/bootstrap/architecture.md` (Data flow — day zero through first boot) — orchestrator side of config delivery
 - `docs/installer/architecture.md` §5 (Phase B) — post-reboot boot path
 - `docs/installer/iso-building.md` — how the ISO was built
 - `docs/reference/kernel-cmdline.md` — all recognized cmdline params

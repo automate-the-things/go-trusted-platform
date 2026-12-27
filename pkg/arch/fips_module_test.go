@@ -31,6 +31,10 @@ import (
 // fipsModulePin is the module version the Makefile pins.
 const fipsModulePin = "v1.26.0"
 
+// fipsClaim is the one sentence the product says about its FIPS build. The
+// certificate is the module's: the product itself holds none.
+const fipsClaim = "Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
+
 // fipsMake runs make in this checkout without the FIPS settings of the
 // caller, which `make test-fips` exports to the tests it runs.
 func fipsMake(t *testing.T, args ...string) string {
@@ -146,4 +150,30 @@ func TestReleaseAssetsCheckRefusesAFIPSModuleInAStandardAsset(t *testing.T) {
 	msg, err := reproCheck(t, v, reproRelease(t, good, map[string]string{asset: pinned}, server), t.TempDir())
 	require.Error(t, err, "a standard asset that holds a pinned module fails the check")
 	require.Contains(t, msg, asset+" is a standard binary and records the Go Cryptographic Module "+fipsModulePin+"-")
+}
+
+// The texts say what the module is, and never that the product is certified,
+// validated or compliant.
+func TestFIPSTextsCarryTheOneClaim(t *testing.T) {
+	root := repoRoot(t)
+	join := func(b []byte) string { return strings.Join(strings.Fields(string(b)), " ") }
+	for _, file := range []string{"README.md", "docs/fips/architecture.md", "docs/fips/user.md"} {
+		require.Contains(t, join(readFile(t, filepath.Join(root, file))), fipsClaim, "%s carries the claim", file)
+	}
+	other := regexp.MustCompile(`(?i)\bFIPS([- ]140(-[23])?)?[- ](certified|validated|compliant|compliance)\b`)
+	files, err := filepath.Glob(filepath.Join(root, "docs", "fips", "*.md"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	files = append(files, filepath.Join(root, "README.md"), filepath.Join(root, "docs", "README.md"),
+		filepath.Join(root, "docs", "configuration", "build.md"),
+		filepath.Join(root, "docs", "installer", "iso-building.md"),
+		filepath.Join(root, "pkg", "initrd", "types.go"),
+		filepath.Join(root, "pkg", "installer", "profiles.go"),
+		filepath.Join(root, "pkg", "cli", "commands", "iso", "profile.go"))
+	for _, file := range files {
+		text := join(readFile(t, file))
+		require.NotRegexp(t, other, text, "%s claims a certified, validated or compliant product", file)
+		rest := strings.ReplaceAll(text, fipsClaim, "")
+		require.NotContains(t, rest, "5581", "%s names the certificate only in the claim", file)
+	}
 }
