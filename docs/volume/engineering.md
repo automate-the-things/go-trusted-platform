@@ -121,7 +121,7 @@ The package has no block store provider (it waits for a volume API in the
 go-quicbaas SDK), platformd has no `volume` configuration section, nothing
 gates a mount on attestation, container and VM disks are not platform
 volumes (a container `volume` mount is a podman named volume), live
-migration does not use volumes, and there is no NFS root. See
+migration does not use volumes, and a `diskless` node has no state volume. See
 architecture.md §4 and [docs/plans/92.md](../plans/92.md).
 
 ## 5. Tests

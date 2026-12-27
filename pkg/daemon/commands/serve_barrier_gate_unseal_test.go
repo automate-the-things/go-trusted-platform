@@ -14,12 +14,16 @@
 package commands
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +32,8 @@ import (
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	apidaemon "github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/barrier"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -68,6 +74,12 @@ func (l *lockedGateBarrier) IsSealed() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.fakeGateBarrier.IsSealed()
+}
+
+func (l *lockedGateBarrier) StateError() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.fakeGateBarrier.StateError()
 }
 
 func (l *lockedGateBarrier) IsUnsealing() bool {
@@ -272,6 +284,152 @@ func TestServeUntilUnsealed_ReleasesOnExternalUnseal(t *testing.T) {
 		t.Errorf("SyncStatus called %d times, want at least 1", gate.syncCalls)
 	}
 	assertSocketRefuses(t, socket)
+}
+
+// While the barrier's state cannot be read the gate answers 503 without a
+// state and passes nothing on; it reports the state again after the first read
+// that succeeds.
+func TestServeUntilUnsealed_UnreadableStateIsNotAState(t *testing.T) {
+	gate := newLockedGateBarrier(false, true)
+	gate.stateErr = barrier.ErrStateNotRead
+	gate.syncErr = errors.New("dial 192.0.2.3: refused")
+	ctx, cancel := context.WithCancel(context.Background())
+	socket, done := startGate(t, ctx, gate, time.Hour)
+	waitBound(t, gate, done)
+	client := unixHTTPClient(socket)
+
+	for _, req := range []struct{ method, path, body string }{
+		{http.MethodGet, "/healthz", ""},
+		{http.MethodPost, "/unseal", `{"secret":"unseal-key"}`},
+	} {
+		code, body := unixRequest(t, client, req.method, req.path, req.body)
+		if code != http.StatusServiceUnavailable || strings.Contains(body, `"state"`) || strings.Contains(body, "192.0.2.3") {
+			t.Errorf("%s %s = %d %s, want 503 without a state or the read error", req.method, req.path, code, body)
+		}
+	}
+
+	gate.mu.Lock()
+	if gate.unsealSecret != "" {
+		t.Error("/unseal reached the barrier while its state was unknown")
+	}
+	gate.syncErr = nil
+	gate.initialized = true
+	gate.mu.Unlock()
+	code, body := unixRequest(t, client, http.MethodGet, "/healthz", "")
+	if code != http.StatusOK || !strings.Contains(body, `"state":"sealed"`) {
+		t.Errorf("GET /healthz once readable = %d %s, want 200 with state sealed", code, body)
+	}
+
+	cancel()
+	if err := waitGate(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("serveUntilUnsealed = %v, want context.Canceled", err)
+	}
+}
+
+// logLevels returns the level of every JSON log line in buf, in order.
+func logLevels(t *testing.T, buf *bytes.Buffer) []string {
+	t.Helper()
+	var levels []string
+	decoder := json.NewDecoder(buf)
+	for decoder.More() {
+		var line struct {
+			Level string `json:"level"`
+		}
+		if err := decoder.Decode(&line); err != nil {
+			t.Fatalf("decode log line: %v", err)
+		}
+		levels = append(levels, line.Level)
+	}
+	return levels
+}
+
+// The provider reads an unknown state again, returns the error while that
+// fails and logs it once per distinct error, not once per request.
+func TestBarrierStateProvider_RereadsAnUnknownState(t *testing.T) {
+	var logs bytes.Buffer
+	unreadable := errors.New("status unavailable")
+	gate := &fakeGateBarrier{initialized: true, sealed: true, stateErr: barrier.ErrStateNotRead, syncErr: unreadable}
+	p := &barrierStateProvider{barrier: gate, failures: stateReadFailures{logger: logging.NewLogger(slog.LevelDebug, &logs)}}
+
+	for range 2 {
+		if state, err := p.State(context.Background()); !errors.Is(err, unreadable) || state != "" {
+			t.Fatalf("State = %q, %v, want no state and the read error", state, err)
+		}
+	}
+	gate.syncErr = nil
+	for range 2 {
+		if state, err := p.State(context.Background()); err != nil || state != rest.PlatformStateSealed {
+			t.Fatalf("State once readable = %q, %v, want sealed", state, err)
+		}
+	}
+	if gate.syncCalls != 3 {
+		t.Errorf("SyncStatus called %d times, want 3: a known state is not read again", gate.syncCalls)
+	}
+	if got, want := logLevels(t, &logs), []string{"WARN", "DEBUG"}; !slices.Equal(got, want) {
+		t.Errorf("log levels = %v, want %v", got, want)
+	}
+}
+
+// unreadableState is a state provider whose reads always fail.
+type unreadableState struct{}
+
+func (unreadableState) State(context.Context) (rest.PlatformState, error) {
+	return "", errors.New("status unavailable")
+}
+
+// An unseal that succeeded reports the state it left when the state cannot be
+// read afterwards.
+func TestBarrierUnsealService_UnreadableStateKeepsSuccess(t *testing.T) {
+	gate := &fakeGateBarrier{initialized: true, sealed: true}
+	svc := &barrierUnsealService{barrier: gate, state: unreadableState{}}
+	resp, err := svc.Unseal(context.Background(), &rest.BarrierUnsealRequest{Secret: "unseal-key"})
+	if err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	if resp.State != rest.PlatformStateUnsealed {
+		t.Errorf("State = %q, want unsealed", resp.State)
+	}
+}
+
+// scriptedWaiter is an unsealWaiter whose flags say unsealed from the start,
+// while its state stays unknown until every scripted read error is used up.
+type scriptedWaiter struct {
+	stateErr error
+	errs     []error
+	calls    int
+}
+
+func (w *scriptedWaiter) IsInitialized() bool             { return true }
+func (w *scriptedWaiter) IsSealed() bool                  { return false }
+func (w *scriptedWaiter) StateError() error               { return w.stateErr }
+func (w *scriptedWaiter) WaitReady(context.Context) error { return nil }
+
+func (w *scriptedWaiter) SyncStatus(context.Context) error {
+	w.stateErr = nil
+	if w.calls < len(w.errs) {
+		w.stateErr = w.errs[w.calls]
+	}
+	w.calls++
+	return w.stateErr
+}
+
+// An unknown state never releases the gate, whatever the cached flags and the
+// ready signal say. The first failed read and a changed error are warnings, a
+// repeat is a debug line.
+func TestWaitForUnseal_UnknownStateHoldsAndIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	refused, timeout := errors.New("connection refused"), errors.New("deadline exceeded")
+	waiter := &scriptedWaiter{stateErr: barrier.ErrStateNotRead, errs: []error{refused, refused, timeout}}
+	err := waitForUnseal(context.Background(), waiter, logging.NewLogger(slog.LevelDebug, &logs), time.Millisecond)
+	if err != nil {
+		t.Fatalf("waitForUnseal = %v, want nil once the state is read", err)
+	}
+	if waiter.calls != 4 {
+		t.Errorf("released after %d status reads, want 4: three failures and one success", waiter.calls)
+	}
+	if got, want := logLevels(t, &logs), []string{"WARN", "DEBUG", "WARN"}; !slices.Equal(got, want) {
+		t.Errorf("log levels = %v, want %v", got, want)
+	}
 }
 
 // An already unsealed barrier releases the gate at once, without waiting.
