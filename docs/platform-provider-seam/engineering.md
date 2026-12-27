@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-26
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. The provider, `terraform-provider-trustedplatform`, has no repository yet. Until it has one, this page holds its SPEC rows, so the seam is built against the provider that will consume it. When the repository exists, the rows of section 2 move to its `docs/SPEC.md` unchanged and section 2 becomes one line naming it.
+Planned, not built. The provider, `terraform-provider-trustedplatform`, has no repository yet. Until it has one, this page holds its SPEC rows, so the seam is built against the provider that will consume it. The repository is created when the rows `platform-iac-contract` and `platform-kinds` are in progress and terraform-provider-quicbaas has released `providerkit`. When the repository exists, the rows of section 2 move to its `docs/SPEC.md` unchanged and section 2 becomes one line naming it.
 
 ## 1. What the seam serves
 
@@ -39,7 +39,8 @@ Kept here until the provider's repository exists. Every row is in Dev complete s
 - It writes and deletes only objects of writer class `api`, and nothing the seed owns.
 - It chooses no algorithm: a managed object's algorithm identifier is a read-back field of what the platform negotiated.
 - State is encrypted on the client always.
-- A resource attribute carries the name of the SDK field it maps, in snake case; the provider invents no name.
+- A resource is named after the kind it manages and an attribute after the SDK field it maps, in snake case; the provider invents no name.
+- Its licence is that of the SDK it imports: AGPL-3.0, or a commercial licence.
 
 ## 4. What is not this provider's
 
