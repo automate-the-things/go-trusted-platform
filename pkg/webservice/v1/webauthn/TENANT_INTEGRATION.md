@@ -151,13 +151,13 @@ type TokenClaims struct {
 
 ## Error Handling
 
-The errors of the registration flow and the HTTP status of each:
+The errors of the registration flow:
 
-- `ErrInvitationNotFound` (404) - Invitation token is invalid
-- `ErrInvitationExpired` (400) - Invitation has expired
-- `ErrInvitationAlreadyAccepted` (400) - Invitation was already accepted
-- `ErrInvitationRevoked` (400) - Invitation was revoked
-- `ErrInvitationEmailMismatch` (400) - Registration email doesn't match invitation email
+- `ErrInvitationNotFound` - Invitation token is invalid
+- `ErrInvitationExpired` - Invitation has expired
+- `ErrInvitationAlreadyAccepted` - Invitation was already accepted
+- `ErrInvitationRevoked` - Invitation was revoked
+- `ErrInvitationEmailMismatch` - Registration email doesn't match invitation email
 - `ErrPublicRegistrationDisabled` (403) - No invitation token and self-service registration is off
 - `ErrOperatingTenant` (403) - The user has no tenant, or the tenant is the platform's operating tenant
 - `ErrUserAlreadyExists` (409) - The email address is already registered
