@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -51,6 +53,17 @@ func (b *ProxyBinding) getClient() (platformv1.ProxyServiceClient, error) {
 	return proxy, nil
 }
 
+// proxyCallError returns the error of a proxy call. A connection that is open
+// to a daemon without the proxy service answers Unimplemented; that refusal
+// also names the service, and keeps its code and text. Any other error is the
+// service's own and is returned unchanged.
+func proxyCallError(err error) error {
+	if status.Code(err) != codes.Unimplemented {
+		return err
+	}
+	return fmt.Errorf("%w: %w", &ServiceUnavailableError{Service: "Proxy"}, err)
+}
+
 // decodeProxyRequest decodes body, the request in protojson form, into msg.
 // An unknown field or a value of the wrong type is refused, so a misspelt
 // setting never reaches the service as a request without it.
@@ -77,7 +90,7 @@ func (b *ProxyBinding) CreateRoute(body map[string]interface{}) (map[string]inte
 	}
 	resp, err := cl.CreateRoute(b.conn.ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -90,16 +103,22 @@ func (b *ProxyBinding) GetRoute(id string) (map[string]interface{}, error) {
 	}
 	resp, err := cl.GetRoute(b.conn.ctx, &platformv1.GetProxyRouteRequest{Id: id})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
 
-// UpdateRoute updates a proxy route from an UpdateProxyRouteRequest body.
+// UpdateRoute updates a proxy route from an UpdateProxyRouteRequest body. The
+// request id may be left out when the route carries it: the REST transport
+// builds its URL from the request id. Two ids that differ are sent as given,
+// and the service refuses them.
 func (b *ProxyBinding) UpdateRoute(body map[string]interface{}) (map[string]interface{}, error) {
 	req := &platformv1.UpdateProxyRouteRequest{}
 	if err := decodeProxyRequest(body, req); err != nil {
 		return nil, err
+	}
+	if req.GetId() == "" {
+		req.Id = req.GetRoute().GetId()
 	}
 	cl, err := b.getClient()
 	if err != nil {
@@ -107,7 +126,7 @@ func (b *ProxyBinding) UpdateRoute(body map[string]interface{}) (map[string]inte
 	}
 	resp, err := cl.UpdateRoute(b.conn.ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -120,7 +139,7 @@ func (b *ProxyBinding) DeleteRoute(id string) (map[string]interface{}, error) {
 	}
 	resp, err := cl.DeleteRoute(b.conn.ctx, &platformv1.DeleteProxyRouteRequest{Id: id})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -133,7 +152,7 @@ func (b *ProxyBinding) ListRoutes() (map[string]interface{}, error) {
 	}
 	resp, err := cl.ListRoutes(b.conn.ctx, &platformv1.ListProxyRoutesRequest{})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -150,7 +169,7 @@ func (b *ProxyBinding) CreatePool(body map[string]interface{}) (map[string]inter
 	}
 	resp, err := cl.CreatePool(b.conn.ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -163,16 +182,20 @@ func (b *ProxyBinding) GetPool(id string) (map[string]interface{}, error) {
 	}
 	resp, err := cl.GetPool(b.conn.ctx, &platformv1.GetProxyPoolRequest{Id: id})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
 
-// UpdatePool updates a backend pool from an UpdateProxyPoolRequest body.
+// UpdatePool updates a backend pool from an UpdateProxyPoolRequest body. The
+// request id is taken from the pool when it is left out, as UpdateRoute does.
 func (b *ProxyBinding) UpdatePool(body map[string]interface{}) (map[string]interface{}, error) {
 	req := &platformv1.UpdateProxyPoolRequest{}
 	if err := decodeProxyRequest(body, req); err != nil {
 		return nil, err
+	}
+	if req.GetId() == "" {
+		req.Id = req.GetPool().GetId()
 	}
 	cl, err := b.getClient()
 	if err != nil {
@@ -180,7 +203,7 @@ func (b *ProxyBinding) UpdatePool(body map[string]interface{}) (map[string]inter
 	}
 	resp, err := cl.UpdatePool(b.conn.ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -193,7 +216,7 @@ func (b *ProxyBinding) DeletePool(id string) (map[string]interface{}, error) {
 	}
 	resp, err := cl.DeletePool(b.conn.ctx, &platformv1.DeleteProxyPoolRequest{Id: id})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -206,7 +229,7 @@ func (b *ProxyBinding) ListPools() (map[string]interface{}, error) {
 	}
 	resp, err := cl.ListPools(b.conn.ctx, &platformv1.ListProxyPoolsRequest{})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -220,7 +243,7 @@ func (b *ProxyBinding) GetProxyConfig() (map[string]interface{}, error) {
 	}
 	resp, err := cl.GetProxyConfig(b.conn.ctx, &platformv1.GetProxyConfigRequest{})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -234,7 +257,7 @@ func (b *ProxyBinding) GetProxyStatus() (map[string]interface{}, error) {
 	}
 	resp, err := cl.GetProxyStatus(b.conn.ctx, &platformv1.GetProxyStatusRequest{})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -248,7 +271,7 @@ func (b *ProxyBinding) ReloadProxyConfig() (map[string]interface{}, error) {
 	}
 	resp, err := cl.ReloadProxyConfig(b.conn.ctx, &platformv1.ReloadProxyConfigRequest{})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
@@ -262,7 +285,7 @@ func (b *ProxyBinding) GetZoneMatrix() (map[string]interface{}, error) {
 	}
 	resp, err := cl.GetZoneMatrix(b.conn.ctx, &platformv1.GetProxyZoneMatrixRequest{})
 	if err != nil {
-		return nil, err
+		return nil, proxyCallError(err)
 	}
 	return protoToMap(resp)
 }
