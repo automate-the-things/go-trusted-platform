@@ -961,9 +961,10 @@ func tenantListsApp(apps []iamsdk.Application, tenantID, clientID string) bool {
 // appMissError answers the error a Get, Update, Delete or RotateSecret
 // failure err on the tenant's held ID stands for when it is an application
 // miss, and nil when it is none (docs/plans/3336.md row 8). An explicit
-// NotFound code (the SDK's own, then a gRPC status) or the embedded store's
-// uncoded missing-record error is a candidate miss, and a second list read
-// to its end decides it (confirmAppMiss); any other explicit code is none.
+// NotFound code (the SDK's own, then a gRPC status) is a candidate miss that
+// a second list read to its end decides (confirmAppMiss); any other
+// explicit code is none. The embedded store's uncoded missing-record error
+// is never a miss (confirmStoreMiss).
 func (a *QuicBaaSIAMAdapter) appMissError(ctx context.Context, tenantID, clientID string, err error) error {
 	if notFound, ok := explicitNotFound(err); ok {
 		if !notFound {
@@ -972,10 +973,7 @@ func (a *QuicBaaSIAMAdapter) appMissError(ctx context.Context, tenantID, clientI
 		return a.confirmAppMiss(ctx, tenantID, clientID)
 	}
 	if isStoreRecordMiss(err) {
-		// Row 8: the store's missing-record error after the list held the
-		// ID is decided as an explicit NotFound is, by a second list read
-		// to its end (confirmAppMiss).
-		return a.confirmAppMiss(ctx, tenantID, clientID)
+		return a.confirmStoreMiss(ctx, tenantID, clientID)
 	}
 	return nil
 }
@@ -995,6 +993,23 @@ func (a *QuicBaaSIAMAdapter) confirmAppMiss(ctx context.Context, tenantID, clien
 		return errAppLookupUnconfirmed{}
 	}
 	return ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+}
+
+// confirmStoreMiss answers the embedded store's uncoded missing-record
+// error on the tenant's held ID (docs/plans/3336.md row 8, #3433). The store
+// answers a missing shard with the same error as a deleted record, and the
+// pinned List skips a record it cannot read and counts only what it
+// returned, so a second list that omits the ID cannot tell a deletion from
+// a storage fault: the miss is never a 404. A second list that still holds
+// the ID answers the fixed errAppLookupUnconfirmed (500); any other answer,
+// the fixed errAppLookupIncomplete (503). Neither names a tenant or client
+// ID.
+func (a *QuicBaaSIAMAdapter) confirmStoreMiss(ctx context.Context, tenantID, clientID string) error {
+	listing, err := a.readTenantApps(ctx, tenantID, clientID)
+	if err == nil && listing.held {
+		return errAppLookupUnconfirmed{}
+	}
+	return errAppLookupIncomplete{}
 }
 
 // errAppLookupUnconfirmed answers an application miss a second list read to
