@@ -859,7 +859,7 @@ func (c *ipmiClient) GetSensors(_ context.Context) ([]SensorReading, error) {
 			continue
 		}
 		value := convertSensorReading(reading.RawReading, rec)
-		status := sensorStatus(reading)
+		status := sensorStatus(reading, rec.EventType)
 		sensors = append(sensors, SensorReading{
 			Name:   rec.Name,
 			Value:  value,
@@ -1289,26 +1289,29 @@ func convertSensorReading(raw uint8, rec *sdrFullSensorRecord) float64 {
 	return (m*float64(raw) + b*math.Pow(10, bExp)) * math.Pow(10, rExp)
 }
 
-// sensorStatus maps sensor reading flags to a status string.
-func sensorStatus(reading *sensorReadingResponse) string {
+// sensorStatus maps sensor reading flags to a status string. Only a sensor of
+// eventType eventTypeThreshold reports threshold flags; the state bits of a
+// discrete sensor have other meanings and raise no threshold alarm.
+func sensorStatus(reading *sensorReadingResponse, eventType uint8) string {
 	if !reading.IsValid() {
 		return "unknown"
 	}
-	// Check threshold-based status from the optional assertion bytes.
-	if reading.HasThresholds() {
-		events := reading.ThresholdEvents()
-		// Upper critical or non-recoverable
-		if events&0x30 != 0 {
-			return "critical"
-		}
-		// Lower critical or non-recoverable
-		if events&0x06 != 0 {
-			return "critical"
-		}
-		// Upper or lower non-critical (warning)
-		if events&0x09 != 0 {
-			return "warning"
-		}
+	if eventType != eventTypeThreshold {
+		return "ok"
+	}
+	// All six threshold flags are in the first assertion byte.
+	events := reading.ThresholdLow
+	// Upper critical or non-recoverable
+	if events&0x30 != 0 {
+		return "critical"
+	}
+	// Lower critical or non-recoverable
+	if events&0x06 != 0 {
+		return "critical"
+	}
+	// Upper or lower non-critical (warning)
+	if events&0x09 != 0 {
+		return "warning"
 	}
 	return "ok"
 }

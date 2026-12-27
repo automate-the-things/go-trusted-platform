@@ -15,14 +15,15 @@ package device
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass/deviceclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -659,36 +660,21 @@ func (h *CRUDHandler) calculateTotalPages(total, pageSize int) int {
 	return pages
 }
 
+// handleServiceError answers a device or profile service error with its
+// status. The error's type decides, by the classification the daemon-only
+// routes share, never its text: a storage fault is 500 whatever it says.
 func (h *CRUDHandler) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
-	// Typed validation failures from the service layer are client errors.
-	var (
-		vlans        device.ErrProfileVLANsNotDistinct
-		diceDeviceID entities.ErrInvalidDICEDeviceID
-		goldenFWHash entities.ErrInvalidGoldenFWHash
-		deviceClass  entities.ErrInvalidDeviceClass
-	)
-	if errors.As(err, &vlans) || errors.As(err, &diceDeviceID) || errors.As(err, &goldenFWHash) ||
-		errors.As(err, &deviceClass) {
+	switch deviceclass.Code(err) {
+	case codes.InvalidArgument:
 		h.responseWriter.Error400(w, r, err)
-		return
-	}
-	var serialTaken device.ErrDeviceSerialExists
-	if errors.As(err, &serialTaken) {
+	case codes.NotFound:
+		h.responseWriter.Error404(w, r, err)
+	case codes.AlreadyExists:
 		h.responseWriter.Write(w, r, http.StatusConflict, restwire.WebServiceResponse{
 			Code:    http.StatusConflict,
 			Error:   err.Error(),
 			Success: false,
 		})
-		return
-	}
-
-	errStr := err.Error()
-
-	switch {
-	case strings.Contains(errStr, "invalid device ID") || strings.Contains(errStr, "invalid profile ID"):
-		h.responseWriter.Error400(w, r, err)
-	case strings.Contains(errStr, "not found") || strings.Contains(errStr, "failed to get"):
-		h.responseWriter.Error404(w, r, err)
 	default:
 		h.responseWriter.Error500(w, r, err)
 	}

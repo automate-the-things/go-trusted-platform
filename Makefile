@@ -95,6 +95,7 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
+FIPS_MODULE             ?= v1.26.0 # Go Cryptographic Module version a WITH_FIPS=1 build links in (exported as GOFIPS140): an exact version, never a moving alias
 
 # -----------------------------------------------------------------------------
 # Codec Build Variables
@@ -332,8 +333,14 @@ endif
 # assignments — and silently test a build with no codecs, no raft and no
 # frost. That is exactly how the nightly FIPS job spent weeks reporting
 # `no codec available for encoding` as if it were a FIPS finding.
+#
+# The build also names the exact Go Cryptographic Module it links in, so that
+# `go version -m` of the binary records it. go resolves the version through
+# its lib/fips140/<version>.txt and records v1.26.0-<hash of the snapshot>.
+# strip: the variable's line carries a comment, so its value ends in spaces.
 ifeq ($(strip $(WITH_FIPS)),1)
     BUILD_TAGS += fips
+    export GOFIPS140 := $(strip $(FIPS_MODULE))
 endif
 
 # Codec tags
@@ -658,6 +665,8 @@ GOLANGCI_LINT_DIR           := $(BUILD_DIR)/tools/golangci-lint-$(GOLANGCI_LINT_
 GOLANGCI_LINT               := $(GOLANGCI_LINT_DIR)/golangci-lint
 ACTIONLINT_DIR              := $(BUILD_DIR)/tools/actionlint-$(ACTIONLINT_VERSION)
 ACTIONLINT                  := $(ACTIONLINT_DIR)/actionlint
+# Bounds the actionlint run of `make lint`; reaching it fails the target.
+ACTIONLINT_TIMEOUT          ?= 10m
 # Per-checkout analysis cache. golangci-lint's default is one shared
 # ~/.cache/golangci-lint for every checkout on the machine, and cached issues
 # carry the ABSOLUTE path of the tree that produced them. Two checkouts with
@@ -734,6 +743,11 @@ help:
 #   go vet -tags "$(shell make -s print-build-tags)" ./pkg/...
 print-build-tags:
 	@echo '$(strip $(BUILD_TAGS))'
+
+## print-fips-module: Print the Go Cryptographic Module version a WITH_FIPS=1 build pins (scripts/release-assets.sh reads it)
+.PHONY: print-fips-module
+print-fips-module:
+	@echo '$(strip $(FIPS_MODULE))'
 
 ## print-golangci-lint-version: Print the pinned golangci-lint version
 .PHONY: print-golangci-lint-version
@@ -1260,6 +1274,9 @@ test: check-insecure-tls check-go-build-tags
 # STRICT mode, not `fips140=on` (ratified 2026-08-17): `on` loads the Go
 # Cryptographic Module but still PERMITS non-approved algorithms, so the suite
 # would report green while a regulated path used prohibited cryptography.
+# GOFIPS140 is $(FIPS_MODULE), the module version a WITH_FIPS=1 build pins;
+# `make test-fips FIPS_MODULE=latest` runs the suite on the module in the Go
+# release's own source tree instead.
 # WITH_FIPS=1, never BUILD_TAGS="...": a command-line BUILD_TAGS replaces the
 # Makefile's tag list instead of appending to it.
 # CUSTOMIZE (ruling 125): the unit tests' output also goes to $(FIPS_LOG) and,
@@ -1273,14 +1290,14 @@ test: check-insecure-tls check-go-build-tags
 # (docs/test/integration.md "The FIPS baseline").
 test-fips: SHELL := /bin/bash
 test-fips:
-	GOFIPS140=latest GODEBUG=fips140=only go build -tags "$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)" ./...
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only go build -tags "$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)" ./...
 	@set -o pipefail; status=0; \
 	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
-	GOFIPS140=latest GODEBUG=fips140=only $(MAKE) --no-print-directory test WITH_FIPS=1 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(MAKE) --no-print-directory test WITH_FIPS=1 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "FIPS unit tests failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
-		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+		GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
@@ -1304,11 +1321,11 @@ test-fips-touched:
 	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
 	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
 	status=0; \
-	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
-		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+		GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
@@ -1544,14 +1561,12 @@ integration-test-dns-local:
 .PHONY: test-compute
 test-compute:
 	@echo "Running compute orchestration unit tests..."
-	# tag-independent
-	go test -v -count=1 ./pkg/compute/...
+	go test -tags "$(BUILD_TAGS)" -v -count=1 ./pkg/compute/...
 
 .PHONY: test-compute-coverage
 test-compute-coverage:
 	@echo "Running compute orchestration tests with coverage..."
-	# tag-independent
-	go test -count=1 -coverprofile=/tmp/compute.cover ./pkg/compute/...
+	go test -tags "$(BUILD_TAGS)" -count=1 -coverprofile=/tmp/compute.cover ./pkg/compute/...
 	go tool cover -func=/tmp/compute.cover | tail -1
 
 .PHONY: coverage-compute
@@ -1567,14 +1582,18 @@ bench-compute:
 	go test -bench=. -benchmem -run=^$$ ./pkg/compute/...
 
 # BMC Tests
-## test-bmc: Run BMC package unit tests
+## test-bmc: Run BMC package unit tests and the BMC certificate tests of pkg/app
+# Two commands: go test takes packages or .go files, never both. The second
+# names the tests of pkg/app/bmc_cert_test.go by prefix. The simulator tests of
+# pkg/bmc wait on RMCP+ timeouts for more than two minutes in all.
 .PHONY: test-bmc
 test-bmc:
-	# tag-independent
-	go test -count=1 -timeout 120s \
+	go test -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -count=1 -timeout 10m \
 		./pkg/bmc/... \
-		./pkg/app/bmc_cert_test.go \
 		./pkg/cli/commands/bmc/...
+	go test -tags "$(BUILD_TAGS)" -count=1 -timeout 120s \
+		-run '^(TestGenerateBMCKeyPair|TestNamedCurve|TestBuildBMC|TestCASDKSubjectToPKIXName|TestIssueBMCCertificateCore|TestBMCCertErrors)' \
+		./pkg/app/
 
 ## coverage-bmc: BMC package coverage report
 .PHONY: coverage-bmc
@@ -2123,7 +2142,7 @@ integration-test-webservice: docker-builder-load-amd64
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
-		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 objstore integration' -v ./pkg/webservice/v1/test/..."
+		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 tpm_simulator $(strip $(TEST_BUILD_TAGS))' -v ./pkg/webservice/v1/test/..."
 
 # SDN Integration Tests (using devcontainer)
 .PHONY: integration-test-sdn
@@ -3496,14 +3515,14 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT and ACTIONLINT_TIMEOUT bound the runs; see their comments; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 # GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
 # pull request, every other run lints ./... . LINT_BASE overrides it with the
 # touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
-	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
+	@timeout $(ACTIONLINT_TIMEOUT) $(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed or ran longer than $(ACTIONLINT_TIMEOUT)$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
 	@pkgs=; \
@@ -3847,7 +3866,9 @@ ci: docker-builder-load-ci
 	@echo "$(GREEN)$(BOLD)✓ CI pipeline complete!$(RESET)"
 
 .PHONY: race
-## race: Run tests with race detector
+## race: Run the tests of test-race with the race detector and keep the log in build/race.log
+# The package list, build tags and skips are those of test-race (the CI gate).
+# The subshell makes a failed package discovery a stashed status too.
 # The exit status is the RESULT, so it has to survive both the pipe and the
 # recipe. `$$?` after a pipeline is tee's status, not go test's, and /bin/sh
 # here is dash, which has no `pipefail` — so the status is stashed inside the
@@ -3857,8 +3878,9 @@ ci: docker-builder-load-ci
 race:
 	@echo "$(CYAN)$(BOLD)→ Running tests with race detector...$(RESET)"
 	@mkdir -p $(BUILD_DIR)
-	@{ $(GOTEST) -tags "pkcs11 objstore integration" -race -timeout 10m \
-		$$(go list ./pkg/... | grep -v -E "(test/integration|storage/quicbaas)"); \
+	@{ ( set -e; \
+		$(RACE_PKGS_DISCOVER); \
+		$(GOTEST) -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs ); \
 		echo $$? > $(BUILD_DIR)/race.status; } 2>&1 | tee $(BUILD_DIR)/race.log
 	@status=$$(cat $(BUILD_DIR)/race.status); rm -f $(BUILD_DIR)/race.status; \
 	if [ "$$status" -ne 0 ]; then \

@@ -3,6 +3,8 @@ package arch
 import (
 	"bytes"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -14,12 +16,8 @@ import (
 
 // integrationAddressRoots are the trees whose fixtures must carry no RFC 1918
 // address (#2350): every text file of the integration tests, whatever its name
-// (compose files, Dockerfiles and VM init scripts too). test/integration/sdn
-// has its own guard.
+// (compose files, Dockerfiles and VM init scripts too).
 var integrationAddressRoots = []string{"test/integration/"}
-
-// integrationAddressSkipDirs are left to their own guard.
-var integrationAddressSkipDirs = []string{"test/integration/sdn/"}
 
 // integrationAddressTestDirs are packages whose *_test.go files are checked.
 var integrationAddressTestDirs = []string{"pkg/testenv", "pkg/api/healthprobe"}
@@ -32,31 +30,65 @@ var integrationAddressExempt = map[string]string{
 	"test/integration/dns/multiprotocol_test.go": "other open work edits it",
 }
 
+// trackedFiles lists the repository-relative files Git tracks under dirs. An
+// untracked file (a local Compose override) is not listed, and a tracked file
+// is, whatever its directory is called (vendor and node_modules too).
+func trackedFiles(t *testing.T, root string, dirs ...string) []string {
+	t.Helper()
+	// safe.directory: a container may run the tests over a checkout another
+	// user owns.
+	args := append([]string{"-c", "safe.directory=*", "-C", root, "ls-files", "-z", "--cached", "--"}, dirs...)
+	cmd := exec.Command("git", args...) // #nosec G204 -- fixed git arguments
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, "git ls-files: %s", stderr.String())
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 })
+}
+
 // integrationAddressFiles lists the repository-relative files the guard reads.
 func integrationAddressFiles(t *testing.T, root string) []string {
 	t.Helper()
-	all, err := vethTreeFiles(root)
-	require.NoError(t, err)
-	hasPrefix := func(rel string, dirs []string) bool {
-		return slices.ContainsFunc(dirs, func(dir string) bool { return strings.HasPrefix(rel, dir) })
-	}
-	var names []string
-	for _, rel := range all {
-		if hasPrefix(rel, integrationAddressRoots) && !hasPrefix(rel, integrationAddressSkipDirs) {
+	names := trackedFiles(t, root, integrationAddressRoots...)
+	for _, rel := range trackedFiles(t, root, integrationAddressTestDirs...) {
+		if slices.Contains(integrationAddressTestDirs, path.Dir(rel)) && strings.HasSuffix(rel, "_test.go") {
 			names = append(names, rel)
-		}
-	}
-	for _, dir := range integrationAddressTestDirs {
-		entries, err := os.ReadDir(filepath.Join(root, dir))
-		require.NoError(t, err)
-		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(entry.Name(), "_test.go") {
-				names = append(names, dir+"/"+entry.Name())
-			}
 		}
 	}
 	sort.Strings(names)
 	return names
+}
+
+// TestIntegrationAddressFilesAreTheTrackedOnes pins the listing: a tracked
+// fixture under vendor or node_modules is read, an untracked file is not.
+func TestIntegrationAddressFilesAreTheTrackedOnes(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput() // #nosec G204 -- fixed git arguments
+		require.NoError(t, err, "git %v: %s", args, out)
+	}
+	write := func(names ...string) {
+		t.Helper()
+		for _, name := range names {
+			file := filepath.Join(root, filepath.FromSlash(name))
+			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o750))
+			require.NoError(t, os.WriteFile(file, []byte("fixture\n"), 0o600))
+		}
+	}
+	tracked := []string{
+		"pkg/testenv/network_test.go",
+		"test/integration/app/docker-compose.yml",
+		"test/integration/app/node_modules/dep/index.js",
+		"test/integration/app/vendor/dep/fixture.yml",
+	}
+	git("init", "-q")
+	write(tracked...)
+	write("pkg/testenv/network.go", "pkg/testenv/sub/other_test.go")
+	git("add", "--all", "--force") // whatever the host ignores globally
+	write("pkg/testenv/local_test.go", "test/integration/app/docker-compose.override.yml")
+
+	require.Equal(t, tracked, integrationAddressFiles(t, root))
 }
 
 // TestIntegrationAddressFilesCoverTheFixtures pins the guard's reach: compose
@@ -71,11 +103,12 @@ func TestIntegrationAddressFilesCoverTheFixtures(t *testing.T) {
 		"test/integration/ipsec/peer/Dockerfile",
 		"test/integration/ipsec/vm/Dockerfile",
 		"test/integration/ipsec/vm/init",
+		"test/integration/sdn/docker-compose.yml",
+		"test/integration/sdn/setup.sh",
+		"test/integration/sdn/topology/docker-compose.tmpl",
+		"test/integration/sdn/topology/presets.go",
 	} {
 		require.Contains(t, files, want)
-	}
-	for _, name := range files {
-		require.False(t, strings.HasPrefix(name, "test/integration/sdn/"), "%s has its own guard", name)
 	}
 }
 

@@ -23,7 +23,7 @@ code:
 | Switch | When it acts | What it does | Read by |
 |---|---|---|---|
 | `fips` build tag (`make WITH_FIPS=1`) | compile time | Swaps in the FIPS implementation file; MD5, SHA-1 and WireGuard are not linked in | every `//go:build fips` file ([engineering.md §2](engineering.md)) |
-| `GODEBUG=fips140=only` (binary built with `GOFIPS140=latest`) | process start | Go's cryptographic module refuses non-approved algorithms, often by panicking; platform code checks `crypto/fips140.Enabled()` so that it refuses first, with a typed error | `rmcpValidateSessionSecret` (`pkg/bmc/rmcp_fips_keys.go`), `DNSSECConfig.Validate` (`pkg/dns/config.go`) and the daemon's LUKS backends (`luksFIPSActive`, `resolveLUKSKeyslotPolicy` in `pkg/app/backends/luks_fips.go`) |
+| `GODEBUG=fips140=only` (binary built with `GOFIPS140=v1.26.0`, which `WITH_FIPS=1` sets) | process start | Go's cryptographic module refuses non-approved algorithms, often by panicking; platform code checks `crypto/fips140.Enabled()` so that it refuses first, with a typed error | `rmcpValidateSessionSecret` (`pkg/bmc/rmcp_fips_keys.go`), `DNSSECConfig.Validate` (`pkg/dns/config.go`) and the daemon's LUKS backends (`luksFIPSActive`, `resolveLUKSKeyslotPolicy` in `pkg/app/backends/luks_fips.go`) |
 | Kernel indicator `/proc/sys/crypto/fips_enabled` | each call | Restricts LUKS2 keyslots to PBKDF2 and refuses SHA-1 | `DetectActivation` and `IsEnabled` (`pkg/fips/detect.go`). The installer applies the same restriction when it is given `--fips` (`resolveLUKSAlgorithms` in `pkg/installer/luks_algorithms.go`) |
 
 How they relate:
@@ -41,7 +41,8 @@ How they relate:
   hash is not approved (`checkLUKSRotationKDF`).
 - **Only the FIPS tests build with the tag** (`make test-fips`,
   `make test-fips-touched`). Release binaries carry neither the
-  `fips` tag nor `GOFIPS140`.
+  `fips` tag nor `GOFIPS140`, and `scripts/release-assets.sh check` refuses one
+  that does.
 - A FIPS OS image is a separate path (§4). It boots a FIPS kernel with
   `fips=1`, which turns on the kernel indicator. It does not turn on the Go
   module.
