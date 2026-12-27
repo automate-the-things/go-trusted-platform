@@ -18,6 +18,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -195,7 +197,9 @@ func TestNew_MountsRESTCoreGroups(t *testing.T) {
 		"FIDO2":           "GET /api/v1/fido2/devices",
 	}
 	// Groups MountRESTRoutes mounts with or without their source: the walk
-	// shows New mounts them, not that the source is set.
+	// shows New mounts them, not that the source is set. A nil SDN source
+	// leaves its routes to SetZoneService, which mounts them without the
+	// scope guard: the zone request below sees that.
 	ungated := map[string]string{
 		"AppServices":  "GET /api/v1/cache/stats",
 		"SDN":          "GET /api/v1/sdn/bridges",
@@ -253,4 +257,9 @@ func TestNew_MountsRESTCoreGroups(t *testing.T) {
 			assert.Contains(t, served, route, "New does not mount the %s group", source)
 		}
 	}
+
+	recorder := httptest.NewRecorder()
+	d.concreteRestServer.Router().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/sdn/zones", nil))
+	assert.Equal(t, http.StatusUnauthorized, recorder.Code,
+		"New serves the SDN routes without the scope guard: %s", recorder.Body.String())
 }

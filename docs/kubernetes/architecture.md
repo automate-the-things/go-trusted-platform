@@ -436,7 +436,7 @@ The deployment is layered, and every object kind has exactly one writer class, r
 | Writer class | Writes | Through |
 |---|---|---|
 | seed | Cluster-wide settings, the first tenants with their first administrator, the automation principal | A signed seed applied once at first boot (go-quicbaas `seed`, `seed-bootstrap`) |
-| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; and the platform's own kinds: compute hosts, node pools, networks, gateway objects, DNS zones, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
+| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; and the platform's own kinds: compute hosts, node pools, networks, gateway objects, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
 | descriptor | Workloads: services, jobs, service policy, volumes a service claims, exposure | The signed native descriptor only |
 
 The provider has no resource that applies a descriptor, `apply --prune` removes only descriptor objects, and a delete from another writer class is refused.

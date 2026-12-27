@@ -127,9 +127,11 @@ func NewServer(cfg *ServerConfig, logger *logging.Logger) (*Server, error) {
 
 	// Create HTTP server
 	server.httpServer = NewHTTPServer(cfg, logger)
+	server.httpServer.listen = cfg.listen
 
 	// Create TFTP server
 	server.tftpServer = NewTFTPServer(cfg, serverIP, logger)
+	server.tftpServer.listenPacket = cfg.listenPacket
 
 	// Create DHCP server if enabled
 	if cfg.EnableDHCP {

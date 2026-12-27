@@ -15,6 +15,7 @@ print pkg/cli/commands/bmc.powerActionResponse
 print pkg/cli/commands/bmc.powerStatusResponse
 print pkg/cli/commands/bmc.provisionResponse
 print pkg/cli/commands/bmc.sensorsResponse
+print pkg/cli/commands/bmc.standaloneBootDeviceResponse
 print pkg/cli/commands/bmc.systemInfoResponse
 print pkg/cli/commands/bmc.userActionResponse
 print sdk/go/services/bmc.CertificateInfo
@@ -32,6 +33,7 @@ result pkg/cli/commands/bmc.powerActionResponse: pkg/cli/commands/bmc.powerActio
 result pkg/cli/commands/bmc.powerStatusResponse: pkg/cli/commands/bmc.powerStatusResponse
 result pkg/cli/commands/bmc.provisionResponse: pkg/cli/commands/bmc.provisionResponse
 result pkg/cli/commands/bmc.sensorsResponse: pkg/cli/commands/bmc.sensorsResponse
+result pkg/cli/commands/bmc.standaloneBootDeviceResponse: pkg/cli/commands/bmc.standaloneBootDeviceResponse
 result pkg/cli/commands/bmc.systemInfoResponse: pkg/cli/commands/bmc.systemInfoResponse
 result pkg/cli/commands/bmc.userActionResponse: pkg/cli/commands/bmc.userActionResponse
 result sdk/go/services/bmc.CertificateInfo: sdk/go/services/bmc.CertificateInfo
@@ -98,6 +100,10 @@ type pkg/cli/commands/bmc.sensorReading
 type pkg/cli/commands/bmc.sensorsResponse
   profile_id string
   sensors array of pkg/cli/commands/bmc.sensorReading
+
+type pkg/cli/commands/bmc.standaloneBootDeviceResponse
+  profile_id string
+  device string
 
 type pkg/cli/commands/bmc.systemInfoResponse
   profile_id string

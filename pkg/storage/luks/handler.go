@@ -15,6 +15,8 @@ package luks
 
 import (
 	"context"
+	"errors"
+	"syscall"
 
 	goluks "github.com/jeremyhahn/go-luks2/pkg/luks2"
 )
@@ -43,13 +45,19 @@ func NewCryptsetupHandlerImpl(config *Config, logger interface{}) (*CryptsetupHa
 	}, nil
 }
 
-// IsLUKS checks if a device is a LUKS volume
+// IsLUKS checks if a device is a LUKS volume. A device that does not exist or
+// holds no valid LUKS2 header is not one; a device that cannot be opened or read
+// is an error, because a caller formats a device that is not a LUKS volume.
 func (h *CryptsetupHandler) IsLUKS(ctx context.Context, devicePath string) (bool, error) {
 	_, _, err := goluks.ReadHeader(devicePath)
-	if err != nil {
-		return false, nil
+	if err == nil {
+		return true, nil
 	}
-	return true, nil
+	var errno syscall.Errno
+	if errors.As(err, &errno) || errors.Is(err, goluks.ErrInvalidPath) {
+		return false, &WrappedError{Msg: "failed to read LUKS header of " + devicePath, Err: err}
+	}
+	return false, nil
 }
 
 // Format formats a device with LUKS encryption
