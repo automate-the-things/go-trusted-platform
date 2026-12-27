@@ -155,10 +155,10 @@ func TestNetworkZone_Refusals(t *testing.T) {
 			assert.Error(t, err, "overlay kinds are not zones")
 
 			_, err = tc.adapter.UpdateZone(ctx, "storage", ZoneUpdateRequest{ZoneSpec: ZoneSpec{Offset: 30, Isolate: true}})
-			assert.Error(t, err, "a built-in zone cannot be renumbered")
+			assert.Error(t, err, "a built-in zone is read-only")
 
 			_, err = tc.adapter.DeleteZone(ctx, "fabric")
-			assert.Error(t, err, "fabric is required")
+			assert.Error(t, err, "a built-in zone is read-only")
 		})
 	}
 }

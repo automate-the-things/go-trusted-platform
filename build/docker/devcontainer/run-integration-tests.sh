@@ -105,6 +105,7 @@ declare -A TARGET_PACKAGES=(
     [registry]="./test/integration/registry/..."
     [secrets]="./test/integration/secrets/..."
     [vtpm]="./test/integration/vtpm/..."
+    [writerclass]="./test/integration/writerclass/..."
     # These two run through their own make targets and are not in ALL_TARGETS.
     [diskimage-userspace]="./test/integration/diskimage/userspace"
     [sdn-topology]="./test/integration/sdn/topology"
@@ -253,9 +254,11 @@ declare -A TARGET_NO_DAEMON=(
 # sdn-stress needs no daemon but is not in TARGET_NO_DAEMON: the daemon-free
 # suites run all at once, and its generators would starve them the way they
 # starved sdn. In the daemon-backed list it runs alone, after sdn.
+# writerclass runs first of the daemon-backed suites: it reads what the daemon
+# start alone wrote, before another suite creates a route, a pool or a zone.
 ALL_TARGETS=(
     helpers ipxe installer e2e p2p-legacy-removal
-    root acme attestation authenticode ca ceremony cli
+    writerclass root acme attestation authenticode ca ceremony cli
     container compute-vm compute-vm-power daemon device dns fido2 iam iso
     iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
@@ -283,7 +286,7 @@ declare -A TARGET_OWN_DAEMON=(
 INTEGRATION_LEGS=(
     "iso-vm"
     "compute"
-    "acme authenticode ca compute-vm"
+    "writerclass acme authenticode ca compute-vm"
     "compute-vm-power daemon device dns pxe"
     "ceremony cli container sdn vtpm tpm"
     "iso piv provision proxy registry secrets tenant vpn"

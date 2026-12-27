@@ -236,8 +236,7 @@ argon2:
 # passing WITHOUT an sdn section continue to use the same in-memory allocator
 # (the daemon always initialised a defaultIPAM memory backend regardless).
 #
-# Networks: intentionally absent — no VLAN seeding is triggered, preserving the
-# existing behaviour of the zone/network integration test suites.
+# No zones, pools or networks are declared here: they are API objects.
 
 sdn:
   enabled: true
