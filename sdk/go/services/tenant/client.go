@@ -304,7 +304,10 @@ func (c *Client) ListDomain(ctx context.Context, limit, offset int32) ([]*Tenant
 
 // CreateDomain creates a new tenant using domain parameters and returns a domain Tenant.
 func (c *Client) CreateDomain(ctx context.Context, params *CreateParams) (*Tenant, error) {
-	req := createParamsToProto(params)
+	req, err := createParamsToProto(params)
+	if err != nil {
+		return nil, err
+	}
 	proto, err := c.Create(ctx, req)
 	if err != nil {
 		return nil, err

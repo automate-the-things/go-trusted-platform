@@ -14,6 +14,7 @@
 package tenant
 
 import (
+	"fmt"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -112,11 +113,41 @@ func storageQuotaFromProto(p *platformv1.StorageQuota) *StorageQuota {
 	}
 }
 
+// ErrUnknownIsolationClass is returned when a creation asks for an isolation
+// class that names none.
+type ErrUnknownIsolationClass struct {
+	Class IsolationClass
+}
+
+func (e ErrUnknownIsolationClass) Error() string {
+	return fmt.Sprintf("unknown tenant isolation class %q (want %s or %s)",
+		string(e.Class), IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
+}
+
+// IsolationClassToProto converts an IsolationClass to its platformv1 value. A
+// word that names no class has none, and is an error.
+func IsolationClassToProto(class IsolationClass) (platformv1.TenantIsolationClass, error) {
+	if class == "" {
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil
+	}
+	for value, known := range protoIsolationClassToIsolationClass {
+		if class == known {
+			return value, nil
+		}
+	}
+	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, ErrUnknownIsolationClass{Class: class}
+}
+
 // createParamsToProto converts CreateParams to a platformv1.CreateTenantRequest.
-func createParamsToProto(params *CreateParams) *platformv1.CreateTenantRequest {
+func createParamsToProto(params *CreateParams) (*platformv1.CreateTenantRequest, error) {
+	class, err := IsolationClassToProto(params.IsolationClass)
+	if err != nil {
+		return nil, err
+	}
 	req := &platformv1.CreateTenantRequest{
-		Name:        params.Name,
-		DisplayName: params.DisplayName,
+		Name:           params.Name,
+		DisplayName:    params.DisplayName,
+		IsolationClass: class,
 	}
 
 	if params.ComputeQuota != nil {
@@ -131,7 +162,7 @@ func createParamsToProto(params *CreateParams) *platformv1.CreateTenantRequest {
 		req.StorageQuota = storageQuotaToProto(params.StorageQuota)
 	}
 
-	return req
+	return req, nil
 }
 
 // updateQuotasParamsToProto converts UpdateQuotasParams to a platformv1.UpdateQuotasRequest.

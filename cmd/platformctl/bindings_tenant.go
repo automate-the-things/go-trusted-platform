@@ -18,6 +18,7 @@ import (
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
 // TenantBinding exposes tenant service methods to the Wails frontend.
@@ -75,16 +76,23 @@ func (b *TenantBinding) GetTenant(tenantID string) (map[string]interface{}, erro
 	return protoToMap(resp)
 }
 
-// CreateTenant creates a new tenant.
-func (b *TenantBinding) CreateTenant(name string, displayName string) (map[string]interface{}, error) {
+// CreateTenant creates a new tenant. An empty isolationClass asks for no class;
+// a word that names none is refused before anything is sent.
+func (b *TenantBinding) CreateTenant(name string, displayName string, isolationClass string) (map[string]interface{}, error) {
+	class, err := sdktenant.IsolationClassToProto(sdktenant.IsolationClass(isolationClass))
+	if err != nil {
+		return nil, err
+	}
+
 	cl, err := b.getClient()
 	if err != nil {
 		return nil, err
 	}
 
 	resp, err := cl.Tenant().CreateTenant(b.conn.ctx, &platformv1.CreateTenantRequest{
-		Name:        name,
-		DisplayName: displayName,
+		Name:           name,
+		DisplayName:    displayName,
+		IsolationClass: class,
 	})
 	if err != nil {
 		return nil, err

@@ -56,6 +56,28 @@ const SERVED_ISOLATION_CLASS: ReadonlyMap<unknown, TenantIsolationClass> = new M
   ['dedicated-cluster', 'dedicated-cluster'],
 ]);
 
+/** Proto enum name of each class: every REST server reads a class by it. */
+const REQUESTED_ISOLATION_CLASS: ReadonlyMap<string, string> = new Map([
+  ['shared-network', 'TENANT_ISOLATION_CLASS_SHARED_NETWORK'],
+  ['dedicated-cluster', 'TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER'],
+]);
+
+/**
+ * The body of a creation. The class goes as isolation_class, the name both the
+ * web service and the daemon read. A word that names no class goes as it is,
+ * and the server refuses it.
+ */
+function toCreateBody(request: CreateTenantRequest): unknown {
+  const { isolationClass, ...body } = request;
+  if (isolationClass === undefined) {
+    return request;
+  }
+  return {
+    ...body,
+    isolation_class: REQUESTED_ISOLATION_CLASS.get(isolationClass) ?? isolationClass,
+  };
+}
+
 const QUOTA_FIELDS = ['computeQuota', 'networkQuota', 'storageQuota'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -155,7 +177,10 @@ export class TenantService extends BaseService {
    * @returns Created tenant
    */
   async createTenant(request: CreateTenantRequest): Promise<ApiResponse<CreateTenantResponse>> {
-    const response = await this.client.post<CreateTenantResponse>(this.buildUrl(''), request);
+    const response = await this.client.post<CreateTenantResponse>(
+      this.buildUrl(''),
+      toCreateBody(request)
+    );
     return withTenant(response);
   }
 

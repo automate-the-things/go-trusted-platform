@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TenantService } from '../tenant-service.js';
 import type { ApiClient } from '../../client/api-client.js';
+import type { TenantIsolationClass } from '../../types/tenant.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -50,6 +51,28 @@ describe('TenantService isolation class', () => {
     expect((await service.getTenantByName('acme')).data?.tenant).toEqual(expected);
     expect((await service.createTenant({ name: 'acme' })).data?.tenant).toEqual(expected);
     expect((await service.updateTenant({ tenantId: 't-1' })).data?.tenant).toEqual(expected);
+  });
+
+  it.each([...CLASSES, ['orbital', 'orbital']])(
+    'asks for %s with the word %s at creation',
+    async (sent, word) => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: false });
+
+      await service.createTenant({ name: 'acme', isolationClass: word as TenantIsolationClass });
+
+      expect(vi.mocked(mockClient.post).mock.calls[0]?.[1]).toEqual({
+        name: 'acme',
+        isolation_class: sent,
+      });
+    }
+  );
+
+  it('asks for no class when the creation names none', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false });
+
+    await service.createTenant({ name: 'acme' });
+
+    expect(vi.mocked(mockClient.post).mock.calls[0]?.[1]).toEqual({ name: 'acme' });
   });
 
   it.each(NO_CLASS)('leaves the class out for %s', async (served) => {
