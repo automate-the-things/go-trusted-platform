@@ -26,8 +26,9 @@ import (
 )
 
 // recordingGuard records the scope a request was checked against, then
-// lets it through. A client that retries a request on a new connection runs
-// two handlers at once, so mu guards the append.
+// lets it through. Requests to a real server may run at once, so mu guards
+// scopes; a test reads scopes directly only once its requests have returned
+// from the router.
 type recordingGuard struct {
 	mu     sync.Mutex
 	scopes []string

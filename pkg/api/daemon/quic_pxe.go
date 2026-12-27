@@ -61,12 +61,10 @@ func quicPXEServer(h *QUICServiceHandler) platformv1.PXEServiceServer {
 	return h.pxeServer
 }
 
-// pxeQUICCall is appQUICCall for the PXE service, except that a refused
-// state transition (FailedPrecondition) keeps its code on the wire: the
-// shared delegate mapping folds it into StatusInvalidRequest, which the SDK
-// decodes as InvalidArgument, and the CLI's authorize of an enrolled device
-// advances it to authorizing only on FailedPrecondition (docs/SPEC.md
-// transport parity).
+// pxeQUICCall is appQUICCall for the PXE service. A refused state transition
+// (FailedPrecondition) keeps its code on the wire, as the shared delegate
+// mapping does: the CLI's authorize of an enrolled device advances it to
+// authorizing only on FailedPrecondition (docs/SPEC.md transport parity).
 func pxeQUICCall[Req any, Resp any](op string, server func(*QUICServiceHandler) platformv1.PXEServiceServer, method func(platformv1.PXEServiceServer, context.Context, *Req) (Resp, error)) appQUICHandler {
 	return func(h *QUICServiceHandler, ctx context.Context, body []byte) *quicwire.Response {
 		var request Req

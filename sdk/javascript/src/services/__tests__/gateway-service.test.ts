@@ -374,6 +374,285 @@ describe('GatewayService', () => {
     });
   });
 
+  // The load balancer surface is rest/gateway/lb.go, mounted at
+  // /api/v1/sdn/gateway/lb; its wire is snake_case.
+  describe('load balancer', () => {
+    const wireVIP = {
+      address: '198.51.100.5',
+      port: 443,
+      protocol: 'tcp',
+      algorithm: 'round_robin',
+      ct_zone: 7,
+      group_id: 42,
+      backends: [
+        { backend: { address: '192.0.2.10', port: 8080, weight: 3 }, healthy: true },
+        { backend: { address: '192.0.2.11', port: 8081 }, healthy: false },
+      ],
+    };
+    const mappedVIP = {
+      address: '198.51.100.5',
+      port: 443,
+      protocol: 'tcp',
+      algorithm: 'round_robin',
+      ctZone: 7,
+      groupId: 42,
+      backends: [
+        { backend: { address: '192.0.2.10', port: 8080, weight: 3 }, healthy: true },
+        { backend: { address: '192.0.2.11', port: 8081 }, healthy: false },
+      ],
+    };
+
+    it('addVIP POSTs the VIP to /v1/sdn/gateway/lb/vips and maps the answer', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wireVIP });
+
+      const result = await service.addVIP({
+        address: '198.51.100.5',
+        port: 443,
+        protocol: 'tcp',
+        algorithm: 'round_robin',
+        backends: [
+          { address: '192.0.2.10', port: 8080, weight: 3 },
+          { address: '192.0.2.11', port: 8081 },
+        ],
+      });
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips', {
+        address: '198.51.100.5',
+        port: 443,
+        protocol: 'tcp',
+        algorithm: 'round_robin',
+        backends: [
+          { address: '192.0.2.10', port: 8080, weight: 3 },
+          { address: '192.0.2.11', port: 8081 },
+        ],
+      });
+      expect(result).toStrictEqual({ success: true, data: mappedVIP });
+    });
+
+    it('addVIP leaves an unset algorithm out of the body', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wireVIP });
+
+      await service.addVIP({ address: '198.51.100.5', port: 443, protocol: 'tcp', backends: [] });
+
+      expect(vi.mocked(mockClient.post).mock.calls[0]?.[1]).toStrictEqual({
+        address: '198.51.100.5',
+        port: 443,
+        protocol: 'tcp',
+        backends: [],
+      });
+    });
+
+    it('listVIPs GETs /v1/sdn/gateway/lb/vips and maps every VIP', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { vips: [wireVIP], count: 1, timestamp: '2026-12-01T10:00:00Z' },
+      });
+
+      const result = await service.listVIPs();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips');
+      expect(result).toStrictEqual({
+        success: true,
+        data: { vips: [mappedVIP], count: 1, timestamp: '2026-12-01T10:00:00Z' },
+      });
+    });
+
+    it('getVIP GETs /v1/sdn/gateway/lb/vips/{protocol}/{address}/{port} and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: wireVIP });
+
+      const result = await service.getVIP('tcp', '198.51.100.5', 443);
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/lb/vips/tcp/198.51.100.5/443');
+      expect(result).toStrictEqual({ success: true, data: mappedVIP });
+    });
+
+    it('getVIP escapes an IPv6 address in the path', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: wireVIP });
+
+      await service.getVIP('udp', '2001:db8::5', 443);
+
+      expect(mockClient.get).toHaveBeenCalledWith(
+        '/v1/sdn/gateway/lb/vips/udp/2001%3Adb8%3A%3A5/443'
+      );
+    });
+
+    it('removeVIP DELETEs the VIP path, escaped, and maps the action answer', async () => {
+      vi.mocked(mockClient.delete).mockResolvedValue({
+        success: true,
+        data: {
+          resource_id: 'tcp/2001:db8::5:443',
+          resource_type: 'vip',
+          action: 'remove',
+          success: true,
+        },
+      });
+
+      const result = await service.removeVIP('tcp', '2001:db8::5', 443);
+
+      expectOnly('delete');
+      expect(mockClient.delete).toHaveBeenCalledWith(
+        '/v1/sdn/gateway/lb/vips/tcp/2001%3Adb8%3A%3A5/443'
+      );
+      expect(result).toStrictEqual({
+        success: true,
+        data: {
+          resourceId: 'tcp/2001:db8::5:443',
+          resourceType: 'vip',
+          action: 'remove',
+          success: true,
+        },
+      });
+    });
+
+    it('setVIPBackends PUTs {backends} to the escaped VIP path and maps the answer', async () => {
+      vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: wireVIP });
+
+      const result = await service.setVIPBackends('tcp', '2001:db8::5', 443, [
+        { address: '192.0.2.10', port: 8080, weight: 3 },
+        { address: '192.0.2.11', port: 8081 },
+      ]);
+
+      expectOnly('put');
+      expect(mockClient.put).toHaveBeenCalledWith(
+        '/v1/sdn/gateway/lb/vips/tcp/2001%3Adb8%3A%3A5/443/backends',
+        {
+          backends: [
+            { address: '192.0.2.10', port: 8080, weight: 3 },
+            { address: '192.0.2.11', port: 8081 },
+          ],
+        }
+      );
+      expect(result).toStrictEqual({ success: true, data: mappedVIP });
+    });
+
+    it('getLBStatus GETs /v1/sdn/gateway/lb/status and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: {
+          active: true,
+          vip_count: 2,
+          healthy_backends: 3,
+          total_backends: 4,
+          last_reconcile: '2026-12-01T10:00:00Z',
+          timestamp: '2026-12-01T10:00:05Z',
+        },
+      });
+
+      const result = await service.getLBStatus();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/lb/status');
+      expect(result).toStrictEqual({
+        success: true,
+        data: {
+          active: true,
+          vipCount: 2,
+          healthyBackends: 3,
+          totalBackends: 4,
+          lastReconcile: '2026-12-01T10:00:00Z',
+          timestamp: '2026-12-01T10:00:05Z',
+        },
+      });
+    });
+
+    it('getLBStatus leaves lastReconcile out before the first reconcile', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: {
+          active: true,
+          vip_count: 0,
+          healthy_backends: 0,
+          total_backends: 0,
+          last_reconcile: '0001-01-01T00:00:00Z',
+          timestamp: '2026-12-01T10:00:05Z',
+        },
+      });
+
+      const result = await service.getLBStatus();
+
+      expect(result.data).toStrictEqual({
+        active: true,
+        vipCount: 0,
+        healthyBackends: 0,
+        totalBackends: 0,
+        timestamp: '2026-12-01T10:00:05Z',
+      });
+    });
+  });
+
+  // The counters are rest/gateway/perf.go, mounted at
+  // /api/v1/sdn/gateway/perf; the wire is snake_case.
+  describe('datapath counters', () => {
+    const wireDatapath = {
+      hits: 1000,
+      misses: 20,
+      lost: 1,
+      offloaded_flow_count: 5,
+      hw_offload_enabled: true,
+      datapath_type: 'netdev',
+      bridge: 'br-example',
+    };
+
+    it('getPerfDatapath GETs /v1/sdn/gateway/perf/datapath and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: wireDatapath });
+
+      const result = await service.getPerfDatapath();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/datapath');
+      expect(result).toStrictEqual({
+        success: true,
+        data: {
+          hits: 1000,
+          misses: 20,
+          lost: 1,
+          offloadedFlowCount: 5,
+          hwOffloadEnabled: true,
+          datapathType: 'netdev',
+          bridge: 'br-example',
+        },
+      });
+    });
+
+    it('getPerfDatapath sends the bridge query, encoded', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: wireDatapath });
+
+      await service.getPerfDatapath('br&1');
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/datapath?bridge=br%261');
+    });
+
+    it('getPerfConntrack with no zone GETs /v1/sdn/gateway/perf/conntrack and maps the answer', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { total_entries: 12, per_zone: { '0': 5, '7': 7 } },
+      });
+
+      const result = await service.getPerfConntrack();
+
+      expectOnly('get');
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/conntrack');
+      expect(result).toStrictEqual({
+        success: true,
+        data: { totalEntries: 12, perZone: { '0': 5, '7': 7 } },
+      });
+    });
+
+    it('getPerfConntrack sends zone 0, which is a real zone', async () => {
+      vi.mocked(mockClient.get).mockResolvedValue({
+        success: true,
+        data: { total_entries: 5, per_zone: { '0': 5 } },
+      });
+
+      await service.getPerfConntrack(0);
+
+      expect(mockClient.get).toHaveBeenCalledWith('/v1/sdn/gateway/perf/conntrack?zone=0');
+    });
+  });
+
   describe('errors', () => {
     const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
@@ -395,6 +674,18 @@ describe('GatewayService', () => {
       ['getIPAMPool', 'get', (s) => s.getIPAMPool('p1')],
       ['updateIPAMPool', 'put', (s) => s.updateIPAMPool('p1', { name: 'p2' })],
       ['deleteIPAMPool', 'delete', (s) => s.deleteIPAMPool('p1')],
+      [
+        'addVIP',
+        'post',
+        (s) => s.addVIP({ address: '198.51.100.5', port: 443, protocol: 'tcp', backends: [] }),
+      ],
+      ['listVIPs', 'get', (s) => s.listVIPs()],
+      ['getVIP', 'get', (s) => s.getVIP('tcp', '198.51.100.5', 443)],
+      ['removeVIP', 'delete', (s) => s.removeVIP('tcp', '198.51.100.5', 443)],
+      ['setVIPBackends', 'put', (s) => s.setVIPBackends('tcp', '198.51.100.5', 443, [])],
+      ['getLBStatus', 'get', (s) => s.getLBStatus()],
+      ['getPerfDatapath', 'get', (s) => s.getPerfDatapath()],
+      ['getPerfConntrack', 'get', (s) => s.getPerfConntrack()],
     ];
 
     it.each(cases)('%s propagates a transport rejection', async (_name, verb, call) => {
