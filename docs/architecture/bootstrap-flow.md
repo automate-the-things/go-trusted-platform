@@ -250,8 +250,10 @@ sizes signed with the Secure Boot DB key. Diskless is chosen per node:
 `boot_model: diskless` in `bootstrap.yaml` reaches the container manifest, and
 only that node's device script adds `platform_boot_model=diskless`. The root
 hash is never served as mutable metadata or taken from a command line the
-network supplies: the installer verifies the signed manifest against the DB
-certificate and writes `platform_roothash=` (not systemd's `roothash=`, which
+network supplies: the installer verifies the signed manifest against the
+platform's DB certificate, read from the firmware's enrolled `db` or, with
+`resign-mode: remote`, from the control plane's KMS, never from the install
+media. It then writes `platform_roothash=` (not systemd's `roothash=`, which
 dracut's systemd-veritysetup generator would also act on), the salt, the sizes
 and `platform_rootfs_url=` / `platform_verity_url=` into the UKI command line
 it signs, so Secure Boot and measured boot bind the fetched root to the
@@ -264,14 +266,18 @@ disk node's command line carries no diskless parameter and its hooks unlock
 LUKS. `platform-initrd` fetches both files into bounded
 tmpfs, opens the root as a device-mapper verity table with the signed root
 hash and pinned parameters, mounts the squashfs read-only, and overlays it
-with tmpfs at `/sysroot`. dm-verity checks every block as it is read, so a
+with tmpfs at `/sysroot`. The hook then writes the node's own hostname,
+resolver and interface settings into that overlay, because every node of a
+media set boots the same root. dm-verity checks every block as it is read, so a
 substituted image panics the node at the squashfs mount instead of booting.
 After `switch_root` the node is stateless. There is no LUKS root to seal, so
 the `tpm-firstboot-seal` service exits before its LUKS lookup. `platformd` reads the boot model from the
 kernel command line and decides provisioning from the TPM alone: a TPM holding
 the EK, SSRK, Platform SRK, IAK and IDevID at their persistent handles is
-adopted untouched on every boot, and an unprovisioned one runs first
-provisioning once ([docs/tpm/architecture.md §4d](../tpm/architecture.md)).
+adopted untouched on every boot, and one that holds none of them runs first
+provisioning once. A TPM that holds only some of them, or another kind of key at
+one of the handles, stops startup: `platformd` does not clear it
+([docs/tpm/architecture.md §4d](../tpm/architecture.md)).
 On every later boot the identity certificates are gone with the tmpfs, so
 `platformd` fetches them back from the control plane rather than re-mint them.
 It presents its recorded IDevID over mTLS with the TPM-resident key and
@@ -417,7 +423,7 @@ post-bootstrap config delivery (`docs/provisioning/config-delivery.md`):
 | Authentication | None | EAB (External Account Binding) credential + nonce |
 | Config source | Template + overrides merged by orchestrator | `platformd` device-profile store |
 | Device identification | MAC address | TPM EK serial → MAC → prefix match |
-| Failure mode | Falls back to the baked config, then to installer defaults | Pending session with a QR code for the operator |
+| Failure mode | Falls back to the baked config, then to installer defaults | A device whose EAB credential does not name its own profile is refused. With no EAB service or no profile service wired, an unmatched device gets a pending session and a provisioning URL for the operator |
 
 The two flows are independent code paths.
 
