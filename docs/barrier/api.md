@@ -1,6 +1,6 @@
 # Barrier API
 
-> **Status: NORMATIVE** · Scope: the barrier gate routes, `platform.v1.BarrierService`, and the per-tenant barrier rows · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: the barrier gate routes, `platform.v1.BarrierService`, and the per-tenant barrier rows · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · api (this file) · [user.md](user.md).
@@ -61,9 +61,9 @@ Accepted only in `uninitialized`, or as an identical retry (below).
 | Request field | Type | Used |
 |---|---|---|
 | `so_pin` | string | Passed to the ceremony |
-| `user_pin` | string | Passed to the ceremony, **and used as the barrier secret** |
+| `user_pin` | string | Passed to the ceremony, **and used as the barrier secret** by every strategy but `shamir`, which splits the barrier's own key |
 | `shares`, `threshold` | int | Passed to the ceremony as `"<threshold>-of-<shares>"` when both are positive, otherwise empty; the Shamir split when the strategy is `shamir` |
-| `officers` | array of `{username, csr_pem}` | The Security Officers: exactly one per share when `shares`/`threshold` are set, none otherwise. Passed to the ceremony, which signs each CSR and seals it one share of the user PIN; with `barrier.seal_strategy: shamir` also enrolled with the barrier's share ceremony before the split (below) |
+| `officers` | array of `{username, csr_pem}` | The Security Officers: exactly one per share when `shares`/`threshold` are set, none otherwise. Passed to the ceremony, which signs each CSR and holds one share of the user PIN for the officer to claim; with `barrier.seal_strategy: shamir` also enrolled with the barrier's share ceremony before the split (below) |
 | `hostname` | string | Passed to the ceremony |
 | `sans` | string array | Passed to the ceremony |
 | `credential_seal_strategy` | string | Passed to the ceremony |
@@ -75,16 +75,16 @@ selects the barrier operation:
 
 | `barrier.seal_strategy` | Barrier operation |
 |---|---|
-| `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([`docs/cli/ceremony.md`](../cli/ceremony.md)); none is returned |
-| `software`, `passphrase`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `Manager.Initialize(user_pin)`; the node seals the key with its registered strategy |
+| `shamir` | `Manager.RegisterOfficer` for each `officers` entry not yet enrolled (`Security().Barrier()` `OfficerRegister`, after `OfficerList`), then `Manager.InitializeShamir(user_pin, threshold, shares)`. The shares go to those Security Officers, who claim them ([`docs/cli/cli.md`](cli.md#platformctl-ceremony)); none is returned |
+| `software`, `passphrase`, `tpm2`, `pkcs11` | `Manager.Initialize(user_pin)`; the node seals the key with its registered strategy |
 | `none`, anything else | refused with 500 (`ErrBarrierStrategyUnsupported`): the SDK's system-barrier initialize cannot select an unencrypted barrier |
 
 These are refused **before the ceremony runs**, so no admin bundle is minted:
 
 - an unsupported configured strategy (500, above);
 - an empty `user_pin` (400, `ErrInitInvalidRequest` wrapping
-  `ErrBarrierInitMissingSecret`, which unwraps to `ErrMissingRequiredField`):
-  every strategy uses it as the barrier secret;
+  `ErrBarrierInitMissingSecret`, which unwraps to `ErrMissingRequiredField`),
+  whatever the strategy;
 - `shamir` without `2 <= threshold <= shares` (400, `ErrInitInvalidRequest`
   wrapping `ErrBarrierShamirQuorum`);
 - an officer set the ceremony could not enroll (400, `ErrInitInvalidRequest`
@@ -92,9 +92,7 @@ These are refused **before the ceremony runs**, so no admin bundle is minted:
   or officers sent without a quorum (`ErrBarrierInitOfficers`); an officer with no
   `username`, a username given twice, or a `csr_pem` that is not a PEM block
   (`ErrBarrierInitOfficerCSRNotPEM`), not a CSR, or not self-signed
-  (`ErrBarrierInitOfficerInvalid`, naming the officer's index and username).
-  Without this check a Shamir init with no officers reached the upstream
-  ceremony and failed there with its `ErrNoOfficers`;
+  (`ErrBarrierInitOfficerInvalid`, naming the officer's index and username);
 - `shamir` on a barrier the SDK does not seal with its Shamir strategy. The gate
   reads the registered strategy from the SDK's barrier status
   (`Security().Barrier().BarrierStatus`, through `Manager.Status`). On any other
@@ -198,7 +196,7 @@ Accepted only in `sealed` or `unsealing`.
 | Code | `/init` | `/unseal` |
 |---|---|---|
 | 200 | Ceremony initialized | Secret or share accepted |
-| 400 | Body not valid JSON, over 64 KiB, or with an unknown field; an empty `user_pin` (`ErrInitInvalidRequest`, unwrapping to `ErrMissingRequiredField`); a `shamir` quorum outside `2 <= threshold <= shares` (`ErrInitInvalidRequest`) | Body not valid JSON, over 64 KiB, or with an unknown field; neither `secret` nor `share` (`ErrMissingRequiredField`) |
+| 400 | Body not valid JSON, over 64 KiB, or with an unknown field; an empty `user_pin` (`ErrInitInvalidRequest`, unwrapping to `ErrMissingRequiredField`); a `shamir` quorum outside `2 <= threshold <= shares`, or an officer set that fails its check (`ErrInitInvalidRequest`) | Body not valid JSON, over 64 KiB, or with an unknown field; neither `secret` nor `share` (`ErrMissingRequiredField`) |
 | 405 | Not `POST` | Not `POST` |
 | 409 | State not `uninitialized` and not an identical retry (`ErrInitNotPermitted`); a different init already issued (`ErrInitAlreadyIssued`); `shamir` on a barrier that cannot enforce the quorum (`ErrInitBarrierConflict`) | State not `sealed`/`unsealing` (`ErrUnsealNotPermitted`) |
 | 429 | Attempt budget spent (`ErrInitRateLimited`) | — |
@@ -263,7 +261,9 @@ Recovery is reachable only through the quicbaas SDK, which is what
 ### Behaviour that callers see
 
 - `Init` with `threshold >= 2` initializes Shamir. Anything lower initializes a single key.
-- `Unseal` treats `secret` as a share when the configured strategy is Shamir.
+- `Unseal` treats `secret` as a share when `barrier.shamir_threshold` and
+  `barrier.shamir_shares` are both set. `barrier.seal_strategy` alone does not
+  decide it.
 - `GetStatus` takes every field from one upstream status reading. `initialized`
   is true once upstream reports an initialization time; `threshold` and
   `shares_total` are the Shamir split, zero for a single key.
@@ -292,7 +292,7 @@ wrapped error keeps its code.
 | Context cancelled; deadline exceeded | `Canceled`; `DeadlineExceeded` |
 | A gRPC status from the upstream gRPC transport | The upstream code (`Unknown` becomes `Internal`) |
 | A quicbaas SDK error (`sdkerrors.QBError`) | By its code: invalid input `InvalidArgument`; not found `NotFound`; already exists or conflict `AlreadyExists`; unauthorized `Unauthenticated`; forbidden `PermissionDenied`; precondition failed, sealed or not initialized `FailedPrecondition`; rate limited or resource exhausted `ResourceExhausted`; unavailable, connection or transport `Unavailable`; timeout `DeadlineExceeded`; cancelled `Canceled`; unimplemented `Unimplemented` |
-| Anything else, including a nil SDK client or config | `Internal` |
+| Anything else, including a nil SDK client or config, or an empty officer CSR (`ErrEmptyCSR`) | `Internal` |
 
 Over the embedded transport the upstream barrier errors (a wrong secret, for
 example) carry no code the platform can read: the quicbaas SDK does not

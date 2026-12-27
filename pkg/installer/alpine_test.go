@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -82,4 +83,20 @@ func TestInstalledServices_SkipsServicesNotInstalled(t *testing.T) {
 	t.Run("no init.d", func(t *testing.T) {
 		assert.Empty(t, installedServices(t.TempDir(), []string{"pcscd"}))
 	})
+}
+
+// A module counts as configured only when a line names exactly that module.
+func TestConfigureKernelModules_MatchesWholeModuleNames(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "etc", "modules")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	existing := "af_packet\nigbvf\n# ixgbe is loaded by hand\ne1000e\n"
+	require.NoError(t, os.WriteFile(path, []byte(existing), 0o644))
+	ai := &alpineInstaller{config: &OSConfig{OS: OSAlpine}, logger: logging.DefaultLogger()}
+
+	require.NoError(t, ai.configureKernelModules(root))
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, existing+"igb\nixgbe\ni40e\nmlx5_core\nbnxt_en\n", string(got))
 }

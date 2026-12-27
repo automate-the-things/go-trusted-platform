@@ -1,6 +1,6 @@
 # Trust — CLI
 
-> **Status: NORMATIVE** · Scope: CLI verbs that exercise trust · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: CLI verbs that exercise trust · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -22,7 +22,7 @@ it does not use the SDK transport flags.
 | Flag | Type | Default | Required | Purpose |
 |---|---|---|---|---|
 | `--server-url` | string | — | **yes** | CA bundle server URL (`ErrTrustServerURLRequired` when empty) |
-| `--strategy` | string | `auto` | no | `auto` (= `dane`, `noise`, `spki`), `dane`, `noise`, `spki`, `embedded`; anything else is rejected by config validation |
+| `--strategy` | string | `auto` | no | `auto` (= `dane`, `noise`, `spki`), `dane`, `noise`, `spki`, `embedded`. `ca-file` is not allowed for this class, and `tofu` is refused because the command has no pin store |
 | `--dns-server` | string | — | no | DANE resolver, `host` (port 53) or `host:port`; a control plane's is `:8053` |
 | `--hostname` | string | — | no | DANE TLSA name when `--server-url` is an IP |
 | `--noise-key` | string | — | noise | Noise_NK server static key, hex |
@@ -34,7 +34,8 @@ it does not use the SDK transport flags.
 | `--per-method-timeout` | duration | `5s` | no | cap per strategy attempt |
 
 Output: `CA bundle fetched successfully (<n> bytes)` and, with
-`--install-to-system-trust`, `CA bundle installed to <path>`. With
+`--install-to-system-trust`, `CA bundle installed to <path>` and, when the OS
+store was refreshed, `System trust store updated`. With
 `--strategy embedded`: `Using embedded CA bundle (no fetch needed)`.
 Exit code is non-zero on `ErrTrustBootstrapFailed` or `ErrTrustInstallFailed`;
 a failing `update-ca-certificates` is a warning, not a failure.
@@ -53,10 +54,14 @@ with a single-strategy chain, selected by one of two mutually exclusive flags
 (both together is `ErrBMCFlagConflict`; reference:
 [`docs/bmc/cli.md`](../bmc/cli.md)):
 
-| Flag | Chain | Meaning |
-|---|---|---|
-| `--bmc-pin <hex>` | `[spki]` | pin the BMC's SPKI |
-| `--bmc-ca-file <path>` | `[ca-file]` | trust the BMC certificate chain in this PEM file |
+| Flag | Type | Default | Chain | Meaning |
+|---|---|---|---|---|
+| `--bmc-pin` | string | — | `[spki]` | pin the BMC's SPKI: hex SHA-256 |
+| `--bmc-ca-file` | string | — | `[ca-file]` | trust the BMC certificate chain in this PEM file |
+
+With neither flag, on a terminal, the command shows the SPKI digest the BMC
+presents and asks for confirmation before it pins it. Without a terminal it fails
+with `ErrBMCNoPinOrCAFile`. The flags apply to Redfish over HTTPS.
 
 ```sh
 platformctl bmc ... --bmc-pin <64-hex-sha256>

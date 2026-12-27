@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -41,14 +41,17 @@ Vendor dispatch is two maps, not two switch statements:
 var configuratorRegistry = map[SwitchVendor]ConfiguratorFactory{
     VendorCiscoNexus: newCiscoNexusConfigurator,
     VendorNoop:       newNoopConfiguratorFactory,
+    VendorMemory:     newNoopConfiguratorFactory,
 }
 var managerRegistry = map[SwitchVendor]ManagerFactory{
     VendorCiscoNexus: newSSHManager,
     VendorNoop:       newNoopManagerFactory,
+    VendorMemory:     newMemoryManagerFactory,
 }
 ```
 
-Two vendors exist: `cisco-nexus` and `noop`. `newSSHManager` produces a driver
+Three vendors exist: `cisco-nexus`, `noop` and `memory`. `memory` keeps port
+state in process memory and touches no hardware. `newSSHManager` produces a driver
 whose CLI dialect the package documents as *"compatible with Cisco IOS, IOS-XE,
 NX-OS, Arista EOS, and similar platforms"* — one vendor **identifier**, several
 device families that happen to speak the same commands.
@@ -63,7 +66,7 @@ destroyed on every error path.
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Trust the switch host key on first connect (TOFU)** | The first connection is exactly when a man-in-the-middle is cheapest, and the thing being handed over is a fabric administrator credential. `NewSSHExecutor` fails closed: *"It fails closed when no host-key pins are provisioned: the legacy insecure host-key-ignore behaviour is gone."* Operators pre-populate pin envelopes via the xkms tooling. |
+| **Trust the switch host key on first connect (TOFU)** | The first connection is exactly when a man-in-the-middle is cheapest, and the thing being handed over is a fabric administrator credential. `NewSSHExecutor` fails closed when no host-key pins are provisioned. Operators pre-populate pin envelopes via the xkms tooling. |
 | **Hold the SSH private key as a `[]byte`** | A fabric admin key sitting in ordinary heap memory outlives its use and lands in core dumps. `loadSSHKey` seals the PEM into a `secure.Buffer`, parses through `keys.ParsePEM`, and hands ownership to the session; every failure path calls `key.Destroy()`. |
 | **One interface covering both setup and runtime** | Setup is declarative, whole-switch, and writes `copy running-config startup-config`. Runtime is imperative, single-port, and must not persist. Merging them would make an activation-time VLAN move a config-save event on a production switch. `Service` deliberately exposes only `Manager(name)` and `Close()` and holds no `Configurator`; the only `Configurator` caller is the bootstrap orchestrator (§4.1). |
 | **A vendor `switch` statement** | Adding a vendor would touch dispatch logic in two places and grow a branch each time. Two registries mean a new vendor is one map entry plus one factory ([engineering.md](engineering.md) §7). |
@@ -84,6 +87,8 @@ destroyed on every error path.
 | Cisco NX-OS `Configurator`, command generation, port-range expansion | `pkg/switch/cisco_nexus.go` | this repo |
 | SSH session, key sealing, host-key pinning | `pkg/switch/ssh.go` | this repo |
 | No-op driver | `pkg/switch/noop.go`, `noop_manager.go` | this repo |
+| In-memory driver | `pkg/switch/memory_manager.go` | this repo |
+| Port-name validation | `pkg/switch/port_name.go` (`ValidatePortName`) | this repo |
 | Typed errors | `pkg/switch/errors.go` | this repo |
 | REST handlers and router | `pkg/webservice/v1/rest/switch/` | this repo |
 | gRPC `SwitchService` implementation | `pkg/api/daemon/switch_grpc_service.go` | this repo |
@@ -94,16 +99,11 @@ destroyed on every error path.
 | SDK accessor `Client.Switch()` and per-transport mappings | `sdk/go/client.go`, `sdk/go/transport/*/` ([`docs/sdk/api.md`](../sdk/api.md) §1) | this repo |
 | REST-only SDK client | `sdk/go/services/switch/client.go` | this repo |
 | CLI | `pkg/cli/commands/switch/` | this repo |
-| Bootstrap-time invocation | `pkg/bootstrap/orchestrator.go` (`configureSwitch`, `buildSwitchConfig`) | this repo, separate feature |
+| Bootstrap-time invocation | `pkg/bootstrap/orchestrator.go` (`configureSwitch`), `pkg/bootstrap/network_plan.go` (`buildSwitchConfig`) | this repo, separate feature |
 | **Enclave-backed SSH keys, sessions, `known_hosts` pin store** | `go-quicbaas/sdk/go/xkms/{secure,ssh/keys,ssh/knownhosts,ssh/scope,ssh/session,storage/file}` | **go-quicbaas** — consumed through its SDK |
 | **Bridges, ports, flows, VLAN programming on the host datapath, 802.1X port authentication** | `pkg/sdn/` — [`docs/sdn/`](../sdn/) | this repo, **separate feature** |
 | **Multi-switch fabric convergence, LAG/MC-LAG** | `pkg/sdn/fabric/` — [`docs/sdn/`](../sdn/) | this repo, **separate feature** (see §7) |
 | **Device records that name a switch and port** | `pkg/device/` — [`docs/device/`](../device/) | this repo, separate feature |
-
-The `docs/00 §R` capability row is the SDN row — *"SDN — bridges, ports, flows,
-IDevID port authentication, VXLAN/EVPN overlay, IPAM, physical switch
-management"*, **Tier 1** — reached through `services/switch` alongside
-`services/sdn` and `services/overlay`.
 
 Transport mechanics — the six-transport model, the QUIC category-opcode table,
 status-byte vocabulary and the authorization catalogs — live in
@@ -120,7 +120,7 @@ phase runs only `if o.config.Switch != nil`.
 ```
 Orchestrator.Run
   └─ phase 1 (optional)  configureSwitch
-       ├─ buildSwitchConfig(bootstrap.SwitchConfig) → switchmgmt.Config
+       ├─ buildSwitchConfig(bootstrap.SwitchConfig, network plan) → switchmgmt.Config
        ├─ switchmgmt.NewConfigurator(cfg, logger)   → vendor registry
        ├─ Configurator.Configure(ctx, cfg)
        │    ├─ ConfigureVLANs  →  GenerateVLANCommands
@@ -132,6 +132,11 @@ Orchestrator.Run
        │          no shutdown / exit / copy running-config startup-config
        └─ defer Configurator.Close()
 ```
+
+The VLANs are the zones of the environment's network plan, one VLAN per zone.
+The ports come from `switch.port_assignments[]` in the bootstrap configuration:
+each entry gives a port a port class, and the plan derives the port's mode,
+VLANs, native VLAN and MTU from the class.
 
 **Both generated command sets end with `copy running-config startup-config`.**
 Bootstrap switch configuration is persisted to the switch's startup
@@ -152,15 +157,13 @@ caller (CLI / REST / gRPC / QUIC / MCP)
              │    ├─ loadSSHKey → secure.Buffer → keys.ParsePEM
              │    ├─ newKnownHostsStore(dir of known_hosts_path)
              │    └─ session.Dial (TCP + handshake + host-key verify, one call)
-             ├─ "configure terminal"
-             ├─ "interface <port>"
-             ├─ "switchport mode access"
-             ├─ "switchport access vlan <id>"
-             └─ "end"
+             └─ one SSH command, joined with " ; ":
+                  configure terminal ; interface <port> ;
+                  switchport mode access ; switchport access vlan <id> ; end
 ```
 
-Each command's output is checked by `containsError` before the next one is
-sent. **Runtime port moves do not write `copy running-config
+`ValidatePortName` checks the port name before the driver connects.
+`containsError` checks the combined output once. **Runtime port moves do not write `copy running-config
 startup-config`** — a VLAN move is running-config only and is lost on switch
 reload. That asymmetry with §4.1 is deliberate: activation state belongs to the
 platform, not to switch NVRAM.
@@ -182,14 +185,14 @@ POST /api/v1/device/activate       (docs/device/)
              └─ Manager.GetPortVLAN read-back         → ErrSwitchPortIndeterminate if not closed
 ```
 
-The activation path fails closed: the SSH command sequence is not atomic, so a
+The activation path fails closed: the switch does not apply the batch atomically, so a
 failed read or move forces the port back to the provisioning VLAN and verifies
 it by read-back (`pkg/webservice/v1/device/handler.go`). Only a verified revert
 lets the plain `ErrSwitchVLANTransitionFailed` stand.
 
 The switch name and port are read from the unexported context keys
 `contextKeySwitchName` / `contextKeySwitchPort`; no production code sets them
-(only `handler_switch_test.go` does), so today `prepareSwitchTransition` skips
+(only `handler_switch_test.go` does), so `prepareSwitchTransition` skips
 the move on every activation even when a switch service is wired.
 
 `SwitchServiceProvider` is declared in `pkg/webservice/v1/device` as a
@@ -213,9 +216,10 @@ no local state. The switch is the source of truth for every read.
    is still a file on disk. Protect it like a CA key.
 2. **Host-key verification is fail-closed and pin-based.** Pins are stored as
    envelopes under the directory containing `known_hosts_path`, addressed by
-   `scope.Service` and owned by the switch's `Name` (falling back to `Host`) —
-   the same addressing `pkg/sdn/fabric/nexus` uses, so one switch has one pin
-   identity across both code paths. **A flat OpenSSH `known_hosts` file is not
+   `scope.Service` and owned by the switch's `Name` (falling back to `Host`).
+   `pkg/sdn/fabric/nexus` uses the same store but the fabric switch's `ID` as
+   the owner, so both code paths share a pin only when the two names are equal.
+   The bootstrap configuration has no name, so its pin owner is the host. **A flat OpenSSH `known_hosts` file is not
    consumed**; the API expects per-pin envelopes written by the xkms tooling.
 3. **`Config.Password` is a trap.** The field exists, is tagged
    `secret:"true"`, and `validateSSHManagerConfig` accepts a config that
@@ -228,15 +232,12 @@ no local state. The switch is the source of truth for every read.
    bounded (1–4094) at three separate entry points, and the port name is
    validated by `ValidatePortName` (an interface-name allow-list, see
    [engineering.md](engineering.md) §5 invariant 9) before it reaches a
-   command. The blast radius is limited by the SSH
-   session running a single command per `Execute` and by the switch CLI not
-   being a shell, but a port name is untrusted input reaching a device CLI.
-   Treat `port_name` as privileged input and constrain it at your edge.
-5. **Switch operations are scoped on gRPC, QUIC and MCP.** All three
-   catalogs are default-deny. `SwitchService` reads need `switch:read` and the
-   three mutators need `switch:write` in the gRPC scope catalog; QUIC (#767)
-   and the `switch_*` MCP tools (#304) require the same pairs.
-   Recorded in [api.md](api.md) §7.
+   command. The allow-list has no separator character, so a port name cannot
+   add a command to the batch.
+5. **Switch operations are authorized on every transport.** The gRPC, QUIC and
+   MCP catalogs are default-deny: `ListPorts` and `GetPortStatus` need
+   `switch:read`, and the three mutators need `switch:write`. REST requires the
+   `admin` role. See [api.md](api.md) §7.
 6. **Disabling a port is a denial-of-service primitive.** `DisablePort` issues
    `shutdown`. Treat `switch:write` as a grant over the physical fabric.
 7. **The bootstrap path writes NVRAM.** `Configure` persists with
@@ -256,21 +257,20 @@ surprises.
 - **Output parsing is regex and fixed-width columns.** `ListPorts` locates a
   header line containing `port`, `status` and `vlan`, derives column offsets
   from it, and slices every subsequent line. A vendor that renames a column or
-  wraps output breaks the parse and returns `ErrSSHParseOutputFailed` with the
-  raw output attached.
-- **`GetPortStatus` never reports link state or description.**
-  `parseSwitchportOutput` sets only `Port`, `Mode`, `AccessVLAN`, `TrunkVLANs`,
-  `NativeVLAN` and `Enabled`. `LinkUp` and `Description` are left at their zero values, so a
-  single-port status always reports `link_up: false` and an empty description.
-  `ListPorts` *does* populate both from the `show interfaces status` table. The
-  two paths disagree on the same port; the list is the one to believe.
-- **`GetPortStatus` cannot 404 correctly.** `parseSwitchportOutput` returns
-  `(status, nil)` for any input, so a nonexistent port yields a zero-valued
-  `PortStatus` rather than `ErrPortNotFound`. The REST handlers map
-  `ErrPortNotFound` to 404 on every port operation (`handlePortError`) — that
-  mapping is currently unreachable from the SSH driver.
-- **Lookups are one SSH round trip per command**, and `SetPortVLAN` sends five.
-  There is no batching.
+  wraps output breaks the parse and returns `ErrSSHParseOutputFailed`. Its
+  `Output` field holds the raw output; its message does not.
+- **`GetPortStatus` never reports a description.** It sends two commands:
+  `show interfaces <port> switchport` gives the mode and VLANs, and
+  `show interfaces <port> status` gives `Enabled` and `LinkUp`. `Description`
+  stays empty. `ListPorts` fills it from the `show interfaces status` table.
+- **The SSH driver does not report a missing port as "not found".** A port that
+  is absent from the switch's status table is `ErrSSHParseOutputFailed`, so
+  REST answers 500 and gRPC answers `Internal`. Only the `memory` vendor
+  returns `ErrPortNotFound`, which REST maps to 404.
+- **A batch is checked once.** `SetPortVLAN`, `EnablePort` and `DisablePort`
+  each send their whole command sequence as one SSH command and check the
+  combined output afterwards. An error does not say which command failed, and
+  the commands around it may have taken effect.
 
 ## 7. What this feature deliberately does not do
 
@@ -281,7 +281,7 @@ surprises.
 - **It does not converge a fabric.** `pkg/sdn/fabric/` has its own multi-switch
   manager with LAG and MC-LAG handling and its own Nexus driver. `pkg/switch/`
   is single-switch, single-port, and knows nothing about peers. The two share
-  only the host-key pin addressing convention.
+  only the host-key pin store format (§5).
 - **It does not decide when a port should move.** Device activation does
   ([`docs/device/`](../device/)); this feature executes.
 - **It does not persist anything.** No datastore, no cache, no state file.
@@ -302,18 +302,18 @@ The daemon builds the switch service from the `switches:` configuration block
   `switchmgmt.NewService` with it, hands the service to the SwitchService gRPC
   servicer (`SetSwitchService`) — which the QUIC opcodes, the MCP tools and the
   embedded transport call — and serves it on REST
-  (`HandlerRegistryParams.SwitchService`, or `MountSwitchREST` on the
-  daemon-only listener). If `NewService` refuses the block (an entry with
+  (`RegistryParams.SwitchService` on the web listener, or `MountSwitchREST` on
+  the daemon REST listener of a node without a `webservices:` block). If `NewService` refuses the block (an entry with
   neither name nor host, a duplicate name, an unsupported vendor), the daemon
   fails to start. The service is closed at shutdown.
-- **A node with no `switches:` block** builds nothing and stays dark, exactly
-  as before:
-  - REST `/api/v1/switches/...` returns **503** carrying the machine-readable
+- **A node with no `switches:` block** builds nothing and stays dark:
+  - REST `/api/v1/switches/...` on the web listener returns **503** carrying the machine-readable
     `"reason": "SERVICE_NOT_CONFIGURED"` discriminator alongside the prose
     *"switch service not configured by daemon — REST surface is dark"*, the
     daemon logs a warning at startup, and
     `GET /api/v1/platform/service-registry` reports the surface as
-    `Configured: false`.
+    `Configured: false`. The daemon REST listener mounts no switch routes and
+    returns **404**.
   - gRPC returns `codes.Unavailable` with reason `SERVICE_NOT_CONFIGURED` —
     `"switch service is not configured on this node"`.
   - QUIC, MCP and embedded call that servicer, so they return the same

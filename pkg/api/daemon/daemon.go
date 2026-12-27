@@ -146,8 +146,11 @@ type Daemon struct {
 	logger *logging.Logger
 	// forceStop is fired by ForceStop before it takes mu, so a graceful
 	// Stop holding mu while a PXE backend Close hangs gives way (#1694).
-	forceStop  forceStopSignal
-	grpcServer GRPCServerInterface // gRPC server for TCP
+	forceStop forceStopSignal
+	// grpcDrained is set while Stop, having drained both gRPC servers, runs
+	// the service shutdown, so stopServers does not drain them again.
+	grpcDrained atomic.Bool
+	grpcServer  GRPCServerInterface // gRPC server for TCP
 	// grpcTLSCredsAttached records, immutably at construction, whether New
 	// attached TLS transport credentials to grpcServer. Start refuses to
 	// bind the TCP listener on this flag rather than by re-reading the
@@ -3039,6 +3042,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 		return ErrDaemonNotRunning{}
 	}
 
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
+
 	// Close health registry
 	if d.healthRegistry != nil {
 		if err := d.healthRegistry.Close(); err != nil {
@@ -3107,10 +3113,14 @@ func (d *Daemon) Stop(ctx context.Context) error {
 		_ = d.sdnService.Disconnect()
 	}
 
+	// Both gRPC servers drain within one deadline.
+	drainCtx, cancelDrain := context.WithTimeout(ctx, d.config.ShutdownTimeout)
+	defer cancelDrain()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
 		d.logger.Info("Stopping gRPC UDS server...")
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -3119,7 +3129,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "TCP", d.grpcServer)
 		d.logger.Info("gRPC TCP server stopped")
 	}
 	if d.grpcListener != nil {
@@ -3131,13 +3141,53 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closePXEBackend("stop", 0)
 
 	// Trigger shutdown through the service
-	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
+	d.grpcDrained.Store(true)
+	defer d.grpcDrained.Store(false)
+	_, err := d.service.shutdown(ctx, &platformv1.ShutdownRequest{
 		Graceful:       true,
 		TimeoutSeconds: uint32(d.config.ShutdownTimeout.Seconds()),
 	})
 
 	d.running.Store(false)
 	return err
+}
+
+// drainGRPCServer stops server gracefully and returns once it is drained. A
+// call that does not end, such as a stream whose client stopped reading so
+// that its Send is blocked, holds GracefulStop: when ctx ends or a ForceStop
+// fires, the transports are closed instead, which fails the blocked calls. A
+// handler that ignores its cancelled context is not waited for beyond
+// forceStopTimeoutSeconds.
+func (d *Daemon) drainGRPCServer(ctx context.Context, name string, server GRPCServerInterface) {
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		server.GracefulStop()
+	}()
+	select {
+	case <-drained:
+		return
+	case <-ctx.Done():
+	case <-d.forceStop.wait():
+	}
+	d.logger.Warn("gRPC server did not drain; closing its connections", "server", name)
+
+	// GracefulStop holds the server's lock while it waits for a handler whose
+	// connection is already gone, and Stop needs that lock, so neither may be
+	// waited for without a bound.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		server.Stop()
+		<-drained
+	}()
+	timer := time.NewTimer(forceStopTimeoutSeconds * time.Second)
+	defer timer.Stop()
+	select {
+	case <-stopped:
+	case <-timer.C:
+		d.logger.Warn("gRPC handlers still running after their connections closed", "server", name)
+	}
 }
 
 // forceStopTimeoutSeconds is the deadline ForceStop hands each service's
@@ -3319,7 +3369,7 @@ func (d *Daemon) ForceStop() error {
 	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
 
 	// Force shutdown through the service
-	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+	_, _ = d.service.shutdown(context.Background(), &platformv1.ShutdownRequest{
 		Graceful:       false,
 		TimeoutSeconds: forceStopTimeoutSeconds,
 	})
@@ -3886,11 +3936,18 @@ func (d *Daemon) autoStartServices(ctx context.Context) {
 	}
 }
 
-// stopServers stops all server components
+// stopServers stops all server components, draining the gRPC servers within
+// one shutdown timeout. It does nothing when Stop has drained them already.
 func (d *Daemon) stopServers() error {
+	if d.grpcDrained.Load() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d.config.ShutdownTimeout)
+	defer cancel()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(ctx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -3898,7 +3955,7 @@ func (d *Daemon) stopServers() error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(ctx, "TCP", d.grpcServer)
 	}
 	if d.grpcListener != nil {
 		_ = d.grpcListener.Close()

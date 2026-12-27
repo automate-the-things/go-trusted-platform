@@ -1,14 +1,9 @@
 # DNS Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/dns/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/dns/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> **Verification scope.** Package boundaries, configuration keys, record types,
-> transport matrix and the two known defects were checked against code on
-> 2026-08-18. The diagrams and narrative below predate the feature-folder
-> migration and were carried over rather than re-derived.
 
 ## The problem
 
@@ -22,12 +17,12 @@ being able to publish records on demand.
 
 Authoritative DNS **inside the platform**, with CoreDNS as the serving engine and
 the platform as the source of truth. The Corefile is **generated**
-(`NewCorefile`, `NewCorefileWithForwarders`) from platform state; nothing reads a
+(`NewCorefileForServer`) from platform state; nothing reads a
 hand-maintained one.
 
 DNSSEC signing keys live in a pluggable key store with three backends (xkms,
-quicbaas KMS, SDK), so key custody follows the deployment rather than being
-fixed in the DNS code.
+quicbaas KMS, SDK), so key custody is not fixed in the DNS code. platformd uses
+the quicbaas KMS store.
 
 ### Alternatives rejected
 
@@ -36,8 +31,8 @@ fixed in the DNS code.
 | **Delegate to an external DNS provider** | ACME DNS-01 and DANE both need records published on demand, under platform control, at platform speed. An external provider puts a third party and an API rate limit in the path of certificate issuance. |
 | **Hand-maintained zone files** | Zone content is derived from platform state — device registrations, network zones, service endpoints. A hand-maintained file drifts from the state it is supposed to describe, silently. |
 | **Writing a DNS server from scratch** | CoreDNS already handles the protocol correctly. What the platform adds is authority over content and key custody, not wire-format parsing. |
-| **A single fixed DNSSEC key store** | Key custody is a deployment decision — hardware KMS in one environment, software in another. The key store is an interface with three implementations for that reason. (One of them has a defect: [engineering.md](engineering.md) §3.1.) |
-| **An open record-type set** | Records are constructed by type-specific constructors and parsed by type-specific cases. An open set means a type that can be written and not read. The set is closed: `RecordType` has 16 values (`platform_dns.proto:49`), nine of them writable through the API (`recordKindOrder`, `pkg/dns/record_kinds.go:43`: A, AAAA, CNAME, MX, NS, TXT, SRV, CAA, TLSA). SOA and the DNSSEC types are written only by zone creation and signing (`ErrRecordTypeNotWritable`); anything else is `ErrRecordTypeNotSupported`. |
+| **A single fixed DNSSEC key store** | Where the keys live is a custody decision, separate from how a zone is signed. The key store is an interface (`DNSSECKeyStore`) with three implementations for that reason. |
+| **An open record-type set** | Records are constructed by type-specific constructors and parsed by type-specific cases. An open set means a type that can be written and not read. The set is closed: `RecordType` has 16 values (`platform_dns.proto`), nine of them writable through the API (`recordKindOrder`, `pkg/dns/record_kinds.go`: A, AAAA, CNAME, MX, NS, TXT, SRV, CAA, TLSA). SOA and the DNSSEC types are written only by zone creation and signing (`ErrRecordTypeNotWritable`); anything else is `ErrRecordTypeNotSupported`. |
 
 ## Component boundaries
 
@@ -49,23 +44,19 @@ fixed in the DNS code.
 | DNSSEC key stores | `pkg/dns/dnssec_keystore*.go` | this repo — **backed by the stack's KMS** |
 | CoreDNS integration | `pkg/dns/corefile.go`, `plugin.go`, `parser.go` | this repo |
 | Zone transfer | `pkg/dns/axfr.go` | this repo |
-| Attestation-aware records | `pkg/dns/attestation/` | this repo |
+| Attestation-aware records (a package no runtime code imports) | `pkg/dns/attestation/` | this repo |
 | **Key management** | consumed through the quicbaas SDK / xkms adapter | **not this repo** |
 | **Storage** | consumed through the quicbaas SDK | **not this repo** |
 | **ACME issuance** | reached through the stack — [`docs/ca/`](../ca/) | **not this repo** |
 
-The §R capability row is *"Authoritative DNS / DNSSEC"*, Tier 1, reached through
-`services/dns`.
-
 ## Trust boundaries
 
 1. **Registrant → DNS service.** Crossed by a zone registration request.
-   **This boundary currently has no ownership check** — see
-   [engineering.md](engineering.md) §3.2. That makes
-   `allow-external-registration` a trust decision, not a convenience toggle.
-2. **DNS service → key store → KMS.** DNSSEC private keys should never
-   materialise in the DNS service. One backend does not honour that today
-   ([engineering.md](engineering.md) §3.1).
+   `allow-registration`, `allow-external-registration` and
+   `allow-internal-registration` decide which names are accepted. All three are
+   off by default; turning one on is a trust decision, not a convenience toggle.
+2. **DNS service → key store → KMS.** The DNS service holds a signer, not
+   the private key: with the quicbaas KMS store every signature is a KMS call.
 3. **Resolver → forwarders.** Forwarded queries leave the platform. Forwarder
    choice is a privacy and integrity decision.
 4. **Zone transfer (AXFR).** A zone transfer discloses the full zone. Who may
@@ -135,10 +126,10 @@ The §R capability row is *"Authoritative DNS / DNSSEC"*, Tier 1, reached throug
 │  ┌───────────────────────────────────────────────────────────────────┐  │
 │  │                     Datastore (dns/zones)                         │  │
 │  │                                                                   │  │
-│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌───────────┐ │  │
-│  │  │   ZoneDAO   │  │  quicbaas   │  │    JSON     │  │  Memory   │ │  │
-│  │  │   (iface)   │  │  (storage)  │  │  Serializer │  │  Backend  │ │  │
-│  │  └─────────────┘  └─────────────┘  └─────────────┘  └───────────┘ │  │
+│  │           ┌─────────────┐             ┌─────────────┐             │  │
+│  │           │   ZoneDAO   │────────────▶│  quicbaas   │             │  │
+│  │           │   (iface)   │             │  (storage)  │             │  │
+│  │           └─────────────┘             └─────────────┘             │  │
 │  └───────────────────────────────────────────────────────────────────┘  │
 │                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
@@ -169,17 +160,18 @@ The TrustedPlatformPlugin (`pkg/dns/plugin.go`) integrates with CoreDNS as a cus
 
 ### Zone DAO
 
-`pkg/dns/dao` declares only the `ZoneDAO` interface (`dao/types.go:23`):
+`pkg/dns/dao` declares only the `ZoneDAO` interface (`pkg/dns/dao/types.go`):
 `datastore.GenericDAO[*entities.Zone]` plus `GetByName`. There is one
 implementation, the quicbaas-backed `ZoneDAO` in `pkg/storage/quicbaas`, which
-`Datastore.ZoneDAO` returns (`pkg/dns/datastore.go:39`). There is no kvstore or
+`Datastore.ZoneDAO` returns (`pkg/dns/datastore.go`). There is no kvstore or
 objstore backend.
 
 ### Parser
 
 The Parser (`pkg/dns/parser.go`) handles DNS record parsing and validation:
 
-- Record type parsing (A, AAAA, MX, CNAME, NS, SOA, TXT, SRV)
+- Record lookup by query type (`recordParserFuncs`): A, AAAA, MX, CNAME, NS,
+  SOA, TXT, SRV, CAA, TLSA, DNSKEY, DS, RRSIG, NSEC, NSEC3, NSEC3PARAM
 - Owner-name matching against the query name (`pkg/dns/owner.go`): a record
   answers only the name it owns, resolved from either the relative (`www`, `@`)
   or fully qualified (`www.example.com.`) stored form. There is no wildcard
@@ -209,13 +201,18 @@ Configuration (`pkg/dns/config.go`) defines the DNS module settings:
 
 ```go
 type Zone struct {
-    ID          uint64    // Unique zone identifier
-    Name        string    // Zone name (e.g., "example.com.")
-    TenantID    string    // Tenant that owns this zone (multi-tenant isolation)
-    TTL         uint32    // Default TTL for records
-    RecordSet   RecordSet // All DNS records
-    Description string    // Zone description
-    Internal    bool      // Internal vs public zone flag
+    ID                    uint64            // Unique zone identifier
+    Name                  string            // Zone name (e.g., "example.com.")
+    TenantID              string            // Tenant that owns this zone
+    TTL                   uint32            // Zone TTL
+    KSK                   *common.KeyConfig // Per-zone key signing key config
+    ZSK                   *common.KeyConfig // Per-zone zone signing key config
+    RecordSet             RecordSet         // All DNS records
+    Description           string            // Zone description
+    Internal              bool              // Internal vs public zone flag
+    CreatedAt             time.Time         // Creation time
+    UpdatedAt             time.Time         // Last change
+    PendingAddressRecords []string          // Address records held back until a public address is configured
 }
 
 // IsOwnedBy checks if the zone belongs to the specified tenant
@@ -263,9 +260,9 @@ The DNS service implements tenant-based zone isolation to support multi-tenant d
 | Feature | Description |
 |---------|-------------|
 | Automatic TenantID Assignment | New zones inherit TenantID from the DNS service |
-| Ownership Verification | All zone operations check tenant ownership |
-| DNSSEC Key Isolation | Key IDs are tenant-scoped: `dnssec_{tenantID}_{zoneName}_{keyType}` (`pkg/dns/dnssec_keystore.go:105`) |
-| Audit Logging | Unauthorized access attempts logged with full context |
+| Ownership Verification | `Save`, `SaveAndSign`, `SignZone`, `Delete` and `Zone` call `authorizeZoneAccess`; `ListZones` returns only the service tenant's zones |
+| DNSSEC Key Isolation | Key IDs are tenant-scoped: `dnssec_{tenantID}_{zoneName}_{keyType}` (`makeKeyID`, `pkg/dns/dnssec_keystore.go`) |
+| Refusal Logging | A refused access is logged as a warning with both tenant IDs, the zone and the action |
 
 ### RecordSet
 
@@ -369,7 +366,7 @@ RFC 7050 prefix discovery would not work at all — the `ipv4only.arpa` answer t
 plugin synthesises from is served by `trustedPlatform`. Questions that are not
 AAAA in class IN over IPv6 pass straight through, and with no `dns64:` section
 the plugin is never instantiated. See
-[engineering.md §6a](engineering.md) for the full contract, including the
+[engineering.md](engineering.md) for the full contract, including the
 DNSSEC caveat: the upstream plugin synthesises regardless of the DO bit, so a
 validating resolver must not be pointed at a synthesising listener.
 
@@ -410,7 +407,7 @@ Client                  CoreDNS                TrustedPlatformPlugin        Zone
 
 - Zone signing with KSK and ZSK
 - NSEC/NSEC3 authenticated denial of existence
-- Key rollover support
+- Generation of a rollover key (`PrepareKeyRollover`), which no route or command calls
 - Signature expiration management
 
 ### ZoneSigner
@@ -422,7 +419,7 @@ Client                  CoreDNS                TrustedPlatformPlugin        Zone
 │                                                                       │
 │   Step 1: Key Generation                                              │
 │   ┌─────────────────────────────────────────────────────────────────┐ │
-│   │  KMS Service ─▶ KeyGenerator ─▶ DNSKEY Records                  │ │
+│   │  generateSigningKey ─▶ DNSSECKeyStore ─▶ DNSKEY Records         │ │
 │   │  • KSK (Key Signing Key): flags=257, algorithm=13 (ECDSAP256)   │ │
 │   │  • ZSK (Zone Signing Key): flags=256, algorithm=13              │ │
 │   └─────────────────────────────────────────────────────────────────┘ │
@@ -431,7 +428,7 @@ Client                  CoreDNS                TrustedPlatformPlugin        Zone
 │   ┌─────────────────────────────────────────────────────────────────┐ │
 │   │  For each RRset:                                                │ │
 │   │  • Canonical ordering                                           │ │
-│   │  • RRSIG generation using ZSK                                   │ │
+│   │  • RRSIG generation (KSK for DNSKEY, ZSK for the rest)          │ │
 │   │  • Signature validity period                                    │ │
 │   └─────────────────────────────────────────────────────────────────┘ │
 │                                                                       │
@@ -446,43 +443,32 @@ Client                  CoreDNS                TrustedPlatformPlugin        Zone
 │   Step 4: DS Record                                                   │
 │   ┌─────────────────────────────────────────────────────────────────┐ │
 │   │  DS = Digest(DNSKEY)                                            │ │
-│   │  • Submitted to parent zone                                     │ │
+│   │  • Submitted to the parent zone by the operator                 │ │
 │   │  • Establishes chain of trust                                   │ │
 │   └─────────────────────────────────────────────────────────────────┘ │
 │                                                                       │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
-### KeyGenerator with go-quicbaas
+### DNSSEC key generation
 
-DNSSEC keys will be managed through the platform's KMS:
-
-- TPM-backed key storage
-- Hardware security module support
-- Key lifecycle management
-- Automated rotation policies
+When a zone is signed and has no keys, `DNSSECService.SignZone` creates them.
+`generateSigningKey` (`pkg/dns/dnssec.go`) asks the configured `DNSSECKeyStore`
+for a KSK (`GenerateKSK`) and a ZSK (`GenerateZSK`), and each call returns the
+DNSKEY record to publish. The interface is in `pkg/dns/dnssec_keystore.go`.
 
 ## Key Management Integration
 
-### go-quicbaas KMSService
-
-The DNS module integrates with the platform's key management:
+platformd builds the DNSSEC service with `QuicBaaSKMSKeyStore`
+(`App.newDNSService`, `pkg/app/app.go`), which creates and uses the keys through
+the go-quicbaas KMS:
 
 | Feature | Description |
 |---------|-------------|
-| Multi-backend | TPM, HSM, Software |
-| TPM Protection | Hardware-bound keys |
-| Key Hierarchy | KSK/ZSK separation |
-| Rotation | Automated key rollover |
-
-### TPM Key Protection
-
-For high-security deployments:
-
-- DNSSEC keys sealed to TPM
-- Platform attestation binding
-- Non-exportable key storage
-- Hardware random generation
+| Key hierarchy | One KSK and one ZSK per zone. The KSK signs the DNSKEY RRset, the ZSK signs every other RRset |
+| Signing | The KMS makes each signature; the DNS service receives the public key and the signature |
+| Algorithm | ECDSA P-256 (13) by default; the `dnssec` key configs or a zone's own `ksk` / `zsk` select another ([DNSSEC signing](engineering.md#dnssec-signing)) |
+| Rollover | Not automated, and no route or command starts one ([DNSSEC key rollover](engineering.md#dnssec-key-rollover)) |
 
 ## Security Architecture
 
@@ -492,9 +478,8 @@ All DNS queries undergo RFC 1035 validation:
 
 - Maximum domain length (253 characters)
 - Label length validation (1-63 characters)
-- Character set validation (alphanumeric, hyphen)
+- Character set validation of each label
 - IP address rejection (forward lookups only)
-- Injection prevention
 
 ### Internal vs Public Zone Separation
 
@@ -506,16 +491,13 @@ All DNS queries undergo RFC 1035 validation:
 │   Public Server (Port 8053)                                           │
 │   ┌─────────────────────────────────────────────────────────────────┐ │
 │   │  • Serves only public zones (Internal=false)                    │ │
-│   │  • Rejects queries for internal zones                           │ │
-│   │  • Logs security violations                                     │ │
-│   │  • No error response revealing internal structure               │ │
+│   │  • Never answers from an internal zone                          │ │
+│   │  • Logs such a query and passes it to the forwarders            │ │
 │   └─────────────────────────────────────────────────────────────────┘ │
 │                                                                       │
 │   Internal Server (Port 9053)                                         │
 │   ┌─────────────────────────────────────────────────────────────────┐ │
 │   │  • Serves both internal and public zones                        │ │
-│   │  • Internal network access only                                 │ │
-│   │  • Full resolution capabilities                                 │ │
 │   │  • Forwards unknown queries to configured forwarders            │ │
 │   └─────────────────────────────────────────────────────────────────┘ │
 │                                                                       │
@@ -538,14 +520,12 @@ SecurityLogEntry{
 }
 ```
 
-### ABAC Integration
+### Access control
 
-Zones are already tenant-scoped: the service refuses a zone another tenant
-owns (`IsOwnedBy`, `pkg/dns/service.go:174`). Still to come:
-
-- Policy-based zone access control
-- Fine-grained record permissions
-- Audit logging for all operations
+Zones are tenant-scoped: `authorizeZoneAccess` (`pkg/dns/service.go`) refuses a
+zone another tenant owns with `ErrUnauthorizedZoneAccess`. The permission each
+API operation needs is listed in [api.md](api.md). There is no per-record
+permission.
 
 ## Configuration Reference
 
@@ -553,9 +533,9 @@ owns (`IsOwnedBy`, `pkg/dns/service.go:174`). Still to come:
 
 | Setting | Description |
 |---------|-------------|
-| `AllowRegistration` | Enable/disable device registration |
-| `AllowExternalRegistration` | Allow external domain registration |
-| `AllowInternalRegistration` | Allow internal domain registration |
+| `allow-registration` | Master switch for registration |
+| `allow-external-registration` | Accept a name under a public (IANA) TLD outside the server's own zones |
+| `allow-internal-registration` | Accept a name under any other TLD outside the server's own zones |
 
 ### Server Configuration
 
@@ -578,6 +558,8 @@ dns:
       internal: false
 ```
 
+Every key is in [configuration.md](configuration.md).
+
 ### Macro Expansion
 
 Configuration supports macro variables:
@@ -588,6 +570,7 @@ Configuration supports macro variables:
 | `${PUBLIC_IPv6}` | Public IPv6 address |
 | `${PRIVATE_IPv4}` | Private IPv4 address |
 | `${PRIVATE_IPv6}` | Private IPv6 address |
+| `${PREFERRED_IP}` | The host's preferred IPv4 address |
 | `${HOSTNAME}` | Local hostname |
 | `${PUBLIC_DOMAIN}` | Public zone name |
 | `${PRIVATE_DOMAIN}` | Private zone name |
@@ -601,4 +584,4 @@ The DNS module validates TLDs against the IANA registry:
 - Fetches official TLD list from data.iana.org
 - Caches TLDs in memory for fast lookup
 - Distinguishes public TLDs from private extensions
-- Prevents registration of reserved domains
+- Selects the registration policy that applies to a name (see [Registration Policies](#registration-policies))

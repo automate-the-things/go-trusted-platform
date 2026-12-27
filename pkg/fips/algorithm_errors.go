@@ -72,8 +72,9 @@ func (e ErrUnknownHash) Error() string {
 	return fmt.Sprintf("fips: unknown hash algorithm %q", e.Hash)
 }
 
-// ErrHashUnsupportedByLUKS reports a hash that is FIPS-approved in general but
-// cannot be used as a LUKS2 keyslot digest.
+// ErrHashUnsupportedByLUKS reports a hash that cannot be used as a LUKS2
+// keyslot digest. It says nothing about the hash's FIPS status: outside FIPS
+// mode an unapproved hash such as sha1 is refused with this error too.
 //
 // The constraint is go-luks2's, not FIPS's: FormatOptions.HashAlgo is a SHARED
 // field feeding both the keyslot digest and the anti-forensic splitter, and the
@@ -89,7 +90,7 @@ type ErrHashUnsupportedByLUKS struct {
 
 func (e ErrHashUnsupportedByLUKS) Error() string {
 	return fmt.Sprintf(
-		"fips: hash %q is FIPS-approved but not usable as a LUKS2 keyslot digest; "+
+		"fips: hash %q is not usable as a LUKS2 keyslot digest; "+
 			"go-luks2 shares this field with the anti-forensic splitter, which supports %v",
 		e.Hash, e.Supported)
 }

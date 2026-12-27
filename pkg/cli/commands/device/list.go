@@ -63,6 +63,10 @@ Examples:
 
 // runList executes the list command using the SDK client
 func runList(flags *cli.CommonFlags, page, pageSize int) error {
+	if page < 1 || pageSize < 1 {
+		return ErrInvalidPagination{Page: page, PageSize: pageSize}
+	}
+
 	// Create base command to get SDK client
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {

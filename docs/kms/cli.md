@@ -1,25 +1,24 @@
 # Key Management — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl kms` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: `platformctl kms` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
-> Read out of `pkg/cli/commands/kms/` and the `--help` of a `platformctl` built
-> with the shipped tag set (`make -s print-build-tags`) on 2026-10-11.
+> The verbs are declared in `pkg/cli/commands/kms/`.
 
 ---
 
 ## 1. Read this before anything else
 
-- **Many verbs are declared but not implemented.** They parse their arguments
-  and flags, then exit 1 with a typed error, without contacting a server. §8 is
-  the complete list, regenerated from the code. Do not assume a verb works
-  because it appears in `--help`.
+- **Four verbs are declared but not implemented**: `kms key import`, `export`,
+  `unwrap` and `backend-test`. They parse their arguments and flags, then exit 1
+  with a typed error, without contacting a server (§8). Do not assume a verb
+  works because it appears in `--help`.
 - **`crypto verify` and `crypto hmac verify` exit 1 when verification fails**,
   after printing the verdict (`valid: false`, or the FAILED line in table
   output). A script can trust the exit code.
 - **There is no `kms safety`, `kms hmac`, `kms hash`, `kms random`, `kms
   datakey` or `kms algorithms`.** The hash, HMAC, random and data-key verbs
   live under `kms crypto`; `algorithms` lives under `kms key`. The AEAD safety
-  subtree is not in any build (§10).
+  subtree for keys is not in any build (§10); a DEK has `kms dek set-safety`.
 
 ---
 
@@ -247,7 +246,7 @@ here, not at the CA.
 |---|---|---|---|---|
 | `--out` | | path | stdout | no |
 
-Certify it with `platformctl ca sign-csr` (`docs/ca/cli.md`), which only the
+Certify it with `platformctl ca sign-csr` ([CA CLI](../ca/cli.md)), which only the
 platform admin may run and which issues a code-signing certificate; the CA
 stores the certificate under the key ID, which is where KMS signers
 (`kms://<key-id>`) look it up.
@@ -690,17 +689,17 @@ platformctl kms secrets get api-token -o json
 
 ---
 
-## 8. The not-implemented list, regenerated
+## 8. The not-implemented list
 
 A verb is not implemented when its `RunE` returns one of the package's
-`*NotImplemented` error types. Regenerate the list with:
+`*NotImplemented` error types. List them with:
 
 ```bash
 grep -rn --include='*.go' --exclude='*_test.go' 'NotImplemented{}' pkg/cli/commands/kms/
 ```
 
-On 2026-10-21 that names exactly these leaves (`kms secrets watch` is not a
-stub: it refuses with `ErrSecretsSDKGap`, an SDK gap, §7):
+That names exactly these leaves (`kms secrets watch` is not a stub: it refuses
+with `ErrSecretsSDKGap`, an SDK gap, §7):
 
 | Error | Verbs |
 |---|---|
@@ -737,7 +736,7 @@ flag of the `crypto` verbs, §3) shadows it instead and does not crash.
 
 ---
 
-## 10. AEAD safety limits: not in any build
+## 10. AEAD safety limits for keys: not in any build
 
 `pkg/cli/commands/kms/key_safety.go` declares a `kms key safety` group (`set
 <key-id>` with `--max-operations`, `--max-bytes`, `--warning-percent`; `get
@@ -747,19 +746,7 @@ that tag it does not compile: the SDK client has no `SetKeySafety` /
 `GetKeySafety`. The default build links `key_safety_stub.go`, which registers
 nothing.
 
-So no shipped `platformctl` has AEAD safety commands, and no API transport has
-them either ([api.md](api.md) §5). Nothing on the platform today reports a key
-approaching its AES-GCM usage bound.
-
----
-
-## 11. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a
-`CommandDefinition` in the integration parity suite. **No `CommandDefinition`
-type exists in this repository.**
-
-For the not-implemented verbs the requirement would be misleading if satisfied
-naively: a parity suite that asserted they exist would be asserting the wrong
-thing. Their unit tests assert the refusal, which is the correct shape and what
-stops them silently half-working.
+So no shipped `platformctl` has AEAD safety commands for a key, and no API
+transport has them either ([api.md](api.md) §5). Nothing on the platform reports
+a key approaching its AES-GCM usage bound. A data-encryption key is different:
+`kms dek set-safety` sets its limits and `kms dek status` shows its use (§7).

@@ -53,6 +53,11 @@ type Pool struct {
 	// "provisioning"). Empty for pools that belong to no zone (overlay and
 	// IPAM-range pools).
 	Zone string `json:"zone,omitempty"`
+	// VRF is the key of the VRF the pool's addresses live in. Empty is the
+	// platform's own scope. Two pools of one VRF never overlap; pools of
+	// different VRFs may hold the same CIDR, and an address allocated in
+	// one is independent of the same address in the other.
+	VRF string `json:"vrf,omitempty"`
 	// Reserved lists prefixes inside CIDR that are never allocatable: the
 	// gateway (anycast or VRRP) address, the gateway HA sync link. Allocate
 	// skips them and AllocateSpecific refuses them with ErrIPReserved.

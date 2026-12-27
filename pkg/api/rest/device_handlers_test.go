@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -34,6 +35,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -81,7 +83,7 @@ func (m *mockDeviceService) Get(ctx context.Context, id uint64) (*entities.Devic
 	}
 	device, ok := m.devices[id]
 	if !ok {
-		return nil, errors.New("device not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device", ID: id}
 	}
 	return device, nil
 }
@@ -135,7 +137,7 @@ func (m *mockDeviceService) FindBySerial(ctx context.Context, serial string) (*e
 			return d, nil
 		}
 	}
-	return nil, errors.New("device not found")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Serial", Value: serial}
 }
 
 // FindByHostname finds a device by its IDevID hostname.
@@ -145,7 +147,7 @@ func (m *mockDeviceService) FindByHostname(ctx context.Context, hostname string)
 			return d, nil
 		}
 	}
-	return nil, errors.New("device not found by hostname")
+	return nil, quicbaas.ErrNotFoundByIndex{EntityType: "device", IndexField: "Hostname", Value: hostname}
 }
 
 func (m *mockDeviceService) addDevice(d *entities.Device) {
@@ -188,7 +190,7 @@ func (m *mockProfileService) Get(ctx context.Context, id uint64) (*entities.Devi
 	}
 	profile, ok := m.profiles[id]
 	if !ok {
-		return nil, errors.New("profile not found")
+		return nil, quicbaas.ErrNotFound{EntityType: "device_profile", ID: id}
 	}
 	return profile, nil
 }
@@ -238,21 +240,21 @@ func (m *mockProfileService) FindByMACAddress(ctx context.Context, macAddr strin
 	if m.findMACErr != nil {
 		return nil, m.findMACErr
 	}
-	return nil, errors.New("profile not found")
+	return nil, datastore.ErrRecordNotFound
 }
 
 func (m *mockProfileService) FindBySerial(ctx context.Context, serial string) (*entities.DeviceProfile, error) {
 	if m.findSerialErr != nil {
 		return nil, m.findSerialErr
 	}
-	return nil, errors.New("profile not found")
+	return nil, datastore.ErrRecordNotFound
 }
 
 func (m *mockProfileService) FindMatchingProfile(ctx context.Context, macAddr, serial, model string) (*entities.DeviceProfile, error) {
 	if m.findMatchErr != nil {
 		return nil, m.findMatchErr
 	}
-	return nil, errors.New("profile not found")
+	return nil, datastore.ErrRecordNotFound
 }
 
 func (m *mockProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
@@ -261,7 +263,7 @@ func (m *mockProfileService) AssignToDeviceWithEK(ctx context.Context, profileID
 	}
 	profile, ok := m.profiles[profileID]
 	if !ok {
-		return errors.New("profile not found")
+		return quicbaas.ErrNotFound{EntityType: "device_profile", ID: profileID}
 	}
 	if ekSerial != "" {
 		profile.EKSerial = ekSerial
@@ -283,7 +285,7 @@ func (m *mockProfileService) UnassignFromDevice(ctx context.Context, profileID u
 	}
 	profile, ok := m.profiles[profileID]
 	if !ok {
-		return errors.New("profile not found")
+		return quicbaas.ErrNotFound{EntityType: "device_profile", ID: profileID}
 	}
 	profile.EKSerial = ""
 	profile.MACAddress = ""
@@ -1627,23 +1629,23 @@ func TestHandleCreateProfile(t *testing.T) {
 			Networks: map[string]*NetworkPhaseConfigRequest{
 				"provisioning": {
 					VLAN:       100,
-					StaticIP:   "192.168.1.10",
-					Gateway:    "192.168.1.1",
+					StaticIP:   "198.51.100.10",
+					Gateway:    "198.51.100.1",
 					DNS:        []string{"8.8.8.8", "8.8.4.4"},
 					AuthMethod: "cert",
 				},
 				"control-plane": {
 					VLAN:       200,
-					StaticIP:   "10.0.0.10",
-					Gateway:    "10.0.0.1",
-					DNS:        []string{"10.0.0.2"},
+					StaticIP:   "192.0.2.10",
+					Gateway:    "192.0.2.1",
+					DNS:        []string{"192.0.2.2"},
 					AuthMethod: "mTLS",
 				},
 				"quarantine": {
 					VLAN:       999,
-					StaticIP:   "172.16.0.10",
-					Gateway:    "172.16.0.1",
-					DNS:        []string{"172.16.0.2"},
+					StaticIP:   "203.0.113.10",
+					Gateway:    "203.0.113.1",
+					DNS:        []string{"203.0.113.2"},
 					AuthMethod: "none",
 				},
 			},
@@ -1796,7 +1798,7 @@ func TestHandleListProfiles(t *testing.T) {
 			Networks: map[string]*entities.NetworkPhaseConfig{
 				entities.DefaultEnrollmentNetwork: {
 					VLAN:     100,
-					StaticIP: "192.168.1.10",
+					StaticIP: "198.51.100.10",
 				},
 			},
 			MatchRules: &entities.ProfileMatchRules{
@@ -1979,15 +1981,15 @@ func TestHandleUpdateProfile(t *testing.T) {
 			Networks: map[string]*NetworkPhaseConfigRequest{
 				"provisioning": {
 					VLAN:     100,
-					StaticIP: "192.168.1.10",
+					StaticIP: "198.51.100.10",
 				},
 				"control-plane": {
 					VLAN:     200,
-					StaticIP: "10.0.0.10",
+					StaticIP: "192.0.2.10",
 				},
 				"quarantine": {
 					VLAN:     999,
-					StaticIP: "172.16.0.10",
+					StaticIP: "203.0.113.10",
 				},
 			},
 			MatchRules: &ProfileMatchRulesRequest{
@@ -2283,53 +2285,26 @@ func TestCalculateTotalPages(t *testing.T) {
 	})
 }
 
-func TestIsNotFoundError(t *testing.T) {
-	t.Run("returns true for not found error", func(t *testing.T) {
-		assert.True(t, isNotFoundError(errors.New("device not found")))
-		assert.True(t, isNotFoundError(errors.New("record not found")))
-	})
-
-	t.Run("returns false for other errors", func(t *testing.T) {
-		assert.False(t, isNotFoundError(errors.New("database error")))
-	})
-
-	t.Run("returns false for nil error", func(t *testing.T) {
-		assert.False(t, isNotFoundError(nil))
-	})
-}
-
-func TestIsAlreadyExistsError(t *testing.T) {
-	t.Run("returns true for already exists error", func(t *testing.T) {
-		assert.True(t, isAlreadyExistsError(errors.New("device already exists")))
-		assert.True(t, isAlreadyExistsError(errors.New("duplicate key")))
-	})
-
-	t.Run("returns true for a taken serial however it is wrapped", func(t *testing.T) {
-		assert.True(t, isAlreadyExistsError(fmt.Errorf("register: %w", device.ErrDeviceSerialExists{Serial: "SN1"})))
-	})
-
-	t.Run("returns false for other errors", func(t *testing.T) {
-		assert.False(t, isAlreadyExistsError(errors.New("database error")))
-	})
-
-	t.Run("returns false for nil error", func(t *testing.T) {
-		assert.False(t, isAlreadyExistsError(nil))
-	})
-}
-
-func TestIsInvalidIDError(t *testing.T) {
-	t.Run("returns true for invalid ID error", func(t *testing.T) {
-		assert.True(t, isInvalidIDError(errors.New("invalid device ID")))
-		assert.True(t, isInvalidIDError(errors.New("invalid profile ID")))
-	})
-
-	t.Run("returns false for other errors", func(t *testing.T) {
-		assert.False(t, isInvalidIDError(errors.New("database error")))
-	})
-
-	t.Run("returns false for nil error", func(t *testing.T) {
-		assert.False(t, isInvalidIDError(nil))
-	})
+func TestDeviceErrorStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"DAO miss", &device.WrappedError{Msg: "failed to get device", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 1}}, http.StatusNotFound},
+		{"datastore miss", datastore.ErrRecordNotFound, http.StatusNotFound},
+		{"taken serial", device.ErrDeviceSerialExists{Serial: "SN1"}, http.StatusConflict},
+		{"wrapped taken serial", fmt.Errorf("register: %w", device.ErrDeviceSerialExists{Serial: "SN1"}), http.StatusConflict},
+		{"store conflict", sdkerrors.NewAlreadyExists("kv.Put", "duplicate key"), http.StatusConflict},
+		{"device ID", device.ErrInvalidDeviceID, http.StatusBadRequest},
+		{"profile ID", device.ErrInvalidProfileID{}, http.StatusBadRequest},
+		{"other error", errors.New("database error"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, deviceErrorStatus(tc.err))
+		})
+	}
 }
 
 func TestContains(t *testing.T) {
@@ -2409,7 +2384,7 @@ func TestResponseTimestamps(t *testing.T) {
 func TestWriteDeviceError(t *testing.T) {
 	t.Run("maps already exists error to conflict", func(t *testing.T) {
 		deviceSvc := newMockDeviceService()
-		deviceSvc.saveErr = errors.New("device already exists")
+		deviceSvc.saveErr = device.ErrDeviceSerialExists{Serial: "SN-12345"}
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
@@ -2432,7 +2407,7 @@ func TestWriteDeviceError(t *testing.T) {
 		deviceSvc := newMockDeviceService()
 		existing := &entities.Device{ID: 12345, Serial: "SN-12345", State: entities.DeviceStateRegistered}
 		deviceSvc.addDevice(existing)
-		deviceSvc.updateErr = errors.New("invalid device ID format")
+		deviceSvc.updateErr = device.ErrInvalidDeviceID
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
@@ -2456,7 +2431,10 @@ func TestWriteProfileError(t *testing.T) {
 	t.Run("maps already exists error to conflict", func(t *testing.T) {
 		deviceSvc := newMockDeviceService()
 		profileSvc := newMockProfileService()
-		profileSvc.saveErr = errors.New("profile already exists")
+		profileSvc.saveErr = &device.WrappedError{
+			Msg: "failed to save profile",
+			Err: sdkerrors.NewAlreadyExists("kv.Put", "profile already exists"),
+		}
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
 		reqBody := ProfileCreateRequest{Name: "test-profile"}
@@ -2479,7 +2457,7 @@ func TestWriteProfileError(t *testing.T) {
 		profileSvc := newMockProfileService()
 		profile := &entities.DeviceProfile{ID: 12345, Name: "test-profile"}
 		profileSvc.addProfile(profile)
-		profileSvc.updateErr = errors.New("invalid profile ID format")
+		profileSvc.updateErr = device.ErrInvalidProfileID{}
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
 		reqBody := ProfileUpdateRequest{Name: "updated"}
@@ -2519,8 +2497,8 @@ func TestNetworkConfigConversion(t *testing.T) {
 
 		req := &NetworkPhaseConfigRequest{
 			VLAN:       100,
-			StaticIP:   "192.168.1.10",
-			Gateway:    "192.168.1.1",
+			StaticIP:   "198.51.100.10",
+			Gateway:    "198.51.100.1",
 			DNS:        []string{"8.8.8.8"},
 			AuthMethod: "cert",
 		}
@@ -2528,8 +2506,8 @@ func TestNetworkConfigConversion(t *testing.T) {
 		result := h.networkRequestToEntity(req)
 		require.NotNil(t, result)
 		assert.Equal(t, uint16(100), result.VLAN)
-		assert.Equal(t, "192.168.1.10", result.StaticIP)
-		assert.Equal(t, "192.168.1.1", result.Gateway)
+		assert.Equal(t, "198.51.100.10", result.StaticIP)
+		assert.Equal(t, "198.51.100.1", result.Gateway)
 		assert.Equal(t, []string{"8.8.8.8"}, result.DNS)
 		assert.Equal(t, entities.AuthMethod("cert"), result.AuthMethod)
 	})
@@ -2550,18 +2528,18 @@ func TestNetworkConfigConversion(t *testing.T) {
 
 		entity := &entities.NetworkPhaseConfig{
 			VLAN:       200,
-			StaticIP:   "10.0.0.10",
-			Gateway:    "10.0.0.1",
-			DNS:        []string{"10.0.0.2"},
+			StaticIP:   "192.0.2.10",
+			Gateway:    "192.0.2.1",
+			DNS:        []string{"192.0.2.2"},
 			AuthMethod: "mTLS",
 		}
 
 		result := h.networkEntityToResponse(entity)
 		require.NotNil(t, result)
 		assert.Equal(t, uint16(200), result.VLAN)
-		assert.Equal(t, "10.0.0.10", result.StaticIP)
-		assert.Equal(t, "10.0.0.1", result.Gateway)
-		assert.Equal(t, []string{"10.0.0.2"}, result.DNS)
+		assert.Equal(t, "192.0.2.10", result.StaticIP)
+		assert.Equal(t, "192.0.2.1", result.Gateway)
+		assert.Equal(t, []string{"192.0.2.2"}, result.DNS)
 		assert.Equal(t, "mTLS", result.AuthMethod)
 	})
 }

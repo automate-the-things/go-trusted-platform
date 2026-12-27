@@ -1,13 +1,11 @@
 # Dedicated Deployment Profile
 
 Three-node reference architecture: one control-plane, one gateway, one
-compute worker. Each role runs on its own physical box. This is the
-current production-validated profile and the template the bootstrap
-orchestrator targets by default.
+compute worker. Each role runs on its own physical box.
 
 For single-box or cluster topologies, see the sibling profiles:
-- [`../single-node/`](../single-node/) — CP + GW + compute collocated (lab / edge)
-- [`../high-availability/`](../high-availability/) — 3× CP Raft (shipped for the x10) + 2× GW + N× compute (compute pair shipped for the x10; gateway pair planned)
+- [`../single-node/`](../single-node/) — everything on one host (lab / edge)
+- [`../high-availability/`](../high-availability/) — a three-member Raft control plane and a compute pair for the x10; no gateway template
 
 ---
 
@@ -37,7 +35,8 @@ For single-box or cluster topologies, see the sibling profiles:
 
 Every node's data trunk is an **OVS bond of two 10G NICs on `br-fabric`**,
 created natively by `platformd` over the OVSDB wire protocol at runtime (no
-kernel bonding driver, no `ovs-vsctl` fork). Workloads attach to a separate
+kernel bonding driver, no `ovs-vsctl` fork). The Raspberry Pi templates differ:
+see [`raspberrypi/README.md`](./raspberrypi/README.md). Workloads attach to a separate
 integration bridge, **`br-int`**, which never carries the trunk.
 
 ---
@@ -77,12 +76,12 @@ explains why. `control-plane.yaml` has no challenge: it is the CA.
   10G ports (`eth6` + `eth7` on the Supermicro X10, `ens2f0` + `ens2f1` on
   the Dell R640).
 - **`br-fabric`** is the Open vSwitch bridge that carries the physical
-  trunk, created via native OVSDB `Transact` from
-  `platformd::initOVSBridge`. The host's own zone addresses are OVS internal
+  trunk, created by `platformd` over native OVSDB (`initOVSBridge`,
+  `pkg/app/sdn.go`). The host's own zone addresses are OVS internal
   ports on it, tagged with the zone's VLAN.
 - **`br-int`** is the integration bridge for VM and container ports. It has
   no uplink and never carries the trunk; workloads reach the network only
-  through the overlay (#709).
+  through the overlay.
 - NIC member interfaces are brought up as raw manual-configured interfaces
   in `/etc/network/interfaces`. OVS claims them when `ovsdb-server` +
   `ovs-vswitchd` start at boot.
@@ -94,7 +93,7 @@ underlay explicitly: `sdn.overlay.underlay-interface: zone1801` (the fabric
 zone's internal port on `br-fabric`, VLAN 1801) and `sdn.overlay.vtep-address`
 the gateway's fabric address `198.18.1.2`. Nothing falls back to loopback: an
 overlay without IPsec that lacks the underlay interface refuses to start
-with `OverlayVTEPSettingError` (#93), and an unset `vtep-address` falls back
+with `OverlayVTEPSettingError`, and an unset `vtep-address` falls back
 only to the platform `public-ipv4` key (see
 [public addresses](../../../../docs/daemon/configuration.md#public-addresses)). A node that enables the overlay
 uses its own fabric address. The control-plane and compute templates leave
@@ -119,9 +118,9 @@ A host holds an address only on the zones it uses (reference network,
   interface, fails validation;
 - the gateway is exempt: it routes and NATs by role;
 - the platform-VRF address lives in a Linux VRF, not on an underlay
-  interface. Until the platform overlay (#709) and the platform VRF land, a
-  compute node has no route to the control-plane zone; reachability between
-  a compute node and the control plane arrives with them.
+  interface. Nothing attaches that VRF to the overlay yet, so the address is
+  not reachable from other hosts, and a compute node has no route of its own
+  to the control-plane zone.
 
 ### DNS Resolution
 
@@ -132,14 +131,12 @@ upstream (`server=`) is the control plane's internal DNS on
 template, so moving the port there moves every node's forwarder with it.
 Why this pattern?
 
-- `platformd` does **not** run as root; its DNS service binds to
-  unprivileged ports (`dns.internal.port`, default 9053, and
-  `dns.public.port`, default 8053).
+- `platformd` serves DNS on unprivileged ports (`dns.internal.port`,
+  default 9053, and `dns.public.port`, default 8053).
 - libc resolvers always query port 53, so clients need something
   listening there.
-- Local `dnsmasq` + explicit port forward (`server=<cp_ip>#<port>`)
-  lets the kernel-level resolver talk to CP's DNS via a standard
-  port without granting `CAP_NET_BIND_SERVICE` to platformd workers.
+- Local `dnsmasq` with an explicit port forward (`server=<cp_ip>#<port>`)
+  answers on port 53 and asks the control plane on the port it serves.
 
 `/etc/resolv.conf` on every node:
 ```
@@ -147,14 +144,16 @@ search <public-domain> <internal-domain>
 nameserver 127.0.0.1
 ```
 
-Search-domain list is populated by the bootstrap orchestrator from
-`platform.domain` + `platform.internal_domain` in `bootstrap.yaml`.
+The bootstrap orchestrator fills the search list from the node's resolved
+`domain` and `internal-domain`, then `platform.domain` and
+`platform.internal_domain` in `bootstrap.yaml`, each name once.
 
 ### Environment and Zones
 
 Every number comes from `sdn.environment`; the templates use environment
-18 on the `198.0.0.0/8` base, an example plan in the RFC 2544 range. The zone at offset _n_ is VLAN `18·100+n` with
-`198.18.n.0/24` and `<ULA>:180n::/64`; the upper half of the /16
+18 on the `198.0.0.0/8` base. That gives the environment `198.18.0.0/16`,
+which lies inside the RFC 2544 benchmarking range (`198.18.0.0/15`). The zone
+at offset _n_ is VLAN `18·100+n` with `198.18.n.0/24` and `<ULA>:180n::/64`; the upper half of the /16
 (`198.18.128.0/17`) is the IPAM pool. Inside a zone subnet: `.1` the gateway,
 `.2`/`.3` the gateway nodes, `.10`–`.19` control-plane nodes, `.20`–`.49`
 other static hosts, `.50`–`.254` DHCP where the zone serves it.
@@ -163,7 +162,7 @@ other static hosts, `.50`–`.254` DHCP where the zone serves it.
 |------|------|------|---------|
 | transit | 1800 | 198.18.0.0/24 | Gateway edge: upstream handoff and peering (gateway ports only) |
 | fabric | 1801 | 198.18.1.0/24 | VXLAN underlay: VTEPs and EVPN |
-| management | 1802 | 198.51.100.128/25 | BMCs only (BMC access ports only) |
+| management | 1802 | 198.51.100.0/24 | BMCs only (BMC access ports only) |
 | hypervisor | 1803 | 198.18.3.0/24 | Live migration |
 | quarantine | 1804 | 198.18.4.0/24 | Non-compliant nodes: authentication and remediation |
 | provisioning | 1805 | 192.0.2.0/24 | Onboarding: DHCP, PXE, DNS, ACME (the hypervisor trunk's native VLAN) |
@@ -171,9 +170,12 @@ other static hosts, `.50`–`.254` DHCP where the zone serves it.
 | storage | 1807 | 198.18.7.0/24 | Storage traffic |
 | backup | 1808 | 198.18.8.0/24 | Backup traffic |
 
+Two of these subnets are not derived from the environment number. The
+templates set management and provisioning under `sdn.environment.overrides`.
+
 | IPAM range | Prefix | Use |
 |------------|--------|-----|
-| tunnel point-to-point | 198.18.128.0/22 | /31 links; `198.18.128.0/31` is the reserved gateway HA sync link |
+| tunnel point-to-point | 198.18.128.0/22 | /31 links; `198.18.128.0/31` is reserved for a link between two gateways |
 | loopbacks | 198.18.132.0/22 | /32 loopbacks |
 | service VIPs | 198.18.136.0/21 | platform service VIPs |
 | platform-VRF hosts | 198.18.144.0/20 | one address per attested host |
@@ -189,11 +191,11 @@ instead of renumbering.
 
 ## Config Delivery
 
-Per-node config is **never baked into a shared ISO**. The bootstrap
+With a shared ISO, the per-node config is not baked in. The bootstrap
 orchestrator:
 
-1. Merges the role template (`dedicated/supermicro/x10/<role>.yaml`) +
-   `overrides_file` + inline `overrides:` from `bootstrap.yaml`.
+1. Merges the role template named in `bootstrap.yaml`, the node's
+   `overrides_file` and its inline `overrides:`.
 2. Publishes the result to the pxeboot HTTP server at
    `/config/mac/<mac-dashed>/installer.yaml` for **every** MAC the
    node has (YAML-declared + BMC-discovered).
@@ -202,8 +204,7 @@ orchestrator:
    (baked by `platformctl iso create --config-server`), and installs.
 
 See [`docs/architecture/bootstrap-flow.md`](../../../../docs/architecture/bootstrap-flow.md)
-for the full flow and [`docs/architecture/bootstrap-flow.md`](../../../../docs/architecture/bootstrap-flow.md)
-for orchestrator phase diagrams.
+for the full flow and the orchestrator's phase diagrams.
 
 ---
 
@@ -216,14 +217,16 @@ bootstrap.yaml):
 
 ```
 Template (this directory)
-  └── overrides_file (private repo, per-node)
-      └── overrides: (inline, bootstrap.yaml, smallest + wins)
-          └── platform: global identity (only fills empty fields)
+  └── platform: global identity (bootstrap.yaml)
+      └── overrides_file (per node)
+          └── overrides: (inline, bootstrap.yaml; wins)
 ```
 
-Inline `overrides:` wins over `overrides_file`; the file in turn wins
-over the template. `platform:` global identity (domain, hostmaster,
-tenant-id) only *fills* empty template fields — it never overrides.
+Each layer wins over the one above it. A non-empty `platform:` value
+(`domain`, `hostmaster`, `tenant_id`, `environment`) replaces the template's
+example value, and a node's own overrides still win over it. Keys that a node
+entry has its own field for (`os.hostname`, `network.interfaces` and the
+`bmc:` address, username, password and protocol) are refused in an override.
 
 ---
 
@@ -232,26 +235,29 @@ tenant-id) only *fills* empty template fields — it never overrides.
 | File | Role | Notes |
 |------|------|-------|
 | [`supermicro/x10/control-plane.yaml`](./supermicro/x10/control-plane.yaml) | CP | Embedded ACME server, DNS :9053 / :8053, QuicBaaS, KMS, IAM |
-| [`supermicro/x10/gateway.yaml`](./supermicro/x10/gateway.yaml) | GW | Enrolls with CP via ACME, BGP, DHCP, firewall |
+| [`supermicro/x10/gateway.yaml`](./supermicro/x10/gateway.yaml) | GW | Enrolls with CP via ACME, BGP, firewall |
+| [`supermicro/x10/gatewayd.yaml`](./supermicro/x10/gatewayd.yaml) | GW | The gateway daemon's own configuration, `/etc/gatewayd/config.yaml` |
 | [`supermicro/x10/compute.yaml`](./supermicro/x10/compute.yaml) | Compute | Enrolls with CP via ACME, QEMU/KVM + Podman |
-| [`dell/r640/`](./dell/r640/) | R640 variants | Phase-2 hardware (UNTESTED) |
-| [`raspberrypi/rpi4/compute.yaml`](./raspberrypi/rpi4/compute.yaml) | Compute | Pi 4 factory SD-card image (`diskimage create --target rpi --role compute`); one port, zone VLANs on `eth0`; no gateway or control-plane Pi template — [`raspberrypi/README.md`](./raspberrypi/README.md) says why |
-| [`raspberrypi/rpi5/compute.yaml`](./raspberrypi/rpi5/compute.yaml) | Compute | **Experimental**: the rpi4 compute role on a Pi 5 (`--model rpi5`); TPM, console and Ethernet unvalidated — [`raspberrypi/README.md`](./raspberrypi/README.md) |
+| [`dell/r640/`](./dell/r640/) | CP, GW, Compute | The same three roles for the Dell R640 (untested) |
+| [`raspberrypi/cm4/control-plane.yaml`](./raspberrypi/cm4/control-plane.yaml), [`raspberrypi/rpi4/control-plane.yaml`](./raspberrypi/rpi4/control-plane.yaml) | CP | Compute Module 4 and Pi 4 factory SD-card images; standalone |
+| [`raspberrypi/rpi4/gateway.yaml`](./raspberrypi/rpi4/gateway.yaml), [`raspberrypi/rpi4/gatewayd.yaml`](./raspberrypi/rpi4/gatewayd.yaml) | GW | Pi 4 with a second Ethernet adapter on USB 3; one WAN uplink |
+| [`raspberrypi/rpi4/compute.yaml`](./raspberrypi/rpi4/compute.yaml) | Compute | Pi 4 factory SD-card image (`diskimage create --target rpi --role compute`); one port, zone VLANs on `eth0` — [`raspberrypi/README.md`](./raspberrypi/README.md) |
+| [`raspberrypi/rpi5/compute.yaml`](./raspberrypi/rpi5/compute.yaml), [`raspberrypi/rpi5/control-plane.yaml`](./raspberrypi/rpi5/control-plane.yaml) | Compute, CP | **Experimental**: the rpi4 roles on a Pi 5 (`--model rpi5`); TPM, console and Ethernet unvalidated — [`raspberrypi/README.md`](./raspberrypi/README.md) |
 
 ---
 
-## Key Config Sections (All Three Templates)
+## Key Config Sections
 
 ### `debug: true | false`
 
-When `true`, installer:
-- Adds `openssh` + enables sshd
-- Injects operator SSH key from `os.post-install` hook
-- Sets root password from `os.root-password` for iKVM/SOL
-- Bakes `platform_debug=1` into kernel cmdline
+When `true`, the installer:
+- installs `openssh` and enables `sshd`
+- puts `platform_debug=1` on the installed kernel command line
 
-When `false` (production), no remote access except via the platform's
-normal APIs.
+The templates ship `false`; the installer then adds no SSH server.
+
+The installer sets the root password from `os.root-password` in both cases,
+for the local console and Serial-over-LAN. Set it in the node's overrides.
 
 ### `sdn.environment` + `sdn.ovs` + `network`
 
@@ -289,7 +295,7 @@ network:
 ```
 
 `platformd` reads `network.bonds` at startup and creates the OVS bond via
-OVSDB wire protocol (see `pkg/app/sdn.go::initOVSBonds`); each `vlans[]`
+OVSDB wire protocol (`initOVSBonds`, `pkg/app/sdn.go`); each `vlans[]`
 entry becomes an OVS internal port tagged with its zone's VLAN.
 
 ### `sdn.fabric` — switch ports by class
@@ -320,9 +326,8 @@ sdn:
 
 ### `dns.internal.port: 9053` + `dns.public.port: 8053`
 
-Non-privileged so `platformd` workers don't need
-`CAP_NET_BIND_SERVICE`. Clients reach it via local `dnsmasq`
-(see "DNS Resolution" above).
+Clients reach the control plane's DNS through their local `dnsmasq`
+(see [DNS Resolution](#dns-resolution) above).
 
 ### `ntp` — Time Synchronization
 
@@ -415,36 +420,37 @@ os:
     # NOTE: no `bonding` module — we use OVS bonds, not Linux bonds
 ```
 
-### `webservices[].sans`
+### `webservices[].certificate.sans`
 
-Deployers should override the `sans:` list in their override file so
+Deployers should override `certificate.sans` in their override file so
 the ACME-issued certificate has the correct DNS SANs for the node's
 FQDNs. Example:
 
 ```yaml
 webservices:
   - name: internal
-    sans:
-      - cp-01.cp.example.internal
-      - cp-01.example.com
-      - 198.18.6.10
+    certificate:
+      sans:
+        dns:
+          - cp-01.cp.example.internal
+          - cp-01.example.com
+        ips:
+          - 198.18.6.10
 ```
 
 ---
 
-### `trust.bmc` — BMC Trust Chain (Phase 3)
+### `trust.bmc` — BMC Trust Chain
 
-All three templates now ship a `trust.bmc` scope alongside the existing
-`bmc:` section. This configures the TLS trust chain used when the platform
+Every template here with a `bmc:` section ships a `trust.bmc` scope beside it.
+The Raspberry Pi gateway has neither. This configures the TLS trust chain used when the platform
 connects to BMC endpoints (Redfish HTTPS, IPMI-over-TLS, vendor CGI).
 
 ```yaml
 trust:
   bmc:
     # BMC endpoint trust chain. First strategy to succeed wins.
-    # tofu is NOT available here (#83): it fetches a CA bundle and a BMC
-    # serves none. Use a per-node bmc_spki_pin for first contact.
-    strategies: [dane, spki, ca-file]
+    strategies: [dane, spki, tofu, ca-file]
     dane:
       dns-server: "198.18.6.10:8053"       # CP public DNS (GW/compute)
       # dns-server: "127.0.0.1:8053"     # for CP itself
@@ -453,10 +459,10 @@ trust:
 TLSA records are published at `_443._tcp.<hostname>-bmc.<internal-zone>` by
 the BMC enroll ceremony and the AutoCertManager rotation hook.
 
-**`tofu` is not available for the bmc class** (#83) — it fetches a CA bundle
-and a BMC serves none; use a per-node `bmc_spki_pin` for first contact. The comment
-in each template tells operators exactly when to do this. Override in your
-private overrides file:
+`tofu` (trust on first use) records the public-key hash (SPKI) of the
+certificate the BMC presents at the first contact, and later connections must
+match it. The R640 compute template leaves it out. Once the TLSA records are
+published, drop it in the node's overrides:
 
 ```yaml
 trust:
@@ -472,7 +478,7 @@ replacements (`bmc.skip-tls-verify` and `bmc.ca-cert-path`).
 
 ### `platform-ca-file` — The Platform Anchor (gateway role)
 
-The two gateway templates set a top-level `platform-ca-file:`. It is the
+The gateway templates set a top-level `platform-ca-file:`. It is the
 platform CA bundle provisioning delivers to the node, and it is gatewayd's
 platform anchor: every platform service the gateway talks to is verified
 against it. That includes the platform secret store (`secret-store:`), so it
@@ -487,9 +493,8 @@ platform-ca-file: /etc/gatewayd/cp-ca.pem
 
 It is not a `trust:` class and there is no strategy to choose: a
 platform-issued certificate chains to the platform CA and to nothing else.
-platformd derives the same anchor from the chain that issued its IDevID; a
-gateway runs no CA and holds no IDevID, so the bundle file is its source. It
-replaced the retired `trust: internal:` class.
+platformd derives the same anchor from the chain that issued its IDevID;
+gatewayd takes it from this bundle file.
 
 Without it, a gateway with a `secret-store:` refuses to start
 (`secrets.ErrTrustRequired`) rather than starting into a daemon whose every
@@ -507,24 +512,11 @@ the pair a gateway with a `secret-store:` refuses to start
 
 ---
 
-## Keeping This Doc Current
-
-**This README is the single source of truth for the dedicated profile's
-operational contract.** When a template shape changes, this doc changes.
-Specifically, update the doc in the SAME commit when:
-
-- A new template field changes deployment behavior
-- The bond / bridge / DNS / fabric / environment structure is modified
-- A new role is added or a role's responsibilities shift
-- Override precedence or merge semantics change
-
-Architecture pointers that relate to provisioning, ISO build, and
-install flow:
+## Related documentation
 
 | Concern | Primary doc |
 |---------|-------------|
-| Bootstrap phases + orchestrator flow | [`docs/architecture/bootstrap-flow.md`](../../../../docs/architecture/bootstrap-flow.md) |
-| Dynamic config delivery (per-MAC staging) | [`docs/architecture/bootstrap-flow.md`](../../../../docs/architecture/bootstrap-flow.md) |
+| Bootstrap phases, orchestrator flow and per-MAC config delivery | [`docs/architecture/bootstrap-flow.md`](../../../../docs/architecture/bootstrap-flow.md) |
 | ISO build flags + modes | [`docs/installer/iso-building.md`](../../../../docs/installer/iso-building.md) |
 | autoinstall.sh priority chain | [`docs/installer/autoinstall.md`](../../../../docs/installer/autoinstall.md) |
 | Kernel cmdline parameter reference | [`docs/reference/kernel-cmdline.md`](../../../../docs/reference/kernel-cmdline.md) |

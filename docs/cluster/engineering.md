@@ -1,6 +1,6 @@
 # Cluster — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/cluster/` · Last verified: 2026-11-23
+> **Status: NORMATIVE** · Scope: `pkg/cluster/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -8,9 +8,6 @@
 **go-qrdb's** (over **go-quicraft**), consumed through `go-quicbaas/sdk/go`.
 This package is the platform's orchestration and projection layer over an
 externally supplied consensus engine. See [architecture.md](architecture.md) §1.
-
-Every identifier below was read out of `pkg/cluster/`, `pkg/api/daemon/`,
-`pkg/api/grpc/` and `pkg/cli/commands/cluster/` on 2026-08-18.
 
 ---
 
@@ -123,16 +120,11 @@ Accessors and copiers:
 
 - `GetAdvertiseAddress()` — `AdvertiseAddress` if set, else `ListenAddress`.
 - `IsBootstrap()` — `len(JoinAddresses) == 0`.
-- `Clone()` — deep copy, including `JoinAddresses`. **`Clone` does not copy
-  `AdvertiseAddress`.** That is a bug in `config.go`: every field is copied
-  except that one, so `WithNodeID`, `WithDataDir` and every other `With*`
-  copier silently drops a configured advertise address. Recorded here; the code
-  is the defect.
+- `Clone()` — deep copy, including `JoinAddresses`.
 - `WithNodeID`, `WithListenAddress`, `WithAdvertiseAddress`, `WithJoinAddresses`,
   `WithDataDir`, `WithHeartbeatInterval`, `WithElectionTimeout`,
   `WithSnapshotInterval`, `WithSnapshotThreshold`, `WithMaxConcurrentStreams` —
-  all `Clone` then set one field, so all inherit the bug above except
-  `WithAdvertiseAddress` itself.
+  each clones the config, then sets one field.
 
 ### Where the operator-facing configuration actually lives
 
@@ -154,97 +146,68 @@ Cluster deployment is configured under **`quicbaas:`**, not `cluster:`
 | `quicbaas.cache-size`, `compression`, `sync-writes`, `log-level`, `request-timeout` | | |
 | `quicbaas.startup-timeout` | duration | default `2m`; liveness backstop for embedded-server startup |
 
-**Raft addresses are configuration, never probed** (#93). `pkg/config/raft.go`
+**Raft addresses are configuration, never probed.** `pkg/config/raft.go`
 binds both keys to the file, the environment and `platformd serve` flags. A node
 with `join-addresses` must advertise a routable `raft-address`. If it is
 loopback, unspecified or empty, `Config.Validate` returns
 `ErrRaftAdvertiseAddress`, which names the three ways to set it. A single node
 may leave the address loopback. Free-port probing exists only in the test
-constructors (`pkg/storage/quicbaas/testconfig.go`). The upstream embedded node
-(go-quicbaas `pkg/server/qrdb_node.go`) still rewrites an empty
-`raft-listen-address`, or `127.0.0.1:63000`, to `0.0.0.0:<port>`. Until that is
-fixed upstream, an explicit non-default `raft-listen-address` is the only way to
-keep the Raft bind off the wildcard.
+constructors (`pkg/storage/quicbaas/testconfig.go`).
 
 **A clustered config is mapped onto go-quicbaas cluster mode, and checked
-first** (#685). Formation is go-qrdb's, reached through go-quicbaas; the
-platform only passes config through. `Config.IsClustered` is
-`len(join-addresses) > 0`. For a clustered node, `ToQuicBaaSConfig` sets
-`Server.Mode` to `ServerModeCluster` and copies `join-addresses`,
-`deployment-id` and the three Raft TLS paths into `Raft`. A standalone node's
-mapping is unchanged: those fields stay empty even when set. `validateCluster`
-refuses, with typed errors, what go-quicbaas would otherwise accept silently:
+first.** Formation is go-qrdb's, reached through the go-quicbaas module
+(`github.com/jeremyhahn/go-quicbaas`); the platform only passes config through.
+`Config.IsClustered` is `len(join-addresses) > 0`. For a clustered node,
+`ToQuicBaaSConfig` sets `Server.Mode` to `ServerModeCluster` and copies
+`join-addresses`, `deployment-id` and the three Raft TLS paths into `Raft`. For
+a standalone node those fields stay empty even when set. `validateCluster`
+refuses a clustered config with a typed error:
 
-| go-quicbaas behavior (`pkg/server`) | Platform check |
+| Condition | Error |
 |---|---|
-| An empty `Server.Mode` starts a standalone node | mode set from `join-addresses` |
-| `buildClusterMembers` drops entries without `id=`; with none it starts a one-node cluster | `ErrRaftPeerAddress` on any entry that is not `id=host:port` |
-| Bootstrap requires self in the members map | `ErrRaftSelfPeer` unless the list holds `node-id=raft-address` |
-| `ParsePeers` keeps the last of two equal IDs | `ErrRaftDuplicatePeer` |
-| `buildQRDBConfig` derives `DeploymentID` from `NodeID` when unset, so members disagree | `ErrRaftClusterField` on a zero `deployment-id` or `node-id` |
-| No TLS files falls through to auto-enrolled or (without `-tags raft`) plaintext transport | `ErrRaftTLSRequired` names each missing `raft-tls-*-file` |
+| `raft-address` is empty, loopback or unspecified | `ErrRaftAdvertiseAddress` |
+| `node-id` or `deployment-id` is zero | `ErrRaftClusterField` |
+| An entry is not `id=host:port` | `ErrRaftPeerAddress` |
+| Two entries have the same ID | `ErrRaftDuplicatePeer` |
+| The list does not hold `node-id=raft-address` | `ErrRaftSelfPeer` |
+| A `raft-tls-*-file` key is empty | `ErrRaftTLSRequired`, naming each missing key |
 
-The TLS check is presence only; go-quicbaas reads the files at start and fails
-with `RaftMTLSLoadError`. TPM-held Raft keys are out of scope until the issuer
-of peer certificates is ruled on. `TestShippedExamples_LoadOnTheCurrentSchema`
+The TLS check is presence only; go-quicbaas reads the files at start. The Raft
+key is a file: there is no key for a TPM-held one.
+
+`TestShippedExamples_LoadOnTheCurrentSchema`
 (`pkg/app/example_configs_test.go`) loads every `configs/platform/cluster` and
 `configs/platform/standalone` example through platformd's strict key check and
 full decode, `Validate`, and the host-network and web-service checks, and
 refuses a literal secret in any of them. `TestShippedClusterExamples_*`
 (`pkg/app/templates_network_test.go`) prove the three servers form one cluster.
 
-**`startup-timeout` is deliberately separate from `request-timeout`** (#270).
-`request-timeout` bounds ONE DAO operation; startup constructs the data-plane
-barrier, opens and closes the TPM, creates the system tenant and seeds five
-roles. The budget used to be `request-timeout * 3`, so lowering the request
-timeout silently retuned startup in a ratio nobody chose.
+**`startup-timeout` is separate from `request-timeout`.** `request-timeout`
+bounds one DAO operation. `startup-timeout` bounds the start of the embedded
+server.
 
-Two things to know when reading a startup failure:
+The caller's context also bounds startup. The two are reported as different
+errors: `ErrStartupCanceled` names the caller's context and how long startup had
+been running; `ErrStartupTimeout` names the budget.
 
-- **The caller's context is normally the binding constraint, not this
-  budget.** The embedded server's `Start` runs `initialize` synchronously and
-  returns without blocking, so whatever context the daemon passes to
-  `Start(ctx)` is what actually bounds first boot. `startup-timeout` only
-  bounds a hang.
-- **The two are reported as different errors on purpose.**
-  `ErrStartupCanceled` names the caller's context and how long startup had
-  been running; `ErrStartupTimeout` names the budget. They previously shared
-  one message, which is how #270 came to be diagnosed as a budget problem
-  when the caller's 30s deadline was the constraint and the budget had 56
-  seconds left.
+**The package's DAO tests share one embedded server.** `newSharedTestClient`
+(`shared_server_test.go`) boots the server on first use and `TestMain` stops it.
+Before each test it deletes every entity of the types the DAO tests write, which
+leaves the store in the state a fresh server has.
+`TestSharedServer_FreshServerHoldsNoTestEntities` pins that equivalence. Tests
+whose subject is the server or client lifecycle boot their own server. Tests on
+the shared server must not call `t.Parallel`.
 
-**The package's DAO tests share one embedded server** (#208). Booting a server
-per test made bootstrap nearly all of the package's wall time, and that cost
-grows with host load. `newSharedTestClient` (`shared_server_test.go`) boots
-the server on first use and `TestMain` stops it. Before each test it deletes
-every entity of the types the DAO tests write, which leaves the store in the
-state a fresh server has. `TestSharedServer_FreshServerHoldsNoTestEntities`
-pins that equivalence: if first boot ever seeds one of those types, that test
-fails before any data is wiped. Tests whose subject is the server or client
-lifecycle still boot their own server. Tests on the shared server must not
-call `t.Parallel`.
+**`storage-backend` accepts only `memory`, `file` and `pebble`.**
+`validateEmbeddedConfig` refuses anything else with *"invalid storage backend:
+must be 'memory', 'file', or 'pebble'"*. Raft is enabled by `join-addresses`,
+not by the storage backend; a clustered node uses `pebble` for storage.
 
-**Correction to the deleted legacy `docs/cluster/configuration.md`:** that file documented
-`storage-backend: raft` as the way to enable clustering. It is not.
-`validateEmbeddedConfig` rejects anything but `memory`, `file` and `pebble` with
-*"invalid storage backend: must be 'memory', 'file', or 'pebble'"*, and the code
-comment on `StorageBackend` says explicitly *"There is no "raft" backend: Raft
-consensus is enabled by JoinAddresses"*. `RaftTestConfig` confirms it: its
-comment says *"Raft consensus is enabled via server mode, not storage
-backend"*, and it sets `StorageBackendPebble` with a `RaftAddress`, commented *"Raft uses
-pebble for storage."*
-
-Clustering additionally requires the **`cluster` build tag**, which is in the
-default `BUILD_TAGS` (`make -s print-build-tags` prints the derived set — the
-tags are assembled in two stages, so any hand-copied list is wrong). The tag
-does not change what the daemon serves: nothing constructs this ClusterService in
-any build. Since #2140, serve injects a servicer over the embedded go-quicbaas
-service instead (status, nodes and leader answer; Leave and Join answer
-Unavailable because the pinned go-quicbaas has no leader-routed removal and no
-join seam).
+The **`cluster` build tag** compiles `daemon.ClusterService` (§8). It is in the
+default `BUILD_TAGS`; `make -s print-build-tags` prints the derived set. The tag
+does not change what the daemon serves, because nothing constructs that service.
 Without the tag, `daemon.NewClusterService` is the stub in
-`cluster_service_stub.go` and returns
-`"cluster service is not wired in any build (#336)"`.
+`cluster_service_stub.go`, which returns an error.
 
 ## 4. State machines
 
@@ -276,8 +239,7 @@ carries `State`, `NodeID`, `LeaderID`, `Term`, `CommitIndex`, `AppliedIndex`,
 `NodeCount`, `HealthyCount`, `LastHeartbeat`, `StartTime`, with `Uptime()` and
 `IsHealthy()` (operational, and — unless leader — a heartbeat within 30 s).
 
-**`RaftStateManager` has no caller anywhere in this repository, including
-tests-in-anger.** It is a complete, unwired mechanism. `ErrInvalidClusterState`
+**`RaftStateManager` has no caller outside tests.** `ErrInvalidClusterState`
 and `ErrInvalidStateTransition` both take a `ClusterState`, so
 `RaftClusterState` values are cast into the other type to construct them.
 
@@ -316,7 +278,7 @@ state check plus a liveness rule**: `LastSeen` must be within a hard-coded
 `GetLeader`. Everything in and out is a `Clone`. **`SetLeader` clears every
 other node's leader flag before setting the target's — and clears them even
 when the target does not exist**, returning `ErrNodeNotFound` with the cluster
-left leaderless in the registry's view. Recorded; the code is the defect.
+left leaderless in the registry's view.
 
 **`ExtendedNodeRegistry` has no caller outside tests**, the same status as
 `RaftStateManager`.
@@ -332,13 +294,13 @@ left leaderless in the registry's view. Recorded; the code is the defect.
 |---|---|
 | `NewCoordinator` | `ErrNilConfig`, `ErrNilMembership`, `ErrNilLogger`, `ErrInvalidConfig` |
 | `Coordinator.Start` | `ErrCoordinatorAlreadyRunning` |
-| `Coordinator.Stop` | `ErrCoordinatorNotRunning` |
-| every other `Coordinator` method | `ErrCoordinatorNotRunning` when not started |
+| `Coordinator.Stop`, `Bootstrap`, `Join`, `Leave`, `Status`, `Nodes`, `GetLeader`, `WaitForLeader`, `HealthCheck` | `ErrCoordinatorNotRunning` when not started |
 | `Coordinator.Bootstrap` | `ErrBootstrapFailed{Reason, Cause}` |
 | `Coordinator.Join` | `ErrNoJoinAddresses`, `ErrJoinFailed{NodeID, Address, Reason, Cause}` |
 | `Coordinator.Leave` | `ErrLeaveFailed{NodeID, Reason, Cause}` |
 | `Coordinator.Status` | `ErrStatusUnavailable` |
 | `Coordinator.HealthCheck` | `ErrHealthCheckFailed{Reason, Cause}`, `ErrQuorumLost{Required, Available}`, `ErrNoLeader` |
+| `NewMembershipManager` | `ErrInvalidConfig` |
 | `membershipManager.*` | `ErrManagerClosed`, `ErrAlreadyJoined`, `ErrNotJoined` |
 | `membershipManager.AddNode` | `ErrNodeNotLeader{NodeID, LeaderID}`, `ErrInvalidConfig`, `ErrInvalidAddress`, `ErrNodeAlreadyExists`, `ErrAddNodeFailed` |
 | `membershipManager.RemoveNode` | `ErrNodeNotLeader`, `ErrInvalidConfig`, `ErrNodeNotFound`, `ErrRemoveNodeFailed` |
@@ -369,7 +331,8 @@ Declared and never returned by any code path:
   `ErrQuorumLost{Required, Available}`, and `ErrNoLeader` when there is no
   leader.
 - **`RaftClusterState.SetState` refuses an illegal transition.**
-- **Every coordinator method refuses when the coordinator is not running.**
+- **The coordinator's lifecycle and cluster-read methods refuse when it is not
+  running** (`ErrCoordinatorNotRunning`, table above).
 
 ### Not fail-closed
 
@@ -419,25 +382,20 @@ Declared and never returned by any code path:
 14. **`pkg/cluster` performs no I/O.** No files, no sockets, no `os/exec`. Its
     only non-stdlib import is `pkg/logging`.
 
-### Known limitations, recorded rather than hidden
+### Known limitations
 
-1. **`tryJoin` is a placeholder.** Its comment lists what a real implementation
-   would do — connect to the target, send a join request, wait for the leader to
-   `AddVoter` — and then calls `AddVoter` **locally with this node's own id and
-   advertise address**. The `address` argument is used only for validation and
-   in the error. Joining therefore does not contact the target node from this
-   layer.
-2. **`Leave` does not transfer leadership.** The comment says *"If we're the
-   leader, we need to transfer leadership first. For simplicity, we just remove
-   ourselves."*
-3. **`Config.Clone` drops `AdvertiseAddress`** — §3.
-4. **`ExtendedNodeRegistry.SetLeader` clears all leader flags before verifying
+1. **`tryJoin` is a placeholder.** It calls `AddVoter` **locally with this node's
+   own id and advertise address**. The `address` argument is used only for
+   validation and in the error. Joining does not contact the target node from
+   this layer.
+2. **`Leave` does not transfer leadership.** A leader that leaves removes itself.
+3. **`ExtendedNodeRegistry.SetLeader` clears all leader flags before verifying
    the target exists** — §5.
-5. **`leaderWaitTimeout` is configurable and unused** — §2.
-6. **`RaftStateManager` and `ExtendedNodeRegistry` have no production callers.**
-7. **`AddNonvoter` and `GetState` are declared on `RaftOperator` and never
+4. **`leaderWaitTimeout` is configurable and unused** — §2.
+5. **`RaftStateManager` and `ExtendedNodeRegistry` have no production callers.**
+6. **`AddNonvoter` and `GetState` are declared on `RaftOperator` and never
    called.**
-8. **`NewMembershipManager` returns an unexported type** and starts a goroutine
+7. **`NewMembershipManager` returns an unexported type** and starts a goroutine
    before returning.
 
 ## 8. The daemon and API layers
@@ -446,10 +404,9 @@ Declared and never returned by any code path:
 
 The daemon registers `pkg/api/grpc`'s `ClusterGRPCService` on the TCP server
 and the Unix-socket server through `registerClusterGRPCService`
-(`pkg/api/daemon/cluster_grpc_backend.go`, called at `daemon.go:971`), and
-passes the same service to the QUIC category handler (`daemon.go:1316`), the
-REST routes (`daemon.go:1630`) and the MCP provider (`daemon.go:2066`). The
-stub that used to be registered in its place was deleted (#317).
+(`pkg/api/daemon/cluster_grpc_backend.go`), and passes the same service to the
+QUIC category handler, the REST routes, the MCP provider and the embedded
+`registry.Cluster`.
 
 Its `grpc.ClusterService` is `clusterGRPCBackend`, the daemon adapter over
 `ClusterServicer`:
@@ -466,8 +423,8 @@ Its `grpc.ClusterService` is `clusterGRPCBackend`, the daemon adapter over
 - [api.md](api.md) §3 and §5 give the per-RPC behaviour and the state
   projections.
 
-The service carries a much richer request model — `ClusterBootstrapRequest{ClusterName, NodeName,
-BindAddress, BindPort, AdvertiseAddress, AdvertisePort, Labels, Metadata}`,
+The service has its own request model —
+`ClusterBootstrapRequest{ClusterName, NodeName, BindAddress, BindPort, AdvertiseAddress, AdvertisePort, Labels, Metadata}`,
 `ClusterListNodesRequest{Roles, States, MatchLabels, Page, PageSize, SortBy,
 Ascending}` — plus its own vocabularies (`ClusterStateType`, `NodeRoleType`,
 `NodeStateType`, `HealthStatusType`) and its own error set
@@ -517,23 +474,18 @@ does not necessarily compile against the other.
 
 `pkg/api/daemon/mcp_cluster.go` defines `ClusterServicer` plus
 `ClusterStatusInfo` and `ClusterNodeInfo` — plain structs mirroring
-`cluster.ClusterStatus` and `cluster.Node` — **so that this file does not import
-`pkg/cluster`**, which only compiles under the `cluster` tag.
+`cluster.ClusterStatus` and `cluster.Node` so that this file does
+not import `pkg/cluster`.
 `mcp_cluster_adapter.go` (tagged) bridges `*ClusterService` to `ClusterServicer`
 through the unexported `clusterCore` interface, which exists so the adapter is
 unit-testable without a real coordinator.
 
 `Daemon.SetClusterService(svc ClusterServicer)` stores it in the gRPC
-backend. Since #2140 serve and every embedded host call it through
+backend. `platformd serve` and every embedded host call it through
 `appbackends.WireSDKBackends` (`pkg/app/backends/cluster.go`) with a servicer
-over the embedded go-quicbaas service, and the embedded host sets
-`registry.Cluster` to the same gRPC service. Every transport — the MCP
-`platform_cluster_*` tools and the QUIC `0x90` sub-opcodes included, since both
-call the registered gRPC service — answers `GetStatus` and `ListNodes` (node
-State "unknown", healthy count 0 until the SDK exposes liveness), `Bootstrap`
-with `AlreadyExists` or `FailedPrecondition`, and `Join` and `Leave` with
-`Unavailable`. A daemon without an embedded QuicBaaS service sets no servicer,
-and every call returns `Unavailable`.
+over the embedded go-quicbaas service. [api.md](api.md) §3 gives the answers.
+A daemon without an embedded QuicBaaS service sets no servicer, and every call
+returns `Unavailable`.
 
 ## 9. Persistence
 
@@ -573,14 +525,12 @@ between calls exercises every branch of the coordinator and the membership
 manager without a consensus engine. `WithCoordinatorHealthCheckInterval`
 compresses the health loop for tests; `clusterCore` fakes the MCP adapter.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide. For cluster it is doubly
-moot — the CLI is not registered at all ([cli.md](cli.md)).
-
 ## 11. Observability
 
 ### Log events (`pkg/logging`, from the coordinator and membership manager)
+
+Nothing constructs the coordinator or the membership manager outside tests, so
+`platformd serve` does not write these lines.
 
 | Level | Event | Fields |
 |---|---|---|
@@ -598,11 +548,8 @@ moot — the CLI is not registered at all ([cli.md](cli.md)).
 | debug | `membership manager created` / `closing membership manager` | `node_id`, `address` |
 
 `daemon.ClusterService` adds `slog` lines at info for each lifecycle step and at
-error for each failure, including `"Cluster service initialized"` with
+error for each failure. `"Cluster service initialized"` carries
 `coordinator_ready` and `node_id`.
-
-**`health check failed to get nodes` is the line to alert on** — it precedes the
-status flipping to `degraded`.
 
 ### Metrics
 

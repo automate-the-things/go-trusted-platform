@@ -40,9 +40,8 @@ The settings, the errors and the rest of the NBD configuration are in
   `volume` is a podman named volume on the host. VM disks are not taken
   from a storage class.
 - **Live migration on volumes.** Live migration needs the shared-storage
-  declaration described in [compute/migration.md](../compute/migration.md).
+  declaration described in [compute/user.md](../compute/user.md#migrating-a-vm).
 - **NFS root.**
 
-There is no `platformctl` verb for volumes. The plan for the rest, and the
-questions still open with the owner, are in
+There is no `platformctl` verb for volumes. The plan for the rest is
 [docs/plans/92.md](../plans/92.md).

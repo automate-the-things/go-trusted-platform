@@ -14,9 +14,11 @@
 package quic
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"time"
 
 	grpcstatus "google.golang.org/grpc/status"
@@ -47,6 +49,37 @@ func listPage[T any](items []T, offset, limit int32) ([]T, int32, error) {
 	start := min(int(offset), len(items))
 	end := min(start+int(limit), len(items))
 	return items[start:end], int32(len(items)), nil
+}
+
+// listIPAMPage returns the page of an IPAM list, with the number of entries in
+// all. A zero limit, which is also what a request that sets none decodes to,
+// is every entry from offset on, as over gRPC; any other limit is a listPage
+// limit. The allocator promises no order, so the entries are put in the order
+// of compare first: without one, successive pages could repeat or miss entries.
+func listIPAMPage[T any](items []T, offset, limit int32, compare func(a, b T) int) ([]T, int32, error) {
+	if offset < 0 {
+		return nil, 0, ErrGatewayNegativeOffset
+	}
+	ordered := slices.Clone(items)
+	slices.SortFunc(ordered, compare)
+	if limit == 0 {
+		return ordered[min(int(offset), len(ordered)):], int32(len(ordered)), nil
+	}
+	return listPage(ordered, offset, limit)
+}
+
+// compareIPAMPools orders pools by ID, which is unique.
+func compareIPAMPools(a, b *IPAMPoolInfo) int {
+	return cmp.Compare(a.ID, b.ID)
+}
+
+// compareIPAllocations orders allocations by pool, then address, then ID.
+func compareIPAllocations(a, b *IPAllocationInfo) int {
+	return cmp.Or(
+		cmp.Compare(a.PoolID, b.PoolID),
+		cmp.Compare(a.IPAddress, b.IPAddress),
+		cmp.Compare(a.ID, b.ID),
+	)
 }
 
 // Gateway sentinel errors
@@ -1149,21 +1182,15 @@ func (h *GatewayHandler) handleListIPAMPools(ctx context.Context, req *quicwire.
 		return h.gatewayErrorResponse(err)
 	}
 
-	// Apply limit
-	limit := listReq.Limit
-	if limit <= 0 {
-		limit = gatewayDefaultLimit
-	} else if limit > gatewayMaxLimit {
-		limit = gatewayMaxLimit
-	}
-
-	if int32(len(pools)) > limit {
-		pools = pools[:limit]
+	page, total, err := listIPAMPage(pools, listReq.Offset, listReq.Limit, compareIPAMPools)
+	if err != nil {
+		return h.errorResponse(quicwire.StatusInvalidRequest, err)
 	}
 
 	resp := &GatewayListIPAMPoolsResponse{
-		Pools:     pools,
-		Count:     int32(len(pools)),
+		Pools:     page,
+		Count:     int32(len(page)),
+		Total:     total,
 		Timestamp: time.Now().Unix(),
 	}
 
@@ -1394,21 +1421,15 @@ func (h *GatewayHandler) handleListAllocations(ctx context.Context, req *quicwir
 		return h.gatewayErrorResponse(err)
 	}
 
-	// Apply limit
-	limit := listReq.Limit
-	if limit <= 0 {
-		limit = gatewayDefaultLimit
-	} else if limit > gatewayMaxLimit {
-		limit = gatewayMaxLimit
-	}
-
-	if int32(len(allocations)) > limit {
-		allocations = allocations[:limit]
+	page, total, err := listIPAMPage(allocations, listReq.Offset, listReq.Limit, compareIPAllocations)
+	if err != nil {
+		return h.errorResponse(quicwire.StatusInvalidRequest, err)
 	}
 
 	resp := &GatewayListAllocationsResponse{
-		Allocations: allocations,
-		Count:       int32(len(allocations)),
+		Allocations: page,
+		Count:       int32(len(page)),
+		Total:       total,
 		Timestamp:   time.Now().Unix(),
 	}
 

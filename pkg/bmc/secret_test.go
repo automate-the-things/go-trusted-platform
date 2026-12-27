@@ -2,6 +2,7 @@ package bmc
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -16,6 +17,42 @@ func lockFailedSecret(t *testing.T, lockErr error, s string) Secret {
 	newLockedBuffer = func([]byte) (*secure.Buffer, error) { return nil, lockErr }
 	defer func() { newLockedBuffer = orig }()
 	return NewSecret([]byte(s))
+}
+
+// TestCredentials_LockFailureIsAnErrorOnRead: a record whose password cannot
+// be put back in locked memory is a failed read, not credentials without a
+// password.
+func TestCredentials_LockFailureIsAnErrorOnRead(t *testing.T) {
+	lockErr := errors.New("mlock limit")
+	store := NewMemoryStore()
+	defer store.DestroyAll()
+	if err := store.Put(context.Background(), "b1", NewCredentialsFromStrings("operator", "hunter2")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	orig := newLockedBuffer
+	newLockedBuffer = func([]byte) (*secure.Buffer, error) { return nil, lockErr }
+	defer func() { newLockedBuffer = orig }()
+
+	blob := []byte(`{"username":"operator","password":"hunter2"}`)
+	creds, err := UnmarshalCredentials(blob)
+	if !errors.Is(err, lockErr) || creds != nil {
+		t.Errorf("UnmarshalCredentials = %v, %v; want nil and the lock error", creds, err)
+	}
+	if !bytes.Equal(blob, make([]byte, len(blob))) {
+		t.Error("the stored bytes were not wiped on a lock failure")
+	}
+
+	creds, err = store.Get(context.Background(), "b1")
+	if !errors.Is(err, lockErr) || creds != nil {
+		t.Errorf("MemoryStore.Get = %v, %v; want nil and the lock error", creds, err)
+	}
+
+	// A record with an empty password needs no locked memory.
+	creds, err = UnmarshalCredentials([]byte(`{"username":"operator","password":""}`))
+	if err != nil || !creds.IsAlive() {
+		t.Errorf("empty password: %v, %v; want live credentials", creds, err)
+	}
 }
 
 func TestNewSecret_WipesInput(t *testing.T) {

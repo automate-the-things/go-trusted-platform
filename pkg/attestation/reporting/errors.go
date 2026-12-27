@@ -251,11 +251,16 @@ func itoa(n int) string {
 
 // ErrClockStateUnavailable reports that no candidate endpoint answered with
 // the device's clock state. The collector records the state as unknown; it
-// never records it as unsynced.
+// never records it as unsynced. Causes holds each endpoint's error, so a
+// caller can still tell a refused dialer (ErrWeakTLSDialer) from a node that
+// could not be reached.
 type ErrClockStateUnavailable struct {
 	DeviceID string
 	Attempts []string
+	Causes   []error
 }
+
+func (e ErrClockStateUnavailable) Unwrap() []error { return e.Causes }
 
 func (e ErrClockStateUnavailable) Error() string {
 	msg := "attestation reporting: no endpoint of device " + e.DeviceID + " reported clock state"

@@ -1,6 +1,6 @@
 # Bootstrap Flow — End-to-End Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The end-to-end bootstrap path across BMC, installer, firstboot and daemon; [../bootstrap/](../bootstrap/) is normative.
 
 Master reference for how `platformctl bootstrap run` produces a working
@@ -57,7 +57,7 @@ processes even when collocated on a single box.
 ```
 
 **Privilege boundary**: `platformd` is one process and runs as the user its
-systemd unit's `User=` names (`root`: it needs the TPM, OVS and network
+service definition names (`root`: it needs the TPM, OVS and network
 namespaces); it never changes its own credentials.
 `gatewayd` owns its OVS bridge through its own OVSDB connection, and can
 run sections in privilege-dropped child processes
@@ -72,12 +72,9 @@ for the full process model.
 |---------|-------------|-------------------------|
 | Privilege surface | Combined caps (TPM + network) | Smallest caps per daemon |
 | Failure isolation | BGP crash kills CA | BGP crash leaves CA up |
-| Scale-out to dedicated GW node | Requires extracting from monolith | Config + systemd unit move |
+| Scale-out to dedicated GW node | Requires splitting the process | Configuration and service change |
 | Operational parity single-node ↔ 3-node | Two code paths | Same binaries, same code paths |
-| IPC overhead | 0 | Unix socket (hot paths negligible) |
-
-The two-process model is a load-bearing decision. Do not collapse it
-into a single binary without revisiting this tradeoff explicitly.
+| IPC overhead | 0 | Unix socket `/run/platformd.sock` |
 
 ---
 
@@ -94,13 +91,16 @@ into a single binary without revisiting this tradeoff explicitly.
 │   ├── br-fabric (OVS: every zone, host-local)       │
 │   └── br-int    (OVS: VMs and pods)                 │
 │                                                     │
-│   systemd target: trusted-platform.target           │
-│     ├── platformd.service                           │
-│     └── gatewayd.service  (After=platformd.service) │
+│   OpenRC services (written at first boot)           │
+│     ├── /etc/init.d/platformd                       │
+│     └── /etc/init.d/gatewayd                        │
 └─────────────────────────────────────────────────────┘
 
 Default template: configs/platform/templates/single-node/default.yaml
 ```
+
+When `PLATFORM_CONFIG_DIR` is set, the default template is read from
+`templates/single-node/default.yaml` below it. A missing file is an error.
 
 ### 2.2 3-node dedicated
 
@@ -124,7 +124,8 @@ Default template: configs/platform/templates/single-node/default.yaml
 - edge-01 (CLIENT): platformd client + gatewayd (BGP, DHCP, NAT, firewall)
 - compute-01 (CLIENT): platformd client + QEMU/KVM workloads
 
-Templates: `configs/platform/templates/dedicated/<vendor>/<model>/{control-plane,gateway,compute}.yaml`
+Templates: `configs/platform/templates/dedicated/<vendor>/<model>/{control-plane,gateway,compute}.yaml`.
+Not every model has a file for all three roles.
 
 ### 2.3 HA cluster (3 CP + 2 GW + N compute)
 
@@ -134,11 +135,9 @@ High-level — see `deployment-reference.md` §3.
 
 ## 3. Install-Time Config Resolution
 
-The platform ISO resolves its device config using a three-tier priority
-chain. This is the single most important architectural decision to
-understand: **config can be baked (default) or fetched dynamically, but
-never both from the same source.** Baked serves as a fallback when
-dynamic is requested.
+The platform ISO takes its device config from the first source that has
+one: a dynamic fetch, then the config baked into the ISO, then the
+installer's own defaults.
 
 ```
                        ISO boots on node
@@ -150,8 +149,8 @@ dynamic is requested.
                     │ yes             │ no
                     ▼                 │
     ┌───────────────────────────┐     │
-    │ PRIO 1 — Dynamic fetch    │     │
-    │   Discover local MAC      │     │
+    │ PRIO 1: dynamic fetch     │     │
+    │   For each local MAC:     │     │
     │   GET <URL>/<mac-dashed>/ │     │
     │       installer.yaml      │     │
     │   2xx → use body          │     │
@@ -160,7 +159,14 @@ dynamic is requested.
              │ fail                   │
              ▼                        ▼
     ┌─────────────────────────────────────┐
-    │ PRIO 2 — Baked                      │
+    │ PRIO 1b: per-MAC fetch from the     │
+    │   config server derived from the    │
+    │   platform_debug_sink parameter     │
+    └─────────┬───────────────────────────┘
+              │ absent or fail
+              ▼
+    ┌─────────────────────────────────────┐
+    │ PRIO 2: baked                       │
     │   /media/cdrom/configs/             │
     │     installer.yaml exists?          │
     │   use it                            │
@@ -168,16 +174,20 @@ dynamic is requested.
               │ absent
               ▼
     ┌─────────────────────────────────────┐
-    │ PRIO 3 — Fatal                      │
-    │   drop to shell, print diagnostics  │
+    │ PRIO 3: installer defaults          │
+    │   log it and install without a      │
+    │   config file                       │
     └─────────────────────────────────────┘
 ```
+
+A missing config does not stop the installation. An installation that fails
+stops in the installer and does not reboot.
 
 **Hostname resolution runs independently** (even when PRIO 2 wins the
 config race):
 
 ```
-PRIO -1: GET /config/mac/<mac>/hostname   (orchestrator-published)
+PRIO -1: GET /config/mac/<mac>/hostname   (deployment container)
 PRIO  0: platform_hostname=X kernel cmdline
 PRIO  1: installer.yaml's os.hostname key
 PRIO  2: Alpine live-env `hostname` command (fallback)
@@ -189,7 +199,7 @@ AND its per-node hostname, both keyed by MAC.
 
 ---
 
-## 4. `platformctl iso create` — Three Modes
+## 4. `platformctl iso create` Modes
 
 ```
                     platformctl iso create
@@ -211,7 +221,7 @@ AND its per-node hostname, both keyed by MAC.
 
 | Mode | When to use |
 |------|-------------|
-| **Default baked** | Single-node deployments, offline labs, operator-preferred "just works" |
+| **Default baked** | Single-node deployments, offline labs, no per-node settings |
 | **Custom baked** | Multi-node where each role gets its own pre-built ISO |
 | **Dynamic** | Multi-node where one shared ISO installs all roles (CP + GW + compute) via MAC keying |
 | **Hybrid** | Dynamic preferred + baked as safety net if the config server is unreachable |
@@ -251,7 +261,7 @@ During early boot the dracut hooks read `platform_boot_model=diskless` from the
 signed command line and take the diskless branch: they wait on and unlock no
 local root, bring the network up, and run `platform-initrd boot --diskless`. A
 disk node's command line carries no diskless parameter and its hooks unlock
-LUKS exactly as before. `platform-initrd` fetches both files into bounded
+LUKS. `platform-initrd` fetches both files into bounded
 tmpfs, opens the root as a device-mapper verity table with the signed root
 hash and pinned parameters, mounts the squashfs read-only, and overlays it
 with tmpfs at `/sysroot`. dm-verity checks every block as it is read, so a
@@ -275,81 +285,61 @@ certificate, the platform CA bundle and its profile
 
 ## 5. End-to-End Bootstrap Sequence (multi-node, dynamic)
 
+`platformctl bootstrap run` runs on the operator's machine. It drives the
+deployment container over SSH and each node's BMC over Redfish or IPMI. The
+container shares the ISO over SMB and serves per-node files over HTTP on port
+8080.
+
+| Phase | Name | What it does |
+|-------|------|--------------|
+| 0 | Discovery | Reads MAC addresses and hardware identity from each BMC |
+| 1 | Switch | Configures the switch |
+| 2 | Deploy container | Starts the container on the deployer host |
+| 3 | Control plane | Stages the control-plane config, installs the node and waits until it is healthy |
+| 4 | Seed | Sends one device template per role and one profile per node to the control plane |
+| 5 | Nodes | Installs the gateway and compute nodes |
+| 6 | BMC enrollment | `POST /api/v1/bmc/{id}/enroll` for each node with `bmc_enroll`; a failure is logged and does not stop the run |
+| 7 | Teardown | Checks that the control plane is healthy, then removes the container |
+
+Teardown is skipped when the control-plane health check fails, so the
+container stays available. A node with `boot_node: true` also keeps it.
+
+Phases 3 and 5 boot a node through virtual media like this:
+
 ```
-  ┌────────┐          ┌────────────────┐         ┌──────────┐
-  │Operator│          │ Deployer host  │         │ Target   │
-  │        │          │ (jumpbox)      │         │ node BMC │
-  │platfrm │          │                │         │          │
-  │ctl     │          │ pxeboot        │         │ Redfish/ │
-  │bootstrp│          │ container      │         │ IPMI     │
-  │ run    │          │  • SMB share   │         │          │
-  │        │          │  • HTTP :8080  │         │          │
-  └────┬───┘          │    /config/mac │         └────┬─────┘
-       │              │    /install-log│              │
-       │              │    /ipxe       │              │
-       │              └────────┬───────┘              │
-       │                       │                      │
-       │── SSH ────────────────▶                      │
-       │                       │                      │
-       │──── Phase 0: Discovery ──────────────────────▶
-       │                                              │
-       │       query BMCs for MACs, vendor, firmware  │
-       │◀─────────────────────────────────────────────│
-       │                                              │
-       │──── Phase 4: Seed (merge + publish) ──────▶  │
-       │                       │                      │
-       │      for each node:   │                      │
-       │        template + overrides → YAML           │
-       │        for each MAC:  │                      │
-       │          PUT /config/mac/<mac>/installer.yaml│
-       │          PUT /config/mac/<mac>/hostname      │
-       │                       │                      │
-       │──── Phase 5: Boot ───────────────────────────▶
-       │                       │                      │
-       │   stage ISO to SMB    │                      │
-       │──────────────────────▶│                      │
-       │                       │                      │
-       │   BMC: mount vmedia + set boot-once + reboot │
-       │──────────────────────────────────────────────▶
-       │                                              │
-       │                                   ┌──────────▼────────┐
-       │                                   │ Node POST         │
-       │                                   │ BIOS → boot ISO   │
-       │                                   │                   │
-       │                                   │ autoinstall.sh:   │
-       │                                   │  discover MAC     │
-       │                                   │  GET /config/mac/ │
-       │                                   │    <mac>/         │
-       │                                   │    installer.yaml │
-       │                                   │  GET /config/mac/ │
-       │                                   │    <mac>/hostname │
-       │                                   │                   │
-       │                                   │  partition disks  │
-       │                                   │  LUKS2 + TPM seal │
-       │                                   │  install UKI      │
-       │                                   │  reboot to disk   │
-       │                                   │                   │
-       │                                   │  platformd starts │
-       │                                   │  POST install-log │
-       │                                   └──────────┬────────┘
-       │                                              │
-       │◀── Phase 6: Watch — install-log upload ──────│
-       │                                              │
-       │   Phase 5a: BMC Enroll (if bmc_enroll: true)│
-       │      POST /api/v1/bmc/{profileID}/enroll     │
-       │      write backups (factory-cert + meta)     │
-       │      per-node non-fatal; all outcomes logged │
-       │                                              │
-       │   Phase 7: Teardown                          │
-       │      BMC unmount vmedia                      │
-       │      cleanup SMB stage                       │
-       │      (hostname staging persists — needed     │
-       │       for re-installs)                       │
-       ▼
+Operator machine              Deployment container         Target node / BMC
+      │                               │                            │
+      │ stage ISO on the SMB share    │                            │
+      │──────────────────────────────▶│                            │
+      │ stage files for every MAC     │                            │
+      │──────────────────────────────▶│                            │
+      │ mount ISO, one-shot CD boot, power cycle                   │
+      │───────────────────────────────────────────────────────────▶│
+      │                               │ GET installer.yaml         │
+      │                               │ GET hostname               │
+      │                               │◀───────────────────────────│
+      │                               │              partition, LUKS2,
+      │                               │              install signed UKI
+      │                               │ PUT install.log            │
+      │                               │◀───────────────────────────│
+      │ wait for install.log          │                            │
+      │──────────────────────────────▶│                 power off  │
+      │ unmount ISO, boot from disk, power on                      │
+      │───────────────────────────────────────────────────────────▶│
+      │                               │          first boot: provision
+      │                               │          the TPM, seal the keys,
+      │                               │          start platformd
+      │ poll https://<node>/api/v1/status until it answers         │
+      │───────────────────────────────────────────────────────────▶│
 ```
 
-Phase numbering matches `pkg/bootstrap/orchestrator.go` internal states
-and `docs/bootstrap/architecture.md` (Data flow — day zero through first boot).
+The per-MAC files are `/config/mac/<mac>/installer.yaml` and
+`/config/mac/<mac>/hostname`. Gateway and compute nodes also get
+`ca-bundle.pem` and `bootstrap-spki-pin`. The install log goes to
+`/installs/mac/<mac>/install.log`.
+
+The phase names are constants in `pkg/bootstrap/orchestrator.go`. See also
+[`../bootstrap/architecture.md`](../bootstrap/architecture.md).
 
 ---
 
@@ -361,15 +351,15 @@ merged config under every MAC address that node owns (YAML-declared
 plus BMC-discovered):
 
 ```
-bootstrap.yaml:                     HTTP server state after Phase 4:
+bootstrap.yaml:                     HTTP server state once staged:
 ──────────────                      ──────────────────────────────────
 nodes:                              /config/mac/aa-bb-cc-11-22-33/
-  - hostname: node-02                 installer.yaml  (CP config)
-    role: control-plane               hostname        ("node-02")
+  - hostname: cp-01                   installer.yaml  (CP config)
+    role: control-plane               hostname        ("cp-01")
     macs: [aa:bb:cc:11:22:33]       /config/mac/aa-bb-cc-11-22-44/
     overrides_file:                   installer.yaml  (CP config)
-      node-02.control-plane.yaml      hostname        ("node-02")
-                                    (all MACs of node-02 map to same config)
+      cp-01.control-plane.yaml        hostname        ("cp-01")
+                                    (all MACs of cp-01 map to same config)
   - hostname: edge-01
     role: gateway                   /config/mac/dd-ee-ff-44-55-66/
     macs: [dd:ee:ff:44:55:66]         installer.yaml  (GW config)
@@ -388,7 +378,8 @@ which interface the live environment enumerates as `eth0`.
 
 ## 7. Dynamic Config URL Shape
 
-`--config-server` bakes this kernel cmdline parameter:
+`buildDynamicConfigParams` in `pkg/iso/customize.go` bakes the value of
+`--config-server` into the kernel command line:
 
 ```
 platform_config=http://<deployer>:8080/config/mac
@@ -398,10 +389,13 @@ At install time, `autoinstall.sh` appends the MAC and file name:
 
 ```
 http://<deployer>:8080/config/mac/<mac-dashed>/installer.yaml
-http://<deployer>:8080/config/mac/<mac-dashed>/hostname
 ```
 
-where `<mac-dashed>` is lowercase `aa-bb-cc-dd-ee-ff` (colons and
+The hostname is read from `/config/mac/<mac-dashed>/hostname` on the host
+that `platform_debug_sink` names. Without that parameter the installer tries
+port 8080 on the DHCP server and then on the default gateway.
+
+`<mac-dashed>` is lowercase `aa-bb-cc-dd-ee-ff` (colons and
 uppercase both rejected by the server).
 
 The HTTP server is `pkg/ipxe/http_server.go`; endpoint handlers are
@@ -418,15 +412,14 @@ post-bootstrap config delivery (`docs/provisioning/config-delivery.md`):
 |--------|----------------|------------------------------|
 | Runs on | Pxeboot container on deployer host | Installed `platformd` on control plane |
 | Network | Private deployer network | Public or private management network |
-| TLS | Plain HTTP (private net) | HTTPS with mTLS |
-| Trust establishment | None — deployer trusts operator | `platformctl-static bootstrap trust` with DANE / Noise / SPKI |
-| Authentication | None | EAB (External Account Binding) + nonce |
+| TLS | Plain HTTP (private net) | Verified HTTPS |
+| Trust establishment | None — deployer trusts operator | `platformctl bootstrap trust` with DANE, Noise, SPKI or an embedded CA |
+| Authentication | None | EAB (External Account Binding) credential + nonce |
 | Config source | Template + overrides merged by orchestrator | `platformd` device-profile store |
 | Device identification | MAC address | TPM EK serial → MAC → prefix match |
-| Failure mode | Installer drops to shell | QR session handoff for operator intervention |
+| Failure mode | Falls back to the baked config, then to installer defaults | Pending session with a QR code for the operator |
 
-The two flows share a URL convention and a kernel cmdline parameter
-name but are otherwise independent code paths. Do not confuse them.
+The two flows are independent code paths.
 
 ---
 
@@ -441,13 +434,9 @@ name but are otherwise independent code paths. Do not confuse them.
 | ISO build (baked mode) | `pkg/iso/customize.go`, `pkg/cli/commands/iso/create.go` | `docs/installer/iso-building.md` |
 | autoinstall priority chain | `pkg/iso/customize.go` (embedded shell) | `docs/installer/autoinstall.md` |
 | Kernel cmdline params | `pkg/iso/customize.go::buildDynamicConfigParams` | `docs/reference/kernel-cmdline.md` |
-| cmdline → trust: YAML mapping | `pkg/trust/config.go`, `pkg/iso/customize.go` lines 3342-3351 | `docs/reference/kernel-cmdline.md` §3a |
-| BMC enroll phase (Phase 5a) | `pkg/bootstrap/orchestrator.go` | `docs/bmc/engineering.md` §3.3 |
+| cmdline → trust: YAML mapping | `pkg/trust/config.go` (`allowedStrategies`, `Config.Validate`), `pkg/iso/customize.go` (`fetch_orchestrator_spki_pin`) | `docs/reference/kernel-cmdline.md` §3a |
+| BMC enrollment (Phase 6) | `pkg/bootstrap/orchestrator.go` | `docs/bmc/engineering.md` §3.3 |
 | Single-node template | `configs/platform/templates/single-node/default.yaml` | `configs/platform/templates/single-node/README.md`, `docs/device-templates.md` |
 | Dedicated templates | `configs/platform/templates/dedicated/<vendor>/<model>/` | `configs/platform/templates/dedicated/README.md`, `docs/device-templates.md` |
 | OVS bond creation (native OVSDB) | `pkg/app/sdn.go::initOVSBonds`, `pkg/sdn/ovs/port.go::AddBond` | `configs/platform/templates/dedicated/README.md` §Network Architecture |
 | DNS via local dnsmasq → CP:9053 | `pkg/installer/alpine.go::configureDNSWithDnsmasq` | `configs/platform/templates/dedicated/README.md` §DNS Resolution |
-
-**Before changing any of the above files, read this doc and the
-linked companion doc.** If a change breaks the documented contract,
-update the doc in the same commit.

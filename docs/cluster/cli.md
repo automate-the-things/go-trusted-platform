@@ -1,34 +1,19 @@
 # Cluster — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/cli/commands/cluster/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/cli/commands/cluster/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
 ---
 
-## 1. There is no `platformctl cluster` command today
+## 1. There is no `platformctl cluster` command
 
-**`pkg/cli/commands/cluster` is a complete cobra command tree that is not
-registered on any root command.** Grepped repo-wide on 2026-08-18:
+**`pkg/cli/commands/cluster` is a cobra command tree that is registered on no
+root command.** No binary has it: `platformctl cluster status` ends in an
+unknown-command error. To read the cluster, use the API
+([user.md](user.md#watching-the-cluster)).
 
-- `pkg/cli/commands/root.go` imports no cluster package and calls no
-  `cluster.NewCommand`.
-- No file outside `pkg/cli/commands/cluster/` imports
-  `github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/cluster`.
-- `cmd/` contains no reference to it.
-
-So `platformctl cluster status` is **not a command a user can run**. Running it
-produces cobra's unknown-command error.
-
-This is recorded rather than papered over. The deleted legacy
-`cli-usage.md` documented the command group as
-though it ships; it does not, and several of the flags it documented do not
-exist even in the unregistered code (§4).
-
-The rest of this file documents the command tree **as written**, because it is
-the requirement the wiring must satisfy when the feature is connected — and
-because the flags below are what an implementer will find, not what the legacy
-doc claims.
+The rest of this file documents the command tree as written in the code.
 
 ## 2. The command tree as written
 
@@ -49,11 +34,8 @@ Every verb goes through `cli.NewBaseCommand(flags)` and then
 client is nil. Each then wraps the gRPC client in
 `clustersvc.NewClientFromGRPC` (`sdk/go/services/cluster`).
 
-**All five are client verbs** — they need a reachable `platformd`.
-`--transport embedded` runs the services in-process, but the embedded
-`ServiceRegistry.Cluster` field is not populated by the one place a registry is
-built (`pkg/api/daemon/embedded_host.go`), so embedded does not reach the
-cluster service either ([api.md](api.md) §3).
+**All five are client verbs**: they call the daemon's cluster service over the
+selected transport. The answers are in [api.md](api.md) §3.
 
 ### Global flags
 
@@ -110,9 +92,6 @@ platformctl cluster bootstrap \
     --listen-addr 0.0.0.0:7000 \
     --advertise-addr node-a.example.com:7000
 ```
-
-**Run bootstrap exactly once per cluster.** Running it on two nodes creates two
-separate clusters that cannot be merged.
 
 ### `cluster join`
 
@@ -198,22 +177,24 @@ Raft State:
 Leader Information:
   Leader ID      node-a
   Leader Address node-a.example.com:7000
-  Last Contact   2026-08-18T09:14:22Z
+  Last Contact   2026-01-01T09:14:22Z
 
-Timestamp        2026-08-18T09:14:23Z
+Timestamp        2026-01-01T09:14:23Z
 ```
 
 **`Commit Index` and `Applied Index` are always `0`.** `runStatus` hard-codes
 both to zero; the `GetClusterStatusResponse` message carries neither. They are
-printed for shape, not for information.
+placeholders.
 
 **`Voter Count` is `HealthyNodes`, not a voter count.** `runStatus` assigns
-`VoterCount: int(resp.HealthyNodes)`. The label is wrong.
+`VoterCount: int(resp.HealthyNodes)`.
 
-`--include-nodes` is passed to the RPC but the table renders no node list — only
-`-o json`/`-o yaml` would show what the server returned, and even then the
-printed struct is `ClusterStatusSummary`, which has no nodes field. **Use
-`cluster nodes` to see nodes.**
+`--include-nodes` is passed to the RPC, but no output format prints the node
+list: the printed `ClusterStatusSummary` has no nodes field. Use `cluster nodes`
+to see nodes.
+
+The first line is `Cluster is healthy` only when the cluster state is healthy;
+otherwise it is `Cluster health degraded`.
 
 ### `cluster nodes`
 
@@ -224,49 +205,19 @@ platformctl cluster nodes
 platformctl cluster nodes -o json
 ```
 
-Node rows carry `NodeID`, `Address` (rendered `host:port` from the response's
-separate address and port fields), `State`, `RaftState`, `IsVoter`, `IsLeader`,
-`LastSeen`, `Uptime`. A node is counted as a voter when its role is **not**
-`NodeRoleObserver`. `LastSeen` and `Uptime` render `N/A` when the response
-omits the timestamps.
+The table has the columns `NODE_ID`, `ADDRESS`, `STATE`, `RAFT_STATE` and
+`UPTIME`, marks the leader with `*`, and ends with the total nodes, voter count
+and leader. `json` and `yaml` also carry `is_voter`, `is_leader` and `last_seen`
+for each node. A node is counted as a voter when its role is **not**
+`NodeRoleObserver`. `last_seen` and `uptime` are `N/A` when the response omits
+the timestamps.
 
-## 4. Corrections to the legacy `cli-usage.md`
+## 4. Exit codes and output
 
-The deleted legacy `cli-usage.md` predated this convention and did
-not match the code:
-
-| Legacy claim | Reality |
-|---|---|
-| `--node-id` is `uint64` | It is a **string** on every verb |
-| `--join` is `string[]`, repeatable | It is a **single comma-separated string** |
-| `bootstrap --metadata "k=v,..."` | **No such flag** |
-| `join --metadata` | **No such flag** |
-| `join --timeout duration` (default `30s`) | **No `--timeout` on `join`.** `leave --timeout` exists and is a **uint32 of seconds** |
-| `--data-dir` is sent to the server | It is echoed in local output only |
-| Examples use literal private-range IP addresses and port `63000` | The default listen address in code is `0.0.0.0:7000`. Published examples use placeholder hosts such as `node-a.example.com` |
-
-Where they disagree, the code is right and the legacy file is the defect.
-
-## 5. Exit codes
-
-`0` on success, non-zero on failure. Errors are wrapped per verb:
+`0` on success, `1` on failure. Errors are wrapped per verb:
 `ErrClusterBootstrapFailed`, `ErrClusterJoinFailed`, `ErrClusterLeaveFailed`,
 `ErrClusterStatusFailed`, `ErrClusterNodesFailed`, each carrying the underlying
 error.
 
-What is not registered is this CLI command tree: serve does wire a cluster
-servicer into the daemon ([architecture.md](architecture.md) §3), so status and
-nodes answer through the daemon's cluster service while `join` and `leave`
-answer `Unavailable` (upstream go-quicbaas gaps), but none of these verbs is
-reachable from the shipped CLI until the command tree is registered.
-
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface.
-
-## 6. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines
-no `CommandDefinition` type** (grepped repo-wide, 2026-08-18), so that
-requirement is unmet repo-wide. For cluster the gap is larger than parity: the
-verbs are not reachable at all.

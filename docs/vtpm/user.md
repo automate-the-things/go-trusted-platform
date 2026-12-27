@@ -1,6 +1,6 @@
 # Virtual TPM — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Working with virtual TPMs, in the order you do it. Internals are in
 > [engineering.md](engineering.md).
 
@@ -14,6 +14,9 @@ vTPM says something about that VM, not about the machine it happens to be on.
 
 Underneath it is swtpm — a software TPM daemon — with the platform managing the
 bundles, their identities and their lifecycle.
+
+`compute create` makes a bundle for each VM on its own. Use the commands below
+for bundles you manage yourself.
 
 ---
 
@@ -32,10 +35,55 @@ tell you which one you named wrong.
 
 ## Prerequisites
 
-1. **swtpm installed** on the node. Without it, bundle runtime operations fail
-   at target resolution.
-2. **A hostname for each bundle.** Bundles are bound to a host — that is what
-   "pre-assigned" means, and `--hostname` is required.
+1. **swtpm and the VM firmware installed** on the node. Without `swtpm` and
+   `swtpm_setup`, creating or starting a vTPM fails.
+
+   | Distribution | Command |
+   |---|---|
+   | Debian, Ubuntu | `apt install ovmf swtpm swtpm-tools` |
+   | RHEL, CentOS | `dnf install edk2-ovmf swtpm swtpm-tools` |
+
+2. **The firmware variables file where the configuration says it is.** The
+   default is `/usr/share/OVMF/OVMF_VARS_4M.fd`. If your distribution puts it
+   somewhere else, set `ovmf-vars` (see "Configuring the node").
+3. **A hostname for each bundle.** `--hostname` is required and must be a DNS
+   name.
+4. **A CA on the node, if the VM must attest.** Without one, bundles are created
+   with no EK certificate.
+
+---
+
+## Configuring the node
+
+The defaults work without any configuration. To change them, add a `vtpm:`
+section to the platformd configuration file and restart `platformd`:
+
+```yaml
+vtpm:
+  base-dir: /var/lib/trusted-platform/vtpm
+  ovmf-vars: /usr/share/OVMF/OVMF_VARS_4M.fd
+  pcr-banks:
+    - sha256
+    - sha384
+  ek-algorithm: RSA
+  secure-boot-key-size: 4096
+  secure-boot-valid-years: 5
+  secure-boot-common-name: "Example"
+  secure-boot-organization: "Example Corp"
+```
+
+- **Keep `sha256` in `pcr-banks`.** Quotes, sealing and the PCR commands use the
+  SHA-256 bank.
+- **Every bundle and every template gets its own Secure Boot keys.**
+  `secure-boot-keys-dir` must exist if you set it, but no keys are read from it.
+  To share keys between VMs, clone them from one template.
+- **Protect `base-dir`.** It holds the TPM state and the Secure Boot private
+  keys, unencrypted. `platformd` creates `bundles/` and `templates/` in it for
+  its own user only.
+- **If `platformd` logs "vTPM service creation failed"**, a value in this section
+  was refused. The daemon runs, but no vTPM operation works until you fix it.
+
+Every key and its default is in [engineering.md](engineering.md) §7.
 
 ---
 
@@ -61,8 +109,8 @@ platformctl vtpm clone --template uefi-sb-ecc --hostname web-02
 **`--secure-boot` defaults to `true`** on both `vtpm create` and
 `vtpm template create`. Note that this is the opposite of `compute create`,
 where `--secure-boot` defaults to false. Secure Boot keys are generated and
-enrolled **at bundle creation** — they become part of the vTPM's initial state
-and cannot be added to a bundle later.
+enrolled **at bundle creation** and cannot be added to a bundle later. A clone
+uses the keys of its template.
 
 Decide the EK algorithm at creation too. It is an identity property, not a
 runtime setting.
@@ -76,6 +124,9 @@ platformctl vtpm start      --bundle-id web-01-tpm
 platformctl vtpm is-running --bundle-id web-01-tpm
 platformctl vtpm stop       --bundle-id web-01-tpm
 ```
+
+`vtpm start` runs the vTPM for the commands on this page. A VM does not need it:
+the compute service runs the vTPM of a VM itself.
 
 A bundle can exist without running. **Every runtime operation on a stopped
 bundle fails** with "vTPM not running" (409 on REST, `FailedPrecondition` on
@@ -94,7 +145,8 @@ platformctl vtpm quote --bundle-id web-01-tpm \
 **`--nonce` is required and is not generated for you.** `container attest`
 generates one; `vtpm quote` does not. A quote without a fresh nonce proves
 nothing about *when* the measurement was taken, so use one you generated or one
-the verifier gave you — never a constant checked into a script.
+the verifier gave you — never a constant checked into a script. It is hex, and at
+most 64 bytes.
 
 ---
 
@@ -142,8 +194,13 @@ platformctl vtpm export web-01-tpm --output ./web-01-tpm.tar.gz
 platformctl vtpm import ./web-01-tpm.tar.gz
 ```
 
-The archive carries the vTPM's identity and NVRAM. **Treat it as key material.**
-Anyone with the archive has the VM's root of trust.
+Stop the vTPM before you export it. The import keeps the bundle id and is refused
+if that id already exists on the target. The archive may be at most 256 MiB.
+
+The archive carries the vTPM's identity, its NVRAM, its sealed data and its
+Secure Boot private keys, and it is **not encrypted**. **Treat it as key
+material.** Anyone with the archive has the VM's root of trust. After a move,
+delete the bundle on the old host, so that the identity exists only once.
 
 Export and import stream (they are streaming RPCs underneath) because a bundle
 does not fit in a single message.
@@ -166,20 +223,23 @@ opening it so this reports as a configuration error rather than an unreadable
 open.
 
 **"no TPM detected" or "hardware TPM unavailable".**
-Nothing to talk to. On a node meant to use swtpm, check that the bundle is
-started; on a node meant to use hardware, check the device exists and is
-readable.
+The node itself has no TPM to talk to; this is not about a bundle. Check that
+the device or the swtpm socket in the `tpm:` setting exists and is readable.
 
 **"TPM device open failed".**
 Found it, could not open it. Permissions, or something else holds it.
 
 **A bundle exists but attestation fails.**
-Check whether it has an **EK certificate**, not just an EK. Certificate
-injection is a separate step from key generation, and a bundle can have the key
-without the certificate.
+Check whether it has an **EK certificate**, not just an EK. A bundle created on
+a node without a CA has none. Create it again on a node with a CA.
 
-**"missing hostname".**
-A bundle must be bound to a host. Supply `--hostname`.
+**Validation reports a checksum mismatch.**
+The checksums are those of the bundle when it was created. A vTPM that has run
+since then has changed its state, so a mismatch is expected for it. A cloned
+bundle has no checksums, so validation cannot find a change in it.
+
+**A create or clone refuses the hostname.**
+Supply `--hostname` with a DNS name: letters, digits, hyphens and dots.
 
 **A quote or PCR read succeeds but the values are not what you expect after a
 restart.**
@@ -200,8 +260,7 @@ where the short names take `name`. The full mapping is in [api.md](api.md) §5.
 ## Where to go next
 
 - [cli.md](cli.md) — every verb and flag
-- [api.md](api.md) — every capability on every transport (six runtime
-  operations are QUIC-only)
+- [api.md](api.md) — every capability on every transport
 - [architecture.md](architecture.md) — templates, bundles, target resolution
 - [`docs/attestation/`](../attestation/) · [`docs/compute/`](../compute/) ·
   [`docs/tpm/`](../tpm/)
