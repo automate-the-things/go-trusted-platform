@@ -1,6 +1,6 @@
 # Trusted Platform ISO
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Building the installer ISO with `platformctl iso create`; the full flag reference is [cli.md](cli.md) §3.
 
 The Trusted Platform ISO is built using the `platformctl iso` command, which provides a complete CLI for downloading, customizing, and building bootable Alpine Linux ISO images with platform-specific components.
@@ -26,7 +26,8 @@ The `platformctl iso create` command performs all build steps in sequence:
    initramfs and GRUB so the ISO boots straight into the autoinstaller. A disk
    image builder reuses `StageMedia` alone and supplies its own boot chain.
    Each extra package the image target names (the Raspberry Pi image names its
-   boot firmware and smart-card packages; an ISO names none) must be in the mirror's APKINDEX, either as a package's own name or as a name a package
+   boot firmware and smart-card packages; an ISO names none) must be in the
+   mirror's APKINDEX, either as a package's own name or as a name a package
    provides (`cmd:<command>`, `so:<library>`, `pc:<module>`), as `apk add`
    accepts; the providing package is carried in the pre-fetched repository.
    A name the index neither has nor provides fails the build, since the node
@@ -478,10 +479,10 @@ TPM-resident IDevID ([device architecture §4.4](../device/architecture.md#44-ac
 
 `TP_NETWORK_ZONE` is NOT a kernel cmdline parameter — it does not appear
 in the kernel cmdline and is not listed in `docs/reference/kernel-cmdline.md`.
-It reaches the running OS exclusively through the baked artifact and through
-the live API response (`zone` field in the `admittedNetwork` object of
-`GET /api/v1/device/profile`) that platformd fetches over mTLS with the
-TPM-resident IDevID.
+It exists only in the baked artifact. The profile that platformd fetches over
+mTLS with the TPM-resident IDevID (`GET /api/v1/device/profile`) carries no
+zone: its `admittedNetwork` object holds `vlan`, `useDHCP`, `staticIP`,
+`gateway` and `dns`.
 
 ### Missing zone semantics
 
