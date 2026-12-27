@@ -1,6 +1,6 @@
 # DNS — CLI
 
-> **Status: NORMATIVE** · Scope: DNS verbs in `platformctl` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: DNS verbs in `platformctl` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -8,7 +8,8 @@
 ## The `platformctl dns` group
 
 `platformctl dns` (`pkg/cli/commands/dns/`) drives the `DNSService` through the
-SDK client. It works on any transport chosen with `--transport`. Each verb
+SDK client, over the transport chosen with `--transport`; QUIC does not carry
+every verb ([Transport coverage](#transport-coverage)). Each verb
 calls exactly one RPC from `pkg/api/grpc/proto/platform_dns.proto`. The only
 exception is `record get`, described below.
 
@@ -69,7 +70,9 @@ document ([api.md](api.md)).
 
 `zone update` leaves the TTL unchanged at 0 and the description unchanged when
 empty. `zone create` sends an SOA only when `--soa-mname` or `--soa-rname` is set.
-Without either, the server writes its own SOA. `--internal-only` and
+Without either, the zone is stored with no SOA: its negative answers cite none,
+and a zone transfer of it is refused. Creating a name that is already a zone
+fails and leaves the stored zone unchanged. `--internal-only` and
 `--public-only` cannot be combined. Pagination is sent only when `--page` or
 `--page-size` is greater than zero.
 
@@ -119,9 +122,10 @@ takes:
 | CAA | value | `--flags`, `--tag` |
 | TLSA | certificate data (hex) | `--usage`, `--selector`, `--matching-type` |
 
-SOA, DNSKEY, DS, RRSIG and the NSEC family are produced by the server (zone
-creation and `dnssec sign`). Writing one returns `ErrRecordTypeNotWritable`.
-These types can still be read with `record list --type`.
+No record verb writes an SOA, DNSKEY, DS, RRSIG or NSEC-family record: the SOA
+is set at zone creation, and `dnssec sign` makes the rest. Writing one returns `ErrRecordTypeNotWritable`.
+`record list` does not show them either: with one of these types in `--type` it
+returns an empty list. Ask the DNS server itself (`dig`) to see them.
 
 The proto has no single-record read, so `record get` lists the zone's records
 of `--type` and keeps the ones whose stored name is exactly `--name`. If none match, it returns
@@ -144,7 +148,7 @@ platformctl dns record delete example.test. --type a --name www
 | Verb | RPC | Output |
 |---|---|---|
 | `dnssec sign <zone>` | `SignZone` | the signed zone |
-| `dnssec status <zone>` | `GetDNSSECStatus` | enabled, signed, algorithm, key size, key count, one `ds` row per DS (`keytag alg digest-type digest`) |
+| `dnssec status <zone>` | `GetDNSSECStatus` | zone, enabled, signed, algorithm, key size, key count, one `ds` row per DS (`keytag alg digest-type digest`) |
 | `resolve <fqdn> [--type]` | `Resolve` | matching records. Without `--type`, every type is returned |
 | `register <fqdn> <ip>` | `Register` | the zone the address was registered in |
 

@@ -1,6 +1,6 @@
 # BMC — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl bmc` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl bmc` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -112,8 +112,13 @@ sets together (`ErrBMCFlagConflict`) and rejects neither (`ErrBMCNoMode`). The
 answer is `ErrBMCStandaloneNotReachable`. A missing user name or password is
 `ErrBMCMissingCredential`.
 
-`--bmc-pin` and `--bmc-ca-file` apply to HTTPS connections only. IPMI does not
-use them.
+`--bmc-pin` and `--bmc-ca-file` take effect when the client is Redfish, and on
+the standalone `cert` verbs. With `--bmc-protocol ipmi` they are ignored, also by
+the media verbs, whose HTTPS connection then trusts only the system roots. Use
+`--bmc-protocol redfish` for media on a BMC with a self-signed certificate.
+
+Every HTTPS connection to a BMC is TLS 1.3 only. A BMC that offers only older
+versions fails with `ErrTLS13Required`; no flag lowers the minimum.
 
 **`--bmc-pass` and `--bmc-pass-file` are mutually exclusive.** A password file
 whose permission bits allow group or other access is refused outright with
@@ -489,6 +494,7 @@ the error is printed.
 
 `0` on success, non-zero on failure. `--output json` is the parseable form;
 the `table` renderer is for humans and its columns are not a stable interface.
+The `bmc` verbs have no YAML renderer: `--output yaml` prints the table form.
 Interactive prompts (password entry, SPKI confirmation) go to **stderr**, so
 `--output json` piped to a parser stays clean.
 

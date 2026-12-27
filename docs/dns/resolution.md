@@ -109,6 +109,9 @@ An apex record must be stored under `@`, an empty name or the zone's own name. A
 record stored as `name: cp.example.com.` in an `example.com.` zone answers for
 `cp.example.com.` only. A stored zone is not re-seeded from the configuration
 file; see [Owner names in stored zones](user.md#owner-names-in-stored-zones).
+The one exception is a template address record that was held back because no
+public address was configured: it is added at the first start that has one
+([Macro Expansion](engineering.md#macro-expansion)).
 
 ## Negative answers
 
@@ -233,7 +236,8 @@ CNAME, MX, NS, TXT, SRV, CAA and TLSA. SRV, CAA and TLSA values are their RDATA 
 
 ## Internal vs Public Resolution
 
-The platform runs two separate DNS server instances differentiated by port:
+The platform runs one CoreDNS instance with two listeners, told apart by port. A
+listener starts only when its section, `dns.internal` or `dns.public`, is configured:
 
 | Server | Default Port | Purpose |
 |--------|--------------|---------|

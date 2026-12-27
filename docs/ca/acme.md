@@ -1,6 +1,6 @@
 # ACME Server
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The stack's ACME server and the `webservices[].acme` configuration; the challenge handlers are go-xkms's ([architecture.md](architecture.md)).
 
 The platform serves an RFC 8555 ACME server on every web service whose `acme`
@@ -159,8 +159,7 @@ webservices:
     # TLS certificate configuration
     certificate:
       acme:
-        challenge: http-01    # ACME challenge type
-        renew: 15             # Renew when N days remain
+        challenge: http-01    # Used only when this service's own ACME server is off
       subject:
         cn: server.example.com
         organization: Example Corp
@@ -234,7 +233,7 @@ acme:
           curve: P-256
         signature-algorithm: ECDSA-SHA256
         store: tpm2
-        # Alternative: PKCS#8 RSA w/ PSS
+        # Alternative: RSA in the software key store
         # algorithm: RSA
         # cn: acme-account
         # hash: SHA-256

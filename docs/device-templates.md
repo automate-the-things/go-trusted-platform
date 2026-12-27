@@ -1,6 +1,6 @@
 # Device Templates
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Device templates, overrides and secret URIs as built. Upstream SDK identifiers
 > belong to go-quicbaas.
 
@@ -25,6 +25,7 @@ deployment profile, then by vendor and hardware model:
 
 ```
 configs/platform/templates/
+  README.md
   dedicated/          # 3-node: 1 CP + 1 GW + 1 compute
     README.md         # profile architecture + operational contract
     dell/r640/        # control-plane.yaml, gateway.yaml, compute.yaml
@@ -100,7 +101,9 @@ platformctl iso create
 
 With no flags, `iso create` uses the single-node template at
 `configs/platform/templates/single-node/default.yaml` and bakes the
-merged config into the ISO. This matches the reference-architecture
+merged config into the ISO. When `PLATFORM_CONFIG_DIR` is set, the template is
+`$PLATFORM_CONFIG_DIR/templates/single-node/default.yaml` instead, and the build
+fails if that file is missing. This matches the reference-architecture
 single-node deployment (CP + GW + compute on one box) documented in
 `docs/architecture/deployment-reference.md` §1.
 
@@ -339,7 +342,8 @@ without exposing secrets.
 | `file://` | `file:///etc/secrets/bmc` | Raw bytes of a local file; opt-in with `secrets.file: true` |
 
 `SetupSecretResolvers` (`pkg/app/secrets.go`) builds the resolver registry
-from the `secrets:` section. It starts from the registry of the go-quicbaas
+from the `secrets:` section. Resolution runs only with `secrets.enabled: true`;
+the default is `false`. It starts from the registry of the go-quicbaas
 SDK client (`kms://`, `remote-kms://`, `credential://` and `autogen`) and adds
 the platform's own:
 
@@ -439,6 +443,8 @@ secure-boot:
 | `file://` | `file:///etc/secureboot/db.key` | Airgap/dev mode: key material on disk. Use only in isolated environments. |
 
 `SecureBootConfig.Validate` (`pkg/installer/types.go`) refuses any other scheme.
+With `enabled: true` it requires `db.key-uri`; with `enforce: true` it also
+requires `pk.key-uri` and `kek.key-uri`.
 
 ### Default Placement
 
@@ -651,7 +657,8 @@ CGI endpoints).
 
 ### Chain ordering
 
-The shipped templates use this chain:
+The shipped templates use this chain. The Dell R640 compute template and the
+single-node Raspberry Pi 4 template leave `tofu` out:
 
 ```yaml
 trust:
@@ -668,7 +675,7 @@ Strategies are attempted left-to-right; the first that succeeds is used:
 
 | Strategy | When it succeeds |
 |----------|-----------------|
-| `dane` | DNSSEC-validated TLSA record exists at `_443._tcp.<hostname>-bmc.<internal-zone>` |
+| `dane` | A DNSSEC-validated TLSA record at `_443._tcp.<name>` matches the BMC's certificate. `<name>` is `trust.bmc.hostname`, or the host in `bmc.address` when that is empty |
 | `spki` | A pinned SPKI SHA-256 hash matches the BMC's leaf certificate |
 | `ca-file` | The BMC certificate chains to the PEM bundle at `trust.bmc.ca-file` |
 | `tofu` | First connection: captures and pins the BMC leaf SPKI. Subsequent connections verify the stored pin. |
@@ -678,18 +685,21 @@ Strategies are attempted left-to-right; the first that succeeds is used:
 BMC TLSA records are published at:
 
 ```
-_443._tcp.<hostname>-bmc.<internal-zone>
+_443._tcp.<bmc-address>-bmc.<internal-zone>
 ```
 
-For example, if the node hostname is `compute-01` and the internal zone is
+`<bmc-address>` is `bmc.address` with each dot and colon replaced by a hyphen.
+For example, if `bmc.address` is `192.0.2.10` and the internal zone is
 `example.internal`, the TLSA record lives at:
 
 ```
-_443._tcp.compute-01-bmc.example.internal
+_443._tcp.192-0-2-10-bmc.example.internal
 ```
 
-The enroll ceremony and the AutoCertManager rotation hook publish this record
-automatically when BMC enrollment completes.
+BMC enrollment publishes this record when it installs a platform certificate,
+`bmc.enrollment.dane-publish` is `true` (the default) and `dns.dane` is
+enabled. A failed publication does not fail the enrollment. A later renewal of
+the BMC certificate publishes the record again under the enrolled name.
 
 ### Explicit-TOFU rule
 
@@ -769,7 +779,10 @@ nodes:
 Repeating the identity keys (`os.hostname`, `network.interfaces`,
 `bmc.address`, `bmc.username`, `bmc.password`, `bmc.protocol`) inside an
 `overrides:` block or `overrides_file` fails validation with
-`ErrForbiddenOverrideKey` (reported with file:line). See the
+`ErrForbiddenOverrideKey` (reported with file:line). So does a top-level
+`domain`, `hostmaster`, `tenant-id`, `tenant_id` or `environment` whose value is
+the same as in the `platform:` section; a different value is a valid per-node
+override. See the
 [bootstrap config reference](bootstrap/engineering.md#3-invariants).
 
 When a `bootstrap.yaml` includes a `switch:` section for physical-switch
@@ -794,7 +807,8 @@ Profiles are stored in QuicBaaS and accessible via all platform protocols
 
 ## Zone Override Seam
 
-Templates declare an environment (`sdn.environment`) and nothing per VLAN:
+Templates declare an environment (`sdn.environment`; the standalone control-plane
+example has none) and nothing per VLAN:
 every zone's VLAN, subnet, IPAM pool and switch port list is derived from it
 by the network plan (`pkg/sdn/netplan`). The built-in zones — `transit`,
 `fabric`, `management`, `hypervisor`, `quarantine`, `provisioning`,
