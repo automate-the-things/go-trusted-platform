@@ -15,7 +15,9 @@ package tenant
 
 import (
 	"errors"
+	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -76,4 +78,51 @@ func TestRunTenantShow_LookupFailureNotNotFound(t *testing.T) {
 	require.True(t, errors.As(err, &opErr), "got %v", err)
 	assert.Equal(t, "show", opErr.Operation)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
+// isolationClassCases are the classes a tenant can show and the word the CLI
+// prints for each.
+var isolationClassCases = []struct {
+	name  string
+	class platformv1.TenantIsolationClass
+	want  string
+}{
+	{"shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, "shared-network"},
+	{"dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, "dedicated-cluster"},
+	{"no class", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, "none"},
+}
+
+// stdoutOf returns what run writes to standard output, where the commands
+// print. The output must fit the pipe's buffer.
+func stdoutOf(t *testing.T, run func() error) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = r.Close() }()
+	saved := os.Stdout
+	os.Stdout = w
+	runErr := func() error {
+		defer func() { os.Stdout = saved }()
+		return run()
+	}()
+	require.NoError(t, w.Close())
+	require.NoError(t, runErr)
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	return string(out)
+}
+
+// TestShowCommand_PrintsIsolationClass asserts tenant show prints the class
+// the server answers with.
+func TestShowCommand_PrintsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, flags := startTenantServer(t)
+			srv.tenants["t-acme"] = &platformv1.Tenant{Id: "t-acme", Name: "acme", IsolationClass: tt.class}
+
+			cmd := NewShowCommand(func() *cli.CommonFlags { return flags(cli.OutputFormatTable) })
+			cmd.SetArgs([]string{"acme"})
+			assert.Regexp(t, `(?m)^Isolation Class:\s+`+tt.want+`\s*$`, stdoutOf(t, cmd.Execute))
+		})
+	}
 }

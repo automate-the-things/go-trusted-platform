@@ -1218,8 +1218,12 @@ func (r *ToolRegistry) executeIAMCreateTenant(ctx context.Context, args map[stri
 		Name: getString(args, "name"),
 	}
 	if settings := getMap(args, "settings"); settings != nil {
+		maxUsers, err := uintArgUpTo(settings, "max_users", math.MaxInt32)
+		if err != nil {
+			return nil, err
+		}
 		req.Settings = &IAMTenantSettings{
-			MaxUsers:    int32(getInt(settings, "max_users")),
+			MaxUsers:    int32(maxUsers),
 			MFARequired: getBool(settings, "mfa_required"),
 		}
 	}

@@ -83,8 +83,8 @@
    module runs in FIPS 140-3 mode (`crypto/fips140.Enabled()`, e.g.
    `GODEBUG=fips140=only`): the module refuses Argon2 whatever the kernel says,
    so in that mode an unset KDF also becomes PBKDF2 (go-luks2's SHA-256 PRF).
-   A recovery keyslot is covered the same way; `RecoveryKeyOptions` has no hash
-   or iteration-time field, so its PBKDF2 cost is go-luks2's calibrated default.
+   A recovery keyslot is covered the same way; no hash or iteration time is set
+   for it, so its PBKDF2 cost is go-luks2's calibrated default.
    `pkg/arch/luks_keyslot_policy_test.go` fails if a keyslot call bypasses it.
    `ChangePassphrase` keeps the KDF type of the slot, so in FIPS mode
    `checkLUKSRotationKDF` reads the header first and refuses the change with
@@ -111,7 +111,11 @@
 
 7. **Recovery keys are 32 random bytes, formatted dashed**
    (`RecoveryKeyFormatDashed`) and returned once. The backend clears the
-   go-luks2 copy after formatting; the formatted string is not wiped.
+   go-luks2 copy after formatting; the formatted string is not wiped. The
+   keyslot is keyed with the dashed text itself, so the key is typed, dashes
+   included, wherever a passphrase is asked for. A slot enrolled before this
+   rule holds the raw key bytes and does not open with the text: enroll a new
+   recovery key and remove the old slot.
 8. **A keyslot is never left without its token.** FIDO2 and TPM enrollment write
    the token through `writeEnrollToken`. If the token cannot be written
    (go-luks2 returns `ErrMetadataTooLarge` when the fixed JSON area is
@@ -132,7 +136,7 @@
 | EnrollPassphrase | `AddKey` | |
 | EnrollFIDO2 | `AddKey`, `FindFreeTokenSlot`, `ImportTokenJSON` / `ImportToken` | an enrolling handler imports its own token JSON; otherwise a `fido2-manual` token is written; a failed token write removes the keyslot (§2.8) |
 | EnrollTPM | `AddKey`, `FindFreeTokenSlot`, `ImportTokenJSON` | the handler seals under the parent key at persistent handle `handle` (default `0x81000001`), with a PCR policy over `pcrs` in the SHA-256 bank; with no `pcrs` the policy names no PCR, so unlock does not depend on the boot state; no token JSON is `ErrLUKSTokenMissing` and removes the keyslot (§2.8) |
-| EnrollRecovery | `AddRecoveryKey` | writes no token (§2.6) |
+| EnrollRecovery | `GenerateRecoveryKey`, `AddKey` | the keyslot is keyed with the returned text (§2.7); writes no token (§2.6) |
 | RemoveKey | `KillKeyslot` | destructive; go-luks2 refuses to remove the last usable keyslot |
 | TestUnlock | `ListKeyslots` | **checks only that the slot exists**; no key material is tried |
 | ChangePassphrase | `ChangeKey(device, old, new, slot)` | the slot number and KDF type stay; FIPS rule in §2.4 |
@@ -168,7 +172,9 @@
 `ErrLUKSTokenMissing` and `LUKSTokenWriteError{Slot, Err, RollbackErr}` (§2.8).
 `LUKSTokenWriteError` unwraps to the write error and, when the keyslot could
 not be removed either, to the rollback error; its message then says the keyslot
-is still on the volume. None has a dedicated transport mapping, so each
+is still on the volume. `ErrLUKSFIDO2NotWired`, `ErrLUKSTPMNotWired` and
+`ErrLUKSHardwareUnavailable` alias the API's sentinels and answer 503 /
+`Unavailable`. The others have no dedicated transport mapping, so each
 surfaces as 500 / `Internal`.
 
 ### SDK and CLI
@@ -310,7 +316,7 @@ the first column belong to its package `pkg/luks2`.
 | `Format`, `AddKey`, `ImportToken`, `ImportTokenJSON`, `KillKeyslot`, `ChangeKey` | They own the header format | The platform never reads or writes raw header bytes |
 | `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` keeps the keyslot and warns that a manual unlock is needed. `pkg/storage/luks/token.go` returns the error |
 | `ErrKeyslotsAreaFull` | `AddKey` is bounded by the keyslots area | Every caller returns the error |
-| `AddRecoveryKey` | Returns the slot it wrote | The backend reports that slot |
+| `AddRecoveryKey` | Returns the slot it wrote and keys it with the raw key bytes | Used by `pkg/storage/luks/manager.go`; the backend keys its recovery slot through `AddKey` (§2.7) |
 | `Unlock` | Hands the volume key over through the session keyring and fails closed | §10 |
 | `ValidateMappingName` | `Unlock` refuses a name device-mapper would mangle | Names are checked before a disk is formatted: installer `Config.Validate` (`ErrInvalidMappedName`) and drive `PartitionConfig.Validate` (`InvalidMappingNameError`; an encrypted partition with no name is `ErrEncryptionMappingNameRequired`) |
 | `ErrVolumeAlreadyUnlocked` | `Unlock` of an open mapping name fails | The error is returned |
