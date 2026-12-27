@@ -127,6 +127,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **manifest-call-enforcement** — connections refused when the peer's manifest fails the caller's policy — DC: [#3869](../../issues/3869) — blocked: see issue
 - **manifest-console** — the manifest, its history and a filter over the deployment's own services in the web console — DC: [#3870](../../issues/3870) — blocked: see issue
 - **manifest-commands** — `platformctl manifest` get, verify, history, diff, watch, list and policy test — DC: [#3871](../../issues/3871) — blocked: see issue
+- **kubernetes-credential-plugin** — `kubectl` against a tenant's cluster with the platform's own sign-in: a credential plugin in `platformctl`, a short-lived certificate per cluster — [#4200](../../issues/4200) — blocked: waits on `kubernetes-cluster` and on go-xkms `kubernetes-pki`
 - **kubernetes-manifest** — a Pod's manifest and manifest policy — DC: [#3872](../../issues/3872) — blocked: see issue
 - **declared-claim-schemas** — the first declared-claim schemas; a tenant registers its own under a trusted domain — DC: [#3873](../../issues/3873) — blocked: see issue
 - **platform-manifest-removal** — the platform's own host manifest, its operations, verbs and stored records removed; the VPN admits on go-xkms's result — DC: [#3932](../../issues/3932) — blocked: see issue
@@ -166,6 +167,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-unit-isolation** — isolation classes `vm` and `confidential-vm` for a plugin unit, supplied to the go-quicbaas plugin manager — [#3452](../../issues/3452) — blocked: waits on `confidential-node` and `platform-extension-points`, on go-quicbaas `plugin-host` and `plugin-admission`
 - **platform-configuration** — one configuration system: the platform's keys declared once on its struct, node keys from the file, cluster keys seeded once and then held in the store with their history and rollback; no loader or snapshot store here — [#3455](../../issues/3455) — blocked: waits on go-quicbaas `product-configuration` and go-qrdb `stored-configuration`
 - **load-balancer-ipv6** — gatewayd's load balancer balances an IPv6 virtual address over IPv6 backends as it does IPv4 — [#4113](../../issues/4113) — open
+- **vip-icmp-errors** — ICMP errors reach the right end of a connection to a balanced address, so path MTU discovery works through it — [#4199](../../issues/4199) — open
 - **host-access-inventory** — what root on a host the platform runs can reach, recorded in the node's launch register — [#4114](../../issues/4114) — open
 - **sdk-trust-roots** — the go-xkms trust-root store verbs through `sdk/go` — [#3012](../../issues/3012) — open
 - **sdk-verifiable-log** — go-qrdb's per-tenant verifiable log through `sdk/go` — [#3013](../../issues/3013) — open
