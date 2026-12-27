@@ -1,0 +1,195 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
+)
+
+// eabServer records the List and Get requests and answers with the
+// configured responses or err.
+type eabServer struct {
+	platformv1.UnimplementedEABServiceServer
+	gotList *platformv1.ListEABCredentialsRequest
+	gotGet  *platformv1.GetEABCredentialRequest
+	list    *platformv1.ListEABCredentialsResponse
+	get     *platformv1.GetEABCredentialResponse
+	err     error
+}
+
+func (s *eabServer) ListCredentials(_ context.Context, req *platformv1.ListEABCredentialsRequest) (*platformv1.ListEABCredentialsResponse, error) {
+	s.gotList = req
+	return s.list, s.err
+}
+
+func (s *eabServer) GetCredential(_ context.Context, req *platformv1.GetEABCredentialRequest) (*platformv1.GetEABCredentialResponse, error) {
+	s.gotGet = req
+	return s.get, s.err
+}
+
+// eabBindingOver returns an EABBinding whose client reaches server through
+// the SDK's embedded transport.
+func eabBindingOver(t *testing.T, server platformv1.EABServiceServer) *EABBinding {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conn := NewConnectionBinding(logger)
+	cl, err := platform.NewClient(
+		context.Background(),
+		platform.WithOnlyProtocol(platform.ProtocolEmbedded),
+		platform.WithEmbeddedServices(&embedded.ServiceRegistry{
+			Daemon: platformv1.UnimplementedPlatformDaemonServer{},
+			EAB:    server,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cl.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	conn.SetClient(&cl)
+	return NewEABBinding(logger, conn)
+}
+
+// The desktop credential list sends the tenant and the active-only filter
+// and returns the credentials with the server's total (#2050).
+func TestEABBinding_ListCredentialsReturnsTheCredentials(t *testing.T) {
+	server := &eabServer{list: &platformv1.ListEABCredentialsResponse{
+		Credentials: []*platformv1.EABCredential{{Id: 7, KeyId: "kid-7", TenantId: "t1"}},
+		Total:       1,
+	}}
+	binding := eabBindingOver(t, server)
+
+	result, err := binding.ListCredentials("t1", true)
+	if err != nil {
+		t.Fatalf("ListCredentials: %v", err)
+	}
+	if server.gotList.GetTenantId() != "t1" || !server.gotList.GetActiveOnly() {
+		t.Fatalf("request = %v, want tenant t1 and active only", server.gotList)
+	}
+	if result.Total != 1 || len(result.Credentials) != 1 || result.Credentials[0].GetKeyId() != "kid-7" {
+		t.Fatalf("result = %+v, want the one credential kid-7", result)
+	}
+}
+
+func TestEABBinding_GetCredentialReturnsTheCredential(t *testing.T) {
+	server := &eabServer{get: &platformv1.GetEABCredentialResponse{
+		Credential: &platformv1.EABCredential{Id: 9, KeyId: "kid-9"},
+	}}
+	binding := eabBindingOver(t, server)
+
+	cred, err := binding.GetCredential(9)
+	if err != nil {
+		t.Fatalf("GetCredential: %v", err)
+	}
+	if server.gotGet.GetCredentialId() != 9 {
+		t.Fatalf("request = %v, want credential 9", server.gotGet)
+	}
+	if cred.GetId() != 9 || cred.GetKeyId() != "kid-9" {
+		t.Fatalf("credential = %+v, want id 9 kid-9", cred)
+	}
+}
+
+// An answer without a credential is refused rather than shown as empty.
+func TestEABBinding_GetCredentialRefusesAnEmptyAnswer(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{get: &platformv1.GetEABCredentialResponse{}})
+
+	_, err := binding.GetCredential(9)
+	var none *NoCredentialReturnedError
+	if !errors.As(err, &none) || none.ID != 9 {
+		t.Fatalf("err = %v, want NoCredentialReturnedError{9}", err)
+	}
+}
+
+// A refusal reaches the GUI with its gRPC status intact.
+func TestEABBinding_ListCredentialsReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: status.Error(codes.PermissionDenied, "eab:list required")})
+
+	result, err := binding.ListCredentials("t1", false)
+	if result != nil {
+		t.Fatalf("result = %+v, want nil", result)
+	}
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("err = %v, want PermissionDenied", err)
+	}
+}
+
+// A closed client serves no services: EAB() is nil, and the binding
+// refuses instead of dereferencing it.
+func TestEABBinding_NeedsTheEABService(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conn := NewConnectionBinding(logger)
+	cl, err := platform.NewClient(
+		context.Background(),
+		platform.WithOnlyProtocol(platform.ProtocolEmbedded),
+		platform.WithEmbeddedServices(&embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}}),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if err := cl.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	conn.SetClient(&cl)
+	binding := NewEABBinding(logger, conn)
+
+	_, err = binding.ListCredentials("t1", false)
+	var unavailable *ServiceUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.Service != "EAB" {
+		t.Fatalf("err = %v, want ServiceUnavailableError{EAB}", err)
+	}
+}
+
+func TestEABBinding_NeedsAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	binding := NewEABBinding(logger, NewConnectionBinding(logger))
+
+	_, err := binding.GetCredential(1)
+	var notConnected *NotConnectedError
+	if !errors.As(err, &notConnected) {
+		t.Fatalf("err = %v, want NotConnectedError", err)
+	}
+}
+
+// The desktop window exposes the EAB binding to its frontend, sharing the
+// window's connection.
+func TestNewGUIBindings_ExposesTheEABBinding(t *testing.T) {
+	conn, bindings := newGUIBindings(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var eab *EABBinding
+	for _, b := range bindings {
+		if found, ok := b.(*EABBinding); ok {
+			eab = found
+		}
+	}
+	if eab == nil {
+		t.Fatalf("bindings = %T, want an *EABBinding among them", bindings)
+	}
+	if eab.conn != conn {
+		t.Fatal("the EAB binding does not share the window's connection")
+	}
+}
