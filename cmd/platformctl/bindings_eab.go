@@ -184,6 +184,39 @@ func (b *EABBinding) ValidateCredential(keyID, hmacKey string) (*platformv1.Vali
 	return resp, nil
 }
 
+// CreateCredential creates an EAB credential for a profile and tenant
+// (EABService.CreateCredential). expiresInSeconds 0 means no expiry and
+// hmacKeyLength 0 takes the server's default. The returned credential carries
+// its HMAC key, which the server shows only at creation.
+func (b *EABBinding) CreateCredential(profileID uint64, tenantID string, expiresInSeconds int64, hmacKeyLength int32) (*platformv1.EABCredential, error) {
+	if profileID == 0 {
+		return nil, ErrEABProfileRequired
+	}
+	if tenantID == "" {
+		return nil, ErrEABTenantRequired
+	}
+	if expiresInSeconds < 0 {
+		return nil, ErrEABNegativeExpiry
+	}
+	eab, err := b.eabClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := eab.CreateCredential(b.conn.ctx, &platformv1.CreateEABCredentialRequest{
+		ProfileId:        profileID,
+		TenantId:         tenantID,
+		ExpiresInSeconds: expiresInSeconds,
+		HmacKeyLength:    hmacKeyLength,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetCredential() == nil {
+		return nil, ErrEABNoCredentialCreated
+	}
+	return resp.GetCredential(), nil
+}
+
 // CleanupExpiredCredentials deletes the expired credentials of tenantID
 // (every tenant the caller may manage when empty) and returns how many the
 // server deleted.
@@ -309,6 +342,22 @@ var ErrEABHMACKeyRequired = errors.New("platformctl: an EAB HMAC key is required
 // ErrEABValidWithoutCredential is returned when the server says a key is
 // valid but names no credential for it.
 var ErrEABValidWithoutCredential = errors.New("platformctl: the EAB service reported a valid key with no credential")
+
+// ErrEABProfileRequired is returned when a credential is created with no
+// profile ID.
+var ErrEABProfileRequired = errors.New("platformctl: an EAB profile ID is required")
+
+// ErrEABTenantRequired is returned when a credential is created with no
+// tenant ID.
+var ErrEABTenantRequired = errors.New("platformctl: an EAB tenant ID is required")
+
+// ErrEABNegativeExpiry is returned when a credential is created with a
+// negative expiry.
+var ErrEABNegativeExpiry = errors.New("platformctl: an EAB credential expiry cannot be negative")
+
+// ErrEABNoCredentialCreated is returned when the server answers a create
+// without the new credential.
+var ErrEABNoCredentialCreated = errors.New("platformctl: the EAB service created no credential")
 
 // NoCredentialForKeyError is returned when the EAB service answers a key ID
 // lookup without a credential.
