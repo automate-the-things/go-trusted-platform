@@ -860,7 +860,7 @@ func (c *Controller) sync(ctx context.Context, pair endpointPair) error {
 	_, loaded := c.loaded[pair]
 	_, stale := c.stale[pair]
 	switch want := c.wanted(pair); {
-	case c.cmd == nil || want == loaded && !(want && stale):
+	case c.cmd == nil || want == loaded && !stale:
 		return nil
 	case want:
 		return c.load(ctx, pair)
@@ -906,6 +906,7 @@ func (c *Controller) unload(ctx context.Context, pair endpointPair) error {
 		return &PeerError{Peer: pair.remote, Op: "unload-conn", Err: err}
 	}
 	delete(c.loaded, pair)
+	delete(c.stale, pair)
 	return nil
 }
 
