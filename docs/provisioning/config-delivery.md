@@ -114,8 +114,8 @@ pin whose save fails gives the key back.
 
 The flag exists for nodes the admin brings up with `platformctl bootstrap`,
 whose EKs the admin vouches for by running it. Only the admin-gated profile
-routes set it (`ek_first_use` on `POST /api/v1/device/profiles` and the
-admin `create-profile` route). The bootstrap seeder sets it, through the
+routes set it (`ek_first_use` on `POST /api/v1/device/profiles`, on
+`PUT /api/v1/device/profiles/{id}` and on the admin `create-profile` route). The bootstrap seeder sets it, through the
 admin `create-profile` route, on each node it found no EK for (see
 [bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)); the
 unauthenticated `/api/v1/devices/templates/{id}/create-profile` route never
