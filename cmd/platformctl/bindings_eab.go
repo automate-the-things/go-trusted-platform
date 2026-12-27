@@ -137,6 +137,26 @@ func (b *EABBinding) MarkCredentialUsed(id uint64) error {
 	return nil
 }
 
+// RevokeCredential revokes the credential id on behalf of revokerID; a
+// response whose status reports failure comes back as an EABStatusError.
+func (b *EABBinding) RevokeCredential(id, revokerID uint64) error {
+	eab, err := b.eabClient()
+	if err != nil {
+		return err
+	}
+	resp, err := eab.RevokeCredential(b.conn.ctx, &platformv1.RevokeEABCredentialRequest{
+		CredentialId: id,
+		RevokerId:    revokerID,
+	})
+	if err != nil {
+		return err
+	}
+	if status := resp.GetStatus(); status != nil && !status.GetSuccess() {
+		return &EABStatusError{ID: id, Message: status.GetMessage()}
+	}
+	return nil
+}
+
 // EABStatusError reports that the EAB service answered a write on a
 // credential with a failed status.
 type EABStatusError struct {
