@@ -199,6 +199,30 @@ key that first boot seals to the TPM. Keyslot 2 holds the recovery key,
 which is handled per `recovery-key-strategy` ([factory-reset.md](factory-reset.md)).
 First boot kills keyslot 0.
 
+### Drive and install settings
+
+These keys go in the device config (§2), the file `platformctl install system`
+reads with `--config`. Where a key also has a flag, a
+flag that is set explicitly wins.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `disk.efi-partition-size` | integer, MiB | `538` | Size of the ESP. The root partition starts after it |
+| `disk.lvm-logical-volume` | string | `root` | Name of the root logical volume. Used only with `disk.root-filesystem: lvm` |
+| `disk.encryption.mapped-name` | string | `cryptroot` | Device-mapper name under which the installer opens the LUKS2 container. A bad name is refused before the disk is changed |
+| `os.filesystem-type` | `lvm` or `ext4` | `disk.root-filesystem` | Decides which packages are installed: `lvm` adds the LVM tools. It does not change the disk layout |
+| `os.lockdown-mode` | `integrity` or `confidentiality` | `confidentiality` | Sets `lockdown=` on the kernel command line. Used only with `os.lockdown: true`. Any other value logs a warning and gives `confidentiality` |
+| `os.platformd-binary` | string, a path | none | The `platformd` file copied to `/usr/bin/platformd`. Without it the installer takes `platformd-bin/platformd` from the first of `/media/cdrom`, `/media/usb` and `/mnt/cdrom` that has it. An ISO built with a `platformd` binary passes `--platformd-binary`, which wins over this key |
+| `os.webui-install-path` | string, a path | `/var/lib/trusted-platform/public_html` | Directory on the installed system for the web UI. It has no effect when the install media carries no web UI |
+| `seal-pcrs` | list of integers | none; required | TPM PCRs the LUKS key is sealed to, for example `[7, 11]`. The installer writes the list to `pcr-banks` on the ESP. At first boot `disk.encryption.tpm.seal-pcrs` wins when it is set |
+
+A fetched config without `seal-pcrs` is not installed on the target: the
+installer takes the config baked into the media instead. The install fails when
+that one has no `seal-pcrs` either.
+
+`platformctl iso profile generate` writes these settings with underscores, for
+example `efi_size`. `install system` does not read that spelling.
+
 ---
 
 ## 7. TPM Sealing at First Boot
