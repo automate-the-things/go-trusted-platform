@@ -1,6 +1,6 @@
 # Device Identity, Profiles and Inventory — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for devices, profiles and templates · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operator tasks for devices, profiles and templates · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -372,11 +372,11 @@ socket. Nothing is recorded and the port is not touched.
 
 ## The keys of a profile file
 
-`platformctl device profile` has no flag that takes a whole profile file. Its
-`--config-file` takes the platform config of the machine, not a profile, and
-the control plane keeps profiles in its own store. The selectors below are
-fields of the profile request over REST, with underscores in place of hyphens
-(`enrollment_network`): see [api.md](api.md) §3.5.
+You do not need a profile file to run a machine: the control plane keeps
+profiles in its own store. `platformctl device profile` has no flag that takes a
+whole profile file; its `--config-file` takes the platform config of the
+machine. To set the networks of a stored profile, use the API, where the names
+have underscores (`enrollment_network`): see [api.md](api.md) §3.5.
 
 One command reads a profile from a YAML file: the two-VM test
 `platformctl iso test client-server`
@@ -465,8 +465,9 @@ registry
 (`GET /api/v1/platform/service-registry`).
 
 **Activation returned success but the switch port did not move.**
-Activation admits the device in the SDN and answers with the VLAN it belongs
-in. It does not reconfigure a physical switch port. Set that port with the
+Activation is a lookup: it finds the device by serial, matches a profile and
+answers with the VLAN of the profile's post-enrollment network. It moves no
+port and does not change the device record. Set a physical switch port with the
 switch commands ([`docs/switch/`](../switch/)).
 
 **`device boot certificate` or `device boot delivery` fails at once with "channel binding unavailable" or "diskless boot needs a TLS 1.3 connection".**
@@ -495,8 +496,9 @@ what exists ([cli.md](cli.md) §3.0a).
 
 **A profile can contain a BMC password.** A profile's BMC settings carry a
 username and password for IPMI or Redfish. Anyone who can read a profile in
-full can read that credential. Config snapshots redact it; a raw profile read
-does not. Scope `device:read` accordingly.
+full can read that credential: a profile read over gRPC returns it as stored.
+Config snapshots redact it, and the REST profile reply does not carry the BMC
+settings. Scope `device:read` accordingly.
 
 **Profile lookup is a full scan.** Every find-by-MAC, find-by-serial and
 match iterates every stored profile. This is fine at operator scale and it is
