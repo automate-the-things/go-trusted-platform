@@ -333,6 +333,28 @@ type ErrBGPOperationFailed struct {
 	Cause     error
 }
 
+// ErrBGPNotConfigured is returned by the BGP verbs of a gateway whose
+// configuration has no bgp: section. No retry helps until one is added.
+type ErrBGPNotConfigured struct{}
+
+func (e *ErrBGPNotConfigured) Error() string {
+	return "BGP is not configured on this gateway"
+}
+
+// ErrBGPSpeakerStopped is returned by the BGP verbs of a gateway that has a
+// bgp: section and whose speaker is not running.
+type ErrBGPSpeakerStopped struct {
+	// Reason is why the speaker is down, when the transit service knows.
+	Reason string
+}
+
+func (e *ErrBGPSpeakerStopped) Error() string {
+	if e.Reason != "" {
+		return "the BGP speaker is configured and not running: " + e.Reason
+	}
+	return "the BGP speaker is configured and not running"
+}
+
 func (e *ErrBGPOperationFailed) Error() string {
 	if e.Cause != nil {
 		return fmt.Sprintf("BGP operation %q failed: %v", e.Operation, e.Cause)
