@@ -107,9 +107,6 @@ var (
 	ErrLogPositionGone = errors.New("log position is gone")
 )
 
-// MessageError is a typed error carrying a fully formatted message with no
-// underlying cause. It replaces inline formatted-error constructions that do not wrap
-// another error.
 // LogPositionGoneError is ErrLogPositionGone with the oldest position left.
 type LogPositionGoneError struct {
 	// Oldest is the cursor of the first line the log still holds.
@@ -126,6 +123,9 @@ func (e *LogPositionGoneError) Unwrap() error {
 	return ErrLogPositionGone
 }
 
+// MessageError is a typed error carrying a fully formatted message with no
+// underlying cause. It replaces inline formatted-error constructions that do not wrap
+// another error.
 type MessageError struct {
 	Msg string
 }
