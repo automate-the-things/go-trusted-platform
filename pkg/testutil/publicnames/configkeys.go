@@ -64,11 +64,12 @@ func (w *keyWalker) add(key, typ string, v reflect.Value, secret bool) {
 		e.Type = "secret " + typ
 	}
 	if v.IsValid() && !v.IsZero() {
-		if secret || secretName(key) {
+		switch {
+		case secret || secretName(key):
 			e.Default = secretDefault
-		} else if v.Kind() == reflect.String {
+		case v.Kind() == reflect.String:
 			e.Default = strconv.Quote(v.String())
-		} else {
+		default:
 			e.Default = strings.ReplaceAll(fmt.Sprint(v), "\n", " ")
 		}
 	}
