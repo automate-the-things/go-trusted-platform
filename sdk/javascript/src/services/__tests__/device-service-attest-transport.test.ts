@@ -68,7 +68,7 @@ describe('DeviceService attestDevice over a real ApiClient', () => {
   it('the same client does retry a plain POST on a lost response', async () => {
     const { fetchImpl, client } = lostThen409();
 
-    const response = await client.post('/v1/devices/7/attest-probe', {});
+    const response = await client.post('/v1/platform/devices/7/attest-probe', {});
 
     expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(response.success).toBe(false);
