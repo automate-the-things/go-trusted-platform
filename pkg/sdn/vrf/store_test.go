@@ -215,6 +215,43 @@ func TestStore_List_FollowsPageMarker(t *testing.T) {
 	assert.Equal(t, uint32(251), v.Number, "a number on a later page is not handed out again")
 }
 
+// repeatingClient answers every List with the next token of tokens, in turn,
+// and no record; it fails a caller that asks more than maxCalls times.
+type repeatingClient struct {
+	*fakeClient
+	tokens []string
+	calls  int
+}
+
+func (c *repeatingClient) List(context.Context, string, uint64, string) ([]*service.Entity, string, error) {
+	const maxCalls = 10
+	c.calls++
+	if c.calls > maxCalls {
+		return nil, "", fmt.Errorf("list called more than %d times", maxCalls)
+	}
+	return nil, c.tokens[(c.calls-1)%len(c.tokens)], nil
+}
+
+func TestStore_List_RepeatedPageTokenIsAnError(t *testing.T) {
+	for name, tokens := range map[string][]string{
+		"same token each time": {"100"},
+		"tokens in a circle":   {"100", "200", "300"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &repeatingClient{fakeClient: newFakeClient(), tokens: tokens}
+			st, err := vrf.NewStore(c)
+			require.NoError(t, err)
+			got, err := st.List(context.Background())
+			var repeated vrf.ErrPageToken
+			require.ErrorAs(t, err, &repeated)
+			assert.Equal(t, "100", repeated.Token)
+			assert.Contains(t, err.Error(), `"100"`)
+			assert.Nil(t, got, "a partial list is not returned")
+			assert.Equal(t, len(tokens)+1, c.calls)
+		})
+	}
+}
+
 func TestStore_CorruptRecordIsAnError(t *testing.T) {
 	p := testPlan(t, 4)
 	l3vni, err := p.TenantL3VNI(1)
