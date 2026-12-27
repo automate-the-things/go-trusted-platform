@@ -2190,6 +2190,22 @@ func TestHandleGRPCError_NotFound(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
 }
 
+
+// TestHandleError_StoreNotFoundIs404 checks that the embedded IAM store's
+// untyped "not_found" (the read of a deleted application) is a 404, never
+// a 500 (#3397).
+func TestHandleError_StoreNotFoundIs404(t *testing.T) {
+	t.Parallel()
+	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})
+
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	rec := httptest.NewRecorder()
+
+	handlers.handleError(rec, req, errors.New("iam.kv.get: not_found"))
+
+	assert.Equal(t, http.StatusNotFound, writer.lastStatus)
+}
+
 func TestHandleGRPCError_InvalidArgument(t *testing.T) {
 	t.Parallel()
 	handlers, writer := newTestHandlers(&mockIAMClient{}, &mockPEPClient{})

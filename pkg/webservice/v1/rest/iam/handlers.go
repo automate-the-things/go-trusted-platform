@@ -342,7 +342,10 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 	}
 	errStr := err.Error()
 	switch {
-	case strings.Contains(errStr, "not found"):
+	// The embedded IAM store answers an absent record (e.g. a deleted
+	// application) as "iam.kv.get: not_found", which carries no typed
+	// not-found error: it is a 404, never a 500.
+	case strings.Contains(errStr, "not found"), strings.Contains(errStr, "not_found"):
 		h.respWriter.Error404(w, r, err)
 	case strings.Contains(errStr, "invalid"),
 		strings.Contains(errStr, "required"),
