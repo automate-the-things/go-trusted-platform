@@ -264,6 +264,47 @@ func TestRun_StopsAtFirstFailedStepAndNamesIt(t *testing.T) {
 	}
 }
 
+func TestRun_ClusterNotReadRefusedBeforeAnyStep(t *testing.T) {
+	broken := errors.New("broken")
+	for _, c := range []struct{ read, text string }{
+		{"instances", "kubeupgrade: read the control plane: broken"},
+		{"list", "kubeupgrade: read the workers: broken"},
+	} {
+		t.Run(c.read, func(t *testing.T) {
+			m := newMemory(t, uniform(t, "1.36"))
+			m.fail[c.read] = broken
+			err := m.runner().Run(t.Context(), to137)
+			if !errors.Is(err, broken) || err.Error() != c.text {
+				t.Errorf("error\n got %v\nwant %s", err, c.text)
+			}
+			wantSteps(t, m.calls)
+		})
+	}
+}
+
+// A release that cannot be seen to be complete is not reported as done.
+func TestRun_ReleaseNotReadBackStops(t *testing.T) {
+	broken := errors.New("broken")
+	m := newMemory(t, uniform(t, "1.36"))
+	m.onRead[3] = func() { m.fail["instances"] = broken }
+	err := m.runner().Run(t.Context(), to137)
+	wantStopped(t, err, ReleaseAPIServer, "")
+	const want = "kubeupgrade: step release-apiserver to 1.37.0: read the control plane: broken"
+	if !errors.Is(err, broken) || err.Error() != want {
+		t.Errorf("error\n got %v\nwant %s", err, want)
+	}
+	wantSteps(t, m.calls, applyAPIServers)
+}
+
+func TestRunner_UnknownStepRefused(t *testing.T) {
+	m := newMemory(t, uniform(t, "1.36"))
+	err := m.runner().do(t.Context(), Step{Kind: "reboot", Node: "w0", Version: to137}, m.image, nil)
+	if err == nil || err.Error() != `unknown step "reboot"` {
+		t.Errorf("error %v; want the step refused as unknown", err)
+	}
+	wantSteps(t, m.calls)
+}
+
 func TestRun_DrainBlockedLeavesNodeCordonedAndStops(t *testing.T) {
 	m := newMemory(t, state(t, "1.37", "1.37", "1.37", "1.36 1.36"))
 	blocked := errors.New("a budget allows no eviction")
