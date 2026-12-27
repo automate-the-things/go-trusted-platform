@@ -221,3 +221,70 @@ func TestQuicBaaSBackend_AllocationKeepsConcurrentPoolUpdate(t *testing.T) {
 		assert.Equal(t, want, got.Description, "%s undid a concurrent update", step.name)
 	}
 }
+
+// TestPoolCounters_FollowAllocations checks the counters stored in the pool
+// record after each call that takes or gives back an address.
+func TestPoolCounters_FollowAllocations(t *testing.T) {
+	for name, backend := range modifyPoolBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
+			}))
+			specific := netip.MustParseAddr("198.18.1.77")
+			allocate := func(device string) func() error {
+				return func() error {
+					_, err := backend.Allocate(ctx, &ipam.AllocationRequest{PoolID: "p1", DeviceID: device})
+					return err
+				}
+			}
+			allocateSpecific := func() error {
+				_, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "p1", DeviceID: "dev-s", RequestedIP: specific})
+				return err
+			}
+
+			for _, step := range []struct {
+				name string
+				call func() error
+				want uint64
+			}{
+				{"Allocate", allocate("dev-1"), 1},
+				{"Allocate again", allocate("dev-2"), 2},
+				{"AllocateSpecific", allocateSpecific, 3},
+				{"ModifyPool", func() error {
+					_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+						p.AllocatedIPs = 99
+						return nil
+					})
+					return err
+				}, 3},
+				{"Release", func() error { return backend.Release(ctx, specific) }, 2},
+				{"AllocateSpecific of a released address", allocateSpecific, 3},
+				{"ReleaseByDeviceID", func() error {
+					_, err := backend.ReleaseByDeviceID(ctx, "dev-1")
+					return err
+				}, 2},
+				{"ExpireInactive", func() error {
+					_, err := backend.ModifyPool(ctx, "p1", func(p *ipam.Pool) error {
+						p.InactivityTimeout = time.Nanosecond
+						return nil
+					})
+					if err != nil {
+						return err
+					}
+					time.Sleep(time.Millisecond)
+					expired, err := backend.ExpireInactive(ctx, "p1")
+					assert.Len(t, expired, 2)
+					return err
+				}, 0},
+				{"Allocate after expiry", allocate("dev-3"), 1},
+			} {
+				require.NoError(t, step.call(), step.name)
+				got, err := backend.GetPool(ctx, "p1")
+				require.NoError(t, err)
+				assert.Equal(t, step.want, got.AllocatedIPs, "%s: allocated", step.name)
+				assert.Equal(t, got.TotalIPs-step.want, got.AvailableIPs, "%s: available", step.name)
+			}
+		})
+	}
+}
