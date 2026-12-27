@@ -663,12 +663,6 @@ GOLANGCI_LINT_DIR           := $(BUILD_DIR)/tools/golangci-lint-$(GOLANGCI_LINT_
 GOLANGCI_LINT               := $(GOLANGCI_LINT_DIR)/golangci-lint
 ACTIONLINT_DIR              := $(BUILD_DIR)/tools/actionlint-$(ACTIONLINT_VERSION)
 ACTIONLINT                  := $(ACTIONLINT_DIR)/actionlint
-# The toolchain image bakes buf at BUF_BAKED (the Dockerfile's buf stage). The
-# path carries the version, so a binary of another version is never taken for
-# this pin; without the baked one, buf is built into BUF_DIR like actionlint.
-BUF_BAKED                   := /usr/local/lib/buf-$(BUF_VERSION)/buf
-BUF_DIR                     := $(BUILD_DIR)/tools/buf-$(BUF_VERSION)
-BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
 # Per-checkout analysis cache. golangci-lint's default is one shared
 # ~/.cache/golangci-lint for every checkout on the machine, and cached issues
 # carry the ABSOLUTE path of the tree that produced them. Two checkouts with
@@ -683,6 +677,12 @@ BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
 # must not have to remember. Prefixing the invocation would leave the next one
 # silently back on the shared cache.
 export GOLANGCI_LINT_CACHE  := $(abspath $(BUILD_DIR)/tools/golangci-lint-cache)
+# The toolchain image bakes buf at BUF_BAKED (the Dockerfile's buf stage). The
+# path carries the version, so a binary of another version is never taken for
+# this pin; without the baked one, buf is built into BUF_DIR like actionlint.
+BUF_BAKED                   := /usr/local/lib/buf-$(BUF_VERSION)/buf
+BUF_DIR                     := $(BUILD_DIR)/tools/buf-$(BUF_VERSION)
+BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
 
 COVERAGE_FILE               := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML               := $(COVERAGE_DIR)/coverage.html
