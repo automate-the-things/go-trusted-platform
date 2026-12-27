@@ -101,7 +101,8 @@ given.
 for a service that is not wired, `unimplemented` for a route whose backend does
 not serve the operation, or `blocked: integration`. The backend checks of one
 request have a deadline of 5 seconds. With the `debug` flag, `debugRoutes()` also
-logs the route table.
+logs the route table. The Go client is `Client.List` in
+`sdk/go/services/capabilities`; it needs a REST connection.
 
 **`/api/v1/platform/service-registry`** returns
 `{"services": [...], "total": N, "configured": M}` — one entry per service the
