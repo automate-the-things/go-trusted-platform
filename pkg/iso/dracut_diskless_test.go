@@ -353,8 +353,8 @@ udhcpc() {
 // checks that it left exactly one of the two.
 func (n *hookNode) booted() bool {
 	n.t.Helper()
-	_, done := os.Stat(filepath.Join(n.dir, "tmp/platformd-unlock-done"))
-	_, failed := os.Stat(filepath.Join(n.dir, "tmp/platformd-unlock-failed"))
+	_, done := os.Stat(filepath.Join(n.dir, "tmp", "platformd-unlock-done"))
+	_, failed := os.Stat(filepath.Join(n.dir, "tmp", "platformd-unlock-failed"))
 	require.NotEqual(n.t, done == nil, failed == nil, "the hook leaves one marker")
 	return done == nil
 }
@@ -369,7 +369,7 @@ func TestDisklessRoot_ServedImageMountsNoLocalPartition(t *testing.T) {
 
 	require.True(t, node.booted(), console)
 	assert.NotRegexp(t, `(?m)^u?mount `, calls)
-	assert.NoDirExists(t, filepath.Join(node.dir, "boot/efi"))
+	assert.NoDirExists(t, filepath.Join(node.dir, "boot", "efi"))
 	assert.NotContains(t, console, "Reading network config")
 	for _, text := range []string{calls, console, node.read("sysroot/etc/network/interfaces")} {
 		assert.NotContains(t, text, "198.51.100.")
