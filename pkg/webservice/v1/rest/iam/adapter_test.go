@@ -84,7 +84,8 @@ func appMissWith(err error, listed []iamsdk.Application, listErr error) bool {
 		cov964Client: cov964NewClient(),
 		apps:         failingGetApps{err: err, listed: listed, listErr: listErr},
 	})
-	return adapter.isAppMiss(context.Background(), "tenant-a", "c1", err)
+	var miss ErrAppNotFound
+	return errors.As(adapter.appMissError(context.Background(), "tenant-a", "c1", err), &miss)
 }
 
 // confirmedAppMiss reports whether the adapter reads err as an application
@@ -107,10 +108,13 @@ func (c *failingGetAppsClient) App() iamsdk.AppClient { return c.apps }
 // text, bare or wrapped, is another failure and passes through as it is.
 func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 	t.Parallel()
-	getApp := func(upstream error) error {
+	// GetApp reads only an ID the tenant lists (#3404): a miss is answered
+	// for an ID the list does not hold, and another failure is Get's own
+	// for an ID it holds.
+	getApp := func(upstream error, listed ...iamsdk.Application) error {
 		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
 			cov964Client: cov964NewClient(),
-			apps:         failingGetApps{err: upstream},
+			apps:         failingGetApps{err: upstream, listed: listed},
 		})
 		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
 		return err
@@ -135,7 +139,7 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 		"grpc unavailable ending in store text": status.Error(codes.Unavailable, "lookup failed: "+storeMissText),
 		"sdk unavailable of store text":         sdkerrors.NewUnavailable("iam.app.get", storeMissText),
 	} {
-		err := getApp(other)
+		err := getApp(other, iamsdk.Application{ClientID: "c1", TenantID: "tenant-a"})
 		var appMiss ErrAppNotFound
 		assert.False(t, errors.As(err, &appMiss), name)
 		assert.Same(t, other, err, name)
@@ -188,10 +192,24 @@ func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 		// A list's store miss is a server fault, never the store's text.
 		assert.Equal(t, errAppListRecordMissing{}, listAppsError("tenant-a", shardMiss), name)
 
-		for listName, list := range map[string]failingGetApps{
-			"the list still holds the app": {listed: []iamsdk.Application{{ClientID: "c1", TenantID: "tenant-a", Name: "docs"}}},
-			"the list fails":               {listErr: status.Error(codes.Unavailable, "shard down")},
+		for listName, tc := range map[string]struct {
+			list       failingGetApps
+			wantErr    error
+			wantStatus int
+		}{
+			"the list still holds the app": {
+				failingGetApps{listed: []iamsdk.Application{{ClientID: "c1", TenantID: "tenant-a", Name: "docs"}}},
+				errAppLookupUnconfirmed{}, http.StatusInternalServerError,
+			},
+			// GetApp lists before it reads the ID: the failed list keeps
+			// its Unavailable code (503, docs/iam/api.md section 9) under a
+			// fixed text.
+			"the list fails": {
+				failingGetApps{listErr: status.Error(codes.Unavailable, "shard down")},
+				errAppListFailed{code: codes.Unavailable}, http.StatusServiceUnavailable,
+			},
 		} {
+			list := tc.list
 			list.err = shardMiss
 			assert.False(t, appMissWith(shardMiss, list.listed, list.listErr), "%s, %s", name, listName)
 			adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{cov964Client: cov964NewClient(), apps: list})
@@ -200,13 +218,13 @@ func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 			assert.False(t, errors.As(err, &appMiss), "%s, %s", name, listName)
 			// The unconfirmed lookup answers one fixed error, never the
 			// store's own, so it reads the same for a foreign ID (#3404).
-			assert.Equal(t, errAppLookupUnconfirmed{}, err, "%s, %s", name, listName)
+			assert.Equal(t, tc.wantErr, err, "%s, %s", name, listName)
 
 			writer := &mockHttpWriter{}
 			handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)
 			req := createRequestWithVars(http.MethodGet, "/api/v1/iam/tenants/tenant-a/apps/c1", nil, map[string]string{"tenant": "tenant-a", "id": "c1"})
 			handlers.GetApp(httptest.NewRecorder(), req)
-			assert.Equal(t, http.StatusInternalServerError, writer.lastStatus, "%s, %s", name, listName)
+			assert.Equal(t, tc.wantStatus, writer.lastStatus, "%s, %s", name, listName)
 		}
 	}
 }
@@ -275,8 +293,9 @@ func TestAppsListOverSDKREST_FailureStatuses(t *testing.T) {
 		"grpc not found":        {status.Error(codes.NotFound, "no such tenant"), codes.NotFound},
 		"store record missing":  {storeRecordMiss(), codes.Internal},
 		"wrapped store missing": {fmt.Errorf("list for tenant invalid: %w", storeRecordMiss()), codes.Internal},
-		// Never an application or tenant miss: the handler's server fault.
-		"grpc unavailable": {status.Error(codes.Unavailable, "lookup failed: "+storeMissText), codes.Internal},
+		// Never an application or tenant miss: Unavailable, written as
+		// docs/iam/api.md section 9 sets it (503).
+		"grpc unavailable": {status.Error(codes.Unavailable, "lookup failed: "+storeMissText), codes.Unavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -315,33 +334,41 @@ func TestHandleError_ListRecordMissingIs500(t *testing.T) {
 	}
 }
 
-// vanishingApps reads every application as the caller's own, then answers
-// each mutating call with err: an application deleted between the
-// adapter's check and its mutation.
+// vanishingApps reads every application as the caller's own and lists c1
+// until a mutating call runs, then answers each mutating call with err: an
+// application deleted between the adapter's check and its mutation.
 type vanishingApps struct {
 	iamsdk.AppClient
-	err error
+	err     error
+	mutated bool
 }
 
-func (v vanishingApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
+func (v *vanishingApps) Get(_ context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
 	return &iamsdk.Application{ClientID: clientID, TenantID: tenantID, Name: "docs"}, nil
 }
 
-func (v vanishingApps) Update(context.Context, string, string, *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+func (v *vanishingApps) Update(context.Context, string, string, *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
+	v.mutated = true
 	return nil, v.err
 }
 
-func (v vanishingApps) Delete(context.Context, string, string) error {
+func (v *vanishingApps) Delete(context.Context, string, string) error {
+	v.mutated = true
 	return v.err
 }
 
-// List answers no application: the store miss of a vanished application
-// is confirmed.
-func (v vanishingApps) List(context.Context, string) (*iamsdk.ListAppsResponse, error) {
-	return &iamsdk.ListAppsResponse{}, nil
+// List holds the tenant's c1 until a mutating call runs, so GetApp's check
+// reads it; after the mutation it answers no application, so the store miss
+// of the vanished application is confirmed.
+func (v *vanishingApps) List(_ context.Context, tenantID string) (*iamsdk.ListAppsResponse, error) {
+	if v.mutated {
+		return &iamsdk.ListAppsResponse{}, nil
+	}
+	return &iamsdk.ListAppsResponse{Applications: []iamsdk.Application{{ClientID: "c1", TenantID: tenantID}}, TotalCount: 1}, nil
 }
 
-func (v vanishingApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
+func (v *vanishingApps) RotateSecret(context.Context, string, string) (*iamsdk.RotateSecretResponse, error) {
+	v.mutated = true
 	return nil, v.err
 }
 
@@ -352,7 +379,7 @@ type vanishingAppsClient struct {
 	apps vanishingApps
 }
 
-func (c *vanishingAppsClient) App() iamsdk.AppClient { return c.apps }
+func (c *vanishingAppsClient) App() iamsdk.AppClient { return &c.apps }
 
 // TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound proves an
 // application deleted between the GetApp check and the update, delete or
@@ -368,18 +395,21 @@ func TestQuicBaaSIAMAdapter_AppDeletedBeforeMutationIsAppNotFound(t *testing.T) 
 		"grpc not found": status.Error(codes.NotFound, "no such app"),
 		"store miss":     storeRecordMiss(),
 	} {
-		adapter := NewQuicBaaSIAMAdapter(&vanishingAppsClient{
-			cov964Client: cov964NewClient(),
-			apps:         vanishingApps{err: miss},
-		})
+		// Each verb runs on its own store, which lists c1 until it mutates.
+		vanishing := func() *QuicBaaSIAMAdapter {
+			return NewQuicBaaSIAMAdapter(&vanishingAppsClient{
+				cov964Client: cov964NewClient(),
+				apps:         vanishingApps{err: miss},
+			})
+		}
 		var appMiss ErrAppNotFound
-		_, err := adapter.UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
+		_, err := vanishing().UpdateApp(ctx, "tenant-a", "c1", &iamsdk.UpdateAppRequest{Name: "docs-v2"})
 		require.ErrorAs(t, err, &appMiss, "update: %s", name)
 		assert.Equal(t, want, appMiss, "update: %s", name)
-		err = adapter.DeleteApp(ctx, "tenant-a", "c1")
+		err = vanishing().DeleteApp(ctx, "tenant-a", "c1")
 		require.ErrorAs(t, err, &appMiss, "delete: %s", name)
 		assert.Equal(t, want, appMiss, "delete: %s", name)
-		_, err = adapter.RotateAppSecret(ctx, "tenant-a", "c1")
+		_, err = vanishing().RotateAppSecret(ctx, "tenant-a", "c1")
 		require.ErrorAs(t, err, &appMiss, "rotate: %s", name)
 		assert.Equal(t, want, appMiss, "rotate: %s", name)
 	}
@@ -401,7 +431,8 @@ func TestQuicBaaSIAMAdapter_SDKUnknownIsNeverAMiss(t *testing.T) {
 		assert.False(t, confirmedAppMiss(unknown), name)
 		adapter := NewQuicBaaSIAMAdapter(&failingGetAppsClient{
 			cov964Client: cov964NewClient(),
-			apps:         failingGetApps{err: unknown},
+			// The tenant lists c1, so GetApp reads it (#3404).
+			apps: failingGetApps{err: unknown, listed: []iamsdk.Application{{ClientID: "c1", TenantID: "tenant-a"}}},
 		})
 		_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
 		assert.Same(t, unknown, err, "get: %s", name)

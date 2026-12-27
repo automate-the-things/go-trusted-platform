@@ -483,6 +483,16 @@ func cov964RequireNotFound(t *testing.T, err error, kind, id string) {
 	assert.Equal(t, cov964NotFound{Kind: kind, ID: id}, nf)
 }
 
+// cov964RequireAppNotFound requires the adapter's own application miss for
+// tenant-a's id: GetApp decides ownership from the tenant's list, so an ID
+// the tenant does not list never reaches the SDK's Get.
+func cov964RequireAppNotFound(t *testing.T, err error, id string) {
+	t.Helper()
+	var miss ErrAppNotFound
+	require.ErrorAs(t, err, &miss)
+	assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: id}, miss)
+}
+
 // TestCov964Adapter_DelegatesUserGroupRoleApp checks that every pass-through
 // adapter call reaches the matching SDK client and returns its result, and
 // that the SDK's typed not-found error reaches the caller unchanged.
@@ -609,7 +619,13 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 			require.NoError(t, err)
 			assert.Same(t, tt.want(client), got)
 
-			cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")
+			if tt.kind == "app" {
+				// An ID the tenant does not list answers the adapter's own
+				// miss with no Get (#3404).
+				cov964RequireAppNotFound(t, tt.absent(adapter), "missing")
+			} else {
+				cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")
+			}
 		})
 	}
 }
@@ -658,7 +674,7 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "client-new", app.ClientID)
 	require.NoError(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"))
-	cov964RequireNotFound(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"), "app", "client-new")
+	cov964RequireAppNotFound(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"), "client-new")
 }
 
 func TestCov964Adapter_CreateTenantEncodesSettings(t *testing.T) {
@@ -1273,7 +1289,7 @@ func TestCov964Adapter_RotateAppSecret(t *testing.T) {
 	assert.Equal(t, &RotateSecretResponse{ClientID: "client-1", Name: "portal", ClientSecret: "rotated-secret"}, resp)
 
 	_, err = adapter.RotateAppSecret(ctx, "tenant-a", "missing")
-	cov964RequireNotFound(t, err, "app", "missing")
+	cov964RequireAppNotFound(t, err, "missing")
 }
 
 func TestCov964PEPAdapter_Check(t *testing.T) {
