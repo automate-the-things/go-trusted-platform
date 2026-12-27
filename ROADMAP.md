@@ -80,6 +80,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **gpu-assignment** — a GPU assigned to a confidential or trusted VM unit, its firmware inventory and report in the unit's manifest — [SPEC Features](docs/SPEC.md#features) — open
 - **tenant-traffic-metering** — traffic metered per tenant at the gateway and at each node's unit ports — [#3022](../../issues/3022) — open
 - **plugin-host-for-agent** — a system-tenant plugin unit served through a listener the go-quicbaas host holds — [#3008](../../issues/3008) — open
+- **compute** — one driver contract over local QEMU/KVM and containers, AWS, GCP and Azure; in progress until the seam rows below are in — DC: [docs/compute/](docs/compute/) — open
 
 ## Later
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` — [#3458](../../issues/3458) — open
@@ -102,7 +103,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **seed-trust-measurement** — the seed trust key in the measured boot configuration and the reference values — DC: [docs/seed-trust-measurement/](docs/seed-trust-measurement/README.md) — open
 - **platform-writer-class** — every platform object records one writer class and refuses a change from another — DC: [docs/platform-writer-class/](docs/platform-writer-class/README.md) — open
 - **platform-iac-contract** — every platform object kind meets the infrastructure-as-code contract on every transport and in the SDK — DC: [docs/platform-iac-contract/](docs/platform-iac-contract/README.md) — open
-- **compute** — one driver contract over local QEMU/KVM and containers, AWS, GCP and Azure; in progress until the seam rows below are in — DC: [docs/compute/](docs/compute/) — open
 - **compute-provider-seam** — one driver contract for every compute backend: descriptor, exported registration, one error taxonomy; core code names no provider — DC: [#3839](../../issues/3839) — blocked: see issue
 - **compute-provider-instances** — any number of named compute backends in one deployment, each naming a backend type and a cloud account — DC: [#3840](../../issues/3840) — blocked: see issue
 - **compute-conformance** — one exported suite every compute backend passes; CI builds every compute tag — DC: [#3841](../../issues/3841) — blocked: see issue
@@ -127,9 +127,10 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **manifest-commands** — `platformctl manifest` get, verify, history, diff, watch, list and policy test — DC: [#3871](../../issues/3871) — blocked: see issue
 - **kubernetes-manifest** — a Pod's manifest and manifest policy — DC: [#3872](../../issues/3872) — blocked: see issue
 - **declared-claim-schemas** — the first declared-claim schemas; a tenant registers its own under a trusted domain — DC: [#3873](../../issues/3873) — blocked: see issue
+- **platform-manifest-removal** — the platform's own host manifest, its operations, verbs and stored records removed; the VPN admits on go-xkms's result — DC: [#3932](../../issues/3932) — blocked: see issue
 - **p2p** — the platform's part of the letstrust.net peer-to-peer network, the free tier; plan, ownership and order in docs/p2p/; letstrust.net carries network-search, workload-host-role, attested-capability-records, cross-provider-placement, signed-usage-records, plugin-marketplace, hosted-offerings, provider-onboarding-module — DC: [docs/p2p/](docs/p2p/README.md) — open
-- **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root; design only — DC: [docs/p2p/](docs/p2p/README.md) — open
-- **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested; design only — DC: [docs/p2p/](docs/p2p/README.md) — open
+- **network-admission** — accounts with a hardware-authenticator administrator, operator onboarding, node admission on a hardware root used once per network — DC: [#3933](../../issues/3933) — blocked: see issue
+- **anycast-ingress** — the anycast prefix originated by gatewayd only while healthy and attested, with hysteresis and a last-announcer floor; long sessions handed to a site address — DC: [#3934](../../issues/3934) — blocked: see issue
 - **platform-provider-seam** — the SDK surface the platform's OpenTofu provider consumes — DC: [docs/platform-provider-seam/](docs/platform-provider-seam/README.md) — open
 - **tenant-isolation-class** — two tenant isolation classes: confined to a serving set on the shared network, or a dedicated cluster — DC: [docs/tenant-isolation-class/](docs/tenant-isolation-class/README.md) — open
 - **kubernetes-assess** — the assess command of plugin `quicbaas.kube` shown in platformctl: per-object classification and an image report — DC: [docs/kubernetes-assess/](docs/kubernetes-assess/README.md) — open
