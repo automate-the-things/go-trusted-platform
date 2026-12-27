@@ -333,7 +333,9 @@ A device moves through a fixed set of states, and the transitions are enforced:
   before you revoke.
 
 Quarantine and suspension record where the device came from (`prior_state`,
-`prior_zone`) so remediation puts it back where it was rather than guessing.
+`prior_zone`, `prior_port_class`). Remediation puts the port back where it was
+and records the device `attested`. With no recorded zone or port class the
+device stays quarantined rather than being admitted to a guess.
 
 **Most transitions are driven by the platform.** Quarantine and suspension
 come from the SDN quarantine loop reacting to a violation, and the restore
@@ -357,7 +359,7 @@ platformctl device enable 42
 - **Enable does not put the machine back in service.** It re-admits the port
   to the quarantine zone, records the device `quarantined` and asks the
   attestation collector to quote it now. Only a passing verdict restores the
-  state and network placement it had before it was disabled. A machine that
+  network placement it had before and records it `attested`. A machine that
   fails attestation stays quarantined. The response's
   `reattestation_requested: false` means no collector took the request, and
   the machine waits for the next scheduled attestation cycle.
