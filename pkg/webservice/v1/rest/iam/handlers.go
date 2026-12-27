@@ -347,9 +347,17 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 		h.respWriter.Error400(w, r, err)
 		return
 	}
+	// An application miss reaches the handler only as ErrAppNotFound: the
+	// adapter folds the store's missing-record error into it, so the
+	// store's own text is never read as a missing REST resource here.
+	var appMiss ErrAppNotFound
+	if errors.As(err, &appMiss) {
+		h.respWriter.Error404(w, r, appMiss)
+		return
+	}
 	errStr := err.Error()
 	switch {
-	case strings.Contains(errStr, "not found"), isStoreRecordNotFound(errStr):
+	case strings.Contains(errStr, "not found"):
 		h.respWriter.Error404(w, r, err)
 	case strings.Contains(errStr, "invalid"),
 		strings.Contains(errStr, "required"),
@@ -364,18 +372,6 @@ func (h *IAMHandlers) handleError(w http.ResponseWriter, r *http.Request, err er
 }
 
 // handleGRPCError maps gRPC status codes to HTTP error responses.
-// storeRecordNotFound is the error text the embedded IAM store answers for
-// an absent record (e.g. the read of a deleted application). It carries no
-// typed not-found error, so only this text, not any "not_found" in a
-// message, is read as a 404.
-const storeRecordNotFound = "iam.kv.get: not_found"
-
-// isStoreRecordNotFound reports whether errStr is the embedded IAM store's
-// missing-record error, alone or at the end of a wrapping message.
-func isStoreRecordNotFound(errStr string) bool {
-	return errStr == storeRecordNotFound || strings.HasSuffix(errStr, ": "+storeRecordNotFound)
-}
-
 func (h *IAMHandlers) handleGRPCError(w http.ResponseWriter, r *http.Request, err error) {
 	if st, ok := status.FromError(err); ok {
 		switch st.Code() {
