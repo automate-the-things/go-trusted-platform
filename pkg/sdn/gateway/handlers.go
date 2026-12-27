@@ -75,6 +75,7 @@ var serviceBuilders = map[string]serviceBuilder{
 	ServiceDHCP:          buildDHCP,
 	ServicePXE:           buildPXE,
 	ServiceEdge:          buildEdge,
+	ServiceInspection:    buildInspection,
 }
 
 // buildVPNWireGuard is the vpn-wireguard service of the `wireguard` process
