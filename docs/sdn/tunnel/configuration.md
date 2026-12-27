@@ -1,6 +1,6 @@
 # Tunnel Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The tunnel configuration fields.
 
 ## TunnelConfig
@@ -33,7 +33,7 @@ not match the transport, is a validation error.
 | `spi-out` | uint32 | yes | - | Outbound SPI, non-zero |
 | `spi-in` | uint32 | yes | - | Inbound SPI, non-zero, different from `spi-out` |
 | `replay-window` | int | no | 128 | Anti-replay window in packets |
-| `rekey-interval` | duration | no | 8h | Reported in the tunnel status; nothing calls `Rekey` on it yet |
+| `rekey-interval` | duration | no | 8h | Reported in the tunnel status; nothing calls `Rekey` on it |
 
 ### `wireguard` (non-FIPS builds only)
 
@@ -95,7 +95,7 @@ tunnels:
       spi-in: 0x1002
   - name: gre-relay-ispb
     type: gre
-    transport: gre            # plain GRE until the relay is migrated
+    transport: gre            # plain GRE, no protection
     uplink: ispb
     local: "192.0.2.4"
     remote: "203.0.113.100"
@@ -128,7 +128,7 @@ tunnels:
 
 ## BGP AnnounceConfig
 
-`BGPConfig.Announce` (`pkg/sdn/bgp/announce.go:21`) declares the prefixes to
+`BGPConfig.Announce` (`AnnounceConfig`) declares the prefixes to
 announce. The neighbors are `BGPConfig.Neighbors`, under the `peers:` key:
 
 | Field | Type | Description |

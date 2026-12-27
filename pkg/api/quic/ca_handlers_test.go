@@ -421,7 +421,7 @@ func TestCAHandler_HandleIssue_WithSANs(t *testing.T) {
 		},
 		Sans: &SANs{
 			DNS:   []string{"test.example.com", "www.example.com"},
-			IPs:   []string{"192.168.1.1", "10.0.0.1"},
+			IPs:   []string{"198.51.100.1", "192.0.2.1"},
 			Email: []string{"admin@example.com"},
 			URIs:  []string{"https://example.com"},
 		},
@@ -1136,7 +1136,7 @@ func TestCAHandler_HandleRenew_WithSANs(t *testing.T) {
 		IsCA:                  false,
 		BasicConstraintsValid: true,
 		DNSNames:              []string{"test.example.com", "www.example.com"},
-		IPAddresses:           []net.IP{net.ParseIP("192.168.1.1")},
+		IPAddresses:           []net.IP{net.ParseIP("198.51.100.1")},
 		EmailAddresses:        []string{"admin@example.com"},
 		URIs:                  []*url.URL{{Scheme: "https", Host: "example.com"}},
 	}

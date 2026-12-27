@@ -14,6 +14,13 @@
 # checks and image tags as a hand-pushed tag, with images in the
 # organisation namespace on ghcr.io as release.yml names them.
 #
+# A documentation-only push to main publishes nothing. release.yml takes
+# ci-it-keys and the published integration image from main's CI run of the
+# commit, and that run builds neither on such a push, so a release of it
+# would fail. The tag job therefore reads the jobs of the CI run that started
+# it: a skipped Integration image job ends it with no tag, a successful one
+# goes on, and anything else fails it.
+#
 # One run at a time (concurrency release-on-push, never cancelled): two
 # green pushes in a row are tagged in turn, each from the tags the last run
 # pushed. contents: write is on the tag job only; the release job grants
@@ -41,6 +48,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write         # the version tag
+      actions: read           # the jobs of the CI run that started this one
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
@@ -55,8 +63,23 @@ jobs:
         id: tag
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The jobs of the CI run's latest attempt. An unreadable reply, a
+          # missing job and any conclusion but success or skipped fail here.
+          image=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs?filter=latest&per_page=100" |
+            jq -r '.jobs[] | select(.name == "Integration image") | .conclusion')
+          case "$image" in
+            success) ;;
+            skipped)
+              echo "::notice title=release-on-push::CI built no integration image for $HEAD_SHA (documentation only); nothing to publish"
+              exit 0 ;;
+            *)
+              echo "::error title=release-on-push::the Integration image job of CI run $CI_RUN_ID reads '${image:-missing}', not success or skipped"
+              exit 1 ;;
+          esac
           tag=$(scripts/release-alpha-next.sh "$HEAD_SHA")
           if [ -z "$tag" ]; then
             echo "::notice title=release-on-push::$HEAD_SHA needs no tag; nothing to publish"

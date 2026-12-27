@@ -1,6 +1,6 @@
 # Platform Tenancy — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-08-18
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > What an operator does with tenants, in the order they do it. Internals are in
 > [engineering.md](engineering.md).
 
@@ -8,33 +8,33 @@
 
 ## What a tenant is here
 
-Not an account. A tenant on this platform is **a keyspace and a key plus a
-quota**:
+Not an account. A tenant on this platform is an identity boundary plus a quota:
 
-| Piece | What it isolates |
+| Piece | What it does |
 |---|---|
-| A **keyspace** | The tenant's data in the store |
-| A **DEK** | The tenant's data at rest |
-| A **quota** | How much the tenant may consume |
+| An **identity record** | Holds the tenant's users, groups and roles apart from other tenants' |
+| A **quota** | Limits how much the tenant may consume |
 
-**A tenant has no VLAN range and no OVS bridge.** Both were retired with the
-reference network (#708): tenant networks are EVPN/VXLAN overlays, and a
-tenant's routing domain becomes a VRF in a later release. Until then, creating
-a tenant allocates no network resource and does not separate its traffic.
+The platform also defines a per-tenant data encryption key (DEK) and a
+per-tenant barrier. The daemon does not turn either of them on, so the
+operations on them are refused (see below).
+
+**A tenant has no VLAN range and no OVS bridge.** Creating a tenant allocates no
+network resource and does not separate its traffic.
 
 **Users, groups and roles are a different thing.** IAM has its own tenant
 scoping under `/api/v1/iam/tenants/...`. Creating something there does not
-create a DEK or a quota. If you want a platform tenant, use
+set a quota. If you want a platform tenant, use
 `platformctl tenant create`.
 
 ---
 
 ## Prerequisites
 
-1. A running control plane with the tenant service enabled — otherwise every
-   call returns 503.
-2. When DEK isolation is on (the default), a DEK client to the quicbaas DEK
-   service: the tenant manager refuses to start without one.
+1. A running daemon with the tenant service enabled.
+2. An identity that may use it: creating, listing, updating, suspending and
+   deleting tenants needs an administrator of the system tenant
+   ([api.md](api.md) §7).
 
 ---
 
@@ -46,20 +46,18 @@ platformctl tenant list
 platformctl tenant show tenant-a
 ```
 
-Confirm it landed:
+The `show` output gives the tenant's ID, state and quotas.
 
-```bash
-platformctl tenant usage tenant-a      # quota accounting
-# DEK status is API-only: GET /api/v1/tenants/{id}/dek
-```
+`list` and `show` print the tenant's isolation class: `shared-network` (the
+provider's cluster, confined to the tenant's own serving set) or
+`dedicated-cluster` (a cluster engine of its own). No tenant is given a class
+yet, so both print `none`.
 
 CLI verbs take the tenant **name**. The API is keyed by **ID**, with a separate
 `by-name` lookup. That difference will bite when you script against both.
 Signed in as a tenant, you can name only your own tenant; any other name is
-refused the same way whether or not that tenant exists. Over `--transport rest`
-the name lookup is still system-only, so a tenant cannot name even its own
-tenant there yet; use gRPC, QUIC or the Unix socket. Every verb, `invite-owner`
-included, runs over `--transport mcp` ([cli.md](cli.md) §2).
+refused the same way whether or not that tenant exists. Every verb runs over
+every transport ([cli.md](cli.md)).
 
 ### Giving the tenant its first owner
 
@@ -71,17 +69,12 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 
 The output carries the invitation's token once: hand it to the invited user,
 who becomes the tenant's owner on accepting it, and do not keep the output.
-The address must be one registration accepts: the verb refuses any other
-before it connects, with the validator registration uses, and the server
-applies the same check.
-It is `TenantService.CreateInitialAdminInvitation`: REST
-`POST /api/v1/tenants/{id}/initial-admin-invitation`, QUIC opcode `0x9E`
-sub-opcode `0x05` (tenant barrier category), MCP tool
-`tenant_create_initial_admin_invitation` ([api.md](api.md) §2).
-Call it signed in as your own IAM user (gRPC, REST, QUIC or MCP): the server
-records you as the inviter, so the Unix-socket operator, which has no IAM
-user, is refused with "no user id to record as the inviter". A tenant's own
-administrators cannot call it ([cli.md](cli.md) §2).
+The address must be one that registration accepts: the command refuses any other
+before it connects, and the server applies the same check.
+
+Call it signed in as your own user: the server records you as the inviter. The
+operator on the local Unix socket has no user, so the call is refused there. A
+tenant's own administrators cannot call it ([cli.md](cli.md) §2).
 
 ---
 
@@ -94,20 +87,18 @@ created ──> active ──> suspended
               └──> deleting ──> deleted
 ```
 
-- **Suspend and resume are reversible.** Suspension blocks resource
-  operations; it does not cut the tenant's traffic, which has no network
-  enforcement until tenant VRFs land. Use suspension for anything you might
-  undo — non-payment, an investigation, a maintenance freeze.
+- **Suspend and resume are reversible.** Suspension is a recorded state. It does
+  not cut the tenant's traffic or stop its workloads. Use it for anything you
+  might undo.
 - **`deleting` cannot be cancelled**, and **`deleted` is terminal**. No
-  transition leaves it. A deleted tenant is not restored; a new one is created,
-  with a new keyspace and DEK.
+  transition leaves it. A deleted tenant is not restored; create a new one.
 - **Repeating an operation is safe.** Suspending an already-suspended tenant
   succeeds rather than erroring, so retries and reconciliation loops behave.
 
 ```bash
 platformctl tenant suspend tenant-a
 platformctl tenant resume tenant-a
-platformctl tenant delete tenant-a --force   # no undo
+platformctl tenant delete tenant-a   # no prompt, no undo
 ```
 
 ---
@@ -120,7 +111,7 @@ platformctl tenant quotas set tenant-a --max-vms 20 --max-vcpus 80 --max-memory-
 ```
 
 **Only the flags you pass are changed.** An omitted flag leaves that limit
-alone. This is deliberate: `0` is a real limit meaning "no capacity", so
+alone. `0` is a real limit meaning "no capacity", so
 omitting a flag cannot be treated as setting it to zero. Setting a limit never
 resets what the tenant already uses, and it keeps the disk limit, which the CLI
 cannot set.
@@ -131,15 +122,14 @@ To set a limit to zero — genuinely blocking a resource — pass it explicitly:
 platformctl tenant quotas set tenant-a --max-vms 0
 ```
 
-**Check the units.** `--max-memory-gb` is gigabytes at the CLI, and the stored
-field is in megabytes. Several other flags (`--max-bridges`, `--max-ports`,
-`--max-bandwidth-mbps`, `--max-volumes-gb`, `--max-snapshots`) do not correspond
-to fields in the compute quota structure. Verify a value took effect with
-`quotas get` rather than assuming.
+**Check the units.** `--max-memory-gb` is gigabytes at the CLI, and the API field
+is in megabytes. Verify a value with `quotas get`.
 
-Before provisioning something large, ask whether it fits rather than finding out
-by failure — that is what the quota-check API is for
-(`POST /api/v1/tenants/{id}/quota-check`).
+Before provisioning something large, ask whether it fits:
+
+```bash
+platformctl tenant quotas check tenant-a --resource vcpus --amount 16
+```
 
 ---
 
@@ -157,58 +147,51 @@ platformctl tenant barrier seal tenant-a
 platformctl tenant barrier unseal tenant-a --key-hex <key>
 ```
 
-Two things to get right:
+Two things to know:
 
 **Do not type unseal keys into an interactive shell.** They land in shell
-history and in the process table. Use a mechanism that does not.
+history and in the process table.
 
-**Barriers are not available in every configuration.** A 501 / "barrier not
-supported" is a capability answer, not a fault. Check `barrier status` before
-building a procedure around sealing.
+**The daemon does not configure per-tenant barriers.** All four commands return
+an error until it does: `init` and `unseal` say that the tenant barrier client is
+not configured, `seal` and `status` say that the barrier is not supported. Check
+`barrier status` before building a procedure around sealing.
 
 ---
 
 ## Rotating a tenant's DEK
 
-API-only:
-
-```bash
-curl -s -X POST https://platform.example.com/api/v1/tenants/<id>/dek/rotate
-curl -s        https://platform.example.com/api/v1/tenants/<id>/dek
-```
-
-**Rotation rewraps the key; it does not re-encrypt the tenant's data.** That is
-why rotation is fast and why it does not need a maintenance window.
+The operation exists on the API only, not in the CLI
+([api.md](api.md) §2). The daemon runs with per-tenant DEKs off, so both the
+rotation and the status call answer *"DEK isolation is not enabled"*.
 
 ---
 
 ## Troubleshooting
 
-**Tenant creation fails and names the DEK.**
-The DEK could not be created. Creation rolls back the tenant's IAM record, so
-nothing is left half-built; fix the DEK service and retry.
+**Tenant creation fails.**
+Creation removes what it had already made, so nothing is left half-built. Fix the
+cause the message names and try again.
 
-**An operation returns a conflict on a tenant that looks fine.**
-The tenant is in a state that does not permit it — `deleting` accepts nothing
-but completion, and `deleted` accepts nothing at all.
+**A state change is refused on a tenant that looks fine.**
+The tenant's state does not allow it: from `deleting` the only step is `deleted`,
+and nothing leaves `deleted`.
 
-**Everything is refused with a resource error.**
-Quota exceeded, or a hard resource ceiling. `usage` shows which.
+**A request is refused as over quota.**
+`quotas get` shows the limits. A limit of `0` admits nothing.
 
 **A quota you set had no effect.**
-Check the unit and confirm with `quotas get`. `--max-memory-gb` is gigabytes at
-the CLI and megabytes in the stored field, and several CLI quota flags have no
-corresponding stored field.
+Check the unit and confirm with `quotas get`.
 
-**Everything returns 503.**
-The tenant service is not wired into the daemon.
+**Every call says the service is unavailable.**
+The tenant service is not running in the daemon.
 
 ---
 
 ## One thing to be aware of
 
-**Init, seal and unseal of a per-tenant barrier** are key-custody operations. On
-gRPC, QUIC, MCP and Unix they need `tenant:write`, the same grant as tenant
+**Init, seal and unseal of a per-tenant barrier** are key-custody operations. They
+need `tenant:write`, the same grant as tenant
 create and update, so treat a `tenant:write` holder as a tenancy administrator
 of its own tenant; only the system tenant reaches another tenant's barrier.
 See [api.md](api.md) §7.
@@ -219,5 +202,5 @@ See [api.md](api.md) §7.
 
 - [cli.md](cli.md) — every verb and flag
 - [api.md](api.md) — every capability on every transport, and the gaps
-- [architecture.md](architecture.md) — how the four allocations compose
+- [architecture.md](architecture.md) — how tenancy fits together
 - [`docs/sdn/`](../sdn/) · [`docs/compute/`](../compute/) · [`docs/iam/`](../iam/)

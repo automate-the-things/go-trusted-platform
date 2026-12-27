@@ -14,7 +14,11 @@
 package daemon
 
 import (
+	"errors"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
+	"github.com/spf13/viper"
 )
 
 // SetSnapshotStore installs the snapshot store used by reload to
@@ -65,6 +69,27 @@ func (s *Service) ReloadConfigWithSnapshot(actor string) ([]string, string, erro
 		s.config.Logger.Warnf("config: pre-reload snapshot failed: %v", snapErr)
 	}
 	return sections, snapID, nil
+}
+
+// checkUpdateKeys refuses a section update that platformd would refuse to
+// start with: a key the network, sdn or proxy schema does not have, or a
+// retired key. Only the update's own keys are checked, the way the startup
+// check reads them from the config file. The error names keys, never values.
+func checkUpdateKeys(section string, values map[string]string) error {
+	update := viper.New()
+	for k, v := range values {
+		update.Set(section+"."+k, v)
+	}
+	err := app.CheckPlatformConfigViper(update)
+	if err == nil {
+		return nil
+	}
+	var unknown *tpconfig.ErrUnknownConfigKeys
+	if errors.As(err, &unknown) {
+		return unknown
+	}
+	// The decoder's message quotes the rejected value, which can be a secret.
+	return tpconfig.ErrInvalidSectionValue{Section: section}
 }
 
 // RollbackConfig replays a previously-captured snapshot. Returns the

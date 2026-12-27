@@ -289,11 +289,11 @@ not by the cmdline:
 
 1. The orchestrator stages the control plane's SPKI pin at
    `/config/mac/<mac>/bootstrap-spki-pin` on the bootstrap server
-   (`pkg/bootstrap/virtual_media.go:1329`).
+   (`pkg/bootstrap/virtual_media.go`).
 2. `autoinstall.sh` fetches it from the debug sink into `/tmp/cp-spki-pin`
-   (`pkg/iso/customize.go:3332-3348`).
+   (`pkg/iso/customize.go`).
 3. Post-install copies it to `/mnt/etc/trusted-platform/bootstrap-spki-pin`
-   on the installed disk (`pkg/iso/customize.go:4422-4426`).
+   on the installed disk (`pkg/iso/customize.go`).
 4. A `trust.bootstrap` scope can reference it. No shipped template does:
 
 ```yaml
@@ -305,9 +305,9 @@ trust:
 ```
 
 5. At boot, `pkg/trust.Config.Validate()` reads `pin-file` and resolves it
-   into the in-memory `spki.pin` field (`pkg/trust/config.go:357-367`).
+   into the in-memory `spki.pin` field (`pkg/trust/config.go`).
 
-**`trust:` YAML class summary** (source: `allowedStrategies`, `pkg/trust/config.go:120`):
+**`trust:` YAML class summary** (source: `allowedStrategies`, `pkg/trust/config.go`):
 
 | Class | Allowed strategies | Typical use |
 |-------|--------------------|-------------|
@@ -319,7 +319,7 @@ not a class: they are verified against the platform anchor, which needs no
 configuration — see
 [docs/trust/architecture.md](../trust/architecture.md#21-platform-anchor).
 
-The `trust:` key is read into `pkg/app.App.TrustConfig` (`pkg/app/app.go:506`)
+The `trust:` key is read into `pkg/app.App.TrustConfig` (`pkg/app/app.go`)
 and wired to `pkg/trust.NewResolver()` by `App.BootstrapTrust`. The first-boot
 CA bundle fetch uses that resolver's `trust.bootstrap` scope; there is no
 separate `pkg/bootstrap.ClientConfig` or `bootstrap.Fetch()`.

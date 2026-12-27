@@ -72,7 +72,7 @@ func newTestOverlayService() *testOverlayService {
 		statusResp: &OverlayStatusInfo{
 			Enabled:      true,
 			Mode:         "vxlan",
-			LocalVTEP:    "10.0.0.1",
+			LocalVTEP:    "192.0.2.1",
 			VTEPCount:    3,
 			VNICount:     5,
 			TunnelCount:  8,
@@ -85,7 +85,7 @@ func newTestOverlayService() *testOverlayService {
 		vtepsResp: []*VTEPInfo{
 			{
 				ID:          "vtep-1",
-				IPAddress:   "10.0.0.1",
+				IPAddress:   "192.0.2.1",
 				Hostname:    "host-1",
 				Status:      "active",
 				VNIs:        []uint32{100, 200},
@@ -94,7 +94,7 @@ func newTestOverlayService() *testOverlayService {
 			},
 			{
 				ID:          "vtep-2",
-				IPAddress:   "10.0.0.2",
+				IPAddress:   "192.0.2.2",
 				Hostname:    "host-2",
 				Status:      "active",
 				VNIs:        []uint32{100, 300},
@@ -104,7 +104,7 @@ func newTestOverlayService() *testOverlayService {
 		},
 		vtepResp: &VTEPInfo{
 			ID:          "vtep-1",
-			IPAddress:   "10.0.0.1",
+			IPAddress:   "192.0.2.1",
 			Hostname:    "host-1",
 			Status:      "active",
 			VNIs:        []uint32{100, 200},
@@ -149,8 +149,8 @@ func newTestOverlayService() *testOverlayService {
 		tunnelsResp: []*TunnelInfo{
 			{
 				ID:         "tunnel-1",
-				LocalVTEP:  "10.0.0.1",
-				RemoteVTEP: "10.0.0.2",
+				LocalVTEP:  "192.0.2.1",
+				RemoteVTEP: "192.0.2.2",
 				VNI:        100,
 				Status:     "established",
 				EncapType:  "vxlan",
@@ -161,8 +161,8 @@ func newTestOverlayService() *testOverlayService {
 			},
 			{
 				ID:         "tunnel-2",
-				LocalVTEP:  "10.0.0.1",
-				RemoteVTEP: "10.0.0.3",
+				LocalVTEP:  "192.0.2.1",
+				RemoteVTEP: "192.0.2.3",
 				VNI:        100,
 				Status:     "established",
 				EncapType:  "vxlan",
@@ -176,7 +176,7 @@ func newTestOverlayService() *testOverlayService {
 			{
 				MAC:         "00:11:22:33:44:55",
 				VNI:         100,
-				VTEP:        "10.0.0.2",
+				VTEP:        "192.0.2.2",
 				Type:        "learned",
 				Age:         60,
 				LastSeen:    now,
@@ -185,7 +185,7 @@ func newTestOverlayService() *testOverlayService {
 			{
 				MAC:         "00:11:22:33:44:66",
 				VNI:         100,
-				VTEP:        "10.0.0.3",
+				VTEP:        "192.0.2.3",
 				Type:        "learned",
 				Age:         30,
 				LastSeen:    now,
@@ -393,7 +393,7 @@ func TestOverlayHandleStatus(t *testing.T) {
 		assert.NotNil(t, statusResp.Status)
 		assert.True(t, statusResp.Status.Enabled)
 		assert.Equal(t, "vxlan", statusResp.Status.Mode)
-		assert.Equal(t, "10.0.0.1", statusResp.Status.LocalVTEP)
+		assert.Equal(t, "192.0.2.1", statusResp.Status.LocalVTEP)
 		assert.Equal(t, "healthy", statusResp.Status.HealthStatus)
 	})
 
@@ -578,7 +578,7 @@ func TestOverlayHandleGetVTEP(t *testing.T) {
 
 		assert.NotNil(t, getResp.VTEP)
 		assert.Equal(t, "vtep-1", getResp.VTEP.ID)
-		assert.Equal(t, "10.0.0.1", getResp.VTEP.IPAddress)
+		assert.Equal(t, "192.0.2.1", getResp.VTEP.IPAddress)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -1219,17 +1219,17 @@ func TestOverlayHandleTunnelStats(t *testing.T) {
 
 		resp := handler.HandleRequest(ctx, &quicwire.Request{
 			Opcode:  quicwire.OpOverlayTunnelStats,
-			Payload: encode(t, &OverlayTunnelStatsRequest{RemoteVTEP: "10.0.0.2", VNI: 100}),
+			Payload: encode(t, &OverlayTunnelStatsRequest{RemoteVTEP: "192.0.2.2", VNI: 100}),
 		})
 
 		require.Equal(t, quicwire.StatusOK, resp.Status)
 		var statsResp OverlayTunnelStatsResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &statsResp))
 		require.NotNil(t, statsResp.Tunnel)
-		assert.Equal(t, "10.0.0.2", statsResp.Tunnel.RemoteVTEP)
+		assert.Equal(t, "192.0.2.2", statsResp.Tunnel.RemoteVTEP)
 		assert.Equal(t, int64(1024000), statsResp.Tunnel.TxBytes)
 		assert.Equal(t, int64(512000), statsResp.Tunnel.RxBytes)
-		assert.Equal(t, "10.0.0.2", service.lastRemoteVTEP)
+		assert.Equal(t, "192.0.2.2", service.lastRemoteVTEP)
 		assert.Equal(t, uint32(100), service.lastTunnelVNI)
 	})
 
@@ -1239,7 +1239,7 @@ func TestOverlayHandleTunnelStats(t *testing.T) {
 
 		resp := handler.HandleRequest(ctx, &quicwire.Request{
 			Opcode:  quicwire.OpOverlayTunnelStats,
-			Payload: encode(t, &OverlayTunnelStatsRequest{RemoteVTEP: "10.0.0.2"}),
+			Payload: encode(t, &OverlayTunnelStatsRequest{RemoteVTEP: "192.0.2.2"}),
 		})
 
 		assert.Equal(t, quicwire.StatusUnavailable, resp.Status)
@@ -1289,7 +1289,7 @@ func TestOverlayHandleTunnelStats(t *testing.T) {
 
 			resp := handler.HandleRequest(ctx, &quicwire.Request{
 				Opcode:  quicwire.OpOverlayTunnelStats,
-				Payload: encode(t, &OverlayTunnelStatsRequest{RemoteVTEP: "10.0.0.9"}),
+				Payload: encode(t, &OverlayTunnelStatsRequest{RemoteVTEP: "192.0.2.9"}),
 			})
 
 			assert.Equal(t, tc.status, resp.Status)

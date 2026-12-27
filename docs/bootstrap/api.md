@@ -1,6 +1,6 @@
 # Bootstrap — API
 
-> **Status: NORMATIVE** · Scope: bootstrap, first-boot and pre-unseal barrier routes on every transport · Last verified: 2026-10-19
+> **Status: NORMATIVE** · Scope: bootstrap, first-boot and pre-unseal barrier routes on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -65,7 +65,7 @@ daemon start-up when the trust config sets `install-to-system-trust`
 ⁵ Constructed in production and wired into `tls.Config.GetCertificate`.
 `WebServerV1.ReloadCertificate` calls `Reload`; `serve` registers it as the
 webservice certificate installer, so the renewal sweep rotates the live
-certificate ([`docs/operations/cert-lifecycle.md`](../operations/cert-lifecycle.md)).
+certificate ([`docs/operations/user.md`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)).
 `RolloverManager` also calls `Reload`, but nothing in production constructs it.
 
 ### `GET /v1/ca/bootstrap` and `GET /api/v1/ca/bootstrap`
@@ -78,8 +78,9 @@ the go-xkms trust fetcher's `DefaultBundlePath`, so it is what
 `xkey trust import-platform <host:port>` and anything else built on that
 fetcher requests. It is anchored at the host root because a client making
 first contact has no way to discover this platform's API prefix. Registered by
-`CARouter.RegisterCanonicalRoutes` on the root router (`webserver_v1.go`
-`registerCanonicalRoutes`), alongside the OCI `/v2` surface.
+`CARouter.RegisterCanonicalRoutes` (`pkg/webservice/v1/rest/ca/router.go`) on
+the root router, which `Router.RegisterCanonicalRoutes`
+(`pkg/webservice/v1/router.go`) calls.
 
 `/api/v1/ca/bootstrap` is the platform-prefixed path, registered by
 `CARouter.registerBootstrapRoutes` under `RegisterPublicRoutes`. It is what the
@@ -111,12 +112,10 @@ does that for you.
 
 The web console is served by a catch-all that hydrates the SPA for any path it
 does not recognise. It **declines** `/api/`, `/v1/`, `/v2/` and `/.well-known/`
-(`webserver_v1.go` `apiPathPrefixes`): a path under one of those namespaces
+(`apiPathPrefixes` in `pkg/webservice/webserver_v1.go`): a path under one of those namespaces
 that no route claims returns a JSON `404`, not `200 text/html`. Returning the
 console shell to an API client turns a missing route into a parse error further
-downstream that names neither the route nor the cause — which is how the
-canonical bootstrap path presented before it was served: `trust/fetcher:
-invalid PEM data`.
+downstream that names neither the route nor the cause.
 
 ---
 
@@ -133,7 +132,10 @@ What bootstrap adds on top is the officer ceremony:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Ceremony status, claim-cert, claim-share | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/cli/ceremony.md`](../cli/ceremony.md)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` |
+| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
+
+⁶ `barrier.Manager` has no CSR-signing method; signing is on
+`ServiceRegistry.Ceremony` only.
 
 **`OpTenantBarrierCategory` (`0x9E`) and the `platform_tenant_barrier_*` MCP
 tools are a different capability**: they operate on per-tenant barriers, not on
@@ -188,26 +190,26 @@ They are the only part of bootstrap that crosses a network boundary as an API.
 |---|---|---|---|---|---|
 | Upload a device template (seeder shape) | `POST /api/v1/devices/templates` | `MISSING — docs/13 G7` ⁷ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ via the template service |
 | Create a profile from a template (the seeder's call) | `POST /api/v1/device/templates/{id}/create-profile` (`device:write`), body `{"overrides": …}` → `201` envelope, `payload.id` string (below) | `DeviceService.CreateProfileFromTemplate` | sub-op `0x28` under `0xCF` ⁸ | `profile_create_from_template` ⁸ | ✅ |
-| Create a profile from a template (ungated seeder shape, no longer called by the seeder) | `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
-| Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/devices/config`, **provisioning listener only** (#177) | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
+| Create a profile from a template (`mac`/`hostname` shape; the seeder does not call it) | `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
+| Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/devices/config`, **provisioning listener only** | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
 | Enroll a node's BMC | `POST /api/v1/bmc/{profileID}/enroll` | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) |
 
 ⁷ The seeder's `{"role", "template"}` upload has no equivalent on the other
 transports. Storing a template in the CRUD shape does: `DeviceService.CreateTemplate`
 on gRPC/Unix, QUIC sub-op `0x27` (`DeviceSubTemplateCreate`) under `0xCF`, the MCP tool
-`device_template_create` and embedded (#497) — see
+`device_template_create` and embedded — see
 [`docs/device/api.md`](../device/api.md) §4.
 
 ⁸ `OpDeviceCreateProfile` (`0x38`) creates a profile directly; it is **not** the
 create-from-template path. The MCP `profile_create` tool is likewise the direct
 path. Building a profile from a template in the CRUD shape (`overrides` only, no
 seeder `mac`/`hostname`/`config`) is QUIC sub-op `0x28` (`DeviceSubProfileFromTemplate`) under `0xCF` and the MCP
-tool `profile_create_from_template` (#497).
+tool `profile_create_from_template`.
 
 ⁹ The boot fetch is REST-only by design. Its caller is a machine still booting,
 with no credential, so it is served only by a webservice with
 `surface: provisioning` bound inside the provisioning zone. Every other listener
-answers it with the unknown-route `404` (#177; see *Authorization* below).
+answers it with the unknown-route `404` (see *Authorization* below).
 `DeviceService.FindConfigForDevice` on gRPC, Unix, QUIC, MCP and embedded is a
 different operation: the scope-gated `device:read` operator query, whose REST
 equivalent is `GET /api/v1/device/profiles/find-config`
@@ -238,11 +240,10 @@ and either `ek_cert` (the node's EK, from `bootstrap.yaml` or its BMC) or, when
 the node has none, `ek_first_use: true`: the control plane then pins the first
 EK the node presents ([`docs/provisioning/config-delivery.md`](../provisioning/config-delivery.md)).
 `TemplateService.ToProfileWithConfigOverrides` keeps `config` and
-`ek_first_use` from the overrides, so the stored profile is what the ungated
-route below stored, and the response is the same envelope with a string `id`.
+`ek_first_use` from the overrides, and the response is the envelope below, with a string `id`.
 
-The ungated `POST /api/v1/devices/templates/{id}/create-profile` stays
-registered; the seeder no longer calls it. It takes
+`POST /api/v1/devices/templates/{id}/create-profile` is a second shape of the
+same operation, which the seeder does not call. It takes
 `{"mac", "hostname", "role", "config", "ek_cert"}` where
 `config` is the fully merged device configuration. The control plane stores
 `config` on the profile **verbatim** (it is authoritative — the handler does
@@ -251,20 +252,16 @@ replaced) and delivers it unchanged from `GET /api/v1/devices/config` on the
 provisioning listener. Numbers in `config` round-trip exactly, at any depth: the
 device store decodes with `UseNumber`, so an integer above 2^53 (for example
 `9007199254740993`) or a fraction comes back with its digits unchanged, and
-the YAML delivery emits it as a plain YAML int or float, not a quoted string
-(#125). A
+the YAML delivery emits it as a plain YAML int or float, not a quoted string. A
 `config` that is not a JSON object (an explicit `null` included) is a `400`.
-**`ek_cert` is refused with `400` on this route**: the route carries no caller
-credential today (see *Authorization — pending an upstream capability*
-below), so accepting a
-certificate here would let anyone reaching the port prestage hardware identity
-for a hostname-derived profile id. EK binding stays on the authenticated
-`POST /api/v1/device/profiles/{id}/assign` and on the admin route above, and
+**`ek_cert` is refused with `400` on this route.** EK binding belongs to the
+authenticated
+`POST /api/v1/device/profiles/{id}/assign` and to the admin route above, and
 this route takes no `ek_first_use`. Either route answers `201` with the created profile inside the standard envelope:
 
 ```json
 {"code": 201, "success": true, "payload": {
-  "id": "7416956686233238300", "name": "node-02", "role": "control-plane",
+  "id": "7416956686233238300", "name": "cp-02", "role": "control-plane",
   "match_rules": {"mac_prefix": "00:25:90:00:02:aa"}, "assigned": false}}
 ```
 
@@ -275,93 +272,34 @@ exceeds the precision of a double. The payload fields are the subset of the
 [`docs/device/api.md`](../device/api.md) §4. The seeder reads `payload.id` and
 also accepts a bare `{"id": "<string>"}` body.
 `TestSeederContract_*` in `pkg/bootstrap` drives the real seeder client through
-the real admin handler so the two shapes cannot drift apart again;
+the real admin handler, which holds the two shapes together;
 `TestSeeder_SetsEKFirstUse` and `TestSeeder_NodeWithEK_NoFirstUse` hold the EK
-choice, and `TestSeederContract_CreateProfile_EKCertRefused` holds the ungated
-route's `400` on `ek_cert`.
+choice, and `TestSeederContract_CreateProfile_EKCertRefused` holds the second
+shape's `400` on `ek_cert`.
 
-### Authorization — pending an upstream capability
+### Authorization
 
-The main device router is constructed with the mTLS middleware. The **seeder**
-router registered alongside it is constructed without any middleware, no
-router-wide authentication middleware is applied to `/api/v1` (only CORS, and
-the per-source rate limiter on the root router, #571). The seeder still
-uploads templates there, and creates profiles on the admin-gated device router
-instead, presenting the firstboot admin client certificate.
+| Route | Served on | Caller |
+|---|---|---|
+| `POST /api/v1/device/templates/{id}/create-profile` | The full listener | An admin client certificate with scope `device:write`. The seeder presents the firstboot admin bundle (`SeederParams.ClientCertificate`) |
+| `POST /api/v1/devices/templates` | The full listener | The seeder |
+| `GET /api/v1/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
 
-**The two POST routes are reachable without a credential on every running
-platformd.** The chain is:
+**The config fetch is served only on the isolated provisioning VLAN.** Only a
+webservice with `surface: provisioning` mounts it, and that listener mounts
+nothing else. Startup refuses the listener unless its `bind-host` is an IP
+literal inside the provisioning zone of the node's network plan
+(`webservice.ValidateProvisioningSurface`). Every full and edge listener answers
+the route with the unknown-route `404`. The boundary is the address plus the
+provisioning zone's flows. Binding an address alone is not isolation, because
+Linux accepts a packet for any local address on any interface. The trust
+boundary is in [`docs/device/architecture.md`](../device/architecture.md) §4.2.
 
-1. `pkg/app/app.go` constructs the profile and template services
-   unconditionally, failing fatally if either cannot be built. So the
-   `templateService != nil && profileService != nil` guard at
-   `pkg/webservice/v1/router.go` that gates seeder-router registration is
-   always satisfied in a running daemon — it is not a feature switch, and a
-   test fixture that supplies neither service will not see these routes at
-   all.
-2. The seeder router registers directly on the `/api/v1` subrouter, while the
-   main device router is constructed with `MTLSMiddleware()`.
-3. `pkg/webservice/webserver_v1.go` mounts that `/api/v1` subrouter behind
-   only the per-source rate limiter and the CORS middleware. There is no
-   router-wide authentication seam behind it.
+Allow only the networks that need it to reach the control plane's webservice
+port, during seeding and after it.
 
-Until #177, `GET /api/v1/devices/config` sat on the same subrouter and returned
-any node's full merged configuration as YAML to an unauthenticated caller on
-every listener. It no longer does (below). The write is the more serious
-exposure: `POST /api/v1/devices/templates/{id}/create-profile` derives the
-profile id as `util.NewID(hostname)` and saves over whatever is there, so an
-unauthenticated caller who knows or guesses a hostname can **replace that node's
-profile, including the `config` the control plane delivers to it on first
-boot**.
-
-The routes stay registered for the daemon's entire life, not only during
-seeding, so they are a defect, not a day-zero affordance.
-
-**The seeder authenticates with the firstboot admin bundle
-(`SeederParams.ClientCertificate`) and creates profiles on the admin-gated
-`POST /api/v1/device/templates/{id}/create-profile`** (`device:write`); the
-template upload still goes to the ungated seeder route, and the ungated
-create-profile route stays registered with no seeder call.
-The parent record is issue #121; the two POST routes are #176
-and `GET /api/v1/devices/config` is #177, which cannot take the same treatment:
-its caller is a machine that is still booting and holds no credential, so
-locking it to admin mTLS would break PXE provisioning.
-
-**The config fetch (#177) is served only on the isolated provisioning VLAN.** Only a webservice with
-`surface: provisioning` mounts it, and that listener mounts nothing else.
-Startup refuses the listener unless its `bind-host` is an IP literal inside
-the provisioning zone of the node's network plan
-(`webservice.ValidateProvisioningSurface`). Every full and edge listener
-answers the route with the unknown-route `404`. The route stays
-unauthenticated by design, so the boundary is the address plus the
-provisioning zone's flows: a candidate on that VLAN reaches it, and nothing
-else does. Binding an address alone is not isolation, because Linux accepts a
-packet for any local address on any interface. An EK-bound challenge, so that
-only the machine a profile names can read its config, is the planned
-follow-up ([`docs/provisioning/engineering.md`](../provisioning/engineering.md)).
-The trust boundary is in [`docs/device/architecture.md`](../device/architecture.md)
-§4.2.
-
-The rest of this section concerns the two POST routes.
-
-Admin mTLS on these routes is not implemented yet, and the obvious partial fix
-is not it. `MTLSMiddleware()` already exists
-and is already applied to the main device router constructed alongside the
-seeder router, so wiring it here looks like a one-line change. It is not
-sufficient: that middleware accepts **any** certificate chaining to the platform
-trust roots, so applying it alone would move the exposure from *anyone who can
-reach the port* to *any enrolled device* — a real reduction, and still not the
-required outcome. Authorizing specifically `admin@system` needs an
-identity-from-client-certificate lookup that the SDK does not yet expose,
-tracked upstream as `go-quicbaas#376`.
-
-Until then these routes are unauthenticated, and the compensating control is
-network reachability of the control plane port during the seeding window.
-
-The same question does not arise for `GET /api/v1/ca/bootstrap`, which is
-unauthenticated by an explicit and documented decision, or for `/healthz`,
-`/init` and `/unseal`, which are guarded by barrier state rather than by a
-credential.
+`GET /api/v1/ca/bootstrap` is unauthenticated by design (§2). `/healthz`,
+`/init` and `/unseal` are guarded by barrier state rather than by a credential.
 
 ---
 
@@ -375,7 +313,8 @@ The canonical status-byte table is in
 | `400` | Unparseable `algorithm` on the bootstrap bundle |
 | `404` | `ErrBundleNotFound` |
 | `405` | Wrong method on the pre-unseal mux |
-| `409` | `ErrInitNotPermitted`, `ErrUnsealNotPermitted` |
+| `409` | `ErrInitNotPermitted`, `ErrInitAlreadyIssued`, `ErrInitBarrierConflict`, `ErrUnsealNotPermitted` |
+| `429` | `ErrInitRateLimited` |
 | `500` | `ErrBootstrapBundleFailed` |
 | `503` | `ErrCANotInitialized`; unwired init or unseal backend |
 

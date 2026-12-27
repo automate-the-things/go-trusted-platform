@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -383,7 +384,7 @@ func TestDNSToolExecution(t *testing.T) {
 		args := map[string]interface{}{
 			"name":        "test.example.com",
 			"record_type": "A",
-			"value":       "192.168.1.1",
+			"value":       "198.51.100.1",
 		}
 
 		_, err := registry.ExecuteTool(ctx, "dns_add_record", args)
@@ -1865,7 +1866,7 @@ func TestIAMToolExecution(t *testing.T) {
 			if len(req.Roles) != 1 || req.Roles[0] != "viewer" || len(req.Groups) != 1 || req.Groups[0] != "ops" {
 				t.Errorf("roles/groups = %v/%v, want [viewer]/[ops]", req.Roles, req.Groups)
 			}
-			if req.Context["ip"] != "10.0.0.1" || req.Attributes["dept"] != "eng" {
+			if req.Context["ip"] != "192.0.2.1" || req.Attributes["dept"] != "eng" {
 				t.Errorf("context/attributes = %v/%v, want ip and dept carried", req.Context, req.Attributes)
 			}
 			return map[string]interface{}{"allowed": true}, nil
@@ -1879,7 +1880,7 @@ func TestIAMToolExecution(t *testing.T) {
 			"groups":     []interface{}{"ops"},
 			"resource":   "documents",
 			"action":     "read",
-			"context":    map[string]interface{}{"ip": "10.0.0.1"},
+			"context":    map[string]interface{}{"ip": "192.0.2.1"},
 			"attributes": map[string]interface{}{"dept": "eng"},
 		}
 
@@ -2159,6 +2160,53 @@ func TestIAMTenantToolExecution(t *testing.T) {
 			t.Error("result should not be nil")
 		}
 	})
+
+	t.Run("executeIAMCreateTenant accepts the largest max_users", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		var got *IAMTenantSettings
+		svc.iamCreateTenantFunc = func(ctx context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+			got = req.Settings
+			return map[string]interface{}{"id": req.ID}, nil
+		}
+		registry := NewToolRegistry(svc, log)
+
+		_, err := registry.ExecuteTool(ctx, "iam_create_tenant", map[string]interface{}{
+			"id":       "tenant-123",
+			"settings": map[string]interface{}{"max_users": float64(math.MaxInt32)},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got == nil || got.MaxUsers != math.MaxInt32 {
+			t.Errorf("settings = %+v, want max_users %d", got, math.MaxInt32)
+		}
+	})
+
+	for name, maxUsers := range map[string]interface{}{
+		"one above the range":     float64(math.MaxInt32) + 1,
+		"wraps to a small number": float64(1<<32 + 5),
+		"string above the range":  "4294967301",
+		"below the range":         float64(math.MinInt32) - 1,
+		"negative":                float64(-1),
+	} {
+		t.Run("executeIAMCreateTenant refuses max_users "+name, func(t *testing.T) {
+			svc := newMockServiceProvider()
+			svc.iamCreateTenantFunc = func(ctx context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+				t.Errorf("the tenant was created with settings %+v", req.Settings)
+				return nil, nil
+			}
+			registry := NewToolRegistry(svc, log)
+
+			_, err := registry.ExecuteTool(ctx, "iam_create_tenant", map[string]interface{}{
+				"id":       "tenant-123",
+				"settings": map[string]interface{}{"max_users": maxUsers},
+			})
+			var invalid ErrInvalidArgument
+			if !errors.As(err, &invalid) {
+				t.Errorf("error = %v (%T), want ErrInvalidArgument", err, err)
+			}
+		})
+	}
 
 	t.Run("executeIAMDeleteTenant success", func(t *testing.T) {
 		svc := newMockServiceProvider()
