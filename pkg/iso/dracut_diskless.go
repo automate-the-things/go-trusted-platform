@@ -132,12 +132,11 @@ platformd_release_root() {
 # Usage: platformd_served_root
 platformd_served_root() {
     info "PLATFORMD: The boot server served this image; no local partition is mounted"
-    platformd_network_up ""
-    if platformd_fetch_root; then
+    if platformd_network_until platformd_fetch_root; then
         platformd_release_root
         return 0
     fi
-    warn "PLATFORMD: Diskless root failed; the node has no root to boot"
+    warn "PLATFORMD: No network interface brought the root; the node has no root to boot"
     touch /tmp/platformd-unlock-failed
 }
 
