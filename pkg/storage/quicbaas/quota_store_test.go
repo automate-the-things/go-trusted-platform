@@ -183,10 +183,15 @@ func TestQuotaStore_ConcurrentUpdatesAreAllKept(t *testing.T) {
 	client := newSharedTestClient(t)
 	const writers = 4
 	errs := make(chan error, writers)
+	// No writer writes before every one has read the same absent record.
+	var haveRead sync.WaitGroup
+	haveRead.Add(writers)
 	for range writers {
 		store := newTestQuotaStore(t, client)
+		var first sync.Once
 		go func() {
 			errs <- store.UpdateRecord(ctx, "tenant-race", func(r *quota.Record) error {
+				first.Do(func() { haveRead.Done(); haveRead.Wait() })
 				r.MaxVolumesGB++
 				return nil
 			})
