@@ -2061,6 +2061,11 @@ func (registry *HandlerRegistry) configDeliveryParams() configdelivery.ServicePa
 	if registry.params.ServiceRegistry != nil {
 		if ps := registry.params.ServiceRegistry.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service or the CA the checker stays unset
+			// and diskless configurations are refused.
+			if ds := registry.params.ServiceRegistry.DeviceService(); ds != nil && registry.params.CA != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, registry.params.CA)
+			}
 		}
 		cdParams.EABService = registry.params.ServiceRegistry.EABService()
 	}

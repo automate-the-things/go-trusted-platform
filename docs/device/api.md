@@ -1215,6 +1215,11 @@ only so an operator reading firewall or proxy rules recognises them:
 | GET | `/api/v1/provisioning/sessions/{sessionID}/poll` |
 | POST | `/api/v1/provisioning/sessions/{sessionID}/fulfill` |
 
+A configuration with a `diskless_nbd` object is delivered only to the node's
+recorded IDevID over mutual TLS: any other caller of
+`/api/v1/provisioning/config` gets 403 (`PermissionDenied` on gRPC). It is never
+delivered through a provisioning session.
+
 They are registered **without mTLS**, with the source comment *"These routes
 are UNPROTECTED (no mTLS) since devices at boot have no client cert"* — they
 authenticate at the application layer via EAB and EK binding instead.
