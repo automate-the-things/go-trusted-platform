@@ -430,10 +430,12 @@ Per-route keys, all under `proxy.routes[].auth`:
 Route-level: `id`, `hosts`, `path-prefix`, `pool`, `strip-prefix`,
 `preserve-host`.
 
-The `proxy:` section is decoded **strictly**, by gatewayd (`LoadServeConfig`)
-and by platformd's config check alike: an unknown key fails the load with
-`*config.ErrUnknownConfigKeys` naming its path, for example
-`proxy.routes[N].auth.<key>`. A route's permission is its `required-scopes`.
+gatewayd (`LoadServeConfig`) decodes the `proxy:` section **strictly**: an
+unknown key fails the load with `*config.ErrUnknownConfigKeys` naming its path,
+for example `proxy.routes[N].auth.<key>`. A route's permission is its
+`required-scopes`. platformd takes no `proxy:` section: its configuration file
+is refused at start when it names one, and its pools and routes are written
+through the API only.
 
 Per-pool keys: `id`, `backends[].url`, `backends[].weight`, `balancer`,
 `tls.trust-class`, `tls.mtls-client-cert`, `max-idle-conns-per-host`,
