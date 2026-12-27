@@ -179,9 +179,11 @@ The hub's zone enforcement is installed before the plane is built:
   and, when the peer's enrolment
   names zones, ⊆ those; the `wireguard` process enforces them through the
   compiled zone matrix, the same object the OVS flows and the trusted proxy use.
-- **Idempotent revoke**; concurrent renew/revoke resolve to revoked. Every multi-step lease operation for one (tenant, device) — admit's find/replace/allocate/install/put, renew's get/verify/put, revoke and the expiry sweep — runs under a per-device lock (`keyLock`), so concurrent admissions cannot both see "no lease" and orphan a peer. Lock order is `enrolGate` before a device lock, never the reverse. Revocation and orphan address reclaim are serialized by the enrolment gate: every revoke path (renew, revoke, the expiry sweep, admit's replacement, the enrolment sweep) holds `enrolGate`, and reclaim holds it for writing across its lease and allocation snapshots and its releases, so reclaim never sees an address between its lease's deletion and its release, and never releases an address another gateway took from the shared pool after a revocation freed it.
+- **A lease is revoked once**: a second `Revoke` is `ErrLeaseNotFound` and changes nothing; concurrent renew/revoke resolve to revoked. Every multi-step lease operation for one (tenant, device) — admit's find/replace/allocate/install/put, renew's get/verify/put, revoke and the expiry sweep — runs under a per-device lock (`keyLock`), so concurrent admissions cannot both see "no lease" and orphan a peer. Lock order is `enrolGate` before a device lock, never the reverse. Revocation and orphan address reclaim are serialized by the enrolment gate: every revoke path (renew, revoke, the expiry sweep, admit's replacement, the enrolment sweep) holds `enrolGate`, and reclaim holds it for writing across its lease and allocation snapshots and its releases, so reclaim never sees an address between its lease's deletion and its release, and never releases an address another gateway took from the shared pool after a revocation freed it.
 - **Ordering**: the address is allocated before the peer is installed and
-  released after the peer is removed; a failed install releases the address.
+  released after the peer is removed. A failed install removes what the plane may
+  hold and releases the address; when that removal fails too, the address stays
+  held until a later sweep has removed the peer.
 - **FIPS**: `DataPlaneWireGuard` and `wireguardPlane` live in `//go:build !fips`
   files; the `fips` build has no WireGuard symbol at all.
 
@@ -196,7 +198,7 @@ answers with (`refusalRules` in `wire.go`).
 | `ErrPeerNotEnrolled{TenantID, DeviceID}` | the identity passed but the control plane has not enrolled the device | 403 |
 | `ErrZoneNotAllowed{Zone}` | a requested zone is outside `allow-to` or the enrolment | 403 |
 | `ErrNonceUnknown` | the nonce was not issued, was used or has expired | 401 |
-| `ErrAttestationFailed{DeviceID, Reason}` | the verdict is not passed or not cryptographic, or the verifier returned an error | 403 |
+| `ErrAttestationFailed{DeviceID, Reason, Cause}` | the verdict is not passed or not cryptographic, or the verifier returned an error | 403 |
 | `ErrPostureViolation{Violations}` | the posture policy names a violation | 403, violations listed by rule name only |
 | `ErrPostureUnavailable{TenantID, Name, Cause}` | the posture policy is missing, does not compile or cannot be evaluated | 503: a refusal, not a bypass |
 | `ErrPersonFactorRequired` | no factor presented and the policy requires one | 401 |
@@ -227,7 +229,10 @@ On the admission listener each of these reaches the client as a `RefusalClass`
 the `calleradmission` reason for `ErrPeerRefused`, otherwise the error's
 kebab-case name (`posture-violation`, `pool-exhausted`, `peer-conflict`, …).
 `ErrDataPlaneNotStarted` shares `data-plane-unavailable` and `ErrPeerKeyInvalid`
-shares `invalid-request`. The client turns the class back into `RefusedError`
+shares `invalid-request`. A plane that refuses a peer during an admission is
+wrapped in `ErrDataPlaneUnavailable`, which `RefusalOf` matches first, so the
+client then sees `data-plane-unavailable` (503) and not the 400 or 409 of
+`ErrPeerKeyInvalid` or `ErrPeerConflict`. The client turns the class back into `RefusedError`
 and its exit code.
 
 ## 4. Posture
@@ -270,8 +275,8 @@ the hub plane from `wireguard.*`; nothing builds a plane from `masque.*` (§1).
 | `masque.routes` | prefixes | required when `masque` is offered | Advertised to an admitted client as RFC 9484 §4.6 address ranges. At least one is required — a client may send only to an advertised range, so a session with no route can carry nothing |
 | `pool` | IPAM pool name | required | `Allocator.GetPoolByName` |
 | `lease-ttl` | duration | `8h` | [5m, 24h] |
-| `renew-window` | duration | `30m` | < `lease-ttl` |
-| `require-person-factor` | `{on-admit, on-renew}` | `{true, false}` | |
+| `renew-window` | duration | `30m` | > 0 and < `lease-ttl` |
+| `require-person-factor` | `{on-admit, on-renew}` | `{true, false}` | A section that sets neither, or both to `false`, gets `on-admit: true` |
 | `posture-policy` | name | `vpn_posture` | tenant override via API |
 | `allow-to` | zone names | required | The zones an admitted client may be given |
 | `nonce-ttl` | duration | `2m` | how long an issued challenge may be answered; single-use. > 0 and ≤ `lease-ttl` |
@@ -283,6 +288,13 @@ is an `*ErrInvalidConfig` naming the key:
 
 | `Field` | Cause |
 |---|---|
+| `listener.port` | outside 1-65535 |
+| `data-planes` | a kind this build does not offer, or a kind listed twice |
+| `pool` | missing |
+| `lease-ttl` | outside [5m, 24h] |
+| `renew-window` | negative, or not shorter than `lease-ttl` |
+| `nonce-ttl` | negative, or longer than `lease-ttl` |
+| `allow-to` | empty, or holds an empty zone name |
 | `wireguard.listen-port` | set while `wireguard` is not offered (every `fips` build), or outside 1-65535 |
 | `wireguard.key-ref` | set while `wireguard` is not offered (every `fips` build) |
 | `wireguard.address` | set while `wireguard` is not offered (every `fips` build) |
@@ -400,6 +412,7 @@ before the `vpn.revoke` with reason `expired`.
 The planes add `vpn.wireguard.peer.{install,remove}`,
 `vpn.masque.{start,stop}`, `vpn.masque.peer.{install,remove}`,
 `vpn.masque.session.{open,close,refused,assign,routes,write}`,
+`vpn.masque.conn.close`,
 `vpn.masque.serve`, `vpn.masque.device.write` and `vpn.masque.packet.dropped`,
 and `vpn.wireguard.peer.reconcile.remove`. The plane host adds
 `vpn.plane.peer.expire` and `vpn.plane.peer.expire.failed`. Messages of the
