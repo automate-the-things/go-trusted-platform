@@ -302,7 +302,8 @@ container shares the ISO over SMB and serves per-node files over HTTP on port
 | 7 | Teardown | Checks that the control plane is healthy, then removes the container |
 
 Teardown is skipped when the control-plane health check fails, so the
-container stays available. A node with `boot_node: true` also keeps it.
+container stays available. With `boot_node: true` under `deployer` the
+container also stays, and keeps serving boot files.
 
 Phases 3 and 5 boot a node through virtual media like this:
 
@@ -329,6 +330,8 @@ Operator machine              Deployment container         Target node / BMC
       │                               │          first boot: provision
       │                               │          the TPM, seal the keys,
       │                               │          start platformd
+      │                               │ registration.json          │
+      │                               │◀───────────────────────────│
       │ poll https://<node>/api/v1/status until it answers         │
       │───────────────────────────────────────────────────────────▶│
 ```
@@ -337,6 +340,10 @@ The per-MAC files are `/config/mac/<mac>/installer.yaml` and
 `/config/mac/<mac>/hostname`. Gateway and compute nodes also get
 `ca-bundle.pem` and `bootstrap-spki-pin`. The install log goes to
 `/installs/mac/<mac>/install.log`.
+
+The node also uploads `/installs/<hostname>/registration.json`. When the file
+gives an address, the poll goes to that address. The file is not proof of
+health: only an HTTPS 200 from the node is.
 
 The phase names are constants in `pkg/bootstrap/orchestrator.go`. See also
 [`../bootstrap/architecture.md`](../bootstrap/architecture.md).
@@ -429,7 +436,7 @@ The two flows are independent code paths.
 |---------|------|-----|
 | Orchestrator phases | `pkg/bootstrap/orchestrator.go` | `docs/bootstrap/architecture.md` (Data flow) |
 | Template merge | `pkg/config.DeepMergeYAMLFiles` | `docs/device-templates.md` |
-| Per-MAC publishing | `pkg/bootstrap/virtual_media.go::stagePerMACConfig` | `docs/bootstrap/architecture.md` (Phase 3 · Control plane) |
+| Per-MAC publishing | `pkg/bootstrap/virtual_media.go::stagePerMACConfig` | `docs/bootstrap/architecture.md` (Data flow) |
 | HTTP config server | `pkg/ipxe/http_server.go` | `docs/ipxe/architecture.md` |
 | ISO build (baked mode) | `pkg/iso/customize.go`, `pkg/cli/commands/iso/create.go` | `docs/installer/iso-building.md` |
 | autoinstall priority chain | `pkg/iso/customize.go` (embedded shell) | `docs/installer/autoinstall.md` |
