@@ -18,6 +18,11 @@
 | `datastore.go`, `dao/`, `entities/` | Persistence — DAO/entity, not raw KV |
 | `corefile.go`, `plugin.go`, `parser.go` | CoreDNS integration |
 | `axfr.go` | Zone transfer |
+| `dns64.go` | DNS64 configuration and RFC 7050 discovery ([DNS64](#6a-dns64)) |
+| `owner.go` | Owner-name resolution and matching |
+| `resolve.go` | The API's resolve operation |
+| `record_kinds.go`, `record_validate.go` | Record type handling and record checks for the API |
+| `errors.go` | Typed errors that wrap the package's sentinels |
 | `zonesubdomains.go`, `tld.go`, `macros.go` | Zone naming and expansion |
 | `attestation/` | Attestation-aware DNS records |
 | `mocks/` | Test doubles |
@@ -46,7 +51,7 @@ func NewDatastore(storage quicbaas.Storage, logger *logging.Logger) *Datastore
 `NewService` takes a `*Params` struct rather than functional options — the one
 place in this feature that diverges from the portfolio option pattern.
 
-### DNSSEC key stores — four constructors, three backends
+### DNSSEC service and key stores — three backends
 
 ```go
 NewDNSSECServiceWithKeyStore(config *DNSSECConfig, logger *logging.Logger, keyStore DNSSECKeyStore) (*DNSSECService, error)
@@ -89,13 +94,13 @@ deletes it; a failed delete is reported as `CleanupError`.
 
 ### 3.2 Domain ownership verification is not implemented
 
-`pkg/dns/service.go:493`:
+A comment in `Service.Register` (`pkg/dns/service.go`):
 
 > *"DEFERRED: Domain ownership verification not yet implemented. Blocked by: IAM
 > domain ownership model."*
 
 Zone registration currently checks only that the zone does not already exist
-(`ErrZoneAlreadyExists`, `service.go:496`). Nothing verifies that the requester is entitled to the
+(`ErrZoneAlreadyExists`). Nothing verifies that the requester is entitled to the
 name. Combined with `allow-registration`, `allow-internal-registration` and
 `allow-external-registration` in the configuration, this means **enabling
 external registration on an authoritative server lets a caller claim any zone
@@ -125,8 +130,13 @@ is unset): a deployment names its own zones.
 
 Read §3.2 before setting `allow-external-registration`.
 
-**Resolution:** `forwarders`, `default-port`, `port`, `default-ttl`, `internal`,
-`fallback`, `any`, `public`.
+**Servers:** `internal` and `public`, each with `port`, `forwarders` and `zone`.
+
+**Records and lookups:** `default-ttl` (3600 when unset), `resolver`,
+`zone-subdomains`.
+
+**Zone transfer (`transfer:`)**: `enabled`, `tsig-keys` (each `name`,
+`algorithm`, `secret`). See [Zone transfer (AXFR)](#zone-transfer-axfr).
 
 **Addressing:** `private-ipv4`, `private-ipv6`, `public-ipv4`, `public-ipv6`.
 
@@ -154,12 +164,15 @@ consequence.
 !fips`: NSEC3 signing cannot be exercised in a FIPS build, so the test is
 excluded there rather than weakened to run in both.
 
-**DANE (`dane:`)**: `default-usage`, `default-selector`,
-`default-matching-type`, `publish-dane-ee`.
+**DANE (`dane:`)**: `enabled`, `auto-generate`, `default-port`, `ttl`,
+`default-usage`, `default-selector`, `default-matching-type`,
+`publish-dane-ee`, `key-reuse`, `rollover-ttl`. See
+[DANE and TLSA records](#dane-and-tlsa-records).
 
-**Attestation (`attestation:`)**: `default-pcr-policy`, `pcr-policies`, `pcrs`,
-`expected`, `index`. DNS records can carry attestation policy — see
-`pkg/dns/attestation/`.
+**Attestation (`attestation:`)**: `enabled`, `required`, `max-age`,
+`default-pcr-policy`, `fallback`, `pcr-policies` (each `description` and
+`pcrs`, a list of `index`, `description`, `any`, `expected`). These keys have
+no effect today; see [Attestation-gated updates](#attestation-gated-updates).
 
 ### Configuration errors
 
@@ -167,10 +180,12 @@ excluded there rather than weakened to run in both.
 `ErrZoneSubdomainsNoInternalServer`, `ErrZoneSubdomainsNoNetworkZones`,
 `ErrInvalidDNS64Prefix`, `ErrInvalidDNS64Server`, `ErrDNS64ServerNotConfigured`.
 
-The last two are the ones that surprise people: zone subdomain expansion needs
-both an internal server and declared network zones. Configure subdomain
-expansion without either and it is refused at load rather than producing zones
-that resolve to nothing.
+The two `ErrZoneSubdomains...` errors are the ones that surprise people:
+`zone-subdomains` needs both an internal server and declared network zones.
+Without network zones the DNS plugin fails to start with
+`ErrZoneSubdomainsNoNetworkZones`. Without an internal server the plugin skips
+the expansion and reports no error: only a direct call of
+`InitNetworkZoneSubdomains` returns `ErrZoneSubdomainsNoInternalServer`.
 
 ## 5. Invariants
 
@@ -320,6 +335,7 @@ worked around locally.
 running both, that is the gateway's `nat64.prefix`; nothing enforces the
 agreement across the two daemons yet, and a mismatch synthesises addresses
 that route to no translator.
+
 ## 6. Persistence
 
 `Datastore` wraps the stack's storage through `NewDatastore(storage
@@ -332,11 +348,11 @@ matters.
 | Layer | Location | Covers |
 |---|---|---|
 | Unit | `pkg/dns/*_test.go` | Record construction, parser, config validation, Corefile generation |
-| Integration | `test/integration/dns/` | Resolution, zone transfer, DNSSEC signing against a running service |
+| Integration | `test/integration/dns/` (`make integration-test-dns`) | Zones, records, resolution and TLSA records on every transport, against a running service |
 
 `pkg/dns/mocks/` and `NewMockKeyStore()` are the fixtures. `TEST_EXCLUDE`
-drops `pkg/dns` from package discovery, but `TEST_UNIT_PKGS` adds it back
-(`Makefile:2992`), so `make test` runs its unit tests.
+drops `pkg/dns` from package discovery, but `TEST_UNIT_PKGS` in the `Makefile`
+adds it back, so `make test` runs its unit tests.
 
 **Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
 so the CLI parity requirement in
@@ -1810,7 +1826,8 @@ dnssec:
 A zone uses one algorithm for both keys. It is taken from the first of: the
 zone's own KSK key config, its ZSK key config, the global `ksk.key`, the
 global `zsk.key`, then `default-key` (`getAlgorithmForZone`,
-`pkg/dns/dnssec.go`). Setting `ksk.key` to P-384, as below, makes **both**
+`pkg/dns/dnssec.go`). It is used when the keys are generated: a zone that
+already has keys keeps their algorithm when the configuration changes. Setting `ksk.key` to P-384, as below, makes **both**
 keys ECDSAP384SHA384:
 
 ```yaml
@@ -1857,7 +1874,7 @@ See [REST reference](api.md#rest-reference).
 | Chain of trust broken | DS record at the parent missing or wrong | Submit the current DS to the parent |
 | Signatures expired | Zone not re-signed within `signature-expiry` (default 30d) | Save the zone or `POST .../sign` |
 | A validating resolver answers SERVFAIL | A DS exists at the parent and the answers carry no signatures | Remove the DS at the parent (see [Signatures in answers](#signatures-in-answers)) |
-| `KSK validation failed (stale keys from previous install? ...)` | Keys left from an earlier install | Clean the data directory and retry |
+| `KSK validation failed` or `ZSK validation failed` `(stale keys from previous install? ...)` | Keys left from an earlier install | Clean the data directory and retry |
 
 #### Verification Commands
 
