@@ -324,7 +324,7 @@ never a device update.
 `disable` blocks the device's switch port and records it `suspended`. `enable`
 re-admits the port to the quarantine zone, records the device `quarantined` and
 asks the attestation collector to quote it now; only a passing verdict restores
-its previous state. Neither verb asks for confirmation.
+its network placement and records it `attested`. Neither verb asks for confirmation.
 
 ```bash
 platformctl device disable 4398046511105 --reason "decommissioning rack 3"
