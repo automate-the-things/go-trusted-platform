@@ -35,8 +35,10 @@ type eabServer struct {
 	gotList *platformv1.ListEABCredentialsRequest
 	gotGet  *platformv1.GetEABCredentialRequest
 	gotKey  *platformv1.GetEABCredentialByKeyIDRequest
+	gotURL  *platformv1.GetEABEnrollmentURLRequest
 	list    *platformv1.ListEABCredentialsResponse
 	get     *platformv1.GetEABCredentialResponse
+	url     *platformv1.GetEABEnrollmentURLResponse
 	err     error
 }
 
@@ -53,6 +55,11 @@ func (s *eabServer) GetCredential(_ context.Context, req *platformv1.GetEABCrede
 func (s *eabServer) GetCredentialByKeyID(_ context.Context, req *platformv1.GetEABCredentialByKeyIDRequest) (*platformv1.GetEABCredentialResponse, error) {
 	s.gotKey = req
 	return s.get, s.err
+}
+
+func (s *eabServer) GetEnrollmentURL(_ context.Context, req *platformv1.GetEABEnrollmentURLRequest) (*platformv1.GetEABEnrollmentURLResponse, error) {
+	s.gotURL = req
+	return s.url, s.err
 }
 
 // eabBindingOver returns an EABBinding whose client reaches server through
@@ -168,6 +175,42 @@ func TestEABBinding_GetCredentialByKeyIDNeedsAKeyID(t *testing.T) {
 	}
 	if server.gotKey != nil {
 		t.Fatalf("an empty key ID reached the server: %v", server.gotKey)
+	}
+}
+
+func TestEABBinding_GetEnrollmentURLReturnsTheURL(t *testing.T) {
+	server := &eabServer{url: &platformv1.GetEABEnrollmentURLResponse{
+		Url: "https://acme.example/enroll?kid=kid-4",
+	}}
+	binding := eabBindingOver(t, server)
+
+	url, err := binding.GetEnrollmentURL(4, "/enroll")
+	if err != nil {
+		t.Fatalf("GetEnrollmentURL: %v", err)
+	}
+	if server.gotURL.GetCredentialId() != 4 || server.gotURL.GetPath() != "/enroll" {
+		t.Fatalf("request = %v, want credential 4 path /enroll", server.gotURL)
+	}
+	if url != "https://acme.example/enroll?kid=kid-4" {
+		t.Fatalf("url = %q, want the server's URL", url)
+	}
+}
+
+func TestEABBinding_GetEnrollmentURLRefusesAnEmptyAnswer(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{url: &platformv1.GetEABEnrollmentURLResponse{}})
+
+	_, err := binding.GetEnrollmentURL(4, "")
+	var none *NoEnrollmentURLError
+	if !errors.As(err, &none) || none.ID != 4 {
+		t.Fatalf("err = %v, want NoEnrollmentURLError{4}", err)
+	}
+}
+
+func TestEABBinding_GetEnrollmentURLReturnsTheRefusal(t *testing.T) {
+	binding := eabBindingOver(t, &eabServer{err: errors.New("not found")})
+
+	if _, err := binding.GetEnrollmentURL(4, ""); err == nil {
+		t.Fatal("GetEnrollmentURL = nil error, want the server's refusal")
 	}
 }
 
