@@ -730,7 +730,8 @@ func writePolicyFile(t *testing.T) string {
 }
 
 // TestRunCommands964_Success runs every command against a healthy service in
-// every output format, and again with empty lists and rejected operations.
+// every output format, and again with rejected operations: a refused one prints
+// the refusal and returns an error.
 func TestRunCommands964_Success(t *testing.T) {
 	policyFile := writePolicyFile(t)
 	servers := map[string]*fakeIAMServer{
@@ -745,8 +746,18 @@ func TestRunCommands964_Success(t *testing.T) {
 			for _, tc := range iamRunCases(policyFile) {
 				t.Run(srvName+"/"+string(format)+"/"+tc.name, func(t *testing.T) {
 					out, err := captureStdout(t, func() error { return tc.run(flags(format)) })
-					require.NoError(t, err)
-					assertIAMOutput(t, format, out, tc.wantFor(srvName))
+					want := tc.wantFor(srvName)
+					if want.fields["success"] == "false" {
+						var wrapped *WrappedError
+						require.ErrorAs(t, err, &wrapped)
+						require.Equal(t, tc.failMsg, wrapped.Msg)
+						var reason *MessageError
+						require.ErrorAs(t, err, &reason)
+						require.Equal(t, "done", reason.Msg)
+					} else {
+						require.NoError(t, err)
+					}
+					assertIAMOutput(t, format, out, want)
 				})
 			}
 		}

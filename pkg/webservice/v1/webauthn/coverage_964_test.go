@@ -3,6 +3,7 @@ package webauthn
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -48,6 +50,7 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 	deleteErr := errors.New("registration delete failed")
 	issueErr := errors.New("token signer unavailable")
 	invitationErr := service.ErrInvitationNotFound{Token: "inv-964"}
+	inProgressErr := service.ErrInvitationRedemptionInProgress{Email: "invited@example.com"}
 
 	tests := []struct {
 		name            string
@@ -88,6 +91,17 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			},
 			verify: func(t *testing.T, h *harness) {
 				h.regs.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything, mock.Anything)
+			},
+		},
+		{
+			name:            "a redemption already in progress is a 409",
+			invitationToken: "inv-964",
+			arrange: func(h *harness, w *httptest.ResponseRecorder, req *http.Request, _ uint64, userID uint64) {
+				h.users.On("Get", mock.Anything, userID).Return(nil, datastore.ErrRecordNotFound)
+				h.tenants.On("RegisterInvitedUser", mock.Anything, mock.Anything, "inv-964").Return(nil, inProgressErr)
+				h.writer.On("Write", w, req, http.StatusConflict, mock.MatchedBy(func(resp restwire.WebServiceResponse) bool {
+					return resp.Code == http.StatusConflict && resp.Error == inProgressErr.Error() && !resp.Success
+				})).Return()
 			},
 		},
 		{
@@ -152,6 +166,57 @@ func TestFinishRegistration_AfterAttestation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRegistrationStatus_UserStoreError: a store that cannot be read is a
+// 500, never the answer "not_registered".
+func TestRegistrationStatus_UserStoreError(t *testing.T) {
+	h := newHarness(t)
+	storeErr := errors.New("user store unavailable")
+	req := httptest.NewRequest(http.MethodGet, "/registration/status", nil)
+	req.Header.Set("X-User-Id", "99")
+	w := httptest.NewRecorder()
+	h.users.On("Get", mock.Anything, uint64(99)).Return(nil, storeErr)
+	h.writer.On("Error500", w, req, storeErr).Return()
+	h.handler.RegistrationStatus(w, req)
+	h.users.AssertExpectations(t)
+	h.writer.AssertExpectations(t)
+}
+
+// TestBeginRegistration_UserStoreError: a user store failure is a server
+// error, not a bad request, and no ceremony starts.
+func TestBeginRegistration_UserStoreError(t *testing.T) {
+	h := newHarness(t)
+	storeErr := errors.New("user store unavailable")
+	email := "store-error@example.com"
+	body, err := json.Marshal(map[string]string{"email": email})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/registration/begin", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	h.users.On("Get", mock.Anything, util.NewID([]byte(email))).Return(nil, storeErr)
+	h.writer.On("Error500", w, req, storeErr).Return()
+	h.handler.BeginRegistration(w, req)
+	h.users.AssertExpectations(t)
+	h.writer.AssertExpectations(t)
+	h.sdk.AssertNotCalled(t, "BeginRegistration", mock.Anything, mock.Anything)
+}
+
+// TestFinishRegistration_RegistrationStoreError: only an absent pending
+// record is a 404; a store that cannot be read is a 500.
+func TestFinishRegistration_RegistrationStoreError(t *testing.T) {
+	h := newHarness(t)
+	storeErr := errors.New("registration store unavailable")
+	handle := []byte("sdk-handle-store-error")
+	req := httptest.NewRequest(http.MethodPost, "/registration/finish", nil)
+	req.Header.Set("X-User-Id", base64.RawURLEncoding.EncodeToString(handle))
+	req.Header.Set("X-Session-Id", "sess")
+	w := httptest.NewRecorder()
+	h.regs.On("Get", mock.Anything, mock.Anything, util.NewID(handle)).Return(nil, storeErr)
+	h.writer.On("Error500", w, req, storeErr).Return()
+	h.handler.FinishRegistration(w, req)
+	h.regs.AssertExpectations(t)
+	h.writer.AssertExpectations(t)
+	h.sdk.AssertNotCalled(t, "FinishRegistration", mock.Anything, mock.Anything)
 }
 
 // TestRegistrationStatus_OutOfRangeHeader_BadRequest: a numeric header

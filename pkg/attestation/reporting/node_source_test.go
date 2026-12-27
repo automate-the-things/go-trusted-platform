@@ -96,6 +96,7 @@ func newTestPKI(t *testing.T, serverName string) *testPKI {
 // envelope.
 type fakeNode struct {
 	srv          *httptest.Server
+	accepted     atomic.Int32
 	hits         atomic.Int32
 	clockHits    atomic.Int32
 	lastBody     []byte
@@ -146,6 +147,7 @@ func newFakeNode(t *testing.T, pki *testPKI) *fakeNode {
 		n.respond(w, xkms.PeerQualifyingData(nonce, binding), req)
 	})
 	n.srv = httptest.NewUnstartedServer(handler)
+	n.srv.Listener = &countingListener{Listener: n.srv.Listener, accepted: &n.accepted}
 	n.srv.TLS = &tls.Config{
 		Certificates: []tls.Certificate{pki.server},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
@@ -155,6 +157,33 @@ func newFakeNode(t *testing.T, pki *testPKI) *fakeNode {
 	n.srv.StartTLS()
 	t.Cleanup(n.srv.Close)
 	return n
+}
+
+// countingListener counts the TCP connections it accepts, before any TLS.
+type countingListener struct {
+	net.Listener
+	accepted *atomic.Int32
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepted.Add(1)
+	}
+	return conn, err
+}
+
+// requireNeverDialled asserts that no TCP connection reached the node. A
+// connection waits in the accept queue, so the count alone could be read too
+// early: the test dials once itself, and connections are accepted in order.
+func (n *fakeNode) requireNeverDialled(t *testing.T) {
+	t.Helper()
+	before := n.accepted.Load()
+	conn, err := net.Dial("tcp", n.address())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.Eventually(t, func() bool { return n.accepted.Load() > before }, 5*time.Second, time.Millisecond)
+	require.Equal(t, int32(1), n.accepted.Load(), "the node was dialled before the refusal")
 }
 
 func (n *fakeNode) address() string {
@@ -488,8 +517,6 @@ func TestNodeQuoteSource_DialerErrorsAndInsecureConfigsAreRefused(t *testing.T) 
 // is given TLS 1.3, so a node that speaks only TLS 1.2 is refused.
 func TestNodeQuoteSource_BelowTLS13IsRefused(t *testing.T) {
 	pki := newTestPKI(t, "node-01.example.internal")
-	node := newFakeNode(t, pki)
-	ep := Endpoint{Address: node.address(), ServerName: "node-01.example.internal"}
 
 	cases := map[string]*tls.Config{
 		"floor 1.2":   {Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool, MinVersion: tls.VersionTLS12},
@@ -497,6 +524,8 @@ func TestNodeQuoteSource_BelowTLS13IsRefused(t *testing.T) {
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
+			node := newFakeNode(t, pki)
+			ep := Endpoint{Address: node.address(), ServerName: "node-01.example.internal"}
 			src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
 				Addresses: &fixedResolver{eps: []Endpoint{ep}},
 				TLS:       func(context.Context, Endpoint) (*tls.Config, error) { return cfg, nil },
@@ -506,10 +535,25 @@ func TestNodeQuoteSource_BelowTLS13IsRefused(t *testing.T) {
 			var weak ErrWeakTLSDialer
 			require.ErrorAs(t, err, &weak)
 			assert.Equal(t, ep.Address, weak.Endpoint)
-			assert.Equal(t, int32(0), node.hits.Load())
+			node.requireNeverDialled(t)
 		})
 	}
 	assert.Contains(t, ErrWeakTLSDialer{Endpoint: "x"}.Error(), "below 1.3")
+
+	t.Run("no floor against a TLS 1.3 node", func(t *testing.T) {
+		node := newFakeNode(t, pki)
+		src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
+			Addresses: &fixedResolver{eps: []Endpoint{{Address: node.address(), ServerName: "node-01.example.internal"}}},
+			TLS: func(context.Context, Endpoint) (*tls.Config, error) {
+				return &tls.Config{Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool}, nil
+			},
+		})
+		require.NoError(t, err)
+		_, err = src.Collect(context.Background(), "42", []byte("n"))
+		require.NoError(t, err)
+		assert.Equal(t, int32(1), node.hits.Load())
+		assert.Equal(t, int32(1), node.accepted.Load())
+	})
 
 	t.Run("no floor against a TLS 1.2 node", func(t *testing.T) {
 		var hits atomic.Int32
@@ -538,6 +582,27 @@ func TestNodeQuoteSource_BelowTLS13IsRefused(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, int32(0), hits.Load())
 	})
+}
+
+// A dialer that asks for more than TLS 1.3 keeps its floor: against a node
+// that stops at TLS 1.3 the handshake fails instead of being lowered to it.
+func TestNodeQuoteSource_StricterFloorIsKept(t *testing.T) {
+	pki := newTestPKI(t, "node-01.example.internal")
+	node := newFakeNode(t, pki)
+	src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
+		Addresses: &fixedResolver{eps: []Endpoint{{Address: node.address(), ServerName: "node-01.example.internal"}}},
+		TLS: func(context.Context, Endpoint) (*tls.Config, error) {
+			return &tls.Config{
+				Certificates: []tls.Certificate{pki.client},
+				RootCAs:      pki.pool,
+				MinVersion:   tls.VersionTLS13 + 1,
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+	_, err = src.Collect(context.Background(), "42", []byte("n"))
+	require.Error(t, err)
+	assert.Equal(t, int32(0), node.hits.Load())
 }
 
 // A quote relayed from another session must not verify, so every

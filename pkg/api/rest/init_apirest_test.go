@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,12 +77,52 @@ func TestInitAPIRest_UnsealMethodNotAllowed(t *testing.T) {
 	h := NewInitHandlers(InitHandlersConfig{State: newFakeStateProvider(PlatformStateSealed), Unseal: svc})
 	rec := httptest.NewRecorder()
 
-	h.Unseal(rec, httptest.NewRequest(http.MethodGet, "/unseal", nil))
+	mux := http.NewServeMux()
+	h.Register(mux)
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/unseal", nil))
 
 	assert.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.Equal(t, "method not allowed", initErrorMessage(t, rec))
 	assert.Zero(t, svc.called.Load(), "a refused method never reaches the unseal service")
+}
+
+// The method list of the route table, which the route golden records, is what
+// decides the methods a route accepts: changing the list changes the server.
+func TestInitRoute_MethodListControlsDispatch(t *testing.T) {
+	t.Parallel()
+	methods := []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace,
+	}
+	routes := append([]initRoute{
+		{path: "/init", methods: []string{http.MethodPut}, handler: (*InitHandlers).Init},
+		{path: "/unseal", methods: nil, handler: (*InitHandlers).Unseal},
+	}, initRoutes...)
+	h := NewInitHandlers(InitHandlersConfig{State: newFakeStateProvider(PlatformStateUninitialized)})
+	for _, route := range routes {
+		for _, method := range methods {
+			called := false
+			probe := initRoute{path: route.path, methods: route.methods,
+				handler: func(h *InitHandlers, w http.ResponseWriter, r *http.Request) {
+					called = true
+					route.handler(h, w, r)
+				}}
+			rec := httptest.NewRecorder()
+
+			probe.serve(h, rec, httptest.NewRequest(method, route.path, nil))
+
+			listed := slices.Contains(route.methods, method)
+			assert.Equalf(t, listed, called, "%s %s (listed %v) reached its handler", method, route.path, route.methods)
+			if listed {
+				assert.NotEqualf(t, http.StatusMethodNotAllowed, rec.Code, "%s %s is listed", method, route.path)
+				continue
+			}
+			assert.Equalf(t, http.StatusMethodNotAllowed, rec.Code, "%s %s", method, route.path)
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			assert.Equal(t, "method not allowed", initErrorMessage(t, rec))
+		}
+	}
 }
 
 // A gRPC code the table does not map is the server's fault, not the caller's.

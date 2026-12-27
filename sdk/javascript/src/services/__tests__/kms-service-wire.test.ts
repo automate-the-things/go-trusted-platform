@@ -1,7 +1,7 @@
 /**
  * KMSService wire shapes (#2057): the crypto helpers post the server's
  * snake_case bodies (pkg/webservice/v1/rest/kms/types.go) to the routes the
- * KMS router serves (/hash, /random, /hmac/{name}, /hmac/{name}/verify,
+ * KMS router serves (/hash, /random, /rewrap, /hmac/{name}, /hmac/{name}/verify,
  * /data-keys, /data-keys/wrapped, /backend/status), and map the server's
  * snake_case answers onto the SDK's camelCase response types. The API client
  * does no case conversion, so a mismatch here is a broken call.
@@ -615,6 +615,63 @@ describe('KMSService crypto wire shapes', () => {
     expect(resp.success).toBe(false);
     expect(resp.error?.message).toMatch(/wrapping algorithm/i);
     expect(mockClient.post).not.toHaveBeenCalled();
+  });
+
+  it('rewrap posts the key as source and destination to /v1/kms/rewrap and maps the answer', async () => {
+    answer(mockClient, 'post', {
+      source_key_id: 'kek',
+      destination_key_id: 'kek',
+      source_key_version: 4,
+      dest_key_version: 5,
+      ciphertext: 'bmV3',
+      nonce: 'bm9uY2U=',
+      timestamp: 1700000000,
+    });
+    const resp = await service.rewrap('kek', { ciphertext: 'b2xk', context: 'YWFk', nonce: 'b24=' });
+    const { url, body } = posted(mockClient);
+    expect(url.endsWith('/v1/kms/rewrap')).toBe(true);
+    expect(body).toEqual({
+      source_key_id: 'kek',
+      destination_key_id: 'kek',
+      ciphertext: 'b2xk',
+      source_context: 'YWFk',
+      source_nonce: 'b24=',
+    });
+    expect(resp.success).toBe(true);
+    expect(resp.data).toEqual({
+      status: { success: true, message: 'ok' },
+      keyId: 'kek',
+      sourceKeyVersion: 4,
+      destKeyVersion: 5,
+      ciphertext: 'bmV3',
+      nonce: 'bm9uY2U=',
+      timestamp: 1700000000,
+    });
+  });
+
+  it('rewrap sends no context or nonce that is unset and answers no nonce the server did not', async () => {
+    answer(mockClient, 'post', { source_key_id: 'k', source_key_version: 1, dest_key_version: 2, ciphertext: 'bmV3' });
+    const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
+    expect(posted(mockClient).body).toEqual({ source_key_id: 'k', destination_key_id: 'k', ciphertext: 'b2xk' });
+    expect(resp.success).toBe(true);
+    expect(resp.data).not.toHaveProperty('nonce');
+  });
+
+  it.each([
+    ['no ciphertext', { source_key_version: 1, dest_key_version: 2 }, 'MALFORMED_CIPHERTEXT'],
+    ['a ciphertext that is not base64', { source_key_version: 1, dest_key_version: 2, ciphertext: '!!!!' }, 'MALFORMED_CIPHERTEXT'],
+    ['no key versions', { ciphertext: 'bmV3' }, 'MALFORMED_KEY_VERSION'],
+  ])('rewrap refuses an answer with %s', async (_name, data, code) => {
+    answer(mockClient, 'post', data);
+    const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
+    expect(resp.success).toBe(false);
+    expect(resp.error?.code).toBe(code);
+  });
+
+  it('rewrap passes a server refusal through', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false, error: { code: 'x', message: 'no key' } } as never);
+    const resp = await service.rewrap('k', { ciphertext: 'b2xk' });
+    expect(resp).toEqual({ success: false, error: { code: 'x', message: 'no key' } });
   });
 
   it('getBackendStatus maps backend_type, status, device and capabilities', async () => {

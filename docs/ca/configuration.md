@@ -530,7 +530,9 @@ writes a zero limit only with that flag), allows none. The issuing CA is
 `selected-ca`; the old key `platform-ca` was never read, and a file that
 still carries it is refused by name. platformd's `--intermediate` flag
 overrides `selected-ca` only when it is above 0 (its default 0 uses the
-file).
+file). The CA is built from identity 0, the root, and identity 1, its
+intermediate, so an index above 1, or one outside the configured identities,
+is refused at startup before the datastores open.
 
 ### Production TPM Configuration
 

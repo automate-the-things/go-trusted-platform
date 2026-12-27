@@ -204,6 +204,10 @@ func exchange(ctx context.Context, conn *quicgo.Conn, token string, opcode byte,
 		return nil, err
 	}
 	defer stream.Close()
+	// Close ends only the send side. Without CancelRead the server's FIN stays
+	// unread when the exchange returns before or right after the response
+	// frame, and the connection keeps the stream's state until it closes.
+	defer stream.CancelRead(0)
 
 	req := &Request{
 		Opcode:  opcode,

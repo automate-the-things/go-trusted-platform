@@ -99,7 +99,9 @@ func runRemove(flags *cli.CommonFlags, containerID string, opts *removeOptions) 
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -107,9 +109,20 @@ func runRemove(flags *cli.CommonFlags, containerID string, opts *removeOptions) 
 		} else if status != nil {
 			printer.PrintError(fmt.Sprintf("Failed to remove container: %s", status.Message))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("remove", containerID, status)
+}
+
+// checkStatus returns an error when a reply reports that operation failed on
+// containerID, so the command exits non-zero in every output format. A reply
+// without a status is not a failure.
+func checkStatus(operation, containerID string, status *computesvc.ContainerStatus) error {
+	if status == nil || status.Success {
+		return nil
+	}
+	return ErrContainerOperationFailed{Operation: operation, ID: containerID, Err: &cli.MessageError{Msg: status.Message}}
 }

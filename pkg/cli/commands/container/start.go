@@ -79,7 +79,9 @@ func runStart(flags *cli.CommonFlags, containerID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -87,9 +89,10 @@ func runStart(flags *cli.CommonFlags, containerID string) error {
 		} else if status != nil {
 			printer.PrintError(fmt.Sprintf("Failed to start container: %s", status.Message))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("start", containerID, status)
 }

@@ -82,7 +82,7 @@ them:
 | `/api/v1/proxy` | `SetProxyService` |
 | `/api/v1/version` | `registerRoutes` |
 | `/api/v1/sdn/gateway/overlay`, `/api/v1/sdn/gateway/perf/flows` | `SetGatewayIPAMService` (this router serves `/api/v1/sdn/gateway/{ipam,lb,nat64}` and the `perf/datapath` and `perf/conntrack` reads, admin of the system tenant only) |
-| `/api/v1/kms/{batch-encrypt,batch-decrypt,rewrap}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
+| `/api/v1/kms/{batch-encrypt,batch-decrypt}`, `/api/v1/kms/keys/{id}/export` | `SetKMSHandlers` (this router serves the rest of `/api/v1/kms`) |
 
 The list is `DaemonOnlyPrefixes` in `pkg/testutil/routeclaims.go`; a
 placeholder segment in an entry matches any one path segment. Two tests

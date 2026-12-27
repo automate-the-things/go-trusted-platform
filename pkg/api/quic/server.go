@@ -259,6 +259,7 @@ func (s *Server) handleConnection(conn *quicgo.Conn) {
 
 		if s.activeStreams.Load() >= int64(s.config.MaxStreams) {
 			s.logger.Warn("Maximum concurrent streams reached")
+			stream.CancelRead(0)
 			if err := stream.Close(); err != nil {
 				slog.Debug("QUIC stream close failed (max-streams reject)",
 					slog.Int64("stream_id", int64(stream.StreamID())),
@@ -312,6 +313,10 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		}
 	}()
 	defer func() {
+		// A request is one frame and nothing after it is read. Without
+		// CancelRead the client's later FIN stays unread, the stream never
+		// completes and keeps counting against MaxIncomingStreams.
+		stream.CancelRead(0)
 		if cerr := stream.Close(); cerr != nil {
 			slog.Debug("QUIC stream close error",
 				slog.String("remote_addr", remoteAddr),
@@ -365,6 +370,8 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		}
 	}
 
+	resp = boundedResponse(resp)
+
 	respPayloadLen := 0
 	if resp != nil {
 		respPayloadLen = len(resp.Payload)
@@ -397,6 +404,20 @@ func (s *Server) handleStream(connCtx context.Context, stream *quicgo.Stream, re
 		slog.String("status", quicwire.StatusToString(resp.Status)),
 		slog.Int64("elapsed_us", elapsed.Microseconds()),
 	)
+}
+
+// boundedResponse returns resp, or a StatusResourceExhausted response in its
+// place when its payload is larger than a frame carries: WriteResponse writes
+// nothing of such a response, so the client would see the stream close with no
+// status.
+func boundedResponse(resp *quicwire.Response) *quicwire.Response {
+	if resp == nil || len(resp.Payload) <= int(quicwire.MaxPayloadSize) {
+		return resp
+	}
+	return &quicwire.Response{
+		Status:  quicwire.StatusResourceExhausted,
+		Payload: []byte(ErrResponseTooLarge{Size: len(resp.Payload)}.Error()),
+	}
 }
 
 // ctxErrString returns the context error string, or "nil" if the context has

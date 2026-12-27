@@ -424,7 +424,9 @@ func runUserDelete(flags *cli.CommonFlags, tenantID, userID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -432,11 +434,12 @@ func runUserDelete(flags *cli.CommonFlags, tenantID, userID string) error {
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to delete user %s", userID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("failed to delete user", status)
 }
 
 func runUserAssignRole(flags *cli.CommonFlags, tenantID, userID, role string) error {
@@ -458,7 +461,9 @@ func runUserAssignRole(flags *cli.CommonFlags, tenantID, userID, role string) er
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -466,11 +471,12 @@ func runUserAssignRole(flags *cli.CommonFlags, tenantID, userID, role string) er
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to assign role '%s' to user %s", role, userID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("failed to assign role", status)
 }
 
 func runUserRevokeRole(flags *cli.CommonFlags, tenantID, userID, role string) error {
@@ -492,7 +498,9 @@ func runUserRevokeRole(flags *cli.CommonFlags, tenantID, userID, role string) er
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -500,11 +508,12 @@ func runUserRevokeRole(flags *cli.CommonFlags, tenantID, userID, role string) er
 		} else {
 			printer.PrintError(fmt.Sprintf("Failed to revoke role '%s' from user %s", role, userID))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("failed to revoke role", status)
 }
 
 func printUserDetails(printer *cli.Printer, user *iamsvc.User) {

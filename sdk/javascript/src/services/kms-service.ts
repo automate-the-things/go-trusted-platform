@@ -20,6 +20,7 @@ import type {
   ExportKeyRequest,
   EncryptRequest,
   DecryptRequest,
+  RewrapRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -40,6 +41,7 @@ import type {
   GetKeyVersionsResponse,
   EncryptResponse,
   DecryptResponse,
+  RewrapResponse,
   SignResponse,
   VerifyResponse,
   HashResponse,
@@ -221,6 +223,16 @@ const CONTEXT_REFUSAL = 'the server does not bind a data key to a context yet; l
  */
 function hasContext(context: unknown): boolean {
   return context !== undefined && context !== '';
+}
+
+/** The rewrap answer; the webservice and daemon listeners share its shape. */
+interface WireRewrapResponse {
+  source_key_id?: string;
+  source_key_version?: number;
+  dest_key_version?: number;
+  ciphertext?: string;
+  nonce?: string;
+  timestamp?: number;
 }
 
 /** HMAC answers of the webservice listener (pkg/webservice/v1/rest/kms/types.go). */
@@ -472,6 +484,50 @@ export class KMSService extends BaseService {
    */
   async decrypt(request: DecryptRequest): Promise<ApiResponse<DecryptResponse>> {
     return this.client.post<DecryptResponse>(this.buildUrl('/decrypt'), request);
+  }
+
+  /**
+   * Move a ciphertext to the newest version of its key without decrypting it
+   * here (POST /rewrap)
+   *
+   * @param keyId - Key the ciphertext was made with
+   * @param request - Rewrap request
+   * @returns New ciphertext and both key versions
+   */
+  async rewrap(keyId: string, request: RewrapRequest): Promise<ApiResponse<RewrapResponse>> {
+    const body: Record<string, unknown> = {
+      source_key_id: keyId,
+      destination_key_id: keyId,
+      ciphertext: request.ciphertext,
+    };
+    if (request.context) {
+      body.source_context = request.context;
+    }
+    if (request.nonce) {
+      body.source_nonce = request.nonce;
+    }
+    const resp = await this.client.post<WireRewrapResponse>(this.buildUrl('/rewrap'), body);
+    const wire: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
+    const { ciphertext, source_key_version: sourceKeyVersion, dest_key_version: destKeyVersion } = wire;
+    if (resp.success) {
+      // A caller replaces the stored ciphertext with this one, so an answer
+      // without a usable ciphertext is no success.
+      if (typeof ciphertext !== 'string' || !isWrappedKey(ciphertext)) {
+        return this.refuse('MALFORMED_CIPHERTEXT', 'the server answered no base64 ciphertext');
+      }
+      if (typeof sourceKeyVersion !== 'number' || typeof destKeyVersion !== 'number') {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no source and destination key versions');
+      }
+    }
+    return mapAnswer(resp, (w) => ({
+      status: okStatus(),
+      keyId: w.source_key_id ?? keyId,
+      sourceKeyVersion: w.source_key_version ?? 0,
+      destKeyVersion: w.dest_key_version ?? 0,
+      ciphertext: w.ciphertext ?? '',
+      ...(w.nonce ? { nonce: w.nonce } : {}),
+      timestamp: receivedAt(w.timestamp),
+    }));
   }
 
   /**

@@ -141,7 +141,13 @@ func runDelete(flags *cli.CommonFlags, ref string, force, dryRun, keepUntagged b
 		Timestamp:  resp.Timestamp,
 	}
 
-	return printDeleteResult(flags, printer, result, false)
+	if err := printDeleteResult(flags, printer, result, false); err != nil {
+		return err
+	}
+	if !resp.Success {
+		return ErrDeleteFailed{Reference: ref, Err: &MessageError{Msg: resp.Message}}
+	}
+	return nil
 }
 
 // printDeleteResult outputs the delete result in the appropriate format

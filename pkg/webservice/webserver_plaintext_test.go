@@ -112,7 +112,9 @@ func TestPlaintextHandler_LoopbackOnlyMayServeTheRouter(t *testing.T) {
 }
 
 func TestPlaintextHandler_RefusesAnExposedPlaintextOnlyListener(t *testing.T) {
-	for _, host := range []string{"", "0.0.0.0", "::", "198.51.100.140", "cp.example.internal"} {
+	// The private LAN address 10.0.0.1 is the subject of the refusal: a LAN
+	// interface is not loopback, so a plaintext-only listener must refuse it.
+	for _, host := range []string{"", "0.0.0.0", "::", "198.51.100.140", "10.0.0.1", "cp.example.internal"} {
 		t.Run("bind-host="+host, func(t *testing.T) {
 			server := newPlaintextTestServer(&v1.Config{Name: "internal", Port: 9080, BindHost: host})
 			_, err := server.plaintextHandler()

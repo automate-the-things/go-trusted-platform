@@ -61,7 +61,9 @@ func (v vmVerb) run(ctx context.Context, client *computesvc.Client, printer *cli
 
 	switch format {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -69,9 +71,20 @@ func (v vmVerb) run(ctx context.Context, client *computesvc.Client, printer *cli
 		} else if status != nil {
 			printer.PrintError(fmt.Sprintf("Failed to %s VM: %s", v.operation, status.Message))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(format)}
 	}
+
+	return checkStatus(v.operation, vmID, status)
+}
+
+// checkStatus returns an error when a reply reports that operation failed on
+// vmID, so the command exits non-zero in every output format. A reply without
+// a status is not a failure.
+func checkStatus(operation, vmID string, status *computesvc.VMStatus) error {
+	if status == nil || status.Success {
+		return nil
+	}
+	return ErrVMOperationFailed{Operation: operation, ID: vmID, Err: &cli.MessageError{Msg: status.Message}}
 }

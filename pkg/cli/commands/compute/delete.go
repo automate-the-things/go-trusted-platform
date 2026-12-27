@@ -100,7 +100,9 @@ func runDelete(flags *cli.CommonFlags, vmID string, opts *deleteOptions) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
@@ -108,9 +110,10 @@ func runDelete(flags *cli.CommonFlags, vmID string, opts *deleteOptions) error {
 		} else if status != nil {
 			printer.PrintError(fmt.Sprintf("Failed to delete VM: %s", status.Message))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus("delete", vmID, status)
 }

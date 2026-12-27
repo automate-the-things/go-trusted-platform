@@ -60,6 +60,19 @@ replaces it.
 `by-name` is a separate route because tenant IDs and tenant names are different
 keys; `{id}` will not match a name.
 
+**Isolation class.** Every reply that carries a tenant shows the tenant's
+isolation class, `shared-network` or `dedicated-cluster`, when it has one:
+
+| Transport | Field | Values | Tenant with no class |
+|---|---|---|---|
+| gRPC / Unix, QUIC | `Tenant.isolation_class` (field 17) | `TENANT_ISOLATION_CLASS_SHARED_NETWORK`, `TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER` | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
+| REST, daemon server (`pkg/api/rest/tenant_handlers.go`) | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
+| REST, web service (`pkg/webservice/v1/rest/tenant`) | `isolationClass` | the gRPC enum names | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
+| MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
+
+The class is read-only: no create or update request takes it, and no tenant is
+given one yet.
+
 ---
 
 ## 3. Quotas and usage
@@ -456,9 +469,11 @@ exactly these shapes. An integer argument may be a decimal string.
 Shared shapes:
 
 - **tenant** — `{id, name, display_name, state, created_at, updated_at,
-  compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels` and
-  `annotations` when set. `state` is one of `created`, `active`, `suspended`,
-  `deleting`, `deleted`. Times are RFC 3339.
+  compute_quota, network_quota, storage_quota}`, plus `dek_path`, `labels`,
+  `annotations` and `isolation_class` when set. `state` is one of `created`,
+  `active`, `suspended`, `deleting`, `deleted`. `isolation_class` is
+  `shared-network` or `dedicated-cluster`, and is left out for a tenant that has
+  no class. Times are RFC 3339.
 - **compute** — `{max_vms, max_containers, max_vcpus, max_memory_mb}`.
 - **network** — `{max_bridges, max_ports, max_bandwidth_mbps}`.
 - **storage** — `{max_volumes_gb, max_snapshots}`.

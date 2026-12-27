@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 )
@@ -190,4 +191,78 @@ func (powerOnlyGuard) Require(scope string, next http.HandlerFunc) http.HandlerF
 	return func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 	}
+}
+
+// okStub answers 200 on the routes that wait on the BMC and on the power
+// status; every other method panics through the nil embedded interface.
+type okStub struct {
+	RestHandler
+}
+
+func okReply(w http.ResponseWriter) { w.WriteHeader(http.StatusOK) }
+
+func (okStub) EnrollBMC(w http.ResponseWriter, _ *http.Request)             { okReply(w) }
+func (okStub) RestoreBMC(w http.ResponseWriter, _ *http.Request)            { okReply(w) }
+func (okStub) ReplaceWebCertificate(w http.ResponseWriter, _ *http.Request) { okReply(w) }
+func (okStub) CreateUser(w http.ResponseWriter, _ *http.Request)            { okReply(w) }
+func (okStub) DeleteUser(w http.ResponseWriter, _ *http.Request)            { okReply(w) }
+func (okStub) SetUserPassword(w http.ResponseWriter, _ *http.Request)       { okReply(w) }
+func (okStub) EnableUser(w http.ResponseWriter, _ *http.Request)            { okReply(w) }
+func (okStub) DisableUser(w http.ResponseWriter, _ *http.Request)           { okReply(w) }
+func (okStub) SetUserPrivilege(w http.ResponseWriter, _ *http.Request)      { okReply(w) }
+func (okStub) PowerStatus(w http.ResponseWriter, _ *http.Request)           { okReply(w) }
+
+// TestRegisterRoutes_LongRoutesOutliveTheWriteTimeout serves the routes from
+// a server whose write timeout has passed by the time a handler runs, as a
+// BMC restart leaves it. The routes that wait on the BMC still answer; a
+// route that does not keeps the server's write timeout.
+func TestRegisterRoutes_LongRoutesOutliveTheWriteTimeout(t *testing.T) {
+	router := mux.NewRouter()
+	RegisterRoutes(router, okStub{}, &recordingGuard{})
+	server := httptest.NewUnstartedServer(router)
+	server.Config.WriteTimeout = time.Nanosecond
+	server.Start()
+	defer server.Close()
+
+	send := func(t *testing.T, method, path string) (int, error) {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/bmc/7/enroll"},
+		{http.MethodPost, "/bmc/7/cert/restore"},
+		{http.MethodPut, "/bmc/7/cert"},
+		{http.MethodPost, "/bmc/7/users"},
+		{http.MethodDelete, "/bmc/7/users/3"},
+		{http.MethodPut, "/bmc/7/users/3/password"},
+		{http.MethodPost, "/bmc/7/users/3/enable"},
+		{http.MethodPost, "/bmc/7/users/3/disable"},
+		{http.MethodPut, "/bmc/7/users/3/privilege"},
+	} {
+		t.Run(route.method+route.path, func(t *testing.T) {
+			code, err := send(t, route.method, route.path)
+			if err != nil {
+				t.Fatalf("the reply must reach the client after the write timeout: %v", err)
+			}
+			if code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", code)
+			}
+		})
+	}
+
+	t.Run("power status keeps the write timeout", func(t *testing.T) {
+		if code, err := send(t, http.MethodGet, "/bmc/7/power"); err == nil {
+			t.Fatalf("status = %d, want the connection closed at the write timeout", code)
+		}
+	})
 }
