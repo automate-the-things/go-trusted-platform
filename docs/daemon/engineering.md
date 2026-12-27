@@ -15,8 +15,8 @@ Node **roles are configuration, not binaries**. There are seven binaries:
 |---|---|---|
 | `platformd` | `platformd/main.go` | The platform daemon. Runs as a **control-plane** node or a **worker** by configuration. |
 | `gatewayd` | `gatewayd/main.go` | The **edge** role — [`docs/gateway/`](../gateway/). Has its own import-closure guard (`pkg/arch/gatewayguard_test.go`). |
-| `platformctl` | `platformctl/` — 34 files | The CLI **and** the desktop GUI. |
-| `pxeboot` | `pxeboot/main.go`, `errors.go` | *"a minimal container entrypoint that runs the PXE bootstrap server… delegates to `container.Server` for DHCP, TFTP, and HTTP boot services."* |
+| `platformctl` | `platformctl/` — 35 non-test files | The CLI **and** the desktop GUI. |
+| `pxeboot` | `pxeboot/main.go`, `errors.go`, `nbd.go`, `nbd_off.go` | *"a minimal container entrypoint that runs the PXE bootstrap server… delegates to `container.Server` for DHCP, TFTP, and HTTP boot services."* |
 | `platform-initrd` | `platform-initrd/main.go` | *"a minimal binary optimized for initramfs boot operations… `boot`: Unlock encrypted root filesystem using TPM-sealed keys; `recovery`: Recovery mode for boot failures. **This binary is NOT user-facing.** It is called by dracut hooks during the early boot process. After `switch_root`, firstboot provisioning runs via `platformctl firstboot`."* |
 | `deployer-pin` | `deployer-pin/main.go` | Deployer pin management; the doc comment notes a pin is *"rotated (removed then re-added)"*. |
 | `deploy-agent` | `deploy-agent/main.go` | The QUIC deploy agent. It runs on a deploy target in place of an SSH server and serves the bootstrap deployer over mutually authenticated TLS 1.3 ([bootstrap/remote-deploy.md](../bootstrap/remote-deploy.md)). `make build-deploy-agent` builds it; `make build` does not. |
@@ -26,13 +26,14 @@ Node **roles are configuration, not binaries**. There are seven binaries:
 
 ### `platformctl` is two products in one binary
 
-34 non-test files, of which **25 are `bindings_*.go`** — attestation, bmc, ca,
+35 non-test files, of which **26 are `bindings_*.go`** — attestation, bmc, ca,
 cluster, compute, daemon, desktop, device, dns, eab, gateway, iam, idevid,
-invitation, kms, ntp, overlay, pxe, registry, sdn, server, tenant, tpm, types,
-vtpm — plus `bindings.go`. Those are
+invitation, kms, ntp, overlay, proxy, pxe, registry, sdn, server, tenant, tpm,
+types, vtpm — plus `bindings.go`. Those are
 the **desktop GUI bindings**.
 
-`gui_desktop.go` and `gui_stub.go` are a build-tagged pair, and
+`gui_desktop.go` and `gui_stub.go` are a pair selected by the `desktop` build
+tag, which `make build-desktop` sets, and
 `display_linux.go` / `display_darwin.go` / `display_windows.go` are the
 per-platform display code.
 
@@ -43,7 +44,7 @@ feature-parity obligation, made concrete.
 
 ## 2. The multi-protocol API server
 
-`pkg/api/daemon/` is the composition point — roughly 130 non-test files. The
+`pkg/api/daemon/` is the composition point — roughly 240 non-test files. The
 naming tells you the shape:
 
 | Prefix | Transport |
@@ -60,8 +61,10 @@ area — the QUIC handlers *"decode the platform.v1 pb request and delegate to t
 shared `*ComputeGRPCService`… the same business path the gRPC transport uses."*
 
 Protocol servers live in `pkg/api/`: `grpc/`, `rest/`, `quic/`, `mcp/`, `noise/`,
-`tpmnv/`, plus `daemon/`. `pkg/api/noise/` is a Noise-protocol surface;
-`pkg/api/tpmnv/` is TPM NV access.
+plus `daemon/`. `pkg/api/noise/` is a Noise-protocol surface. The other
+packages there are shared by the transports: `errclass/`, `healthprobe/`, and
+the TPM operations `tpmattrs/`, `tpmcertify/`, `tpmclear/`, `tpmek/`,
+`tpmlock/`, `tpmnv/`, `tpmpcr/` and `tpmsrk/`.
 
 ### Interceptors and cross-cutting wiring
 
@@ -81,25 +84,28 @@ handler into `StatusInternalError` and logs the stack, *"so the client never see
 a bare EOF from a panicking handler"* (`pkg/api/quic/server.go`). Panics do not
 become connection drops.
 
-## 3. `PlatformDaemon` — 14 RPCs, four of them streaming
+## 3. `PlatformDaemon` — 16 RPCs, four of them streaming
 
 `pkg/api/grpc/proto/daemon.proto`:
 
-**Unary:** `GetStatus`, `GetHealth`, `Shutdown`, `GetVersion`, `GetConfig`,
-`UpdateConfig`, `ReloadConfig`, `GetServiceStatus`, `ListServices`,
-`ListEntityTypes`.
+**Unary:** `GetStatus`, `GetHealth`, `Liveness`, `Readiness`, `Shutdown`,
+`GetVersion`, `GetConfig`, `UpdateConfig`, `ReloadConfig`, `GetServiceStatus`,
+`ListServices`, `ListEntityTypes`.
 
-`StartService`, `StopService` and `RestartService` are removed (row daemon,
-#3329): every service the daemon lists is owned by the process, so they
-refused every call. The proto keeps a comment where they were.
+`StartService`, `StopService` and `RestartService` are removed: every
+service the daemon lists is owned by the process, so they refused every call.
+The proto keeps a comment where they were.
 
 **Streaming:** `StreamEvents`, `StreamLogs`, `StreamMetrics`,
 `DumpEntityType`.
 
 `ListEntityTypes` and `DumpEntityType` are a debugging surface — enumerate the
 stored entity types and stream a dump of one. `DumpEntityType` streams because a
-dump is unbounded. Both read every page of the entity type listing, and refuse a
-next-page token the server already returned. `ListEntityTypes` counts each type
+dump is unbounded. `DumpEntityType` dumps the type the request names, or every
+type when it names none; a type whose listing fails part way is cut short with
+no error, and the other types are still dumped. Discovery reads every page of
+the entity type listing, and refuses a next-page token the server already
+returned. `ListEntityTypes` counts each type
 over all its pages; a type whose count fails on any page is `error`, is not
 counted in `activeTypes`, and the other types are still listed.
 
@@ -126,7 +132,13 @@ programs a datapath and enforces attestation policy are the changes most likely
 to lock you out, and this is the undo. There is **no gRPC or QUIC equivalent** —
 it is REST-only.
 
-`ValidateConfig` before `UpdateConfig` is the intended order.
+A config reload over REST captures a snapshot first and returns its ID as
+`pre_reload_snapshot`. A rollback does the same and returns
+`pre_rollback_snapshot`, so a rollback can itself be undone.
+
+`ValidateConfig` before `UpdateConfig` is the intended order. Validation only
+checks that the body is YAML with a non-empty mapping at its root. It does not
+check key names or values.
 
 ## 5. Invariants
 
@@ -134,15 +146,19 @@ it is REST-only.
    shared service, and encodes. Adding logic to a handler puts it on one
    transport only.
 2. **An unwired service answers `StatusUnavailable` / 503, not 404.** The
-   capability exists and is off. `iam_service_stub.go` and
-   `cluster_service_stub.go` are the mechanism.
+   capability exists and is off. `ErrServiceNotConfigured`
+   (`pkg/api/daemon/service_not_configured.go`) is the mechanism on gRPC:
+   `codes.Unavailable` with an `ErrorInfo` detail that names the service.
+   `iam_service_stub.go` and `cluster_service_stub.go` are something else: they
+   stand in for the IAM and cluster services in a build without the `iam` or
+   `cluster` tag.
 3. **A panicking handler becomes an error response**, not a dropped connection.
 4. **Roles are configuration.** Do not add a binary for a role.
 5. **The GUI bindings must track the service surface.** The `bindings_*.go` files
    are the coupling.
 6. **`gatewayd`'s import closure is guarded separately** and the guard is
    normative — a failure is an architecture violation, not a flaky test.
-7. **No listen address is a literal (#93).** Both `platformd serve` paths
+7. **No listen address is a literal.** Both `platformd serve` paths
    (webservice and daemon-only) write transport addresses only through
    `applyDaemonListeners` (`pkg/daemon/commands/serve.go`), from the `daemon:`
    section resolved as flag > env > file > defaults
@@ -151,14 +167,14 @@ it is REST-only.
    own `bind-host`. `TestServeCommands_NoListenAddressOutsideApplyDaemonListeners`
    fails with `file:line` on any other assignment, or on a string literal or
    `fmt.Sprintf` in an address field, anywhere in `pkg/daemon/commands`.
-8. **Start-up returns typed errors; it never panics or exits (#44).**
+8. **Start-up returns typed errors; it never panics or exits.**
    `App.Init` returns the log setup's `LogDirInvalidError` (an empty,
    whitespace-only or NUL-bearing `--log-dir`), `LogDirCreateError` and
    `LogFileOpenError`, and a `HostnameError` when no hostname is configured and
    the OS cannot supply one. `pkg/app` calls no `log.Fatal`, `Fatalf` or
    `panic` on these paths, and neither does the test helper
    `TestConfigWithStorage`, which returns `(*App, error)`.
-9. **systemd owns the runtime user (#349).** `platformd` does not change its
+9. **systemd owns the runtime user.** `platformd` does not change its
    own credentials: there is no `--setuid` flag and no privilege drop. The
    unit's `User=` sets the user it runs as; both shipped units
    (`configs/os/platformd.service`, `configs/os/trusted-platform.service`) run
@@ -263,7 +279,7 @@ running, the old identity keeps serving and the next sweep retries.
 be retired, the new identity still serves. The failure is logged as a warning,
 and the next sweep retries the retirement.
 
-**Renewal while running (#36).** The `daemon.platformd` cert target
+**Renewal while running.** The `daemon.platformd` cert target
 (`daemonIdentityCertTarget`, `pkg/daemon/commands/daemon_identity_renewal.go`)
 runs steps 2 to 4 from the platform renewal sweep. `Current` returns the leaf
 currently served, and on every sweep it also retires the slot that is not
@@ -285,7 +301,7 @@ What an operator sees:
 | `cert renewal: cannot register the daemon TLS identity cert target` | Boot-time warning. The identity renews only at restart |
 | `platform.cert-renewal.<nodeID>` job result: `cert-renewal sweep: N renewed, N skipped, N failed (of N targets)` | The sweep summary in job history |
 
-The unit tests drive the real sweep on an injected clock (#284) against a
+The unit tests drive the real sweep on an injected clock against a
 `127.0.0.1:0` TLS listener (`pkg/daemon/commands/daemon_identity_renewal_test.go`).
 They cover these cases:
 
@@ -303,14 +319,18 @@ They cover these cases:
 |---|---|---|
 | Unit | `pkg/api/daemon/*_test.go` and per-transport tests | Service behaviour, interceptors, adapters |
 | **Architecture** | `pkg/arch/layerguard_test.go`, `pkg/arch/gatewayguard_test.go`, `pkg/arch/dispatch_*_test.go` | Import boundaries; no served stubs — **normative** |
-| Integration | `test/integration/daemon/`, `cmd/`, `cli/`, `quic/`, `multi_protocol_test.go` | Cross-transport behaviour |
+| Integration | `test/integration/daemon/`, `test/integration/cli/`, `test/integration/multi_protocol_test.go` | Cross-transport behaviour |
 
 `pkg/arch/layerguard_test.go` runs in `make test` and forbids direct imports of
-the four lower-layer modules, including in `_test.go` files.
+the lower-layer modules, including in `_test.go` files: go-xkms, go-qrdb,
+go-quicraft, go-truststrap and trusted-firmware (one import is exempt, in
+`pkg/firmware/avr/attestation`). It also forbids `awnumar/memguard` and the
+`verify` and `validate` packages of `google/go-tdx-guest`. Imports under
+`github.com/jeremyhahn/go-quicbaas/` are allowed.
 `pkg/arch/gatewayguard_test.go` guards `gatewayd`'s closure. **Never weaken
 either to make a build pass.**
 
-**Dispatch-stub check (#317).** `TestDispatchedOperationsReachRealImplementations`
+**Dispatch-stub check.** `TestDispatchedOperationsReachRealImplementations`
 (`pkg/arch/dispatch_*_test.go`, in `make test`) walks every operation the
 daemon serves: the QUIC category and opcode dispatch, the gRPC services
 registered on TCP and Unix, the daemon and webservice REST routes, and the MCP
@@ -349,9 +369,8 @@ messages name what was awaited — "streams registered: got 0 of 1" rather than
 symptom.
 
 **Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
-so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide — which is a
-daemon-and-CLI-level observation, not a per-feature one.
+so no integration parity suite checks that every CLI verb has a matching command
+definition. This is a daemon-and-CLI-level observation, not a per-feature one.
 
 ## 9. Observability
 
@@ -373,11 +392,15 @@ would write `ERROR+12`, which ranks as `INFO` under a `?level=` filter. A
 `?level=` minimum keeps every record at or above it, so a `SECURITY`
 record survives every filter.
 
-`/api/v1/platform/protocols` reports which transports are actually serving —
-the fastest way to answer "is QUIC even on".
+`/api/v1/platform/protocols` reports which transports the configuration turns on
+— the fastest way to answer "is QUIC even on". It does not probe a listener:
+gRPC, QUIC and MCP are `running` when they are enabled, and the Unix socket is
+always `running`.
 
-Health has three shapes on MCP: `platform_health`, `platform_liveness`,
-`platform_readiness`. Liveness and readiness are different questions; do not
+Health has three shapes: `GetHealth`, `Liveness` and `Readiness` on gRPC;
+`/health`, `/liveness` and `/readiness` under `/api/v1/platform` on REST; and
+`platform_health`, `platform_liveness` and `platform_readiness` on MCP. The two
+REST verdicts are in the response body, and the HTTP status stays 200. Liveness and readiness are different questions; do not
 wire a load balancer to the wrong one.
 
 ## 10. Related
