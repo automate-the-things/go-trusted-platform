@@ -141,6 +141,11 @@ function isWrappedKey(s: string): boolean {
   return n !== undefined && n > 0;
 }
 
+/** A key version is a whole number a double holds exactly, zero or above. */
+function isKeyVersion(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+}
+
 function base64ByteLength(s: string): number | undefined {
   if (s.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) {
     return undefined;
@@ -508,15 +513,20 @@ export class KMSService extends BaseService {
     }
     const resp = await this.client.post<WireRewrapResponse>(this.buildUrl('/rewrap'), body);
     const wire: Record<string, unknown> = isRecord(resp.data) ? resp.data : {};
-    const { ciphertext, source_key_version: sourceKeyVersion, dest_key_version: destKeyVersion } = wire;
+    const { ciphertext, source_key_version: sourceKeyVersion, dest_key_version: destKeyVersion, nonce } = wire;
     if (resp.success) {
       // A caller replaces the stored ciphertext with this one, so an answer
       // without a usable ciphertext is no success.
       if (typeof ciphertext !== 'string' || !isWrappedKey(ciphertext)) {
         return this.refuse('MALFORMED_CIPHERTEXT', 'the server answered no base64 ciphertext');
       }
-      if (typeof sourceKeyVersion !== 'number' || typeof destKeyVersion !== 'number') {
-        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no source and destination key versions');
+      if (!isKeyVersion(sourceKeyVersion) || !isKeyVersion(destKeyVersion)) {
+        return this.refuse('MALFORMED_KEY_VERSION', 'the server answered no usable source and destination key versions');
+      }
+      // An answer without a nonce has none; one that names a nonce must name
+      // a usable one, or the caller cannot open the new ciphertext.
+      if (nonce !== undefined && (typeof nonce !== 'string' || !isWrappedKey(nonce))) {
+        return this.refuse('MALFORMED_NONCE', 'the server answered a nonce that is not base64');
       }
     }
     return mapAnswer(resp, (w) => ({

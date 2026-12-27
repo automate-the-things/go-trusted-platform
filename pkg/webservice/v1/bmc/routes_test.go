@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,14 +26,19 @@ import (
 )
 
 // recordingGuard records the scope a request was checked against, then
-// lets it through.
+// lets it through. Requests to a real server may run at once, so mu guards
+// scopes; a test reads scopes directly only once its requests have returned
+// from the router.
 type recordingGuard struct {
+	mu     sync.Mutex
 	scopes []string
 }
 
 func (g *recordingGuard) Require(scope string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
 		g.scopes = append(g.scopes, scope)
+		g.mu.Unlock()
 		next(w, r)
 	}
 }

@@ -15,6 +15,8 @@ package compute
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -163,17 +165,74 @@ func cov964WrappedMsg(t *testing.T, err error, msg string) {
 	assert.Equal(t, msg, wrapped.Msg)
 }
 
+// cov964NothingProvisioned asserts that a refused create left no lifecycle
+// record and nothing in the orchestrator's work directory.
+func cov964NothingProvisioned(t *testing.T, orch *QEMUOrchestrator) {
+	t.Helper()
+	assert.Empty(t, orch.lifecycle.ListInstances(), "a refused VM leaves no lifecycle record")
+	entries, err := os.ReadDir(orch.config.WorkDir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		require.NoError(t, err)
+	}
+	assert.Empty(t, entries, "a refused VM leaves nothing in the work directory")
+}
+
 func TestCov964_ProvisionVTPM(t *testing.T) {
 	ctx := context.Background()
 	profile := &entities.DeviceProfile{ID: 9, Name: "cov964-profile"}
 
-	t.Run("prestaged EK identity without a generator fails closed", func(t *testing.T) {
-		orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	noGenerator := []struct {
+		name    string
+		profile *entities.DeviceProfile
+		spec    VMSpec
+	}{
+		{"prestaged EK serial", &entities.DeviceProfile{ID: 3, Name: "staged", EKSerial: "01:02"}, VMSpec{}},
+		{"prestaged EK certificate", &entities.DeviceProfile{ID: 3, Name: "staged", EKCert: "pem"}, VMSpec{}},
+		{"secure boot", &entities.DeviceProfile{ID: 3, Name: "secure"}, VMSpec{SecureBoot: true}},
+		{"profile with no identity", &entities.DeviceProfile{ID: 3, Name: "anon"}, VMSpec{}},
+	}
+	for _, tt := range noGenerator {
+		t.Run(tt.name+" without a generator fails closed", func(t *testing.T) {
+			host := &fakeHost{}
+			orch := newSWTPMTestOrchestrator(t, host)
+			orch.SetVTPMGenerator(nil)
 
-		_, err := orch.Create(ctx, &entities.DeviceProfile{ID: 3, Name: "staged", EKSerial: "01:02"})
+			for range 3 { // a retry must not accumulate anything either
+				inst, err := orch.CreateWithSpec(ctx, tt.profile, tt.spec)
+				assert.Nil(t, inst)
+				assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
+			}
 
+			assert.Empty(t, orch.instances)
+			assert.Empty(t, host.opened())
+			cov964NothingProvisioned(t, orch)
+		})
+	}
+
+	t.Run("GPU VM without a generator is refused before its GPUs are measured", func(t *testing.T) {
+		orch := newGPUOrchestrator(t, gpuDevice("0000:01:00.0"))
+		register := &failingLaunchRegister{memoryLaunchRegister: newMemoryLaunchRegister()}
+		orch.launchRegister = register
+		orch.SetVTPMGenerator(nil)
+
+		inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{GPUs: []string{"01:00.0"}})
+
+		assert.Nil(t, inst)
 		assert.ErrorIs(t, err, ErrVTPMIdentityRequired)
-		assert.Empty(t, orch.instances)
+		assert.Empty(t, register.released, "the launch register is not reached")
+		cov964NothingProvisioned(t, orch)
+	})
+
+	t.Run("VM without a TPM needs no generator", func(t *testing.T) {
+		host := &fakeHost{}
+		orch := newSWTPMTestOrchestrator(t, host)
+		orch.SetVTPMGenerator(nil)
+
+		inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{DisableTPM: true})
+
+		require.NoError(t, err)
+		assert.NotContains(t, inst.Metadata, "tpm_socket")
+		assert.Empty(t, host.opened())
 	})
 
 	t.Run("bundle lookup failure is not masked by generation", func(t *testing.T) {
@@ -244,25 +303,6 @@ func TestCov964_ProvisionVTPM(t *testing.T) {
 		cov964WrappedMsg(t, err, "failed to generate vTPM bundle for profile")
 		assert.Empty(t, orch.instances)
 	})
-}
-
-func TestCov964_VTPMIdentityRequired(t *testing.T) {
-	tests := []struct {
-		name    string
-		profile *entities.DeviceProfile
-		cfg     *InstanceConfig
-		want    bool
-	}{
-		{"secure boot without a profile", nil, &InstanceConfig{SecureBoot: true}, true},
-		{"EK certificate", &entities.DeviceProfile{EKCert: "pem"}, &InstanceConfig{}, true},
-		{"no profile and no config", nil, nil, false},
-		{"anonymous profile", &entities.DeviceProfile{Name: "anon"}, &InstanceConfig{}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, vtpmIdentityRequired(tt.profile, tt.cfg))
-		})
-	}
 }
 
 func TestCov964_CreateWithSpecHostFailures(t *testing.T) {
