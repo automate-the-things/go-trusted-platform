@@ -1360,7 +1360,7 @@ test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
 .PHONY: test-kube-reader build-kube-reader build-kube-nodes
-## test-kube-reader: Unit tests of the nested kubernetes module (the platformctl-kube-reader plugin)
+## test-kube-reader: Unit tests of the nested kubernetes module (platformctl-kube-reader and platform-kube-nodes)
 #
 # kubernetes/ is a nested module so client-go is never in the root module's
 # graph; `go test ./...` at the root does not enter it. `make test` runs it

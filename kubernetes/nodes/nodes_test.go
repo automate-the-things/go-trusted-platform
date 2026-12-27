@@ -323,6 +323,50 @@ func TestDrain_StopsAtAnEvictionThatFails(t *testing.T) {
 	c.checkEvictions("shop/api")
 }
 
+// A Pod that went, or was replaced by one of the same name, between the list
+// and its eviction does not stop the drain.
+func TestDrain_GoesOnWhenThePodIsNoLongerTheOneListed(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"gone":     apierrors.NewNotFound(podResource.GroupResource(), "api"),
+		"replaced": apierrors.NewConflict(podResource.GroupResource(), "api", errors.New("the UID does not match")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newCluster(t, newNode(true), newPod("api", "ReplicaSet"), newPod("web", "ReplicaSet"))
+				c.onEvict = func(pod *corev1.Pod) error {
+					c.remove(pod)
+					if pod.Name == "api" {
+						return refusal
+					}
+					return nil
+				}
+				if err := Drain(context.Background(), c, testNode, time.Minute); err != nil {
+					t.Fatal(err)
+				}
+				c.checkEvictions("shop/api", "shop/web")
+			})
+		})
+	}
+}
+
+func TestReadFailuresEndTheCall(t *testing.T) {
+	forbidden := func(resource string) kubetesting.ReactionFunc {
+		return func(kubetesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(corev1.Resource(resource), "", errors.New("no such right"))
+		}
+	}
+	c := newCluster(t, newNode(true), newPod("api", "ReplicaSet"))
+	c.PrependReactor("list", "pods", forbidden("pods"))
+	if err := Drain(context.Background(), c, testNode, time.Minute); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), testNode) {
+		t.Errorf("drain: got %v, want the refusal of the list with the node's name", err)
+	}
+	c.checkEvictions()
+	c.PrependReactor("get", "nodes", forbidden("nodes"))
+	if err := WaitReady(context.Background(), c, testNode, time.Minute); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), testNode) {
+		t.Errorf("wait-ready: got %v, want the refusal of the read with the node's name", err)
+	}
+}
+
 func TestDrain_CancelIsNotADrainBlockedError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newCluster(t, newNode(true), newPod("api", "ReplicaSet"))

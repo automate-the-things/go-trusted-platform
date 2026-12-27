@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -132,6 +133,35 @@ func TestRun_CordonAndWaitReadyReachTheAPIServer(t *testing.T) {
 }
 
 // What a kubeconfig holds is never in a failure, whichever part of it fails.
+func TestRun_DrainRefusesANodeThatIsNotCordoned(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes/worker-1" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"kind":"Node","apiVersion":"v1","metadata":{"name":"worker-1"}}`)
+	}))
+	defer srv.Close()
+	err := run(context.Background(), []string{"drain", "--kubeconfig", kubeconfigFor(t, srv.URL), "worker-1"})
+	if err == nil || !strings.Contains(err.Error(), "not cordoned") {
+		t.Errorf("got %v, want the refusal of the drain", err)
+	}
+}
+
+func TestReport_RequestWithoutAnAnswer(t *testing.T) {
+	for want, cause := range map[string]error{
+		"timed out": context.DeadlineExceeded,
+		"cancelled": context.Canceled,
+		"the connection or its TLS handshake failed": errors.New("certificate is valid for do-not-print"),
+	} {
+		err := fmt.Errorf("cordon: %w", &url.Error{Op: "Patch", URL: "https://do-not-print", Err: cause})
+		got, _ := reported(t, err)
+		if msg := "no answer from the API server: " + want; got.Error != "failed" || got.Message != msg {
+			t.Errorf("got %+v, want the message %q", got, msg)
+		}
+	}
+}
+
 func TestFailuresPrintNothingOfTheKubeconfig(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	address := strings.TrimPrefix(srv.URL, "http://")
