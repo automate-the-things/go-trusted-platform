@@ -1,6 +1,6 @@
 # Bootstrap — API
 
-> **Status: NORMATIVE** · Scope: bootstrap, first-boot and pre-unseal barrier routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: bootstrap, first-boot and pre-unseal barrier routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -46,6 +46,7 @@ speaks plain HTTP to a local endpoint rather than any of the six transports:
 | Pre-publish a DANE-EE rollover record | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `DANEPublisher.PrePublishRollover` |
 | Remove TLSA records for a host | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `DANEPublisher.RemoveForHostname` |
 | Install a fetched bundle into the system trust store | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `trust.InstallToSystemTrust` ⁴ |
+| Install the platform CA's own certificates into the server's system trust store ([`docs/ca/api.md`](../ca/api.md)) | `POST /api/v1/ca/trust/install` (`trust:write`) | `InstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Hot-swap the server's TLS certificate | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `CertReloader.Reload` ⁵ |
 
 ¹ An in-process Go call, but **not** an SDK route: `CABundleAdapter` is not a
@@ -58,14 +59,14 @@ reachable through the six.
 ³ Constructed in production and shared between the platform's own certificate
 flow and the SDK-registered publisher adapter, so there is one DNS-write path.
 
-⁴ Reached from the CLI (`bootstrap trust --install-to-system-trust`) and from
-daemon start-up when the trust config sets `install-to-system-trust`
+⁴ Reached from the CLI (`--install-to-system-trust` on `bootstrap trust` and
+`bootstrap direct`) and from daemon start-up when the trust config sets `install-to-system-trust`
 (`pkg/app`), not from a service.
 
 ⁵ Constructed in production and wired into `tls.Config.GetCertificate`.
 `WebServerV1.ReloadCertificate` calls `Reload`; `serve` registers it as the
 webservice certificate installer, so the renewal sweep rotates the live
-certificate ([`docs/operations/user.md`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)).
+certificate ([`docs/ca/user.md`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)).
 `RolloverManager` also calls `Reload`, but nothing in production constructs it.
 
 ### `GET /v1/ca/bootstrap` and `GET /api/v1/ca/bootstrap`
@@ -132,7 +133,7 @@ What bootstrap adds on top is the officer ceremony:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
+| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
 
 ⁶ `barrier.Manager` has no CSR-signing method; signing is on
 `ServiceRegistry.Ceremony` only.
@@ -318,8 +319,8 @@ The canonical status-byte table is in
 | `500` | `ErrBootstrapBundleFailed` |
 | `503` | `ErrCANotInitialized`; unwired init or unseal backend |
 
-The orchestrator maps *inbound* statuses rather than emitting them. Anything
-outside 2xx from a seeding call becomes `ErrTemplateUploadFailed{StatusCode}` or
+The orchestrator maps *inbound* statuses rather than emitting them. Any status
+other than `200` or `201` from a seeding call becomes `ErrTemplateUploadFailed{StatusCode}` or
 `ErrProfileCreateFailed{StatusCode}` and aborts the seed phase; anything outside
 2xx from a BMC enrollment becomes `ErrBMCEnrollFailed` and is recorded without
 aborting.
