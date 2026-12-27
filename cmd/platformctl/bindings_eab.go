@@ -1,0 +1,87 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"log/slog"
+	"strconv"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+)
+
+// EABBinding exposes the EAB (ACME External Account Binding) credential
+// operations to the desktop frontend (#2050).
+type EABBinding struct {
+	logger *slog.Logger
+	conn   *ConnectionBinding
+}
+
+// NewEABBinding creates an EAB binding that shares conn.
+func NewEABBinding(logger *slog.Logger, conn *ConnectionBinding) *EABBinding {
+	return &EABBinding{logger: logger, conn: conn}
+}
+
+// eabClient returns the connection's EAB service client, or an error when
+// there is no connection or the connection does not serve EAB.
+func (b *EABBinding) eabClient() (platformv1.EABServiceClient, error) {
+	cl, err := b.conn.loadClient()
+	if err != nil {
+		return nil, err
+	}
+	eab := (*cl).EAB()
+	if eab == nil {
+		return nil, &ServiceUnavailableError{Service: "EAB"}
+	}
+	return eab, nil
+}
+
+// ListCredentials lists the tenant's EAB credentials, only the active ones
+// when activeOnly is set. HMAC keys are never included.
+func (b *EABBinding) ListCredentials(tenantID string, activeOnly bool) (*platformv1.ListEABCredentialsResponse, error) {
+	eab, err := b.eabClient()
+	if err != nil {
+		return nil, err
+	}
+	return eab.ListCredentials(b.conn.ctx, &platformv1.ListEABCredentialsRequest{
+		TenantId:   tenantID,
+		ActiveOnly: activeOnly,
+	})
+}
+
+// GetCredential returns the EAB credential with the given ID.
+func (b *EABBinding) GetCredential(id uint64) (*platformv1.EABCredential, error) {
+	eab, err := b.eabClient()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := eab.GetCredential(b.conn.ctx, &platformv1.GetEABCredentialRequest{CredentialId: id})
+	if err != nil {
+		return nil, err
+	}
+	if resp.GetCredential() == nil {
+		return nil, &NoCredentialReturnedError{ID: id}
+	}
+	return resp.GetCredential(), nil
+}
+
+// NoCredentialReturnedError is returned when the EAB service answers a
+// credential lookup without a credential.
+type NoCredentialReturnedError struct {
+	ID uint64
+}
+
+// Error returns a human-readable description.
+func (e *NoCredentialReturnedError) Error() string {
+	return "platformctl: the EAB service returned no credential for id " + strconv.FormatUint(e.ID, 10)
+}
