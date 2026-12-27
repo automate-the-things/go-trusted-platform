@@ -15,7 +15,6 @@ package ipsec
 
 import (
 	"encoding/pem"
-	"net/netip"
 	"reflect"
 	"slices"
 	"testing"
@@ -25,28 +24,54 @@ import (
 )
 
 func TestConnNameRoundTrip(t *testing.T) {
-	for _, s := range []string{"198.51.100.1", "fd00:20::1"} {
-		peer := netip.MustParseAddr(s)
-		got, ok := connPeer(connName(peer))
-		if !ok || got != peer {
-			t.Fatalf("connPeer(connName(%v)) = %v, %v", peer, got, ok)
+	overlay4, overlay6 := addr("198.51.100.11"), addr("fd00:20::11")
+	tests := []struct {
+		profile profile
+		pair    endpointPair
+		name    string
+	}{
+		{overlayProfile(overlay4), endpointPair{overlay4, addr("198.51.100.1")}, "vtep-198.51.100.1"},
+		{overlayProfile(overlay6), endpointPair{overlay6, addr("fd00:20::1")}, "vtep-fd00:20::1"},
+		{relayProfile(), endpointPair{addr("198.51.100.6"), addr("203.0.113.100")}, "relay-198.51.100.6-203.0.113.100"},
+		{relayProfile(), endpointPair{addr("192.0.2.6"), addr("203.0.113.100")}, "relay-192.0.2.6-203.0.113.100"},
+		{relayProfile(), endpointPair{addr("fd00:20::6"), addr("fd00:30::100")}, "relay-fd00:20::6-fd00:30::100"},
+	}
+	for _, tt := range tests {
+		if got := tt.profile.connName(tt.pair); got != tt.name {
+			t.Errorf("connName(%v) = %q, want %q", tt.pair, got, tt.name)
+		}
+		if got, ok := tt.profile.connPair(tt.name); !ok || got != tt.pair {
+			t.Errorf("connPair(%q) = %v, %v, want %v", tt.name, got, ok, tt.pair)
 		}
 	}
-	for _, name := range []string{"operator-test", "vtep-", "vtep-not-an-address"} {
-		if _, ok := connPeer(name); ok {
-			t.Fatalf("connPeer(%q) claimed a connection the controller did not name", name)
+
+	foreign := []struct {
+		profile profile
+		names   []string
+	}{
+		{overlayProfile(overlay4), []string{"operator-test", "vtep-", "vtep-not-an-address",
+			"relay-198.51.100.6-203.0.113.100"}},
+		{relayProfile(), []string{"operator-test", "relay-", "relay-not-an-address", "relay-198.51.100.6",
+			"relay-198.51.100.6-", "relay--203.0.113.100", "relay-198.51.100.6-203.0.113.100-1",
+			"vtep-198.51.100.1", "vtep-198.51.100.6-203.0.113.100"}},
+	}
+	for _, tt := range foreign {
+		for _, name := range tt.names {
+			if pair, ok := tt.profile.connPair(name); ok {
+				t.Errorf("the %q profile claimed %q as %v, a connection it did not name", tt.profile.prefix, name, pair)
+			}
 		}
 	}
 }
 
 func TestConnectionRendering(t *testing.T) {
 	s := &settings{
-		local:        netip.MustParseAddr("198.51.100.11"),
+		profile:      overlayProfile(addr("198.51.100.11")),
 		reauthTime:   36 * time.Hour,
 		replayWindow: 4096,
 	}
 	root := newTestPKI(t).ca
-	conn := s.connection(netip.MustParseAddr("198.51.100.30"), root)
+	conn := s.connection(endpointPair{addr("198.51.100.11"), addr("198.51.100.30")}, root)
 	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
 
 	want := &Connection{
@@ -59,7 +84,7 @@ func TestConnectionRendering(t *testing.T) {
 		DPDDelay:    "30s",
 		Local:       ConnAuth{Auth: "pubkey", ID: "198.51.100.11"},
 		Remote:      ConnAuth{Auth: "pubkey", ID: "198.51.100.30", Revocation: "strict", CACerts: []string{rootPEM}},
-		Children: map[string]ChildSA{childName: {
+		Children: map[string]ChildSA{"overlay": {
 			Mode:         "transport",
 			StartAction:  "trap",
 			DPDAction:    "trap",
@@ -79,9 +104,9 @@ func TestConnectionRendering(t *testing.T) {
 // option names, the yes/no and integer encodings, and that an unset
 // option is left out rather than sent empty.
 func TestConnectionMessage(t *testing.T) {
-	s := &settings{local: netip.MustParseAddr("198.51.100.11"), reauthTime: time.Hour, replayWindow: 1024}
+	s := &settings{profile: overlayProfile(addr("198.51.100.11")), reauthTime: time.Hour, replayWindow: 1024}
 	root := newTestPKI(t).ca
-	m, err := govici.MarshalMessage(s.connection(netip.MustParseAddr("198.51.100.30"), root))
+	m, err := govici.MarshalMessage(s.connection(endpointPair{addr("198.51.100.11"), addr("198.51.100.30")}, root))
 	if err != nil {
 		t.Fatalf("MarshalMessage: %v", err)
 	}
@@ -109,7 +134,7 @@ func TestConnectionMessage(t *testing.T) {
 	if got, _ := section(t, m, "remote").Get("cacerts").([]string); !slices.Equal(got, wantCA) {
 		t.Errorf("remote cacerts = %v, want the root's PEM", got)
 	}
-	child := section(t, section(t, m, "children"), childName)
+	child := section(t, section(t, m, "children"), "overlay")
 	if got := child.Get("replay_window"); got != "1024" {
 		t.Errorf("replay_window = %v", got)
 	}
