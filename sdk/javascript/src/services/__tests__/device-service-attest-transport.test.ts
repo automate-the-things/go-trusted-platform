@@ -61,7 +61,7 @@ describe('DeviceService attestDevice over a real ApiClient', () => {
     expect(response.error?.status).not.toBe(409);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const sent = requestOf(fetchImpl.mock.calls[0]);
-    expect(sent.url.endsWith('/devices/7/attest')).toBe(true);
+    expect(sent.url.endsWith('/api/v1/platform/devices/7/attest')).toBe(true);
     expect(sent.method).toBe('POST');
   });
 
@@ -85,7 +85,7 @@ describe('DeviceService attestDevice over a real ApiClient', () => {
     expect(response.error?.status).not.toBe(409);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const sent = requestOf(fetchImpl.mock.calls[0]);
-    expect(sent.url.endsWith('/devices/7/attest')).toBe(true);
+    expect(sent.url.endsWith('/api/v1/platform/devices/7/attest')).toBe(true);
     expect(sent.method).toBe('POST');
   });
 });
