@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -337,7 +337,7 @@ Rules:
 | `parseAccessVLANFromSwitchport` | `show interfaces <port> switchport` | Access VLAN, via `(?i)access\s+mode\s+vlan:\s*(\d+)` |
 | `parseSwitchportOutput` | same | `Mode` (operational mode preferred, administrative as fallback), `AccessVLAN`, `TrunkVLANs`, `NativeVLAN` (from `Trunking Native Mode VLAN:`), `Enabled` (from the literal `switchport: enabled`; `GetPortStatus` overwrites it) |
 | `parseInterfaceStatusTable` | `show interfaces status`, `show interfaces <port> status` | Per-port `Port`, `Enabled`, `LinkUp`, `Mode`, `AccessVLAN`, `Description` |
-| `parseTrunkVLANList` | — | Comma-separated VLAN list; unparseable entries are silently dropped |
+| `parseTrunkVLANList` | — | Comma-separated VLAN list. An entry that is not one number, including a range such as `10-20`, is silently dropped |
 
 `parseInterfaceStatusTable` finds the header by searching for a line containing
 `port`, `status` and `vlan` (case-insensitive), derives column offsets from it
