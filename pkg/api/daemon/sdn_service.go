@@ -79,6 +79,10 @@ type SDNService struct {
 	// policyStoreErr is the last store write's failure, nil once a write
 	// succeeds: while set, the store on disk is behind the records.
 	policyStoreErr error
+
+	// topologySource is what GetNetworkTopology reads beside the switch;
+	// mu guards it.
+	topologySource topologySource
 }
 
 type bridgeResource struct {
