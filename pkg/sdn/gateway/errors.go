@@ -350,9 +350,9 @@ type ErrBGPSpeakerStopped struct {
 
 func (e *ErrBGPSpeakerStopped) Error() string {
 	if e.Reason != "" {
-		return "the BGP speaker is configured and not running: " + e.Reason
+		return "the configured BGP speaker is not running: " + e.Reason
 	}
-	return "the BGP speaker is configured and not running"
+	return "the configured BGP speaker is not running"
 }
 
 func (e *ErrBGPOperationFailed) Error() string {

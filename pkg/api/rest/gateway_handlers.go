@@ -51,6 +51,17 @@ func (e ErrGatewayFeatureNotConfigured) Error() string {
 	return "gateway feature not configured: " + e.Feature
 }
 
+// ErrBGPUnavailable is returned by the BGP routes of a gateway that has BGP
+// and cannot answer now: its speaker is stopped, or its routing process did
+// not answer. It is answered with 503 like ErrGatewayFeatureNotConfigured,
+// and Reason tells the two, and a gateway without BGP, apart.
+type ErrBGPUnavailable struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPUnavailable) Error() string {
+	return "BGP is unavailable: " + e.Reason
+}
+
 // ErrInvalidGatewayMode is returned when a gateway mode is invalid.
 type ErrInvalidGatewayMode struct {
 	Mode uint32
@@ -1140,6 +1151,8 @@ func (h *GatewayHandlers) writeGatewayError(w http.ResponseWriter, operation str
 	case ErrGatewayServiceNotAvailable:
 		statusCode = http.StatusServiceUnavailable
 	case ErrGatewayFeatureNotConfigured:
+		statusCode = http.StatusServiceUnavailable
+	case ErrBGPUnavailable:
 		statusCode = http.StatusServiceUnavailable
 	case ErrNAT64NotConfigured:
 		statusCode = http.StatusServiceUnavailable

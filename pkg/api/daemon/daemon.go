@@ -52,7 +52,6 @@ import (
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
 	ipambackends "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
@@ -242,7 +241,7 @@ type Daemon struct {
 	// gatewayIPC is the live IPC client to gatewayd's datapath child behind
 	// the gateway load-balancer, NAT64 and perf backends (#660); nil when no
 	// datapath socket is configured. Closed by Stop.
-	gatewayIPC *ipc.Client
+	gatewayIPC *gatewayIPCClients
 	// proxyGRPCService is the shared reverse-proxy configuration service
 	// backing the gRPC, REST, QUIC and MCP proxy transports.
 	proxyGRPCService   *grpccreds.ProxyGRPCService
@@ -589,7 +588,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 
 	// Create Gateway gRPC service (always available - gracefully handles nil dependencies)
-	// The load-balancer, NAT64 and perf backends live in gatewayd and are
+	// The load-balancer, NAT64, perf and BGP backends live in gatewayd and are
 	// served over live IPC when the datapath socket is configured (#660).
 	gatewayOpts, gatewayIPC, gatewayIPCErr := gatewayBackendOptions(config.GatewayDatapathSocket, gatewayPerf)
 	if gatewayIPCErr != nil {
@@ -597,7 +596,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		return nil, gatewayIPCErr
 	}
 	if gatewayIPC != nil {
-		logger.Info("Gateway LB, NAT64 and perf served from gatewayd over IPC",
+		logger.Info("Gateway LB, NAT64, perf and BGP served from gatewayd over IPC",
 			"socket", config.GatewayDatapathSocket)
 	}
 	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(defaultIPAM))...)
