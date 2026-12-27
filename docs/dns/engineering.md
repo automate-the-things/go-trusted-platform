@@ -2160,8 +2160,10 @@ RFC 6698 §2.2). The platform's own TLSA records come from a zone's configured
 | go-quicbaas SDK publisher | `DANEPublisherAdapter` (`pkg/storage/quicbaas/dane_publisher_adapter.go`) | Records the SDK asks to publish, written through the same publisher |
 
 The `DANEPublisher` paths (`pkg/bootstrap/dane_publisher.go`) name the record
-`_<port>._tcp.<hostname>.` with the port from `default-port` (443 when 0) and
-the hostname from the certificate CN. For webservice certificates the zone is
+`_<port>._tcp.<hostname>.`. A webservice certificate takes the port from
+`default-port` (443 when 0) and the hostname from the certificate CN; a BMC
+renewal or replacement takes port 443 and the DNS name the BMC was enrolled
+with, and publishes nothing when there is no such name. For webservice certificates the zone is
 the configured internal or public zone the hostname falls under, else the
 hostname's parent when such a zone exists (`resolveDANEZone`,
 `pkg/app/app.go`); BMC paths use the internal zone. Selector and matching
@@ -2263,10 +2265,9 @@ acme:
 ```
 
 `buildChallengeMap` maps `http-01`, `dns-01`, `enroll-01`, `endorse-01` and
-`device-attest-01` to verifiers. `device-attest-01` is offered only by a build
-that carries its verifier; otherwise it is left out with a warning. Any other
-name in the list stops platformd at startup with
-`ErrChallengeVerifierUnavailable`. `dns-01` calls the SDK's
+`device-attest-01` to verifiers. Any other name in the list, or
+`device-attest-01` in a build that does not carry its verifier, stops platformd
+at startup with `ErrChallengeVerifierUnavailable`. `dns-01` calls the SDK's
 `ACMEVerifyDNS01` with the `*net.Resolver` the SDK ACME server passes in.
 The ACME server itself is documented in [docs/ca/acme.md](../ca/acme.md).
 
