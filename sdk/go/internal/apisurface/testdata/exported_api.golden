@@ -1242,6 +1242,33 @@ sdk/go/services/cache.GetCacheStatsRequest type = upstream.GetCacheStatsRequest
 sdk/go/services/cache.GetCacheStatsResponse type = upstream.GetCacheStatsResponse
 sdk/go/services/cache.UpdateCacheConfigRequest type = upstream.UpdateCacheConfigRequest
 sdk/go/services/cache.UpdateCacheConfigResponse type = upstream.UpdateCacheConfigResponse
+sdk/go/services/capabilities.Capability type struct
+sdk/go/services/capabilities.Capability.Enabled field bool
+sdk/go/services/capabilities.Capability.Kind field string
+sdk/go/services/capabilities.Capability.Op field string
+sdk/go/services/capabilities.Capability.Reason field string
+sdk/go/services/capabilities.Capability.Service field string
+sdk/go/services/capabilities.CapabilityList type struct
+sdk/go/services/capabilities.CapabilityList.Capabilities field []Capability
+sdk/go/services/capabilities.CapabilityList.Enabled field int
+sdk/go/services/capabilities.CapabilityList.Total field int
+sdk/go/services/capabilities.Client type struct
+sdk/go/services/capabilities.Client.List method (*Client) func(context.Context) (*CapabilityList, error)
+sdk/go/services/capabilities.ErrListFailed type struct
+sdk/go/services/capabilities.ErrListFailed.Cause field error
+sdk/go/services/capabilities.ErrListFailed.Error method (ErrListFailed) func() string
+sdk/go/services/capabilities.ErrListFailed.Unwrap method (ErrListFailed) func() error
+sdk/go/services/capabilities.ErrListMissing type struct
+sdk/go/services/capabilities.ErrListMissing.Error method (ErrListMissing) func() string
+sdk/go/services/capabilities.ErrRESTRequired type struct
+sdk/go/services/capabilities.ErrRESTRequired.Error method (ErrRESTRequired) func() string
+sdk/go/services/capabilities.ErrRESTRequired.Target field string
+sdk/go/services/capabilities.KindRoute const = "route"
+sdk/go/services/capabilities.KindService const = "service"
+sdk/go/services/capabilities.NewClient func(transport.Adapter) (*Client, error)
+sdk/go/services/capabilities.ReasonBlockedIntegration const = "blocked: integration"
+sdk/go/services/capabilities.ReasonNotConfigured const = "not-configured: "
+sdk/go/services/capabilities.ReasonUnimplemented const = "unimplemented"
 sdk/go/services/ceremony.AuthenticatorFIDO2 const AuthenticatorType = "fido2"
 sdk/go/services/ceremony.AuthenticatorPIV const AuthenticatorType = "piv"
 sdk/go/services/ceremony.AuthenticatorSoftware const AuthenticatorType = "software"
