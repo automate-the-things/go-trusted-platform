@@ -580,7 +580,7 @@ The platform root is never an anchor. An EK certificate signed directly by the
 root is refused, as is one that chains to any CA outside the set.
 
 The platform issues EK certificates only through the `endorse-01` ACME
-challenge and the platform provisioning paths. Each issuance follows a
+challenge and the platform provisioning paths. Each issuance must follow a
 residency challenge.
 
 Provisioning follows TCG *TPM 2.0 Keys for Device Identity and Attestation*
