@@ -65,7 +65,7 @@ paths.**
 
 | Alternative | Why it was rejected |
 |---|---|
-| **Shell out to `ipmitool` / `racadm` / `smcipmitool`** | Every vendor tool is a separate binary with a separate packaging story, and none of them exist inside a minimal container image. `pkg/bmc` implements IPMI 2.0 RMCP+ (RAKP handshake, HMAC-SHA1/SHA256 authentication, HMAC-SHA1-96/SHA256-128 integrity, AES-CBC-128 confidentiality) in pure Go with no CGO and no external binaries — stated in `pkg/bmc/doc.go`. SHA-256 is offered first and SHA-1 only when the controller refuses it. A build with the `fips` tag offers SHA-256 only, so an older controller is reachable there over Redfish and not over IPMI. |
+| **Shell out to `ipmitool` / `racadm` / `smcipmitool`** | Every vendor tool is a separate binary with a separate packaging story, and none of them exist inside a minimal container image. `pkg/bmc` implements IPMI 2.0 RMCP+ (RAKP handshake, HMAC-SHA1/SHA256 authentication, HMAC-SHA1-96/SHA256-128 integrity, AES-CBC-128 confidentiality) in pure Go with no CGO and no external binaries — stated in `pkg/bmc/doc.go`. SHA-256 is offered first and SHA-1 only when the controller refuses it. |
 | **Redfish only** | X10-era ATEN firmware advertises a Redfish service root whose `EthernetInterfaces` collection is empty, whose `CertificateService` rejects uploads, and whose `VirtualMedia.EjectMedia` returns 404. Redfish-only would have stranded the hardware the platform is developed on. |
 | **IPMI only** | IPMI has no virtual media, no certificate management, and no structured inventory. The `ipmiClient` therefore lazily constructs an embedded Redfish sub-client (`ensureRedfishClient`, port 443, same credentials and `TLSProvider`) for exactly those operations. |
 | **`if vendor == VendorSupermicro` branches inside the control paths** | This is what the code used to do for cert-backend fallback; the comment in `AutoCertManager.wireFallbackBackend` calls the quirk chain "the data-driven replacement for the previous inline `vendor == VendorSupermicro` branch". Adding a board must be a data-only change, or every new board is a new code review of the boot path. |
@@ -105,13 +105,11 @@ paths.**
 | **The DNS zone A and TLSA records are written into** | [`docs/dns/`](../dns/) | this repo, separate feature |
 | **TLS trust strategies (`dane`, `spki`, `ca-file`)** | `pkg/trust` — see [docs/bmc/architecture.md](#bmc-tls-certificates) | this repo, separate feature |
 | **Device profiles that carry BMC connection settings** | `pkg/device/entities` — [`docs/device/`](../device/) | this repo, separate feature |
-| **The bootstrap orchestrator that calls enrollment at phase 5a** | `pkg/bootstrap/orchestrator.go` — [`docs/bootstrap/`](../bootstrap/) | this repo, separate feature |
+| **The bootstrap orchestrator, which calls enrollment over REST in its `bmc-enroll` phase, for the nodes that set `bmc_enroll`** | `pkg/bootstrap/orchestrator.go` — [`docs/bootstrap/`](../bootstrap/) | this repo, separate feature |
 
-The §R capability row is **"Zero-touch provisioning — BMC (Redfish/IPMI),
-iPXE/network boot, installer", Tier 1**, whose SDK surface is `services/bmc`
-alongside `services/pxe` and `services/provision`. Tier 1
-means all six transports are required; [api.md](api.md) records where that is
-not yet true.
+The capability is row `bmc` of [`docs/SPEC.md`](../SPEC.md). Its Go SDK surface
+is `sdk/go/services/bmc`. [api.md](api.md) records which operations each of the
+six transports carries.
 
 `pkg/quirks` **does not import `pkg/bmc`**. Backend names in
 `Quirk.CertBackendFallback` and `Quirk.BootOverrideStrategy` are opaque strings
@@ -223,6 +221,7 @@ That order and that condition both matter:
   BMC `CertTarget` therefore sets `DueOverride`, which reports an identity
   mismatch as due regardless of expiry. `CertTarget.DueOverride` is optional and
   nil for webservice targets, whose served certificate is always one we issued.
+
 `DefaultRotationInterval` for BMC *passwords* is `90 * 24 * time.Hour`,
 deliberately matching the ACME certificate cadence.
 
@@ -255,8 +254,10 @@ converge.
 
 Renewal runs a two-phase DANE rollover (RFC 7671 §8.1): `OnCertIssued`
 pre-publishes the new DANE-EE TLSA record *before* deployment, `OnCertDeployed`
-updates the stored SPKI pin and re-publishes the full TLSA set. Both hooks are
-non-fatal — a certificate that is already on the BMC is not un-deployed because
+updates the stored SPKI pin and re-publishes the full TLSA set. The TLSA steps
+run only when DANE is enabled, an internal zone is configured and a device
+enrolled with this BMC address has a DNS name; otherwise they are skipped. Both
+hooks are non-fatal — a certificate that is already on the BMC is not un-deployed because
 DNS was briefly unavailable.
 
 ### 4.4 Password rotation
@@ -264,7 +265,7 @@ DNS was briefly unavailable.
 `RotationEngine.RotateOnce` is **store-ahead**: the new password is written to
 the credential store *before* it is applied to the BMC, so the store always
 reflects the best guess at real BMC state. Apply → verify with a fresh session →
-on failure, roll back and re-store the old password. The four failure outcomes
+on failure, roll back and re-store the old password. The failure outcomes
 are separate error types precisely because their operator response differs;
 see [engineering.md](engineering.md) §6.
 
@@ -311,7 +312,10 @@ see [engineering.md](engineering.md) §6.
    `Username`/`Password` for CIFS/NFS shares — those are credentials too.
 6. **The IPMI client silently opens a second, HTTPS connection.** Virtual media,
    `VirtualMediaStatus` and `ClearUEFIBootEntries` on an `ipmiClient` construct an
-   embedded Redfish client on port 443 with the same credentials. Anyone modelling
+   embedded Redfish client on port 443 with the same credentials. So does
+   `SetBootDevice`, unless the vendor override already set the device, and so
+   does the console when no quirk entry matches and no payload instance is
+   configured. Anyone modelling
    the firewall from `protocol: ipmi` alone will get it wrong.
 
 ## 6. What this feature deliberately does not do
@@ -398,8 +402,8 @@ resolved at `Info` once per client so a run log shows which one won:
   node and not in a loop. A successful fresh discovery latches for every
   gated call, so the bootstrap layer reads the identity *before*
   `GetSystemInfo`: system info then rides a discovery the identity retry
-  recovered instead of the cached failure (#206,
-  `TestRedfishClient_GetSystemInfo_RidesDiscoveryRecoveredByIdentity`).
+  recovered instead of the cached failure
+  (`TestRedfishClient_GetSystemInfo_RidesDiscoveryRecoveredByIdentity`).
 - **`Client.HardwareIdentity`** — returns the `quirks.Identity` the client
   itself resolves from, so a caller lands on that client's registry entry
   and no other. It is deliberately not `SystemInfo`: over IPMI,
@@ -469,7 +473,7 @@ note because they encode failure modes that are invisible without them:
 
 | Shape | How BMC config is resolved | What is reachable |
 |---|---|---|
-| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except SOL console and MAC discovery |
+| **Daemon, profile-driven** | `deviceProfileStore` maps `entities.DeviceProfile.BMC` → `*bmc.Config`, injecting the platform `TLSProvider` | Everything except the SOL console, MAC discovery and the in-process calls that [api.md](api.md) §4 and §5 name, such as the UEFI boot-entry clear |
 | **Daemon, node-local identity** | Top-level `bmc:` block in the platformd YAML → `app.BMCConfig` (`*bmc.Config`) | Certificate issuance, deployment and scheduled renewal for *this node's own* BMC |
 | **Standalone (`--bmc-host`)** | Built in-process from CLI flags (`newStandaloneConfig`) | Power, boot device, virtual media, sensors, system info, cert get/replace, users, SOL console, MAC discovery. No audit log, no persistence |
 
@@ -654,7 +658,8 @@ cancelled returns `ErrCertRenewalSweepIncomplete`.
 After an issue the platform publishes the DANE TLSA record for the new
 certificate before deployment, and updates the TOFU pin and the record after
 it. A failure in these steps is logged and does not stop the deployment. The
-DANE steps are skipped when DANE is disabled.
+DANE steps are skipped when DANE is disabled, when there is no internal zone,
+and when no device enrolled with this BMC address has a DNS name.
 
 ### Boot
 
@@ -719,5 +724,5 @@ See [`../bmc/engineering.md`](engineering.md) §11 for the test strategy.
 - [`docs/architecture/vendor-quirks.md`](../architecture/vendor-quirks.md) — the quirk registry's own design note
 - [`docs/architecture/bmc-attestation.md`](../architecture/bmc-attestation.md) — the unwired attestation scaffolding
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, QUIC opcodes, status bytes, authorization
-- [`docs/bootstrap/`](../bootstrap/) — the orchestrator that calls enrollment at phase 5a
+- [`docs/bootstrap/`](../bootstrap/) — the orchestrator that calls enrollment in its `bmc-enroll` phase
 - [`docs/device/`](../device/) — device templates and profiles
