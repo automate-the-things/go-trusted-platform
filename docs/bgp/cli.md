@@ -47,8 +47,11 @@ prefix as the `prefix` query parameter, which is where the handler reads it
 
 `snapshot` (`newGatewaySnapshotCommand`,
 `pkg/cli/commands/sdn/gateway_snapshot.go`) reads a gateway's live state. Its
-BGP section holds the local ASN, the router ID, and each transit peer's state
-and received prefixes ([engineering.md §9](engineering.md#9-observability)).
+BGP section holds the local ASN, the router ID, and each transit peer's state,
+its received, accepted and sent prefix counts, and its BFD session
+([engineering.md §9](engineering.md#9-observability)). The text output leaves the
+section out when there are no peers to show. That also happens when
+the speaker's process cannot be read; no output format gives the reason.
 
 | Flag | Type | Default | Meaning | Example |
 |---|---|---|---|---|
