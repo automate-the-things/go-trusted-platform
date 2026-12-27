@@ -919,10 +919,37 @@ func explicitNotFound(err error) (notFound, ok bool) {
 // message, is read as a miss.
 const storeRecordNotFound = "iam.kv.get: not_found"
 
+// errAppListRecordMissing replaces the embedded store's missing-record
+// diagnostic on a list: a record the tenant's index names is gone, which is
+// a server fault (500), never an absent resource. Its text names no tenant,
+// and the handler maps the type before it reads any text (#3406).
+type errAppListRecordMissing struct{}
+
+func (errAppListRecordMissing) Error() string {
+	return "list applications: an application record the tenant's index names is missing"
+}
+
+// listAppsError maps a failed list: List takes a tenant and no application,
+// so an explicit NotFound is the unknown tenant (404, docs/iam/api.md §9);
+// the embedded store's missing-record error, with no explicit code, is a
+// missing index record (500). Any other failure passes through as it is.
+func listAppsError(tenantID string, err error) error {
+	if notFound, ok := explicitNotFound(err); ok {
+		if notFound {
+			return ErrTenantNotFound{TenantID: tenantID}
+		}
+		return err
+	}
+	if msg := err.Error(); msg == storeRecordNotFound || strings.HasSuffix(msg, ": "+storeRecordNotFound) {
+		return errAppListRecordMissing{}
+	}
+	return err
+}
+
 func (a *QuicBaaSIAMAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int32) (*ListAppsResponse, error) {
 	resp, err := a.client.App().List(ctx, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, listAppsError(tenantID, err)
 	}
 	// The upstream List takes no paging, so the page is cut here.
 	total := resp.TotalCount
