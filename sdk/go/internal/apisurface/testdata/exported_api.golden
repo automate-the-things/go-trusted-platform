@@ -2289,7 +2289,6 @@ sdk/go/services/device.Client type struct
 sdk/go/services/device.Client.Activate method (*Client) func(context.Context, string, string) (*platformv1.ActivateDeviceResponse, error)
 sdk/go/services/device.Client.AssignProfile method (*Client) func(context.Context, uint64, string, string, string) (*platformv1.DeviceProfile, error)
 sdk/go/services/device.Client.AssignProfileToRegisteredDevice method (*Client) func(context.Context, uint64, uint64, string, string, string) (*platformv1.DeviceProfile, error)
-sdk/go/services/device.Client.AttestDevice method (*Client) func(context.Context, uint64, []byte) (*platformv1.AttestDeviceResponse, error)
 sdk/go/services/device.Client.AttestDeviceWithChallenge method (*Client) func(context.Context, uint64, string, []byte) (*platformv1.AttestDeviceResponse, error)
 sdk/go/services/device.Client.BootCertificate method (*Client) func(context.Context, string, BootProofFunc) (*platformv1.BootCertificateResponse, error)
 sdk/go/services/device.Client.BootDelivery method (*Client) func(context.Context, BootProofFunc) (*platformv1.BootDeliveryResponse, error)
