@@ -466,6 +466,8 @@ Profile-level configuration knobs worth knowing:
 ## 6. Persistence
 
 - Backend: `quicbaas.Storage`, exclusively. `Datastore` has no backend switch.
+- The raw-key device, profile and template DAOs save, get by ID and delete at
+  `quicbaas.consistency-level`; their list and query requests name no level.
 - Entity types are addressed by the quicbaas DAO layer; profiles use the entity
   type constant `entityTypeDeviceProfile` in `pkg/storage/quicbaas/`.
 - **Every `Find*` on `DeviceProfileDAO` is a full scan.** The implementation
@@ -498,7 +500,11 @@ Profile-level configuration knobs worth knowing:
   (`datastore.ErrTrailingData`). A number in an `any`-typed field, such as
   `DeviceProfile.Config` or `Blob.Entity`, therefore
   reads back as `json.Number`, not `float64`, and an integer above 2^53
-  round-trips exactly (#125). Consumers that re-encode a config as YAML use
+  round-trips exactly (#125). The indexed qrdb profile DAO's index reads
+  (`QRDBDeviceProfileDAO.GetByModel`, `ListByTenant`) re-read each hit by ID
+  through the same helper, because the SDK's decoder reads such numbers as
+  `float64`; a profile whose model or tenant changed since the index query is
+  left out. Consumers that re-encode a config as YAML use
   `entities.MarshalConfigYAML`, which emits each `json.Number` as a plain YAML
   int or float with its digits unchanged; `yaml.Marshal` alone would quote it.
   JSON re-encodes need nothing: `json.Number` marshals as the number. The

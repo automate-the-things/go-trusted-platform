@@ -91,7 +91,9 @@ those module paths or a package beneath one.
   and import for each violation.
 - `TestVolume_DetectsSyntheticViolation` shows that each module and a
   subpackage of it are caught, and that `go-quicbaas` packages and a name
-  that only shares the prefix (`go-blockstore-x`) are not.
+  that only shares the prefix (`go-blockstore-x`) are not. The test spells
+  its cases out instead of reading the list, so removing a module from the
+  list fails it.
 
 The layer guard in `pkg/arch/layerguard_test.go` also refuses go-qrdb; the
 volume rule adds go-blockstore and go-objstore.

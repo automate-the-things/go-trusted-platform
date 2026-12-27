@@ -50,6 +50,14 @@ func formatState(state sdktenant.TenantState) string {
 	return string(state)
 }
 
+// formatIsolationClass formats a domain IsolationClass for display.
+func formatIsolationClass(class sdktenant.IsolationClass) string {
+	if class == "" {
+		return "none"
+	}
+	return string(class)
+}
+
 // formatLabels formats a label map for display
 func formatLabels(labels map[string]string) string {
 	if len(labels) == 0 {
@@ -73,6 +81,7 @@ func printTenantDetails(printer *cli.Printer, t *sdktenant.Tenant) {
 	printer.PrintKeyValue("Name", t.Name)
 	printer.PrintKeyValue("Display Name", t.DisplayName)
 	printer.PrintKeyValue("State", formatState(t.State))
+	printer.PrintKeyValue("Isolation Class", formatIsolationClass(t.IsolationClass))
 
 	fmt.Println()
 	printer.PrintKeyValue("Labels", formatLabels(t.Labels))

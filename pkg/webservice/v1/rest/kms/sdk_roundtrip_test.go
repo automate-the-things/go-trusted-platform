@@ -120,6 +120,25 @@ func TestSDKRoundTrip_Encrypt(t *testing.T) {
 	}
 }
 
+func TestSDKRoundTrip_Rewrap(t *testing.T) {
+	crypto := &fakeRewrapCrypto{}
+	client := kmsOverSDK(t, nil, crypto)
+
+	resp, err := client.Rewrap(context.Background(), &platformv1.RewrapRequest{KeyId: "kek",
+		Ciphertext: []byte("sealed"), Context: []byte("aad"), Nonce: []byte("old-nonce")})
+	if err != nil {
+		t.Fatalf("Rewrap: %v", err)
+	}
+	got := crypto.rewrapReq
+	if got.KeyID != "kek" || string(got.Ciphertext) != "sealed" || string(got.Context) != "aad" || string(got.Nonce) != "old-nonce" {
+		t.Fatalf("service request = %+v", got)
+	}
+	if resp.GetKeyId() != "kek" || resp.GetSourceVersion() != 4 || resp.GetTargetVersion() != 5 ||
+		string(resp.GetCiphertext()) != "resealed" || string(resp.GetNonce()) != "new-nonce" {
+		t.Fatalf("reply = %v", resp)
+	}
+}
+
 func TestSDKRoundTrip_Sign(t *testing.T) {
 	crypto := &roundTripCrypto{}
 	client := kmsOverSDK(t, nil, crypto)

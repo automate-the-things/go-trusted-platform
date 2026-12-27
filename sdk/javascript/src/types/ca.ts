@@ -346,6 +346,25 @@ export interface RenewCertificateRequest {
 }
 
 /**
+ * Request to certify a CSR's key for code signing (POST /api/v1/ca/sign-csr).
+ *
+ * The CSR is a PEM PKCS#10 request signed by the KMS key it names; the CA
+ * never holds that key. The caller needs a platform token with the
+ * `ca:sign-csr` scope, or the server answers 403.
+ */
+export interface SignCSRRequest {
+  /** PEM PKCS#10 certificate signing request */
+  csrPem: string;
+  /** Validity period in days; the server default when omitted */
+  validDays?: number;
+}
+
+/**
+ * Answer to signCSR (201): the same certificate reply as issueCertificate.
+ */
+export type SignCSRResponse = IssueCertificateResponse;
+
+/**
  * Certificate verification request
  */
 export interface VerifyCertificateRequest {
@@ -477,6 +496,8 @@ export interface VerifyCertificateResponse {
   warnings: string[];
   /** Response timestamp */
   timestamp: string;
+  /** Whether the certificate has been revoked (checked against the CRL) */
+  revoked: boolean;
 }
 
 /**
