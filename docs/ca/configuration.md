@@ -384,8 +384,8 @@ webservices:
     # TLS certificate configuration
     certificate:
       acme:
-        challenge: http-01    # Challenge type for auto-renewal
-        renew: 15             # Renew when N days remain
+        challenge: http-01    # Challenge type for an external ACME server
+        renew: 15             # Decoded, but not used
       subject:
         cn: server.example.com
         organization: Example Corp
@@ -406,9 +406,16 @@ webservices:
 `device-attest-01`. platformd refuses to start when the list holds any other
 name, or `device-attest-01` in a build that has no verifier for it.
 
-`certificate.acme.challenge` decides who issues the TLS certificate of the
-webservice. When it is set, platformd requests the certificate over ACME. When
-it is absent, the local CA issues it.
+By default the local CA issues the TLS certificate of a webservice. platformd
+requests it from an external ACME server only when all three are true:
+
+- `certificate.acme.challenge` is set.
+- The top-level `acme.client.directory` names the ACME server.
+- The webservice does not run the ACME server itself (`acme.enabled` is not
+  true). In the example above it does, so the local CA issues the certificate.
+
+platformd renews a webservice certificate when 30 days or less remain. No key
+changes that limit.
 
 ## EK Trust Anchors and the AK Root
 
