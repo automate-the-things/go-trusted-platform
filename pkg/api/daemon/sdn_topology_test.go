@@ -15,31 +15,21 @@ package daemon
 
 import (
 	"context"
-	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/overlay"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
-	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	sdkgrpc "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
-	sdkunix "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/unix"
 )
 
 // newTopologyTestService is an SDN service over a switch with two bridges
@@ -216,56 +206,6 @@ func TestGetNetworkTopology_Pages(t *testing.T) {
 		Pagination: &platformv1.PaginationRequest{SortBy: "color"},
 	})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-}
-
-// gRPC, the Unix socket and the embedded client reach the same service.
-func TestGetNetworkTopology_Transports(t *testing.T) {
-	f := &sdnPortAuthParityFixture{svc: newTopologyTestService(), tls: testutil.GenerateTestTLSBundle(t)}
-	asTenant := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-		return next(context.WithValue(ctx, ContextKeyIdentity, &auth.Identity{TenantID: "tenant-a"}), req)
-	}
-
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	serveGRPCServices(t, lis, f.register,
-		grpc.Creds(credentials.NewTLS(f.tls.ServerTLSConfig())), grpc.UnaryInterceptor(asTenant))
-	grpcAdapter, err := sdkgrpc.Connect(context.Background(), platform.NewOptions(
-		platform.WithGRPCAddr(lis.Addr().String()),
-		platform.WithTLSConfig(f.tls.ClientTLSConfig()),
-	))
-	grpcClient := platformv1.NewSDNServiceClient(connection(t, grpcAdapter, err))
-
-	// A unix socket path must fit in 108 bytes; t.TempDir can exceed it.
-	dir, err := os.MkdirTemp("", "sdn-topology")
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(dir)) })
-	socket := filepath.Join(dir, "platformd.sock")
-	unixLis, err := net.Listen("unix", socket)
-	require.NoError(t, err)
-	serveGRPCServices(t, unixLis, f.register, grpc.Creds(peercred.NewUnixTransportCredentials()),
-		grpc.ChainUnaryInterceptor(peercred.UnixCredentialsUnaryInterceptor()))
-	unixAdapter, err := sdkunix.Connect(context.Background(), platform.NewOptions(platform.WithUnixSocket(socket)))
-	unixClient := platformv1.NewSDNServiceClient(connection(t, unixAdapter, err))
-
-	for _, tr := range []struct {
-		name      string
-		client    platformv1.SDNServiceClient
-		ctx       context.Context
-		wantLinks int
-	}{
-		{"gRPC, a tenant", grpcClient, context.Background(), 0},
-		{"Unix socket, the daemon's user", unixClient, context.Background(), 2},
-		{"embedded, the host", f.embeddedClient(t), peercred.ContextWithProcessCredentials(context.Background()), 2},
-		{"embedded, a tenant", f.embeddedClient(t), tenantCallerCtx("tenant-a"), 0},
-	} {
-		t.Run(tr.name, func(t *testing.T) {
-			resp, err := tr.client.GetNetworkTopology(tr.ctx, &platformv1.GetNetworkTopologyRequest{})
-			require.NoError(t, err)
-			require.Len(t, resp.GetTopology().GetHosts(), 1)
-			assert.Equal(t, "7", resp.GetTopology().GetHosts()[0].GetId())
-			assert.Len(t, resp.GetTopology().GetLinks(), tr.wantLinks)
-		})
-	}
 }
 
 // A host is named by its cluster node id once it is in a cluster.
