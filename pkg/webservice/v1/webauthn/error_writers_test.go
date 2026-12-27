@@ -105,13 +105,12 @@ func TestWriteInvitationError_DefaultFallback(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/test", nil)
 
 	genericErr := service.ErrTokenIssueFailed{Cause: assert.AnError}
-	mockWriter.On("Error500", w, r, mock.MatchedBy(func(err error) bool {
-		_, ok := err.(service.ErrTokenIssueFailed)
-		return ok
-	})).Once()
+	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeInvitationError(w, r, genericErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), genericErr.Error())
 }
 
 func TestWriteInvitationStatusError_Accepted(t *testing.T) {
@@ -251,13 +250,12 @@ func TestWriteRegistrationError_TenantCreationFailed(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/test", nil)
 
 	regErr := service.ErrTenantCreationFailed{Cause: assert.AnError}
-	mockWriter.On("Error500", w, r, mock.MatchedBy(func(err error) bool {
-		_, ok := err.(service.ErrTenantCreationFailed)
-		return ok
-	})).Once()
+	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeRegistrationError(w, r, regErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), regErr.Error())
 }
 
 func TestWriteRegistrationError_UserSaveFailed(t *testing.T) {
@@ -266,13 +264,12 @@ func TestWriteRegistrationError_UserSaveFailed(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/test", nil)
 
 	regErr := service.ErrUserSaveFailed{Cause: assert.AnError}
-	mockWriter.On("Error500", w, r, mock.MatchedBy(func(err error) bool {
-		_, ok := err.(service.ErrUserSaveFailed)
-		return ok
-	})).Once()
+	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeRegistrationError(w, r, regErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), regErr.Error())
 }
 
 func TestWriteRegistrationError_DefaultFallback(t *testing.T) {
@@ -281,11 +278,10 @@ func TestWriteRegistrationError_DefaultFallback(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/test", nil)
 
 	genericErr := service.ErrTokenIssueFailed{Cause: assert.AnError}
-	mockWriter.On("Error500", w, r, mock.MatchedBy(func(err error) bool {
-		_, ok := err.(service.ErrTokenIssueFailed)
-		return ok
-	})).Once()
+	mockWriter.On("Error500", w, r, ErrInternal).Once()
+	logged := captureLog(handler)
 
 	handler.writeRegistrationError(w, r, genericErr)
 	mockWriter.AssertExpectations(t)
+	assert.Contains(t, logged.String(), genericErr.Error())
 }

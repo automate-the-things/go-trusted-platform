@@ -96,6 +96,11 @@ Field names per transport:
 The service does not range-check `slot`. For RemoveKey and ChangePassphrase
 go-luks2 refuses a slot that is out of range or does not exist, which answers
 as *any other error* (§4). On REST and QUIC an omitted `slot` decodes as `0`.
+The MCP tools refuse a `slot` that is missing, not a whole number, negative or
+larger than an int32 with `ErrLUKSSlotRequired` (`InvalidArgument`): the MCP
+server hands them the number as the caller wrote it, so a fraction is never
+rounded to a keyslot, and a number written with an exponent is refused. The SDK
+always sends `slot`, keyslot `0` included.
 
 `key_size` is the volume key size in bits in the Info response and the keyslot
 key size in bytes in `slots[]`. `metadata_json` is the parsed header metadata

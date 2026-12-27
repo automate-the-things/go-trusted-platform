@@ -25,9 +25,9 @@ The IPAM package implements a complete IP address management solution for go-tru
 | Bitmap Allocation | Complete | Atomic-word bitmap; the next free bit is found by scanning words |
 | Lease Management | Complete | Expiration, renewal, inactivity timeout |
 | Memory Backend | Complete | In-memory storage for development/testing |
-| QuicBaaS Backend | Complete, allocation not atomic | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below) |
+| QuicBaaS Backend | Complete, allocation not atomic between instances | Persistent in the QuicBaaS KV, but allocation has no compare-and-swap or retry (see below) |
 | Batch Operations | Memory backend only | `ipam.BatchAllocator` (`AllocateBatch`, `ReleaseBatch`) |
-| Reservations | Memory backend only | `ipam.ReservationAllocator` (`Reserve`, `Unreserve`, `ListReservations`) |
+| Reservations | Memory backend only | `ipam.ReservationAllocator` (`Reserve`, `Unreserve`, `UnreserveInPool`, `ListReservations`) |
 
 ## Package Structure
 
@@ -239,9 +239,10 @@ backend, err := backends.NewQuicBaaSBackend(client, &backends.QuicBaaSBackendCon
 **Characteristics:**
 - Persistent; replicated by the QuicBaaS store's Raft
 - Name and CIDR lookups go through index entries stored beside the pools
-- Allocation is not atomic: `Allocate` reads the pool, picks a free address
-  and writes it with a plain `Put`, so concurrent allocators can pick the
-  same address and the last writer wins
+- One backend instance runs its pool and allocation writes one at a time
+- Allocation is not atomic between instances: `Allocate` reads the pool, picks
+  a free address and writes it with a plain `Put`, so two instances on one
+  store can pick the same address and the last writer wins
 - A failed pool write returns `ErrPoolOperationFailed`; there is no retry
   (`MaxRetries` is accepted and has no effect)
 - The write model is in [architecture.md](architecture.md#quicbaas-concurrency)
