@@ -492,11 +492,11 @@ func testMACForgetNotFound(t *testing.T, ctx context.Context, adapter OverlayCom
 // Gateway Tests
 // =============================================================================
 
-// platformd holds no gateway runtime and no BGP speaker: the gateway runs in
-// gatewayd, and SetGateway / SetBGPSpeaker have no production caller (#65).
-// Every gateway and BGP verb therefore answers the typed "not configured"
-// refusal on every transport (docs/bgp/api.md §2, docs/gateway/engineering.md
-// "BGP operator verbs in platformd"). These subtests pin that contract: a
+// The gateway runs in gatewayd, and the platformd under test names no gatewayd
+// socket: its configuration has no sdn.gateway.datapath-socket. Every gateway
+// and BGP verb therefore answers the typed "not configured" refusal on every
+// transport (docs/bgp/api.md §2, docs/gateway/engineering.md "BGP operator
+// verbs in platformd"). TestGatewayBGPCLI covers the verbs with a gatewayd. These subtests pin that contract: a
 // verb that succeeded, or failed any other way, is a regression.
 
 func testGatewayOperations(t *testing.T, ctx context.Context, adapter OverlayCommands) {
@@ -1073,7 +1073,7 @@ func TestOverlayStressOperations(t *testing.T) {
 // =============================================================================
 
 // platformdNotConfiguredRefusals are the messages each transport carries for
-// a gateway or BGP verb on platformd, which hosts neither (#65).
+// a gateway or BGP verb on a platformd that names no gatewayd socket.
 var platformdNotConfiguredRefusals = []string{
 	"gateway not configured on this node",     // gRPC, Unix, CLI, MCP
 	"BGP speaker not configured on this node", // gRPC, Unix, CLI, MCP
@@ -1081,7 +1081,7 @@ var platformdNotConfiguredRefusals = []string{
 }
 
 // isNotConfiguredOnPlatformd reports whether err is the typed refusal of a
-// gateway or BGP verb on a node without a gateway runtime or BGP speaker.
+// gateway or BGP verb on a node that reaches no gateway.
 func isNotConfiguredOnPlatformd(err error) bool {
 	msg := err.Error()
 	for _, refusal := range platformdNotConfiguredRefusals {
