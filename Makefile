@@ -3000,7 +3000,10 @@ coverage-vtpm:
 # - pkg/iso$$: Requires cpio, zstd, grub-mkstandalone, apk tools
 # - pkg/storage/luks$$: Requires LUKS/cryptsetup
 # - pkg/compute/podman$$: Requires OCI runtime
-# - pkg/cli$$: Config loading depends on system state
+# - pkg/cli$$: STALE as of 2026-12-27 (#2993) — "config loading depends on
+#   system state" does not hold for this package's own tests, which pass with an
+#   empty home directory. Re-added to the unit suite through TEST_UNIT_PKGS
+#   below (#2993).
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
 # - pkg/webservice$$: STALE as of 2026-12-08 (#2880) — "webserver startup
 #   requires TLS, CA" does not hold for this package's own tests, which need no
@@ -3123,7 +3126,9 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/
+# pkg/cli added 2026-12-27 (#2993): its tests of the output printer and the
+# config loading need no daemon, and pass with an empty home directory.
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue

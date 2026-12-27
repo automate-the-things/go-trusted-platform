@@ -68,8 +68,8 @@ surfaces:
     owner: pkg/cli/commands
     guard: cli-command-golden
 
-  - name: platformctl-json-output
-    description: The JSON field names and types of each result platformctl prints with --output json.
+  - name: platformctl-output
+    description: The field names and types of each result platformctl prints with --output json and --output yaml, which are the same in both.
     version: release
     level: stable
     owner: pkg/cli/commands
