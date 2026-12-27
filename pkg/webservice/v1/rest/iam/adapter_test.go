@@ -145,8 +145,8 @@ func TestQuicBaaSIAMAdapter_GetAppMissKinds(t *testing.T) {
 // TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss proves the pinned store's
 // missing-shard answer, which carries the same ErrNotFound code as a missing
 // record, is no application miss while the tenant's list still holds the
-// application or fails, whatever its cause: bare or wrapped, it passes
-// through GetApp as it is and the handler answers 500.
+// application or fails, whatever its cause: bare or wrapped, GetApp answers
+// the fixed errAppLookupUnconfirmed and the handler 500.
 // testShardNotFound has the shape of the pinned store's missing-shard cause.
 type testShardNotFound struct{ ShardID uint64 }
 
@@ -198,7 +198,9 @@ func TestQuicBaaSIAMAdapter_ShardMissIsNoAppMiss(t *testing.T) {
 			_, err := adapter.GetApp(context.Background(), "tenant-a", "c1")
 			var appMiss ErrAppNotFound
 			assert.False(t, errors.As(err, &appMiss), "%s, %s", name, listName)
-			assert.Same(t, shardMiss, err, "%s, %s", name, listName)
+			// The unconfirmed lookup answers one fixed error, never the
+			// store's own, so it reads the same for a foreign ID (#3404).
+			assert.Equal(t, errAppLookupUnconfirmed{}, err, "%s, %s", name, listName)
 
 			writer := &mockHttpWriter{}
 			handlers := NewIAMHandlers(newTestLogger(), adapter, &mockPEPClient{}, writer)

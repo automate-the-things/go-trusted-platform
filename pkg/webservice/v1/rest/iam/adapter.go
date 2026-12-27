@@ -869,19 +869,25 @@ func (a *QuicBaaSIAMAdapter) RegisterApp(ctx context.Context, tenantID string, r
 }
 
 func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID string) (*iamsdk.Application, error) {
-	// Upstream looks an app up by client ID alone: refuse another tenant's
-	// app as absent, so its existence is not leaked.
+	// Upstream looks an app up by client ID alone. Another tenant's app and
+	// the store's candidate miss are answered by one rule (confirmAppMiss),
+	// so neither the status nor the body ever tells a foreign client ID from
+	// an absent one, not even when the confirming list fails (#3404).
 	app, err := a.client.App().Get(ctx, tenantID, clientID)
 	if err != nil {
-		// A confirmed miss answers the same error as another tenant's app:
-		// the store's own diagnostic would tell the two apart (#3404).
-		if a.isAppMiss(ctx, tenantID, clientID, err) {
-			return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		if notFound, ok := explicitNotFound(err); ok {
+			if notFound {
+				return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+			}
+			return nil, err
+		}
+		if isStoreRecordMiss(err) {
+			return nil, a.confirmAppMiss(ctx, tenantID, clientID)
 		}
 		return nil, err
 	}
 	if app == nil || app.TenantID != tenantID {
-		return nil, ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+		return nil, a.confirmAppMiss(ctx, tenantID, clientID)
 	}
 	return app, nil
 }
@@ -891,15 +897,11 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 // the SDK's own error, then a gRPC status, so NotFound is a miss and any
 // other code (Unavailable, Unknown) is none, whatever it wraps. With no
 // explicit code, only the embedded store's typed missing-record error
-// (isStoreRecordMiss) may be a miss, and only once confirmed: the pinned
-// SDK answers a missing shard under the same type and code, and nothing it
-// exposes tells the two apart. The tenant's applications are listed, and
-// the miss is confirmed only when that list succeeds and holds no
-// application with clientID; a failed or contradicting list leaves err a
-// server fault. No error text decides: an untyped error whose message is
-// the store's is another failure, so a caller can never tell an
-// application's existence from a message. Any other failure is passed
-// through as it is.
+// (isStoreRecordMiss) may be a miss, and only once confirmAppMiss confirms
+// it: the pinned SDK answers a missing shard under the same type and code,
+// and nothing it exposes tells the two apart. No error text decides: an
+// untyped error whose message is the store's is another failure, so a
+// caller can never tell an application's existence from a message.
 func (a *QuicBaaSIAMAdapter) isAppMiss(ctx context.Context, tenantID, clientID string, err error) bool {
 	if notFound, ok := explicitNotFound(err); ok {
 		return notFound
@@ -907,16 +909,41 @@ func (a *QuicBaaSIAMAdapter) isAppMiss(ctx context.Context, tenantID, clientID s
 	if !isStoreRecordMiss(err) {
 		return false
 	}
-	resp, listErr := a.client.App().List(ctx, tenantID)
-	if listErr != nil || resp == nil {
-		return false
+	var miss ErrAppNotFound
+	return errors.As(a.confirmAppMiss(ctx, tenantID, clientID), &miss)
+}
+
+// confirmAppMiss lists the tenant's applications and answers ErrAppNotFound
+// only when the list succeeds, is complete (its TotalCount is no larger than
+// the applications it holds) and holds no application of the tenant with
+// clientID. Any
+// other outcome, a failed, nil, incomplete or contradicting list, answers
+// errAppLookupUnconfirmed: one fixed error that names no tenant or client
+// ID, so an unconfirmed lookup reads the same whatever the ID is.
+func (a *QuicBaaSIAMAdapter) confirmAppMiss(ctx context.Context, tenantID, clientID string) error {
+	resp, err := a.client.App().List(ctx, tenantID)
+	if err != nil || resp == nil || resp.TotalCount > len(resp.Applications) {
+		return errAppLookupUnconfirmed{}
 	}
 	for i := range resp.Applications {
-		if resp.Applications[i].ClientID == clientID {
-			return false
+		listed := &resp.Applications[i]
+		// A listed application another tenant owns is not this tenant's:
+		// only one that is (or names no tenant) contradicts the miss.
+		if listed.ClientID == clientID && (listed.TenantID == "" || listed.TenantID == tenantID) {
+			return errAppLookupUnconfirmed{}
 		}
 	}
-	return true
+	return ErrAppNotFound{TenantID: tenantID, AppID: clientID}
+}
+
+// errAppLookupUnconfirmed answers an application lookup the backend neither
+// served nor confirmed as a miss: a server fault (500), which the handler
+// maps by its type before it reads any text. Its text is fixed and names no
+// tenant or client ID, so it never tells a foreign ID from an absent one.
+type errAppLookupUnconfirmed struct{}
+
+func (errAppLookupUnconfirmed) Error() string {
+	return "get application: the backend could not confirm the application lookup"
 }
 
 // explicitNotFound reads the explicit code err carries, the SDK's own
