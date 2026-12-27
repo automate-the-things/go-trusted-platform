@@ -1257,7 +1257,6 @@ func TestController_TwoPairsWithOneRemote(t *testing.T) {
 	}
 
 	// Converge brings back both when neither could be loaded.
-	charon.fail["load-conn"] = errInjected
 	restarted := newFakeSession()
 	restarted.fail["load-conn"] = errInjected
 	if err := ctl.Attach(ctx, restarted); !errors.Is(err, errInjected) {
