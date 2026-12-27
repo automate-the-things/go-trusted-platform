@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 )
@@ -87,6 +88,35 @@ func TestOrchestrator_DoEnrollRequest_Success(t *testing.T) {
 	}
 	if resp.FactoryCertPEM == "" {
 		t.Error("expected factory_cert_pem in response")
+	}
+}
+
+// TestOrchestrator_DoEnrollRequest_OutlivesTheClientTimeout verifies that an
+// enrollment is not cut off by the short timeout of the seeder's client, and
+// that the client itself keeps that timeout for its other calls.
+func TestOrchestrator_DoEnrollRequest_OutlivesTheClientTimeout(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"code":200,"success":true,"payload":{"device_id":"7"}}`))
+	}))
+	defer server.Close()
+
+	o := &Orchestrator{
+		logger: orchTestLogger(),
+		config: minimalConfig(),
+	}
+	client := server.Client()
+	client.Timeout = time.Nanosecond
+
+	resp, err := o.doEnrollRequest(context.Background(), client, server.Listener.Addr().String(), 7)
+	if err != nil {
+		t.Fatalf("enrollment ended by the client timeout: %v", err)
+	}
+	if resp.DeviceID != 7 {
+		t.Errorf("DeviceID = %d, want 7", resp.DeviceID)
+	}
+	if client.Timeout != time.Nanosecond {
+		t.Errorf("client timeout changed to %s", client.Timeout)
 	}
 }
 

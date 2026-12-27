@@ -626,6 +626,7 @@ export type {
   GetKeyVersionsRequest,
   EncryptRequest,
   DecryptRequest,
+  RewrapRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -646,6 +647,7 @@ export type {
   GetKeyVersionsResponse,
   EncryptResponse,
   DecryptResponse,
+  RewrapResponse,
   SignResponse,
   VerifyResponse as KMSVerifyResponse,
   HashResponse,
@@ -890,6 +892,19 @@ export type {
   IPAMPoolCreateRequest,
   IPAMPoolUpdateRequest,
   IPAMPoolActionResponse,
+} from './types/gateway.js';
+
+// Gateway load balancer and datapath counter types
+// (/api/v1/sdn/gateway/lb and /api/v1/sdn/gateway/perf).
+export type {
+  LBBackend,
+  AddVIPRequest,
+  LBBackendStatus,
+  LBVIP,
+  ListVIPsResponse,
+  LBStatus,
+  PerfDatapath,
+  PerfConntrack,
 } from './types/gateway.js';
 
 // Tenant barrier types: the three barrier calls of TenantService.

@@ -241,16 +241,17 @@ func (s *Server) startStdioTransport() error {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.handleStdioRequests()
+		s.handleStdioRequests(os.Stdin, os.Stdout)
 	}()
 
 	return nil
 }
 
-// handleStdioRequests handles JSON-RPC requests from stdin and writes responses to stdout.
-func (s *Server) handleStdioRequests() {
-	scanner := bufio.NewScanner(os.Stdin)
-	encoder := json.NewEncoder(os.Stdout)
+// handleStdioRequests handles JSON-RPC requests from in, one a line, and
+// writes responses to out.
+func (s *Server) handleStdioRequests(in io.Reader, out io.Writer) {
+	scanner := bufio.NewScanner(in)
+	encoder := json.NewEncoder(out)
 
 	for scanner.Scan() {
 		select {
@@ -263,8 +264,8 @@ func (s *Server) handleStdioRequests() {
 			}
 
 			// Parse JSON-RPC request
-			var req mcpwire.JSONRPCRequest
-			if err := json.Unmarshal(line, &req); err != nil {
+			req, err := decodeRequestLine(line)
+			if err != nil {
 				resp := s.makeErrorResponse(nil, mcpwire.ParseError, "Parse error", err.Error())
 				if err := encoder.Encode(resp); err != nil {
 					s.logger.Errorf("Failed to write error response: %v", err)
@@ -274,8 +275,8 @@ func (s *Server) handleStdioRequests() {
 
 			// stdio has no request to end with its client, so each call
 			// runs for RequestTimeout or its tool's reply window.
-			ctx, cancel := s.stdioContext(&req)
-			resp := s.handleRequest(ctx, &req)
+			ctx, cancel := s.stdioContext(req)
+			resp := s.handleRequest(ctx, req)
 			cancel()
 
 			// Write response
@@ -391,8 +392,8 @@ func (s *Server) handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse JSON-RPC request
-	var req mcpwire.JSONRPCRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeRequest(json.NewDecoder(r.Body))
+	if err != nil {
 		resp := s.makeErrorResponse(nil, mcpwire.ParseError, "Parse error", err.Error())
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
@@ -406,7 +407,7 @@ func (s *Server) handleHTTPRequest(w http.ResponseWriter, r *http.Request) {
 	ctx := channelbind.WithConnectionTLS(ContextWithToken(r.Context(), token), channelbind.TransportMCP, r.TLS)
 
 	// Handle request
-	resp := s.handleRequest(ctx, &req)
+	resp := s.handleRequest(ctx, req)
 
 	// The server's write timeout bounds writing the reply, not the call: a
 	// graceful VM stop waits up to the guest's power-down window, as long as

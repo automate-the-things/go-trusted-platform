@@ -230,7 +230,11 @@ false), answers `InvalidArgument` for `graceful: false` or a non-zero
 serve loop, so the process stops as on the REST route. The gRPC call needs a
 token with `platform:admin`, or a root peer on the Unix socket: a non-root
 local peer and a caller authenticated only by its mTLS client certificate
-both get `PermissionDenied`, and no stop starts. The REST route answers 503,
+both get `PermissionDenied`, and no stop starts. Under mTLS a platform token
+presented with the certificate is validated, and decides the call, when
+platform-token validation is configured. A TCP listener run with
+`SkipIAMValidation` and no mTLS cannot check either, so it refuses the call
+with `PermissionDenied`. The REST route answers 503,
 and the capabilities listing shows it as `platform-shutdown`, when no daemon
 is wired; `POST /api/v1/platform/config/reload` does the same as
 `platform-config-reload` when no config reloader is wired.
@@ -272,7 +276,7 @@ A client that asks for one gets the answer for an operation that does not exist:
 `TestServiceVerbs_AbsentOnEveryTransport` (`pkg/api/daemon`) and
 `TestNoServiceVerbThatOnlyRefuses` (`pkg/arch`) hold this.
 
-The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`). A list filter travels as the comma-separated `types` and `statuses` query parameters (service names, `tpm`, and lower-case status names, `running`), which the daemon applies as gRPC does; a type or status with no daemon name is 400 (`InvalidArgument`).
+The SDK REST transport sends `ListServices` and `GetServiceStatus` to the daemon server's `/api/v1/services` routes (`sdk/go/transport/rest/daemon_services.go`). A list filter travels as the comma-separated `types` and `statuses` query parameters (service names, `tpm`, and lower-case status names, `running`), which the daemon applies as gRPC does; a type or status with no daemon name is 400 (`InvalidArgument`), and the SDK refuses it with the same code before sending. The SDK also applies the filter to the reply, so a daemon that ignores the query (v0.2.1-alpha) never widens a filtered list.
 
 Status is read from the subsystem, never from what the registry last recorded,
 so `list` and `get` say what is actually running. Auto-start and `Shutdown`

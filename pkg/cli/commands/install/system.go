@@ -29,6 +29,10 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
+// defaultInstallConfigPath is the installer config file read when --config
+// names none.
+const defaultInstallConfigPath = "/etc/platformd/install.yaml"
+
 // systemFlags contains flags for the system install command
 type systemFlags struct {
 	config             string
@@ -159,8 +163,8 @@ func runSystemInstall(cmd *cobra.Command, _ *cli.CommonFlags, cmdFlags *systemFl
 	// Log where configuration was loaded from
 	if cmdFlags.config != "" {
 		logger.Info("Loaded configuration from file", "path", cmdFlags.config)
-	} else if _, statErr := os.Stat("/etc/platformd/install.yaml"); statErr == nil {
-		logger.Info("Loaded configuration from file", "path", "/etc/platformd/install.yaml")
+	} else if _, statErr := os.Stat(defaultInstallConfigPath); statErr == nil {
+		logger.Info("Loaded configuration from file", "path", defaultInstallConfigPath)
 	} else {
 		logger.Info("Using configuration from command-line flags")
 	}
@@ -239,7 +243,7 @@ func loadConfig(logger *logging.Logger, cmd *cobra.Command, cmdFlags *systemFlag
 	// Determine config file path
 	configPath := cmdFlags.config
 	if configPath == "" {
-		configPath = "/etc/platformd/install.yaml"
+		configPath = defaultInstallConfigPath
 	}
 
 	// Try to load config file if it exists

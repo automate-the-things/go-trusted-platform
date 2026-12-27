@@ -181,32 +181,13 @@ func (b *builder) Build(uki *UKI, output io.Writer) error {
 	return nil
 }
 
-// BuildFile constructs a UKI and writes it to a file
+// BuildFile constructs a UKI and writes it to a file. An existing file is
+// replaced only by a complete UKI; a failed build leaves it as it was.
 func (b *builder) BuildFile(uki *UKI, outputPath string) error {
 	b.logger.Info("[UKI] Building UKI to file", "output", outputPath)
 
-	file, err := os.Create(outputPath)
-	if err != nil {
-		return &WrappedError{Msg: "failed to create output file", Err: err}
-	}
-
-	if err := b.Build(uki, file); err != nil {
-		file.Close()
-		_ = os.Remove(outputPath)
+	if err := writeOutputFile(outputPath, func(w io.Writer) error { return b.Build(uki, w) }); err != nil {
 		return err
-	}
-
-	// CRITICAL: fsync the UKI file to ensure all data is flushed to disk.
-	// FAT32 on real SATA SSDs can lose data without explicit fsync.
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return &WrappedError{Msg: "failed to sync UKI file to disk", Err: err}
-	}
-	file.Close()
-
-	// Make executable
-	if err := os.Chmod(outputPath, 0755); err != nil {
-		return &WrappedError{Msg: "failed to set executable permissions", Err: err}
 	}
 
 	b.logger.Info("[UKI] UKI written to file", "path", outputPath)

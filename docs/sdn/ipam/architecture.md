@@ -125,6 +125,7 @@ type ReservationAllocator interface {
     Allocator
     Reserve(ctx context.Context, poolID string, ip netip.Addr, description string) error
     Unreserve(ctx context.Context, ip netip.Addr) error
+    UnreserveInPool(ctx context.Context, poolID string, ip netip.Addr) error
     ListReservations(ctx context.Context, poolID string) ([]*Allocation, error)
 }
 ```
@@ -517,7 +518,7 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
     allocations, err := d.GetAllocationsByPool(ctx, req.PoolID)
     ip := pool.NextDynamic(...) // lowest address not in allocations
 
-    if err := d.touchPool(ctx, pool.ID); err != nil {
+    if err := d.updatePool(ctx, pool); err != nil {
         return nil, &ErrPoolOperationFailed{PoolID: pool.ID, Operation: "allocate", Cause: err}
     }
     if err := d.client.Put(ctx, entityTypeAllocation, ipID, data); err != nil {
@@ -527,16 +528,21 @@ func (d *QuicBaaSBackend) Allocate(ctx context.Context, req *AllocationRequest) 
 }
 ```
 
-- Two allocators that read the same pool state can pick the same address.
-  Both writes succeed and the last one wins; neither caller sees an error.
-- Pool writes are serialized within one backend instance, so `ModifyPool` is
-  atomic there; two instances on the same store are not serialized.
+- One backend instance holds a lock over each call that writes a pool or an
+  allocation, so its callers never race with each other.
+- Two instances on one store that read the same pool state can pick the same
+  address. Both writes succeed and the last one wins; neither caller sees an
+  error.
+- `ModifyPool` holds the same lock from its read of the pool to its write, so it
+  is atomic within one backend instance.
 - A pool write that fails is returned as `ErrPoolOperationFailed` and no
   allocation is stored (on `Release`, the allocation stays active).
+  `ExpireInactive` stores the allocations first: it returns them and logs the
+  failed pool write as a warning.
 - `MaxRetries`, `ErrCASConflict` and `ErrMaxRetriesExceeded` exist, but nothing
   in the backend uses them.
 
-Allocation is not atomic: the backend's client interface
+Allocation is not atomic between instances: the backend's client interface
 (`backends.QuicBaaSClient`) has no conditional put, that is, no write that
 succeeds only if the stored version is unchanged.
 
