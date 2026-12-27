@@ -324,6 +324,18 @@ func (g *Gateway) backend(name string) (backedService, bool) {
 	return svc, true
 }
 
+// serviceNotActive is the refusal for a service backend does not return. A
+// name with no registered handler is a section this gateway's configuration
+// does not enable or does not host in this process, so the refusal says it is
+// not configured; a refused or unstarted section is configured and only not
+// running.
+func (g *Gateway) serviceNotActive(name string) error {
+	g.mu.RLock()
+	_, registered := g.serviceHandlers[name]
+	g.mu.RUnlock()
+	return &ErrServiceNotActive{Service: name, NotConfigured: !registered}
+}
+
 // ----------------------------------------------------------------------------
 // Builders and the adapters that give each service the backedService shape.
 // ----------------------------------------------------------------------------
