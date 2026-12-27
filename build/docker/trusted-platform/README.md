@@ -9,7 +9,7 @@ This is the runtime container for the Trusted Platform software. The image runs
 The included `Makefile` builds the platform runtime images from
 `Dockerfile-debian` and `Dockerfile-alpine`; no target here builds the `-debug`
 and `-swtpm` Dockerfiles beside them. Run `make build` and `make build-arm64` in
-the repository root first: the images carry those binaries. They ship no
+the repository root first: the images carry those binaries. The images ship no
 configuration: start from a deployment profile in [`configs/platform/templates/`](../../../configs/platform/templates/README.md).
 
 # Makefile
