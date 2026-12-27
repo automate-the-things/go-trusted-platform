@@ -179,6 +179,10 @@ func TestMonitor_RemoveInterfaceMonitorClosed(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- m.RemoveInterface(context.Background(), "a") }()
 	<-asked
+	// Commands are answered in order, so after this one the removal has its
+	// answer and only the wait for the event is left.
+	_, err := m.Run(context.Background(), "x-sync", nil)
+	require.NoError(t, err)
 	require.NoError(t, m.Close())
 	select {
 	case err := <-done:
