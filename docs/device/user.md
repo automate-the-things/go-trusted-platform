@@ -1,6 +1,6 @@
 # Device Identity, Profiles and Inventory — Using It
 
-> **Status: NORMATIVE** · Scope: operator tasks for devices, profiles and templates · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operator tasks for devices, profiles and templates · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -31,8 +31,12 @@ exists because a machine presented its keys at enrollment.
    context, or pass `--server` and `--transport`.
 2. **The device's EK certificate**, if you want cryptographic identity binding.
    You can get it from the machine's TPM vendor, from an already-enrolled
-   device record, or from a vTPM bundle. Without it you fall back to matching
-   on EK serial or MAC — which works, and is weaker.
+   device record, or from a vTPM bundle. By default config delivery refuses a
+   profile without a certificate, even when its EK serial or MAC matches. Set
+   `provisioning.require-ek: false` to accept the serial or MAC match alone,
+   which is weaker ([config delivery](../provisioning/config-delivery.md)). A
+   profile the bootstrap creates for a node with no known EK is the exception:
+   it carries `ek_first_use`, and the first EK the node presents is stored on it.
 3. **Decide your network names up front.** Profiles reference network phases by
    name. The defaults are `provisioning` (enrollment), `admitted`
    (post-enrollment: the port carries the zones of the device's role) and
@@ -286,8 +290,11 @@ it**: a webservice with `surface: provisioning`, bound to an address in the
 provisioning VLAN. Every other listener answers it with a 404. See
 [`docs/web/user.md`](../web/user.md) to configure that listener.
 
-If nothing matches, you get an error, **not a default profile**. A machine with
-no record gets nothing — that is the point.
+If nothing matches, there is **no default profile**. `find-config`, `match` and
+the boot fetch answer with an error. Config delivery
+(`POST /api/v1/provisioning/config`) opens a pending session instead, and the
+machine gets a config only when an operator fulfils that session
+([provisioning](../provisioning/api.md)).
 
 Match rules are **OR across fields**: a profile with both a MAC prefix and a
 serial prefix matches if *either* one matches. If two profiles could match the
@@ -432,9 +439,10 @@ what exists ([cli.md](cli.md) §3.0a).
 ## Two things to be careful about
 
 **A profile can contain a BMC password.** A profile's BMC settings carry a
-username and password for IPMI or Redfish. Anyone who can read a profile in
-full can read that credential. Config snapshots redact it; a raw profile read
-does not. Scope `device:read` accordingly.
+username and password for IPMI or Redfish. A profile read over gRPC, the Unix
+socket or QUIC returns that credential in clear; the REST profile response does
+not carry the BMC settings. Config snapshots redact it. Scope `device:read`
+accordingly.
 
 **Profile lookup is a full scan.** Every find-by-MAC, find-by-serial and
 match iterates every stored profile. This is fine at operator scale and it is
