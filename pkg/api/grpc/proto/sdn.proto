@@ -710,8 +710,8 @@ message NetworkZoneConfig {
   // lifecycle_role indicates the device-lifecycle function:
   // "" (none) | "provisioning" | "quarantine". Built-in zones only.
   string lifecycle_role = 9;
-  // omit, when true on an entry whose name matches an optional built-in,
-  // drops the built-in from the resolved set.
+  // omit is refused when true: the built-in zones are read-only, and an
+  // owner-defined zone is removed with DeleteNetworkZone.
   bool omit = 10;
   // offset is the zone's position in the environment block: 0-8 for the
   // built-ins (fixed), 9-99 for owner-defined zones.

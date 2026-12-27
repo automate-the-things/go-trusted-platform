@@ -375,65 +375,45 @@ And for the environment:
 | Reserved | `<base>.E.128.0/31` (gateway HA sync), `169.254.169.253`, `<ula>:ffff::/64`, every zone's `.1` |
 | Overlay VNI | _E_·100000+_n_ for overlay network _n_ (1–99,999) |
 
-### `zones:` — tune built-in policy, add owner-defined zones
+### Zones — built in, or made through the API
 
-The nine built-in zones need no entry: `transit` (x00), `fabric` (x01),
+Zones are not a configuration key. A file that names `sdn.zones` is refused at
+start with `*config.ErrUnknownConfigKeys`, which names the key.
+
+The code defines the nine built-in zones: `transit` (x00), `fabric` (x01),
 `management` (x02), `hypervisor` (x03), `quarantine` (x04), `provisioning`
-(x05), `control-plane` (x06), `storage` (x07), `backup` (x08).
+(x05), `control-plane` (x06), `storage` (x07), `backup` (x08). Every transport
+serves them read-only: an update or a delete is refused with
+`gateway.ErrZoneReadOnly`.
 
-An entry whose `name` matches a built-in **replaces its policy**
-(`internet_ingress`, `isolate_from`, `allow_to`, `services`, `isolate`,
-`privileged_access`). Its identity — `offset`, `port_classes`,
-`lifecycle_role`, `oob` — is fixed: an entry may restate it but never change
-it (`ErrBuiltinIdentity`). `omit: true` drops an optional built-in; `fabric`,
-`provisioning`, `quarantine` and `control-plane` cannot be omitted
-(`ErrOmitRequired`).
+An **owner-defined zone** is created through the API or with
+`platformctl sdn zone create`; [Runtime Zone CRUD](#runtime-zone-crud) says what
+the platform does with it. It must take a unique `offset` from 9 to 99 and join
+the `gateway` and/or `hypervisor` port class; it cannot carry a lifecycle role or
+`oob`.
 
-The entry replaces every policy field at once: a policy field it leaves out
-becomes empty, it does not keep the built-in value.
+| Field | `platformctl` flag | Description |
+|-------|--------------------|-------------|
+| `name` | `--name` | Zone name, a lowercase DNS label, required |
+| `offset` | `--offset` | Position in the environment's VLAN block, 9–99 |
+| `port_classes` | `--port-class` | Switch port classes that carry the zone's VLAN |
+| `internet_ingress` | `--internet-ingress` | The zone accepts traffic from the internet |
+| `isolate_from` | `--isolate-from` | Zones this zone may never reach, even when `allow_to` names them |
+| `allow_to` | `--allow-to zone[:service,...]` | Paths to other zones; no services means all services |
+| `services` | `--service` | Services permitted inside the zone |
+| `isolate` | `--isolate` | Denies all traffic from the zone, also inside it, except the `allow_to` paths |
+| `privileged_access` | `--reason`, `--approved-by` | Both strings; see below |
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `zones[].name` | string | required | Zone name, a lowercase DNS label. A name used twice returns `ErrDuplicateZone` |
-| `zones[].offset` | int | built-in: fixed | Position in the environment's VLAN block. Required (9–99) for an owner-defined zone |
-| `zones[].port_classes` | []string | built-in: fixed | Switch port classes that carry the zone's VLAN |
-| `zones[].internet_ingress` | bool | `false` | The zone accepts traffic from the internet. Not allowed together with `oob` |
-| `zones[].isolate_from` | []string | none | Zones this zone may never reach, even when `allow_to` names them |
-| `zones[].allow_to[]` | list | none | Paths to other zones: `zone`, and `services` (empty = all services) |
-| `zones[].services` | []string | none | Services permitted inside the zone |
-| `zones[].isolate` | bool | `false` | Denies all traffic from the zone, also inside it, except the `allow_to` paths |
-| `zones[].oob` | bool | built-in: fixed | Marks the out-of-band zone. Only `management` has it |
-| `zones[].lifecycle_role` | string | built-in: fixed | Lifecycle role. Only `provisioning` and `quarantine` have one |
-| `zones[].privileged_access` | object | none | `reason` and `approved_by`, both strings; see below |
-| `zones[].omit` | bool | `false` | Drops an optional built-in. On any other name it returns `ErrOmitUnknown` |
-
-Any other entry is an **owner-defined zone**. It must take a unique `offset`
-from 9 to 99 and join the `gateway` and/or `hypervisor` port class; it
-cannot carry a lifecycle role or `oob`.
-
-```yaml
-sdn:
-  environment:
-    id: 4
-    ula: fd12:3456:789a::/48
-  zones:
-    - name: lab
-      offset: 9                 # VLAN 409, 10.4.9.0/24, fd12:3456:789a:409::/64
-      port_classes: [hypervisor]
-      isolate: true
-      allow_to:
-        - {zone: storage, services: [storage]}
-        - zone: control-plane
-          services: [api]
-      privileged_access:        # required: lab → control-plane is beyond the reference
-        reason: "lab CI runners reach the platform API"
-        approved_by: "platform owner"
+```bash
+# Environment 4: VLAN 409, 10.4.9.0/24
+platformctl sdn zone create --name lab --offset 9 --port-class hypervisor --isolate \
+    --allow-to storage:storage --allow-to control-plane:api \
+    --reason "lab CI runners reach the platform API" --approved-by "platform owner"
 ```
 
-A path into `control-plane` or `management` that the zone's built-in
-defaults do not already open needs `privileged_access` with both fields
-(`ErrPrivilegedAccessRequired`). platformd logs every such path as an audit
-record (`audit=true`) each time it loads the configuration.
+A path into `control-plane` or `management` needs `privileged_access` with both
+fields (`ErrPrivilegedAccessRequired`). platformd logs every such path as an
+audit record (`audit=true`) when it accepts the zone.
 
 `platform`, `tenant`, `public` and `trusted` cannot name a zone
 (`ErrReservedZoneName`): overlays are not zones, and tenants never create
@@ -577,11 +557,7 @@ sdn:
   ipam:
     backend: quicbaas
     # The zone pools and IPAM ranges are derived and seeded at startup.
-    # `pools:` adds explicit pools beside them.
-    pools:
-      - name: public
-        cidr: 203.0.113.0/24
-        gateway: 203.0.113.1
+    # Any other pool is made through the API.
   dhcp:
     enabled: false
   fabric:
@@ -599,7 +575,6 @@ sdn:
 | `controller` | bool | `false` | This node seeds the IPAM pools. A node with an `ipam:` block seeds them too |
 | `ipam.backend` | string | `memory` | `memory` or `quicbaas`; any other value returns `ErrIPAMBackendUnknown` |
 | `ipam.asn` | int | none | Accepted; nothing reads it |
-| `ipam.pools[]` | list | none | Explicit pools, see [below](#ipampools--explicit-pools) |
 | `dhcp.enabled`, `dhcp.interface` | bool, string | `false`, none | platformd logs the zones this node would serve DHCP on, or a warning when there is none. See [dhcp/](dhcp/) |
 | `overlay.enabled` | bool | `false` | Turns on the VXLAN/EVPN overlay |
 | `overlay.vxlan-port` | int | `4789` | UDP port of the VXLAN tunnels |
@@ -610,33 +585,20 @@ sdn:
 | `gateway.datapath-socket` | string | none | gatewayd's datapath socket, normally `/run/gatewayd/datapath.sock`. When empty, the load-balancer and NAT64 operations are unavailable |
 | `fabric` | object | none | Physical switches, see [fabric/configuration.md](fabric/configuration.md) |
 
-### `ipam.pools:` — explicit pools
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `ipam.pools[].name` | string | required | Pool name |
-| `ipam.pools[].cidr` | prefix | required | The pool's addresses |
-| `ipam.pools[].gateway` | address | none | Gateway address. It is reserved in the pool |
-| `ipam.pools[].zone` | string | none | Zone the pool belongs to |
-| `ipam.pools[].range-start`, `ipam.pools[].range-end` | address | none | First and last address of the dynamic range |
-| `ipam.pools[].lease-duration` | duration | none | Default lease duration of the pool |
-| `ipam.pools[].dns` | []address | none | Accepted; the pool is seeded without it |
-| `ipam.pools[].dhcp` | bool | `false` | Accepted; the pool is seeded without it |
-
-Validation fails on an empty name (`ErrInvalidPoolName`), a missing or invalid
-CIDR (`ErrInvalidPoolCIDR`) and a name used twice (`ErrDuplicatePoolName`).
-
-The configuration only creates pools. A stored pool is never changed: when its
-CIDR, gateway, dynamic range or reserved addresses differ from the
-configuration, seeding stops with `ErrSDNIPAMPoolDrift`.
+### IPAM pools
 
 The plan's pools are derived: one per zone (named after it) and one per IPAM
 range except the tenant default range (`tunnel-p2p`, `loopbacks`,
-`service-vips`, `platform-hosts`). An explicit pool may not take one of
-those names (`ErrPoolNameReserved`) or overlap a derived pool or a reserved
-range (`ErrPoolOverlap`); a pool carved from the tenant default range is
-allowed. A pool's `zone`, when set, must be a declared zone
-(`ErrPoolZoneUndeclared`); overlay pools carry none.
+`service-vips`, `platform-hosts`). platformd creates the ones the backend does
+not hold. A stored pool is never changed: when its CIDR, gateway, dynamic range
+or reserved addresses differ from the plan, seeding stops with
+`ErrSDNIPAMPoolDrift`. Every transport serves these pools read-only: an update or
+a delete is refused with `ipam.ErrPoolReadOnly`.
+
+Every other pool, for example a public block, is made through the API or with
+`platformctl sdn ipam pool create`. A file that names `sdn.ipam.pools` is refused
+at start with the key named. See
+[IPAM Configuration](ipam/configuration.md#pools-an-operator-adds).
 
 ### `ovs:` — datapath, hardware offload, and DPDK
 
@@ -804,9 +766,8 @@ sdn:
 ## DNS Zone Subdomains
 
 When `dns.zone-subdomains: true` is set in the DNS configuration, the platform
-derives per-network-zone DNS subdomains from the SDN zone list. The resolved
-SDN zones (`sdn.zones`, merged with built-in defaults) are passed to the DNS
-subsystem at startup.
+derives per-network-zone DNS subdomains from the SDN zone list. The built-in
+zones are passed to the DNS subsystem at startup.
 
 **How it works:**
 
@@ -882,24 +843,26 @@ environment's x00, and transit point-to-point links take `/31`s from the
 
 ## Runtime Zone CRUD
 
-The zone entries in `sdn.zones` are the *seed*. At runtime the `ZoneService`
-starts from that seed (resolved onto the built-ins) and allows changes through
-every protocol (REST, gRPC, QUIC, MCP, Unix socket, CLI):
+The `ZoneService` starts with the built-in zones and takes owner-defined zones
+through every protocol (REST, gRPC, QUIC, MCP, Unix socket, CLI). It is their only
+writer:
 
 - **Create** adds an owner-defined zone (offset 9–99). A built-in name returns
   already-exists.
-- **Update** tunes a built-in zone's policy or replaces an owner-defined zone.
-- **Delete** removes an owner-defined zone, or omits an optional built-in. The
-  required built-ins (`fabric`, `provisioning`, `quarantine`, `control-plane`)
-  cannot be removed.
+- **Update** replaces an owner-defined zone.
+- **Delete** removes an owner-defined zone.
+- An update or a delete of a built-in zone returns `ErrZoneReadOnly` (gRPC
+  `FailedPrecondition`, HTTP 409).
 
 Every change re-runs `zone.Resolve` and `zone.Validate` on the whole set and,
 when the daemon has an environment, derives the network plan again; a change
 that fails either is refused and leaves the set as it was. A path into
 `control-plane` or `management` beyond the reference needs `privileged_access`
-and writes an audit record. Every accepted change returns
-`restart_required: true`: the network plan and the flow matrix are derived at
-startup, so the change takes effect when the daemon restarts.
+and writes an audit record.
 
-Runtime changes are held in memory only. To keep a change, put it in
-`sdn.zones` in the configuration file.
+**An owner-defined zone does not reach the network yet.** The zone is held in
+memory only, so a restart drops it. The network plan, with its VLANs, pools and
+flow matrix, is derived at startup from the built-in zones alone. An accepted
+change still returns `restart_required: true`, but a restart does not apply it.
+What reads the zone set of the running daemon does see the zone:
+`platformctl sdn zone list` and the reverse proxy's zone matrix.

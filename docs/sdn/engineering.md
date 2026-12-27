@@ -123,8 +123,7 @@ assignment to something the device can influence.
 |---|---|---|
 | `ErrInvalidConfig`, `ErrInvalidOVSSocket`, `ErrInvalidBridge` | `sdn` | Basic wiring wrong |
 | `ErrEnvironmentRequired` | `sdn` | SDN enabled without `environment:` |
-| `ErrInvalidPoolName`, `ErrInvalidPoolCIDR`, `ErrDuplicatePoolName` | `sdn` | An explicit IPAM pool malformed |
-| `ErrPoolNameReserved`, `ErrPoolOverlap`, `ErrPoolZoneUndeclared` | `sdn` | An explicit pool collides with the plan |
+| `*ErrUnknownConfigKeys` | `config` | The file names a key the platform does not read, such as `sdn.zones` or `sdn.ipam.pools` |
 | `ErrManagementVPNUnknownZone` | `sdn` | The VPN names an undeclared zone |
 | `ErrIPAMBackendUnconfigured`, `ErrIPAMBackendUnknown` | `sdn` | IPAM backend selection wrong |
 | `ErrInvalidTCPolicy`, `ErrTCPolicyWithoutHWOffload`, `ErrDPDKRequiresNetdev` | `sdn` | Datapath combination impossible |

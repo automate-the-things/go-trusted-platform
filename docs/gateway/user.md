@@ -904,10 +904,8 @@ platformctl proxy reload
 re-read a file from disk. That is how consumers learn there is a new version.
 
 Routes and pools you add this way are persisted through the platform database
-and survive a control-plane restart. Routes you want under version
-control go in the control plane's `proxy:` section
-([configuration](../proxy/engineering.md#8-configuration)); it is seeded at
-startup as the base layer and never overwrites a route the API changed.
+and survive a control-plane restart. The API is their only writer: platformd
+refuses a configuration file that has a `proxy:` section.
 
 When a route is reachable, or unreachable, in a way its definition does not
 explain, check the zone matrix:

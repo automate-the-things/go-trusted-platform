@@ -168,13 +168,11 @@ whole set (a set the engine would refuse is `ErrProxyStoreLoad` and the daemon d
 not start). The version counter is not
 stored: a non-empty load starts at version 1. Otherwise the store is in-memory and says so in the log.
 
-The control plane's **`proxy:` section** (`proxy.ControlPlaneConfig`: `routes`,
-`pools`, `defaults`; no listeners) is read at startup. Its routes and pools are the
-base layer; `defaults` is validated and has no other effect, because a gatewayd takes
-its defaults from its own file. An ID the
-store already holds — authored over the API, CLI or console — is kept as stored, an
-absent one is created and persisted (`SeedFromConfig`). A section the engine would
-refuse is a startup error. Listeners remain gatewayd-local.
+The API is the only writer of the store. platformd has no `proxy:` section: a
+file that carries one is refused at start with `*config.ErrUnknownConfigKeys`,
+which names the key (`retiredKeys`, `pkg/app/config_strict.go`), and the start of
+the daemon writes no route and no pool. Listeners and the defaults are
+gatewayd-local, in the gateway's own file.
 
 ### 5.2 A request arriving at the edge
 

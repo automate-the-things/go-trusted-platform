@@ -21,6 +21,9 @@ JSON output ([daemon api.md](../../daemon/api.md) §1 "MCP tool results").
 | `gateway_ipam_release` | Release an allocated IP (`ip`) |
 | `gateway_ipam_allocations` | List allocations (optional `pool_id`) |
 
+The pools of the network plan are read-only: `gateway_ipam_pool_update` and
+`gateway_ipam_pool_delete` refuse them.
+
 Input schemas are declared per tool in `pkg/api/mcp/gateway_tools.go`.
 `gateway_ipam_pools` takes an optional `zone`. Most arguments are the CLI flag
 in snake case (`--device-id` is `device_id`). Two differ: the `pool_id` of the

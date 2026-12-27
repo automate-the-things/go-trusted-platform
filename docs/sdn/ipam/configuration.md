@@ -8,9 +8,9 @@
 IPAM holds the platform's address pools and their allocations. The pools of
 an environment are **derived**, not declared: the network plan (`pkg/sdn/netplan`, configured by
 `sdn.environment`) produces one pool per underlay zone and one pool per range
-of the environment's IPAM `/17`, and the control plane seeds them at startup.
-`sdn.ipam.pools` only adds explicit pools beside them, for example a public
-block or an overlay subnet carved from the tenant default range.
+of the environment's IPAM `/17`, and the control plane seeds them at startup and
+serves them read-only. Any other pool, for example a public block or an overlay
+subnet carved from the tenant default range, is made through the API.
 
 Every pool carries an **allocation window**:
 
@@ -34,14 +34,6 @@ sdn:
   ipam:
     # Backend: "memory" (default) or "quicbaas"
     backend: quicbaas
-    # Explicit pools beside the derived ones (seed-only).
-    pools:
-      - name: public
-        cidr: 203.0.113.0/24
-        gateway: 203.0.113.1
-        range-start: 203.0.113.10
-        range-end: 203.0.113.250
-        lease-duration: 24h
 ```
 
 ## Derived Pools
@@ -50,7 +42,7 @@ For environment `E` on the default base `10.0.0.0/8`:
 
 | Pool | Prefix | Reserved | Dynamic range |
 |------|--------|----------|---------------|
-| one per zone (`transit` … `backup`, owner zones) | the zone subnet, `10.E.n.0/24` | the gateway `.1` | `.50`–`.254` (none below a `/26`) |
+| one per zone (`transit` … `backup`) | the zone subnet, `10.E.n.0/24` | the gateway `.1` | `.50`–`.254` (none below a `/26`) |
 | `tunnel-p2p` | `10.E.128.0/22` | `10.E.128.0/31` (gateway HA sync) | `10.E.128.2`–`10.E.131.255` |
 | `loopbacks` | `10.E.132.0/22` | — | whole prefix |
 | `service-vips` | `10.E.136.0/21` | — | whole prefix |
@@ -67,49 +59,45 @@ layout and budgets.
 |-----|------|---------|-------------|
 | `sdn.ipam.backend` | string | `memory` | `memory` or `quicbaas` ([Backend Selection](#backend-selection)) |
 | `sdn.ipam.asn` | uint32 | none | Parsed; nothing reads it today |
-| `sdn.ipam.pools` | []pool | none | Explicit pools, below |
 
-## Explicit Pool Parameters
+A file that names `sdn.ipam.pools` is refused at start with
+`*config.ErrUnknownConfigKeys`, which names the key.
 
-`sdn.ipam.pools[]` (`sdn.PoolConfig`):
+## Pools an Operator Adds
 
-| Key | Type | Required | Description |
-|-----|------|----------|-------------|
-| `name` | string | Yes | Unique pool name; may not take a derived pool's name |
-| `cidr` | prefix | Yes | Address space; may not overlap a derived pool or a reserved range |
-| `gateway` | address | No | Gateway address; always reserved |
-| `zone` | string | No | A declared underlay zone; overlay pools carry none |
-| `dns` | []address | No | Parsed; IPAM does not read it today |
-| `range-start`, `range-end` | address | No | Dynamic allocation window; set both or neither |
-| `lease-duration` | duration | No | Default lease duration (0 = never expires) |
-| `dhcp` | bool | No | Parsed; IPAM does not read it. gatewayd serves DHCP from its own `dhcp:` section, which picks the pool ([DHCP](../dhcp/configuration.md)) |
+```bash
+platformctl sdn ipam pool create --id public --name public \
+    --cidr 203.0.113.0/24 --gateway 203.0.113.1 \
+    --range-start 203.0.113.10 --range-end 203.0.113.250 \
+    --lease-seconds 86400
+```
 
-A pool's ID is its name, for derived and explicit pools alike
-(`ipamSeedPools` in `pkg/app/sdn.go`).
+The flags are in [the CLI reference](../../gateway/cli.md#ipam-pool). The pool is
+stored in the IPAM backend: it survives a restart with `quicbaas` and not with
+`memory`.
 
 ### Validation
 
 | Rule | Error |
 |------|-------|
-| Name non-empty and unique | `sdn.ErrInvalidPoolName`, `sdn.ErrDuplicatePoolName` |
-| Name not a derived pool's | `sdn.ErrPoolNameReserved` |
-| CIDR valid | `sdn.ErrInvalidPoolCIDR` |
-| No overlap with a derived pool or reserved range | `sdn.ErrPoolOverlap` |
-| Zone, when set, declared | `sdn.ErrPoolZoneUndeclared` |
-| Reserved prefixes inside the CIDR; range inside the CIDR, both bounds set, start ≤ end | `ipam.ErrInvalidWindow` (at pool creation) |
+| No overlap with another pool of the same VRF | `ipam.ErrPoolCIDROverlaps` |
+| Reserved prefixes inside the CIDR; range inside the CIDR, both bounds set, start ≤ end | `ipam.ErrInvalidWindow` |
 | Gateway inside the CIDR | `ipam.ErrInvalidGateway` |
 
 ## Seeding Semantics
 
-The derived pools and `sdn.ipam.pools` are **seeds**, not runtime state. At
-control-plane startup (`sdn.environment` is required; without it seeding fails
-with `sdn.ErrEnvironmentRequired`) each pool is created if no pool of that name
-exists in the backend; an existing pool and its allocations are never mutated
-or deleted. An existing pool whose CIDR, gateway, range or reserved prefixes
-differ from the seed stops startup with `ErrSDNIPAMPoolDrift`
-(`poolDrift` in `pkg/app/sdn.go`). Removing a pool from configuration does not
-delete it from the backend. A changed `sdn.environment` therefore needs a fresh
-backend.
+The derived pools are the only ones the daemon start writes. At control-plane
+startup (`sdn.environment` is required; without it seeding fails with
+`sdn.ErrEnvironmentRequired`) each pool is created if no pool of that name exists
+in the backend; an existing pool and its allocations are never mutated or
+deleted. A pool's ID is its name (`ipamSeedPools` in `pkg/app/sdn.go`). An
+existing pool whose CIDR, gateway, range or reserved prefixes differ from the
+plan stops startup with `ErrSDNIPAMPoolDrift` (`poolDrift` in `pkg/app/sdn.go`). A
+changed `sdn.environment` therefore needs a fresh backend.
+
+A derived pool is read-only on every transport: `UpdatePool` and `DeletePool`
+refuse it with `ipam.ErrPoolReadOnly` (`WithReadOnlyPools` in
+`pkg/sdn/ipam/readonly.go`). Addresses are allocated from it as from any pool.
 
 ## Backend Selection
 
@@ -147,9 +135,8 @@ more than 2^24 addresses (an IPv4 `/8`, an IPv6 `/104`) with
 ## VRF Scope
 
 A pool may carry the key of the VRF its addresses live in (`Pool.VRF`, stored
-as `vrf`). Empty is the platform's own scope: every derived pool, every pool of
-`sdn.ipam.pools` and every pool created through an API is in it, and so is a
-stored pool that has no `vrf`. No configuration key or API field sets it.
+as `vrf`). Empty is the platform's own scope: every derived pool and every pool
+created through an API is in it, and so is a stored pool that has no `vrf`. No configuration key or API field sets it.
 
 - Two pools of one VRF never overlap: `CreatePool` refuses the second with
   `ipam.ErrPoolCIDROverlaps`. Pools of different VRFs may hold the same CIDR.

@@ -13,7 +13,7 @@ environment's underlay zone VLANs, each port carries what its **port class** car
 routing, SVIs, ACLs or EVPN. Gateways route; VTEPs live on the hosts.
 
 Every number comes from the network plan (`pkg/sdn/netplan`), derived from `sdn.environment` and
-`sdn.zones`. The fabric configuration names switches, peer links, LAGs and port classes; it never names
+the built-in zones. The fabric configuration names switches, peer links, LAGs and port classes; it never names
 a VLAN.
 
 ### What it does

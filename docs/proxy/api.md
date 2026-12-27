@@ -26,9 +26,8 @@ live client.** Every accepted mutation on any transport is then written to
 quicbaas (`ProxyRoute` / `ProxyPool` entities,
 `pkg/api/daemon/proxy_persistence_quicbaas.go`) before it takes effect, and a
 restart reloads the set. Otherwise the daemon uses an in-memory store and logs
-a warning that routes do not survive a restart. The control plane's `proxy:`
-section is seeded at startup as the base layer; a record created through the
-API wins over a seeded one with the same ID
+a warning that routes do not survive a restart. The API is the only writer: platformd
+refuses to start on a configuration file that has a `proxy:` section
 ([architecture.md](architecture.md) §5.1).
 
 ## 2. The six transports

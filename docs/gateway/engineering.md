@@ -355,9 +355,9 @@ reporter waits for an identity the repo cannot yet issue (#149, #431).
 
 **`sdn:`** reuses the platform `sdn.Config` shape (`pkg/sdn/config.go`) and
 supplies the OVS datapath runtime for the firewall, NAT, and load-balancer
-services: `ovs:` (OVSDB `socket` + `bridge`, both required), optional
-`zones:` overrides (built-in defaults otherwise), and `networks:` (VLAN /
-subnet / zone bindings that feed the per-zone network summaries).
+services: `ovs:` (OVSDB `socket` + `bridge`, both required) and
+`environment:`, which numbers the built-in zones. The section holds no zone:
+`sdn.zones` is refused.
 `buildGatewayRuntime` assembles one `ovs.Client` (it satisfies the OVS,
 Groups, and — via `policy.NewOVSFlowController` — Controller dependencies),
 the zone/network provider closures, and a conntrack `ct.ZoneAllocator`,

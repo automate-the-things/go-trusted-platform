@@ -86,23 +86,21 @@ zone carries no lifecycle role and is never out-of-band.
 
 A zone whose `allow_to` opens a path into `control-plane` or `management` beyond the reference
 defaults needs an explicit, audited override: `privileged_access` with a `reason` and an
-`approved_by`. The platform logs every such path as an audit record each time it loads the
-configuration.
+`approved_by`. The platform logs every such path as an audit record when it accepts the zone.
 
-```yaml
-sdn:
-  zones:
-    - name: lab
-      offset: 9
-      port_classes: [hypervisor]
-      isolate: true
-      allow_to:
-        - {zone: storage, services: [storage]}
+A zone is made through the API, never in a node's configuration:
+
+```bash
+platformctl sdn zone create --name lab --offset 9 --port-class hypervisor --isolate \
+    --allow-to storage:storage
 ```
+
+An owner-defined zone is held in memory today: a restart drops it, and the network plan does not
+number it on a switch or a host ([SDN configuration](../sdn/configuration.md#runtime-zone-crud)).
 
 ### Routing and inter-zone policy
 
-The default between zones is **deny**. These are the built-in policies; an operator may tune them.
+The default between zones is **deny**. These are the built-in policies. The code defines them and serves them read-only.
 
 | Zone | Routed? | Allowed |
 |------|---------|---------|
@@ -389,9 +387,7 @@ For hardware, bootstrap and checklists per topology, see
 | Where | Key | What it sets |
 |-------|-----|--------------|
 | platformd and gatewayd | `sdn.environment` | `id` (_E_), `base` (IPv4 `/8`), `ula` (`/48`), `overrides` |
-| platformd and gatewayd | `sdn.zones` | Built-in policy tuning and owner-defined zones |
 | platformd | `sdn.fabric` | `switches`, `peers` (with `peer-link-ports`), `lags`, and `ports` with a `class` each |
-| platformd | `sdn.ipam.pools` | Explicit pools beside the derived ones (for example a public block) |
 | Every node | `network.role`, `network.ip-forward`, `network.platform-vrf` | Host addressing by role |
 | Every node | `network.bonds[].vlans[].zone` | A host address on a zone; the VLAN is derived |
 | `bootstrap.yaml` | `environment`, `zones`, `switch.port_assignments[].class` | The same plan for the bootstrap orchestrator's switch phase |

@@ -5417,8 +5417,8 @@ type NetworkZoneConfig struct {
 	// lifecycle_role indicates the device-lifecycle function:
 	// "" (none) | "provisioning" | "quarantine". Built-in zones only.
 	LifecycleRole string `protobuf:"bytes,9,opt,name=lifecycle_role,json=lifecycleRole,proto3" json:"lifecycle_role,omitempty"`
-	// omit, when true on an entry whose name matches an optional built-in,
-	// drops the built-in from the resolved set.
+	// omit is refused when true: the built-in zones are read-only, and an
+	// owner-defined zone is removed with DeleteNetworkZone.
 	Omit bool `protobuf:"varint,10,opt,name=omit,proto3" json:"omit,omitempty"`
 	// offset is the zone's position in the environment block: 0-8 for the
 	// built-ins (fixed), 9-99 for owner-defined zones.

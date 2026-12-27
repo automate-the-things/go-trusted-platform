@@ -90,6 +90,49 @@ Then wait one sync interval, and the gateway is serving it.
 **`--auth-mode` is required.** There is no default. `public` means no
 authentication.
 
+To keep routes under version control, keep the commands in a script or declare
+the routes with the infrastructure-as-code provider. platformd's configuration
+file holds none.
+
+---
+
+## Routes for a server cluster
+
+The control-plane templates and the cluster examples under `configs/platform/`
+expect two kinds of routes. Run these once the control plane answers.
+
+Each server's own console, one route per server. The console authenticates its
+own users, so the route is `public`:
+
+```bash
+platformctl proxy pool add --id console-server1 \
+    --backend https://server1.example.internal:8443 \
+    --trust-class platform
+
+platformctl proxy route add --id console-server1 \
+    --host server1.example.com --host server1.example.internal \
+    --pool console-server1 --auth-mode public --preserve-host
+```
+
+An application on the enrolled clients, open only to devices with an IDevID:
+
+```bash
+platformctl proxy pool add --id client-workloads \
+    --backend https://client1.example.internal:9443 \
+    --backend https://client2.example.internal:9443 \
+    --backend https://client3.example.internal:9443 \
+    --trust-class platform
+
+platformctl proxy route add --id client-workloads \
+    --host custom.example.com --host custom.example.internal \
+    --pool client-workloads --preserve-host \
+    --auth-mode mtls --require-idevid \
+    --allowed-zone control-plane --backend-zone control-plane
+```
+
+Set the zones to the ones your callers and backends are in. Without
+`--allowed-zone` only the zone matrix limits the zone of the caller.
+
 ---
 
 ## Requiring a client certificate
@@ -351,9 +394,11 @@ down and does not half-apply.
 **Routes disappeared after a platformd restart.** Routes and pools persist when
 the control plane has a database, and reload on start. Without one, the daemon
 logs `proxy store is in-memory` at startup and they do not survive a restart:
-configure the database. Routes you want in version control belong in the control
-plane's `proxy:` section, which seeds the store on every start without
-overwriting what the API changed.
+configure the database.
+
+**platformd refuses to start and names `proxy`.** Its configuration file has a
+`proxy:` section. Routes and pools are made through the API only: remove the
+section and create them with `platformctl proxy`, as below.
 
 ---
 

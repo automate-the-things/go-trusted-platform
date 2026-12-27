@@ -143,6 +143,10 @@ The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
 the reduced `/gateway/ipam` surface keeps its protojson payloads.
 
+The pools of the network plan (one per zone and one per IPAM range) are read-only:
+an update or a delete is refused on every transport (gRPC `FailedPrecondition`,
+HTTP 409).
+
 QUIC alone pages the two lists, with `limit` and `offset`; each reply carries
 the page's `count` and the `total`. Pools are sorted by ID, allocations by pool
 then address, both as text. A `limit` of zero, or none, is every entry from `offset` on;

@@ -317,19 +317,17 @@ filters results.
 
 ### PUT /api/v1/sdn/zones/{name}
 
-Tune a built-in zone's policy or replace an owner-defined zone. The body's
-fields replace the zone's policy as a whole; `name` is taken from the path
-(on the webservice a mismatched body `name` is refused). A built-in keeps
-its offset, port classes, lifecycle role and OOB flag; changing them is a
-400.
+Replace an owner-defined zone. The body's fields replace the zone's policy as a
+whole; `name` is taken from the path (on the webservice a mismatched body
+`name` is refused). A built-in zone is read-only: updating it is a 409.
 
 **Response 200:** the zone object, `restart_required: true`. 404 when the
 zone does not exist.
 
 ### DELETE /api/v1/sdn/zones/{name}
 
-Delete an owner-defined zone, or omit an optional built-in. `fabric`,
-`provisioning`, `quarantine` and `control-plane` cannot be removed (400).
+Delete an owner-defined zone. A built-in zone is read-only: deleting it is a
+409.
 
 **Response 200:**
 ```json

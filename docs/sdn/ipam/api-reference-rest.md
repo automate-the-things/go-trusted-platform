@@ -67,6 +67,9 @@ replaces the reservations (`[]` clears them) and a present `range_start` or
 `range_end` replaces that bound (`""` clears it); a range left with one
 bound is refused with 400.
 
+A pool of the network plan (one per zone and one per IPAM range) is read-only:
+updating or deleting it is refused with 409.
+
 ## Allocation Endpoints
 
 ```http

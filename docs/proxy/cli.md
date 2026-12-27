@@ -97,7 +97,7 @@ fails.
 zero value. Re-state the full route.
 
 **There is no `--token-zone` flag.** Configure a route whose token principals
-need a zone through the file (`auth.token-zone`) or through another transport
+need a zone through another transport
 (`token_zone`, [api.md](api.md) §3). `update` replaces the route, so updating
 such a route from the CLI clears its token zone.
 
@@ -234,7 +234,7 @@ service wired, the call returns **Unavailable / 503**
 | Capability | Reach it with |
 |---|---|
 | `GetProxyConfig` — the full merged route+pool config plus version | REST, gRPC, Unix, QUIC, MCP, embedded. `proxyClient.Config` exists in the CLI package's interface but no command calls it |
-| Setting a route's `token-zone` | Config file, REST, gRPC, Unix, QUIC, MCP, embedded — §2 |
+| Setting a route's `token-zone` | REST, gRPC, Unix, QUIC, MCP, embedded — §2 |
 | Anything about a running gatewayd engine (listeners, live route table, counters) | Not exposed on any transport. `Engine.Status()` and `Engine.Metrics()` are in-process only |
 | Starting or stopping the proxy service | `gatewayd serve` with `proxy.enabled` — [`docs/gateway/cli.md`](../gateway/cli.md) |
 
