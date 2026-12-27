@@ -1,8 +1,6 @@
 <script lang="ts">
   import { connection } from '../stores/connection.svelte';
   import { daemon } from '../stores/daemon.svelte';
-  import Sidebar from '../components/Sidebar.svelte';
-  import StatusBar from '../components/StatusBar.svelte';
   import { onMount } from 'svelte';
 
   onMount(() => {
@@ -10,9 +8,7 @@
   });
 </script>
 
-<div class="layout">
-  <Sidebar />
-  <main class="content">
+<section class="dashboard">
     <div class="header">
       <h2>Dashboard</h2>
       <button class="primary" onclick={() => daemon.refresh()}>
@@ -85,23 +81,9 @@
         </div>
       </div>
     {/if}
-  </main>
-  <StatusBar />
-</div>
+</section>
 
 <style>
-  .layout {
-    display: flex;
-    flex: 1;
-    overflow: hidden;
-  }
-
-  .content {
-    flex: 1;
-    padding: 24px;
-    overflow-y: auto;
-  }
-
   .header {
     display: flex;
     justify-content: space-between;

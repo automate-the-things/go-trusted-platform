@@ -1,19 +1,20 @@
+<script lang="ts" module>
+  export interface NavItem {
+    id: string;
+    label: string;
+    icon: string;
+  }
+</script>
+
 <script lang="ts">
   import { connection } from '../stores/connection.svelte';
   import { theme } from '../stores/theme.svelte';
 
-  const navItems = [
-    { label: 'Dashboard', icon: '\u229E' },
-    { label: 'CA', icon: '\uD83D\uDD10' },
-    { label: 'Devices', icon: '\uD83D\uDCBB' },
-    { label: 'TPM', icon: '\uD83D\uDD11' },
-    { label: 'IAM', icon: '\uD83D\uDC64' },
-    { label: 'KMS', icon: '\uD83D\uDDDD' },
-    { label: 'SDN', icon: '\uD83C\uDF10' },
-    { label: 'Compute', icon: '\u26A1' },
-  ];
-
-  let active = $state('Dashboard');
+  let {
+    items,
+    active,
+    onselect,
+  }: { items: NavItem[]; active: string; onselect: (id: string) => void } = $props();
 </script>
 
 <aside class="sidebar">
@@ -23,13 +24,14 @@
   </div>
 
   <nav class="sidebar-nav">
-    {#each navItems as item}
+    {#each items as item (item.id)}
       <button
         class="nav-item"
-        class:active={active === item.label}
-        onclick={() => active = item.label}
+        class:active={active === item.id}
+        aria-current={active === item.id ? 'page' : undefined}
+        onclick={() => onselect(item.id)}
       >
-        <span class="nav-icon">{item.icon}</span>
+        <span class="nav-icon" aria-hidden="true">{item.icon}</span>
         <span>{item.label}</span>
       </button>
     {/each}
