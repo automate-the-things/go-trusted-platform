@@ -892,8 +892,8 @@ func (a *QuicBaaSIAMAdapter) GetApp(ctx context.Context, tenantID, clientID stri
 // whole message, nothing that merely ends in it), read only when the error
 // carries no explicit code. Any other failure is passed through as it is.
 func isAppMiss(err error) bool {
-	if code, ok := explicitNotFound(err); ok {
-		return code
+	if notFound, ok := explicitNotFound(err); ok {
+		return notFound
 	}
 	return err.Error() == storeRecordNotFound
 }
