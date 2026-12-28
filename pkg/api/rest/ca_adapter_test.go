@@ -26,6 +26,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 )
 
 // =============================================================================
@@ -325,6 +327,23 @@ func TestCAAuthorityAdapter_CertificateStore(t *testing.T) {
 
 	got := a.CertificateStore()
 	assert.Same(t, store, got)
+}
+
+// recordKeepingProdCA is a CA that exposes the store of its revocation records.
+type recordKeepingProdCA struct {
+	*fakeProdCA
+	records xkmssdk.ObjectStorage
+}
+
+func (c *recordKeepingProdCA) ObjectStore() xkmssdk.ObjectStorage { return c.records }
+
+// The verify endpoint asks the adapter, not the CA, for the records.
+func TestCAAuthorityAdapter_ObjectStore(t *testing.T) {
+	records := object.NewObjStoreAdapter(object.NewMemoryClient())
+	a := NewCAAuthorityAdapter(&recordKeepingProdCA{fakeProdCA: &fakeProdCA{}, records: records})
+	assert.Same(t, records, a.ObjectStore())
+
+	assert.Nil(t, NewCAAuthorityAdapter(&fakeProdCA{}).ObjectStore(), "a CA without a store")
 }
 
 func TestErrIssueReturnedNil_Error(t *testing.T) {
