@@ -34,28 +34,34 @@ type sdrFullSensorRecord struct {
 	Name         string
 }
 
+// Flag bits of the second Get Sensor Reading data byte (IPMI 2.0 section
+// 35.14). Bit 6 is set while the sensor is scanned; bit 5 is set while the
+// reading is not available.
+const (
+	sensorScanningEnabled    = 0x40
+	sensorReadingUnavailable = 0x20
+)
+
+// eventTypeThreshold is the Event/Reading Type Code of a threshold sensor
+// (IPMI 2.0 section 42.1). Every other code is a discrete sensor.
+const eventTypeThreshold = 0x01
+
 // sensorReadingResponse holds the parsed response from Get Sensor Reading (cmd 0x2D).
 type sensorReadingResponse struct {
-	RawReading    uint8
-	EventStatus   uint8
-	ThresholdLow  uint8
+	RawReading  uint8
+	EventStatus uint8
+	// ThresholdLow is the first assertion byte: the six threshold flags of a
+	// threshold sensor (bits 6 and 7 are reserved), or states 0 to 7 of a
+	// discrete sensor.
+	ThresholdLow uint8
+	// ThresholdHigh is the second assertion byte: states 8 to 14 of a
+	// discrete sensor. It never carries a threshold flag.
 	ThresholdHigh uint8
 }
 
 // IsValid returns true when the sensor reading is valid (scanning enabled and reading valid).
 func (r *sensorReadingResponse) IsValid() bool {
-	// Bit 6: reading/state unavailable, Bit 5: scanning disabled
-	return r.EventStatus&0x60 == 0
-}
-
-// HasThresholds returns true when the response includes threshold event bytes.
-func (r *sensorReadingResponse) HasThresholds() bool {
-	return r.ThresholdLow != 0 || r.ThresholdHigh != 0
-}
-
-// ThresholdEvents returns the combined threshold event bits.
-func (r *sensorReadingResponse) ThresholdEvents() uint8 {
-	return r.ThresholdLow | r.ThresholdHigh
+	return r.EventStatus&sensorScanningEnabled != 0 && r.EventStatus&sensorReadingUnavailable == 0
 }
 
 // parseFullSensorRecord parses a raw SDR Full Sensor Record (type 0x01)

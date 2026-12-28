@@ -13,7 +13,7 @@ OpenFlow on one OVS bridge forwards it. Four pieces divide the work:
 | EVPN manager | `pkg/sdn/bgp` (`EVPNManager`) | Type-2/3/5 routes: origination, import, MAC Mobility. See [BGP EVPN](../../bgp/engineering.md#7-evpn) |
 | VTEP manager | `pkg/sdn/vxlan` (`VTEPManager`) | the one flow-based VXLAN port on the bridge |
 | Overlay mode handler | `pkg/sdn/gateway/modes` (`OverlayModeHandler`) | the data plane: every overlay flow, built from EVPN routes. See [the overlay handler](../../gateway/engineering.md#the-overlay-handler-overlaymodehandler) |
-| Overlay controller | `pkg/sdn/overlay` (`Controller`) | platformd's API-facing registry of VNIs and the local VTEP; joins a VNI's EVI to originate its Type-3 route |
+| Overlay controller | `pkg/sdn/overlay` (`Controller`) | platformd's API-facing registry of VNIs and the local VTEP |
 
 ```
               BGP EVPN (Type-2 / 3 / 5)
@@ -108,9 +108,8 @@ ARP suppression and symmetric IRB are specified in
   The predecessor's punts are answered by the new controller and lapse at
   their hard timeout. Once the BGP graceful-restart time has passed, or at
   once on a VTEP revocation, every older generation is deleted by its exact
-  cookie, which takes whatever no peer re-advertised, and so are the flows
-  of the release before generations, under their exact cookie
-  `0xF1BE000000000005`. Other owners' flows
+  cookie, which takes whatever no peer re-advertised, and so are flows
+  under the generation-less cookie `0xF1BE000000000005`. Other owners' flows
   are never touched (the details are in
   [docs/gateway/engineering.md](../../gateway/engineering.md), "The process
   model");
@@ -119,14 +118,21 @@ ARP suppression and symmetric IRB are specified in
 ## Overlay Controller
 
 `overlay.Controller` is the overlay surface of the multi-protocol API
-(see [api-reference.md](api-reference.md)). It keeps VNIs, VTEPs, tunnel
+(see [Operations and data types](api.md#operations-and-data-types)). It keeps VNIs, VTEPs, tunnel
 records and remote MACs in an in-memory `overlay.StateManager`, expires
-learned remote MACs after `MACExpiration`, and reports health from its
-OVS and OpenFlow clients and the VTEP manager. With `EnableEVPN`, adding
-a VNI with `AdvertiseIMET` joins its EVI (`EVPNManager.JoinVNI`), which
-originates the Type-3 route, and removing it leaves the EVI. VNI numbers
-follow the reference network plan: overlay network n of environment E is
-VNI E·100000+n (`netplan.VNI`).
+learned remote MACs after `MACExpiration`, and checks the OVS and OpenFlow
+clients and the VTEP manager it was given on every `HealthCheckInterval`,
+logging a warning for one that is down. VNI numbers follow the reference
+network plan: overlay network n of environment E is VNI E·100000+n
+(`netplan.VNI`), and an explicit VNI outside E's block is refused with
+`overlay.ErrVNIOutsideEnvironment`.
+
+Given an EVPN manager (`overlay.WithEVPNManager`) and `EnableEVPN`, adding a
+VNI with `AdvertiseIMET` joins its EVI (`EVPNManager.JoinVNI`), which
+originates the Type-3 route, and removing it leaves the EVI. platformd builds
+its controller with none of these clients or managers
+(`pkg/api/daemon/overlay_controller.go`), so a VNI created through the API
+originates no route.
 
 The controller programs no flows and creates no ports; its records are
 bookkeeping for the API. The data plane is the overlay mode handler's.
@@ -151,7 +157,7 @@ code never touches key material or ESP.
 |-------|---------|------|
 | VICI adapter | `pkg/sdn/ipsec` (`Session`, `EventStream`, `Dialer`; `VICIDialer`) | charon's control socket through `github.com/strongswan/govici`, and the socket check |
 | Configuration | `pkg/sdn/ipsec` (`Config`) | the `overlay.ipsec` section and its derived timers |
-| Controller | `pkg/sdn/ipsec` (`Controller`) | the peer set, one charon connection per peer, eviction, the identity check |
+| Controller | `pkg/sdn/ipsec` (`Controller`) | the peer set, one charon connection per endpoint pair, eviction, the identity check |
 | Fail-closed floor | `pkg/sdn/ipsec` (`Filter`, `BlockPolicy`) | the nftables table and XFRM block policies that leave no cleartext path when charon is down |
 | Tunnel identity | `pkg/sdn/ipsec` (`TunnelIdentity`, `IdentityProvider`; `FileIdentity`, `AnchoredIdentity`) | the tunnel certificate, its chain and the token key charon signs with, held to the platform anchor |
 | Runner | `pkg/sdn/ipsec` (`Runner`) | the connection to charon: dial, attach, follow events, reconnect |
@@ -206,7 +212,8 @@ behind it. `Attach` asks the `IdentityProvider` for a `TunnelIdentity`
 every time, so a renewed certificate is loaded on the next attach.
 `FileIdentity` reads the chain from `certificate-file` and the token PIN
 from the first line of `token.pin-file`. The identity is refused unless
-the leaf carries the local address as an IP SAN, a key ID is named, and
+the leaf carries every local address of the controller's connections as an
+IP SAN (for the overlay, the one `local-address`), a key ID is named, and
 the chain ends in a self-signed root.
 
 The service wraps `FileIdentity` in `AnchoredIdentity`, which holds the
@@ -226,11 +233,10 @@ Every VTEP of an overlay must therefore carry a tunnel certificate under
 the same anchor root.
 
 The tunnel certificate is still supplied by the operator as a file: it is
-not issued from the node's enrolled identity (IDevID/LDevID). Issuing it
-needs a signer over the IKE key, which lives in the go-xkms PKCS#11
-module that charon loads, and quicbaas `sdk/go/xkms` v0.12.0-alpha
-re-exports no PKCS#11 backend or signer for it. Until the SDK does, the
-anchor check is what keeps an off-platform certificate out (#709).
+not issued from the node's enrolled identity (IDevID/LDevID). The anchor
+check above is what refuses a certificate from another CA. On a confidential
+node go-xkms issues the certificate on an affirming appraisal, and overlay IPsec
+is always on (row `confidential-node`, planned).
 
 | Step | VICI command | Body |
 |------|--------------|------|
@@ -408,7 +414,10 @@ VTEP out and is returned to the route handler. Routes naming the local
 address, the other address family or a non-unicast address are ignored.
 `Controller.HandleEVPNRoute` is a `bgp.EVPNRouteHandler`.
 
-Each peer gets one connection, `vtep-<address>`, with no wildcard:
+The controller knows a connection by its endpoint pair, the local and the
+remote address. A profile gives its connections their name prefix and
+their CHILD_SA. The overlay's pairs all run from `local-address`, so each
+peer gets one connection, `vtep-<address>`, with no wildcard:
 
 | Setting | Value |
 |---------|-------|
@@ -427,7 +436,8 @@ that matches it.
 `Attach` hands the controller a VICI session. After the identity and the
 CRLs (see [Runner](#runner)), it unloads any `vtep-` connection charon
 holds for a peer that is gone, then loads every peer's connection.
-Connections without the prefix are left alone. `Detach` drops the session
+Connections without the prefix are left alone, and so are their SAs, by
+the attach, the audit and an eviction alike. `Detach` drops the session
 when charon goes away. Peers are still tracked while detached, and the
 next `Attach` pushes them, so a charon restart re-converges.
 
@@ -595,7 +605,7 @@ has been renewed at the same mark.
 | `CloseError` | `ipsec` | a close failed after another failure; matches both |
 | `ErrCharonGone` | `ipsec` | a connection to charon ended; the runner reconnects |
 | `ErrInvalidMessage` | `ipsec` | a request lacked what charon needs: a credential without data, a token key without an ID |
-| `ErrNoCertificate`, `ErrCertificateAddress`, `ErrNoKeyID`, `ErrNoRoot` | `ipsec` | the tunnel identity has no certificate, its leaf does not name the local address, it names no key, or its chain does not end in a self-signed root (inside an `OpError`, `identity`) |
+| `ErrNoCertificate`, `ErrCertificateAddress`, `ErrNoKeyID`, `ErrNoRoot` | `ipsec` | the tunnel identity has no certificate, its leaf does not name a local address (a `CertificateAddressError` names which), it names no key, or its chain does not end in a self-signed root (inside an `OpError`, `identity`) |
 | `ErrChainBroken`, `ErrNotAnchored` | `ipsec` | a certificate of the tunnel identity's chain is not signed by the one after it, or the chain's root is not a platform anchor certificate (inside an `OpError`, `identity`); an anchor that cannot be read is an `OpError`, `platform anchor` |
 | `ErrCRLQueueFull` | `ipsec` | a CRL arrived while there was no identity to verify it against, and the queue already holds 8 issuers (inside an `OpError`, `queue crl`) |
 | `ErrMissingDependency` | `ipsec` | a constructor or `Attach` was handed a nil collaborator |

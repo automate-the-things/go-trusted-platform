@@ -33,7 +33,7 @@ func TestBuildQEMUCommand_SNPLaunchArguments(t *testing.T) {
 	cfg.SNP.HostData = make([]byte, SNPHostDataSize)
 	cfg.SNP.HostData[0] = 0xff
 
-	want := []string{
+	want := concat([]string{
 		"qemu-system-x86_64", "-enable-kvm",
 		"-machine", "q35,confidential-guest-support=snp0,memory-backend=ram1",
 		"-cpu", "host",
@@ -50,10 +50,11 @@ func TestBuildQEMUCommand_SNPLaunchArguments(t *testing.T) {
 		"-bios", f.path("OVMF.snp.fd"),
 		"-object", "rng-random,filename=/dev/urandom,id=rng0",
 		"-device", "virtio-rng-pci,rng=rng0,iommu_platform=on,disable-legacy=on",
+	}, wantRootPorts(), []string{
 		"-qmp", "unix:" + f.path("qmp.sock") + ",server,wait=off",
 		"-serial", "file:" + f.path("serial.log"),
 		"-nographic",
-	}
+	})
 	args := buildArgs(t, cfg, BootModeBoot)
 	assert.Equal(t, want, args)
 	assert.NotContains(t, args, "-tpmdev", "the host swtpm is outside an SNP guest's trust boundary")

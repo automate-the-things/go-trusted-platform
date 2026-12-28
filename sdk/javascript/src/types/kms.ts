@@ -334,6 +334,19 @@ export interface DecryptRequest {
 }
 
 /**
+ * Rewrap request. The server rewraps under the key named in the call, from the
+ * version the ciphertext was made with, and keeps the context.
+ */
+export interface RewrapRequest {
+  /** Ciphertext to move to the newest key version (base64) */
+  ciphertext: string;
+  /** Additional authenticated data the ciphertext was made with (base64) */
+  context?: string;
+  /** Nonce the ciphertext was made with (base64) */
+  nonce?: string;
+}
+
+/**
  * Sign request
  */
 export interface SignRequest {
@@ -635,6 +648,26 @@ export interface DecryptResponse {
   keyVersion: number;
   /** Plaintext (base64) */
   plaintext: string;
+  /** Timestamp (unix epoch) */
+  timestamp: number;
+}
+
+/**
+ * Rewrap response. It never carries the plaintext.
+ */
+export interface RewrapResponse {
+  /** Operation status */
+  status: KMSStatus;
+  /** Key ID */
+  keyId: string;
+  /** Key version the ciphertext was made with */
+  sourceKeyVersion: number;
+  /** Key version the new ciphertext is made with */
+  destKeyVersion: number;
+  /** New ciphertext (base64) */
+  ciphertext: string;
+  /** Nonce of the new ciphertext (base64), when the server answers one */
+  nonce?: string;
   /** Timestamp (unix epoch) */
   timestamp: number;
 }
