@@ -4,7 +4,7 @@
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [README.md](README.md) · architecture (this file). Plan: [docs/plans/2616.md](../plans/2616.md).
 
-**Nothing in this document is built yet.** It is the design the plan's slices build to. No platform code launches an SNP guest or appraises an SNP report today, and the lower layer that is to verify the report has not shipped ([§3](#3-who-verifies-the-upstream-seam)).
+**Only the QEMU/KVM launch ([§7](#7-launch)) is built.** The rest is the design the plan's slices build to. No platform code appraises an SNP report today, and the lower layer that is to verify the report has not shipped ([§3](#3-who-verifies-the-upstream-seam)).
 
 ## 1. The shape
 
@@ -16,7 +16,7 @@ The roles agree with [kubernetes architecture §4.1](../kubernetes/architecture.
 
 | RATS concept | SEV-SNP | Component or seam |
 |---|---|---|
-| Attester (§2) | The SNP guest. The report is produced inside the guest; a value the host reports about the guest is not Evidence | go-xkms `pkg/enclaveprovider/confidentialvm` (configfs-tsm, in the guest), reached through the SDK by the guest-side agent; how the report leaves the guest is fixed in slice 3 |
+| Attester (§2) | The SNP guest. The report is produced inside the guest; a value the host reports about the guest is not Evidence | go-xkms `pkg/enclaveprovider/confidentialvm` (configfs-tsm, in the guest), reached through the SDK by the guest-side agent; how the report leaves the guest is not fixed yet: slice 3 builds the launch only, and slice 6 needs it settled before its code |
 | Evidence (§8.1) | The SNP attestation report, with the certificate table when the host supplies one | Carried by `pkg/compute` (`VMAttester`, slice 6) and the new `pkg/attestation/snp` (slice 2); appraised upstream |
 | Endorsement (§8.2) | The AMD key chain: ARK, ASK, and VCEK or VLEK, which signs the report | go-xkms's purpose-classified root store; verified by go-xkms `confidential-vm-appraisal`, never here |
 | Reference Values (§8.3) | Launch measurement, guest policy (debug off, required VMPL) and the minimum TCB (the floor) | go-xkms reference-values store (signed CoRIM, per tenant); the platform's evidence policy (`pkg/policy/opa`, `policies/vm.rego`) consumes the result |
@@ -101,7 +101,7 @@ How an SNP guest's vTPM evidence is bound to its SNP report is slice 4 and needs
 
 ## 7. Launch
 
-SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. **The SNP launch options are not built yet** (slice 3): a confidential-computing block on the instance configuration, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP. Migration, snapshot and suspend are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
+SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. The QEMU/KVM launch is built (slice 3) and untried on an SNP host: an `SNP` block on `VMSpec` and `InstanceConfig`, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP ([compute engineering](../compute/engineering.md)). No transport or CLI carries the block yet. Migration, snapshot, suspend and resume are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
 
 ## 8. Related
 

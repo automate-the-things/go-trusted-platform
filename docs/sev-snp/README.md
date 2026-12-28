@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-**Nothing is built yet.** The platform neither launches SEV-SNP guests nor appraises SNP reports today. This folder states the design the code is to be built to. Design: [architecture](architecture.md). Plan: [docs/plans/2616.md](../plans/2616.md).
+**Launch only is built.** The compute orchestrator launches an SEV-SNP guest on a local QEMU/KVM host ([architecture §7](architecture.md#7-launch)), untried on an SNP host. The platform appraises no SNP report today, so a launched guest proves nothing yet. The rest of this folder states the design the code is to be built to. Design: [architecture](architecture.md). Plan: [docs/plans/2616.md](../plans/2616.md).
 
 ## Scope
 
