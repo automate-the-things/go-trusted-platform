@@ -17,8 +17,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -33,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot"
 )
 
 // TestMediaSigningEnabled pins the predicate that CopySecureBootKeys and
@@ -283,6 +286,27 @@ func TestISOUKI_SignedWithTheInstallersKey(t *testing.T) {
 			assert.Equal(t, certFile, unreadable.Path)
 			assert.Contains(t, unreadable.Error(), "put the DB certificate in the keys directory as "+certFile)
 		}
+	})
+
+	t.Run("the DB certificate is in the KMS and pinned", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		build := func(t *testing.T, pinned string) (string, error) {
+			isoDir, _, _ := stageUKIMedia(t)
+			sum := sha256.Sum256(readCert(t, filepath.Join(signingKeysDir(isoDir), pinned)).Raw)
+			c := newUKICustomizer(t, isoDir)
+			c.sbMediaSigning = false
+			c.sbDBRef = installer.SecureBootKeyRef{KeyURI: "kms://platform/db", CertURI: "kms://platform/db#sha256=" + hex.EncodeToString(sum[:])}
+			return isoDir, c.UpdateEFIBootloader(context.Background())
+		}
+
+		isoDir, err := build(t, "DB.crt")
+		require.NoError(t, err)
+		verifies(t, isoDir)
+
+		_, err = build(t, "INSTALL-DB.crt")
+		var other *secureboot.CertPinError
+		require.ErrorAs(t, err, &other, "DB.crt is not the certificate of the KMS key")
+		assert.ErrorContains(t, err, "DB.crt against secure-boot.db.cert-uri")
 	})
 
 	t.Run("the DB key is in the KMS and the installer signs with it", func(t *testing.T) {

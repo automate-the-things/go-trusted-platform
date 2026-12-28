@@ -925,7 +925,9 @@ func (c *Customizer) installerSigner(ctx context.Context) (authenticode.Authenti
 // runCertificate loads the certificate of the images that run, to compare the
 // installer's key with it. A build without a platform client cannot read one
 // that is in the KMS: it takes DB.crt of the keys directory, which the medium
-// carries, and is refused without that file.
+// carries, and is refused without that file. A cert-uri that pins the
+// certificate ties the file to the KMS key: another certificate is refused.
+// Without a pin nothing on the build host says which certificate the key has.
 func (r *materialResolver) runCertificate(ctx context.Context) (*x509.Certificate, error) {
 	ref := r.sb.DB
 	inKMS := isKMSRef(ref.CertURI) || (ref.CertURI == "" && isKMSRef(ref.KeyURI))
@@ -936,6 +938,9 @@ func (r *materialResolver) runCertificate(ctx context.Context) (*x509.Certificat
 	cert, err := authenticode.LoadCertificate(path)
 	if err != nil {
 		return nil, &DBCertificateUnreadableError{Path: path, Err: err}
+	}
+	if err := secureboot.CheckCertPin(cert, strings.TrimSpace(ref.CertURI)); err != nil {
+		return nil, &SecureBootMaterialError{Step: "checking " + path + " against secure-boot.db.cert-uri", Err: err}
 	}
 	return cert, nil
 }
