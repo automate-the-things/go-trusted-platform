@@ -120,9 +120,10 @@ declare -A GUEST_PACKAGES=(
     [nat64]="./test/integration/sdn/"
 )
 
-# Per-target -run filter, for a target that is one test of a larger
-# package. lb is the load balancer datapath test: real OVS, conntrack and
-# network namespaces, and nothing from the shared platformd.
+# Per-target -run filter, for a target that is a few tests of a larger
+# package. lb is the load balancer's datapath tests, for connections and for
+# the ICMP errors about them: real OVS, conntrack and network namespaces, and
+# nothing from the shared platformd.
 # testenv-enrollment is the two-VM ACME enrollment test of the root package;
 # it runs its full mode when INTEGRATION_TEST_SERVER_ISO and
 # INTEGRATION_TEST_CLIENT_ISO name pre-built ISOs. ipxe-dhcp is the DHCP
@@ -132,7 +133,7 @@ declare -A GUEST_PACKAGES=(
 # go test timeout so the multi-protocol tests before it in the package
 # cannot spend its deadline (main-fix, main ac83c0e95, run 43694406642).
 declare -A TARGET_RUN=(
-    [lb]='^TestGroupLoadBalancer$'
+    [lb]='^(TestGroupLoadBalancer|TestLoadBalancerICMP)$'
     [testenv-enrollment]='^TestEnrollmentIntegration$'
     [ipxe-dhcp]='.*DHCP.*'
     [iso-vm]='^TestISOVMTests$'

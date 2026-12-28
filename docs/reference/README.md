@@ -24,6 +24,13 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [csi/spec.md](csi/spec.md) | Container Storage Interface (CSI) | v1.14.0, 17 November 2026 | planned, row `kubernetes-csi`; see [csi/README.md](csi/README.md) |
 
+## ICMP
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [icmp/rfc1191.txt](icmp/rfc1191.txt) | Path MTU Discovery | RFC 1191, November 1990 | the hosts' kernels; `pkg/sdn/gateway/services/loadbalancer/icmp.go` passes its errors through a VIP |
+| [icmp/rfc5508.txt](icmp/rfc5508.txt) | NAT Behavioral Requirements for ICMP | RFC 5508 (BCP 148), April 2009 | `pkg/sdn/gateway/services/loadbalancer/icmp.go` (ICMP errors about a VIP's connections, IPv4) |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.
