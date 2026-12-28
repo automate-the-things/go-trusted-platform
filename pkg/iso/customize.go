@@ -1262,8 +1262,14 @@ func (c *Customizer) applySecurityOverrides(data []byte) ([]byte, error) {
 		// installer writes to the db of a machine with a disk.
 		if installDB, ok := sbSection["install-db"].(map[interface{}]interface{}); ok {
 			c.sbInstallDBRef = secureBootKeyRef(installDB)
-			sbSection["install-db"] = map[interface{}]interface{}{
-				"cert-uri": "file://" + SecureBootKeysMediaDir + "/" + installer.SecureBootInstallCertFile,
+			if c.sbInstallDBRef == (installer.SecureBootKeyRef{}) {
+				// A section that names nothing is no section: the installer
+				// then takes the certificate only if the media carries it.
+				delete(sbSection, "install-db")
+			} else {
+				sbSection["install-db"] = map[interface{}]interface{}{
+					"cert-uri": "file://" + SecureBootKeysMediaDir + "/" + installer.SecureBootInstallCertFile,
+				}
 			}
 		}
 		c.logger.Debug("Applied secure-boot override", "enabled", true, "media_signing", c.sbMediaSigning)
@@ -1593,13 +1599,15 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 		return nil
 	}
 
+	keys := c.secureBootResolver()
+
 	// Verify the source keys directory exists
 	if _, err := os.Stat(keysDir); os.IsNotExist(err) {
 		if mediaSigning || enforcing {
 			return &MessageError{Msg: "Secure Boot signing/enforcement configured but the keys directory is missing: " + keysDir}
 		}
 		c.logger.Warn("Secure Boot keys directory not found", "path", keysDir)
-		return nil
+		return c.stageInstallerCertificate(ctx, keys, destDir)
 	}
 
 	// Copy all files from keys directory
@@ -1613,10 +1621,9 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 			return &MessageError{Msg: "Secure Boot signing/enforcement configured but keys directory is empty: " + keysDir}
 		}
 		c.logger.Warn("Secure Boot keys directory is empty", "path", keysDir)
-		return nil
+		return c.stageInstallerCertificate(ctx, keys, destDir)
 	}
 
-	keys := c.secureBootResolver()
 	filesCopied := 0
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -1672,15 +1679,8 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 
 	// The baked install-db reference names one certificate file on the media,
 	// wherever the platform config's own reference points.
-	if c.config.Security.SecureBoot && keys.sb.InstallDB != (installer.SecureBootKeyRef{}) {
-		cert, err := keys.installerCertificate(ctx)
-		if err != nil {
-			return &WrappedError{Msg: "the installer's certificate could not be staged", Err: err}
-		}
-		staged := filepath.Join(destDir, installer.SecureBootInstallCertFile)
-		if err := os.WriteFile(staged, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o644); err != nil {
-			return &WrappedError{Msg: "failed to stage the installer's certificate", Err: err}
-		}
+	if err := c.stageInstallerCertificate(ctx, keys, destDir); err != nil {
+		return err
 	}
 
 	if filesCopied > 0 {
@@ -1735,6 +1735,25 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 				return &MessageError{Msg: "secure-boot.enforce is set but staged " + required + " is not X.509 certificate material"}
 			}
 		}
+	}
+	return nil
+}
+
+// stageInstallerCertificate writes the certificate secure-boot.install-db names
+// to destDir under the name the baked config gives, wherever the pair lies on
+// the build host. The key is never staged. It does nothing for a build with
+// Secure Boot off or without a reference.
+func (c *Customizer) stageInstallerCertificate(ctx context.Context, keys *materialResolver, destDir string) error {
+	if !c.config.Security.SecureBoot || keys.sb.InstallDB == (installer.SecureBootKeyRef{}) {
+		return nil
+	}
+	cert, err := keys.installerCertificate(ctx)
+	if err != nil {
+		return &WrappedError{Msg: "the installer's certificate could not be staged", Err: err}
+	}
+	staged := filepath.Join(destDir, installer.SecureBootInstallCertFile)
+	if err := os.WriteFile(staged, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o644); err != nil {
+		return &WrappedError{Msg: "failed to stage the installer's certificate", Err: err}
 	}
 	return nil
 }

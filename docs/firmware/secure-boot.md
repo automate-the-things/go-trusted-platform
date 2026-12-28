@@ -311,9 +311,9 @@ ISO builds stage the Secure Boot material in ONE canonical location:
   directory, including the DB key pair. Anyone who holds the media holds that
   key. The build removes its own private copies after the ISO is packed.
 
-The certificate of the installer's key, `INSTALL-DB.crt`, is staged when the
-build has it. Its private key, `INSTALL-DB.key`, stays in the keys directory of
-the build host and is never staged. `iso create` makes the pair with the other
+The certificate of the installer's key is staged as `INSTALL-DB.crt` when the
+build has it, also when `install-db` names a pair outside the keys directory.
+Its private key stays on the build host and is never staged. `iso create` makes the pair with the other
 keys when none is configured and none is there.
 
 The build stops if the DB pair is missing or unusable, if a `file://` URI points

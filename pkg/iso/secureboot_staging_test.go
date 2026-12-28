@@ -90,6 +90,66 @@ func TestCopySecureBootKeys_InstallersPrivateKeyStaysOffTheMedia(t *testing.T) {
 	}
 }
 
+// TestCopySecureBootKeys_BakedInstallerCertificateIsStaged: the certificate
+// the baked config names is a file of the medium, for an installer pair that
+// lies outside the keys directory, whatever that directory holds.
+func TestCopySecureBootKeys_BakedInstallerCertificateIsStaged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keysDir func(t *testing.T) string
+		section string
+	}{
+		"no keys directory": {func(t *testing.T) string { return filepath.Join(t.TempDir(), "none") },
+			"  db: {key-uri: \"kms://platform/db\"}\n"},
+		"an empty keys directory": {func(t *testing.T) string { return t.TempDir() },
+			"  db: {key-uri: \"kms://platform/db\"}\n"},
+		"public certificates only": {func(t *testing.T) string {
+			dir := t.TempDir()
+			writeRunKeys(t, dir)
+			for _, key := range []string{"PK.key", "KEK.key", "DB.key"} {
+				require.NoError(t, os.RemoveAll(filepath.Join(dir, key)))
+			}
+			return dir
+		}, "  db: {key-uri: \"kms://platform/db\"}\n"},
+		"the DB pair": {func(t *testing.T) string {
+			dir := t.TempDir()
+			writeRunKeys(t, dir)
+			return dir
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pairDir, isoDir := t.TempDir(), t.TempDir()
+			install := writeInstallerPair(t, pairDir)
+			keyFile := filepath.Join(pairDir, installer.SecureBootInstallKeyFile)
+			c := NewCustomizer(&PlatformISOConfig{
+				Security:    SecurityConfig{SecureBoot: true},
+				Directories: DirectoryConfig{ISO: isoDir, Keys: tc.keysDir(t)},
+			}, logging.DefaultLogger())
+
+			baked, err := c.applySecurityOverrides([]byte("secure-boot:\n  enabled: true\n" + tc.section +
+				"  install-db: {key-uri: \"file://" + keyFile + "\"}\n"))
+			require.NoError(t, err)
+			require.NoError(t, c.CopySecureBootKeys(context.Background()))
+
+			var config struct {
+				SecureBoot installer.SecureBootConfig `yaml:"secure-boot"`
+			}
+			require.NoError(t, yaml.Unmarshal(baked, &config))
+			file, ok := secureBootMediaFileName(config.SecureBoot.InstallDB.CertURI)
+			require.True(t, ok, config.SecureBoot.InstallDB.CertURI)
+			staged := filepath.Join(isoDir, SecureBootKeysISODirName)
+			assert.True(t, readCert(t, filepath.Join(staged, file)).Equal(install))
+			assert.NoFileExists(t, filepath.Join(staged, installer.SecureBootInstallKeyFile))
+		})
+	}
+
+	t.Run("a section that names nothing", func(t *testing.T) {
+		c := NewCustomizer(&PlatformISOConfig{Security: SecurityConfig{SecureBoot: true}}, logging.DefaultLogger())
+		baked, err := c.applySecurityOverrides([]byte("secure-boot:\n  enabled: true\n  install-db: {}\n"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(baked), "install-db")
+	})
+}
+
 // TestBuilder_InstallersPrivateKeyStaysOffTheMedia: the builder's own copy of
 // the keys directory leaves it out too, with the key store below it.
 func TestBuilder_InstallersPrivateKeyStaysOffTheMedia(t *testing.T) {
