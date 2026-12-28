@@ -117,12 +117,13 @@ func TestDeviceRouter_DisklessClientPresentsItsEABCredential(t *testing.T) {
 	}}}
 	defer client.CloseIdleConnections()
 	fetch := func(keyID, hmacKey string) (int, []byte) {
-		return requestDeliveredConfig(t, client, srv.URL, configdelivery.ConfigRequest{
+		status, config, _ := requestDeliveredConfig(t, client, srv.URL, configdelivery.ConfigRequest{
 			MACAddress: bootFetchMAC,
 			EKSerial:   bootFetchEKSerial,
 			EABKeyID:   keyID,
 			EABHMAC:    base64.RawURLEncoding.EncodeToString([]byte(hmacKey)),
 		})
+		return status, config
 	}
 
 	status, got := fetch(bootFetchEABKeyID, bootFetchHMACKey)
