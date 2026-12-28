@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -432,8 +431,6 @@ type CAServiceInterface interface {
 	Renew(ctx context.Context, existing *x509.Certificate, opts issuance.RenewOptions) (*x509.Certificate, error)
 	// CertificateStore returns the certificate store.
 	CertificateStore() xkmssdk.CertStore
-	// IsRevoked reports whether the CA revoked the serial.
-	IsRevoked(serial *big.Int) (bool, error)
 	// CABundle returns the CA bundle.
 	CABundle(storeType xkmssdk.StoreType, keyAlg x509.PublicKeyAlgorithm) ([]byte, error)
 	// ParseBundle parses a PEM bundle into certificates.
@@ -726,7 +723,14 @@ func (h *CAHandlers) handleListCertificates(w http.ResponseWriter, r *http.Reque
 		h.writeStatusError(w, err)
 		return
 	}
-	resp, err := certlist.List(ca, ca.CertificateStore(), req)
+	// Each listed certificate carries its revocation status, which a CA
+	// without the capability cannot give.
+	authority, ok := ca.(certlist.Authority)
+	if !ok {
+		h.writeError(w, http.StatusServiceUnavailable, issuance.ErrRevocationStatusUnknown)
+		return
+	}
+	resp, err := certlist.List(authority, ca.CertificateStore(), req)
 	if err != nil {
 		h.writeStatusError(w, err)
 		return
