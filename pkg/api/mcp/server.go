@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -108,10 +109,21 @@ type Server struct {
 	// OAuth 2.1 metadata handler
 	oauthMetadata *OAuthMetadataHandler
 
+	// lifecycleMu is held by Start and by Stop from beginning to end, so one
+	// never meets the other's half-made shutdown channel, listener or wait
+	// group.
+	lifecycleMu sync.Mutex
+
 	// Runtime state
 	running  atomic.Bool
 	shutdown chan struct{}
 	wg       sync.WaitGroup
+
+	// Lines of each stdio input, read by one goroutine per reader that
+	// outlives Stop: a blocked read of stdin cannot be interrupted, and a
+	// second goroutine on the same reader would take lines from the first.
+	inputMu    sync.Mutex
+	inputLines map[io.Reader]chan []byte
 
 	// HTTP server for HTTP transport, and the listener it serves TLS on
 	httpServer   *http.Server
@@ -184,9 +196,15 @@ func (s *Server) GetOAuthMetadataHandler() *OAuthMetadataHandler {
 
 // Start starts the MCP server with the configured transport.
 func (s *Server) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if s.running.Swap(true) {
 		return &mcpwire.MessageError{Msg: "server already running"}
 	}
+
+	// Stop closed the channel of the previous run.
+	s.shutdown = make(chan struct{})
 
 	s.logger.Info("Starting MCP server",
 		"transport", s.config.Transport, "server", s.config.ServerName, "version", s.config.ServerVersion)
@@ -204,6 +222,9 @@ func (s *Server) Start() error {
 
 // Stop gracefully shuts down the MCP server.
 func (s *Server) Stop() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if !s.running.Swap(false) {
 		return &mcpwire.MessageError{Msg: "server not running"}
 	}
@@ -247,18 +268,49 @@ func (s *Server) startStdioTransport() error {
 	return nil
 }
 
+// readLines returns the lines of in. The channel closes at the end of the
+// input. The first call for a reader starts its goroutine; a line read while
+// the server is stopped waits for the next call with the same reader.
+func (s *Server) readLines(in io.Reader) <-chan []byte {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+
+	if lines, ok := s.inputLines[in]; ok {
+		return lines
+	}
+	lines := make(chan []byte)
+	if s.inputLines == nil {
+		s.inputLines = make(map[io.Reader]chan []byte)
+	}
+	s.inputLines[in] = lines
+	go func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(in)
+		for scanner.Scan() {
+			lines <- bytes.Clone(scanner.Bytes())
+		}
+		if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
+			s.logger.Errorf("Error reading from stdin: %v", err)
+		}
+	}()
+	return lines
+}
+
 // handleStdioRequests handles JSON-RPC requests from in, one a line, and
-// writes responses to out.
+// writes responses to out. It returns at the end of in, or when the server
+// stops, also while in is idle.
 func (s *Server) handleStdioRequests(in io.Reader, out io.Writer) {
-	scanner := bufio.NewScanner(in)
+	lines := s.readLines(in)
 	encoder := json.NewEncoder(out)
 
-	for scanner.Scan() {
+	for {
 		select {
 		case <-s.shutdown:
 			return
-		default:
-			line := scanner.Bytes()
+		case line, ok := <-lines:
+			if !ok {
+				return
+			}
 			if len(line) == 0 {
 				continue
 			}
@@ -284,10 +336,6 @@ func (s *Server) handleStdioRequests(in io.Reader, out io.Writer) {
 				s.logger.Errorf("Failed to write response: %v", err)
 			}
 		}
-	}
-
-	if err := scanner.Err(); err != nil && !stderrors.Is(err, io.EOF) {
-		s.logger.Errorf("Error reading from stdin: %v", err)
 	}
 }
 
