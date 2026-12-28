@@ -38,8 +38,9 @@ const (
 	// basePath is mounted under the parent /api/v1 subrouter.
 	basePath = "/compute"
 
-	// scopeContainerRead is the scope container attestation requires, the
-	// one the gRPC method enforces.
+	// scopeVMRead and scopeContainerRead are the scopes the log reads and
+	// container attestation require, the ones the gRPC methods enforce.
+	scopeVMRead        = "vm:read"
 	scopeContainerRead = "container:read"
 )
 
@@ -62,8 +63,8 @@ func NewComputeRouter(
 	}
 }
 
-// SetScopeAuthorizer supplies the scope check container attestation takes
-// on top of the admin gate. Nil leaves the route on the role gate alone,
+// SetScopeAuthorizer supplies the scope check the log reads and container
+// attestation take on top of the role gate. Nil leaves them on that gate alone,
 // which is the case under the legacy JWT handler: its sessions carry roles,
 // not scopes.
 func (r *ComputeRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
@@ -100,6 +101,7 @@ func (r *ComputeRouter) RegisterRoutes(parent *mux.Router) {
 //	POST   /api/v1/compute/vms/{id}/suspend          - SuspendVM
 //	POST   /api/v1/compute/vms/{id}/resume           - ResumeVM
 //	GET    /api/v1/compute/vms/{id}/metrics          - GetVMMetrics
+//	GET    /api/v1/compute/vms/{id}/logs             - ReadVMLogs (vm:read)
 //	POST   /api/v1/compute/vms/{id}/migrate          - MigrateVM
 //	POST   /api/v1/compute/migrations/prepare        - PrepareMigration
 //	POST   /api/v1/compute/migrations/{receiverId}/finalize - FinalizeMigration
@@ -114,6 +116,7 @@ func (r *ComputeRouter) registerVMRoutes(sr *mux.Router) {
 	sr.HandleFunc("/vms/{id}/suspend", r.handlers.SuspendVM).Methods("POST")
 	sr.HandleFunc("/vms/{id}/resume", r.handlers.ResumeVM).Methods("POST")
 	sr.HandleFunc("/vms/{id}/metrics", r.handlers.GetVMMetrics).Methods("GET")
+	sr.Handle("/vms/{id}/logs", r.requireScope(scopeVMRead, r.handlers.ReadVMLogs)).Methods("GET")
 	sr.HandleFunc("/vms/{id}/migrate", r.handlers.MigrateVM).Methods("POST")
 	sr.HandleFunc("/migrations/prepare", r.handlers.PrepareMigration).Methods("POST")
 	sr.HandleFunc("/migrations/{receiverId}/finalize", r.handlers.FinalizeMigration).Methods("POST")
@@ -155,6 +158,7 @@ func (r *ComputeRouter) registerSnapshotRoutes(sr *mux.Router) {
 //	POST   /api/v1/compute/containers/{id}/stop             - StopContainer
 //	POST   /api/v1/compute/containers/{id}/exec             - ExecContainer
 //	GET    /api/v1/compute/containers/{id}/metrics          - GetContainerMetrics
+//	GET    /api/v1/compute/containers/{id}/logs             - ReadContainerLogs (container:read)
 func (r *ComputeRouter) registerContainerRoutes(sr *mux.Router) {
 	sr.HandleFunc("/containers", r.handlers.CreateContainer).Methods("POST")
 	sr.HandleFunc("/containers", r.handlers.ListContainers).Methods("GET")
@@ -164,6 +168,7 @@ func (r *ComputeRouter) registerContainerRoutes(sr *mux.Router) {
 	sr.HandleFunc("/containers/{id}/stop", r.handlers.StopContainer).Methods("POST")
 	sr.HandleFunc("/containers/{id}/exec", r.handlers.ExecContainer).Methods("POST")
 	sr.HandleFunc("/containers/{id}/metrics", r.handlers.GetContainerMetrics).Methods("GET")
+	sr.Handle("/containers/{id}/logs", r.requireScope(scopeContainerRead, r.handlers.ReadContainerLogs)).Methods("GET")
 }
 
 // registerAttestationRoutes registers VM and container attestation

@@ -60,6 +60,7 @@ func TestComputeRouter_RoutesRegistered(t *testing.T) {
 		{http.MethodPost, "/api/v1/compute/vms/abc/suspend"},
 		{http.MethodPost, "/api/v1/compute/vms/abc/resume"},
 		{http.MethodGet, "/api/v1/compute/vms/abc/metrics"},
+		{http.MethodGet, "/api/v1/compute/vms/abc/logs"},
 		{http.MethodPost, "/api/v1/compute/vms/abc/migrate"},
 		{http.MethodPost, "/api/v1/compute/migrations/prepare"},
 		{http.MethodPost, "/api/v1/compute/migrations/abc/finalize"},
@@ -81,6 +82,7 @@ func TestComputeRouter_RoutesRegistered(t *testing.T) {
 		{http.MethodPost, "/api/v1/compute/containers/c1/stop"},
 		{http.MethodPost, "/api/v1/compute/containers/c1/exec"},
 		{http.MethodGet, "/api/v1/compute/containers/c1/metrics"},
+		{http.MethodGet, "/api/v1/compute/containers/c1/logs"},
 		{http.MethodPost, "/api/v1/compute/containers/c1/attest"},
 	}
 	for _, tc := range cases {

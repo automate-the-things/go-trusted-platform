@@ -96,7 +96,7 @@ func (h *ComputeHandlers) RegisterRoutes(router *mux.Router) {
 
 // routes is the compute route table. Path variables are named after the
 // request field they set ({id}, {vmId}, {diskId}, {snapshotId}).
-// Streaming RPCs (console, logs, attach) have no REST route.
+// Streaming RPCs (console, followed logs, attach) have no REST route.
 func (h *ComputeHandlers) routes() []computeRoute {
 	return []computeRoute{
 		// Virtual machines
@@ -110,6 +110,7 @@ func (h *ComputeHandlers) routes() []computeRoute {
 		{http.MethodPost, "/vms/{id}/suspend", scopeVMWrite, computeRPC(h, platformv1.ComputeServiceServer.SuspendVM)},
 		{http.MethodPost, "/vms/{id}/resume", scopeVMWrite, computeRPC(h, platformv1.ComputeServiceServer.ResumeVM)},
 		{http.MethodGet, "/vms/{id}/metrics", scopeVMRead, computeRPC(h, platformv1.ComputeServiceServer.GetVMMetrics)},
+		{http.MethodGet, "/vms/{id}/logs", scopeVMRead, computeRPC(h, platformv1.ComputeServiceServer.ReadVMLogs)},
 		{http.MethodPost, "/vms/{vmId}/migrate", scopeVMWrite, computeRPC(h, platformv1.ComputeServiceServer.MigrateVM)},
 
 		// Inbound migration (the destination half of MigrateVM)
@@ -142,6 +143,7 @@ func (h *ComputeHandlers) routes() []computeRoute {
 		{http.MethodPost, "/containers/{id}/exec", scopeContainerWrite, computeRPC(h, platformv1.ComputeServiceServer.ExecContainer)},
 		{http.MethodPost, "/containers/{id}/attest", scopeContainerRead, computeRPC(h, platformv1.ComputeServiceServer.AttestContainer)},
 		{http.MethodGet, "/containers/{id}/metrics", scopeContainerRead, computeRPC(h, platformv1.ComputeServiceServer.GetContainerMetrics)},
+		{http.MethodGet, "/containers/{id}/logs", scopeContainerRead, computeRPC(h, platformv1.ComputeServiceServer.ReadContainerLogs)},
 	}
 }
 

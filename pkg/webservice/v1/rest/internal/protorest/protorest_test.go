@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
@@ -183,6 +184,26 @@ func TestQueryBool(t *testing.T) {
 	r = httptest.NewRequest(http.MethodGet, "/x?b=junk", nil)
 	_, err = protorest.QueryBool(r, "b")
 	assert.Error(t, err)
+}
+
+func TestQueryTime(t *testing.T) {
+	want := time.Date(2026, 8, 1, 12, 0, 0, 500, time.UTC)
+	for _, raw := range []string{"2026-08-01T12:00:00.0000005Z", "2026-08-01T13:00:00.0000005%2B01:00"} {
+		r := httptest.NewRequest(http.MethodGet, "/x?t="+raw, nil)
+		got, err := protorest.QueryTime(r, "t")
+		require.NoError(t, err)
+		assert.True(t, want.Equal(got.AsTime()), "%s gave %s", raw, got.AsTime())
+	}
+
+	got, err := protorest.QueryTime(httptest.NewRequest(http.MethodGet, "/x", nil), "t")
+	require.NoError(t, err)
+	assert.Nil(t, got, "a missing time is no bound, not the zero time")
+
+	_, err = protorest.QueryTime(httptest.NewRequest(http.MethodGet, "/x?t=yesterday", nil), "t")
+	var invalid *protorest.ErrInvalidQuery
+	require.ErrorAs(t, err, &invalid)
+	assert.Equal(t, "t", invalid.Name)
+	assert.Equal(t, "yesterday", invalid.Value)
 }
 
 func TestErrorTypes(t *testing.T) {

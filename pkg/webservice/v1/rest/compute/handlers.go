@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -606,6 +607,82 @@ func (h *Handlers) GetContainerMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := h.server.GetContainerMetrics(r.Context(), &platformv1.GetContainerMetricsRequest{Id: mux.Vars(r)["id"]})
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
+}
+
+// logQuery is the part of the query both log routes take.
+type logQuery struct {
+	since, until *timestamppb.Timestamp
+	lines        uint32
+	cursor       string
+}
+
+// readLogQuery reads since and until (RFC 3339), lines and cursor.
+func readLogQuery(r *http.Request) (q logQuery, err error) {
+	if q.since, err = protorest.QueryTime(r, "since"); err != nil {
+		return logQuery{}, err
+	}
+	if q.until, err = protorest.QueryTime(r, "until"); err != nil {
+		return logQuery{}, err
+	}
+	if q.lines, err = protorest.QueryUint32(r, "lines"); err != nil {
+		return logQuery{}, err
+	}
+	q.cursor = r.URL.Query().Get("cursor")
+	return q, nil
+}
+
+// ReadVMLogs handles GET /api/v1/compute/vms/{id}/logs, one page of the VM's
+// serial log.
+func (h *Handlers) ReadVMLogs(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureAvailable(w, r) {
+		return
+	}
+	q, err := readLogQuery(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	resp, err := h.server.ReadVMLogs(r.Context(), &platformv1.ReadVMLogsRequest{
+		Id: mux.Vars(r)["id"], Since: q.since, Until: q.until, Lines: q.lines, Cursor: q.cursor,
+	})
+	if err != nil {
+		protorest.WriteError(w, r, h.respWriter, err)
+		return
+	}
+	protorest.WriteSuccess(w, r, h.respWriter, resp)
+}
+
+// ReadContainerLogs handles GET /api/v1/compute/containers/{id}/logs, one
+// page of the container's log. stdout and stderr choose the outputs; neither
+// means both.
+func (h *Handlers) ReadContainerLogs(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureAvailable(w, r) {
+		return
+	}
+	q, err := readLogQuery(r)
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	stdout, err := protorest.QueryBool(r, "stdout")
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	stderr, err := protorest.QueryBool(r, "stderr")
+	if err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	resp, err := h.server.ReadContainerLogs(r.Context(), &platformv1.ReadContainerLogsRequest{
+		Id: mux.Vars(r)["id"], Since: q.since, Until: q.until, Lines: q.lines, Cursor: q.cursor,
+		Stdout: stdout, Stderr: stderr,
+	})
 	if err != nil {
 		protorest.WriteError(w, r, h.respWriter, err)
 		return
