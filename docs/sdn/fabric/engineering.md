@@ -1,6 +1,6 @@
 # Switch fabric — Engineering
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The Go interface of the fabric manager and how to add a switch driver.
 
 ## Go interface
@@ -8,7 +8,7 @@
 The Go API of `pkg/sdn/fabric`.
 
 Package `github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric`. A Go library: there is no network
-API for the fabric manager (see [README](architecture.md#status)).
+API for the fabric manager (see [Status](architecture.md#status)).
 
 ### Manager
 
@@ -224,7 +224,7 @@ import _ "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/fabric/nexus"
 ```
 
 No binary in this repository does this today (see
-[README](architecture.md#status)). A vendor without a registered driver is
+[Status](architecture.md#status)). A vendor without a registered driver is
 `fabric.ErrDriverNotFound`.
 
 The registered name is the value of `vendor` in the configuration:

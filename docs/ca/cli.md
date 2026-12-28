@@ -1,6 +1,6 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl ca`, `platformctl acme` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl ca`, `platformctl acme` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The code is `pkg/cli/commands/ca/` and `pkg/cli/commands/acme/`.
 
@@ -21,7 +21,7 @@ platformctl acme    ACME certificate management
 | Flag | Short | Default | Environment |
 |---|---|---|---|
 | `--config` | `-c` | platform default | `PLATFORMCTL_CONFIG` |
-| `--context` | | current-context | `PLATFORMCTL_CONTEXT` |
+| `--context` | | the config's `current_context` | `PLATFORMCTL_CONTEXT` |
 | `--transport` | | from context | `PLATFORMCTL_TRANSPORT` |
 | `--server` | | from context | `PLATFORMCTL_SERVER` |
 | `--server-name` | | | `PLATFORMCTL_SERVER_NAME` |
@@ -70,6 +70,8 @@ CA serves requests at once; no restart is needed. On a node that already has a
 CA the command changes nothing and reports the existing CA. **`--force` does
 not replace a CA**: platformd refuses it with `re-initialising an existing CA
 is not supported`.
+
+The caller needs the `ca:create` permission, or root on the Unix socket.
 
 ```bash
 platformctl ca init
@@ -145,6 +147,9 @@ sudo platformctl ca sign-csr fleet.csr --out fleet.pem
 ```
 
 ### `ca certificate [serial]`
+
+`ca certificate`, `ca renew` and `ca revoke` also accept a common name in place
+of the serial number.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
@@ -255,7 +260,8 @@ so run `update-ca-certificates` on that host afterwards.
 
 Uninstall removes only files this CA wrote, and reports when there is nothing to
 remove. With `--include-intermediates=false` it leaves the intermediate files in
-place.
+place, and it refuses an older file that holds the root and the intermediate
+together.
 
 To trust the CA on another host, write the bundle there yourself:
 
@@ -358,12 +364,9 @@ platformctl acme rotate-key
 
 ## Errors
 
-Certificate Authority operations. The commands talk to `platformd` over the
-selected transport (`unix`, `grpc`, `rest`, `quic`, `mcp` or `embedded`). See
-[daemon/cli.md](../daemon/cli.md) §2 for the global flags and how to select a
-transport, and [ca/cli.md](cli.md) for the CA rules behind each verb.
-
-### Errors
+The commands talk to `platformd` over the selected transport (`unix`, `grpc`,
+`rest`, `quic`, `mcp` or `embedded`). See [daemon/cli.md](../daemon/cli.md) §2
+for how to select a transport.
 
 The typed errors are in `pkg/cli/commands/ca/errors.go`. Of note for
 `ca bundle`:
