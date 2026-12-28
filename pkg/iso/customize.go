@@ -912,18 +912,32 @@ func (c *Customizer) installerSigner(ctx context.Context) (authenticode.Authenti
 	if err != nil {
 		return nil, err
 	}
-	if isKMSRef(r.sb.DB.KeyURI) && c.kmsClients == nil {
-		c.logger.Warn("The DB certificate is in the KMS and this build has no platform client: the two signing keys were not compared")
-	} else {
-		run, err := r.certificate(ctx, "DB", r.sb.DB)
-		if err != nil {
-			return nil, err
-		}
-		if err := refuseOneKey(run, pair.cert); err != nil {
-			return nil, err
-		}
+	run, err := r.runCertificate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseOneKey(run, pair.cert); err != nil {
+		return nil, err
 	}
 	return pair.authenticode(ctx, "installer signer", c.logger)
+}
+
+// runCertificate loads the certificate of the images that run, to compare the
+// installer's key with it. A build without a platform client cannot read one
+// that is in the KMS: it takes DB.crt of the keys directory, which the medium
+// carries, and is refused without that file.
+func (r *materialResolver) runCertificate(ctx context.Context) (*x509.Certificate, error) {
+	ref := r.sb.DB
+	inKMS := isKMSRef(ref.CertURI) || (ref.CertURI == "" && isKMSRef(ref.KeyURI))
+	if !inKMS || r.clientsFunc != nil {
+		return r.certificate(ctx, "DB", ref)
+	}
+	path := filepath.Join(r.keysDir, "DB.crt")
+	cert, err := authenticode.LoadCertificate(path)
+	if err != nil {
+		return nil, &DBCertificateUnreadableError{Path: path, Err: err}
+	}
+	return cert, nil
 }
 
 // isInstallerPrivateKey reports whether the keys-directory file at path holds

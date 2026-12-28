@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -265,6 +266,39 @@ func TestISOUKI_SignedWithTheInstallersKey(t *testing.T) {
 		c.sbInstallDBRef.KeyURI = "file://" + filepath.Join(signingKeysDir(isoDir), "INSTALL-DB.key")
 		require.NoError(t, c.UpdateEFIBootloader(context.Background()))
 		verifies(t, isoDir)
+	})
+
+	t.Run("the DB certificate is in the KMS and no file has it", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		for _, certURI := range []string{"", "kms://platform/db"} {
+			isoDir, _, _ := stageUKIMedia(t)
+			c := newUKICustomizer(t, isoDir)
+			c.sbMediaSigning = false
+			c.sbDBRef = installer.SecureBootKeyRef{KeyURI: "kms://platform/db", CertURI: certURI}
+			certFile := filepath.Join(signingKeysDir(isoDir), "DB.crt")
+			require.NoError(t, os.Remove(certFile))
+
+			var unreadable *DBCertificateUnreadableError
+			require.ErrorAs(t, c.UpdateEFIBootloader(context.Background()), &unreadable, "the two keys were not compared")
+			assert.Equal(t, certFile, unreadable.Path)
+			assert.Contains(t, unreadable.Error(), "put the DB certificate in the keys directory as "+certFile)
+		}
+	})
+
+	t.Run("the DB key is in the KMS and the installer signs with it", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		for _, certURI := range []string{"", "file://" + SecureBootKeysMediaDir + "/DB.crt"} {
+			isoDir, _, _ := stageUKIMedia(t)
+			c := newUKICustomizer(t, isoDir)
+			c.sbMediaSigning = false
+			c.sbDBRef = installer.SecureBootKeyRef{KeyURI: "kms://platform/db", CertURI: certURI}
+			c.sbInstallDBRef = installer.SecureBootKeyRef{
+				KeyURI:  "file://" + SecureBootKeysMediaDir + "/DB.key",
+				CertURI: "file://" + SecureBootKeysMediaDir + "/DB.crt",
+			}
+			var oneKey *OneKeyForBothUsesError
+			require.ErrorAs(t, c.UpdateEFIBootloader(context.Background()), &oneKey)
+		}
 	})
 
 	t.Run("the DB key is in the KMS and no installer key is named", func(t *testing.T) {

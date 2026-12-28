@@ -95,7 +95,9 @@ private key is not. When the DB key is in a KMS, nothing is generated: name the
 installer's `file://` key in `install-db`, or put the pair in the keys
 directory, or the build fails with `InstallerKeyMissingError`. `iso create` and
 `iso customize` have no KMS client, so they cannot sign with an `install-db`
-key held in a KMS and stop. See
+key held in a KMS and stop. They also cannot read a DB certificate from the KMS:
+put it in the keys directory as `DB.crt`, so that the build can compare the two
+keys, or it fails with `DBCertificateUnreadableError`. See
 [Key Structure](../firmware/secure-boot.md#key-structure).
 
 If you add the installer's key to an existing key set, enroll `INSTALL-DB.crt`
