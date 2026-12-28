@@ -15,6 +15,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,16 @@ func topologyGrant(tenant string) *platformtoken.AuthorizedContext {
 	return &platformtoken.AuthorizedContext{Subject: "7301", TenantID: tenant, Scopes: []string{"sdn:read"}}
 }
 
+// topologyToken is the bearer name the REST servers know the caller by.
+const topologyToken = "topology-reader"
+
+// topologyTokens validates a webservice request as a caller of tenant.
+type topologyTokens struct{ tenant string }
+
+func (v topologyTokens) Validate(context.Context, string, string, string, string) (*platformtoken.AuthorizedContext, error) {
+	return topologyGrant(v.tenant), nil
+}
+
 // serveTopologyGRPC serves svc on lis to the caller the interceptor names.
 func serveTopologyGRPC(t *testing.T, svc *SDNService, tenant string, lis net.Listener, opts ...grpc.ServerOption) {
 	t.Helper()
@@ -152,29 +163,31 @@ func topologyOverEmbedded(t *testing.T, svc *SDNService, tenant string) grpc.Cli
 
 func topologyOverWebservice(t *testing.T, svc *SDNService, tenant string) grpc.ClientConnInterface {
 	t.Helper()
-	return topologyOverREST(t, tenant, func(router *mux.Router) {
+	return topologyOverREST(t, func(router *mux.Router) {
 		logger := logging.DefaultLogger()
-		sdnrest.NewSDNRouter(logger, svc, response.NewResponseWriter(logger, nil)).
-			RegisterRoutes(router.PathPrefix("/api/v1").Subrouter())
+		writer := response.NewResponseWriter(logger, nil)
+		scopes, err := webiam.NewPlatformTokenMiddleware(logger, writer, topologyTokens{tenant}, webiam.PlatformTokenConfig{AllowBearer: true})
+		require.NoError(t, err)
+		routes := sdnrest.NewSDNRouter(logger, svc, writer)
+		routes.SetScopeAuthorizer(scopes)
+		guarded := router.PathPrefix("/api/v1").Subrouter()
+		guarded.Use(scopes.Handler)
+		routes.RegisterRoutes(guarded)
 	})
 }
 
 func topologyOverDaemonREST(t *testing.T, svc *SDNService, tenant string) grpc.ClientConnInterface {
 	t.Helper()
-	return topologyOverREST(t, tenant, func(router *mux.Router) {
-		apirest.NewSDNHandlers(svc, nil).RegisterRoutes(router)
+	return topologyOverREST(t, func(router *mux.Router) {
+		guard := apirest.NewScopeGuard(iamRESTTokens{topologyToken: *topologyGrant(tenant)}, nil, nil)
+		require.NoError(t, (&RESTServer{router: router, logger: slog.Default()}).SetSDNService(svc, guard))
 	})
 }
 
-func topologyOverREST(t *testing.T, tenant string, register func(*mux.Router)) grpc.ClientConnInterface {
+func topologyOverREST(t *testing.T, register func(*mux.Router)) grpc.ClientConnInterface {
 	t.Helper()
 	router := mux.NewRouter()
 	router.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	router.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(webiam.SetAuthorizedContext(r.Context(), topologyGrant(tenant))))
-		})
-	})
 	register(router)
 	bundle := testutil.GenerateTestTLSBundle(t)
 	srv := httptest.NewUnstartedServer(router)
@@ -182,7 +195,7 @@ func topologyOverREST(t *testing.T, tenant string, register func(*mux.Router)) g
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(
-		platform.WithRESTAddr(srv.URL), platform.WithTLSConfig(bundle.ClientTLSConfig())))
+		platform.WithRESTAddr(srv.URL), platform.WithBearerToken(topologyToken), platform.WithTLSConfig(bundle.ClientTLSConfig())))
 	return connection(t, adapter, err)
 }
 
@@ -225,7 +238,7 @@ func TestNetworkTopologySDKParity_EveryTransport(t *testing.T) {
 		"whole":       nil,
 		"first page":  {Page: 1, PageSize: 1},
 		"second page": {Page: 2, PageSize: 1},
-		"by name":     {Page: 1, PageSize: 1, SortBy: "name", Descending: true},
+		"by name":     {Page: 1, PageSize: 1, SortBy: "name", Ascending: true},
 	}
 	for name, page := range pages {
 		t.Run(name, func(t *testing.T) {

@@ -26,11 +26,14 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -155,14 +158,30 @@ func (src topologySource) everyHost(ctx context.Context, self topology.Host) ([]
 // grant is not verified. It does not say why.
 var errWholeTopologyDenied = status.Error(codes.PermissionDenied, "the topology of every tenant needs sdn:read in the system tenant")
 
+// topologyScope is the scope GetNetworkTopology needs on every transport.
+const topologyScope = "sdn:read"
+
 // authorizeWhole admits a caller of the system tenant, systemTenantID, to the
 // topology of every tenant. The gRPC interceptor has checked the scope of a
-// token. It checks no permission of a client certificate, so the certificate's
+// token, and so has the daemon's REST guard, which hands its caller over as a
+// gRPC one. The grant of a QUIC, MCP or web caller is put on the context when
+// the caller is authenticated, so its scope is required here. The interceptor
+// checks no permission of a client certificate, so the certificate's
 // stored user is decided here as on QUIC, by CheckPeerPermission. A user or a
 // grant that cannot be read is a refusal.
 func (src topologySource) authorizeWhole(ctx context.Context, systemTenantID string) error {
 	if grant, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && grant != nil {
 		return nil
+	}
+	for _, grantOf := range []func(context.Context) (*platformtoken.AuthorizedContext, bool){
+		quic.AuthorizedContextFromContext, mcp.AuthorizedContextFromContext, webiam.AuthorizedContextFromContext,
+	} {
+		if grant, ok := grantOf(ctx); ok && grant != nil {
+			if grant.RequireScope(topologyScope) != nil {
+				return errWholeTopologyDenied
+			}
+			return nil
+		}
 	}
 	identity := IdentityFromContext(ctx)
 	if identity == nil || identity.ID == "" || src.peers == nil {

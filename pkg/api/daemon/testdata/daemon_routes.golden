@@ -227,6 +227,7 @@ GET /api/v1/sdn/overlay/vteps
 GET /api/v1/sdn/overlay/vteps/{node_id}
 GET /api/v1/sdn/policies
 GET /api/v1/sdn/policies/{policy_id}
+GET /api/v1/sdn/topology
 GET /api/v1/sdn/vlans
 GET /api/v1/sdn/zones
 GET /api/v1/services
