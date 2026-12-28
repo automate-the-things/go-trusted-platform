@@ -865,6 +865,33 @@ func (e ErrInvalidAttestationEvidence) Error() string {
 	return fmt.Sprintf("invalid attestation evidence: %s", e.Reason)
 }
 
+// ErrBootChannelNonceRequired refuses a boot attest whose connection has no
+// channel nonce: there is nothing to judge the quote's nonce against.
+type ErrBootChannelNonceRequired struct{}
+
+func (e ErrBootChannelNonceRequired) Error() string {
+	return "boot attestation requires the channel nonce of the connection"
+}
+
+// GRPCStatus classifies the refusal as FailedPrecondition.
+func (e ErrBootChannelNonceRequired) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
+// ErrBootNonceMismatch refuses boot evidence whose nonce is not the channel
+// nonce of the connection it arrived on.
+type ErrBootNonceMismatch struct{}
+
+func (e ErrBootNonceMismatch) Error() string {
+	return "evidence nonce does not match the channel nonce of the connection"
+}
+
+// GRPCStatus classifies the refusal as FailedPrecondition, the class a nonce
+// that does not match an issued challenge has.
+func (e ErrBootNonceMismatch) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
 // ErrDeviceOperationFailed is returned when a device operation fails
 type ErrDeviceOperationFailed struct {
 	Operation string

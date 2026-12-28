@@ -265,6 +265,9 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		vm.logger.Info("PXE boot mode enabled - VM will boot from network")
 	}
 
+	if err := ValidateNetwork(c.NetworkMode, c.TapDevice, c.MACAddress); err != nil {
+		return nil, err
+	}
 	args = append(args, vm.networkArgs()...)
 
 	firmwareArgs, err := p.firmware(c)
@@ -349,6 +352,12 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 
 	if c.SNP != nil {
 		args = snpVirtioArgs(args)
+	}
+
+	// The finished command is checked, not the code that made it, so a device
+	// added above later meets the same check.
+	if err := refuseSharedFolders(args); err != nil {
+		return nil, err
 	}
 
 	qemuBinary := c.qemuBinary(p)
@@ -443,7 +452,7 @@ func (vm *VM) networkArgs() []string {
 			deviceArg = fmt.Sprintf("virtio-net-pci,netdev=net0,mac=%s", c.MACAddress)
 		}
 		return []string{"-netdev", netdevArg, "-device", deviceArg}
-	case "user":
+	case NetworkModeUser, "":
 		// User mode networking (NAT) - QEMU's built-in networking
 		// Build netdev string with optional port forwarding
 		netdevArg := "user,id=net0"
@@ -454,8 +463,8 @@ func (vm *VM) networkArgs() []string {
 		}
 		return []string{"-netdev", netdevArg, "-device", "virtio-net-pci,netdev=net0"}
 	default:
-		// Use the specified network mode directly (for custom configurations)
-		return []string{"-netdev", fmt.Sprintf("%s,id=net0", c.NetworkMode), "-device", "virtio-net-pci,netdev=net0"}
+		// buildQEMUCommand has refused every other mode.
+		return nil
 	}
 }
 

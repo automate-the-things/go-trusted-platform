@@ -859,9 +859,7 @@ func TestVM964_NetworkArgs(t *testing.T) {
 		{"missing bridge falls back to user", &Config{NetworkMode: "bridge", BridgeName: "nobr964x"}, []string{
 			"-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
 		}},
-		{"custom mode", &Config{NetworkMode: "socket"}, []string{
-			"-netdev", "socket,id=net0", "-device", "virtio-net-pci,netdev=net0",
-		}},
+		{"a mode that is no name gets no option", &Config{NetworkMode: "socket"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
