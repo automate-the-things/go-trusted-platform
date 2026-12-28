@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -28,9 +29,11 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -1332,6 +1335,49 @@ func TestVerifyCertificate_RevocationLookupFails(t *testing.T) {
 	req.VerifyRevocation = false
 	if _, err := svc.VerifyCertificate(context.Background(), req); err != nil {
 		t.Fatalf("unrequested revocation check: %v", err)
+	}
+}
+
+// contextObjects answers each read with the error of the context it was given.
+type contextObjects struct{ objectstorage.Client }
+
+func (contextObjects) GetObject(ctx context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("the request context did not reach the lookup")
+}
+
+// The caller learns that the status is unknown; why is for the server's log.
+func TestVerifyCertificate_RevocationLookupFails_CauseIsLogged(t *testing.T) {
+	t.Parallel()
+
+	leaf := createTestCAWithKey(t, "Revocation Root CA").cert
+	req := &platformv1.VerifyCertificateRequest{CertificateDer: leaf.Raw, VerifyRevocation: true}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for name, tt := range map[string]struct {
+		ctx     context.Context
+		ca      xkmsca.CACertificateAuthority
+		objects objectstorage.Client
+		cause   string
+	}{
+		"CA lookup fails":     {ctx: context.Background(), ca: &revocationOutageCA{}, cause: "revocation list unreachable"},
+		"request is canceled": {ctx: cancelled, ca: &configurableMockCA{}, objects: contextObjects{}, cause: context.Canceled.Error()},
+	} {
+		var log bytes.Buffer
+		svc := NewCAGRPCService(logging.NewLogger(slog.LevelError, &log), tt.ca, tt.objects)
+		_, err := svc.VerifyCertificate(tt.ctx, req)
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("%s: expected Unavailable, got %v", name, err)
+		}
+		if got := status.Convert(err).Message(); got != "certificate revocation status could not be established" {
+			t.Errorf("%s: answer = %q", name, got)
+		}
+		if !strings.Contains(log.String(), tt.cause) {
+			t.Errorf("%s: the log lacks the cause %q: %s", name, tt.cause, log.String())
+		}
 	}
 }
 

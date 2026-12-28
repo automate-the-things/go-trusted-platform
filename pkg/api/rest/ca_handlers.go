@@ -1053,9 +1053,10 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 		// A CA without the capability leaves the object store to answer.
 		checker, _ := ca.(issuance.RevocationChecker)
 		var revErr error
-		revoked, revErr = issuance.IsRevoked(context.Background(), checker, h.objStorage, cert.SerialNumber)
+		revoked, revErr = issuance.IsRevoked(r.Context(), checker, h.objStorage, cert.SerialNumber)
 		if revErr != nil {
-			h.writeError(w, http.StatusServiceUnavailable, revErr)
+			h.logger.Error("Failed to look up certificate revocation", "error", revErr)
+			h.writeError(w, http.StatusServiceUnavailable, issuance.ErrRevocationStatusUnknown)
 			return
 		}
 		if revoked {

@@ -585,9 +585,12 @@ func (s *CAGRPCService) VerifyCertificate(ctx context.Context, req *platformv1.V
 	var revoked bool
 	if req.GetVerifyRevocation() {
 		var revErr error
-		revoked, revErr = issuance.IsRevoked(context.Background(), ca, s.objStorage, cert.SerialNumber)
+		revoked, revErr = issuance.IsRevoked(ctx, ca, s.objStorage, cert.SerialNumber)
 		if revErr != nil {
-			return nil, status.Error(codes.Unavailable, revErr.Error())
+			if s.logger != nil {
+				s.logger.Error(revErr, "failed to look up certificate revocation")
+			}
+			return nil, status.Error(codes.Unavailable, issuance.ErrRevocationStatusUnknown.Error())
 		}
 		if revoked {
 			errors = append(errors, "certificate has been revoked")

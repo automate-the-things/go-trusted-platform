@@ -784,9 +784,12 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 	var revoked bool
 	if verifyReq.CheckRevoked {
 		var revErr error
-		revoked, revErr = issuance.IsRevoked(context.Background(), h.ca, h.objStorage, cert.SerialNumber)
+		revoked, revErr = issuance.IsRevoked(ctx, h.ca, h.objStorage, cert.SerialNumber)
 		if revErr != nil {
-			return h.errorResponse(quicwire.StatusUnavailable, revErr)
+			if h.logger != nil {
+				h.logger.Error(revErr, "failed to look up certificate revocation")
+			}
+			return h.errorResponse(quicwire.StatusUnavailable, issuance.ErrRevocationStatusUnknown)
 		}
 		if revoked {
 			certStatus = "REVOKED"
