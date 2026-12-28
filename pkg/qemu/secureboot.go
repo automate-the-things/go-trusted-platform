@@ -38,7 +38,8 @@ type SecureBootEnroller struct {
 
 // SecureBootEnrollerConfig contains configuration for the SecureBootEnroller
 type SecureBootEnrollerConfig struct {
-	// KeysDir is the directory containing Secure Boot keys (PK.crt, KEK.crt, DB.crt)
+	// KeysDir is the directory containing Secure Boot keys (PK.crt, KEK.crt, DB.crt),
+	// and INSTALL-DB.crt when the installer is signed
 	KeysDir string
 
 	// NVRAMDir is the directory where NVRAM files will be stored
@@ -144,7 +145,7 @@ func (e *SecureBootEnroller) IsEnrolled() bool {
 		return false
 	}
 
-	keyFiles := []string{"PK.crt", "KEK.crt", "DB.crt"}
+	keyFiles := []string{"PK.crt", "KEK.crt", "DB.crt", "INSTALL-DB.crt"}
 	for _, keyFile := range keyFiles {
 		keyPath := filepath.Join(e.keysDir, keyFile)
 		keyInfo, err := os.Stat(keyPath)

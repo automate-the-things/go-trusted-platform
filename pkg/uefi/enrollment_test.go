@@ -264,6 +264,39 @@ func TestEnrollKeys_Success(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// The variable store of a virtual machine takes the certificate of the
+// installer beside the one for images that run, so that it boots the medium.
+func TestSecureBootEnroller_InstallersCertificate(t *testing.T) {
+	dir := t.TempDir()
+	ders := map[string][]byte{}
+	for _, name := range []string{"PK.crt", "KEK.crt", "DB.crt", "INSTALL-DB.crt"} {
+		_, ders[name] = createTestCertificate(t, name)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name),
+			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ders[name]}), 0o600))
+	}
+	template := filepath.Join(dir, "template.fd")
+	createTestNVRAM(t, template)
+	enroll := func(path string) error {
+		enroller, err := NewSecureBootEnroller(&SecureBootEnrollerConfig{
+			NVRAMPath: path, KeysDir: dir, TemplatePath: template, OwnerGUID: &TrustedPlatformGUID}, nil)
+		require.NoError(t, err)
+		return enroller.EnrollKeys(context.Background())
+	}
+
+	vars := filepath.Join(dir, "vars.fd")
+	require.NoError(t, enroll(vars))
+	nvram, err := OpenNVRAM(vars)
+	require.NoError(t, err)
+	db, err := nvram.GetVariable("db", EFIImageSecurityDatabase)
+	require.NoError(t, err)
+	assert.Equal(t, ConcatSignatureLists(
+		NewSignatureListFromCert(ders["DB.crt"], TrustedPlatformGUID),
+		NewSignatureListFromCert(ders["INSTALL-DB.crt"], TrustedPlatformGUID)), db.Data)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "INSTALL-DB.crt"), []byte("not a certificate"), 0o600))
+	require.Error(t, enroll(filepath.Join(dir, "other.fd")), "a certificate that cannot be read is not left out in silence")
+}
+
 func TestEnrollKeys_MissingPK(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "enroller-test-*")
 	require.NoError(t, err)

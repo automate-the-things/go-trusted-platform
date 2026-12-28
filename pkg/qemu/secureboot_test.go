@@ -282,6 +282,26 @@ func TestNewSecureBootEnroller_Success(t *testing.T) {
 	assert.Equal(t, config.OVMFVarsPath, enroller.ovmfVarsPath)
 }
 
+// A certificate of the installer that is newer than the enrollment is not in
+// the variable store yet, so the keys are enrolled again.
+func TestIsEnrolled_NewInstallersCertificate(t *testing.T) {
+	_, config, cleanup := setupTestEnvWithMockCerts(t)
+	defer cleanup()
+	enroller, err := NewSecureBootEnroller(config, logging.DefaultLogger())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(config.NVRAMDir, "OVMF_VARS.fd"), []byte("vars"), 0o600))
+	flag := filepath.Join(config.NVRAMDir, "OVMF_VARS_ENROLLED.flag")
+	require.NoError(t, os.WriteFile(flag, nil, 0o600))
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(flag, later, later))
+	require.True(t, enroller.IsEnrolled())
+
+	installer := filepath.Join(config.KeysDir, "INSTALL-DB.crt")
+	require.NoError(t, os.WriteFile(installer, []byte("mock"), 0o600))
+	require.NoError(t, os.Chtimes(installer, later.Add(time.Hour), later.Add(time.Hour)))
+	require.False(t, enroller.IsEnrolled())
+}
+
 func TestNewSecureBootEnroller_NilConfig(t *testing.T) {
 	logger := logging.DefaultLogger()
 
