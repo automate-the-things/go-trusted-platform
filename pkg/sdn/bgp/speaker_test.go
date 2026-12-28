@@ -1252,7 +1252,6 @@ func TestWatchEvent(t *testing.T) {
 	<-eventCh
 }
 
-// TestGetServerInfo tests getting server information.
 // TestPeerUptime: GoBGP reports when the session was established, and
 // PeerInfo.Uptime is the time since then.
 func TestPeerUptime(t *testing.T) {
@@ -1274,6 +1273,7 @@ func TestPeerUptime(t *testing.T) {
 	}
 }
 
+// TestGetServerInfo tests getting server information.
 func TestGetServerInfo(t *testing.T) {
 	ctx := context.Background()
 	mock := newMockBGPServer()
