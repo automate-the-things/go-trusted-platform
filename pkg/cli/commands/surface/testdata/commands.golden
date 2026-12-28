@@ -861,6 +861,11 @@ command platformctl completion
 command platformctl compute
   flag --help -h bool default="false"
 
+command platformctl compute attest
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --pcrs string default=""
+
 command platformctl compute create
   flag --boot-device string default="disk"
   flag --cpus uint32 default="2"
@@ -912,6 +917,11 @@ command platformctl compute stop
 
 command platformctl compute suspend
   flag --help -h bool default="false"
+
+command platformctl compute verify-attestation
+  flag --evidence string default=""
+  flag --help -h bool default="false"
+  flag --nonce string default=""
 
 command platformctl config
   flag --help -h bool default="false"
