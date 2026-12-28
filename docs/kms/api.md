@@ -26,7 +26,7 @@ mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves the flat SDK rou
 key ID and the aliases the older clients use: export, the batch operations and
 `hmac`. The daemon's two route forms are behind the same scope guard (section 6).
 Both servers serve rewrap.
-QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
+QUIC: key management `0xC0`–`0xCB`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
 MCP: 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.

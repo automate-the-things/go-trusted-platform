@@ -1,6 +1,6 @@
 # SDN — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl sdn`, `platformctl switch` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl sdn`, `platformctl switch` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -133,6 +133,9 @@ Every verb requires `--bridge <bridge-id>`: the bridge's name or UUID.
 | `--egress-rate` | uint | | Egress shaping rate in bps; `0` leaves shaping unchanged |
 | `--egress-burst` | uint | | Egress shaping burst in bits; needs `--egress-rate` |
 
+Only a caller of the system tenant, or a caller on the local socket, may set
+port state.
+
 **Administrative state is not authentication state.** `--admin-state up|down`
 controls whether the port is administratively enabled. The eight-value
 authentication state machine (`unconnected`, `provisioning`, `enrolled`,
@@ -190,7 +193,8 @@ bridge.
 platform stamps every flow it adds with a fresh cookie), `list` reports the
 same ID, and `delete <flow-id>` acts on exactly the flow carrying that cookie.
 The `--id` label is not an ID: an argument that is not `flow-<cookie>` is
-refused.
+refused. So is the ID of a flow that a policy installed: that flow goes with its
+policy.
 
 ```bash
 platformctl sdn flow add --bridge br-tenant-a --id f-drop-all \
@@ -212,7 +216,9 @@ platformctl sdn flow list --bridge br-tenant-a
 `delete` and `list`.
 
 `create` records the VLAN in the daemon's memory. It tags no port: use
-`sdn port add --tag`. The record is lost when the daemon restarts.
+`sdn port add --tag`. The record is lost when the daemon restarts. At start the
+daemon records the VLAN of every zone on the bridge named by `sdn.ovs.bridge`,
+so `list` shows those too.
 
 ```bash
 platformctl sdn vlan create --id 120 --name tenant-a --bridge br-tenant-a
@@ -241,12 +247,18 @@ platformctl sdn vlan list --bridge br-tenant-a
 | `--description` | string | | Free text |
 | `--enabled` | bool | | Enable immediately (default `false`) |
 
-**`--enabled` defaults to `false`, and it is only recorded.** The daemon
-installs a policy's rules on the target bridges when it is applied, whatever
-`enabled` says. `policy apply` has no flag for rules, so a policy applied from
-the CLI installs no flows: it records the name, type, priority and bridge.
-Rules arrive through the API's `rules` field. The daemon stores policies in
-`sdn/policies.json` under its platform directory; they survive a restart.
+**`--enabled` defaults to `false`.** The daemon installs the rules of an enabled
+policy on its target bridge. It stores a policy without `--enabled` as
+`inactive` and removes the flows that an earlier apply of the same ID installed.
+
+**`policy apply` has no flag for rules**, so a policy applied from the CLI
+installs no flows. Rules arrive through the API's `rules` field. Applying an ID
+again replaces the whole policy: `policy apply` on a policy that has rules
+removes the rules and their flows.
+
+A policy name is unique: the daemon refuses a second ID with the same name. The
+bridge must exist. The daemon stores policies in `sdn/policies.json` under its
+platform directory; they survive a restart.
 
 **`list`**: `--type` and `--target` filter; `--limit` and `--cursor` are not
 applied.

@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
@@ -1047,6 +1048,17 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
 
+	// The network topology names this host by its cluster node id and has the
+	// overlay's tunnels.
+	topologyHostname := ""
+	if config.App != nil {
+		topologyHostname = config.App.Hostname
+	}
+	sdnService.setTopologySource(topologySource{
+		host:    func() topology.Identity { return clusterTopologyHost(clusterBackend, topologyHostname) },
+		tunnels: func() []topology.Tunnel { return overlayTopologyTunnels(overlayCtrl) },
+	})
+
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
 	// handler, the MCP provider and the embedded SDK transport reach. A node
@@ -1736,6 +1748,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0

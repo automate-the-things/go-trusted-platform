@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coredns/caddy"
@@ -65,6 +66,8 @@ var (
 
 	// caddyInstance holds the running Caddy/CoreDNS instance for shutdown
 	caddyInstance *caddy.Instance
+	// caddyMu guards caddyInstance
+	caddyMu sync.Mutex
 )
 
 // Params holds all dependencies required to create a DNS Service.
@@ -346,11 +349,21 @@ func (s *Service) PublicDomain() string {
 	return s.params.Config.PublicServer.Zone.Name
 }
 
+// InternalZone returns the internal server's zone. ErrServerZoneUndefined
+// reports a configuration without one.
 func (s *Service) InternalZone(ctx context.Context) (*entities.Zone, error) {
+	if s.InternalDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (internal server)"}
+	}
 	return s.Zone(ctx, s.params.Config.InternalServer.Zone.Name)
 }
 
+// PublicZone returns the public server's zone. ErrServerZoneUndefined reports
+// a configuration without one.
 func (s *Service) PublicZone(ctx context.Context) (*entities.Zone, error) {
+	if s.PublicDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (public server)"}
+	}
 	return s.Zone(ctx, s.params.Config.PublicServer.Zone.Name)
 }
 
@@ -643,6 +656,8 @@ func (s *Service) RegisterWithNetworkZone(
 	return nil
 }
 
+// Run starts the DNS server and returns once it listens, or with the error
+// that stopped it from starting.
 func Run(
 	appName, appVersion string,
 	logger *logging.Logger,
@@ -661,6 +676,15 @@ func Run(
 	// Set the logger on the config before setting the global Configuration
 	// so that the CoreDNS plugin has access to it for DNSSEC signing
 	config.Logger = logger
+
+	// A configured zone name may lack its trailing dot; everything past this
+	// point compares and stores the absolute name.
+	if config.InternalServer != nil && config.InternalServer.Zone.Name != "" {
+		config.InternalServer.Zone.Name = absoluteZoneName(config.InternalServer.Zone.Name)
+	}
+	if config.PublicServer != nil && config.PublicServer.Zone.Name != "" {
+		config.PublicServer.Zone.Name = absoluteZoneName(config.PublicServer.Zone.Name)
+	}
 
 	// Set the global DNS configuration, needed by the
 	// CoreDNS plugin
@@ -734,22 +758,21 @@ func Run(
 	}
 
 	// Start the DNS server and capture the instance for later shutdown
-	go func() {
-		instance, err := caddy.Start(caddyInput)
-		if err != nil {
-			logger.Error(&WrappedError{Msg: "failed to start DNS server", Err: err})
-			return
-		}
-		caddyInstance = instance
-		// Wait for the instance to finish (blocks until Stop() is called)
-		instance.Wait()
-	}()
+	instance, err := caddy.Start(caddyInput)
+	if err != nil {
+		return &WrappedError{Msg: "failed to start DNS server", Err: err}
+	}
+	caddyMu.Lock()
+	caddyInstance = instance
+	caddyMu.Unlock()
 
 	return nil
 }
 
 // Stop gracefully shuts down the DNS server
 func Stop() error {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	if caddyInstance == nil {
 		return ErrDNSNotRunning
 	}
@@ -760,6 +783,8 @@ func Stop() error {
 
 // IsRunning returns true if the DNS server is running
 func IsRunning() bool {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	return caddyInstance != nil
 }
 
