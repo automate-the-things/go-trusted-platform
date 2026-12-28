@@ -893,9 +893,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	} else {
 		logger.Info("OVS socket not found, SDN service will not be available", "path", ovsSocketPathWS)
 	}
-	if App != nil {
-		daemonConfig.GatewayDatapathSocket = App.SDNConfig.GatewayDatapathSocket()
-	}
+	wireSDNOnConfig(App, daemonConfig)
 
 	// vTPM service must exist before compute so the QEMU orchestrator can be
 	// wired with the profile-aware generator. Idempotent — the call later in
@@ -1645,8 +1643,18 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	return nil
 }
 
-// runDaemonOnly starts the platform daemon without webservices.
-// This mode can run with limited functionality even if the CA is not available.
+// wireSDNOnConfig carries what the application's SDN start built onto cfg:
+// gatewayd's datapath socket and the IPAM allocator. Both run paths call it
+// after App.Init, which fills the allocator with the network plan's pools
+// (#2983). Without it the daemon would serve an empty allocator of its own.
+func wireSDNOnConfig(a *app.App, cfg *daemon.Config) {
+	if a == nil || cfg == nil {
+		return
+	}
+	cfg.GatewayDatapathSocket = a.SDNConfig.GatewayDatapathSocket()
+	cfg.IPAMAllocator = a.IPAMAllocator()
+}
+
 // wirePXEOnConfig carries the pxe: section and the SDN zone flow manager
 // onto cfg. Both run paths call it (#1694), so daemon start validates an
 // enabled section, and refuses one with no flow manager, whether or not
@@ -1661,6 +1669,8 @@ func wirePXEOnConfig(a *app.App, cfg *daemon.Config, sdnPolicy *sdnPolicyCompone
 	}
 }
 
+// runDaemonOnly starts the platform daemon without webservices.
+// This mode can run with limited functionality even if the CA is not available.
 func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Signal, logger *logging.Logger, appErr error) error {
 	config := daemon.DefaultConfig()
 	if App != nil {
@@ -1789,9 +1799,7 @@ func runDaemonOnly(cmd *cobra.Command, ctx context.Context, sigChan chan os.Sign
 	} else {
 		logger.Info("OVS socket not found, SDN service will not be available", "path", ovsSocketPath)
 	}
-	if App != nil {
-		config.GatewayDatapathSocket = App.SDNConfig.GatewayDatapathSocket()
-	}
+	wireSDNOnConfig(App, config)
 
 	computeOrchestrator, computeErr := newComputeOrchestrator(logger, App, config.OVSSocketPath, config.VTPMService)
 	if computeErr != nil {
