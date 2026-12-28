@@ -1160,7 +1160,7 @@ func assertReplyPath(t *testing.T, svc *Service, rules []zoneflows.FlowRule, vip
 			t.Errorf("un-DNAT match = %q, want %q (only a packet back from the hairpin zone)", undnat[i].Match, want)
 		}
 		if want := fmt.Sprintf("ct(table=29,zone=%d,nat)", status.CTZone); undnat[i].Actions != want {
-			t.Errorf("un-DNAT actions = %q, want %q (the VIP's own zone)", undnat[i].Actions, want)
+			t.Errorf("un-DNAT actions = %q, want %q (the connection zone)", undnat[i].Actions, want)
 		}
 	}
 
@@ -1538,7 +1538,7 @@ func TestStartFailsWhenTheHairpinZoneCannotBeAllocated(t *testing.T) {
 }
 
 // TestBackendServesOneVIPPerProtocol pins the constraint the reply divert
-// imposes: a backend endpoint's replies go to exactly one VIP zone.
+// imposes: a backend endpoint's replies belong to exactly one VIP.
 func TestBackendServesOneVIPPerProtocol(t *testing.T) {
 	deps, _, _, _ := testDeps(testVIP())
 	svc := startService(t, deps)
@@ -1835,7 +1835,7 @@ func TestAddVIPLeavesNothingWhenItFails(t *testing.T) {
 		t.Errorf("%d groups left after a refused VIP", left)
 	}
 	if held := len(deps.Allocator.Snapshot()); held != before {
-		t.Errorf("zones held = %d, want %d (the hairpin zone only)", held, before)
+		t.Errorf("zones held = %d, want %d (the two zones every VIP shares)", held, before)
 	}
 	ovsClient.mu.Lock()
 	deleted := len(ovsClient.strictDeletes)
