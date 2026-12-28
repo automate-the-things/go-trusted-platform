@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 	"time"
 
@@ -535,6 +536,51 @@ type SecureBootConfig struct {
 	PK         SecureBootKeyRef `yaml:"pk,omitempty" json:"pk,omitempty" mapstructure:"pk"`
 	KEK        SecureBootKeyRef `yaml:"kek,omitempty" json:"kek,omitempty" mapstructure:"kek"`
 	DB         SecureBootKeyRef `yaml:"db,omitempty" json:"db,omitempty" mapstructure:"db"`
+	// InstallDB is the key that signs the installer, on its medium and over
+	// the network. DB signs the images that run. The two must differ, so a
+	// node that never installs from a medium can leave this one out. A node
+	// needs the certificate only: the key may be left out there.
+	InstallDB SecureBootKeyRef `yaml:"install-db,omitempty" json:"install_db,omitempty" mapstructure:"install-db"`
+}
+
+// File names of the installer's signing pair in a Secure Boot keys directory,
+// beside the DB.key and DB.crt of the images that run.
+const (
+	SecureBootInstallKeyFile  = "INSTALL-DB.key"
+	SecureBootInstallCertFile = "INSTALL-DB.crt"
+)
+
+// secureBootURIIdentity reduces a key or certificate reference to what it
+// names: the scheme in lower case and the path, without a query or a pin.
+func secureBootURIIdentity(uri string) string {
+	uri = strings.TrimSpace(uri)
+	if cut := strings.IndexAny(uri, "?#"); cut >= 0 {
+		uri = uri[:cut]
+	}
+	scheme, ref, found := strings.Cut(uri, "://")
+	if !found || ref == "" {
+		return uri
+	}
+	return strings.ToLower(scheme) + "://" + path.Clean(ref)
+}
+
+// validateInstallDB refuses an installer key that is the run key under another
+// name, and a kms:// key without the certificate a machine has to enroll.
+func (c *SecureBootConfig) validateInstallDB() error {
+	for _, ref := range []struct {
+		field, install, run string
+	}{
+		{"install-db.key-uri", c.InstallDB.KeyURI, c.DB.KeyURI},
+		{"install-db.cert-uri", c.InstallDB.CertURI, c.DB.CertURI},
+	} {
+		if ref.install != "" && secureBootURIIdentity(ref.install) == secureBootURIIdentity(ref.run) {
+			return &ErrSecureBootConfig{Field: ref.field, Reason: "must differ from db: the installer and the images that run are signed with two keys"}
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(c.InstallDB.KeyURI), "kms://") && c.InstallDB.CertURI == "" {
+		return &ErrSecureBootConfig{Field: "install-db.cert-uri", Reason: "required with a kms:// key"}
+	}
+	return nil
 }
 
 // validSecureBootURI reports whether s uses a supported Secure Boot URI scheme
@@ -582,6 +628,8 @@ func (c *SecureBootConfig) Validate() error {
 		{"kek.cert-uri", c.KEK.CertURI},
 		{"db.key-uri", c.DB.KeyURI},
 		{"db.cert-uri", c.DB.CertURI},
+		{"install-db.key-uri", c.InstallDB.KeyURI},
+		{"install-db.cert-uri", c.InstallDB.CertURI},
 	} {
 		if ref.uri == "" {
 			continue
@@ -590,7 +638,7 @@ func (c *SecureBootConfig) Validate() error {
 			return &ErrSecureBootConfig{Field: ref.field, Reason: "scheme must be kms:// or file://"}
 		}
 	}
-	return nil
+	return c.validateInstallDB()
 }
 
 // Config is the complete system installation configuration
