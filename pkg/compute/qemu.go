@@ -91,6 +91,14 @@ type QEMUOrchestrator struct {
 	// openGPUConfig opens a GPU's configuration space for its DOE mailbox.
 	// Nil means through sysfs. Overridable seam for tests.
 	openGPUConfig func(path string) (pciConfigSpace, error)
+
+	// netMonitorFor returns a running VM's monitor for interface management.
+	// Overridable seam for tests; defaults to defaultNetMonitorFor.
+	netMonitorFor func(ctx context.Context, inst *qemuInstance) (netMonitorOps, error)
+
+	// openPort puts an interface's closed port on the bridge.
+	// Overridable seam for tests; defaults to defaultOpenPort.
+	openPort func(ctx context.Context, instanceID string, nic InstanceInterface) (interfacePort, error)
 }
 
 // tpmEmulator is the software TPM a VM boots against; *swtpm.SWTPM
@@ -118,6 +126,13 @@ type qemuInstance struct {
 	networkAttached   bool
 	primaryPortName   string
 	primaryBridgeName string
+
+	// ports are the host ports of the running machine's interfaces beside
+	// the management interface.
+	ports interfacePorts
+
+	// migrations counts the moves to another host in progress.
+	migrations int
 }
 
 // qemuRun is one start of a VM: the cancel of that run's lifecycle context
@@ -174,6 +189,8 @@ func NewQEMUOrchestrator(config *OrchestratorConfig, logger *logging.Logger) (*Q
 	o.vtpmDeviceFor = o.defaultVTPMDevice
 	o.emulatorFor = o.defaultEmulator
 	o.createDisk = (*qemu.VM).CreateDisk
+	o.netMonitorFor = defaultNetMonitorFor
+	o.openPort = o.defaultOpenPort
 
 	// Connect to OVS if available
 	if o.ovsClient != nil {
@@ -322,6 +339,11 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, err
 	}
 
+	interfaces, err := newInterfaces(spec.Interfaces)
+	if err != nil {
+		return nil, err
+	}
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
@@ -385,6 +407,10 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	}
 
 	instanceConfig := o.instanceConfig(instanceID, spec)
+	if len(interfaces) > 0 {
+		instanceConfig.Interfaces = interfaces
+		instanceConfig.MACAddress = interfaces[0].MACAddress
+	}
 
 	// Create work directory
 	if err := os.MkdirAll(instanceConfig.WorkDir, 0755); err != nil {
@@ -519,6 +545,22 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		return &SentinelCauseError{Sentinel: ErrInvalidState, Cause: &MessageError{Msg: fmt.Sprintf("cannot start instance in state %s", currentState)}}
 	}
 
+	// Every interface has its port before QEMU opens it. A port that cannot
+	// be opened leaves the machine stopped, so the start can be repeated.
+	nics, ports, err := o.openPorts(ctx, instanceID, qemuInst.instance.Config.NetworkInterfaces())
+	if err != nil {
+		return err
+	}
+	qemuInst.vm.GetConfig().Interfaces = nics
+	qemuInst.ports = ports
+	launched := false
+	defer func() {
+		// Once QEMU runs, its exit removes the ports (recordExit).
+		if !launched {
+			o.releasePorts(ctx, qemuInst.ports)
+		}
+	}()
+
 	// Update state to starting
 	if err := o.lifecycle.SetState(instanceID, StateStarting); err != nil {
 		return err
@@ -581,6 +623,8 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		return &WrappedError{Msg: "failed to start VM", Err: err}
 	}
 
+	launched = true
+
 	// Watch QEMU from the moment it runs: an exit before its monitor is
 	// ready is a start failure, an exit after it is recorded.
 	exited := make(chan error, 1)
@@ -607,12 +651,17 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		o.recordExit(instanceID, qemuInst)
 	}()
 
-	// The instance is running only once its QMP monitor answers, so
-	// suspend, resume and reboot work as soon as Start returns.
-	if err := awaitMonitor(ctx, qemuInst.vm, exited, monitorReadyTimeout); err != nil {
+	// The instance is running only once its ports are closed again and its
+	// QMP monitor answers, so suspend, resume and reboot work as soon as
+	// Start returns.
+	err = closePorts(ctx, qemuInst.ports)
+	if err == nil {
+		err = awaitMonitor(ctx, qemuInst.vm, exited, monitorReadyTimeout)
+	}
+	if err != nil {
 		if qemuInst.vm.IsRunning() {
 			if stopErr := qemuInst.vm.ForceStop(); stopErr != nil {
-				o.logger.Warnf("Failed to stop VM %s after its monitor was not ready: %v", instanceID, stopErr)
+				o.logger.Warnf("Failed to stop VM %s after its start failed: %v", instanceID, stopErr)
 			}
 		}
 		o.lifecycle.SetState(instanceID, StateError)
@@ -620,6 +669,8 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		qemuInst.instance.UpdatedAt = time.Now()
 		return &WrappedError{Msg: "failed to start VM", Err: err}
 	}
+
+	o.takeLinksDown(ctx, instanceID, qemuInst)
 
 	// Update instance with PID
 	qemuInst.instance.PID = qemuInst.vm.GetPID()
@@ -703,6 +754,7 @@ func (o *QEMUOrchestrator) recordExit(instanceID string, qemuInst *qemuInstance)
 	qemuInst.mu.Lock()
 	defer qemuInst.mu.Unlock()
 
+	o.interfacesExited(qemuInst)
 	qemuInst.instance.PID = 0
 	qemuInst.instance.UpdatedAt = time.Now()
 
@@ -889,6 +941,8 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		}
 	}
 
+	o.releasePorts(ctx, qemuInst.ports)
+
 	// Ensure swtpm is stopped
 	if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
 		o.logger.Infof("Stopping swtpm before deleting instance %s", instanceID)
@@ -989,6 +1043,7 @@ func cloneInstance(in *Instance) *Instance {
 		cfg := *in.Config
 		cfg.AdditionalDisks = slices.Clone(in.Config.AdditionalDisks)
 		cfg.GPUs = slices.Clone(in.Config.GPUs)
+		cfg.Interfaces = cloneInterfaces(in.Config.Interfaces)
 		cfg.Environment = maps.Clone(in.Config.Environment)
 		cfg.Labels = maps.Clone(in.Config.Labels)
 		cfg.Metadata = maps.Clone(in.Config.Metadata)
@@ -1295,6 +1350,9 @@ func (o *QEMUOrchestrator) Close() error {
 		} else if stopped {
 			o.logger.Infof("Stopped instance %s during shutdown", instanceID)
 		}
+		qemuInst.mu.Lock()
+		o.releasePorts(context.Background(), qemuInst.ports)
+		qemuInst.mu.Unlock()
 		// Stop swtpm if running
 		if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
 			o.logger.Infof("Stopping swtpm for instance %s during shutdown", instanceID)
