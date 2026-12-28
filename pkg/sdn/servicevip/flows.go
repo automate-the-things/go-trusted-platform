@@ -278,7 +278,8 @@ func freeSourcePorts(ports []Port, protocol Protocol) (first, last uint16, err e
 	return uint16(start), uint16(start + size - 1), nil
 }
 
-// addZoneRules adds the flows that depend on the zones alone.
+// addZoneRules adds the flows that depend on the zones and, for the hairpin
+// lookup, on the IP family alone.
 func (b *builder) addZoneRules() {
 	tables := b.cfg.Tables
 	next := fmt.Sprintf("goto_table:%d", tables.Next)
@@ -293,7 +294,10 @@ func (b *builder) addZoneRules() {
 	// After the hairpin zone a reply is from the endpoint to itself again,
 	// and the service's zone does the rest. A packet that is no reply is
 	// unchanged, and is treated as any other the endpoint sends.
-	b.add(tables.Reply, prioHairpin, fmt.Sprintf("%s,ct_zone=%d", b.vrf, b.hairpinZone),
+	// The match names the family because the switch refuses a ct action on a
+	// packet that is not known to be IP.
+	b.add(tables.Reply, prioHairpin,
+		fmt.Sprintf("%s,ct_zone=%d,dl_type=%s", b.vrf, b.hairpinZone, b.fam.ethType),
 		lookup(b.zone, tables.Reply))
 }
 

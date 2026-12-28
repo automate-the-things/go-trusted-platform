@@ -188,7 +188,7 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 	assert.Equal(t, "ct(table=42,zone=950,nat)", hairpinReply.Actions)
 	assert.Less(t, hairpinReply.Priority, lookup.Priority)
 	assert.Greater(t, hairpinReply.Priority, reply.Priority)
-	assert.Equal(t, "ct(table=42,zone=900,nat)", findRule(t, rules, 42, "reg5=7,ct_zone=950").Actions)
+	assert.Equal(t, "ct(table=42,zone=900,nat)", findRule(t, rules, 42, "reg5=7,ct_zone=950,dl_type=0x0800").Actions)
 
 	t.Run("endpoint order does not matter", func(t *testing.T) {
 		reversed := testService()
@@ -345,6 +345,32 @@ func TestRules_IPv6(t *testing.T) {
 		nat := bucketNAT(t, groups[0].Buckets[j], testZone, cfg.Tables.Hairpin)
 		assert.Equal(t, ep.Address, nat.AddrMin)
 		assert.Equal(t, uint16(8080), nat.ProtoMin)
+	}
+}
+
+// TestRules_CTActionsMatchAnIPType tests that every flow with a ct action
+// matches the Ethernet type of its service: the switch refuses it without
+// one. Each endpoint may call its own service, over TCP and UDP.
+func TestRules_CTActionsMatchAnIPType(t *testing.T) {
+	v6 := testService()
+	v6.Address = netip.MustParseAddr("2001:db8::10")
+	v6.Endpoints = []Endpoint{{Instance: "web-1", Node: "n1", Address: netip.MustParseAddr("2001:db8:1::11")}}
+	for ethType, svc := range map[string]Service{"0x0800": testService(), "0x86dd": v6} {
+		rules, _, err := Rules(testConfig(), testVRF, svc, testGroup)
+		require.NoError(t, err)
+		tracked := map[int]int{}
+		for _, r := range rules {
+			if !strings.Contains(r.Actions, "ct(") {
+				continue
+			}
+			tracked[r.Table]++
+			assert.Contains(t, strings.Split(r.Match, ","), "dl_type="+ethType, "%+v", r)
+		}
+		for _, table := range []int{40, 41, 42} {
+			assert.NotZero(t, tracked[table], "table %d of %s", table, ethType)
+		}
+		reply := findRule(t, rules, 42, "reg5=7,ct_zone=950,dl_type="+ethType)
+		assert.Equal(t, "ct(table=42,zone=900,nat)", reply.Actions)
 	}
 }
 

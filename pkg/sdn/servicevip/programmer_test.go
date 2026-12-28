@@ -584,6 +584,50 @@ func TestProgrammer_InstallsIPv6Service(t *testing.T) {
 	assert.Empty(t, bridge.groups)
 }
 
+// TestProgrammer_FamiliesKeepTheirHairpinLookup removes the last service of
+// one IP family from a VRF: the hairpin lookup of that family goes and the
+// one the services of the other family share stays.
+func TestProgrammer_FamiliesKeepTheirHairpinLookup(t *testing.T) {
+	const reply4, reply6 = "reg5=7,ct_zone=%d,dl_type=0x0800", "reg5=7,ct_zone=%d,dl_type=0x86dd"
+	web4 := bound("web4", "198.51.100.10", "192.0.2.11")
+	api4 := bound("api4", "198.51.100.11", "192.0.2.12")
+	web6 := bound("web6", "2001:db8::10", "2001:db8:1::11")
+	api6 := bound("api6", "2001:db8::11", "2001:db8:1::12")
+	for name, tc := range map[string]struct {
+		first, last []Bound
+		kept, gone  string
+	}{
+		"IPv4 removed": {first: []Bound{web4, web6, api6}, last: []Bound{api6}, kept: reply6, gone: reply4},
+		"IPv6 removed": {first: []Bound{web6, web4, api4}, last: []Bound{api4}, kept: reply4, gone: reply6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+			p := newTestProgrammer(t, bridge, allocator)
+			lookups := func(match string) int {
+				found := 0
+				for zone := range 1 << 16 {
+					if _, ok := bridge.flows[flowName(zoneflows.FlowRule{
+						Table: 42, Priority: prioHairpin, Match: fmt.Sprintf(match, zone),
+					})]; ok {
+						found++
+					}
+				}
+				return found
+			}
+
+			require.NoError(t, p.Sync(ctx, tc.first))
+			assert.Equal(t, 1, lookups(tc.kept))
+			assert.Equal(t, 1, lookups(tc.gone))
+
+			require.NoError(t, p.Sync(ctx, tc.last))
+			assert.Equal(t, 1, lookups(tc.kept))
+			assert.Zero(t, lookups(tc.gone))
+			bridge.requireSame(t, allocator, tc.last...)
+		})
+	}
+}
+
 // TestProgrammer_FailedUpdateKeepsPrevious fails the update of a programmed
 // service half way: it goes on as it was, on its old group.
 func TestProgrammer_FailedUpdateKeepsPrevious(t *testing.T) {
