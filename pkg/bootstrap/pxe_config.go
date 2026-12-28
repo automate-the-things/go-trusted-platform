@@ -440,6 +440,10 @@ type DeployerConfig struct {
 	// with boot_node.
 	FirmwareCacheDir string `yaml:"firmware_cache_dir,omitempty"`
 
+	// NBD is the overlay network the diskless-nbd nodes reach their root
+	// volumes over. Required when a node boots diskless-nbd.
+	NBD DeployerNBDConfig `yaml:"nbd,omitempty"`
+
 	// PXEServiceHost names the platform node that should host the
 	// persistent PXE/DHCP service after Phase 5 hand-off. Empty means
 	// "the gateway role" (current default behaviour). Set to a hostname
@@ -1198,6 +1202,9 @@ func LoadBootstrapConfig(path string) (*BootstrapConfig, error) {
 			expanded = filepath.Join(filepath.Dir(path), expanded)
 		}
 		*p = expanded
+	}
+	if err := config.Deployer.NBD.resolveOverlayKeyPath(filepath.Dir(path)); err != nil {
+		return nil, ErrParseYAML{Path: path, Err: err}
 	}
 
 	// Resolve per-node OverridesFile references. Each NodeConfig may
