@@ -43,6 +43,8 @@ type fakeNetHost struct {
 	removeErr error
 	openErr   error
 	ports     []*fakePort
+
+	releaseErr error
 }
 
 type fakePort struct {
@@ -61,6 +63,10 @@ func (p *fakePort) Close(context.Context) error {
 }
 
 func (p *fakePort) Release(context.Context) error {
+	if p.host.releaseErr != nil {
+		p.host.log = append(p.host.log, "keep "+p.tap)
+		return p.host.releaseErr
+	}
 	p.closed, p.released = true, true
 	p.host.log = append(p.host.log, "release "+p.tap)
 	return nil
@@ -219,6 +225,59 @@ func TestDetachInterface_HeldByGuestKeepsThePortClosed(t *testing.T) {
 	require.NoError(t, orch.DetachInterface(ctx, "vm1", nic.ID))
 	assert.True(t, host.ports[0].released)
 	assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+}
+
+// A port that cannot be removed is an error of the detach. The interface stays
+// in the specification, and the next detach finishes the work, also when the
+// machine has ended in between.
+func TestDetachInterface_FailedReleaseIsRepeated(t *testing.T) {
+	for _, exits := range []bool{false, true} {
+		orch, host := newNetMachine(t, true)
+		ctx := context.Background()
+		nic, err := orch.AttachInterface(ctx, "vm1", InterfaceRequest{Network: "blue"})
+		require.NoError(t, err)
+
+		host.releaseErr = errors.New("ovsdb is away")
+		err = orch.DetachInterface(ctx, "vm1", nic.ID)
+		require.ErrorIs(t, err, ErrNetworkDetachmentFailed)
+		require.ErrorIs(t, err, host.releaseErr)
+		if exits {
+			orch.recordExit("vm1", orch.instances["vm1"])
+			state, err := orch.GetState(ctx, "vm1")
+			require.NoError(t, err)
+			require.Equal(t, StateStopped, state)
+			require.ErrorIs(t, orch.DetachInterface(ctx, "vm1", nic.ID), host.releaseErr)
+		}
+		list := listInterfaces(t, orch, "vm1")
+		require.Len(t, list, 2)
+		assert.Equal(t, InterfaceDetaching, list[1].State)
+
+		host.releaseErr = nil
+		require.NoError(t, orch.DetachInterface(ctx, "vm1", nic.ID))
+		assert.True(t, host.ports[0].released)
+		assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+	}
+}
+
+// An aborted receiver whose port cannot be removed stays known, so the abort
+// can be repeated.
+func TestFinalizeIncoming_FailedReleaseIsRepeated(t *testing.T) {
+	orch, host := newNetMachine(t, true)
+	ctx := context.Background()
+	port, err := orch.openPort(ctx, "moved", InstanceInterface{ID: "a"})
+	require.NoError(t, err)
+	done := make(chan struct{})
+	close(done)
+	receiversFor(orch).put("r1", &trackedReceiver{cleanup: func() {}, recv: &qemuIncomingReceiver{
+		vm: &qemu.VM{}, proc: &receiverProcess{done: done}, orch: orch, ports: interfacePorts{"a": port},
+	}})
+
+	host.releaseErr = errors.New("ovsdb is away")
+	require.ErrorIs(t, orch.FinalizeIncoming(ctx, "r1", false), host.releaseErr)
+	host.releaseErr = nil
+	require.NoError(t, orch.FinalizeIncoming(ctx, "r1", false))
+	assert.True(t, host.ports[0].released)
+	require.ErrorIs(t, orch.FinalizeIncoming(ctx, "r1", false), ErrReceiverNotFound)
 }
 
 func TestInterfaces_MachineExitClosesThePorts(t *testing.T) {

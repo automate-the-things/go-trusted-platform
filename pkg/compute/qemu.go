@@ -549,17 +549,21 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 
 	// Every interface has its port before QEMU opens it. A port that cannot
 	// be opened leaves the machine stopped, so the start can be repeated.
+	// A port the last run could not remove goes first.
+	if err := o.interfacesExited(ctx, qemuInst); err != nil {
+		return &SentinelCauseError{Sentinel: ErrNetworkAttachmentFailed, Cause: err}
+	}
 	nics, ports, err := o.openPorts(ctx, instanceID, qemuInst.instance.Config.NetworkInterfaces())
+	qemuInst.ports = ports
 	if err != nil {
 		return err
 	}
 	qemuInst.vm.GetConfig().Interfaces = nics
-	qemuInst.ports = ports
 	launched := false
 	defer func() {
 		// Once QEMU runs, its exit removes the ports (recordExit).
 		if !launched {
-			o.releasePorts(ctx, qemuInst.ports)
+			_ = o.releasePorts(ctx, qemuInst.ports) // logged; the entry stays for the next call
 		}
 	}()
 
@@ -768,7 +772,9 @@ func (o *QEMUOrchestrator) recordExit(instanceID string, qemuInst *qemuInstance)
 	qemuInst.mu.Lock()
 	defer qemuInst.mu.Unlock()
 
-	o.interfacesExited(qemuInst)
+	// A failure is logged; the port stays recorded for a detach, the next
+	// start or Delete.
+	_ = o.interfacesExited(context.Background(), qemuInst)
 	qemuInst.instance.PID = 0
 	qemuInst.instance.UpdatedAt = time.Now()
 
@@ -955,7 +961,8 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		}
 	}
 
-	o.releasePorts(ctx, qemuInst.ports)
+	// Logged like the other steps: a failure does not keep the machine.
+	_ = o.releasePorts(ctx, qemuInst.ports)
 
 	// Ensure swtpm is stopped
 	if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
@@ -1365,7 +1372,7 @@ func (o *QEMUOrchestrator) Close() error {
 			o.logger.Infof("Stopped instance %s during shutdown", instanceID)
 		}
 		qemuInst.mu.Lock()
-		o.releasePorts(context.Background(), qemuInst.ports)
+		_ = o.releasePorts(context.Background(), qemuInst.ports) // logged
 		qemuInst.mu.Unlock()
 		// Stop swtpm if running
 		if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {

@@ -65,7 +65,8 @@ type interfacePort interface {
 	// Close stops all traffic and keeps the device QEMU has open.
 	Close(ctx context.Context) error
 
-	// Release takes the port off the bridge and removes the device.
+	// Release takes the port off the bridge and removes the device. After an
+	// error it can be called again: what an earlier call removed is no error.
 	Release(ctx context.Context) error
 }
 
@@ -74,6 +75,9 @@ type ovsInterfacePort struct {
 	network *qemu.OVSNetwork
 	links   *netlink.Manager
 	tap     string
+
+	// releasing is set by the first Release.
+	releasing bool
 }
 
 // portConfig describes the port of an interface on the orchestrator's bridge.
@@ -108,10 +112,21 @@ func (o *QEMUOrchestrator) defaultOpenPort(ctx context.Context, instanceID strin
 
 func (p *ovsInterfacePort) TAP() string { return p.tap }
 
-func (p *ovsInterfacePort) Close(context.Context) error { return p.links.SetTAPDown(p.tap) }
+func (p *ovsInterfacePort) Close(context.Context) error {
+	err := p.links.SetTAPDown(p.tap)
+	var linkErr *netlink.NetlinkError
+	if p.releasing && errors.As(err, &linkErr) && linkErr.Type == netlink.ErrorTypeNotFound {
+		return nil // a release that failed later on removed the device
+	}
+	return err
+}
 
 func (p *ovsInterfacePort) Release(ctx context.Context) error {
-	return errors.Join(p.network.Cleanup(ctx), p.network.Close())
+	p.releasing = true
+	if err := p.network.Remove(ctx); err != nil {
+		return err
+	}
+	return p.network.Close()
 }
 
 // portCleanupContext outlives ctx, so a port is removed when the request that
@@ -123,30 +138,37 @@ func portCleanupContext(ctx context.Context) (context.Context, context.CancelFun
 // interfacePorts are a machine's open ports by interface id.
 type interfacePorts map[string]interfacePort
 
-// releasePort removes the port of one interface.
-func (o *QEMUOrchestrator) releasePort(ctx context.Context, ports interfacePorts, id string) {
+// releasePort removes the port of one interface. A port that could not be
+// removed is logged and stays in ports, so a later call finishes the work.
+func (o *QEMUOrchestrator) releasePort(ctx context.Context, ports interfacePorts, id string) error {
 	port, ok := ports[id]
 	if !ok {
-		return
+		return nil
 	}
-	delete(ports, id)
 	cleanupCtx, cancel := portCleanupContext(ctx)
 	defer cancel()
 	if err := port.Release(cleanupCtx); err != nil {
 		o.logger.Errorf("Failed to remove port %s of network interface %s: %v", port.TAP(), id, err)
+		return &WrappedError{Msg: "remove port " + port.TAP() + " of network interface " + id, Err: err}
 	}
+	delete(ports, id)
+	return nil
 }
 
-// releasePorts removes every port in ports.
-func (o *QEMUOrchestrator) releasePorts(ctx context.Context, ports interfacePorts) {
+// releasePorts removes every port in ports. Those that could not be removed
+// are still in ports afterwards.
+func (o *QEMUOrchestrator) releasePorts(ctx context.Context, ports interfacePorts) error {
+	var errs []error
 	for id := range ports {
-		o.releasePort(ctx, ports, id)
+		errs = append(errs, o.releasePort(ctx, ports, id))
 	}
+	return errors.Join(errs...)
 }
 
 // openPorts opens a port for each interface beside the management interface
 // and returns what QEMU starts with. The list is checked before the first port
-// is made. A failure leaves no port behind.
+// is made. A failure removes the ports again and returns those that could not
+// be removed.
 func (o *QEMUOrchestrator) openPorts(ctx context.Context, instanceID string, list []InstanceInterface) ([]qemu.NetworkInterface, interfacePorts, error) {
 	if err := checkSlots(list); err != nil {
 		return nil, nil, err
@@ -159,8 +181,8 @@ func (o *QEMUOrchestrator) openPorts(ctx context.Context, instanceID string, lis
 		}
 		port, err := o.openPort(ctx, instanceID, nic)
 		if err != nil {
-			o.releasePorts(ctx, ports)
-			return nil, nil, &SentinelCauseError{Sentinel: ErrNetworkAttachmentFailed, Cause: err}
+			err = errors.Join(err, o.releasePorts(ctx, ports))
+			return nil, ports, &SentinelCauseError{Sentinel: ErrNetworkAttachmentFailed, Cause: err}
 		}
 		ports[nic.ID] = port
 		nics = append(nics, nic.device(port.TAP()))
@@ -204,14 +226,16 @@ func (o *QEMUOrchestrator) takeLinksDown(ctx context.Context, instanceID string,
 }
 
 // interfacesExited removes the ports of a machine whose QEMU is gone, and the
-// interfaces its guest had not given up. The caller holds the instance lock.
-func (o *QEMUOrchestrator) interfacesExited(inst *qemuInstance) {
-	o.releasePorts(context.Background(), inst.ports)
+// interfaces its guest had not given up. A port that could not be removed
+// keeps its interface. The caller holds the instance lock.
+func (o *QEMUOrchestrator) interfacesExited(ctx context.Context, inst *qemuInstance) error {
+	err := o.releasePorts(ctx, inst.ports)
 	if cfg := inst.instance.Config; cfg != nil {
 		cfg.Interfaces = slices.DeleteFunc(cfg.Interfaces, func(n InstanceInterface) bool {
-			return n.State == InterfaceDetaching
+			return n.State == InterfaceDetaching && inst.ports[n.ID] == nil
 		})
 	}
+	return err
 }
 
 // parseInterfaceMAC returns the canonical form of a guest's unicast address.
@@ -417,7 +441,7 @@ func (o *QEMUOrchestrator) AttachInterface(ctx context.Context, instanceID strin
 		}
 		inst.ports[nic.ID] = port
 		if err := mon.AddInterface(ctx, nic.device(port.TAP())); err != nil {
-			o.releasePort(ctx, inst.ports, nic.ID)
+			err = errors.Join(err, o.releasePort(ctx, inst.ports, nic.ID))
 			return nil, &SentinelCauseError{Sentinel: ErrNetworkAttachmentFailed, Cause: err}
 		}
 	}
@@ -430,8 +454,9 @@ func (o *QEMUOrchestrator) AttachInterface(ctx context.Context, instanceID strin
 
 // DetachInterface removes a network interface from a machine. On a running
 // machine the port is closed first, then the guest has interfaceDetachWait to
-// give the device up. When it does not, the port stays closed, the interface
-// is listed as detaching, and the call can be repeated.
+// give the device up. When it does not, or when the port cannot be removed,
+// the port stays closed, the interface is listed as detaching, and the call can
+// be repeated.
 func (o *QEMUOrchestrator) DetachInterface(ctx context.Context, instanceID, interfaceID string) error {
 	inst, state, err := o.lockForInterfaces(instanceID)
 	if err != nil {
@@ -457,6 +482,9 @@ func (o *QEMUOrchestrator) DetachInterface(ctx context.Context, instanceID, inte
 		if idx = interfaceIndex(list, interfaceID); idx < 0 {
 			return nil
 		}
+	} else if err := o.removePort(ctx, inst, interfaceID); err != nil {
+		// A stopped machine has a port only when its removal failed.
+		return err
 	}
 
 	inst.instance.Config.Interfaces = slices.Delete(list, idx, idx+1)
@@ -504,6 +532,13 @@ func (o *QEMUOrchestrator) unplugInterface(ctx context.Context, inst *qemuInstan
 	if err != nil {
 		return &SentinelCauseError{Sentinel: ErrNetworkDetachmentFailed, Cause: err}
 	}
-	o.releasePort(ctx, inst.ports, id)
+	return o.removePort(ctx, inst, id)
+}
+
+// removePort removes the port of an interface that is being detached.
+func (o *QEMUOrchestrator) removePort(ctx context.Context, inst *qemuInstance, id string) error {
+	if err := o.releasePort(ctx, inst.ports, id); err != nil {
+		return &SentinelCauseError{Sentinel: ErrNetworkDetachmentFailed, Cause: err}
+	}
 	return nil
 }

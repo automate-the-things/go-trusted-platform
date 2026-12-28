@@ -134,6 +134,9 @@ func (m *Monitor) RemoveInterface(ctx context.Context, interfaceID string) error
 		}
 	}
 	_, err = m.runCommand(qmp.Command{Execute: "netdev_del", Args: map[string]interface{}{"id": netdevID(interfaceID)}})
+	if gone && err != nil && strings.Contains(err.Error(), "not found") {
+		return nil // an earlier call removed the back end as well
+	}
 	return err
 }
 

@@ -710,16 +710,21 @@ func (o *QEMUOrchestrator) FinalizeIncoming(ctx context.Context, receiverID stri
 		return nil
 	}
 
-	if tr.endLifetime != nil {
-		tr.endLifetime()
-	}
-	defer tr.cleanup()
+	err := tr.recv.Abort(ctx)
 	// An aborted receiver's lifetime ends with it.
 	if tr.cancel != nil {
-		defer tr.cancel()
+		tr.cancel()
 	}
-	if err := tr.recv.Abort(ctx); err != nil {
+	tr.cleanup()
+	if err != nil {
+		// The receiver stays known, so the abort can be repeated; its
+		// deadline and Close repeat it when the source does not.
+		tr.cleanup = func() {}
+		receiversFor(o).put(receiverID, tr)
 		return &SentinelCauseError{Sentinel: ErrMigrationReceiveFailed, Cause: &WrappedError{Msg: "abort received VM", Err: err}}
+	}
+	if tr.endLifetime != nil {
+		tr.endLifetime()
 	}
 	o.removeReceiverWorkDir(receiverID, tr.recv)
 	o.logger.Infof("Aborted migration receiver %s", receiverID)
@@ -840,14 +845,19 @@ func (r *qemuIncomingReceiver) Commit(ctx context.Context) error {
 	return nil
 }
 
+// Abort ends the process and removes the guest's ports. After an error it can
+// be called again and does what is left.
 func (r *qemuIncomingReceiver) Abort(ctx context.Context) error {
-	if r.orch != nil {
-		defer r.orch.releasePorts(ctx, r.ports)
-	}
+	var err error
 	if r.proc != nil {
-		return r.proc.terminate()
+		err = r.proc.terminate()
+	} else {
+		err = r.vm.Stop()
 	}
-	return r.vm.Stop()
+	if r.orch != nil {
+		err = errors.Join(err, r.orch.releasePorts(ctx, r.ports))
+	}
+	return err
 }
 
 // Done is closed once the receiver's process has been reaped.
@@ -943,7 +953,7 @@ func receiverQEMUConfig(o *QEMUOrchestrator, spec MigrationSpec, workDir string)
 	return qcfg, createDisk, nil
 }
 
-func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) (incomingReceiver, error) {
+func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) (_ incomingReceiver, err error) {
 	o := p.orchestrator
 
 	workDir := filepath.Join(o.config.WorkDir, "incoming-"+generateInstanceID())
@@ -973,7 +983,7 @@ func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) 
 	}
 	defer func() {
 		if !launched {
-			o.releasePorts(ctx, ports)
+			err = errors.Join(err, o.releasePorts(ctx, ports))
 		}
 	}()
 	qcfg.Interfaces = nics
