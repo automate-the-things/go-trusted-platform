@@ -359,7 +359,9 @@ the installer's certificate out.
 `db` takes the certificate of the installer beside the DB certificate. A
 diskless install leaves it out. If a machine with a disk has none, the
 installer logs a warning and enrolls the DB certificate alone; that machine
-then refuses the signed installer medium.
+then refuses the signed installer medium. If `install-db.cert-uri` is set and
+its certificate is missing or unreadable, the installer enrolls nothing and
+reports that Secure Boot enforcement failed; the machine boots without it.
 
 ### Safe-by-Default Behavior
 

@@ -1715,14 +1715,29 @@ func (i *installer) signUKI(ctx context.Context, diskInfo *DiskInfo) error {
 // enforce gate guarantee a failed or misconfigured enable can never strand the
 // node: Secure Boot activates only when PK is written, and PK is written only
 // after the signed UKI is confirmed to verify against the db certificate being
-// enrolled. Foreseeable failures warn-and-skip (return nil); only an unexpected
-// failure after every guard returns an error, which the caller logs without
-// aborting the install.
+// enrolled. Foreseeable failures warn-and-skip (return nil). An installer
+// certificate that the configuration names and that does not resolve returns an
+// error before anything is written to the firmware, and an unexpected failure
+// after every guard returns one too; the caller logs both without aborting the
+// install.
 func (i *installer) enforceSecureBoot(ctx context.Context, diskInfo *DiskInfo) error {
 	if i.config.SecureBoot == nil || !i.config.SecureBoot.Enabled || !i.config.SecureBoot.Enforce {
 		return nil
 	}
 	i.logger.Info("[SECUREBOOT] Enforcement requested — running verify-before-enforce gate")
+
+	// Step 1: the certificate of the installer. One the configuration names and
+	// that does not resolve is an error of the configuration, not a state of the
+	// firmware, so the caller learns that this machine is not enforcing. Nothing
+	// has been written to the firmware here: the machine boots as before.
+	installCerts, err := i.resolveInstallerEnrollCerts()
+	if err != nil {
+		if i.config.SecureBoot.InstallDB.CertURI != "" {
+			return err
+		}
+		i.logger.Warn("[SECUREBOOT] could not resolve the certificate of the installer; skipping Secure Boot enforcement", "error", err)
+		return nil
+	}
 
 	// Step 2: resolve the DB signer + certificate exactly as signUKI did. The
 	// private key is needed only to build the Authenticode verifier; the
@@ -1767,11 +1782,6 @@ func (i *installer) enforceSecureBoot(ctx context.Context, diskInfo *DiskInfo) e
 	pkCert, kekCert, err := i.resolveSecureBootEnrollCerts()
 	if err != nil {
 		i.logger.Warn("[SECUREBOOT] could not resolve PK/KEK certificates; skipping Secure Boot enforcement", "error", err)
-		return nil
-	}
-	installCerts, err := i.resolveInstallerEnrollCerts()
-	if err != nil {
-		i.logger.Warn("[SECUREBOOT] could not resolve the certificate of the installer; skipping Secure Boot enforcement", "error", err)
 		return nil
 	}
 	if enrollErr := uefi.EnrollKeysToEfivars(ctx, pkCert, kekCert, dbCert, uefi.NewEFITime(time.Now()), installCerts...); enrollErr != nil {
