@@ -312,8 +312,10 @@ platform uses today.
 The planned launch register is `tdx-rtmr` on TDX and `report-bound` on SEV-SNP.
 A `report-bound` register is kept by the node agent in the guest, and every
 SEV-SNP report binds its head, so it needs no vTPM. It is the planned register
-for SEV-SNP instances on every cloud, Azure included. A provider's vTPM beside the guest, such as
-NitroTPM, is never the launch register of a confidential guest
+for AWS and Google SEV-SNP instances. On Azure, SPEC.md plans `report-bound` for
+SEV-SNP too, and the threat model also lists the paravisor's vTPM as a register,
+with the paravisor then in the reported trusted base. A provider's vTPM beside
+the guest, such as NitroTPM, is never the launch register of a confidential guest
 ([threat model](../confidential-node/threat-model.md#3-the-measurement-register-by-platform)).
 
 ### What can be proven without a confidential instance
