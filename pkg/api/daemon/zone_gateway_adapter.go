@@ -369,6 +369,9 @@ func (a *fullGatewayQUICAdapter) AllocateIP(ctx context.Context, poolID string, 
 	if err != nil {
 		return nil, err
 	}
+	if err := checkGatewayPool(ctx, a.ipamAlloc, req.PoolID); err != nil {
+		return nil, mapIPAMToQUICError(err)
+	}
 	allocate := a.ipamAlloc.Allocate
 	if req.RequestedIP.IsValid() {
 		allocate = a.ipamAlloc.AllocateSpecific

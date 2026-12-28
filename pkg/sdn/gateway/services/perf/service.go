@@ -45,6 +45,12 @@ const (
 	// sub-range.
 	FlowCookie uint64 = 0xF1BE00FF00000000
 
+	// FlowHardTimeout is the lifetime of an ephemeral perf flow, counted
+	// from its install. The switch removes the flow when it ends, so a
+	// run whose delete fails, or whose process dies, leaves nothing
+	// behind for good.
+	FlowHardTimeout = 60 * time.Second
+
 	// MaxFlowCount bounds one measurement run to keep the ephemeral
 	// table and the teardown delete cheap.
 	MaxFlowCount = 100000
@@ -161,8 +167,8 @@ type ConntrackResult struct {
 // Flows installs count ephemeral drop flows into the dedicated perf
 // table on the target bridge, measures the install time with a monotonic
 // clock, and tears the flows down again with a cookie-scoped delete. The
-// teardown runs even when the install fails part-way (deferred), so a
-// failed run never leaks flows.
+// teardown runs even when the install fails part-way (deferred). Flows a
+// failed teardown leaves are removed by the switch after FlowHardTimeout.
 func (s *Service) Flows(ctx context.Context, bridge string, count int, batch bool) (result FlowsResult, err error) {
 	if count <= 0 || count > MaxFlowCount {
 		return FlowsResult{}, &ErrInvalidFlowCount{Count: count, Max: MaxFlowCount}
@@ -313,7 +319,8 @@ func (s *Service) resolveBridge(ctx context.Context, bridge string) (string, err
 
 // buildPerfFlows constructs count unique drop flows in the perf table.
 // Uniqueness comes from a locally-administered destination MAC derived
-// from the flow index, so every FlowMod is a distinct table entry.
+// from the flow index, so every FlowMod is a distinct table entry. Every
+// flow carries FlowHardTimeout and no idle timeout.
 func buildPerfFlows(count int) []*ovs.FlowMod {
 	cookie := fmt.Sprintf("0x%x", FlowCookie)
 	flows := make([]*ovs.FlowMod, 0, count)
@@ -324,7 +331,8 @@ func buildPerfFlows(count int) []*ovs.FlowMod {
 			Cookie:   cookie,
 			Match: fmt.Sprintf("dl_dst=0e:bf:%02x:%02x:%02x:%02x",
 				(i>>24)&0xff, (i>>16)&0xff, (i>>8)&0xff, i&0xff),
-			Actions: "drop",
+			Actions:     "drop",
+			HardTimeout: int(FlowHardTimeout / time.Second),
 		})
 	}
 	return flows

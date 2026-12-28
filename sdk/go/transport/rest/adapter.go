@@ -2042,5 +2042,8 @@ func restErrorMessage(body string) string {
 	return payload.Error
 }
 
-// Ensure Adapter implements transport.Adapter interface.
-var _ transport.Adapter = (*Adapter)(nil)
+// Ensure Adapter implements the transport interfaces.
+var (
+	_ transport.Adapter       = (*Adapter)(nil)
+	_ transport.RESTRequester = (*Adapter)(nil)
+)
