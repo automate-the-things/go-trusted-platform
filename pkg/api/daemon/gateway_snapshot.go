@@ -340,6 +340,7 @@ func snapshotBGPToProto(bgpState gwstate.BGPState) *platformv1.SnapshotBGP {
 		EstablishedPeers:  uint32(bgpState.EstablishedPeers),
 		AnnouncedPrefixes: bgpState.AnnouncedPrefixes,
 		ReceivedPrefixes:  uint32(bgpState.ReceivedPrefixes),
+		Error:             bgpState.Error,
 	}
 	for _, peer := range bgpState.Peers {
 		entry := &platformv1.SnapshotBGPPeer{

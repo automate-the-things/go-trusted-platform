@@ -617,6 +617,8 @@ export interface GatewaySnapshotBGP {
   announced_prefixes?: string[];
   received_prefixes: number;
   peers?: GatewaySnapshotBGPPeer[];
+  /** Why the sessions could not be read, or why the speaker is not running. */
+  error?: string;
 }
 
 /** One BGP session as the speaker reports it. */

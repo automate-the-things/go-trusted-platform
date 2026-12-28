@@ -269,7 +269,7 @@ func TestCloseGatewayIPC_ClosesTheClient(t *testing.T) {
 	path, _ := serveGatewayDatapath(t)
 	client, err := ipc.Dial(path)
 	require.NoError(t, err)
-	d := &Daemon{gatewayIPC: &gatewayIPCClients{datapath: client, routing: client}}
+	d := &Daemon{gatewayIPC: &gatewayIPCClients{datapath: client, routing: client, supervisor: client}}
 
 	d.closeGatewayIPC()
 

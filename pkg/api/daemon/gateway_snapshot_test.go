@@ -177,6 +177,22 @@ func TestGetGatewaySnapshot_FromTheTelemetryStore(t *testing.T) {
 	assert.Equal(t, "secure", snap.GetPipeline().GetFailMode())
 }
 
+// A failed session-table read is not a gateway without peers.
+func TestGetGatewaySnapshot_CarriesTheBGPError(t *testing.T) {
+	const reason = "bgp: list peers: session table unreadable"
+	store := &memorySnapshotStore{}
+	reported := reportedSnapshot("node-01-gateway")
+	reported.BGP = gwstate.BGPState{LocalASN: 64512, RouterID: "203.0.113.4", Error: reason}
+	require.NoError(t, store.Put(reported))
+	svc := NewGatewayService(WithGatewaySnapshotStore(store))
+
+	resp, err := svc.GetGatewaySnapshot(context.Background(), &platformv1.GetGatewaySnapshotRequest{GatewayId: "node-01-gateway"})
+	require.NoError(t, err)
+	assert.Empty(t, resp.GetSnapshot().GetBgp().GetPeers())
+	assert.Equal(t, reason, resp.GetSnapshot().GetBgp().GetError())
+	assert.Equal(t, reason, protoSnapshotToQUIC(resp.GetSnapshot()).BGP.Error)
+}
+
 func TestGetGatewaySnapshot_UnknownAndUnconfigured(t *testing.T) {
 	t.Run("a gateway that never reported is not found", func(t *testing.T) {
 		svc := NewGatewayService(WithGatewaySnapshotStore(&memorySnapshotStore{}))

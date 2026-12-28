@@ -104,14 +104,14 @@ func serveGatewaySocket(t *testing.T, path string, speaker ipc.BGP) {
 }
 
 // newRoutedGatewayService is the gateway service platformd wires for a
-// datapath socket. The routing process listens beside it when routing is
-// set; datapath is what the datapath process answers about BGP.
-func newRoutedGatewayService(t *testing.T, datapath, routing *fakeRouting) *GatewayService {
+// datapath socket. The routing process listens beside it when routing is set;
+// supervisor is what gatewayd's supervisor answers about BGP.
+func newRoutedGatewayService(t *testing.T, supervisor, routing *fakeRouting) *GatewayService {
 	t.Helper()
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "datapath.sock")
-	if datapath != nil {
-		serveGatewaySocket(t, socket, datapath)
+	if supervisor != nil {
+		serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), supervisor)
 	}
 	if routing != nil {
 		serveGatewaySocket(t, filepath.Join(dir, routingSocketName), routing)
@@ -203,10 +203,10 @@ func asCaller(token string) context.Context {
 }
 
 // The verbs answer from the routing process, which listens beside the
-// datapath process, and never from the datapath process.
+// datapath process, and never from the supervisor.
 func TestGatewayBGP_AnswersFromTheRoutingProcess(t *testing.T) {
-	datapath, routing := &fakeRouting{}, &fakeRouting{}
-	svc := newRoutedGatewayService(t, datapath, routing)
+	supervisor, routing := &fakeRouting{}, &fakeRouting{}
+	svc := newRoutedGatewayService(t, supervisor, routing)
 	client, ctx := serveBGPOverGRPC(t, svc), asCaller(s6OperatorToken)
 
 	st, err := client.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
@@ -239,20 +239,20 @@ func TestGatewayBGP_AnswersFromTheRoutingProcess(t *testing.T) {
 		assert.Less(t, code, http.StatusMultipleChoices, "%s %s: %s", route.method, route.path, body)
 	}
 	assert.Equal(t, int32(10), routing.calls.Load())
-	assert.Zero(t, datapath.calls.Load())
+	assert.Zero(t, supervisor.calls.Load())
 }
 
 // bgpRefusal is one reason the BGP verbs do not answer, with the ErrorInfo
 // reason and the text that tell it from the other two.
 type bgpRefusal struct {
-	datapath, routing *fakeRouting
-	reason, text      string
+	supervisor, routing *fakeRouting
+	reason, text        string
 }
 
 // assertBGPRefusal checks every BGP verb on gRPC and REST against want.
 func assertBGPRefusal(t *testing.T, want bgpRefusal) {
 	t.Helper()
-	svc := newRoutedGatewayService(t, want.datapath, want.routing)
+	svc := newRoutedGatewayService(t, want.supervisor, want.routing)
 
 	for verb, err := range bgpVerbs(asCaller(s6OperatorToken), serveBGPOverGRPC(t, svc)) {
 		st := status.Convert(err)
@@ -277,33 +277,33 @@ func assertBGPRefusal(t *testing.T, want bgpRefusal) {
 	}
 }
 
-// A gateway without a bgp: section runs no routing process; its datapath
-// process says so.
+// A gateway without a bgp: section runs no routing process; gatewayd's
+// supervisor says so.
 func TestGatewayBGP_NotConfigured(t *testing.T) {
 	assertBGPRefusal(t, bgpRefusal{
-		datapath: &fakeRouting{err: &gateway.ErrBGPNotConfigured{}},
-		reason:   response.ReasonServiceNotConfigured,
-		text:     "not configured",
+		supervisor: &fakeRouting{err: &gateway.ErrBGPNotConfigured{}},
+		reason:     response.ReasonServiceNotConfigured,
+		text:       "not configured",
 	})
 }
 
 func TestGatewayBGP_ConfiguredAndStopped(t *testing.T) {
 	assertBGPRefusal(t, bgpRefusal{
-		datapath: &fakeRouting{},
-		routing:  &fakeRouting{err: &gateway.ErrBGPSpeakerStopped{Reason: "port in use"}},
-		reason:   reasonBGPSpeakerStopped,
-		text:     "the configured BGP speaker is not running: port in use",
+		supervisor: &fakeRouting{},
+		routing:    &fakeRouting{err: &gateway.ErrBGPSpeakerStopped{Reason: "port in use"}},
+		reason:     reasonBGPSpeakerStopped,
+		text:       "the configured BGP speaker is not running: port in use",
 	})
 }
 
 func TestGatewayBGP_RoutingProcessUnreachable(t *testing.T) {
 	configured := &fakeRouting{err: &gateway.ErrServiceNotActive{Service: gateway.ServiceTransit}}
-	for name, datapath := range map[string]*fakeRouting{"routing process only": configured, "all of gatewayd": nil} {
+	for name, supervisor := range map[string]*fakeRouting{"routing process only": configured, "all of gatewayd": nil} {
 		t.Run(name, func(t *testing.T) {
 			assertBGPRefusal(t, bgpRefusal{
-				datapath: datapath,
-				reason:   reasonBGPRoutingUnreachable,
-				text:     "routing process did not answer",
+				supervisor: supervisor,
+				reason:     reasonBGPRoutingUnreachable,
+				text:       "routing process did not answer",
 			})
 		})
 	}
@@ -312,8 +312,8 @@ func TestGatewayBGP_RoutingProcessUnreachable(t *testing.T) {
 // A caller without the scope of a verb is refused before the routing process
 // is asked anything.
 func TestGatewayBGP_ARefusedCallerCausesNoCall(t *testing.T) {
-	datapath, routing := &fakeRouting{}, &fakeRouting{}
-	svc := newRoutedGatewayService(t, datapath, routing)
+	supervisor, routing := &fakeRouting{}, &fakeRouting{}
+	svc := newRoutedGatewayService(t, supervisor, routing)
 
 	client := serveBGPOverGRPC(t, svc)
 	for verb, err := range bgpVerbs(asCaller("dns-reader"), client) {
@@ -333,5 +333,25 @@ func TestGatewayBGP_ARefusedCallerCausesNoCall(t *testing.T) {
 		}
 	}
 	assert.Equal(t, int32(2), routing.calls.Load())
-	assert.Zero(t, datapath.calls.Load())
+	assert.Zero(t, supervisor.calls.Load())
+}
+
+// The anycast prefix is refused as a conflict, not as a missing speaker.
+func TestGatewayBGP_TheAnycastPrefixIsReserved(t *testing.T) {
+	routing := &fakeRouting{err: &gateway.ErrBGPPrefixReserved{Prefix: routedPrefix, Anycast: routedPrefix}}
+	svc := newRoutedGatewayService(t, nil, routing)
+
+	verbs := bgpVerbs(asCaller(s6OperatorToken), serveBGPOverGRPC(t, svc))
+	for _, verb := range []string{"announce", "withdraw"} {
+		assert.Equal(t, codes.FailedPrecondition, status.Code(verbs[verb]), "%s: %v", verb, verbs[verb])
+		assert.Contains(t, status.Convert(verbs[verb]).Message(), routedPrefix, verb)
+	}
+	restServer := serveBGPOverREST(t, svc)
+	for _, route := range bgpRESTRoutes {
+		if route.method == http.MethodGet {
+			continue
+		}
+		code, body := doJSONAs(t, restServer, s6OperatorToken, route.method, route.path, route.body)
+		assert.Equal(t, http.StatusConflict, code, "%s %s: %s", route.method, route.path, body)
+	}
 }

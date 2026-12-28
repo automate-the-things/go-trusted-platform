@@ -447,19 +447,19 @@ func TestLiveServices_TheRoutingProcessServesOnlyBGP(t *testing.T) {
 	assert.Equal(t, ipc.Services{BGP: gw}, services)
 }
 
-// The datapath child answers for a gateway that launches no routing child.
-func TestLiveServices_TheDatapathProcessSaysBGPIsNotConfigured(t *testing.T) {
-	datapath, err := process.DefinitionByName("datapath")
-	require.NoError(t, err)
+// Only the routing process answers about BGP.
+func TestLiveServices_NoKernelProcessServesBGP(t *testing.T) {
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
-
-	services, err := liveServices(datapath, gw)
-	require.NoError(t, err)
-	require.NotNil(t, services.BGP)
-	_, err = services.BGP.BGPStatus(context.Background())
-	var notConfigured *gateway.ErrBGPNotConfigured
-	assert.ErrorAs(t, err, &notConfigured)
+	for _, name := range []string{"datapath", "hostfw", "wireguard"} {
+		def, err := process.DefinitionByName(name)
+		require.NoError(t, err)
+		require.Equal(t, process.ClassKernel, def.Class, name)
+		services, err := liveServices(def, gw)
+		require.NoError(t, err)
+		assert.Nil(t, services.BGP, name)
+		assert.NotNil(t, services.LoadBalancer, name)
+	}
 }
 
 func TestCloseGatewayRuntime_NoRuntimeIsANoOp(t *testing.T) {

@@ -481,10 +481,8 @@ func hostsTransit(def process.Definition) bool {
 // liveServices is what a child serves platformd live on
 // GatewayServicesService (#660). The datapath child serves the gateway's load
 // balancer and NAT64, and a perf service on the runtime's OVS client; the
-// routing child serves BGP. The datapath child answers BGP too: a gateway
-// without a bgp: section launches no routing child, and the datapath child
-// is then the one that can say BGP is not configured. Every other process
-// serves none, so those calls refuse with ErrServiceNotActive.
+// routing child, and no other, serves BGP. Every other process serves none,
+// so those calls refuse with ErrServiceNotActive.
 func liveServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
 	if hostsTransit(def) {
 		return ipc.Services{BGP: gw}, nil
@@ -492,7 +490,7 @@ func liveServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, er
 	if def.Class != process.ClassKernel {
 		return ipc.Services{}, nil
 	}
-	services := ipc.Services{LoadBalancer: gw, NAT64: gw, BGP: gw}
+	services := ipc.Services{LoadBalancer: gw, NAT64: gw}
 	rt := gw.GetConfig().Runtime
 	if rt == nil || rt.OVS == nil {
 		return services, nil

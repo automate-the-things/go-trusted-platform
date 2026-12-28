@@ -155,9 +155,12 @@ func printGatewaySnapshot(w io.Writer, snap *platformv1.GatewaySnapshot) {
 		}
 	}
 
-	if bgpState := snap.GetBgp(); bgpState != nil && len(bgpState.GetPeers()) > 0 {
+	if bgpState := snap.GetBgp(); bgpState != nil && (len(bgpState.GetPeers()) > 0 || bgpState.GetError() != "") {
 		fmt.Fprintf(w, "\nBGP  AS %d  router-id %s  %d/%d established\n",
 			bgpState.GetLocalAsn(), bgpState.GetRouterId(), bgpState.GetEstablishedPeers(), bgpState.GetPeerCount())
+		if reason := bgpState.GetError(); reason != "" {
+			fmt.Fprintf(w, "  error: %s\n", reason)
+		}
 		for _, peer := range bgpState.GetPeers() {
 			fmt.Fprintf(w, "  %-18s AS%-8d %-12s recv=%d accepted=%d sent=%d\n",
 				peer.GetAddress(), peer.GetAsn(), peer.GetState(),

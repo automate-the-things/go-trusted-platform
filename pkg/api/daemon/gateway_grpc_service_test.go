@@ -1258,6 +1258,8 @@ func TestPeerInfoToProto(t *testing.T) {
 		assert.Equal(t, "test-peer", result.Description)
 		assert.Equal(t, uint32(100), result.PrefixesReceived)
 		assert.Equal(t, uint32(50), result.PrefixesSent)
+		assert.WithinDuration(t, time.Now().Add(-info.Uptime), result.Uptime.AsTime(), 5*time.Second,
+			"the time the session was established")
 	})
 }
 

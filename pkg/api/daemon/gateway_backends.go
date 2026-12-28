@@ -26,19 +26,22 @@ const routingSocketName = "routing.sock"
 
 // gatewayIPCClients are platformd's live IPC clients to gatewayd.
 type gatewayIPCClients struct {
-	datapath *ipc.Client
-	routing  *ipc.Client
+	datapath   *ipc.Client
+	routing    *ipc.Client
+	supervisor *ipc.Client
 }
 
-// Close releases both clients.
+// Close releases the clients.
 func (c *gatewayIPCClients) Close() error {
-	return errors.Join(c.datapath.Close(), c.routing.Close())
+	return errors.Join(c.datapath.Close(), c.routing.Close(), c.supervisor.Close())
 }
 
 // gatewayBackendOptions picks the gateway service's load-balancer, NAT64,
 // perf and BGP backends (#660). With a datapath socket configured, the first
 // three are the gatewayd datapath child, reached over live IPC on the #557
-// supervisor seam, and BGP is the routing child on the socket beside it:
+// supervisor seam, and BGP is the routing child on the socket beside it, with
+// the supervisor's own socket there to say whether BGP is configured. Those
+// two are used only while gatewayd's supervisor owns them:
 // every API read and control action goes to the process that owns the
 // state. A child that is not running reports unavailable; one that runs
 // without a service (perf, with no OVS runtime) says so, and that service's
@@ -60,16 +63,21 @@ func gatewayBackendOptions(datapathSocket string, localPerf GatewayPerfInterface
 	if err != nil {
 		return nil, nil, err
 	}
-	routing, err := ipc.Dial(filepath.Join(filepath.Dir(datapathSocket), routingSocketName))
+	runtimeDir := filepath.Dir(datapathSocket)
+	routing, err := ipc.DialSupervised(filepath.Join(runtimeDir, routingSocketName))
 	if err != nil {
 		return nil, nil, errors.Join(err, datapath.Close())
+	}
+	supervisor, err := ipc.DialSupervised(filepath.Join(runtimeDir, ipc.SupervisorSocket))
+	if err != nil {
+		return nil, nil, errors.Join(err, routing.Close(), datapath.Close())
 	}
 	return []GatewayServiceOption{
 		WithLoadBalancer(datapath),
 		WithNAT64(datapath),
 		WithPerf(datapath),
-		WithBGP(ipc.NewRoutingClient(routing, datapath)),
-	}, &gatewayIPCClients{datapath: datapath, routing: routing}, nil
+		WithBGP(ipc.NewRoutingClient(routing, supervisor)),
+	}, &gatewayIPCClients{datapath: datapath, routing: routing, supervisor: supervisor}, nil
 }
 
 // closeGatewayIPC releases the gatewayd IPC clients on shutdown. It is a
