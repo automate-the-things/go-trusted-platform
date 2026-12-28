@@ -19,6 +19,7 @@
 | `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
 | `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
 | `quota/` | `Enforcer` (checks and reservations), `Tracker` (usage) and `Record`, the stored quota record (§6). `quicbaas.QuotaStore` (`pkg/storage/quicbaas/quota_store.go`) stores it |
+| `admission/` | Payment of a sign-up: `PaymentProvider`, the interface to a payment provider, and `Asker`, which asks it for the state of a payment. A provider error, a timeout or an unknown answer is an error, never a state. No part of platformd uses the package yet |
 | `keyspace.go` | Key paths under `tenants/{tenant}/{kind}/{id}`; the kinds are `nodes`, `networks`, `clusters`, `ca` |
 | `dek_client.go` | Per-tenant DEK operations; `NewTenantDEKClient(dek quicbaas.DEKClient) TenantDEKClient` |
 | `config.go` | `Config` (§9) |
