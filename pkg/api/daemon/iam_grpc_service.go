@@ -1190,6 +1190,20 @@ func iamTokenErrorCode(err error) codes.Code {
 // Tenant Operations
 // =============================================================================
 
+// tenantSettingsToSDK returns the settings map the SDK stores for a tenant,
+// with the keys and values the REST adapter sends. A max_users of zero or
+// below is left out; settings that are absent or empty give an empty map.
+func tenantSettingsToSDK(settings *platformv1.IAMTenantSettings) map[string]string {
+	out := make(map[string]string)
+	if maxUsers := settings.GetMaxUsers(); maxUsers > 0 {
+		out["max_users"] = fmt.Sprintf("%d", maxUsers)
+	}
+	if settings.GetMfaRequired() {
+		out["mfa_required"] = "true"
+	}
+	return out
+}
+
 // CreateTenant creates a new tenant.
 //
 // Tenants represent isolated organizations within the platform. Each tenant
@@ -1212,18 +1226,10 @@ func (s *IAMGRPCService) CreateTenant(ctx context.Context, req *platformv1.Creat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	// Convert settings to SDK format
-	settings := make(map[string]string)
-	if req.GetSettings() != nil {
-		if req.GetSettings().GetMfaRequired() {
-			settings["mfa_required"] = "true"
-		}
-	}
-
 	sdkReq := &sdkiam.CreateTenantRequest{
 		ID:       req.GetId(),
 		Name:     req.GetName(),
-		Settings: settings,
+		Settings: tenantSettingsToSDK(req.GetSettings()),
 	}
 
 	resp, err := s.iamClient.Tenant().Create(ctx, sdkReq)
@@ -1331,17 +1337,9 @@ func (s *IAMGRPCService) UpdateTenant(ctx context.Context, req *platformv1.Updat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	// Convert settings to SDK format
-	settings := make(map[string]string)
-	if req.GetSettings() != nil {
-		if req.GetSettings().GetMfaRequired() {
-			settings["mfa_required"] = "true"
-		}
-	}
-
 	sdkReq := &sdkiam.UpdateTenantRequest{
 		DisplayName: req.GetName(),
-		Settings:    settings,
+		Settings:    tenantSettingsToSDK(req.GetSettings()),
 	}
 
 	resp, err := s.iamClient.Tenant().Update(ctx, req.GetTenantId(), sdkReq)

@@ -120,13 +120,21 @@ func (h *WebAuthnRestHandler) issueToken(r *http.Request, user *entities.User) (
 	}
 	token, err := h.tenantUserService.IssueToken(r.Context(), user)
 	if err != nil {
-		h.logger.Error(err, "failed to issue token via tenant user service")
 		return "", err
 	}
 	if token == "" {
 		return "", ErrEmptyTenantToken
 	}
 	return token, nil
+}
+
+// writeInternalError logs cause under msg and answers a generic 500. The
+// registration routes are public, and a backend error can name record types,
+// record IDs and decoder diagnostics, so its text never reaches the caller
+// (#3770).
+func (h *WebAuthnRestHandler) writeInternalError(w http.ResponseWriter, r *http.Request, cause error, msg string) {
+	h.logger.Error(cause, msg)
+	h.responseWriter.Error500(w, r, ErrInternal)
 }
 
 // writeConflictError writes a 409 Conflict response.
@@ -150,7 +158,7 @@ func (h *WebAuthnRestHandler) writeInvitationError(w http.ResponseWriter, r *htt
 		service.ErrInvalidInvitation:
 		h.responseWriter.Error400(w, r, err)
 	default:
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration could not read the invitation")
 	}
 }
 
@@ -168,7 +176,9 @@ func (h *WebAuthnRestHandler) writeInvitationStatusError(w http.ResponseWriter, 
 	}
 }
 
-// writeRegistrationError maps tenant orchestration errors to HTTP codes.
+// writeRegistrationError maps tenant orchestration errors to HTTP codes. A
+// registration of the same email still running, invited or not, is a
+// retryable 409.
 func (h *WebAuthnRestHandler) writeRegistrationError(w http.ResponseWriter, r *http.Request, err error) {
 	switch err.(type) {
 	case service.ErrUserAlreadyExists,
@@ -182,7 +192,7 @@ func (h *WebAuthnRestHandler) writeRegistrationError(w http.ResponseWriter, r *h
 		service.ErrInvalidInvitation:
 		h.responseWriter.Error400(w, r, err)
 	default:
-		h.responseWriter.Error500(w, r, err)
+		h.writeInternalError(w, r, err, "registration could not attach the user to a tenant")
 	}
 }
 

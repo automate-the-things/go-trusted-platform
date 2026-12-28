@@ -14,6 +14,7 @@
 package commands
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 // stubTenantClient satisfies iam.TenantClient. Construction never calls it;
@@ -34,13 +36,13 @@ type stubTenantClient struct{ iam.TenantClient }
 type stubRoleClient struct{ iam.RoleClient }
 
 func TestNewIAMOnlyTenantManager_BuildsWithoutOptionalSubsystems(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{})
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, stubRoleClient{}, nil)
 	require.NoError(t, err)
 	assert.NotNil(t, mgr)
 }
 
 func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
-	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{})
+	mgr, err := newIAMOnlyTenantManager(nil, stubRoleClient{}, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
 }
@@ -48,9 +50,34 @@ func TestNewIAMOnlyTenantManager_RefusesMissingIAMClient(t *testing.T) {
 func TestNewIAMOnlyTenantManager_RefusesMissingRoleClient(t *testing.T) {
 	// Without a role client a new tenant would be created with no roles,
 	// and every user mirrored into it would fail (#641).
-	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil)
+	mgr, err := newIAMOnlyTenantManager(stubTenantClient{}, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, mgr)
+}
+
+// knownTenantClient answers a read for any tenant.
+type knownTenantClient struct{ iam.TenantClient }
+
+func (knownTenantClient) Get(_ context.Context, id string) (*iam.Tenant, error) {
+	return &iam.Tenant{ID: id, Name: id}, nil
+}
+
+// oneRecordStore holds the stored limits of every tenant asked for.
+type oneRecordStore struct{ quota.RecordStore }
+
+func (oneRecordStore) GetRecord(_ context.Context, tenantID string) (*quota.Record, error) {
+	return &quota.Record{
+		TenantID: tenantID,
+		Limits:   &quota.TenantQuotas{Compute: quota.ComputeQuota{MaxVMs: 3}},
+	}, nil
+}
+
+func TestNewIAMOnlyTenantManager_ReadsStoredQuotas(t *testing.T) {
+	mgr, err := newIAMOnlyTenantManager(knownTenantClient{}, stubRoleClient{}, oneRecordStore{})
+	require.NoError(t, err)
+	quotas, err := mgr.GetQuotas(context.Background(), "tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), quotas.Compute.MaxVMs)
 }
 
 func TestPlatformTenantManager_NilAppWiresNothing(t *testing.T) {
