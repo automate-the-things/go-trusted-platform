@@ -1155,16 +1155,21 @@ func (x *GetTenantByNameResponse) GetTenant() *Tenant {
 
 // CreateTenant request/response
 type CreateTenantRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
-	Labels        map[string]string      `protobuf:"bytes,5,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Annotations   map[string]string      `protobuf:"bytes,6,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	ComputeQuota  *ComputeQuota          `protobuf:"bytes,7,opt,name=compute_quota,json=computeQuota,proto3" json:"compute_quota,omitempty"`
-	NetworkQuota  *NetworkQuota          `protobuf:"bytes,8,opt,name=network_quota,json=networkQuota,proto3" json:"network_quota,omitempty"`
-	StorageQuota  *StorageQuota          `protobuf:"bytes,9,opt,name=storage_quota,json=storageQuota,proto3" json:"storage_quota,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Name         string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	DisplayName  string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	Labels       map[string]string      `protobuf:"bytes,5,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Annotations  map[string]string      `protobuf:"bytes,6,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ComputeQuota *ComputeQuota          `protobuf:"bytes,7,opt,name=compute_quota,json=computeQuota,proto3" json:"compute_quota,omitempty"`
+	NetworkQuota *NetworkQuota          `protobuf:"bytes,8,opt,name=network_quota,json=networkQuota,proto3" json:"network_quota,omitempty"`
+	StorageQuota *StorageQuota          `protobuf:"bytes,9,opt,name=storage_quota,json=storageQuota,proto3" json:"storage_quota,omitempty"`
+	// The isolation class the tenant is created with. Unspecified creates a
+	// tenant that shows no class. A class this deployment does not give is
+	// refused with FAILED_PRECONDITION, a number that names none with
+	// INVALID_ARGUMENT.
+	IsolationClass TenantIsolationClass `protobuf:"varint,10,opt,name=isolation_class,json=isolationClass,proto3,enum=platform.v1.TenantIsolationClass" json:"isolation_class,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CreateTenantRequest) Reset() {
@@ -1244,6 +1249,13 @@ func (x *CreateTenantRequest) GetStorageQuota() *StorageQuota {
 		return x.StorageQuota
 	}
 	return nil
+}
+
+func (x *CreateTenantRequest) GetIsolationClass() TenantIsolationClass {
+	if x != nil {
+		return x.IsolationClass
+	}
+	return TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED
 }
 
 type CreateTenantResponse struct {
@@ -3109,7 +3121,7 @@ const file_tenant_proto_rawDesc = "" +
 	"\x16GetTenantByNameRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"F\n" +
 	"\x17GetTenantByNameResponse\x12+\n" +
-	"\x06tenant\x18\x01 \x01(\v2\x13.platform.v1.TenantR\x06tenant\"\xd0\x04\n" +
+	"\x06tenant\x18\x01 \x01(\v2\x13.platform.v1.TenantR\x06tenant\"\x9c\x05\n" +
 	"\x13CreateTenantRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12D\n" +
@@ -3117,7 +3129,9 @@ const file_tenant_proto_rawDesc = "" +
 	"\vannotations\x18\x06 \x03(\v21.platform.v1.CreateTenantRequest.AnnotationsEntryR\vannotations\x12>\n" +
 	"\rcompute_quota\x18\a \x01(\v2\x19.platform.v1.ComputeQuotaR\fcomputeQuota\x12>\n" +
 	"\rnetwork_quota\x18\b \x01(\v2\x19.platform.v1.NetworkQuotaR\fnetworkQuota\x12>\n" +
-	"\rstorage_quota\x18\t \x01(\v2\x19.platform.v1.StorageQuotaR\fstorageQuota\x1a9\n" +
+	"\rstorage_quota\x18\t \x01(\v2\x19.platform.v1.StorageQuotaR\fstorageQuota\x12J\n" +
+	"\x0fisolation_class\x18\n" +
+	" \x01(\x0e2!.platform.v1.TenantIsolationClassR\x0eisolationClass\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
@@ -3371,76 +3385,77 @@ var file_tenant_proto_depIdxs = []int32{
 	2,  // 22: platform.v1.CreateTenantRequest.compute_quota:type_name -> platform.v1.ComputeQuota
 	3,  // 23: platform.v1.CreateTenantRequest.network_quota:type_name -> platform.v1.NetworkQuota
 	4,  // 24: platform.v1.CreateTenantRequest.storage_quota:type_name -> platform.v1.StorageQuota
-	59, // 25: platform.v1.CreateTenantResponse.status:type_name -> platform.v1.Status
-	5,  // 26: platform.v1.CreateTenantResponse.tenant:type_name -> platform.v1.Tenant
-	60, // 27: platform.v1.CreateInitialAdminInvitationResponse.invitation:type_name -> platform.v1.Invitation
-	54, // 28: platform.v1.UpdateTenantRequest.labels:type_name -> platform.v1.UpdateTenantRequest.LabelsEntry
-	55, // 29: platform.v1.UpdateTenantRequest.annotations:type_name -> platform.v1.UpdateTenantRequest.AnnotationsEntry
-	59, // 30: platform.v1.UpdateTenantResponse.status:type_name -> platform.v1.Status
-	5,  // 31: platform.v1.UpdateTenantResponse.tenant:type_name -> platform.v1.Tenant
-	59, // 32: platform.v1.DeleteTenantResponse.status:type_name -> platform.v1.Status
-	59, // 33: platform.v1.SuspendTenantResponse.status:type_name -> platform.v1.Status
-	59, // 34: platform.v1.ResumeTenantResponse.status:type_name -> platform.v1.Status
-	2,  // 35: platform.v1.GetQuotasResponse.compute:type_name -> platform.v1.ComputeQuota
-	3,  // 36: platform.v1.GetQuotasResponse.network:type_name -> platform.v1.NetworkQuota
-	4,  // 37: platform.v1.GetQuotasResponse.storage:type_name -> platform.v1.StorageQuota
-	2,  // 38: platform.v1.UpdateQuotasRequest.compute:type_name -> platform.v1.ComputeQuota
-	3,  // 39: platform.v1.UpdateQuotasRequest.network:type_name -> platform.v1.NetworkQuota
-	4,  // 40: platform.v1.UpdateQuotasRequest.storage:type_name -> platform.v1.StorageQuota
-	59, // 41: platform.v1.UpdateQuotasResponse.status:type_name -> platform.v1.Status
-	6,  // 42: platform.v1.GetUsageResponse.usage:type_name -> platform.v1.TenantUsage
-	59, // 43: platform.v1.SyncTenantsResponse.status:type_name -> platform.v1.Status
-	56, // 44: platform.v1.RotateTenantDEKResponse.timestamp:type_name -> google.protobuf.Timestamp
-	8,  // 45: platform.v1.GetTenantDEKStatusResponse.dek_status:type_name -> platform.v1.TenantDEKStatus
-	59, // 46: platform.v1.InitTenantBarrierResponse.status:type_name -> platform.v1.Status
-	59, // 47: platform.v1.UnsealTenantBarrierResponse.status:type_name -> platform.v1.Status
-	59, // 48: platform.v1.SealTenantBarrierResponse.status:type_name -> platform.v1.Status
-	48, // 49: platform.v1.GetTenantBarrierStatusResponse.barrier_status:type_name -> platform.v1.TenantBarrierStatus
-	9,  // 50: platform.v1.TenantService.ListTenants:input_type -> platform.v1.ListTenantsRequest
-	11, // 51: platform.v1.TenantService.GetTenant:input_type -> platform.v1.GetTenantRequest
-	13, // 52: platform.v1.TenantService.GetTenantByName:input_type -> platform.v1.GetTenantByNameRequest
-	15, // 53: platform.v1.TenantService.CreateTenant:input_type -> platform.v1.CreateTenantRequest
-	19, // 54: platform.v1.TenantService.UpdateTenant:input_type -> platform.v1.UpdateTenantRequest
-	21, // 55: platform.v1.TenantService.DeleteTenant:input_type -> platform.v1.DeleteTenantRequest
-	17, // 56: platform.v1.TenantService.CreateInitialAdminInvitation:input_type -> platform.v1.CreateInitialAdminInvitationRequest
-	23, // 57: platform.v1.TenantService.SuspendTenant:input_type -> platform.v1.SuspendTenantRequest
-	25, // 58: platform.v1.TenantService.ResumeTenant:input_type -> platform.v1.ResumeTenantRequest
-	27, // 59: platform.v1.TenantService.GetQuotas:input_type -> platform.v1.GetQuotasRequest
-	29, // 60: platform.v1.TenantService.UpdateQuotas:input_type -> platform.v1.UpdateQuotasRequest
-	31, // 61: platform.v1.TenantService.GetUsage:input_type -> platform.v1.GetUsageRequest
-	33, // 62: platform.v1.TenantService.CheckQuota:input_type -> platform.v1.CheckQuotaRequest
-	35, // 63: platform.v1.TenantService.Sync:input_type -> platform.v1.SyncTenantsRequest
-	37, // 64: platform.v1.TenantService.RotateTenantDEK:input_type -> platform.v1.RotateTenantDEKRequest
-	39, // 65: platform.v1.TenantService.GetTenantDEKStatus:input_type -> platform.v1.GetTenantDEKStatusRequest
-	41, // 66: platform.v1.TenantService.InitTenantBarrier:input_type -> platform.v1.InitTenantBarrierRequest
-	43, // 67: platform.v1.TenantService.UnsealTenantBarrier:input_type -> platform.v1.UnsealTenantBarrierRequest
-	45, // 68: platform.v1.TenantService.SealTenantBarrier:input_type -> platform.v1.SealTenantBarrierRequest
-	47, // 69: platform.v1.TenantService.GetTenantBarrierStatus:input_type -> platform.v1.GetTenantBarrierStatusRequest
-	10, // 70: platform.v1.TenantService.ListTenants:output_type -> platform.v1.ListTenantsResponse
-	12, // 71: platform.v1.TenantService.GetTenant:output_type -> platform.v1.GetTenantResponse
-	14, // 72: platform.v1.TenantService.GetTenantByName:output_type -> platform.v1.GetTenantByNameResponse
-	16, // 73: platform.v1.TenantService.CreateTenant:output_type -> platform.v1.CreateTenantResponse
-	20, // 74: platform.v1.TenantService.UpdateTenant:output_type -> platform.v1.UpdateTenantResponse
-	22, // 75: platform.v1.TenantService.DeleteTenant:output_type -> platform.v1.DeleteTenantResponse
-	18, // 76: platform.v1.TenantService.CreateInitialAdminInvitation:output_type -> platform.v1.CreateInitialAdminInvitationResponse
-	24, // 77: platform.v1.TenantService.SuspendTenant:output_type -> platform.v1.SuspendTenantResponse
-	26, // 78: platform.v1.TenantService.ResumeTenant:output_type -> platform.v1.ResumeTenantResponse
-	28, // 79: platform.v1.TenantService.GetQuotas:output_type -> platform.v1.GetQuotasResponse
-	30, // 80: platform.v1.TenantService.UpdateQuotas:output_type -> platform.v1.UpdateQuotasResponse
-	32, // 81: platform.v1.TenantService.GetUsage:output_type -> platform.v1.GetUsageResponse
-	34, // 82: platform.v1.TenantService.CheckQuota:output_type -> platform.v1.CheckQuotaResponse
-	36, // 83: platform.v1.TenantService.Sync:output_type -> platform.v1.SyncTenantsResponse
-	38, // 84: platform.v1.TenantService.RotateTenantDEK:output_type -> platform.v1.RotateTenantDEKResponse
-	40, // 85: platform.v1.TenantService.GetTenantDEKStatus:output_type -> platform.v1.GetTenantDEKStatusResponse
-	42, // 86: platform.v1.TenantService.InitTenantBarrier:output_type -> platform.v1.InitTenantBarrierResponse
-	44, // 87: platform.v1.TenantService.UnsealTenantBarrier:output_type -> platform.v1.UnsealTenantBarrierResponse
-	46, // 88: platform.v1.TenantService.SealTenantBarrier:output_type -> platform.v1.SealTenantBarrierResponse
-	49, // 89: platform.v1.TenantService.GetTenantBarrierStatus:output_type -> platform.v1.GetTenantBarrierStatusResponse
-	70, // [70:90] is the sub-list for method output_type
-	50, // [50:70] is the sub-list for method input_type
-	50, // [50:50] is the sub-list for extension type_name
-	50, // [50:50] is the sub-list for extension extendee
-	0,  // [0:50] is the sub-list for field type_name
+	1,  // 25: platform.v1.CreateTenantRequest.isolation_class:type_name -> platform.v1.TenantIsolationClass
+	59, // 26: platform.v1.CreateTenantResponse.status:type_name -> platform.v1.Status
+	5,  // 27: platform.v1.CreateTenantResponse.tenant:type_name -> platform.v1.Tenant
+	60, // 28: platform.v1.CreateInitialAdminInvitationResponse.invitation:type_name -> platform.v1.Invitation
+	54, // 29: platform.v1.UpdateTenantRequest.labels:type_name -> platform.v1.UpdateTenantRequest.LabelsEntry
+	55, // 30: platform.v1.UpdateTenantRequest.annotations:type_name -> platform.v1.UpdateTenantRequest.AnnotationsEntry
+	59, // 31: platform.v1.UpdateTenantResponse.status:type_name -> platform.v1.Status
+	5,  // 32: platform.v1.UpdateTenantResponse.tenant:type_name -> platform.v1.Tenant
+	59, // 33: platform.v1.DeleteTenantResponse.status:type_name -> platform.v1.Status
+	59, // 34: platform.v1.SuspendTenantResponse.status:type_name -> platform.v1.Status
+	59, // 35: platform.v1.ResumeTenantResponse.status:type_name -> platform.v1.Status
+	2,  // 36: platform.v1.GetQuotasResponse.compute:type_name -> platform.v1.ComputeQuota
+	3,  // 37: platform.v1.GetQuotasResponse.network:type_name -> platform.v1.NetworkQuota
+	4,  // 38: platform.v1.GetQuotasResponse.storage:type_name -> platform.v1.StorageQuota
+	2,  // 39: platform.v1.UpdateQuotasRequest.compute:type_name -> platform.v1.ComputeQuota
+	3,  // 40: platform.v1.UpdateQuotasRequest.network:type_name -> platform.v1.NetworkQuota
+	4,  // 41: platform.v1.UpdateQuotasRequest.storage:type_name -> platform.v1.StorageQuota
+	59, // 42: platform.v1.UpdateQuotasResponse.status:type_name -> platform.v1.Status
+	6,  // 43: platform.v1.GetUsageResponse.usage:type_name -> platform.v1.TenantUsage
+	59, // 44: platform.v1.SyncTenantsResponse.status:type_name -> platform.v1.Status
+	56, // 45: platform.v1.RotateTenantDEKResponse.timestamp:type_name -> google.protobuf.Timestamp
+	8,  // 46: platform.v1.GetTenantDEKStatusResponse.dek_status:type_name -> platform.v1.TenantDEKStatus
+	59, // 47: platform.v1.InitTenantBarrierResponse.status:type_name -> platform.v1.Status
+	59, // 48: platform.v1.UnsealTenantBarrierResponse.status:type_name -> platform.v1.Status
+	59, // 49: platform.v1.SealTenantBarrierResponse.status:type_name -> platform.v1.Status
+	48, // 50: platform.v1.GetTenantBarrierStatusResponse.barrier_status:type_name -> platform.v1.TenantBarrierStatus
+	9,  // 51: platform.v1.TenantService.ListTenants:input_type -> platform.v1.ListTenantsRequest
+	11, // 52: platform.v1.TenantService.GetTenant:input_type -> platform.v1.GetTenantRequest
+	13, // 53: platform.v1.TenantService.GetTenantByName:input_type -> platform.v1.GetTenantByNameRequest
+	15, // 54: platform.v1.TenantService.CreateTenant:input_type -> platform.v1.CreateTenantRequest
+	19, // 55: platform.v1.TenantService.UpdateTenant:input_type -> platform.v1.UpdateTenantRequest
+	21, // 56: platform.v1.TenantService.DeleteTenant:input_type -> platform.v1.DeleteTenantRequest
+	17, // 57: platform.v1.TenantService.CreateInitialAdminInvitation:input_type -> platform.v1.CreateInitialAdminInvitationRequest
+	23, // 58: platform.v1.TenantService.SuspendTenant:input_type -> platform.v1.SuspendTenantRequest
+	25, // 59: platform.v1.TenantService.ResumeTenant:input_type -> platform.v1.ResumeTenantRequest
+	27, // 60: platform.v1.TenantService.GetQuotas:input_type -> platform.v1.GetQuotasRequest
+	29, // 61: platform.v1.TenantService.UpdateQuotas:input_type -> platform.v1.UpdateQuotasRequest
+	31, // 62: platform.v1.TenantService.GetUsage:input_type -> platform.v1.GetUsageRequest
+	33, // 63: platform.v1.TenantService.CheckQuota:input_type -> platform.v1.CheckQuotaRequest
+	35, // 64: platform.v1.TenantService.Sync:input_type -> platform.v1.SyncTenantsRequest
+	37, // 65: platform.v1.TenantService.RotateTenantDEK:input_type -> platform.v1.RotateTenantDEKRequest
+	39, // 66: platform.v1.TenantService.GetTenantDEKStatus:input_type -> platform.v1.GetTenantDEKStatusRequest
+	41, // 67: platform.v1.TenantService.InitTenantBarrier:input_type -> platform.v1.InitTenantBarrierRequest
+	43, // 68: platform.v1.TenantService.UnsealTenantBarrier:input_type -> platform.v1.UnsealTenantBarrierRequest
+	45, // 69: platform.v1.TenantService.SealTenantBarrier:input_type -> platform.v1.SealTenantBarrierRequest
+	47, // 70: platform.v1.TenantService.GetTenantBarrierStatus:input_type -> platform.v1.GetTenantBarrierStatusRequest
+	10, // 71: platform.v1.TenantService.ListTenants:output_type -> platform.v1.ListTenantsResponse
+	12, // 72: platform.v1.TenantService.GetTenant:output_type -> platform.v1.GetTenantResponse
+	14, // 73: platform.v1.TenantService.GetTenantByName:output_type -> platform.v1.GetTenantByNameResponse
+	16, // 74: platform.v1.TenantService.CreateTenant:output_type -> platform.v1.CreateTenantResponse
+	20, // 75: platform.v1.TenantService.UpdateTenant:output_type -> platform.v1.UpdateTenantResponse
+	22, // 76: platform.v1.TenantService.DeleteTenant:output_type -> platform.v1.DeleteTenantResponse
+	18, // 77: platform.v1.TenantService.CreateInitialAdminInvitation:output_type -> platform.v1.CreateInitialAdminInvitationResponse
+	24, // 78: platform.v1.TenantService.SuspendTenant:output_type -> platform.v1.SuspendTenantResponse
+	26, // 79: platform.v1.TenantService.ResumeTenant:output_type -> platform.v1.ResumeTenantResponse
+	28, // 80: platform.v1.TenantService.GetQuotas:output_type -> platform.v1.GetQuotasResponse
+	30, // 81: platform.v1.TenantService.UpdateQuotas:output_type -> platform.v1.UpdateQuotasResponse
+	32, // 82: platform.v1.TenantService.GetUsage:output_type -> platform.v1.GetUsageResponse
+	34, // 83: platform.v1.TenantService.CheckQuota:output_type -> platform.v1.CheckQuotaResponse
+	36, // 84: platform.v1.TenantService.Sync:output_type -> platform.v1.SyncTenantsResponse
+	38, // 85: platform.v1.TenantService.RotateTenantDEK:output_type -> platform.v1.RotateTenantDEKResponse
+	40, // 86: platform.v1.TenantService.GetTenantDEKStatus:output_type -> platform.v1.GetTenantDEKStatusResponse
+	42, // 87: platform.v1.TenantService.InitTenantBarrier:output_type -> platform.v1.InitTenantBarrierResponse
+	44, // 88: platform.v1.TenantService.UnsealTenantBarrier:output_type -> platform.v1.UnsealTenantBarrierResponse
+	46, // 89: platform.v1.TenantService.SealTenantBarrier:output_type -> platform.v1.SealTenantBarrierResponse
+	49, // 90: platform.v1.TenantService.GetTenantBarrierStatus:output_type -> platform.v1.GetTenantBarrierStatusResponse
+	71, // [71:91] is the sub-list for method output_type
+	51, // [51:71] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_tenant_proto_init() }

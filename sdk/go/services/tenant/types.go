@@ -138,6 +138,9 @@ type CreateParams struct {
 	Name string
 	// DisplayName is the human-readable display name.
 	DisplayName string
+	// IsolationClass is the class the tenant asks for. Empty asks for none. A
+	// class the deployment does not give is refused, and no tenant is created.
+	IsolationClass IsolationClass
 	// ComputeQuota contains optional compute resource limits.
 	ComputeQuota *ComputeQuota
 	// NetworkQuota contains optional network resource limits.
