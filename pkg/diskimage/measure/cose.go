@@ -92,7 +92,7 @@ func requireCodeSigning(leaf *x509.Certificate) error {
 type (
 	// protectedHeader's keys are the COSE header labels a signed manifest
 	// uses: alg 1, content type 3 and kid 4 (RFC 9052 §3.1), corim-meta 8
-	// (draft-ietf-rats-corim-11 §4.2) and x5chain 33 (RFC 9360).
+	// (draft-ietf-rats-corim-12 §4.2) and x5chain 33 (RFC 9360).
 	protectedHeader struct {
 		Alg         int64    `cbor:"1,keyasint"`
 		ContentType string   `cbor:"3,keyasint"`
