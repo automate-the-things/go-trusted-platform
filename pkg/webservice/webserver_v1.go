@@ -268,6 +268,10 @@ func NewWebServerV1(
 		logger.FatalError(err)
 	}
 	webserver.surface = surface
+	// So is a virtual host that would serve the listener's own home.
+	if err := validateVirtualHostHomes(config); err != nil {
+		logger.FatalError(err)
+	}
 	webserver.limits = resolveLimits(config, surface)
 	limiter, err := webserver.limits.newRateLimiter()
 	if err != nil {
@@ -1180,7 +1184,7 @@ func (server *WebServerV1) registerVirtualHosts(root *mux.Router) {
 			indexFile = server.config.Index
 		}
 
-		proxied := vhost.Proxy != nil && len(vhost.Proxy.Backends) > 0
+		proxied := isProxied(vhost)
 		if !proxied {
 			// Ensure the directory exists
 			if err := server.ensureDirectoryExists(vhostDir, vhost.Hosts[0], indexFile); err != nil {

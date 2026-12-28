@@ -134,6 +134,33 @@ func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules 
 	}
 }
 
+// isProxied reports whether vhost is a reverse proxy, which serves no files.
+func isProxied(vhost v1.VirtualHost) bool {
+	return vhost.Proxy != nil && len(vhost.Proxy.Backends) > 0
+}
+
+// validateVirtualHostHomes returns *ErrVirtualHostHome for the first virtual
+// host of config that serves files and names no directory of its own below
+// the listener's home. The documentation directory belongs to the listener.
+func validateVirtualHostHomes(config *v1.Config) error {
+	if config.VirtualHosts == nil {
+		return nil
+	}
+	for _, vhost := range *config.VirtualHosts {
+		if len(vhost.Hosts) == 0 || isProxied(vhost) {
+			continue
+		}
+		// A leading slash is the listener's home, as in the join that
+		// resolves the directory.
+		dir := filepath.Clean(strings.TrimLeft(vhost.Home, "/"))
+		first, _, _ := strings.Cut(dir, "/")
+		if dir == "." || first == documentationDir || !filepath.IsLocal(dir) {
+			return &ErrVirtualHostHome{Listener: config.Name, Host: vhost.Hosts[0], Home: vhost.Home}
+		}
+	}
+	return nil
+}
+
 // placeholderCandidates returns, for segment i of parts, the path with
 // that segment replaced by __placeholder__ and the trailing segments
 // kept, followed by the truncated form when the two differ.
