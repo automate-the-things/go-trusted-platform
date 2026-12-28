@@ -204,7 +204,7 @@ never skip. The test that creates a VM against the real binaries lives in
 
 ## Documentation
 
-See [docs/compute-orchestration.md](../../docs/compute-orchestration.md) for detailed documentation.
+See [docs/compute/](../../docs/compute/architecture.md) for detailed documentation.
 
 ## License
 

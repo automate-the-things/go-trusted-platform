@@ -1,6 +1,6 @@
 # SDN CLI Usage
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The `platformctl sdn` commands, by example.
 
 ## Overview
@@ -49,20 +49,25 @@ Global flags apply to every command:
 platformctl sdn bridge create --id <id> --name <name> --type <type> [options]
 
 Options:
-  --id            Bridge ID (required)
-  --name          Bridge name (required)
+  --id            Label (required)
+  --name          Bridge name in Open vSwitch (required)
   --type          Bridge type: ovs, linux, vxlan (required)
   --description   Bridge description
   --datapath-id   Datapath ID
   --fail-mode     Fail mode: secure, standalone
   --stp           Enable STP
   --rstp          Enable RSTP
-  --mtu           MTU size
+  --mtu           MTU size (recorded, not set on the bridge)
 
 Examples:
   platformctl sdn bridge create --id br0 --name br0 --type ovs
   platformctl sdn bridge create --id br1 --name br1 --type ovs --fail-mode secure
 ```
+
+The daemon creates an Open vSwitch bridge for every `--type`. It uses `--name`
+and `--fail-mode`; `--id`, `--description`, `--datapath-id`, `--stp` and
+`--rstp` have no effect. `<bridge-id>` in the commands below is the bridge's
+name or the UUID Open vSwitch gave it.
 
 ### Get Bridge
 
@@ -86,6 +91,9 @@ Examples:
   platformctl sdn bridge list -o json
 ```
 
+The daemon returns every bridge: it does not apply `--type`, `--status`,
+`--limit` or `--cursor`.
+
 ### Delete Bridge
 
 ```bash
@@ -98,7 +106,11 @@ Options:
 
 Examples:
   platformctl sdn bridge delete br0
+  platformctl sdn bridge delete br0 --force
 ```
+
+A bridge that has ports is deleted only with `--force` or `--delete-ports`. The
+flows always go with the bridge.
 
 ## Port Commands
 
@@ -109,7 +121,7 @@ platformctl sdn port add --bridge <bridge-id> --id <port-id> --name <name> --typ
 
 Options:
   --bridge        Bridge ID (required)
-  --id            Port ID (required)
+  --id            Label (required)
   --name          Port name (required)
   --type          Port type: internal, physical, tap, veth, vxlan, gre (required)
   --tag           VLAN tag for access ports
@@ -122,6 +134,12 @@ Examples:
   platformctl sdn port add --bridge br0 --id eth0 --name eth0 --type physical
   platformctl sdn port add --bridge br0 --id eth1 --name eth1 --type physical --tag 100
 ```
+
+A `physical` or `veth` port attaches the kernel device that has the port's
+name; a `tap` port creates the TAP device. `--mtu` applies to `tap` ports only.
+`--id`, `--interface`, `--mac` and `--admin-state` have no effect here; set the
+administrative state with `port set-state`. `<port-id>` in the commands below
+is the port's name or UUID.
 
 ### Delete Port
 
@@ -170,7 +188,7 @@ Options:
   --bridge       Bridge ID (required)
   --id           Required; kept in the flow's metadata only (the flow's
                  ID is the flow-0x<cookie> the add answers)
-  --table        Flow table number (required)
+  --table        Flow table: 0, 1, 2, 3 or 255 (required)
   --priority     Flow priority (required)
   --in-port      Match on input port
   --dl-src       Match on source MAC
@@ -188,6 +206,9 @@ Examples:
   # Forward port 1 to port 2
   platformctl sdn flow add --bridge br0 --id fwd-p1 --table 0 --priority 100 --in-port 1 --action output --action-port 2
 ```
+
+Tables 0 to 3 are installed in Open vSwitch tables 1 to 4, and 255 in table 255
+([cli.md §4](cli.md#4-platformctl-sdn-flow)).
 
 ### Delete Flow
 
@@ -213,26 +234,33 @@ Options:
 
 Examples:
   platformctl sdn flow list --bridge br0
-  platformctl sdn flow list --bridge br0 --table 0 -o json
+  platformctl sdn flow list --bridge br0 -o json
 ```
+
+The daemon returns every flow of the bridge: it does not apply `--table`,
+`--limit` or `--cursor`.
 
 ## VLAN Commands
 
 ```bash
 # Create a VLAN
-platformctl sdn vlan create --id <1-4094> --name <name> [--description <text>] [--bridge <bridge-id> ...]
+platformctl sdn vlan create --id <1-4094> --name <name> --bridge <bridge-id> [--description <text>]
 
 # Delete a VLAN
 platformctl sdn vlan delete <vlan-id> --bridge <bridge-id>
 
 # List VLANs
-platformctl sdn vlan list [--bridge <bridge-id>] [--limit <n>] [--cursor <c>]
+platformctl sdn vlan list --bridge <bridge-id> [--limit <n>] [--cursor <c>]
 
 Examples:
   platformctl sdn vlan create --id 100 --name production --bridge br0
   platformctl sdn vlan list --bridge br0
   platformctl sdn vlan delete 100 --bridge br0
 ```
+
+The daemon refuses each of the three commands without `--bridge`. `vlan create`
+records the VLAN in the daemon's memory and tags no port; tag a port with
+`port add --tag`. `--description`, `--limit` and `--cursor` have no effect.
 
 ## Policy Commands
 
@@ -248,11 +276,14 @@ Options:
   --priority      Policy priority (required)
   --bridge        Bridge ID to apply policy to (required)
   --description   Policy description
-  --enabled       Enable the policy immediately
+  --enabled       Recorded with the policy (default false)
 
 Examples:
   platformctl sdn policy apply --id acl-1 --name web-acl --type acl --priority 100 --bridge br0 --enabled
 ```
+
+The command has no flag for rules, so it installs no flows. Send rules through
+the API's `rules` field.
 
 ### Get Policy
 
@@ -268,8 +299,8 @@ platformctl sdn policy list [options]
 Options:
   --type      Filter by policy type
   --target    Filter by target ID
-  --limit     Maximum number of results
-  --cursor    Pagination cursor
+  --limit     Not applied by the daemon
+  --cursor    Not applied by the daemon
 
 Examples:
   platformctl sdn policy list
@@ -327,7 +358,6 @@ only, so `tunnel list` and `mac list` print nothing and `mac forget`
 answers not found; see [overlay/operations.md](overlay/operations.md).
 The remote VTEPs a gateway admitted are listed with
 `platformctl sdn gateway overlay vteps`.
-
 
 ```bash
 platformctl sdn overlay tunnel list [--vni <VNI>]
@@ -492,8 +522,8 @@ platformctl sdn ipam pool delete --id <pool-id>
 
 Examples:
   platformctl sdn ipam pool list
-  platformctl sdn ipam pool create --name prod-v4 --cidr 198.18.0.0/24 --gateway 198.18.0.1
-  platformctl sdn ipam pool create --name prod-v6 --cidr 2001:DB8:1234::/64 --gateway 2001:DB8:1234::1
+  platformctl sdn ipam pool create --id prod-v4 --name prod-v4 --cidr 198.18.0.0/24 --gateway 198.18.0.1
+  platformctl sdn ipam pool create --id prod-v6 --name prod-v6 --cidr 2001:DB8:1234::/64 --gateway 2001:DB8:1234::1
   platformctl sdn ipam pool delete --id prod-v4
 ```
 
@@ -594,5 +624,3 @@ Examples:
 
 Deleting a built-in omits it from the environment. `fabric`,
 `provisioning`, `quarantine` and `control-plane` cannot be removed.
-
-There is no "assign network to zone" command: networks are zones.

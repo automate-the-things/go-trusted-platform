@@ -376,7 +376,7 @@ func testOrderCreate(t *testing.T, ctx context.Context, cmd ACMECommands, prefix
 		opts := OrderCreateOptions{
 			AccountID: account.AccountID,
 			Identifiers: []OrderIdentifier{
-				{Type: "ip", Value: "192.168.1.100"},
+				{Type: "ip", Value: "192.0.2.100"},
 			},
 		}
 

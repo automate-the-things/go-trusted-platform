@@ -42,12 +42,12 @@ type fakeDHCPIPAMClient struct {
 func newFakeDHCPIPAMClient() *fakeDHCPIPAMClient {
 	return &fakeDHCPIPAMClient{
 		pools: []*platformv1.IPAMPool{{
-			Id: "pool-405", Name: "provisioning", Cidr: "10.40.5.0/24", Gateway: "10.40.5.1",
-			Zone: "provisioning", RangeStart: "10.40.5.100", RangeEnd: "10.40.5.200",
-			Reserved: []string{"10.40.5.1", "10.40.5.2/31"}, DefaultLeaseDurationNanos: int64(time.Hour),
+			Id: "pool-405", Name: "provisioning", Cidr: "192.0.2.0/24", Gateway: "192.0.2.1",
+			Zone: "provisioning", RangeStart: "192.0.2.100", RangeEnd: "192.0.2.200",
+			Reserved: []string{"192.0.2.1", "192.0.2.2/31"}, DefaultLeaseDurationNanos: int64(time.Hour),
 		}},
 		held: map[string]*platformv1.IPAllocation{},
-		next: "10.40.5.100",
+		next: "192.0.2.100",
 	}
 }
 
@@ -101,11 +101,11 @@ func TestDHCPRuntimeAllocator_PoolsConvertFromThePlatform(t *testing.T) {
 	require.Len(t, pools, 1)
 	pool := pools[0]
 	assert.Equal(t, "pool-405", pool.ID)
-	assert.Equal(t, netip.MustParsePrefix("10.40.5.0/24"), pool.CIDR)
-	assert.Equal(t, netip.MustParseAddr("10.40.5.1"), pool.Gateway)
-	assert.Equal(t, netip.MustParseAddr("10.40.5.100"), pool.RangeStart)
-	assert.Equal(t, netip.MustParseAddr("10.40.5.200"), pool.RangeEnd)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.40.5.1/32"), netip.MustParsePrefix("10.40.5.2/31")}, pool.Reserved)
+	assert.Equal(t, netip.MustParsePrefix("192.0.2.0/24"), pool.CIDR)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), pool.Gateway)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.100"), pool.RangeStart)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.200"), pool.RangeEnd)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("192.0.2.2/31")}, pool.Reserved)
 	assert.Equal(t, time.Hour, pool.DefaultLeaseDuration)
 
 	byID, err := alloc.GetPool(context.Background(), "pool-405")
@@ -117,7 +117,7 @@ func TestDHCPRuntimeAllocator_PoolsConvertFromThePlatform(t *testing.T) {
 
 func TestDHCPRuntimeAllocator_BadPoolIsATypedError(t *testing.T) {
 	client := newFakeDHCPIPAMClient()
-	client.pools[0].RangeStart = "10.40.5.x"
+	client.pools[0].RangeStart = "192.0.2.x"
 	_, err := newDHCPRuntimeAllocator(client).ListPoolsByZone(context.Background(), "")
 	var bad *ErrDHCPIPAMPool
 	require.True(t, errors.As(err, &bad), "got %v", err)
@@ -131,17 +131,17 @@ func TestDHCPRuntimeAllocator_AllocateRenewRelease(t *testing.T) {
 
 	got, err := alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-405", DeviceID: clientMAC, Hostname: "node-7"})
 	require.NoError(t, err)
-	ip := netip.MustParseAddr("10.40.5.100")
+	ip := netip.MustParseAddr("192.0.2.100")
 	assert.Equal(t, ip, got.IP)
 	assert.Equal(t, clientMAC, got.DeviceID)
-	require.Contains(t, client.held, "10.40.5.100", "the control plane holds the allocation")
+	require.Contains(t, client.held, "192.0.2.100", "the control plane holds the allocation")
 
 	require.NoError(t, alloc.Renew(ctx, ip), "an address the control plane still holds renews")
 	held, err := alloc.GetAllocation(ctx, ip)
 	require.NoError(t, err)
 	assert.Equal(t, got, held)
 
-	delete(client.held, "10.40.5.100")
+	delete(client.held, "192.0.2.100")
 	assert.ErrorIs(t, alloc.Renew(ctx, ip), ipam.ErrAllocationNotFound, "an address the control plane dropped does not renew")
 	_, err = alloc.GetAllocation(ctx, ip)
 	assert.ErrorIs(t, err, ipam.ErrAllocationNotFound)
@@ -149,36 +149,36 @@ func TestDHCPRuntimeAllocator_AllocateRenewRelease(t *testing.T) {
 	got, err = alloc.Allocate(ctx, &ipam.AllocationRequest{PoolID: "pool-405", DeviceID: clientMAC})
 	require.NoError(t, err)
 	require.NoError(t, alloc.Release(ctx, got.IP))
-	assert.Equal(t, []string{"10.40.5.100"}, client.released)
-	assert.NotContains(t, client.held, "10.40.5.100")
+	assert.Equal(t, []string{"192.0.2.100"}, client.released)
+	assert.NotContains(t, client.held, "192.0.2.100")
 	assert.ErrorIs(t, alloc.Renew(ctx, got.IP), ipam.ErrAllocationNotFound)
 }
 
 func TestDHCPRuntimeAllocator_RenewOfAnUnknownAddressFails(t *testing.T) {
 	alloc := newDHCPRuntimeAllocator(newFakeDHCPIPAMClient())
-	assert.ErrorIs(t, alloc.Renew(context.Background(), netip.MustParseAddr("10.40.5.150")), ipam.ErrAllocationNotFound)
+	assert.ErrorIs(t, alloc.Renew(context.Background(), netip.MustParseAddr("192.0.2.150")), ipam.ErrAllocationNotFound)
 }
 
 func TestDHCPRuntimeAllocator_AllocateSpecificOnlyGrantsTheDevicesOwnAddress(t *testing.T) {
 	ctx := context.Background()
 	client := newFakeDHCPIPAMClient()
-	client.held["10.40.5.120"] = &platformv1.IPAllocation{Ip: "10.40.5.120", PoolId: "pool-405", DeviceId: clientMAC, Status: "active"}
-	client.held["10.40.5.121"] = &platformv1.IPAllocation{Ip: "10.40.5.121", PoolId: "pool-405", DeviceId: "52:54:00:aa:bb:cc", Status: "active"}
+	client.held["192.0.2.120"] = &platformv1.IPAllocation{Ip: "192.0.2.120", PoolId: "pool-405", DeviceId: clientMAC, Status: "active"}
+	client.held["192.0.2.121"] = &platformv1.IPAllocation{Ip: "192.0.2.121", PoolId: "pool-405", DeviceId: "52:54:00:aa:bb:cc", Status: "active"}
 	alloc := newDHCPRuntimeAllocator(client)
 
 	request := func(ip string) (*ipam.Allocation, error) {
 		return alloc.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "pool-405", DeviceID: clientMAC, RequestedIP: netip.MustParseAddr(ip)})
 	}
 
-	got, err := request("10.40.5.120")
+	got, err := request("192.0.2.120")
 	require.NoError(t, err, "a rebooting client keeps the address the control plane holds for it")
-	assert.Equal(t, netip.MustParseAddr("10.40.5.120"), got.IP)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.120"), got.IP)
 	require.NoError(t, alloc.Renew(ctx, got.IP))
 
-	_, err = request("10.40.5.121")
+	_, err = request("192.0.2.121")
 	assert.ErrorIs(t, err, ipam.ErrIPAlreadyAllocated, "another device's address is never granted")
 
-	_, err = request("10.40.5.150")
+	_, err = request("192.0.2.150")
 	var unsupported *ErrDHCPIPAMUnsupported
 	assert.True(t, errors.As(err, &unsupported), "a free address is not taken by name; got %v", err)
 }

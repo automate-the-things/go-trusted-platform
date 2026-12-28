@@ -720,7 +720,7 @@ func (r *ToolRegistry) registerIAMTenantTools() {
 					"properties": map[string]interface{}{
 						"max_users": map[string]interface{}{
 							"type":        "integer",
-							"description": "Maximum number of users in the tenant",
+							"description": "Maximum number of users in the tenant (0 to 2147483647)",
 						},
 						"mfa_required": map[string]interface{}{
 							"type":        "boolean",

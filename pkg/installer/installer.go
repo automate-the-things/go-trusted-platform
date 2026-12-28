@@ -2877,12 +2877,18 @@ func (i *installer) injectPlatformInitrdIntoInitramfs(ctx context.Context, mount
 	compressor := decompressorToCompressor(decompressor)
 	i.logger.Info("[UKI] Repacking initramfs", "compressor", compressor)
 	newInitramfsPath := initramfsPath + ".new"
-	repackCmd := fmt.Sprintf("cd %s && find . | cpio -o -H newc 2>/dev/null | %s > %s",
-		extractDir, compressor, newInitramfsPath)
+	// A pipeline reports only its last command, so the archiver leaves a marker
+	// when it succeeds: without it the archive is truncated and must never
+	// replace the working initramfs.
+	fileList := filepath.Join(workDir, "files")
+	archived := filepath.Join(workDir, "archived")
+	repackCmd := fmt.Sprintf("cd %s && find . > %s && { cpio -o -H newc < %s && : > %s; } | %s > %s && test -e %s",
+		extractDir, fileList, fileList, archived, compressor, newInitramfsPath, archived)
 	cmd = exec.CommandContext(ctx, "sh", "-c", repackCmd)
 	stderr.Reset()
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		_ = os.Remove(newInitramfsPath)
 		return &CommandOutputError{Msg: "failed to repack initramfs", Err: err, Detail: fmt.Sprintf(" (stderr: %s)", stderr.String())}
 	}
 

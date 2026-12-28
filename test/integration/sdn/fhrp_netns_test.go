@@ -34,9 +34,9 @@ import (
 )
 
 const (
-	fhrpVIP   = "10.77.0.1/24"
-	fhrpAAddr = "10.77.0.2"
-	fhrpBAddr = "10.77.0.3"
+	fhrpVIP   = "198.18.77.1/24"
+	fhrpAAddr = "198.18.77.2"
+	fhrpBAddr = "198.18.77.3"
 )
 
 // nsProgrammer runs the real netlink programmer with the calling thread in

@@ -35,6 +35,73 @@ var unixRootOnlyTestMethods = []string{
 	"/platform.v1.CAService/InitCA",
 	"/platform.v1.CAService/InstallCACertificates",
 	"/platform.v1.CAService/UninstallCACertificates",
+	"/platform.v1.PlatformDaemon/Shutdown",
+}
+
+// shutdownSignalService returns a daemon Service whose Shutdown RPC signals
+// the returned channel, as serve wires it.
+func shutdownSignalService(t *testing.T) (*Service, chan struct{}) {
+	t.Helper()
+	svc, err := NewService(DefaultConfig())
+	require.NoError(t, err)
+	sig := make(chan struct{}, 1)
+	svc.SetShutdownPolicy(nil, func(context.Context, *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error) {
+		select {
+		case sig <- struct{}{}:
+		default: // already signalled
+		}
+		return &platformv1.ShutdownResponse{Status: &platformv1.Status{Success: true}}, nil
+	})
+	return svc, sig
+}
+
+func TestUnixRootOnly_ShutdownSignalsForRootOnly(t *testing.T) {
+	svc, sig := shutdownSignalService(t)
+	call := func(uid uint32) error {
+		ctx := peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{PID: 1, UID: uid, GID: uid})
+		_, err := UnixRootOnlyUnaryInterceptor()(ctx, &platformv1.ShutdownRequest{Graceful: true},
+			&grpc.UnaryServerInfo{FullMethod: platformv1.PlatformDaemon_Shutdown_FullMethodName},
+			func(ctx context.Context, req any) (any, error) {
+				return svc.Shutdown(ctx, req.(*platformv1.ShutdownRequest))
+			})
+		return err
+	}
+
+	assert.Equal(t, codes.PermissionDenied, status.Code(call(1000)))
+	assert.Empty(t, sig, "a refused caller must not signal the serve loop")
+
+	require.NoError(t, call(0))
+	assert.Len(t, sig, 1, "root must be admitted")
+}
+
+// TestUnixGRPCServerOptions_GuardShutdown calls Shutdown over a real socket
+// with the peer credentials the kernel reports.
+func TestUnixGRPCServerOptions_GuardShutdown(t *testing.T) {
+	dir, err := os.MkdirTemp("", "s3520")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+
+	svc, sig := shutdownSignalService(t)
+	srv := grpc.NewServer(unixGRPCServerOptions(nil)...)
+	platformv1.RegisterPlatformDaemonServer(srv, svc)
+	lis, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	conn, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(local.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	_, err = platformv1.NewPlatformDaemonClient(conn).Shutdown(context.Background(), &platformv1.ShutdownRequest{Graceful: true})
+	if os.Geteuid() != 0 {
+		assert.Equal(t, codes.PermissionDenied, status.Code(err), "err = %v", err)
+		assert.Empty(t, sig)
+	} else {
+		require.NoError(t, err)
+		assert.Len(t, sig, 1)
+	}
 }
 
 func countingHandler(calls *int, resp any) grpc.UnaryHandler {
