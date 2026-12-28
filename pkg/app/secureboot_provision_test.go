@@ -230,6 +230,51 @@ func TestProvisionSecureBootKeys_GeneratesAll(t *testing.T) {
 	}
 }
 
+// TestProvisionSecureBootKeys_InstallKey provisions a platform that names a
+// key for the installer: it gets a pair of its own, made for signing images,
+// and a second run leaves the pair alone.
+func TestProvisionSecureBootKeys_InstallKey(t *testing.T) {
+	ctx := context.Background()
+	app := secureBootTestApp()
+	app.SecureBootConfig.InstallDB = installer.SecureBootKeyRef{
+		KeyURI:  "kms://platform/secureboot/install-db",
+		CertURI: "kms://platform/secureboot/install-db-cert",
+	}
+	store := newFakeSecretStore()
+	certificate := func(path string) *x509.Certificate {
+		t.Helper()
+		data, ok := store.get(path)
+		require.True(t, ok, "missing secret at %s", path)
+		block, _ := pem.Decode(data)
+		require.NotNil(t, block)
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		return cert
+	}
+
+	require.NoError(t, app.provisionSecureBootKeys(ctx, store))
+
+	install := certificate("platform/secureboot/install-db-cert")
+	assert.Equal(t, "Trusted Platform Secure Boot Installer DB", install.Subject.CommonName)
+	assert.Contains(t, install.ExtKeyUsage, x509.ExtKeyUsageCodeSigning)
+
+	keyPEM, ok := store.get("platform/secureboot/install-db")
+	require.True(t, ok)
+	block, _ := pem.Decode(keyPEM)
+	require.NotNil(t, block)
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	require.NoError(t, err)
+	rsaKey, ok := key.(*rsa.PrivateKey)
+	require.True(t, ok, "expected RSA key by default, got %T", key)
+	assert.True(t, rsaKey.PublicKey.Equal(install.PublicKey))
+	assert.False(t, rsaKey.PublicKey.Equal(certificate("platform/secureboot/db-cert").PublicKey),
+		"the installer and the images that run are signed with one key")
+
+	require.NoError(t, app.provisionSecureBootKeys(ctx, store))
+	assert.Equal(t, 1, store.writeCount("platform/secureboot/install-db"))
+	assert.Equal(t, 1, store.writeCount("platform/secureboot/install-db-cert"))
+}
+
 // TestProvisionSecureBootKeys_Idempotent verifies a second boot leaves existing
 // Secure Boot material byte-for-byte untouched.
 func TestProvisionSecureBootKeys_Idempotent(t *testing.T) {

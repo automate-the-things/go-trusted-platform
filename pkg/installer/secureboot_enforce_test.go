@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -198,6 +199,45 @@ func TestResolveSecureBootEnrollCerts_MissingCertErrors(t *testing.T) {
 
 	_, _, err := i.resolveSecureBootEnrollCerts()
 	require.Error(t, err)
+	var ierr *InstallerError
+	require.ErrorAs(t, err, &ierr)
+	assert.Equal(t, ErrorTypeSecureBoot, ierr.Type)
+}
+
+// TestResolveInstallerEnrollCerts gives the certificate of the installer to a
+// machine with a disk and to no diskless one. Media without that certificate
+// still enroll; a configured certificate that is absent is an error.
+func TestResolveInstallerEnrollCerts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), SecureBootInstallCertFile)
+	writeTestCertPEM(t, path, "INSTALL-DB")
+	newInst := func(bootModel, certURI string) *installer {
+		return &installer{
+			logger:    logging.DefaultLogger(),
+			bootModel: bootModel,
+			config: &Config{SecureBoot: &SecureBootConfig{
+				Enabled:   true,
+				Enforce:   true,
+				InstallDB: SecureBootKeyRef{CertURI: certURI},
+			}},
+		}
+	}
+
+	certs, err := newInst("", "file://"+path).resolveInstallerEnrollCerts()
+	require.NoError(t, err)
+	require.Len(t, certs, 1)
+	assert.Equal(t, "INSTALL-DB", certs[0].Subject.CommonName)
+
+	for _, model := range []string{disklessroot.BootModel, disklessroot.BootModelNBD} {
+		certs, err := newInst(model, "file://"+path).resolveInstallerEnrollCerts()
+		require.NoError(t, err)
+		assert.Empty(t, certs, model)
+	}
+
+	certs, err = newInst("", "").resolveInstallerEnrollCerts()
+	require.NoError(t, err)
+	assert.Empty(t, certs)
+
+	_, err = newInst("", "file://"+path+".absent").resolveInstallerEnrollCerts()
 	var ierr *InstallerError
 	require.ErrorAs(t, err, &ierr)
 	assert.Equal(t, ErrorTypeSecureBoot, ierr.Type)

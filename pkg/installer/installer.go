@@ -20,8 +20,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -1767,7 +1769,12 @@ func (i *installer) enforceSecureBoot(ctx context.Context, diskInfo *DiskInfo) e
 		i.logger.Warn("[SECUREBOOT] could not resolve PK/KEK certificates; skipping Secure Boot enforcement", "error", err)
 		return nil
 	}
-	if enrollErr := uefi.EnrollKeysToEfivars(ctx, pkCert, kekCert, dbCert, uefi.NewEFITime(time.Now())); enrollErr != nil {
+	installCerts, err := i.resolveInstallerEnrollCerts()
+	if err != nil {
+		i.logger.Warn("[SECUREBOOT] could not resolve the certificate of the installer; skipping Secure Boot enforcement", "error", err)
+		return nil
+	}
+	if enrollErr := uefi.EnrollKeysToEfivars(ctx, pkCert, kekCert, dbCert, uefi.NewEFITime(time.Now()), installCerts...); enrollErr != nil {
 		// This is after every foreseeable guard. Because PK is written LAST, a
 		// db/KEK-only partial state never enforces Secure Boot, so the node still
 		// boots. Surface the error loudly; the caller logs it without aborting.
@@ -1801,6 +1808,28 @@ func (i *installer) resolveSecureBootEnrollCerts() (*x509.Certificate, *x509.Cer
 		return nil, nil, ErrSecureBoot("resolve KEK certificate", err)
 	}
 	return pkCert, kekCert, nil
+}
+
+// resolveInstallerEnrollCerts returns the certificate of the installer, which
+// db holds beside the one for images that run: a machine with a disk installs
+// again from a medium. A diskless machine never does, so it gets none. Media
+// built before the installer had a key of its own carry no certificate; the
+// machine is then enrolled without it.
+func (i *installer) resolveInstallerEnrollCerts() ([]*x509.Certificate, error) {
+	switch i.bootModel {
+	case disklessroot.BootModel, disklessroot.BootModelNBD:
+		return nil, nil
+	}
+	certURI := i.config.SecureBoot.InstallDB.CertURI
+	cert, err := i.resolveEnrollCert(certURI, i.secureBootKeysDir(), SecureBootInstallCertFile)
+	if err != nil {
+		if certURI == "" && errors.Is(err, fs.ErrNotExist) {
+			i.logger.Warn("[SECUREBOOT] no certificate of the installer; this machine will refuse an installer signed with its own key")
+			return nil, nil
+		}
+		return nil, ErrSecureBoot("resolve installer certificate", err)
+	}
+	return []*x509.Certificate{cert}, nil
 }
 
 // resolveEnrollCert loads an X.509 certificate from a file:// cert-uri when one

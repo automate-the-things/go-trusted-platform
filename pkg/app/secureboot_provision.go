@@ -44,6 +44,9 @@ import (
 //	  pk:  { cn: "...", store: tpm2,     key-uri: kms://platform/secureboot/pk,  cert-uri: kms://platform/secureboot/pk-cert }
 //	  kek: { cn: "...", store: tpm2,     key-uri: kms://platform/secureboot/kek, cert-uri: kms://platform/secureboot/kek-cert }
 //	  db:  { cn: "...", store: software, key-uri: kms://platform/secureboot/db,  cert-uri: kms://platform/secureboot/db-cert }
+//	  install-db: { cn: "...", store: software, key-uri: kms://platform/secureboot/install-db, cert-uri: kms://platform/secureboot/install-db-cert }
+//
+// db signs the images that run, install-db signs the installer.
 //
 // Those URIs carry no ?ensure=true because the material is a keypair plus an
 // X.509 certificate, not a random secret — the generate-on-first-use path in
@@ -81,14 +84,24 @@ const (
 	secureBootRolePK  secureBootRole = "pk"
 	secureBootRoleKEK secureBootRole = "kek"
 	secureBootRoleDB  secureBootRole = "db"
+	// secureBootRoleInstallDB is the key of the installer. Its certificate
+	// goes into the signature database too, beside the one of the db role.
+	secureBootRoleInstallDB secureBootRole = "install-db"
 )
+
+// signsImages reports whether the key of the role signs images. The PK and
+// the KEK only sign updates of the variables of the firmware.
+func (r secureBootRole) signsImages() bool {
+	return r == secureBootRoleDB || r == secureBootRoleInstallDB
+}
 
 // secureBootDefaultCN maps a role to the Subject CN used when the config omits
 // one, so provisioning never mints a certificate with an empty Subject.
 var secureBootDefaultCN = map[secureBootRole]string{
-	secureBootRolePK:  "Trusted Platform Secure Boot PK",
-	secureBootRoleKEK: "Trusted Platform Secure Boot KEK",
-	secureBootRoleDB:  "Trusted Platform Secure Boot DB",
+	secureBootRolePK:        "Trusted Platform Secure Boot PK",
+	secureBootRoleKEK:       "Trusted Platform Secure Boot KEK",
+	secureBootRoleDB:        "Trusted Platform Secure Boot DB",
+	secureBootRoleInstallDB: "Trusted Platform Secure Boot Installer DB",
 }
 
 // secretStore is the minimal SecretsService surface the Secure Boot
@@ -151,12 +164,16 @@ type secureBootEntry struct {
 	ref  *installer.SecureBootKeyRef
 }
 
-// secureBootEntries returns the PK, KEK and DB entries in provisioning order.
+// secureBootEntries returns the PK, KEK, DB and installer entries in
+// provisioning order. A platform that builds no installer names no install-db
+// key, and that entry is then skipped like every other one without a kms://
+// key-uri.
 func secureBootEntries(cfg *installer.SecureBootConfig) []secureBootEntry {
 	return []secureBootEntry{
 		{secureBootRolePK, &cfg.PK},
 		{secureBootRoleKEK, &cfg.KEK},
 		{secureBootRoleDB, &cfg.DB},
+		{secureBootRoleInstallDB, &cfg.InstallDB},
 	}
 }
 
@@ -470,7 +487,7 @@ func selfSignSecureBootCertificate(role secureBootRole, cn string, key crypto.Pr
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
-	if role == secureBootRoleDB {
+	if role.signsImages() {
 		// The DB key is the one that actually signs PE/COFF images.
 		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}
 	}
