@@ -1,6 +1,6 @@
 # VXLAN/EVPN overlay — API
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The overlay service on every transport.
 
 ## Operations and data types
@@ -18,8 +18,8 @@ MCP, and Unix Socket (gRPC over UDS).
 The overlay service exposes a read-mostly management surface over
 platformd's overlay controller. The controller registers the local VTEP
 itself; nothing feeds it remote VTEPs, tunnels or learned MACs, so the
-VTEP list holds this node alone, the tunnel and MAC lists are empty, and
-`GetTunnelStats` and `ForgetMAC` answer not found (see
+VTEP list holds this node alone, the tunnel and MAC lists are empty,
+`GetTunnelStats` answers not found and `ForgetMAC` always fails (see
 [Overlay Controller](architecture.md#overlay-controller)). The remote
 VTEPs and MACs EVPN delivers are the gateway's, read with
 `platformctl sdn gateway overlay vteps` and `platformctl sdn gateway snapshot`.
@@ -30,7 +30,7 @@ VTEPs and MACs EVPN delivers are the gateway's, read with
 | ListVTEPs | List all known VTEPs |
 | GetVTEP | Get VTEP details by node ID |
 | ListVNIs | List all configured VNIs |
-| CreateVNI | Create a VNI with VLAN mapping; the VNI must lie in this environment's block (E·100000+1 to E·100000+99999) |
+| CreateVNI | Create a VNI with VLAN mapping; when `sdn.environment.id` is set to E, the VNI must lie in that environment's block (E·100000+1 to E·100000+99999) |
 | DeleteVNI | Delete a VNI |
 | ListTunnels | List VXLAN tunnels (optional VNI filter) |
 | GetTunnelStats | Get tunnel counters for a remote VTEP + VNI |
@@ -58,6 +58,13 @@ message VNIConfig {
   uint32 vlan = 2;
   string name = 3;
   map<string, string> labels = 4;
+}
+
+message VNI {
+  string id = 1;
+  VNIConfig config = 2;
+  google.protobuf.Timestamp created_at = 3;
+  uint32 mac_count = 4;
 }
 
 message TunnelInfo {
@@ -226,7 +233,13 @@ or one outside the environment's block (`overlay.ErrVNIOutsideEnvironment`),
 answers `Internal`, and so does `DeleteVNI` for an unknown VNI. It stores
 only `vni` and `vlan`: `name` and `labels` are dropped. `GetTunnelStats` requires
 `remote_vtep` (`InvalidArgument`) and answers `NotFound` when no tunnel
-matches; a `vni` of 0 matches the first tunnel to that VTEP.
+matches; a `vni` of 0 matches the first tunnel to that VTEP. `ForgetMAC`
+requires `mac` and a non-zero `vni` (`InvalidArgument`) and answers `Internal`
+for a MAC that is not learned. `GetOverlayStatus` still answers when the
+controller is stopped; every other method answers `Unavailable`.
+
+The list, get and status methods need the scope `sdn:read`, `CreateVNI` and
+`ForgetMAC` need `sdn:write`, and `DeleteVNI` needs `sdn:delete`.
 
 ### Example (grpcurl)
 
@@ -313,8 +326,8 @@ GET /api/v1/sdn/overlay/vteps
 ```
 
 Returns `{"vteps": [...], "count": N, "timestamp": ...}` where each VTEP
-carries `node_id`, `ip`, `healthy`, `last_seen`, `vnis`, `mac_count`,
-`bytes_sent`, `bytes_recv`.
+carries `node_id`, `ip`, `healthy`, `last_seen` and `vnis`. This stack has no
+MAC or byte counters for a VTEP.
 
 ```http
 GET /api/v1/sdn/overlay/vteps/{node_id}
@@ -378,7 +391,8 @@ DELETE /api/v1/sdn/overlay/macs/{mac}?vni=1000100
 ```
 
 Removes a learned MAC from the FDB. The MAC in the path may be
-URL-encoded; `vni` is passed as a query parameter.
+URL-encoded; `vni` is passed as a query parameter. A request without `vni`
+looks in VNI 0, so it finds no MAC.
 
 #### Error Responses
 

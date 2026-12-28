@@ -77,6 +77,10 @@ type VersionInfo struct {
 	GitCommit  string            `json:"git_commit" yaml:"git_commit"`
 	GoVersion  string            `json:"go_version" yaml:"go_version"`
 	Components map[string]string `json:"components,omitempty" yaml:"components,omitempty"`
+	// WireVersion is the number of the server's gRPC API contract. It rises by
+	// one with each breaking change and is not the release version. 0 means the
+	// server did not send one.
+	WireVersion uint32 `json:"wire_version" yaml:"wire_version"`
 }
 
 // StatusInfo contains the overall platform status.

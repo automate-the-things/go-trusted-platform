@@ -1,6 +1,6 @@
 # LUKS Key-Slot Management — Architecture
 
-> **Status: NORMATIVE** · Scope: runtime LUKS2 key-slot management on a running host · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: runtime LUKS2 key-slot management on a running host · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---

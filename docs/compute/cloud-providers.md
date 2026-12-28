@@ -1,6 +1,6 @@
 # Cloud Compute Providers
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The cloud compute providers: build tags, capabilities, attestation and configuration.
 
 The compute module manages TPM-enabled instances on local and cloud backends
@@ -163,7 +163,8 @@ the typed `ErrCapabilityNotSupported`.
 
 **Not supported on GCP:** `AttachNetwork` and `DetachNetwork` (a Compute Engine
 NIC is bound at instance creation), `ActivateInstance` (an OVS construct) and
-`VerifyVMAttestation` (the control plane cannot read a guest's PCRs).
+`VerifyVMAttestation` (the control plane cannot read a guest's PCRs). A snapshot
+of an instance with no boot disk returns the same error.
 Attestation is split as on AWS: `AttestVM` returns the endorsement key from
 `GetShieldedInstanceIdentity` with `Verified: false`, and a PCR quote needs
 software in the guest.
@@ -192,8 +193,9 @@ included. The others return the typed `ErrCapabilityNotSupported`.
 
 **Not supported on Azure:** both attester methods, because Azure has no Resource
 Manager API that returns a Trusted Launch VM's vTPM endorsement key or a quote,
-and `ActivateInstance` (an OVS construct). Attestation of a Trusted Launch VM
-needs software in the guest, which reads the vTPM (`vtpm.ResolveTPMTarget`,
+and `ActivateInstance` (an OVS construct). A snapshot of a VM with no managed OS
+disk returns the same error. Attestation of a Trusted Launch VM needs
+software in the guest, which reads the vTPM (`vtpm.ResolveTPMTarget`,
 `/dev/tpmrm0`) and submits a quote to Microsoft Azure Attestation or to a
 verifier built on `pkg/attestation/vm`.
 
@@ -201,6 +203,10 @@ verifier built on `pkg/attestation/vm`.
 > VM. The orchestrator generates an ed25519 SSH key for each launch (admin user
 > `platform`, password authentication disabled) and discards the private key, so
 > nobody can log in with it.
+
+> **Network interface.** The create request names no network interface, and the
+> `azure` configuration has no key for one. `AttachNetwork` adds an existing NIC
+> to a VM by its resource ID.
 
 ## Configuration
 

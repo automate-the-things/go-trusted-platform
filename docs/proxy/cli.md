@@ -1,6 +1,6 @@
 # Trusted Reverse Proxy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl proxy` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl proxy` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -152,13 +152,13 @@ the routes.
 | `--balancer` | string | `""` | no | Empty defaults to `round-robin`, the only registered balancer |
 | `--trust-class` | string | `""` | no | `platform` or `bmc` ([`docs/trust/`](../trust/architecture.md)). platformd stores any value; a gatewayd asked for an unknown class when it builds the backend TLS config gets `proxysvc.ErrUnknownTrustClass` (`TrustResolverAdapter.ClientTLSConfig`) |
 | `--mtls-client-cert` | bool | `false` | no | Stored with the pool. Has no effect on the connection: the proxy presents no client certificate to a backend |
-| `--max-idle-conns-per-host` | int | `0` | no | `0` ⇒ engine default 128 |
+| `--max-idle-conns-per-host` | int | `0` | no | `0` ⇒ engine default 128; must be between 0 and 2147483647 |
 | `--idle-conn-timeout` | duration | `0` | no | `0` ⇒ engine default 90s |
 
 **`--backend` weight parsing.** `parseBackend` splits on the **last** `=` and
 only treats the tail as a weight if it parses as an integer, so a URL
-containing a query string still works. A negative weight is rejected. Backend
-URLs must be `http` or `https` with a host.
+containing a query string still works. A negative weight and a weight above
+2147483647 are rejected. Backend URLs must be `http` or `https` with a host.
 
 **Weights are accepted and not used.** The round-robin balancer ignores
 `Weight` — [architecture.md](architecture.md) §3. Do not plan capacity on them.

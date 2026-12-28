@@ -1,6 +1,6 @@
 # Protected Memory
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The protected-memory mandate, the `MemoryEnclave` primitive in `pkg/memguard`, and the register of paths that do not yet meet it.
 
 **The mandate.** Every key, password, passphrase, token, share, private key
@@ -161,7 +161,7 @@ enclave is a copy and the original cannot be scrubbed:
 | Site | Plaintext holder |
 |---|---|
 | `pkg/bmc/service_user.go` | `(*Service).CreateUser` and `(*Service).SetUserPassword` take `password string` and wrap it with `NewSecretFromString` for the call |
-| `pkg/cli/commands/bmc/user.go` | `runStandaloneUserCreate` and `runStandaloneUserUpdatePassword` hold the string `promptPassword` returns, and wrap it with `NewMemoryEnclaveFromString` before the BMC call |
+| `pkg/cli/commands/bmc/user.go` | `runStandaloneUserCreate` and `runStandaloneUserUpdatePassword` hold the string `promptPassword` returns, and wrap it with `NewMemoryEnclaveFromString` before the BMC call. `runUserCreate` and `runUserUpdatePassword` send that string to the daemon and never wrap it |
 | `pkg/bmc/config.go` | `Config.Password`, decoded from YAML/JSON |
 | `pkg/bmc/credentials.go` | `credentialRecord.Password`, a string in both `MarshalCredentials` and `UnmarshalCredentials` |
 
@@ -330,6 +330,10 @@ sweep:
 | `UnsealTenantBarrierRequest.Key` in `pkg/api/rest/tenant_handlers.go` | tenant key material |
 | `AuthConfig.Token` and `.Password` in `pkg/attestation/push/types.go` | push token and password |
 | `NeighborConfig.AuthKey` in `pkg/sdn/bgp/types.go` | BGP MD5 session secret, resolved at runtime |
+| `ExistingPassphrase`, `NewPassphrase` and `OldPassphrase` of the `LUKSEnroll*Request` and `LUKSChangePassphraseRequest` types, and `LUKSEnrollRecoveryResult.RecoveryKey`, in `pkg/api/daemon/luks_service.go` | LUKS passphrases and recovery key |
+| `TPM2SealRequest.Password` and `TPM2UnsealRequest.Password` in `pkg/api/quic/tpm_handlers.go` | TPM object password |
+| `MediaSpec.Password` in `pkg/bmc/virtualmedia.go` | password of the virtual media share |
+| `Target.Password` in `pkg/bmc/attestation/dispatch.go` | BMC password |
 
 All are wire, configuration or service-layer types whose signatures ship to
 consumers, so changing one is a breaking change.
