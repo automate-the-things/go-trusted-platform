@@ -287,7 +287,8 @@ func TestReleaseAssetsCheckRefusesAnUnreproducibleBinary(t *testing.T) {
 	require.Contains(t, out, "platformd-"+v+"-linux-amd64 carries a VCS stamp")
 }
 
-// #3458: check refuses an SBOM that is not that of the asset beside it.
+// #3458: check refuses an SBOM that is not that of the asset beside it, one
+// that is empty and one that is missing.
 func TestReleaseAssetsCheckRefusesAnotherAssetsSBOM(t *testing.T) {
 	bins := buildReproBinaries(t)
 	server := reproServerArchive(t, "1.2.3-alpha", map[string][]byte{
@@ -302,6 +303,16 @@ func TestReleaseAssetsCheckRefusesAnotherAssetsSBOM(t *testing.T) {
 	out, err = reproCheck(t, "1.2.3-alpha", dir, t.TempDir())
 	require.Error(t, err)
 	require.Contains(t, out, "the SBOM of go-trusted-platform-sdk-1.2.3-alpha.tgz names")
+
+	require.NoError(t, os.WriteFile(sdk, nil, 0o600))
+	out, err = reproCheck(t, "1.2.3-alpha", dir, t.TempDir())
+	require.Error(t, err)
+	require.Contains(t, out, "go-trusted-platform-sdk-1.2.3-alpha.tgz.cdx.json is empty")
+
+	require.NoError(t, os.Remove(sdk))
+	out, err = reproCheck(t, "1.2.3-alpha", dir, t.TempDir())
+	require.Error(t, err)
+	require.Contains(t, out, "holds other files than the release names")
 }
 
 // reproStubPath is a PATH whose first directory holds an executable shell

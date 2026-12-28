@@ -15,6 +15,7 @@ package arch
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path"
@@ -220,9 +221,9 @@ func releaseScript(t *testing.T, env []string, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Logf("release-assets.sh %s: %s", args[0], stderr.String())
+		return string(out), fmt.Errorf("release-assets.sh %s: %w: %s", args[0], err, stderr.String())
 	}
-	return string(out), err
+	return string(out), nil
 }
 
 // sbomDoc is what the tests read of a CycloneDX JSON SBOM.
@@ -326,26 +327,56 @@ echo '{"bomFormat":"CycloneDX","specVersion":"1.7","components":[{"type":"librar
 		require.Contains(t, string(readFile(t, filepath.Join(dir, want[i]))), strings.Repeat(digit, 64), "the SBOM names the image's digest")
 	}
 
-	for name, images := range map[string]string{
-		"a missing image":  toolchain + "\n",
-		"an unknown image": toolchain + "\n" + it + "\n" + strings.Replace(it, "ci-it", "other", 1) + "\n",
-		"a tag":            toolchain + "\nghcr.io/o/r/ci-it:1.2.3-alpha\n",
-		"an empty list":    "",
+	for name, c := range map[string]struct{ images, want string }{
+		"a missing image":  {toolchain + "\n", "does not name each image of the release"},
+		"an unknown image": {toolchain + "\n" + it + "\n" + strings.Replace(it, "ci-it", "other", 1) + "\n", "does not name each image of the release"},
+		"a tag":            {toolchain + "\nghcr.io/o/r/ci-it:1.2.3-alpha\n", "is not an image on ghcr.io by its digest"},
+		"an empty list":    {"", "usage: release-assets.sh image-sboms"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := run(t, env, images)
-			require.Error(t, err)
+			_, _, err := run(t, env, c.images)
+			require.ErrorContains(t, err, c.want)
 		})
 	}
 	t.Run("a failed scan", func(t *testing.T) {
 		failing := append(append([]string{}, env...), "SYFT="+stub("syft-fails", "exit 1"))
 		_, _, err := run(t, failing, toolchain+"\n"+it+"\n")
-		require.Error(t, err)
+		require.ErrorContains(t, err, "syft cannot read go-trusted-platform-toolchain-image")
 	})
 	t.Run("no token", func(t *testing.T) {
 		_, _, err := run(t, append(append([]string{}, env...), "GHCR_TOKEN="), toolchain+"\n"+it+"\n")
-		require.Error(t, err)
+		require.ErrorContains(t, err, "GHCR_TOKEN is not set")
 	})
+}
+
+// #3458: push-images prints the digest each image has in the repository it was
+// pushed to, which its SBOM is read by, not that of the CI cache it came from,
+// and refuses an image the daemon records no such digest for.
+func TestReleaseAssetsPushImagesPrintsThePushedDigest(t *testing.T) {
+	bin := t.TempDir()
+	cache := "ghcr.io/o/r/cache@sha256:" + strings.Repeat("c", 64)
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(`#!/bin/sh
+case "$1 $2 $3" in
+  "login "*) cat >/dev/null ;;
+  "manifest inspect "*) exit 1 ;;
+  "image inspect --format")
+    echo '`+cache+`'
+    [ -n "$NO_DIGEST" ] || echo "${5%:*}`+digest+`"
+    echo '`+cache+`' ;;
+esac
+`), 0o700)) // #nosec G306 -- a stub the test runs
+	env := []string{
+		"PATH=" + bin + ":" + os.Getenv("PATH"), "GHCR_TOKEN=token", "GITHUB_REPOSITORY=O/R",
+		"APK_INDEX_SUM=0", "APT_REFRESH=0", "NO_DIGEST=",
+	}
+	out, err := releaseScript(t, env, "push-images", "1.2.3-alpha")
+	require.NoError(t, err)
+	require.Equal(t, "ghcr.io/o/r/toolchain"+digest+"\nghcr.io/o/r/ci-it"+digest+"\n", out)
+
+	out, err = releaseScript(t, append(env, "NO_DIGEST=1"), "push-images", "1.2.3-alpha")
+	require.ErrorContains(t, err, "records no digest for ghcr.io/o/r/toolchain:1.2.3-alpha")
+	require.Empty(t, out)
 }
 
 // #3458: the build writes the SBOMs of the assets, so it runs before the

@@ -54,9 +54,9 @@
 #   go-trusted-platform-sdk-<version>.tgz  npm pack of sdk/javascript, built,
 #                                          its version <version>
 # and, for each, one <asset>.sha256 in sha256sum format and one
-# <asset>.cdx.json, its CycloneDX JSON SBOM (SPEC row sbom, #3458). The server tarball is
-# reproducible: sorted, owner 0, mtime the commit's, gzip without a name or
-# time. The SDK is packed from the committed tree (git archive), so the
+# <asset>.cdx.json, its CycloneDX JSON SBOM (SPEC row sbom, #3458). The server
+# tarball is reproducible: sorted, owner 0, mtime the commit's, gzip without a
+# name or time. The SDK is packed from the committed tree (git archive), so the
 # checkout is never modified.
 #
 # An SBOM is read from the artifact itself by the syft the Makefile pins (make
@@ -69,7 +69,9 @@
 #   go-trusted-platform-<toolchain|ci-it>-image-<version>.cdx.json
 # and are written after the push. SYFT names another syft (the tests' stub).
 #
-# image-sboms needs GHCR_TOKEN, as push-images does. push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
+# image-sboms needs GHCR_TOKEN, as push-images does.
+#
+# push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
 # GITHUB_TOKEN, packages: write), and the daemon holding `make -s
 # toolchain-image` and `make -s it-image` (scripts/ci-image-cache.sh pull).
 # A tag ghcr.io already holds is never overwritten: published assets are
