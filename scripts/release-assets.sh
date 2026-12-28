@@ -23,6 +23,15 @@
 #   release-assets.sh push-images <version>    tags main's toolchain and
 #                                              integration images <version> on
 #                                              ghcr.io and pushes them
+#   release-assets.sh sbom <version> <name> <file> <sbom>
+#                                              writes the SBOM of <file>, the
+#                                              asset <name>, to <sbom>
+#   release-assets.sh image-names <version>    the SBOM file names of the images
+#   release-assets.sh image-sboms <version> <images> <dir>
+#                                              writes the SBOM of each image
+#                                              push-images printed into the file
+#                                              <images> to <dir> (absent or
+#                                              empty) and prints their names
 #   release-assets.sh it-keys <file>           checks the integration image
 #                                              keys main's CI recorded for
 #                                              this commit and prints them
@@ -44,12 +53,23 @@
 #                                          start.sh
 #   go-trusted-platform-sdk-<version>.tgz  npm pack of sdk/javascript, built,
 #                                          its version <version>
-# and one <asset>.sha256 in sha256sum format for each. The server tarball is
+# and, for each, one <asset>.sha256 in sha256sum format and one
+# <asset>.cdx.json, its CycloneDX JSON SBOM (SPEC row sbom, #3458). The server tarball is
 # reproducible: sorted, owner 0, mtime the commit's, gzip without a name or
 # time. The SDK is packed from the committed tree (git archive), so the
 # checkout is never modified.
 #
-# push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
+# An SBOM is read from the artifact itself by the syft the Makefile pins (make
+# install-syft): the Go modules a binary records, the binaries in the server
+# archive, the SDK's package.json, an image by the digest it was pushed with.
+# The licences come from the module cache the build filled. The program
+# scripts/releasesbom then writes the artifact's name, version and SHA-256 into
+# it and refuses one that leaves a file's dependency without a version or a
+# licence. The SBOMs of the images are
+#   go-trusted-platform-<toolchain|ci-it>-image-<version>.cdx.json
+# and are written after the push. SYFT names another syft (the tests' stub).
+#
+# image-sboms needs GHCR_TOKEN, as push-images does. push-images needs GITHUB_REPOSITORY and GHCR_TOKEN (the job's
 # GITHUB_TOKEN, packages: write), and the daemon holding `make -s
 # toolchain-image` and `make -s it-image` (scripts/ci-image-cache.sh pull).
 # A tag ghcr.io already holds is never overwritten: published assets are
@@ -85,13 +105,76 @@ names() {
   for b in "${BINARIES[@]}"; do
     for a in "${ARCHES[@]}"; do
       f="$b-$v-linux-$a"
-      printf '%s\n%s.sha256\n' "$f" "$f"
+      printf '%s\n%s.sha256\n%s.cdx.json\n' "$f" "$f" "$f"
     done
   done
   f="$(server_name "$v")-linux-amd64.tar.gz"
-  printf '%s\n%s.sha256\n' "$f" "$f"
+  printf '%s\n%s.sha256\n%s.cdx.json\n' "$f" "$f" "$f"
   f=$(sdk_asset "$v")
-  printf '%s\n%s.sha256\n' "$f" "$f"
+  printf '%s\n%s.sha256\n%s.cdx.json\n' "$f" "$f" "$f"
+}
+
+# The images push_images pushes, by the last part of their path on ghcr.io.
+IMAGES=(toolchain ci-it)
+image_sbom() { printf '%s-%s-image-%s.cdx.json' "$CORE" "$1" "$2"; }
+image_names() {
+  local i
+  for i in "${IMAGES[@]}"; do printf '%s\n' "$(image_sbom "$i" "$1")"; done
+}
+
+# The pinned syft, built on first use, or the one SYFT names.
+syft_bin() {
+  if [ -n "${SYFT:-}" ]; then
+    printf '%s\n' "$SYFT"
+    return
+  fi
+  make -s --no-print-directory install-syft >&2 || die "make install-syft failed"
+  make -s --no-print-directory print-syft || die "make print-syft failed"
+}
+
+# sbom <version> <name> <out> <syft source> <releasesbom artifact flags>...
+# writes the SBOM of one artifact, from the repository's root.
+sbom() (
+  v=$1 name=$2 out=$3 source=$4
+  shift 4
+  syft=$(syft_bin) || exit 1
+  t=$(git log -1 --format=%ct) || die "cannot read the commit's time"
+  modcache=$(go env GOMODCACHE) || die "go env GOMODCACHE failed"
+  raw=$(mktemp) || die "cannot make a file for the SBOM of $name"
+  # shellcheck disable=SC2064 # expand now: raw is set
+  trap "rm -f '$raw'" EXIT
+  args=()
+  # In a file syft reads npm lock files only; the SDK is an installed package.
+  case $name in *.tgz) args=(--override-default-catalogers javascript-package-cataloger) ;; esac
+  SYFT_CHECK_FOR_APP_UPDATE=false SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES=true \
+    SYFT_GOLANG_LOCAL_MOD_CACHE_DIR=$modcache \
+    "$syft" scan -q "$source" "${args[@]}" -o cyclonedx-json > "$raw" || die "syft cannot read $name"
+  go run ./scripts/releasesbom finish -in "$raw" -out "$out" -name "$name" -version "$v" -time "$t" "$@" \
+    || die "$name has no complete SBOM"
+)
+
+# The SBOMs of the images whose <repository>@<digest> the file $2 lists, one
+# for each of IMAGES, into $3.
+image_sboms() {
+  local v=$1 images=$2 out=$3 cfg ref leaf
+  [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (the job's GITHUB_TOKEN)"
+  [ ! -e "$out" ] || [ -z "$(ls -A "$out")" ] || die "$out is not empty"
+  mkdir -p "$out"
+  cfg=$(mktemp -d)
+  # shellcheck disable=SC2064 # expand now: cfg is local
+  trap "rm -rf '$cfg'" EXIT
+  printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null
+  while IFS= read -r ref || [ -n "$ref" ]; do
+    [[ $ref =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || die "'$ref' is not an image on ghcr.io by its digest"
+    leaf=${ref%@*}
+    leaf=${leaf##*/}
+    DOCKER_CONFIG=$cfg sbom "$v" "$CORE-$leaf-image" "$out/$(image_sbom "$leaf" "$v")" \
+      "registry:$ref" -digest "${ref#*@}" || exit 1
+  done < "$images"
+  if ! diff <(image_names "$v" | LC_ALL=C sort) <(cd "$out" && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort) >&2; then
+    die "$images does not name each image of the release"
+  fi
+  image_names "$v"
 }
 
 # The npm integrity (SRI sha512) of a file: what package-lock.json records
@@ -186,9 +269,16 @@ build() {
   got=$(integrity "$out/$(sdk_asset "$v")")
   [ "$got" = "$want" ] || die "the SDK tarball's integrity $got is not npm pack's $want"
 
-  # One sha256sum file per asset, then the set is checked against names.
+  # One sha256sum file and one SBOM per asset, then the set is checked
+  # against names.
   while IFS= read -r f; do
-    case $f in *.sha256) ;; *) (cd "$out" && sha256sum "$f" > "$f.sha256") ;; esac
+    case $f in
+      *.sha256 | *.cdx.json) ;;
+      *)
+        (cd "$out" && sha256sum "$f" > "$f.sha256")
+        sbom "$v" "$f" "$out/$f.cdx.json" "file:$out/$f" -file "$out/$f" || exit 1
+        ;;
+    esac
   done < <(names "$v")
   check "$v" "$out"
 }
@@ -320,15 +410,17 @@ check_server_archive() {
 }
 
 # The directory holds exactly the named assets, none empty, every
-# checksum matching, every Go binary built reproducibly.
+# checksum matching, every Go binary built reproducibly, every SBOM that of
+# its asset.
 check() {
   local v=$1 out=$2 b a f
+  local -a assets=()
   if ! diff <(names "$v" | LC_ALL=C sort) <(cd "$out" && find . -mindepth 1 -maxdepth 1 -printf '%P\n' | LC_ALL=C sort) >&2; then
     die "$out holds other files than the release names"
   fi
   while IFS= read -r f; do
     [ -s "$out/$f" ] || die "$f is empty"
-    case $f in *.sha256) (cd "$out" && sha256sum --quiet -c "$f") || die "$f does not match" ;; esac
+    case $f in *.sha256) (cd "$out" && sha256sum --quiet -c "$f") || die "$f does not match" ;; *.cdx.json) assets+=("${f%.cdx.json}") ;; esac
   done < <(names "$v")
   for b in "${BINARIES[@]}"; do
     for a in "${ARCHES[@]}"; do
@@ -336,11 +428,12 @@ check() {
     done
   done
   check_server_archive "$v" "$out"
+  go run ./scripts/releasesbom check -version "$v" -dir "$out" "${assets[@]}" || die "an SBOM does not describe its asset"
   names "$v"
 }
 
 push_images() {
-  local v=$1 repo fam local_tag path ref cfg
+  local v=$1 repo fam local_tag path ref cfg pushed d
   repo=${GITHUB_REPOSITORY:-}
   [ -n "$repo" ] || die "GITHUB_REPOSITORY is not set"
   [ -n "${GHCR_TOKEN:-}" ] || die "GHCR_TOKEN is not set (the job's GITHUB_TOKEN)"
@@ -359,7 +452,14 @@ push_images() {
     fi
     docker tag "$local_tag" "$ref"
     DOCKER_CONFIG=$cfg docker push -q "$ref" >/dev/null || die "the push of $ref failed"
-    docker image inspect --format '{{index .RepoDigests 0}}' "$ref"
+    # The digest of this repository: the image also carries that of the CI
+    # cache it was pulled from.
+    pushed=
+    while IFS= read -r d; do
+      case $d in "ghcr.io/$path@sha256:"*) pushed=$d ;; esac
+    done < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref")
+    [ -n "$pushed" ] || die "the daemon records no digest for $ref after its push"
+    printf '%s\n' "$pushed"
     docker image rm "$ref" >/dev/null 2>&1 || true   # untags only
   done
 }
@@ -411,7 +511,18 @@ case $cmd in
     check_fips_module "$1" "$2" "$(<"$2")"
     ;;
   integrity) integrity "${1:-}" ;;
+  sbom)
+    check_version "${1:-}"
+    { [ $# -eq 4 ] && [ -s "$3" ]; } || die "usage: release-assets.sh sbom <version> <name> <file> <sbom>"
+    sbom "$1" "$2" "$4" "file:$3" -file "$3"
+    ;;
+  image-names) check_version "${1:-}"; image_names "$1" ;;
+  image-sboms)
+    check_version "${1:-}"
+    { [ $# -eq 3 ] && [ -s "$2" ]; } || die "usage: release-assets.sh image-sboms <version> <images> <dir>"
+    image_sboms "$1" "$2" "$3"
+    ;;
   push-images) check_version "${1:-}"; push_images "$1" ;;
   it-keys) it_keys "${1:-}" ;;
-  *) die "usage: release-assets.sh names|build|check|push-images <version> [<dir>] | fips-module <standard|fips> <file> | integrity <file> | it-keys <file>" ;;
+  *) die "usage: release-assets.sh names|build|check|push-images|image-names <version> [<dir>] | sbom <version> <name> <file> <sbom> | image-sboms <version> <images> <dir> | fips-module <standard|fips> <file> | integrity <file> | it-keys <file>" ;;
 esac

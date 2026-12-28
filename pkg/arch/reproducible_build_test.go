@@ -214,12 +214,13 @@ func reproServerArchive(t *testing.T, v string, bin map[string][]byte) []byte {
 
 // reproRelease is a release directory of every named asset of version
 // 1.2.3-alpha with its checksum: each bare binary is the file bins names
-// for it, else good; the server archive is server; the SDK is text.
+// for it, else good; the server archive is server; the SDK is text. Each has
+// the smallest SBOM check accepts.
 func reproRelease(t *testing.T, good string, bins map[string]string, server []byte) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range releaseAssetNames {
-		if strings.HasSuffix(name, ".sha256") {
+		if strings.HasSuffix(name, ".sha256") || strings.HasSuffix(name, ".cdx.json") {
 			continue
 		}
 		body := []byte("not a binary\n")
@@ -239,6 +240,9 @@ func reproRelease(t *testing.T, good string, bins map[string]string, server []by
 		sum := sha256.Sum256(body)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".sha256"),
 			[]byte(hex.EncodeToString(sum[:])+"  "+name+"\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".cdx.json"), []byte(`{"bomFormat":"CycloneDX","specVersion":"1.7",`+
+			`"metadata":{"component":{"name":"`+name+`","version":"1.2.3-alpha","hashes":[{"alg":"SHA-256","content":"`+hex.EncodeToString(sum[:])+`"}]}},`+
+			`"components":[{"type":"library","name":"m","version":"v1.0.0","licenses":[{"license":{"id":"MIT"}}]}]}`), 0o600))
 	}
 	return dir
 }
@@ -281,6 +285,23 @@ func TestReleaseAssetsCheckRefusesAnUnreproducibleBinary(t *testing.T) {
 	out, err = check(reproRelease(t, b.good, map[string]string{"platformd-" + v + "-linux-amd64": b.vcs}, server))
 	require.Error(t, err, "a binary with a VCS stamp fails the check")
 	require.Contains(t, out, "platformd-"+v+"-linux-amd64 carries a VCS stamp")
+}
+
+// #3458: check refuses an SBOM that is not that of the asset beside it.
+func TestReleaseAssetsCheckRefusesAnotherAssetsSBOM(t *testing.T) {
+	bins := buildReproBinaries(t)
+	server := reproServerArchive(t, "1.2.3-alpha", map[string][]byte{
+		"platformd":   readFile(t, bins.good),
+		"platformctl": readFile(t, bins.good),
+	})
+	dir := reproRelease(t, bins.good, nil, server)
+	out, err := reproCheck(t, "1.2.3-alpha", dir, t.TempDir())
+	require.NoError(t, err, out)
+	sdk := filepath.Join(dir, "go-trusted-platform-sdk-1.2.3-alpha.tgz.cdx.json")
+	require.NoError(t, os.WriteFile(sdk, readFile(t, filepath.Join(dir, "gatewayd-1.2.3-alpha-linux-arm64.cdx.json")), 0o600))
+	out, err = reproCheck(t, "1.2.3-alpha", dir, t.TempDir())
+	require.Error(t, err)
+	require.Contains(t, out, "the SBOM of go-trusted-platform-sdk-1.2.3-alpha.tgz names")
 }
 
 // reproStubPath is a PATH whose first directory holds an executable shell
