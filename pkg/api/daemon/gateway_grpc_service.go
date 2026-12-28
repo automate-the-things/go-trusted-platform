@@ -21,16 +21,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
+	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+var _ restgateway.IPAMPoolPatcher = (*GatewayService)(nil)
 
 // GatewayInterface abstracts gateway operations for testing.
 type GatewayInterface interface {
@@ -546,54 +550,94 @@ func (s *GatewayService) UpdateIPAMPool(ctx context.Context, req *platformv1.Upd
 		return nil, err
 	}
 
-	existing, err := s.ipam.GetPool(ctx, req.GetId())
+	// Apply mutable fields; the allocator preserves CIDR and counters.
+	var badRequest error
+	updated, err := s.ipam.ModifyPool(ctx, req.GetId(), func(pool *ipam.Pool) error {
+		badRequest = applyIPAMPoolUpdate(pool, req)
+		return badRequest
+	})
+	if badRequest != nil {
+		return nil, badRequest
+	}
 	if err != nil {
 		return nil, ipamErrToGRPC(err)
-	}
-
-	// Apply mutable fields; preserve CIDR and counter fields.
-	updated := existing.Clone()
-	if req.GetName() != "" {
-		updated.Name = req.GetName()
-	}
-	if req.GetGateway() != "" {
-		gw, parseErr := netip.ParseAddr(req.GetGateway())
-		if parseErr != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "invalid gateway: %v", parseErr)
-		}
-		updated.Gateway = gw
-	}
-	updated.Zone = req.GetZone()
-	updated.Description = req.GetDescription()
-	if req.GetUpdateWindow() {
-		reserved, rangeStart, rangeEnd, parseErr := ipam.ParseWindow(req.GetReserved(), req.GetRangeStart(), req.GetRangeEnd())
-		if parseErr != nil {
-			return nil, status.Error(codes.InvalidArgument, parseErr.Error())
-		}
-		updated.Reserved = reserved
-		updated.RangeStart = rangeStart
-		updated.RangeEnd = rangeEnd
-	}
-	if req.GetDefaultLeaseDurationNanos() >= 0 {
-		updated.DefaultLeaseDuration = time.Duration(req.GetDefaultLeaseDurationNanos())
-	}
-	if req.GetInactivityTimeoutNanos() >= 0 {
-		updated.InactivityTimeout = time.Duration(req.GetInactivityTimeoutNanos())
-	}
-
-	if err := s.ipam.UpdatePool(ctx, updated); err != nil {
-		return nil, ipamErrToGRPC(err)
-	}
-
-	refreshed, err := s.ipam.GetPool(ctx, req.GetId())
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "pool updated but could not be retrieved: %v", err)
 	}
 
 	return &platformv1.UpdateIPAMPoolResponse{
 		Status: &platformv1.Status{Success: true, Message: "pool updated successfully"},
-		Pool:   ipamPoolToProto(refreshed),
+		Pool:   ipamPoolToProto(updated),
 	}, nil
+}
+
+// applyIPAMPoolUpdate applies a gRPC update to pool: an empty name or gateway
+// and a negative duration keep the pool's value, and zone and description are
+// always replaced. An error is an INVALID_ARGUMENT status.
+func applyIPAMPoolUpdate(pool *ipam.Pool, req *platformv1.UpdateIPAMPoolRequest) error {
+	if req.GetName() != "" {
+		pool.Name = req.GetName()
+	}
+	if req.GetGateway() != "" {
+		gw, err := netip.ParseAddr(req.GetGateway())
+		if err != nil {
+			return status.Errorf(codes.InvalidArgument, "invalid gateway: %v", err)
+		}
+		pool.Gateway = gw
+	}
+	pool.Zone = req.GetZone()
+	pool.Description = req.GetDescription()
+	if req.GetUpdateWindow() {
+		reserved, rangeStart, rangeEnd, err := ipam.ParseWindow(req.GetReserved(), req.GetRangeStart(), req.GetRangeEnd())
+		if err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
+		}
+		pool.Reserved = reserved
+		pool.RangeStart = rangeStart
+		pool.RangeEnd = rangeEnd
+	}
+	if req.GetDefaultLeaseDurationNanos() >= 0 {
+		pool.DefaultLeaseDuration = time.Duration(req.GetDefaultLeaseDurationNanos())
+	}
+	if req.GetInactivityTimeoutNanos() >= 0 {
+		pool.InactivityTimeout = time.Duration(req.GetInactivityTimeoutNanos())
+	}
+	return nil
+}
+
+// PatchIPAMPool applies the fields patch carries to a pool in one atomic
+// step and returns the stored pool. The patch's ID and CIDR are ignored.
+func (s *GatewayService) PatchIPAMPool(ctx context.Context, id string, patch *restgateway.IPAMPoolRequest) (*platformv1.IPAMPool, error) {
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "id is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.requireIPAM(); err != nil {
+		return nil, err
+	}
+
+	updated, err := s.ipam.ModifyPool(ctx, id, func(pool *ipam.Pool) error {
+		return applyRESTPoolUpdate(pool, &rest.UpdateIPAMPoolRequest{
+			Name:                   patch.Name,
+			Gateway:                patch.Gateway,
+			Zone:                   patch.Zone,
+			Description:            patch.Description,
+			DefaultLeaseDurationNs: patch.DefaultLeaseDurationNs,
+			InactivityTimeoutNs:    patch.InactivityTimeoutNs,
+			Reserved:               patch.Reserved,
+			RangeStart:             patch.RangeStart,
+			RangeEnd:               patch.RangeEnd,
+		})
+	})
+	var badGateway *WrappedError
+	if errors.As(err, &badGateway) {
+		return nil, status.Error(codes.InvalidArgument, badGateway.Error())
+	}
+	if err != nil {
+		return nil, ipamErrToGRPC(err)
+	}
+	return ipamPoolToProto(updated), nil
 }
 
 // DeleteIPAMPool deletes a pool by ID.
