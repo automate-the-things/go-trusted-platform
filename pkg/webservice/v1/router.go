@@ -168,7 +168,7 @@ func (v1Router *Router) RegisterEdgeRoutes(root *mux.Router, baseURI string) boo
 }
 
 // RegisterProvisioningRoutes mounts on root the one route a provisioning
-// listener carries: GET {baseURI}/devices/config, the boot-time config fetch
+// listener carries: GET {baseURI}/platform/devices/config, the boot-time config fetch
 // (#177). The route is unauthenticated by design — its caller is a machine
 // still booting with no credential — so it is served only from a listener
 // bound inside the isolated provisioning zone, and no other surface mounts
@@ -622,9 +622,9 @@ func (v1Router *Router) deviceRoutes() {
 	deviceRouter.RegisterMachineFacingRoutes(v1Router.router)
 	deviceRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 
-	// Register bootstrap seeder routes at /devices/templates.
+	// Register bootstrap seeder routes at /platform/devices/templates.
 	// These use a simplified request format consumed by the bootstrap seeder.
-	// Its GET /devices/config is not mounted here: only the provisioning
+	// Its GET /platform/devices/config is not mounted here: only the provisioning
 	// surface carries it (RegisterProvisioningRoutes, #177).
 	if templateService != nil && profileService != nil {
 		seederRouter := restdevice.NewDeviceRouter(

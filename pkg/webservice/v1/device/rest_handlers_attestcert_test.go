@@ -75,19 +75,19 @@ func TestCRUDHandler_AttestCert_SurvivesUpdateWithoutIt(t *testing.T) {
 		"id": 4040, "serial": "SN-4040", "model": "X10SDV", "attest_pub": "pub", "attest_cert": testAttestCertPEM,
 	})
 	require.NoError(t, err)
-	created := liveRESTDeviceCall(t, handler.CreateDevice, http.MethodPost, "/devices", "", string(body), http.StatusCreated)
+	created := liveRESTDeviceCall(t, handler.CreateDevice, http.MethodPost, "/platform/devices", "", string(body), http.StatusCreated)
 	assert.Equal(t, testAttestCertPEM, created.AttestCert)
 
-	got := liveRESTDeviceCall(t, handler.GetDevice, http.MethodGet, "/devices/4040", "4040", "", http.StatusOK)
+	got := liveRESTDeviceCall(t, handler.GetDevice, http.MethodGet, "/platform/devices/4040", "4040", "", http.StatusOK)
 	assert.Equal(t, testAttestCertPEM, got.AttestCert)
 
 	// The dashboard edit: identity fields only, no certificate.
-	updated := liveRESTDeviceCall(t, handler.UpdateDevice, http.MethodPut, "/devices/4040", "4040",
+	updated := liveRESTDeviceCall(t, handler.UpdateDevice, http.MethodPut, "/platform/devices/4040", "4040",
 		`{"serial": "SN-4040", "model": "X10SDV-TP8F"}`, http.StatusOK)
 	assert.Equal(t, "X10SDV-TP8F", updated.Model)
 	assert.Equal(t, testAttestCertPEM, updated.AttestCert, "the update response reports the preserved certificate")
 
-	again := liveRESTDeviceCall(t, handler.GetDevice, http.MethodGet, "/devices/4040", "4040", "", http.StatusOK)
+	again := liveRESTDeviceCall(t, handler.GetDevice, http.MethodGet, "/platform/devices/4040", "4040", "", http.StatusOK)
 	assert.Equal(t, testAttestCertPEM, again.AttestCert, "a PUT that omits attest_cert must not erase the trust anchor")
 	assert.Equal(t, "pub", again.AttestPub)
 }

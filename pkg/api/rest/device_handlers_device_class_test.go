@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
-const deviceClassProfilesPath = "/api/v1/devices/profiles"
+const deviceClassProfilesPath = "/api/v1/platform/devices/profiles"
 
 // setupDeviceClassHandler serves the profile routes over a real
 // ProfileService, so a class is validated and stored as it is in production.
