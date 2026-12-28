@@ -122,6 +122,9 @@ type Seeder struct {
 	client           *http.Client
 	caPool           *x509.CertPool
 	configDir        string
+	// nbdOverlay is the overlay of the diskless-nbd nodes, loaded when the
+	// first of them is seeded.
+	nbdOverlay *nbdOverlay
 	// profileIDs maps hostname → profile ID, populated by createProfiles.
 	profileIDs map[string]uint64
 }
@@ -498,12 +501,39 @@ func (s *Seeder) buildMergedConfig(node *DiscoveredNode) (json.RawMessage, error
 		return nil, ErrTemplateMergeFailed{Hostname: node.Hostname, Role: node.Role, Cause: err}
 	}
 
+	// The overlay object names one node and holds its private key: it comes
+	// from the bootstrap's own state, never from a template or an override.
+	delete(templateMap, nbdOverlayConfigKey)
+	if node.EffectiveBootModel() == BootModelDisklessNBD {
+		object, err := s.nbdOverlayObject(node.Hostname)
+		if err != nil {
+			return nil, err
+		}
+		templateMap[nbdOverlayConfigKey] = object
+	}
+
 	jsonBytes, err := json.Marshal(templateMap)
 	if err != nil {
 		return nil, ErrTemplateMergeFailed{Hostname: node.Hostname, Role: node.Role, Cause: err}
 	}
 
 	return json.RawMessage(jsonBytes), nil
+}
+
+// nbdOverlayObject returns the overlay object of a diskless-nbd node's
+// profile. The overlay is loaded once for all nodes of the run.
+func (s *Seeder) nbdOverlayObject(hostname string) (map[string]interface{}, error) {
+	if s.nbdOverlay == nil {
+		overlay, err := loadNBDOverlay(s.config)
+		if err != nil {
+			return nil, err
+		}
+		if overlay == nil {
+			return nil, ErrNBDOverlayUnknownNode{Hostname: hostname}
+		}
+		s.nbdOverlay = overlay
+	}
+	return s.nbdOverlay.deviceConfig(hostname)
 }
 
 // deepMergeSeeder recursively merges src into dst. Values in src take
