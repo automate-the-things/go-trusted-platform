@@ -23,6 +23,7 @@
 | `install_log_poller.go` | `InstallLogPoller`, `InstallLogResult` |
 | `iso_stager.go` | `ISOStager` implementations and freshness metadata |
 | `seeder.go` | `Seeder`, template upload, profile creation |
+| `nbd_overlay.go` | `DeployerNBDConfig`; the overlay key, address and `diskless_nbd` profile object of each `diskless-nbd` node, and its manifest peer |
 | `config_inheritance.go` | `ApplyNetworkIdentity`, `ApplyNodeIdentity`, `DeviceIdentity` |
 | `container/` | `Manifest`, `ManifestEntry`, `BuildManifest`, `LoadManifest`, the container-side `Server` |
 | `nbd/` | The NBD-over-TLS export server for `diskless-nbd` roots (§2) |
@@ -886,6 +887,9 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrDuplicateNodeAddress{Address, Hostname, Where, OtherHostname, OtherWhere}` | Two nodes' merged configs assign the same address |
 | `ErrDuplicateIDevIDSerial{Model, Serial, Hostname, OtherHostname}` | Two nodes that keep their config's serial (not `diskless`) carry the same `tpm.idevid` model and serial |
 | `ErrEKCertConflict{Hostname}`, `ErrInvalidEKCert{Hostname, Cause}` | A node sets both `ek_cert` and `ek_cert_file`; its EK certificate cannot be read or parsed |
+| `ErrNBDOverlayState{Hostname, Cause}`, `ErrNBDOverlayKey` | A `diskless-nbd` node's `nbd-overlay.json` cannot be made, read or stored; a damaged file is refused, never replaced, because the running node holds the old key |
+| `ErrNBDOverlayNetworkFull{Network, Nodes}` | `deployer.nbd.overlay_network` has too few addresses for the boot server and the `diskless-nbd` nodes |
+| `ErrNBDOverlayUnknownNode{Hostname}` | A `diskless-nbd` node is not in `bootstrap.yaml`'s `nodes` |
 | `ErrDisklessImageTarget{Hostname, BootModel}` | A diskless node's merged config keeps `install-target: image` |
 | `ErrInvalidControlPlaneCount{Count}` | Count is 0, 2, or even |
 | `ErrInvalidBootMethod{Hostname, Value}` | `boot_method` is neither `pxe` nor `virtual-media` |
@@ -1094,6 +1098,8 @@ rather than silently ignored.
 | `platform.control_plane_port` | int | `8443` (`DefaultControlPlanePort`) | TLS port of the control plane's webservice — the `webservices[].tls-port` its role template declares. The orchestrator dials it to capture the CA bundle and SPKI pin and to seed templates, selects the control plane's TLS name from the webservice entry on it, and tries it first in the post-install and `bootstrap status` health probes (then `9443`, `443`). Addresses are joined with `net.JoinHostPort`, so IPv6 literals work. Outside 1-65535 is `ErrInvalidPort` at config load; omit or `0` for the default |
 | `templates` | map role→path | — | Missing role means the node is skipped at profile creation with a warning |
 | `iso_path` | string | — | Required when any installing node uses `virtual-media` |
+| `deployer.nbd.overlay_network` | string | none | The overlay network of the `diskless-nbd` nodes, in CIDR form; the boot server has its first address. Required, with `deployer.bootstrap_server_ip` as an IP address, when a node boots `diskless-nbd` |
+| `deployer.nbd.overlay_key` | secret | none | `file://` reference to the boot server's WireGuard private key, 32 bytes in base64 as `wg genkey` prints it. A relative path is resolved against `bootstrap.yaml`'s directory. Required when a node boots `diskless-nbd` |
 | `backups_dir` | string | `backups` beside `bootstrap.yaml` | A relative path is resolved against `bootstrap.yaml`'s directory and `~` is expanded, both at load |
 | `nodes[].hostname` | string | **required** | |
 | `nodes[].role` | string | **required** | |

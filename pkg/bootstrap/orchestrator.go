@@ -596,6 +596,9 @@ func (o *Orchestrator) deployContainer(ctx context.Context) error {
 		slog.String("host", o.config.Deployer.Host))
 
 	nodeInfos := toDiscoveredNodeInfos(o.discovered)
+	if err := addNBDPeers(o.config, nodeInfos); err != nil {
+		return ErrContainerDeployFailed{Host: o.config.Deployer.Host, Cause: err}
+	}
 	manifest := container.BuildManifest(nodeInfos)
 	if err := o.deployer.Deploy(ctx, manifest); err != nil {
 		return ErrContainerDeployFailed{

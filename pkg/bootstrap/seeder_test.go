@@ -14,6 +14,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -21,9 +22,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 )
 
 // --- NewSeeder tests ---
@@ -151,6 +155,136 @@ func TestSeeder_Seed(t *testing.T) {
 	}
 	if profileCalls != 1 {
 		t.Errorf("expected 1 profile create, got %d", profileCalls)
+	}
+}
+
+// seedProfileConfigs seeds cfg's nodes and returns the config each profile
+// was created with, by hostname.
+func seedProfileConfigs(t *testing.T, cfg *BootstrapConfig) map[string]json.RawMessage {
+	t.Helper()
+	configs := make(map[string]json.RawMessage)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/devices/templates" {
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(templateResponse{ID: "tmpl-001"})
+			return
+		}
+		var body createProfileRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode the create-profile request: %v", err)
+		}
+		configs[body.Overrides.Name] = body.Overrides.Config
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"id": "1"}})
+	}))
+	defer server.Close()
+
+	discovered := make([]DiscoveredNode, len(cfg.Nodes))
+	for i := range cfg.Nodes {
+		discovered[i] = DiscoveredNode{NodeConfig: cfg.Nodes[i]}
+	}
+	s := NewSeeder(SeederParams{
+		ControlPlaneAddr: server.Listener.Addr().String(),
+		Config:           cfg,
+		Discovered:       discovered,
+		Logger:           orchTestLogger(),
+		CPCAPool:         x509.NewCertPool(),
+	})
+	s.client = server.Client()
+	if err := s.Seed(context.Background()); err != nil {
+		t.Fatalf("seed failed: %v", err)
+	}
+	return configs
+}
+
+// nbdSeederTestConfig is n diskless-nbd nodes and one disk node, on a worker
+// template that carries an overlay object of its own.
+func nbdSeederTestConfig(t *testing.T, n int) *BootstrapConfig {
+	t.Helper()
+	cfg := nbdOverlayTestConfig(t, n)
+	cfg.Nodes = append(cfg.Nodes, NodeConfig{Hostname: "disk", Role: RoleWorker})
+	template := filepath.Join(t.TempDir(), "worker.yaml")
+	content := "name: worker\ndiskless_nbd:\n  export: from-the-template\n"
+	if err := os.WriteFile(template, []byte(content), 0600); err != nil {
+		t.Fatalf("write the template: %v", err)
+	}
+	cfg.Templates = map[string]string{RoleWorker: template}
+	return cfg
+}
+
+// TestSeeder_DisklessNBDProfileHoldsTheOverlayObject reads the profile of a
+// diskless-nbd node as its initrd does. A disk node's profile has no overlay.
+func TestSeeder_DisklessNBDProfileHoldsTheOverlayObject(t *testing.T) {
+	cfg := nbdSeederTestConfig(t, 2)
+	configs := seedProfileConfigs(t, cfg)
+	overlay, err := loadNBDOverlay(cfg)
+	if err != nil {
+		t.Fatalf("loadNBDOverlay: %v", err)
+	}
+
+	for _, hostname := range []string{"nbd-0", "nbd-1"} {
+		got, err := initrd.ParseNBDOverlayDeviceConfig(configs[hostname])
+		if err != nil {
+			t.Fatalf("the initrd refuses the profile of %s: %v", hostname, err)
+		}
+		if got.Export != hostname {
+			t.Errorf("export of %s = %q", hostname, got.Export)
+		}
+		if want := netip.AddrPortFrom(overlay.hub, 10809); got.NBDServer != want {
+			t.Errorf("NBD server of %s = %s, want %s", hostname, got.NBDServer, want)
+		}
+		tunnel := got.Tunnel
+		if want := netip.PrefixFrom(overlay.nodes[hostname].address, 32); tunnel.Address != want {
+			t.Errorf("address of %s = %s, want %s", hostname, tunnel.Address, want)
+		}
+		if !bytes.Equal(tunnel.PrivateKey, overlay.nodes[hostname].key.Bytes()) {
+			t.Errorf("the profile of %s holds another key than the bootstrap keeps", hostname)
+		}
+		if !bytes.Equal(tunnel.PeerPublicKey, overlay.hubKey.Bytes()) {
+			t.Errorf("the peer of %s is not the boot server", hostname)
+		}
+		if want := netip.MustParseAddrPort("192.0.2.1:51820"); tunnel.PeerEndpoint != want {
+			t.Errorf("peer endpoint of %s = %s, want %s", hostname, tunnel.PeerEndpoint, want)
+		}
+		if len(tunnel.Routes) != 1 || tunnel.Routes[0] != overlay.network {
+			t.Errorf("routes of %s = %v, want %s", hostname, tunnel.Routes, overlay.network)
+		}
+	}
+
+	var disk map[string]any
+	if err := json.Unmarshal(configs["disk"], &disk); err != nil {
+		t.Fatalf("decode the disk node's profile: %v", err)
+	}
+	if _, ok := disk["diskless_nbd"]; ok {
+		t.Error("the profile of a disk node holds an overlay object")
+	}
+}
+
+// TestSeeder_OverlayKeyIsKeptOnASecondRun gives a node the same overlay object
+// on every run, so a running node keeps its root volume.
+func TestSeeder_OverlayKeyIsKeptOnASecondRun(t *testing.T) {
+	cfg := nbdSeederTestConfig(t, 2)
+	first := seedProfileConfigs(t, cfg)
+	second := seedProfileConfigs(t, cfg)
+	for _, hostname := range []string{"nbd-0", "nbd-1"} {
+		before, err := initrd.ParseNBDOverlayDeviceConfig(first[hostname])
+		if err != nil {
+			t.Fatalf("first run, %s: %v", hostname, err)
+		}
+		after, err := initrd.ParseNBDOverlayDeviceConfig(second[hostname])
+		if err != nil {
+			t.Fatalf("second run, %s: %v", hostname, err)
+		}
+		if !bytes.Equal(before.Tunnel.PrivateKey, after.Tunnel.PrivateKey) {
+			t.Errorf("the second run changed the key of %s", hostname)
+		}
+		if before.Tunnel.Address != after.Tunnel.Address {
+			t.Errorf("the second run moved %s from %s to %s", hostname, before.Tunnel.Address, after.Tunnel.Address)
+		}
+	}
+	if bytes.Equal(first["nbd-0"], first["nbd-1"]) {
+		t.Error("two nodes have one overlay object")
 	}
 }
 
