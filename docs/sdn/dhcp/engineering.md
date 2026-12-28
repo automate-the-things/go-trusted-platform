@@ -1,6 +1,6 @@
 # DHCP — Engineering
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The Go service interface and the plugins of the DHCP server.
 
 ## Go service interface
@@ -204,13 +204,21 @@ func (p *IPAMPlugin) handleRequest(ctx context.Context, req, resp *dhcpv4.DHCPv4
 func (p *IPAMPlugin) getRequestedIP(req *dhcpv4.DHCPv4) netip.Addr {
     // Check option 50 (Requested IP Address)
     if requestedIPOpt := req.Options.Get(dhcpv4.OptionRequestedIPAddress); requestedIPOpt != nil {
-        if ip, ok := netip.AddrFromSlice(requestedIPOpt); ok {
-            return ip
+        if len(requestedIPOpt) >= 4 {
+            ip, ok := netip.AddrFromSlice(requestedIPOpt)
+            if ok && ip.IsValid() {
+                return ip
+            }
         }
     }
     // Fall back to ciaddr
     if req.ClientIPAddr != nil && !req.ClientIPAddr.IsUnspecified() {
-        if ip, ok := netip.AddrFromSlice(req.ClientIPAddr.To4()); ok {
+        ip, ok := netip.AddrFromSlice(req.ClientIPAddr.To4())
+        if ok && ip.IsValid() {
+            return ip
+        }
+        ip, ok = netip.AddrFromSlice(req.ClientIPAddr.To16())
+        if ok && ip.IsValid() {
             return ip
         }
     }
@@ -461,18 +469,15 @@ func (p *PXEPlugin) isPXEClient(req *dhcpv4.DHCPv4) bool {
     vendorClass := req.Options.Get(dhcpv4.OptionClassIdentifier)
     if vendorClass != nil {
         vcString := string(vendorClass)
-        if strings.HasPrefix(vcString, "PXEClient") {
+        if len(vcString) >= len(PXEVendorClassPXEClient) &&
+            vcString[:len(PXEVendorClassPXEClient)] == PXEVendorClassPXEClient {
             return true
         }
     }
 
     // Check for client system architecture (option 93)
     archOpt := req.Options.Get(dhcpv4.OptionClientSystemArchitectureType)
-    if archOpt != nil && len(archOpt) >= 2 {
-        return true
-    }
-
-    return false
+    return len(archOpt) >= 2
 }
 ```
 
@@ -482,7 +487,7 @@ func (p *PXEPlugin) isPXEClient(req *dhcpv4.DHCPv4) bool {
 func (p *PXEPlugin) getClientArchitecture(req *dhcpv4.DHCPv4) uint16 {
     // Option 93: Client System Architecture Type (2 bytes, big-endian)
     archOpt := req.Options.Get(dhcpv4.OptionClientSystemArchitectureType)
-    if archOpt != nil && len(archOpt) >= 2 {
+    if len(archOpt) >= 2 {
         return binary.BigEndian.Uint16(archOpt[:2])
     }
 
@@ -524,6 +529,9 @@ The plugin adds the following options to DHCP responses:
 ```go
 func (p *PXEPlugin) Handler4() handler.Handler4 {
     return func(req, resp *dhcpv4.DHCPv4) (*dhcpv4.DHCPv4, bool) {
+        if p.closed.Load() {
+            return resp, false  // Closed: leave the response unchanged
+        }
         if !p.isPXEClient(req) {
             return resp, false  // Continue chain
         }
@@ -628,8 +636,7 @@ if err != nil {
 // Get handler for use with CoreDHCP
 handler := pxe.Handler4()
 
-// Check if closed
-// Plugin operations will be no-ops after Close()
+// After Close() the handler returns every response unchanged
 
 // Close plugin
 err = pxe.Close()

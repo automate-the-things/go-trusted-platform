@@ -420,4 +420,7 @@ message ServiceRefusal {
   // count and max are PERF_INVALID_FLOW_COUNT's fields.
   int32 count = 7;
   int32 max = 8;
+  // not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
+  // have the service at all, as opposed to a service that is not running.
+  bool not_configured = 9;
 }

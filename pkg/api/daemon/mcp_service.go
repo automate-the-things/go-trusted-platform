@@ -2048,6 +2048,7 @@ func (p *MCPServiceProvider) KMSCreateKey(ctx context.Context, req *mcp.KMSCreat
 		KeyAttributes:      keyAttrs,
 		Exportable:         req.Exportable,
 		DeletionProtection: req.DeletionProtection,
+		Tags:               req.Tags,
 		Owner:              req.Owner,
 	}
 
