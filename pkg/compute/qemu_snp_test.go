@@ -160,7 +160,7 @@ func TestQEMUSNP_RefusesMigrateSnapshotSuspend(t *testing.T) {
 	insertVMInstance(t, orch, "snp-vm", true, cfg)
 	ctx := context.Background()
 
-	_, err := orch.MigrateVM(ctx, "snp-vm", "10.0.0.2:49152", MigrateOptions{})
+	_, err := orch.MigrateVM(ctx, "snp-vm", "dest.example:10443", MigrateOptions{})
 	assert.ErrorIs(t, err, ErrSNPGuestUnsupported, "migrate")
 	assert.False(t, coordinator.prepared, "no destination is prepared for an SNP guest")
 	_, err = orch.CreateSnapshot(ctx, "snp-vm", "s1")
