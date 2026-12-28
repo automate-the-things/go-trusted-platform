@@ -273,7 +273,7 @@ func TestPredictSNPLaunch_MalformedFirmwareRefused(t *testing.T) {
 		"entry leaves a remainder":       put16(footer, 22+22+26+18+5),
 		"no reset entry":                 func(b []byte) []byte { b[reset+6] ^= 1; return b },
 		"same entry twice":               func(b []byte) []byte { copy(b[metaRef+4:], b[reset+4:reset+22]); return b },
-		"short hash table entry":         func(b []byte) []byte { copy(b[metaRef+6:], b[hashRef+10:hashRef+26]); return b },
+		"short hash table entry":         func(b []byte) []byte { copy(b[metaRef+6:], b[hashRef+10:hashRef+26]); b[hashRef+10] ^= 1; return b },
 		"metadata before the file":       put32(metaRef, testFirmwareSize+1),
 		"metadata offset wraps":          put32(metaRef, 0xffffffff),
 		"metadata header past the end":   put32(metaRef, 15),
