@@ -14,6 +14,7 @@
 package provisioning
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,6 +23,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -573,6 +576,60 @@ func TestDefaultClientConfig(t *testing.T) {
 	assert.Nil(t, config.Certificate)
 	assert.Nil(t, config.PrivateKey)
 	assert.Nil(t, config.CACertPool)
+}
+
+// TestClient_FetchConfiguration proves the client asks with its certificate
+// alone, returns the delivered document, and types every other answer.
+func TestClient_FetchConfiguration(t *testing.T) {
+	const delivered = `{"serialNumber":"CFG-1","config":{"hostname":"only-for-cfg-1"}}`
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"delivered", http.StatusOK, delivered, nil},
+		{"none bound", http.StatusNotFound, `{}`, ErrConfigurationNotBound},
+		{"refused", http.StatusForbidden, `{"error":"body-not-for-the-log"}`, ErrServerError},
+		{"not JSON", http.StatusOK, `body-not-for-the-log`, ErrInvalidResponse},
+		{"null configuration", http.StatusOK, `{"serialNumber":"CFG-1","config":null}`, ErrInvalidResponse},
+		{"no configuration", http.StatusOK, `{"serialNumber":"CFG-1"}`, ErrInvalidResponse},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, key := generateTestCertificate(t, "cfg-device")
+			server, caPool := startTLSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/api/v1/device/configuration", r.URL.Path)
+				assert.Empty(t, r.URL.RawQuery)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Empty(t, body)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			var log bytes.Buffer
+			client, err := NewClient(&ClientConfig{
+				ServerURL:   server.URL,
+				Certificate: cert,
+				PrivateKey:  key,
+				CACertPool:  caPool,
+			}, logging.NewLogger(slog.LevelDebug, &log))
+			require.NoError(t, err)
+
+			got, err := client.FetchConfiguration(context.Background())
+			assert.NotContains(t, log.String(), "only-for-cfg-1")
+			assert.NotContains(t, log.String(), "body-not-for-the-log")
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				assert.NotContains(t, err.Error(), "body-not-for-the-log")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "CFG-1", got.SerialNumber)
+			assert.JSONEq(t, `{"hostname":"only-for-cfg-1"}`, string(got.Config))
+		})
+	}
 }
 
 func TestHeartbeat_Success(t *testing.T) {
