@@ -561,6 +561,29 @@ func TestFormatTenant(t *testing.T) {
 	assert.Equal(t, int64(4), out["compute_quota"].(map[string]interface{})["max_vms"])
 }
 
+func TestFormatTenant_ShowsIsolationClass(t *testing.T) {
+	tests := []struct {
+		name  string
+		class platformv1.TenantIsolationClass
+		want  string
+	}{
+		{"shared-network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, "shared-network"},
+		{"dedicated-cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, "dedicated-cluster"},
+		{"no class", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, ""},
+		{"unknown value", platformv1.TenantIsolationClass(99), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := formatTenant(&platformv1.Tenant{Id: "t1", IsolationClass: tt.class})
+			if tt.want == "" {
+				assert.NotContains(t, out, "isolation_class")
+				return
+			}
+			assert.Equal(t, tt.want, out["isolation_class"])
+		})
+	}
+}
+
 func TestTenantStateName(t *testing.T) {
 	assert.Equal(t, "active", tenantStateName(platformv1.TenantState_TENANT_STATE_ACTIVE))
 	assert.Equal(t, "TENANT_STATE_UNSPECIFIED", tenantStateName(platformv1.TenantState_TENANT_STATE_UNSPECIFIED))

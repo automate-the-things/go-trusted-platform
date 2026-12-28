@@ -119,19 +119,13 @@ What each RPC does with the servicer:
 
 | Capability | Embedded (Go) | Unix | REST | gRPC | QUIC | MCP |
 |---|---|---|---|---|---|---|
-| **Add a node** (leader only) | `MembershipManager.AddNode(ctx, nodeID, address)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Remove a node** (leader only) | `MembershipManager.RemoveNode(ctx, nodeID)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Start / stop the coordinator** | `Coordinator.Start`, `Stop`, `IsRunning` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Is this node the leader?** | `Coordinator.IsLeader()` | compare `leader_id` with `local_node.id` in `GetStatus` | the same | the same | the same | the same |
-| **Get the leader** | `Coordinator.GetLeader(ctx)` | `leader_id` in `GetStatus` | the same | the same | the same | the same |
-| **Wait for a leader** | `Coordinator.WaitForLeader(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Explicit health check / quorum verdict** | `Coordinator.HealthCheck(ctx)`, `IsHealthy()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| **Local node info / Raft term** | `MembershipManager.LocalNode()`, `GetTerm()` | `local_node` and `cluster.term` in `GetStatus` | the same | the same | the same | the same |
-| **Invalidate the node cache** | `MembershipManager.InvalidateCache()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **Is this node the leader?** | `ClusterServicer.IsLeader()` | compare `leader_id` with `local_node.id` in `GetStatus` | the same | the same | the same | the same |
+| **Get the leader** | `ClusterStatusInfo.LeaderID` | `leader_id` in `GetStatus` | the same | the same | the same | the same |
+| **Quorum verdict** | `ClusterStatusInfo.HasQuorum` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| **Local node ID / Raft term** | `ClusterServicer.NodeID()`, `ClusterStatusInfo.Term` | `local_node` and `cluster.term` in `GetStatus` | the same | the same | the same | the same |
 
 `GetStatus` carries the healthy count as `cluster.healthy_nodes`. It does not
-carry `HasQuorum`, and no operation returns the quorum verdict
-(`ErrQuorumLost{Required, Available}`).
+carry `HasQuorum`, and no operation returns the quorum verdict.
 
 The servicer `platformd serve` and embedded hosts use does not supply the
 term, so `cluster.term` is 0 there.
@@ -243,7 +237,7 @@ A node's `address` is the host and `port` the port of its `host:port` address
 gives one; `id` and `last_election` are not populated. A status error message is carried as
 `metadata["error_message"]`.
 
-| Coordinator state | `ClusterState` |
+| Servicer state | `ClusterState` |
 |---|---|
 | `bootstrapping`, `joining` | `INITIALIZING` |
 | `running` | `HEALTHY` |
@@ -319,12 +313,6 @@ goes through `mapError`:
 | `ErrClusterOperationFailed` | `Internal` |
 | anything else | `Internal` |
 
-**The domain error set in `pkg/cluster/errors.go` is not mapped by anything.**
-`ErrQuorumLost`, `ErrNodeNotLeader`, `ErrNoLeader`, `ErrAlreadyJoined`,
-`ErrNotJoined`, `ErrBootstrapFailed`, `ErrJoinFailed`, `ErrLeaveFailed` and the
-rest have no transport projection of their own: such an error reaches gRPC as
-`Internal` and REST as 500.
-
 ### MCP
 
 A tool returns the gRPC status its RPC gives, from the table above. The
@@ -339,12 +327,8 @@ A refusal comes back as the QUIC status its gRPC code maps to
 `InvalidArgument` → `StatusInvalidArgument`, `NotFound` → `StatusNotFound`,
 `AlreadyExists` → `StatusAlreadyExists`, `PermissionDenied` →
 `StatusPermissionDenied`, `Unavailable` → `StatusUnavailable`,
-`DeadlineExceeded` → `StatusTimeout`, `Internal` → `StatusInternalError`.
-
-**`FailedPrecondition` has no QUIC byte of its own:** it is sent as
-`StatusInvalidRequest`, which the SDK reads back as `InvalidArgument`. So
-`ErrClusterNotInitialized` and `ErrCannotLeaveAsLeader` reach a QUIC client as
-`InvalidArgument`, not `FailedPrecondition`.
+`FailedPrecondition` → `StatusFailedPrecondition`, `DeadlineExceeded` →
+`StatusTimeout`, `Internal` → `StatusInternalError`.
 
 Three more refusals come from the QUIC layer:
 
@@ -385,7 +369,7 @@ transport adapter maps all five onto its own wire:
 | Embedded | `sdk/go/transport/embedded/dispatch.go`: method → `ServiceRegistry.Cluster` (§2) |
 
 A client on QUIC or MCP gets the reply its gRPC call gives, and the refusal
-code — except `FailedPrecondition` on QUIC (§6).
+code.
 `pkg/api/daemon/cluster_quic_sdk_test.go` and `cluster_mcp_sdk_test.go` drive
 every method through the SDK adapter against the daemon handler and compare
 it with a direct gRPC call.
@@ -398,8 +382,8 @@ deprecated. `platform.v1.ClusterService` has one implementation,
 
 ## 10. Related
 
-- [architecture.md](architecture.md) — ownership, the `RaftOperator` seam, wiring state
-- [engineering.md](engineering.md) — the two service types, error semantics, limitations
+- [architecture.md](architecture.md) — ownership, wiring state
+- [engineering.md](engineering.md) — the servicer types, error semantics, limitations
 - [cli.md](cli.md) — the unregistered command tree
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, QUIC opcodes, the
   platform-wide authorization picture

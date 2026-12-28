@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
-const deviceClassProfilesPath = "/api/v1/devices/profiles"
+const deviceClassProfilesPath = "/api/v1/platform/devices/profiles"
 
 // setupDeviceClassHandler serves the profile routes over a real
 // ProfileService, so a class is validated and stored as it is in production.
@@ -111,8 +111,8 @@ func TestDeviceHandlers_DeviceClass_UnknownIsRefused(t *testing.T) {
 
 // TestDeviceHandlers_DeviceClass_RefusalIgnoresItsText pins that the refusal
 // is classified by its type. The error text quotes the caller's value, so the
-// string-matching arms of writeProfileError would read these classes as a
-// missing profile (404) or a taken name (409).
+// text, if matched, would read these classes as a missing profile (404) or a
+// taken name (409).
 func TestDeviceHandlers_DeviceClass_RefusalIgnoresItsText(t *testing.T) {
 	router, _ := setupDeviceClassHandler(t)
 

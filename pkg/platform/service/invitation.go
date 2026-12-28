@@ -355,6 +355,9 @@ func (s *InvitationService) GetByToken(ctx context.Context, token string) (*enti
 	s.logger.Debug("retrieving invitation by token")
 
 	invitation, err := s.invitationDAO.GetByToken(ctx, token)
+	if err != nil && !invitationAbsent(err) {
+		return nil, s.lookupFailed("retrieve invitation by token", err)
+	}
 	if err != nil || !holdsToken(invitation, token) {
 		s.logger.Debug("invitation not found by token")
 		return nil, ErrInvitationNotFound{Token: token}
@@ -377,6 +380,9 @@ func (s *InvitationService) GetByID(ctx context.Context, id uint64) (*entities.I
 	s.logger.Debug("retrieving invitation by ID", "invitation_id", id)
 
 	invitation, err := s.invitationDAO.Get(ctx, id)
+	if err != nil && !invitationAbsent(err) {
+		return nil, s.lookupFailed("retrieve invitation", err)
+	}
 	if err != nil {
 		s.logger.Debug("invitation not found by ID", "invitation_id", id)
 		return nil, ErrInvitationNotFound{ID: id}
@@ -400,6 +406,9 @@ func (s *InvitationService) Accept(ctx context.Context, token string, userID uin
 	s.logger.Debug("accepting invitation", "user_id", userID)
 
 	invitation, err := s.invitationDAO.GetByToken(ctx, token)
+	if err != nil && !invitationAbsent(err) {
+		return s.lookupFailed("accept invitation", err)
+	}
 	if err != nil || !holdsToken(invitation, token) {
 		s.logger.Debug("invitation not found for acceptance")
 		return ErrInvitationNotFound{Token: token}
@@ -461,6 +470,9 @@ func (s *InvitationService) Revoke(ctx context.Context, id uint64, revokerID uin
 	s.logger.Debug("revoking invitation", "invitation_id", id, "revoker_id", revokerID)
 
 	invitation, err := s.invitationDAO.Get(ctx, id)
+	if err != nil && !invitationAbsent(err) {
+		return s.lookupFailed("revoke invitation", err)
+	}
 	if err != nil {
 		s.logger.Debug("invitation not found for revocation", "invitation_id", id)
 		return ErrInvitationNotFound{ID: id}
@@ -587,6 +599,9 @@ func (s *InvitationService) Delete(ctx context.Context, id uint64) error {
 	s.logger.Debug("deleting invitation", "invitation_id", id)
 
 	invitation, err := s.invitationDAO.Get(ctx, id)
+	if err != nil && !invitationAbsent(err) {
+		return s.lookupFailed("delete invitation", err)
+	}
 	if err != nil {
 		s.logger.Debug("invitation not found for deletion", "invitation_id", id)
 		return ErrInvitationNotFound{ID: id}

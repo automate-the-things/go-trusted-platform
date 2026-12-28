@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. Today no service gets an address of its own. The nearest code, `pkg/sdn/gateway/services/loadbalancer`, balances virtual addresses an operator configures, on the edge gateway only; it reads no service registry.
+Planned. Today no service gets an address of its own. A library exists, `pkg/sdn/servicevip`: it turns a service into the OpenFlow flows and groups of a node, and keeps addresses, flows and names in step with a list of services. No daemon uses it yet, and nothing in this repository gives it services, addresses or names. The edge gateway's `pkg/sdn/gateway/services/loadbalancer` is another thing: it balances virtual addresses an operator configures, on the edge gateway only; it reads no service registry.
 
 ## Scope
 

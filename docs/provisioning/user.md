@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Bringing a new machine onto the platform, in the order it happens. Internals
 > are in [engineering.md](engineering.md).
 
@@ -94,6 +94,12 @@ commands `platformctl provision fetch-config` and `provision interactive` are
 such clients; read [their limits](cli.md#2-platformctl-provision) first.
 
 ### 4. The machine installs
+
+**The automatic install erases the disk named by `disk.device` in its
+configuration.** It looks for a disk itself only when the configuration names
+none. When the named disk is not there, the install stops.
+A `diskless-nbd` node installs onto its network block device instead
+([autoinstall](../installer/autoinstall.md)).
 
 Two things an ordinary installer does not do:
 
@@ -291,8 +297,14 @@ already used. See [`docs/eab/`](../eab/user.md#troubleshooting).
 **`403` on a config request.**
 The credential is valid and something else does not fit: no profile matches the
 machine, the credential was issued for another profile, the profile has no EK
-certificate, or the machine presented none or a different one. The message says
-which.
+certificate, or the machine presented none or a different one. The message
+narrows it down:
+
+| Message | Check |
+|---|---|
+| `eab credential is not bound to this device's profile` | That a profile matches the machine's EK serial or MAC address, and that the credential was issued for that profile |
+| `ek certificate required for hardware-bound profile` | That the profile stores an EK certificate, and that the machine sent one |
+| `ek certificate public key mismatch` | That the profile stores this machine's EK certificate |
 
 **`400` with a nonce error.**
 The exchange took longer than five minutes, or the nonce was already used. Get a
