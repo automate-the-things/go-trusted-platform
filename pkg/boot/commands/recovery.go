@@ -19,6 +19,7 @@ import (
 	"time"
 
 	platforminitrd "github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
+	storageluks "github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
 	"github.com/spf13/cobra"
 )
 
@@ -99,19 +100,29 @@ func runRecovery(ctx context.Context) error {
 	fmt.Println("This mode allows you to recover access to your encrypted system.")
 	fmt.Println()
 
+	// The initrd manager registers only the unlock methods named here, next to
+	// the keyfile. The TPM methods stay out: recovery has no seal PCRs of the
+	// node to unseal with.
+	var methods []storageluks.UnlockMethod
+	if recoveryFIDO2 {
+		methods = append(methods, storageluks.UnlockFIDO2)
+	}
+	methods = append(methods, storageluks.UnlockPassword)
+
 	// Create initrd configuration
 	config := &platforminitrd.Config{
-		Mode:           platforminitrd.ModeRecovery,
-		RootDevice:     recoveryDevice,
-		BootDevice:     recoveryEFIPath,
-		XKMSPath:       recoveryXKMSDir,
-		PCRBanks:       []string{"sha256"},
-		PCRSelection:   []uint{0, 1, 2, 3, 7},
-		UnlockTimeout:  300, // Longer timeout for recovery
-		RetryCount:     5,
-		EnableAuditLog: true,
-		AuditLogPath:   "/var/log/platformd/audit.log",
-		FIPS:           recoveryFIPS,
+		Mode:            platforminitrd.ModeRecovery,
+		RootDevice:      recoveryDevice,
+		BootDevice:      recoveryEFIPath,
+		XKMSPath:        recoveryXKMSDir,
+		PCRBanks:        []string{"sha256"},
+		PCRSelection:    []uint{0, 1, 2, 3, 7},
+		UnlockTimeout:   300, // Longer timeout for recovery
+		FallbackMethods: methods,
+		RetryCount:      5,
+		EnableAuditLog:  true,
+		AuditLogPath:    "/var/log/platformd/audit.log",
+		FIPS:            recoveryFIPS,
 	}
 
 	if err := config.Validate(); err != nil {

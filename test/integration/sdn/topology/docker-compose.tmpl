@@ -21,8 +21,8 @@
 #     driver: bridge
 #     ipam:
 #       config:
-#         - subnet: 198.18.100.0/24
-#           gateway: 198.18.100.1
+#         - subnet: 198.18.210.0/24
+#           gateway: 198.18.210.1
 #     labels:
 #       type: underlay
 #       topology: {{.Name}}
@@ -83,8 +83,8 @@
 #       - gateway-1
 #     environment:
 #       - NODE_TYPE=compute
-#       - VTEP_IP=198.18.100.11
-#       - GATEWAY_IP=198.18.100.10
+#       - VTEP_IP=198.18.210.11
+#       - GATEWAY_IP=198.18.210.10
 #     healthcheck:
 #       test: ["CMD", "ovs-vsctl", "show"]
 #       interval: 10s
@@ -122,7 +122,7 @@
 #
 # 4. BGP Transit Topology:
 #    docker-compose -f bgp-transit.yml up -d
-#    docker exec sdn-test-gateway-1 platformctl sdn bgp prefix announce 198.18.100.0/24
+#    docker exec sdn-test-gateway-1 platformctl sdn bgp prefix announce 198.18.210.0/24
 #    docker exec sdn-test-mock-isp vtysh -c "show bgp summary"
 #    docker-compose -f bgp-transit.yml down -v
 #

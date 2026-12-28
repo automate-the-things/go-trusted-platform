@@ -1,6 +1,6 @@
 # Key Management (re-export frontage) — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: the platform's KMS surface (`pkg/api/daemon/kms_*`, `pkg/webservice/v1/rest/kms/`, `pkg/cli/commands/kms/`) · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: the platform's KMS surface (`pkg/api/daemon/kms_*`, `pkg/webservice/v1/rest/kms/`, `pkg/cli/commands/kms/`) · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -9,51 +9,43 @@
 
 ## 1. There is no `pkg/kms` in this repository
 
-Verified 2026-08-18: `pkg/kms` does not exist. Key management belongs to the
+`pkg/kms` does not exist. Key management belongs to the
 stack — go-xkms for hardware and cloud crypto, exported through
 `go-quicbaas/sdk/go` — and this repository re-exports it as the platform
-product's KMS surface (docs/00 L5).
+product's KMS surface.
 
 What is local is service and transport code:
 
 | Location | Role |
 |---|---|
-| `pkg/api/daemon/kms_service.go`, `kms_service_extended.go` | The service the transports call |
+| `pkg/api/daemon/kms_service.go`, `kms_service_extended.go`, `kms_service_secrets.go`, `kms_service_versions.go` | The service the transports call |
 | `pkg/api/daemon/kms_platform_service.go`, `kms_platform_rest.go` | Platform-scoped KMS service and its REST wiring |
-| `pkg/api/daemon/quic_kms.go`, `quic_kms_extended.go` | QUIC handlers |
-| `pkg/api/daemon/mcp_service_kms_lifecycle.go` | MCP key-lifecycle tools |
-| `pkg/webservice/v1/rest/kms/` | REST routes |
+| `pkg/api/daemon/quic_kms.go`, `quic_kms_extended.go`, `quic_dek.go`, `quic_secrets.go` | QUIC handlers |
+| `pkg/api/mcp/kms_tools.go`, `kms_tools_exec.go`, `dek_tools.go` | MCP tool definitions and dispatch |
+| `pkg/api/daemon/mcp_service_kms_lifecycle.go`, `mcp_service_kms_backend.go`, `mcp_dek.go`, `mcp_secrets_prefix.go` | What the MCP tools call |
+| `pkg/webservice/v1/rest/kms/` | REST routes of the webservice |
+| `pkg/api/rest/kms_handlers.go` | REST routes of the daemon REST server |
 | `pkg/api/grpc/kms_service.go`, `kms_types.go` | gRPC service |
 | `pkg/cli/commands/kms/` | The CLI |
 
 `pkg/crypto/` holds two primitives used elsewhere in the platform (`aesgcm`,
 `argon2`) and is **not** the KMS.
 
-`aesgcm.Seal`/`Open` changed shape in #209 to survive `GODEBUG=fips140=only`,
-which refuses `cipher.NewGCM` outright: they now use
-`cipher.NewGCMWithRandomNonce` and exchange a single self-framing blob —
-`nonce || ciphertext || tag` — instead of returning and accepting a separate
-nonce. There is no nonce parameter to pair wrongly any more. `GenerateKey` is
-unchanged for callers, though it now honours the entropy reader passed to
-`NewAESGCM`, which it had silently ignored.
-
-**`aesgcm` is the platform's one AES-GCM implementation** (#248). `pkg/registry`
-seals layer content and wraps data-encryption keys through `Seal`/`Open`
-rather than building its own cipher, so the nonce handling and the FIPS-only
-construction live in one place. `pkg/app` uses `GenerateKey` for its random
+**`aesgcm` is the platform's one AES-GCM implementation.** `Seal` and `Open` use
+`cipher.NewGCMWithRandomNonce`, which works under `GODEBUG=fips140=only`, and
+exchange a single self-framing blob, `nonce || ciphertext || tag`; there is no
+nonce parameter to pair wrongly. `GenerateKey` reads from the entropy source
+passed to `NewAESGCM`. `pkg/registry` seals layer content and wraps
+data-encryption keys through it, and `pkg/app` uses `GenerateKey` for its random
 PINs. Do not construct a GCM cipher anywhere else in the platform; if a caller
 needs something `aesgcm` lacks, add it to the package.
 
 `Open` refuses a blob shorter than a nonce plus a tag with the typed
-`ErrCiphertextTooShort`. The package exports only errors it can actually
-return: the nonce-length, message-size and buffer-overlap sentinels, and the
-panic guard in `Open` with its `MessageError`, were removed in #248 — with no
-nonce parameter and a nil destination, neither of `crypto/cipher`'s panic
-conditions can arise. `aesgcm` is a platform-internal primitive, not consumer
+`ErrCiphertextTooShort`. `aesgcm` is a platform-internal primitive, not consumer
 API, so it is not re-exported under `sdk/go`.
 
 **Never add key-management logic here.** A missing capability is missing in
-go-xkms or in the quicbaas SDK (docs/00 L8).
+go-xkms or in the quicbaas SDK.
 
 ## 2. Four CLI verbs are deliberately unimplemented
 
@@ -76,35 +68,39 @@ naming what is missing: `ErrSecretsSDKGap` (`secrets watch`) and
 errors, not panics or silent no-ops, which is the right shape — but a caller
 must not read "the verb exists" as "the capability exists".
 
-**The REST surface does not have this gap.** `/api/v1/kms/secrets/...` routes
-are registered and functional ([api.md](api.md) §4). The CLI is behind the API,
-not the other way round.
-
 ## 3. Exported surface
 
-There is no KMS type exported from this repository. The surface is:
+The one Go package exported for KMS callers is the SDK client in
+`sdk/go/services/kms`. The surface is:
 
-- **gRPC** `KeyManagementService` — 23 RPCs
-  (`pkg/api/grpc/proto/kms.proto`).
-- **REST** — `/api/v1/kms`, the largest REST route set in the platform after
-  IAM.
-- **QUIC** — key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a
-  **KMS extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK
-  calls. The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
+- **gRPC** — the platform's own `KeyManagementService`, 23 RPCs
+  (`pkg/api/grpc/proto/kms.proto`), and the stack's `KeyManagement`, `Crypto`,
+  `DEKManagement` and `SecretsManagement` services
+  (`pkg/api/daemon/kms_service.go`). A stack RPC that the platform does not
+  implement answers `Unimplemented`.
+- **REST** — `/api/v1/kms`, on two listeners. The webservice routes
+  (`pkg/webservice/v1/rest/kms/router.go`) name a key in the path. The daemon
+  REST server mounts its own handlers (`pkg/api/rest/kms_handlers.go`), which
+  add key export and the batch operations; see [api.md](api.md) §1 and §6 for
+  what guards each.
+- **QUIC** — key management `0xC0`–`0xCB`, crypto `0xD0`–`0xDA`, the **KMS
+  extended category opcode `0xCD`** (subs `0x01`–`0x07` are key lifecycle calls,
+  `0x08`–`0x10` the DEK calls) and the secrets category opcode `0xCE`. `0xCC`
+  and `0xCF` belong to the switch and provisioning categories. The `OpDEK*`
+  bytes `0xF0`–`0xF5` are reserved and unserved.
 - **MCP** — 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.
 - **SDK** — `sdk/go/services/kms`.
 
 ## 4. Invariants
 
-1. **Private key material never crosses into this repository in the clear.** The
-   platform layer calls the stack; it does not hold keys. `ExportKey` exists on
-   the gRPC service and its CLI counterpart is unimplemented — which is the
-   conservative side to be wrong on.
-2. **`Rewrap` re-encrypts to the latest key version; it does not re-encrypt
-   plaintext.** That is what makes rotation cheap.
+1. **The platform does not store key material.** It calls the stack. `ExportKey`
+   exists on the gRPC service; its CLI counterpart is unimplemented (§2).
+2. **Rotation adds a key version and changes no ciphertext.** `Rewrap` decrypts
+   one ciphertext with its old version and encrypts it with the latest, inside
+   the server.
 3. **A DEK is generated by the KMS, not by the caller.** `GenerateDataKey` and
-   `GenerateWrappedDataKey` return the key; a caller that generates its own has
-   left the trust model.
+   `GenerateWrappedDataKey` return the key, and the DEK calls create one the KMS
+   keeps; a caller that generates its own has left the trust model.
 4. **Batch operations are not a different security context.** `BatchEncrypt` and
    `BatchDecrypt` apply the same key policy per item.
 5. **Hash and HMAC are distinct.** `Hash` is unkeyed; `HMAC` and `VerifyHMAC`
@@ -114,17 +110,20 @@ There is no KMS type exported from this repository. The surface is:
    AES-GCM has a bound on the number of invocations per key before nonce reuse
    becomes probable. Exceeding it is a break, not a slowdown.
 
-## 5. AEAD safety limits — no surface at all
+## 5. AEAD safety limits
 
-`pkg/cli/commands/kms/key_safety.go` declares `kms key safety set|get|clear|check|report`
-behind the `key_safety` build tag. The shipped tag set omits it, and under it
-the file does not compile (no `SetKeySafety` / `GetKeySafety` on the SDK
-client); [cli.md](cli.md) §10. There is **no gRPC RPC, REST route, QUIC opcode
-or MCP tool** either.
+A **DEK** has limits: `kms dek create` and `kms dek set-safety` set them,
+`DEKManagement.SetDEKSafety` and `ClearDEKSafety` carry them, and the DEK status
+reports use against them.
 
-Given that the limits guard against nonce reuse under a single key, "there is no
-programmatic way to check whether a fleet's keys are approaching their limit" is
-a real operational gap. Recorded in [api.md](api.md) §5.
+A **key-encryption key** has none. `pkg/cli/commands/kms/key_safety.go` declares
+`kms key safety set|get|clear|check|report` behind the `key_safety` build tag.
+The shipped tag set omits it, and under it the file does not compile (no
+`SetKeySafety` / `GetKeySafety` on the SDK client); [cli.md](cli.md) §10. There
+is **no REST route, QUIC opcode or MCP tool** either, and the platform does not
+implement the `SetKeySafety` and `SafetyReport` RPCs of the stack's
+`KeyManagement` service (they answer `Unimplemented`), so nothing can
+report whether a fleet's keys are approaching their limit.
 
 ## 6. Configuration
 
@@ -140,34 +139,44 @@ in a cloud KMS, or in software.
 | Unit | `pkg/api/daemon/kms_*_test.go`, `pkg/cli/commands/kms/*_test.go` | Service behaviour, lifecycle, CLI flag handling, and the not-implemented errors |
 | Integration | `test/integration/kms/`, `test/integration/secrets/` | Against a running daemon and a real backend |
 
-The unimplemented verbs have their own tests
-(`key_export_test.go`, `key_import_test.go`, `key_versions_test.go`,
-`secrets_versions_test.go`, `key_unwrap_test.go`,
-`key_test_backend_test.go`) — they assert the refusal, which is the right thing
-to test for a stub and means the stubs will not silently start half-working.
+The unimplemented verbs have their own tests (`key_export_test.go`,
+`key_import_test.go`, `key_unwrap_test.go`, `key_test_backend_test.go`). They
+check the command structure, the flags, the help text and the error messages.
+`errors_coverage_test.go` checks the text of the not-implemented errors. No unit
+test runs one of these commands and asserts that it returns the error.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide. For KMS it would be
-actively misleading if satisfied naively, since many verbs are stubs
-([cli.md](cli.md) §8).
+## 8. YubiKey slots behind PKCS#11
 
-## 8. Observability
+A YubiKey used through Yubico's YKCS11 PKCS#11 module exposes its PIV slots under
+these object IDs:
 
-`BackendStatus` is the health signal. There is no AEAD safety report on any
-surface (§5).
+| YKCS11 ID | PIV slot |
+|---|---|
+| 1 | 9a (PIV authentication) |
+| 2 | 9c (digital signature) |
+| 3 | 9d (key management) |
+| 4 | 9e (card authentication) |
+| 5–24 | 82–95 (retired key management) |
+| 25 | f9 (attestation) |
+
+Reference: [YKCS11](https://developers.yubico.com/yubico-piv-tool/YKCS11/). The
+factory PINs are in [user.md](user.md#yubikey-factory-defaults).
+
+## 9. Observability
+
+`BackendStatus` is the health signal. There is no AEAD safety report for
+key-encryption keys on any surface (§5).
 
 **Never log key material, plaintext passed to `Encrypt`, or the output of
-`Decrypt`, `GenerateDataKey` or `Unseal`-style operations.** This repository sits
-above Layer 3, so it uses the stack's owned key abstractions rather than raw
-byte slices — that is the portfolio's layered protected-memory rule, and it is
-what keeps key bytes out of this layer entirely.
+`Decrypt`, `GenerateDataKey` or `Unseal`-style operations.** Use the stack's
+owned key abstractions rather than raw byte slices for anything that holds a
+key.
 
-## 9. Related
+## 10. Related
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/ca/`](../ca/) — the other half of the stack re-export frontage; CA keys
   live in this KMS
 - [`docs/tenant/`](../tenant/) — per-tenant DEKs
-- [`docs/registry/`](../registry/) — per-layer DEKs for image encryption
+- [`docs/registry/`](../registry/) — image encryption
 - [`docs/secrets/`](../secrets/) — the secrets surface
