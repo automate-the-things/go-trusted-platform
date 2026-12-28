@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,12 +34,17 @@ type SecureBootEnroller struct {
 	ownerGUID    GUID
 }
 
+// installerCertFile is the certificate of the key that signs the installer.
+const installerCertFile = "INSTALL-DB.crt"
+
 // SecureBootEnrollerConfig contains configuration for the enroller
 type SecureBootEnrollerConfig struct {
 	// NVRAMPath is the path to the NVRAM file to modify
 	NVRAMPath string
 
-	// KeysDir is the directory containing PK.crt, KEK.crt, DB.crt
+	// KeysDir is the directory containing PK.crt, KEK.crt, DB.crt, and
+	// INSTALL-DB.crt when the installer is signed: db then holds both, so
+	// the machine boots the installer's medium.
 	KeysDir string
 
 	// TemplatePath is the path to the OVMF_VARS template (optional)
@@ -109,6 +115,11 @@ func (e *SecureBootEnroller) EnrollKeys(ctx context.Context) error {
 		return &WrappedError{Msg: "failed to load Database Key", Err: err}
 	}
 
+	installerCert, err := e.loadCertificate(installerCertFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return &WrappedError{Msg: "failed to load the installer's Database Key", Err: err}
+	}
+
 	// Open NVRAM
 	nvram, err := OpenNVRAM(e.nvramPath)
 	if err != nil {
@@ -119,6 +130,10 @@ func (e *SecureBootEnroller) EnrollKeys(ctx context.Context) error {
 	pkESL := NewSignatureListFromCert(pkCert.Raw, e.ownerGUID)
 	kekESL := NewSignatureListFromCert(kekCert.Raw, e.ownerGUID)
 	dbESL := NewSignatureListFromCert(dbCert.Raw, e.ownerGUID)
+	dbLists := []*SignatureList{dbESL}
+	if installerCert != nil {
+		dbLists = append(dbLists, NewSignatureListFromCert(installerCert.Raw, e.ownerGUID))
+	}
 
 	e.logger.Debug("Created signature lists",
 		"pk_size", pkESL.SignatureListSize,
@@ -138,7 +153,7 @@ func (e *SecureBootEnroller) EnrollKeys(ctx context.Context) error {
 	e.logger.Debug("Set Key Exchange Key (KEK)")
 
 	// Set Signature Database (db)
-	if err := nvram.SetVariable("db", EFIImageSecurityDatabase, SecureBootAttributes, dbESL.Bytes()); err != nil {
+	if err := nvram.SetVariable("db", EFIImageSecurityDatabase, SecureBootAttributes, ConcatSignatureLists(dbLists...)); err != nil {
 		return &WrappedError{Msg: "failed to set db", Err: err}
 	}
 	e.logger.Debug("Set Signature Database (db)")
