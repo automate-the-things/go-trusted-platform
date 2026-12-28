@@ -209,6 +209,41 @@ func TestMountConfidentialRoot_SizeMismatchRefused(t *testing.T) {
 	}
 }
 
+// TestMountConfidentialRoot_UnreadableDisksRefused: what sysfs does not say is
+// an error, never a disk taken unchecked.
+func TestMountConfidentialRoot_UnreadableDisksRefused(t *testing.T) {
+	sizeOf := func(cfg ConfidentialRootConfig) string {
+		return filepath.Join(cfg.SysDir, testVerityDisk.name, "size")
+	}
+	for name, tc := range map[string]struct {
+		breakSys func(cfg *ConfidentialRootConfig) error
+		want     error
+	}{
+		"no list of devices": {func(cfg *ConfidentialRootConfig) error {
+			cfg.SysDir = filepath.Join(cfg.SysDir, "missing")
+			return nil
+		}, os.ErrNotExist},
+		"no size": {func(cfg *ConfidentialRootConfig) error { return os.Remove(sizeOf(*cfg)) }, os.ErrNotExist},
+		"a size that is no number": {func(cfg *ConfidentialRootConfig) error {
+			return os.WriteFile(sizeOf(*cfg), []byte("many\n"), 0o600)
+		}, strconv.ErrSyntax},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &disklessRecorder{}
+			cfg := testConfidentialConfig(t, rec, testRootDisk, testVerityDisk)
+			if err := tc.breakSys(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := MountConfidentialRoot(context.Background(), cfg); !errors.Is(err, tc.want) {
+				t.Errorf("error = %v, want %v", err, tc.want)
+			}
+			if len(rec.calls) != 0 {
+				t.Errorf("commands ran: %q", rec.calls)
+			}
+		})
+	}
+}
+
 func TestMountConfidentialRoot_VerityFailureMountsNothing(t *testing.T) {
 	rec := &disklessRecorder{fail: map[string]error{"dmsetup create": errors.New("refused")}}
 	_, err := MountConfidentialRoot(context.Background(), testConfidentialConfig(t, rec, testRootDisk, testVerityDisk))
