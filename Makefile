@@ -91,7 +91,7 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 # go-trusted-platform Build Variables
 # Platform-specific features
 # -----------------------------------------------------------------------------
-WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
+WITH_WEBUI              ?= 0    # Embed the web console in platformd (built in trusted-platform-console, copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
 FIPS_MODULE             ?= v1.26.0 # Go Cryptographic Module version a WITH_FIPS=1 build links in (exported as GOFIPS140): an exact version, never a moving alias
@@ -315,9 +315,6 @@ ifeq ($(strip $(WITH_AZURE_COMPUTE)),1)
 endif
 
 # go-trusted-platform tags
-ifeq ($(strip $(WITH_WEB)),1)
-    BUILD_TAGS += platform_web
-endif
 ifeq ($(strip $(WITH_DESKTOP)),1)
     BUILD_TAGS += desktop
 endif
@@ -381,6 +378,11 @@ GO_BUILD_TAGS_CSV       := $(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS)))
 ifneq ($(GO_BUILD_TAGS_CSV),)
     BUILD_TAGS += $(GO_BUILD_TAGS)
 endif
+
+# The tags of platformd. WITH_WEBUI=1 adds webui here and not to BUILD_TAGS:
+# platformd is the one program that holds the web console, and the other
+# programs, the linters and the tests are the same with and without it.
+PLATFORMD_TAGS          = $(strip $(BUILD_TAGS) $(if $(filter 1,$(WITH_WEBUI)),webui))
 
 # =============================================================================
 # Build Tag Flags
@@ -825,15 +827,15 @@ run:
 		--enable-mtls
 
 
-# WITH_WEB=1 embeds a web console under the platform_web tag. The console is
-# built in the trusted-platform-console repository: copy its build output into
-# $(WEB_EMBED_DIR) first. An empty directory (only the tracked .gitkeep, which
-# keeps `//go:embed all:dist` matching) stops the build with one error.
+# WITH_WEBUI=1 embeds the web console in platformd under the webui tag. The
+# console is built in the trusted-platform-console repository: copy its build
+# output into $(WEB_EMBED_DIR) first. Without it the compiler stops and names
+# dist/index.html; this check says first where the console comes from.
 .PHONY: _web-embed-prepare
 _web-embed-prepare:
-ifeq ($(strip $(WITH_WEB)),1)
-	@ls -A $(WEB_EMBED_DIR) 2>/dev/null | grep -qvxF .gitkeep || \
-		{ echo "ERROR: web console assets not present in $(WEB_EMBED_DIR): build them from the trusted-platform-console repository" >&2; exit 1; }
+ifeq ($(strip $(WITH_WEBUI)),1)
+	@test -f $(WEB_EMBED_DIR)/index.html || \
+		{ echo "ERROR: web console assets not present in $(WEB_EMBED_DIR) (no index.html): build them from the trusted-platform-console repository" >&2; exit 1; }
 endif
 
 # Build platformctl with desktop GUI (requires Wails v2). The desktop front end
@@ -865,7 +867,7 @@ build-no-web:
 # build is the shipped one, and it alone reaches the tagged-only code. But this
 # tree also carries files selected by the ABSENCE of a tag — pkg/api/daemon's
 # iam_service_stub.go is `//go:build !iam`, and !awscompute, !azurecompute,
-# !fips, !gcpcompute, !key_safety and !platform_web exist too. Every one of those files is
+# !fips, !gcpcompute, !key_safety and !webui exist too. Every one of those files is
 # invisible to the tagged build and compiled only by the untagged one. Dropping
 # either pass leaves a live surface unchecked.
 #
@@ -899,14 +901,14 @@ build-check:
 # the name a netboot set or disk image takes the media's static installer
 # from (pkg/iso ISOBuildConfig.UseBinariesDir); with CGO disabled it is
 # byte-identical to platformctl, so it is a copy, as in build-arm64.
-# Set WITH_WEB=1 to embed a web console from trusted-platform-console (default off)
+# Set WITH_WEBUI=1 to embed the web console in platformd (default off)
 .PHONY: build
 # Alpine/musl targets require CGO=0 (glibc-linked static still imports
 # __vfprintf_chk and other symbols that fail on musl). osusergo+netgo
 # replace the CGO-based user/net lookups with pure-Go fallbacks.
 build: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(PLATFORMD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL) $(PLATFORMCTL_STATIC)
 	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(GATEWAYD) --ldflags '-w -s ${LDFLAGS}' ./cmd/gatewayd
@@ -915,7 +917,7 @@ build: _web-embed-prepare
 .PHONY: build-debug
 build-debug: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMD) -gcflags='all=-N -l' --ldflags '-linkmode external -extldflags -static -v ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(PLATFORMD_TAGS)" -v -o $(PLATFORMD) -gcflags='all=-N -l' --ldflags '-linkmode external -extldflags -static -v ${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMCTL) -gcflags='all=-N -l' --ldflags '-linkmode external -extldflags -static -v ${LDFLAGS}' ./cmd/platformctl
 
 .PHONY: build-static
@@ -938,7 +940,7 @@ build-debug-static: build-debug
 ## build-arm64: Cross-compile platformd, platformctl and platformctl-static for linux/arm64 into bin/aarch64
 build-arm64: _web-embed-prepare
 	@mkdir -p $(ARM64_BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(PLATFORMD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL_ARM64) $(PLATFORMCTL_STATIC_ARM64)
 
@@ -949,7 +951,7 @@ build-arm64-static: build-arm64
 .PHONY: build-arm64-debug
 build-arm64-debug: _web-embed-prepare
 	@mkdir -p $(ARM64_BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) -gcflags='all=-N -l' --ldflags '${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(PLATFORMD_TAGS)" -v -o $(PLATFORMD_ARM64) -gcflags='all=-N -l' --ldflags '${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) -gcflags='all=-N -l' --ldflags '${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL_ARM64) $(PLATFORMCTL_STATIC_ARM64)
 
@@ -1400,6 +1402,11 @@ NONBD_PKGS := ./pkg/disklessroot/ ./pkg/bootstrap/... ./pkg/installer/ \
 test-nonbd:
 	go test -count=1 -tags "$(NONBD_TAGS)" -skip "$(TEST_SKIP)" $(NONBD_PKGS)
 	go build -tags "$(NONBD_TAGS)" ./cmd/platformctl ./cmd/pxeboot ./cmd/platformd ./cmd/deploy-agent
+
+.PHONY: test-webui
+## test-webui: Tests of the webui build, the platformd with the web console, on a copy of the tree with a stub console
+test-webui:
+	TAGS="$(strip $(BUILD_TAGS))" ./scripts/build-webui_test.sh
 
 .PHONY: test-pkg
 ## test-pkg: Run unit tests for ONE package with the derived tag set, e.g. make test-pkg PKG=./pkg/api/daemon/
