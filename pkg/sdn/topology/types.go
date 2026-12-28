@@ -35,8 +35,13 @@ const (
 // HostState says whether a host answered.
 type HostState string
 
-// HostAnswering is the state of a host whose switch was read.
-const HostAnswering HostState = "answering"
+const (
+	// HostAnswering is the state of a host whose switch was read.
+	HostAnswering HostState = "answering"
+	// HostNotAnswering is the state of a cluster member whose record is
+	// absent or too old. The host has what its last record had.
+	HostNotAnswering HostState = "not_answering"
+)
 
 // State is the state of a port or a link.
 type State string
@@ -76,58 +81,59 @@ type Topology struct {
 	Links []Link
 }
 
-// Host is one host's part of the network.
+// Host is one host's part of the network. The JSON names are those of the
+// record each host keeps in the cluster's store.
 type Host struct {
-	ID      string
-	Name    string
-	State   HostState
-	ReadAt  time.Time
-	Bridges []Bridge
+	ID      string    `json:"id"`
+	Name    string    `json:"name,omitempty"`
+	State   HostState `json:"state,omitempty"`
+	ReadAt  time.Time `json:"read_at"`
+	Bridges []Bridge  `json:"bridges,omitempty"`
 	// Tunnels are the host's ends of its tunnels, which Build joins.
-	Tunnels []Tunnel
+	Tunnels []Tunnel `json:"tunnels,omitempty"`
 }
 
 // Bridge is a bridge with its ports. Counts is nil when the caller may not
 // see it.
 type Bridge struct {
-	ID     string
-	Name   string
-	Ports  []Port
-	Counts *Counts
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Ports  []Port  `json:"ports,omitempty"`
+	Counts *Counts `json:"counts,omitempty"`
 }
 
 // Counts are the numbers of ports and flows on a bridge.
 type Counts struct {
-	Ports int
-	Flows int
+	Ports int `json:"ports"`
+	Flows int `json:"flows"`
 }
 
 // Port is a port of a bridge. Type is the Open vSwitch interface type, or
 // "bond". InstanceID, InstanceKind and TenantID are empty for a port that
 // does not say what is behind it.
 type Port struct {
-	ID           string
-	Name         string
-	Type         string
-	State        State
-	VLAN         uint32
-	Peer         string // a patch port's peer
-	InstanceID   string
-	InstanceKind string
-	TenantID     string
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Type         string `json:"type,omitempty"`
+	State        State  `json:"state,omitempty"`
+	VLAN         uint32 `json:"vlan,omitempty"`
+	Peer         string `json:"peer,omitempty"` // a patch port's peer
+	InstanceID   string `json:"instance_id,omitempty"`
+	InstanceKind string `json:"instance_kind,omitempty"`
+	TenantID     string `json:"tenant_id,omitempty"`
 }
 
 // Tunnel is one host's end of a tunnel. Bridge and Port are empty for an
 // overlay tunnel no switch port carries.
 type Tunnel struct {
-	Kind     LinkKind
-	Protocol string
-	Bridge   string
-	Port     string
-	Local    netip.Addr
-	Remote   netip.Addr
-	Segment  uint32
-	State    State
+	Kind     LinkKind   `json:"kind"`
+	Protocol string     `json:"protocol"`
+	Bridge   string     `json:"bridge,omitempty"`
+	Port     string     `json:"port,omitempty"`
+	Local    netip.Addr `json:"local"`
+	Remote   netip.Addr `json:"remote"`
+	Segment  uint32     `json:"segment,omitempty"`
+	State    State      `json:"state,omitempty"`
 }
 
 // Link joins two ends. The first end is always known. The second end of an
