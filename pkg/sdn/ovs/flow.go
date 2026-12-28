@@ -515,8 +515,20 @@ func convertToOpenFlow(flow *FlowMod) (*openflow.FlowMod, error) {
 	return ofFlow, nil
 }
 
+// ErrCTWithoutIPType is returned for a flow with a ct action whose match
+// fixes neither IPv4 nor IPv6. Open vSwitch refuses such a flow.
+type ErrCTWithoutIPType struct {
+	Match string
+}
+
+// Error implements the error interface.
+func (e *ErrCTWithoutIPType) Error() string {
+	return "ovs: a ct action needs a match on IPv4 or IPv6, match is " + strconv.Quote(e.Match)
+}
+
 // ValidateFlowMod reports whether flow converts to an OpenFlow flow mod
-// (cookie, match and actions) that encodes, without contacting a switch.
+// (cookie, match and actions) that encodes, without contacting a switch. It
+// refuses a ct action on a match that fixes no IP version, as the switch does.
 func ValidateFlowMod(flow *FlowMod) error {
 	if flow == nil {
 		return ErrInvalidFlow
@@ -525,8 +537,40 @@ func ValidateFlowMod(flow *FlowMod) error {
 	if err != nil {
 		return err
 	}
+	if hasCTAction(ofFlow) && !matchesIP(ofFlow.Match) {
+		return &ErrCTWithoutIPType{Match: flow.Match}
+	}
 	_, err = ofFlow.MarshalBinary()
 	return err
+}
+
+// hasCTAction reports whether flow sends packets through conntrack.
+func hasCTAction(flow *openflow.FlowMod) bool {
+	for _, instruction := range flow.Instructions {
+		apply, ok := instruction.(*openflow.InstructionApplyActions)
+		if !ok {
+			continue
+		}
+		for _, action := range apply.Actions {
+			if _, ok := action.(*openflow.ActionCT); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// matchesIP reports whether match fixes the Ethernet type to IPv4 or IPv6.
+func matchesIP(match *openflow.Match) bool {
+	const ethTypeIPv4, ethTypeIPv6 = 0x0800, 0x86dd
+	for _, field := range match.Fields {
+		if field.Class != openflow.OFPXMCOpenflowBasic || field.Field != openflow.OFPXMTOFBEthType {
+			continue
+		}
+		ethType := openflow.ByteOrder.Uint16(field.Value)
+		return !field.HasMask && (ethType == ethTypeIPv4 || ethType == ethTypeIPv6)
+	}
+	return false
 }
 
 // parseMatchString parses ovs-ofctl style match string into OpenFlow match
