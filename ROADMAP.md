@@ -41,7 +41,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 
 ## Now
 - **factory-image** — the Raspberry Pi factory image — [#669](../../issues/669) — open
-- **firmware** — AVR support on trusted-firmware — [#773](../../issues/773) — open
+- **firmware** — AVR support on trusted-firmware; the Secure Boot keys and the kernel module key made and held by go-xkms, by set and use — [#773](../../issues/773), [docs/plans/773.md](docs/plans/773.md) — blocked: go-quicbaas `device-sdk-seam` and `secure-boot-keys`
 - **device-enrollment** — AVR enrollment, device registry and gateway relay — [#1095](../../issues/1095) — open
 - **sdk** — the go-quicbaas services in the re-export manifest re-exported, the manifest enforced by an architecture test — [#1948](../../issues/1948) — open
 - **vpn** — the attested remote-access VPN: multi-protocol surface, CLI and client agent — [#2421](../../issues/2421) — open
