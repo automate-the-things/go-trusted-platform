@@ -147,6 +147,7 @@ func TestRaspberryPi3BPlus_NoComputeTemplate(t *testing.T) {
 func TestRaspberryPiGatewayTemplate_ZonePortsOnTheTrunk(t *testing.T) {
 	a := loadTemplate(t, raspberryPiTemplate{"rpi4", "gateway"}.path())
 	require.NoError(t, a.SDNConfig.Validate())
+	assert.Empty(t, a.NetworkConfig.VLANs, "a Linux 802.1Q zone interface forwards around the zone matrix")
 
 	require.Len(t, a.NetworkConfig.Bonds, 1)
 	trunk := a.NetworkConfig.Bonds[0]

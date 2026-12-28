@@ -1,6 +1,6 @@
 # Provisioning Client
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `pkg/provisioning` client: profile fetch and activation over mTLS.
 
 mTLS-authenticated client for device profile fetching and activation.
@@ -55,6 +55,10 @@ type ClientConfig struct {
     Timeout        time.Duration     // Request timeout; 0 means 30s
 }
 ```
+
+`FetchBootCertificate` (`pkg/provisioning/boot.go`) is a package function, not a
+method. A diskless node calls it before it has a client: it proves that it holds
+the IDevID key and gets back the certificate chain recorded at enrollment.
 
 `NewClient(config *ClientConfig, logger *logging.Logger)` rejects a missing
 certificate, private key or CA pool, and a nil config.
@@ -270,8 +274,9 @@ with `errors.Is`.
 | `ErrProfileFetchFailed`, `ErrActivationFailed`, `ErrHeartbeatFailed` | The request could not be built | No |
 
 A request timeout is reported as `ErrConnectionFailed`, not as `ErrTimeout`.
-`BootDelivery` has its own sentinels in the same file, all named `ErrBoot…`, and
-`ErrCertificateChainInvalid`.
+`BootDelivery` and `FetchBootCertificate` have their own errors in the same file,
+all named `ErrBoot…`; `ErrCertificateChainInvalid` comes from
+`ParseCertificateChain`.
 
 ## Security
 

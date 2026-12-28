@@ -892,6 +892,19 @@ export type {
   IPAMPoolActionResponse,
 } from './types/gateway.js';
 
+// Gateway load balancer and datapath counter types
+// (/api/v1/sdn/gateway/lb and /api/v1/sdn/gateway/perf).
+export type {
+  LBBackend,
+  AddVIPRequest,
+  LBBackendStatus,
+  LBVIP,
+  ListVIPsResponse,
+  LBStatus,
+  PerfDatapath,
+  PerfConntrack,
+} from './types/gateway.js';
+
 // Tenant barrier types: the three barrier calls of TenantService.
 export type {
   InitTenantBarrierRequest,

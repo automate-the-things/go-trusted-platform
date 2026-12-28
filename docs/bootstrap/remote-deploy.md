@@ -143,7 +143,8 @@ already has signs the request. The agent adds no CA of its own.
    ```
 
 `csr` creates a P-256 key at mode 0600 when the key file is missing and
-keeps an existing key, so a rerun never orphans an installed certificate.
+keeps an existing key, so a rerun never orphans an installed certificate. It
+does not create directories: make the key's directory first.
 `-name` is repeatable or comma-separated; the names are the request's DNS
 SANs and the first is its CN.
 
@@ -175,8 +176,7 @@ In a FIPS process (`crypto/fips140.Enabled()`, e.g. `GODEBUG=fips140=only`,
 the mode `make test-fips` runs), the deployer deploys over QUIC:
 
 - an empty `deployer.transport` means `quic`;
-- `deployer.transport: ssh` is `ErrInvalidConfig` on `deployer.transport`,
-  since SSH is not a FIPS 140-3 transport here;
+- `deployer.transport: ssh` is `ErrInvalidConfig` on `deployer.transport`;
 - `DeployConfig.ApplyDefaults` applies the same rule.
 
 Outside FIPS an empty `deployer.transport` means `ssh`. The suite check

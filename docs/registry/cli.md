@@ -1,6 +1,6 @@
 # Trusted Registry — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl registry` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl registry` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The verbs are in `pkg/cli/commands/registry/`.
 
@@ -57,6 +57,13 @@ List images in the registry.
 
 ```bash
 platformctl registry list --repository library/alpine --limit 20
+```
+
+Over REST the SDK refuses a request that carries a sort order, and the defaults
+carry one. Clear both there:
+
+```bash
+platformctl --transport rest registry list --sort-by "" --sort-desc
 ```
 
 The table has the columns `REFERENCE`, `DIGEST`, `SIZE`, `ENCRYPTED`, `SIGNED`
@@ -172,6 +179,9 @@ deletion time in Unix seconds, the same field the other transports return.
 A dry run reports `deleted: false` and `timestamp: 0`. It does not check that the
 image exists.
 
+An image published over `/v2` is stored under its tag and under its digest.
+Deleting the tag leaves the digest copy, and that copy keeps the layers.
+
 ---
 
 ## 7. `platformctl registry status`
@@ -209,6 +219,84 @@ The storage backend is printed twice, as `storage_backend` and inside `storage`:
   "storage": {"backend": "quicbaas", "healthy": true, "used_bytes": 0,
     "image_count": 3, "layer_count": 0, "blob_count": 0}}
 ```
+
+---
+
+## Machine-readable output
+
+`--output json` prints JSON and `--output yaml` prints YAML, with the same field
+names. The tables below cover `inspect` and `status`; the sections above name
+the fields of `list`, `push`, `pull` and `delete`.
+
+### `registry inspect`
+
+The document has one field, `manifest`, which holds these:
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `reference` | string | The image reference as you typed it | never |
+| `digest` | string | SHA-256 digest of the manifest, `sha256:` and 64 hex digits | never |
+| `media_type` | string | Media type of the manifest | never |
+| `os` | string | Operating system from the image config | when the image config names none |
+| `architecture` | string | CPU architecture from the image config | when the image config names none |
+| `config.digest` | string | Digest of the image config | never |
+| `config.media_type` | string | The media type of the manifest again, not that of the config | never |
+| `layers[].digest` | string | Digest of the layer | never |
+| `layers[].size` | integer | Size of the layer in bytes | never |
+| `layers[].media_type` | string | Media type of the layer | never |
+| `annotations` | map of string to string | Annotations of the manifest, the signature annotations of §5 included | when the manifest has none |
+| `created_at` | string | Creation time in the pushed manifest, or the time of the push when the manifest gives none; RFC 3339 in UTC | never |
+| `pushed_at` | string | The same time as `created_at` | never |
+
+`schema_version` and `config.size` are printed too, but nothing sets them: both
+are always `0`. The flags `--layers`, `--signature` and `--encryption` do not
+change this document.
+
+```json
+{
+  "manifest": {
+    "reference": "registry.example.com/apps/api:1.4.2",
+    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "media_type": "application/vnd.oci.image.manifest.v1+json",
+    "schema_version": 0,
+    "os": "linux",
+    "architecture": "amd64",
+    "config": {
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "size": 0,
+      "media_type": "application/vnd.oci.image.manifest.v1+json"
+    },
+    "layers": [
+      {
+        "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "size": 3145728,
+        "media_type": "application/vnd.oci.image.layer.v1.tar+gzip"
+      }
+    ],
+    "created_at": "2026-01-01T09:14:22Z",
+    "pushed_at": "2026-01-01T09:14:22Z"
+  }
+}
+```
+
+### `registry status`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `healthy` | boolean | `true` when the registry can list its images | never |
+| `status` | string | `running` when `healthy` is `true`, else `degraded` | never |
+| `version` | string | Version of the daemon | never |
+| `uptime_seconds` | integer | Seconds since the registry started | never |
+| `image_count` | integer | Number of stored image references, one per tag; `0` when the registry cannot list them | never |
+| `storage_backend` | string | Name of the storage backend, `quicbaas` | when the registry reports no backend |
+| `storage.backend` | string | The same name as `storage_backend` | never |
+| `storage.healthy` | boolean | Health of the storage component | never |
+| `storage.image_count` | integer | The same number as `image_count` | never |
+
+`total_size`, `storage.used_bytes`, `storage.layer_count` and
+`storage.blob_count` are printed too, but the daemon does not measure them: all
+four are always `0`. The flags of `registry status` do not change this document.
+§7 has an example.
 
 ---
 

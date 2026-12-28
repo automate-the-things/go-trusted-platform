@@ -95,7 +95,7 @@ REST and QUIC translate the gRPC code:
 | `PERMISSION_DENIED` | 403 | `StatusPermissionDenied` |
 | `NOT_FOUND` | 404 | `StatusNotFound` |
 | `ALREADY_EXISTS` | 409 | `StatusAlreadyExists` |
-| `FAILED_PRECONDITION` | 409 | `StatusInvalidRequest` |
+| `FAILED_PRECONDITION` | 409 | `StatusFailedPrecondition` |
 | `RESOURCE_EXHAUSTED` | 500 | `StatusResourceExhausted` |
 | `UNIMPLEMENTED` | 501 | `StatusNotImplemented` |
 | `UNAVAILABLE` | 503 | `StatusUnavailable` |

@@ -99,24 +99,51 @@ func runRenew(flags *cli.CommonFlags, serial string, days int, force bool) error
 	}
 
 	printer := base.Printer()
+	refusal := renewRefusal(result)
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(result)
+		if err := printer.Print(result); err != nil {
+			return err
+		}
+		if refusal != "" && result.Status == nil {
+			// The printed reply carries no refusal, so it is still to be described.
+			return ErrRenewCertificateFailed{Reason: refusal}
+		}
 
 	case cli.OutputFormatTable:
-		if result.NewCertificate != nil {
+		if refusal == "" {
 			printer.PrintSuccess("Certificate renewed successfully")
 			fmt.Println()
 			printer.PrintKeyValue("Old Serial", serial)
 			printer.PrintKeyValue("New Serial", result.NewCertificate.Serial)
 			printCertificateDetails(printer, result.NewCertificate)
 		} else {
-			printer.PrintError("Failed to renew certificate")
+			printer.PrintError(fmt.Sprintf("Failed to renew certificate: %s", refusal))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+
+	if refusal != "" {
+		return &cli.RenderedError{Err: ErrRenewCertificateFailed{Reason: refusal}}
+	}
+	return nil
+}
+
+// renewRefusal returns why result is not a renewed certificate, or "" when it
+// is one. A refused status is a failure even when a certificate came back.
+func renewRefusal(result *casvc.RenewCertificateResult) string {
+	switch {
+	case result.Status != nil && !result.Status.Success:
+		if result.Status.Message != "" {
+			return result.Status.Message
+		}
+		return "the server refused the renewal"
+	case result.NewCertificate == nil:
+		return "the server returned no certificate"
+	default:
+		return ""
 	}
 }
