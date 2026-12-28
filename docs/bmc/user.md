@@ -512,10 +512,11 @@ Standalone uses your flags; daemon mode uses the device profile and the
 platform trust chain. A profile with stale credentials fails only in daemon
 mode.
 
-**A profile's address or credentials changed and the daemon still uses the old
-ones.**
-BMC clients are cached per profile for the life of the process and are not
-invalidated when a profile changes. Restart `platformd`.
+**A profile's credentials changed and the daemon still uses the old ones.**
+The next operation reads the profile and the stored account again, so no restart
+is needed. But an account stored by enrollment replaces the profile's: change or
+delete the stored one (`bmc/<address>`, or `bmc/<address>:<port>` for a port
+other than 443 or 623).
 
 ---
 
