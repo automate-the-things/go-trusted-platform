@@ -25,8 +25,10 @@ Three settings, all three required.
 | **Network Stack** | Advanced → Network Stack Configuration | `Enabled` | `Disabled` |
 | **IPv4 PXE Support** | Advanced → Network Stack Configuration | `Enabled` | `Disabled` |
 
-LAN1 is `eth0`, the management NIC the templates configure. If a different
-port is cabled for management, set that port's Option ROM instead.
+LAN1 is `eth0`. `control-plane.yaml` and `compute.yaml` configure only the
+bonded 10G ports `eth6` and `eth7`; `gateway.yaml` uses `eth0` as its first WAN
+uplink. If the node PXE-boots from a different port, set that port's Option ROM
+instead.
 
 ### Why all three, and what each failure looks like
 
@@ -179,15 +181,15 @@ IPv6-only traffic untranslated. See `docs/gateway/user.md`, "IPv6-only clients".
 
 ## Other notes
 
-- **Serial-over-LAN** works (`ipmitool -I lanplus … sol activate`) and the
-  templates put the console on `ttyS1,115200n8`, but the SOL session shows
+- **Serial-over-LAN** works (`ipmitool -I lanplus … sol activate`). The
+  templates name no console: the Supermicro entry in `pkg/quirks/registry.go`
+  sets it, with `console=ttyS0,115200n8` last. The SOL session shows
   only *new* output — a static screen (BIOS setup, an idle prompt) reads as
   empty. Send a key to refresh.
 - The BMC's **system event log (SEL) can fill and stop logging**. Clear it
   (`ipmitool sel clear`) after commissioning.
-- A successful install **powers the node off** rather than rebooting
-  ("Remove the installation media and reboot"). A powered-off node after
-  an install is the success case, not a failure.
+- A successful install **powers the node off** rather than rebooting. A
+  powered-off node after an install is the success case, not a failure.
 - **Every secret is a `kms://` reference**, the platform PINs included
   (`platform.so-pin`, `platform.user-pin`). platformd generates them on its
   first start and returns the same values on every start after; nothing

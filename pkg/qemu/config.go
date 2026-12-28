@@ -15,9 +15,12 @@ package qemu
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 )
@@ -43,6 +46,149 @@ var validDiskCacheModes = map[string]struct{}{
 	"none":         {},
 	"unsafe":       {},
 	"directsync":   {},
+}
+
+// RootPortCount is the number of PCIe root ports every machine starts with.
+// A PCIe root bus takes no hot-plugged device itself, so each disk or network
+// interface attached to a running machine needs one of them, and a port cannot
+// be added while the machine runs.
+const RootPortCount = 8
+
+// rootPortID returns the QEMU id of root port n, counted from one.
+func rootPortID(n int) string {
+	return fmt.Sprintf("rp%d", n)
+}
+
+// rootPortArgs returns the -device arguments of the root ports.
+func rootPortArgs() []string {
+	args := make([]string, 0, 2*RootPortCount)
+	for n := 1; n <= RootPortCount; n++ {
+		args = append(args, "-device", fmt.Sprintf("pcie-root-port,id=%s,bus=pcie.0,chassis=%d,slot=%d", rootPortID(n), n, n))
+	}
+	return args
+}
+
+// FreeRootPort returns the first root port that is not in used, or
+// ErrNoRootPort when every port has a device.
+func FreeRootPort(used []string) (string, error) {
+	for n := 1; n <= RootPortCount; n++ {
+		if id := rootPortID(n); !slices.Contains(used, id) {
+			return id, nil
+		}
+	}
+	return "", ErrNoRootPort{Ports: RootPortCount}
+}
+
+// NetworkInterface is a network interface of the guest on its own root port.
+type NetworkInterface struct {
+	// ID names the interface within the machine. The QEMU ids of its back
+	// end and its device are made from it.
+	ID string `yaml:"id" json:"id" mapstructure:"id"`
+
+	// TapDevice is the host TAP device that carries the interface.
+	TapDevice string `yaml:"tap_device" json:"tap_device" mapstructure:"tap_device"`
+
+	// MACAddress is the address the guest sees. When it is empty QEMU
+	// chooses one.
+	MACAddress string `yaml:"mac_address" json:"mac_address" mapstructure:"mac_address"`
+
+	// RootPort is the root port the device is on (see FreeRootPort).
+	RootPort string `yaml:"root_port" json:"root_port" mapstructure:"root_port"`
+}
+
+// QEMU's option parser would split a ',' or '=' in a name into further
+// properties, and the kernel takes no interface name over 15 characters.
+var (
+	interfaceIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	tapNamePattern     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,15}$`)
+)
+
+// netdevID and nicID are the QEMU ids of an interface's back end and of
+// the device the guest sees.
+func netdevID(interfaceID string) string { return "net-" + interfaceID }
+func nicID(interfaceID string) string    { return "nic-" + interfaceID }
+
+// validate refuses an interface QEMU would refuse or misread.
+func (n NetworkInterface) validate() error {
+	var msg string
+	switch {
+	case !interfaceIDPattern.MatchString(n.ID):
+		msg = fmt.Sprintf("network interface id %q is not a QEMU identifier", n.ID)
+	case !tapNamePattern.MatchString(n.TapDevice):
+		msg = fmt.Sprintf("network interface %s: %q is not a TAP device name", n.ID, n.TapDevice)
+	case !isRootPort(n.RootPort):
+		msg = fmt.Sprintf("network interface %s: the machine has no root port %q", n.ID, n.RootPort)
+	case n.MACAddress != "":
+		if mac, err := net.ParseMAC(n.MACAddress); err != nil || len(mac) != 6 {
+			msg = fmt.Sprintf("network interface %s: %q is not a MAC address", n.ID, n.MACAddress)
+		}
+	}
+	if msg != "" {
+		return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: msg}}
+	}
+	return nil
+}
+
+func isRootPort(id string) bool {
+	for n := 1; n <= RootPortCount; n++ {
+		if id == rootPortID(n) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateInterfaces checks every interface and refuses an id, a TAP device or
+// a root port used twice. firstTap is the TAP device of the first interface.
+func validateInterfaces(firstTap string, nics []NetworkInterface) error {
+	if len(nics) > RootPortCount {
+		return ErrNoRootPort{Ports: RootPortCount}
+	}
+	seen := make(map[string]bool, 3*len(nics))
+	if firstTap != "" {
+		seen["TAP device "+firstTap] = true
+	}
+	for _, n := range nics {
+		if err := n.validate(); err != nil {
+			return err
+		}
+		for _, name := range []string{"network interface id " + n.ID, "TAP device " + n.TapDevice, "root port " + n.RootPort} {
+			if seen[name] {
+				return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: name + " is used twice"}}
+			}
+			seen[name] = true
+		}
+	}
+	return nil
+}
+
+// tapDevices returns the TAP devices the machine opens when it starts.
+func (c *Config) tapDevices() []string {
+	var taps []string
+	if c.TapDevice != "" {
+		taps = append(taps, c.TapDevice)
+	}
+	for _, n := range c.Interfaces {
+		taps = append(taps, n.TapDevice)
+	}
+	return taps
+}
+
+// interfaceArgs returns the arguments of the interfaces beside the first one.
+// Their options are those of the first interface's TAP device.
+func interfaceArgs(nics []NetworkInterface) []string {
+	args := make([]string, 0, 4*len(nics))
+	for _, n := range nics {
+		device := fmt.Sprintf("virtio-net-pci,id=%s,netdev=%s,bus=%s", nicID(n.ID), netdevID(n.ID), n.RootPort)
+		if n.MACAddress != "" {
+			device += ",mac=" + n.MACAddress
+		}
+		args = append(args,
+			"-netdev", fmt.Sprintf("tap,id=%s,ifname=%s,script=no,downscript=no,vnet_hdr=on", netdevID(n.ID), n.TapDevice),
+			"-device", device+",csum=off,guest_csum=off",
+		)
+	}
+	return args
 }
 
 type Config struct {
@@ -189,6 +335,11 @@ type Config struct {
 	// This is used for isolated test networks created with testenv.IsolatedNetwork.
 	// Takes precedence over NetworkMode when set.
 	TapDevice string `yaml:"tap_device" json:"tap_device" mapstructure:"tap_device"`
+
+	// Interfaces lists the network interfaces beside the first one, which
+	// NetworkMode, TapDevice and MACAddress describe. Each sits on its own
+	// root port, so it can be removed while the machine runs.
+	Interfaces []NetworkInterface `yaml:"interfaces" json:"interfaces" mapstructure:"interfaces"`
 
 	// PortForwards specifies port forwarding rules for user-mode networking.
 	// Each entry maps a host port to a guest port.
@@ -510,6 +661,9 @@ func (c *Config) Validate() error {
 	}
 
 	if err := validateVFIODevices(c.VFIODevices); err != nil {
+		return err
+	}
+	if err := validateInterfaces(c.TapDevice, c.Interfaces); err != nil {
 		return err
 	}
 

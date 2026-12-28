@@ -46,6 +46,12 @@ platform's state provider derives it from the manager's cached flags. It reports
 sealed. With no `barrier:` configuration it reports
 `uninitialized`, but the gate has already released.
 
+While the barrier state cannot be read, there is no `state`: all three routes
+answer 503 with `{"error": "barrier state cannot be read"}`
+(`ErrPlatformStateUnavailable`) and do nothing. The daemon's log has the reason.
+The gate reads the state again on each request and every second, so the same
+request works once a read succeeds.
+
 ### `GET /healthz`
 
 ```json
@@ -104,7 +110,7 @@ These are refused **before the ceremony runs**, so no admin bundle is minted:
 | Barrier, for `shamir` | Result |
 |---|---|
 | Sealed by any other strategy, or the daemon has no barrier manager | 409 (`ErrInitBarrierConflict` wrapping `ErrBarrierShamirUnenforceable`); nothing is initialized |
-| Status cannot be read | 500 (`ErrBarrierStatusUnavailable`); the quorum is never assumed |
+| The state is known, but this status read fails | 500 (`ErrBarrierStatusUnavailable`); the quorum is never assumed |
 
 The daemon passes `barrier.seal_strategy: shamir`, with
 `barrier.shamir_threshold` / `barrier.shamir_shares` when set (2-of-3
@@ -201,7 +207,7 @@ Accepted only in `sealed` or `unsealing`.
 | 409 | State not `uninitialized` and not an identical retry (`ErrInitNotPermitted`); a different init already issued (`ErrInitAlreadyIssued`); `shamir` on a barrier that cannot enforce the quorum (`ErrInitBarrierConflict`) | State not `sealed`/`unsealing` (`ErrUnsealNotPermitted`) |
 | 429 | Attempt budget spent (`ErrInitRateLimited`) | — |
 | 500 | An unclassified ceremony or barrier failure, including admin-bundle minting; an unsupported `barrier.seal_strategy` (`ErrBarrierStrategyUnsupported`); unreadable barrier status (`ErrBarrierStatusUnavailable`) | An unclassified service error |
-| 503 | No quicbaas SDK client (`ErrBarrierInitServiceUnavailable`) | No barrier manager (`ErrBarrierUnsealServiceUnavailable`) |
+| 503 | No quicbaas SDK client (`ErrBarrierInitServiceUnavailable`); the barrier state cannot be read (`ErrPlatformStateUnavailable`) | No barrier manager (`ErrBarrierUnsealServiceUnavailable`); the barrier state cannot be read (`ErrPlatformStateUnavailable`) |
 
 Any other service error takes its code from `barrier.Code`, which the gRPC
 service uses too ([gRPC codes](#grpc-codes)). `ErrBarrierInitFailed` unwraps
@@ -220,7 +226,8 @@ to the barrier error, so a failed barrier initialize is classified the same way.
 `FailedPrecondition` answers 409, like the gate's own state checks, because it
 means the barrier is in the wrong state for the call.
 
-`/healthz` answers 405 to anything but `GET` or `HEAD`.
+`/healthz` answers 200 with the state, 503 while the state cannot be read, and
+405 to anything but `GET` or `HEAD`.
 
 ## 3. Platform barrier capabilities
 

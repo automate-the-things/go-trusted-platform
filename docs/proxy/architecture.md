@@ -1,6 +1,6 @@
 # Trusted Reverse Proxy — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/proxy/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/proxy/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -169,7 +169,9 @@ not start). The version counter is not
 stored: a non-empty load starts at version 1. Otherwise the store is in-memory and says so in the log.
 
 The control plane's **`proxy:` section** (`proxy.ControlPlaneConfig`: `routes`,
-`pools`, `defaults`; no listeners) is seeded at startup as the base layer: an ID the
+`pools`, `defaults`; no listeners) is read at startup. Its routes and pools are the
+base layer; `defaults` is validated and has no other effect, because a gatewayd takes
+its defaults from its own file. An ID the
 store already holds — authored over the API, CLI or console — is kept as stored, an
 absent one is created and persisted (`SeedFromConfig`). A section the engine would
 refuse is a startup error. Listeners remain gatewayd-local.
@@ -320,8 +322,9 @@ belongs to the negative cache.
   ejection.** The balancer hands out backends in order; a dead backend produces
   502 until it is removed from the pool.
 - **It does not do rate limiting, WAF, request body inspection, or response
-  rewriting.** Path-prefix stripping and Host preservation are the only request
-  mutations.
+  rewriting.** The proxy changes a request only by path-prefix stripping, by the
+  Host header, by the identity headers of §5.2 and by `X-Forwarded-For`,
+  `X-Forwarded-Host` and `X-Forwarded-Proto`, which it sets itself.
 - **It does not program the datapath.** VIP and anycast exposure are L3
   concerns owned by the gateway's OVS/BGP services; the engine binds the address
   it is given ([`docs/gateway/`](../gateway/)).

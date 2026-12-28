@@ -817,18 +817,26 @@ func (c *ipmiClient) UnmountVirtualMedia(ctx context.Context) error {
 }
 
 // VirtualMediaStatus returns virtual media status via Redfish.
-// Falls back to a default "not mounted" status if Redfish is unavailable.
+// Falls back to a default "not mounted" status if Redfish is unavailable. A
+// controller that refuses TLS 1.3 is an error (ErrTLS13Required), not an
+// unmounted drive: its media state is unknown.
 func (c *ipmiClient) VirtualMediaStatus(ctx context.Context) (*VirtualMediaInfo, error) {
 	if c.closed.Load() {
 		return nil, ErrClientClosed{}
 	}
 	release, acqErr := c.acquireRedfish()
 	if acqErr != nil {
+		if refused, ok := tls13Refused(acqErr); ok {
+			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}
 	defer release()
 	info, err := c.redfishClient.VirtualMediaStatus(ctx)
 	if err != nil {
+		if refused, ok := tls13Refused(err); ok {
+			return nil, ErrVirtualMedia{Operation: "status", Cause: refused}
+		}
 		c.logger.Debug("bmc: redfish virtual media status failed, returning default", "error", err)
 		return &VirtualMediaInfo{Mounted: false}, nil
 	}
@@ -859,7 +867,7 @@ func (c *ipmiClient) GetSensors(_ context.Context) ([]SensorReading, error) {
 			continue
 		}
 		value := convertSensorReading(reading.RawReading, rec)
-		status := sensorStatus(reading)
+		status := sensorStatus(reading, rec.EventType)
 		sensors = append(sensors, SensorReading{
 			Name:   rec.Name,
 			Value:  value,
@@ -1289,26 +1297,29 @@ func convertSensorReading(raw uint8, rec *sdrFullSensorRecord) float64 {
 	return (m*float64(raw) + b*math.Pow(10, bExp)) * math.Pow(10, rExp)
 }
 
-// sensorStatus maps sensor reading flags to a status string.
-func sensorStatus(reading *sensorReadingResponse) string {
+// sensorStatus maps sensor reading flags to a status string. Only a sensor of
+// eventType eventTypeThreshold reports threshold flags; the state bits of a
+// discrete sensor have other meanings and raise no threshold alarm.
+func sensorStatus(reading *sensorReadingResponse, eventType uint8) string {
 	if !reading.IsValid() {
 		return "unknown"
 	}
-	// Check threshold-based status from the optional assertion bytes.
-	if reading.HasThresholds() {
-		events := reading.ThresholdEvents()
-		// Upper critical or non-recoverable
-		if events&0x30 != 0 {
-			return "critical"
-		}
-		// Lower critical or non-recoverable
-		if events&0x06 != 0 {
-			return "critical"
-		}
-		// Upper or lower non-critical (warning)
-		if events&0x09 != 0 {
-			return "warning"
-		}
+	if eventType != eventTypeThreshold {
+		return "ok"
+	}
+	// All six threshold flags are in the first assertion byte.
+	events := reading.ThresholdLow
+	// Upper critical or non-recoverable
+	if events&0x30 != 0 {
+		return "critical"
+	}
+	// Lower critical or non-recoverable
+	if events&0x06 != 0 {
+		return "critical"
+	}
+	// Upper or lower non-critical (warning)
+	if events&0x09 != 0 {
+		return "warning"
 	}
 	return "ok"
 }

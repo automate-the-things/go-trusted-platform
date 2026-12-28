@@ -14,6 +14,7 @@
 package webservice
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -33,7 +34,7 @@ import (
 
 func newPlaintextTestServer(cfg *v1.Config) *WebServerV1 {
 	router := mux.NewRouter()
-	router.HandleFunc("/api/v1/devices", func(w http.ResponseWriter, r *http.Request) {
+	router.HandleFunc("/api/v1/platform/devices", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 	return &WebServerV1{
@@ -64,7 +65,7 @@ func TestPlaintextHandler_RedirectsWhenTLSIsConfigured(t *testing.T) {
 		wantCode int
 		wantLoc  string
 	}{
-		"api route":             {http.MethodGet, "http://cp.example.internal:9080/api/v1/devices?page=2", http.StatusMovedPermanently, "https://cp.example.internal:9443/api/v1/devices?page=2"},
+		"api route":             {http.MethodGet, "http://cp.example.internal:9080/api/v1/platform/devices?page=2", http.StatusMovedPermanently, "https://cp.example.internal:9443/api/v1/platform/devices?page=2"},
 		"console":               {http.MethodGet, "http://cp.example.internal:9080/", http.StatusMovedPermanently, "https://cp.example.internal:9443/"},
 		"head":                  {http.MethodHead, "http://cp.example.internal:9080/login", http.StatusMovedPermanently, "https://cp.example.internal:9443/login"},
 		"post keeps its method": {http.MethodPost, "http://cp.example.internal:9080/api/v1/auth/login", http.StatusPermanentRedirect, "https://cp.example.internal:9443/api/v1/auth/login"},
@@ -103,7 +104,7 @@ func TestPlaintextHandler_LoopbackOnlyMayServeTheRouter(t *testing.T) {
 			server := newPlaintextTestServer(&v1.Config{Port: 9080, BindHost: host})
 			handler, err := server.plaintextHandler()
 			require.NoError(t, err)
-			req := httptest.NewRequest(http.MethodGet, "http://localhost:9080/api/v1/devices", nil)
+			req := httptest.NewRequest(http.MethodGet, "http://localhost:9080/api/v1/platform/devices", nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			assert.Equal(t, http.StatusUnauthorized, rec.Code, "the router itself should answer")
@@ -234,5 +235,37 @@ func TestShutdown_DrainsThePlaintextServer(t *testing.T) {
 		assert.ErrorIs(t, err, http.ErrServerClosed)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the plaintext server was not drained by Shutdown")
+	}
+}
+
+// TestDrainHTTPServer_ClosesWhatOutlivesTheDrain pins that a request still
+// open when the drain ends, such as an idle log stream, is cancelled and its
+// connection closed.
+func TestDrainHTTPServer_ClosesWhatOutlivesTheDrain(t *testing.T) {
+	serving, cancelled := make(chan struct{}), make(chan struct{})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		close(serving)
+		<-r.Context().Done()
+		close(cancelled)
+	})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	resp, err := http.Get("http://" + ln.Addr().String() + "/")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	<-serving
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	assert.ErrorIs(t, drainHTTPServer(ctx, srv), context.DeadlineExceeded)
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the open request was not cancelled")
 	}
 }

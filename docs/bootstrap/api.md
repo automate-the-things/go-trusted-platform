@@ -1,6 +1,6 @@
 # Bootstrap — API
 
-> **Status: NORMATIVE** · Scope: bootstrap, first-boot and pre-unseal barrier routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: bootstrap, first-boot and pre-unseal barrier routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -46,6 +46,7 @@ speaks plain HTTP to a local endpoint rather than any of the six transports:
 | Pre-publish a DANE-EE rollover record | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `DANEPublisher.PrePublishRollover` |
 | Remove TLSA records for a host | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `DANEPublisher.RemoveForHostname` |
 | Install a fetched bundle into the system trust store | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `trust.InstallToSystemTrust` ⁴ |
+| Install the platform CA's own certificates into the server's system trust store ([`docs/ca/api.md`](../ca/api.md)) | `POST /api/v1/ca/trust/install` (`trust:write`) | `InstallCACertificates` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ |
 | Hot-swap the server's TLS certificate | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `CertReloader.Reload` ⁵ |
 
 ¹ An in-process Go call, but **not** an SDK route: `CABundleAdapter` is not a
@@ -58,14 +59,14 @@ reachable through the six.
 ³ Constructed in production and shared between the platform's own certificate
 flow and the SDK-registered publisher adapter, so there is one DNS-write path.
 
-⁴ Reached from the CLI (`bootstrap trust --install-to-system-trust`) and from
-daemon start-up when the trust config sets `install-to-system-trust`
+⁴ Reached from the CLI (`--install-to-system-trust` on `bootstrap trust` and
+`bootstrap direct`) and from daemon start-up when the trust config sets `install-to-system-trust`
 (`pkg/app`), not from a service.
 
 ⁵ Constructed in production and wired into `tls.Config.GetCertificate`.
 `WebServerV1.ReloadCertificate` calls `Reload`; `serve` registers it as the
 webservice certificate installer, so the renewal sweep rotates the live
-certificate ([`docs/operations/user.md`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)).
+certificate ([`docs/ca/user.md`](../ca/user.md#managed-tls-certificates-issue-renew-rotate)).
 `RolloverManager` also calls `Reload`, but nothing in production constructs it.
 
 ### `GET /v1/ca/bootstrap` and `GET /api/v1/ca/bootstrap`
@@ -132,7 +133,7 @@ What bootstrap adds on top is the officer ceremony:
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
+| Ceremony init, status, claim-cert, claim-share, sign-CSR | `MISSING — docs/13 G7` | `CeremonyService` | `OpCeremonyCategory` (`0x9A`) | `platform_ceremony_*` ([`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony)) | `embedded.ServiceRegistry.Ceremony`; `barrier.Manager.CeremonyInitialize`, `.CeremonyStatus`, `.BeginClaimCert`, `.CompleteClaimCert`, `.BeginClaimShare`, `.CompleteClaimShare` ⁶ |
 
 ⁶ `barrier.Manager` has no CSR-signing method; signing is on
 `ServiceRegistry.Ceremony` only.
@@ -188,10 +189,10 @@ They are the only part of bootstrap that crosses a network boundary as an API.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
-| Upload a device template (seeder shape) | `POST /api/v1/devices/templates` | `MISSING — docs/13 G7` ⁷ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ via the template service |
+| Upload a device template (seeder shape) | `POST /api/v1/platform/devices/templates` | `MISSING — docs/13 G7` ⁷ | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ via the template service |
 | Create a profile from a template (the seeder's call) | `POST /api/v1/device/templates/{id}/create-profile` (`device:write`), body `{"overrides": …}` → `201` envelope, `payload.id` string (below) | `DeviceService.CreateProfileFromTemplate` | sub-op `0x28` under `0xCF` ⁸ | `profile_create_from_template` ⁸ | ✅ |
-| Create a profile from a template (`mac`/`hostname` shape; the seeder does not call it) | `POST /api/v1/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
-| Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/devices/config`, **provisioning listener only** | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
+| Create a profile from a template (`mac`/`hostname` shape; the seeder does not call it) | `POST /api/v1/platform/devices/templates/{id}/create-profile` → `201` envelope; refuses `ek_cert`, takes no `ek_first_use` | — | — | — | — |
+| Fetch a device's config at boot (`?mac=` / `?serial=`) | `GET /api/v1/platform/devices/config`, **provisioning listener only** | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ | REST-only ⁹ |
 | Enroll a node's BMC | `POST /api/v1/bmc/{profileID}/enroll` | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) | see [`docs/bmc/`](../bmc/) |
 
 ⁷ The seeder's `{"role", "template"}` upload has no equivalent on the other
@@ -242,13 +243,13 @@ EK the node presents ([`docs/provisioning/config-delivery.md`](../provisioning/c
 `TemplateService.ToProfileWithConfigOverrides` keeps `config` and
 `ek_first_use` from the overrides, and the response is the envelope below, with a string `id`.
 
-`POST /api/v1/devices/templates/{id}/create-profile` is a second shape of the
+`POST /api/v1/platform/devices/templates/{id}/create-profile` is a second shape of the
 same operation, which the seeder does not call. It takes
 `{"mac", "hostname", "role", "config", "ek_cert"}` where
 `config` is the fully merged device configuration. The control plane stores
 `config` on the profile **verbatim** (it is authoritative — the handler does
 not merge it onto the template again, so keys the seeder replaced stay
-replaced) and delivers it unchanged from `GET /api/v1/devices/config` on the
+replaced) and delivers it unchanged from `GET /api/v1/platform/devices/config` on the
 provisioning listener. Numbers in `config` round-trip exactly, at any depth: the
 device store decodes with `UseNumber`, so an integer above 2^53 (for example
 `9007199254740993`) or a fraction comes back with its digits unchanged, and
@@ -282,8 +283,8 @@ shape's `400` on `ek_cert`.
 | Route | Served on | Caller |
 |---|---|---|
 | `POST /api/v1/device/templates/{id}/create-profile` | The full listener | An admin client certificate with scope `device:write`. The seeder presents the firstboot admin bundle (`SeederParams.ClientCertificate`) |
-| `POST /api/v1/devices/templates` | The full listener | The seeder |
-| `GET /api/v1/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
+| `POST /api/v1/platform/devices/templates` | The full listener | The seeder |
+| `GET /api/v1/platform/devices/config` | A `surface: provisioning` listener only | A machine still booting, which holds no credential |
 
 **The config fetch is served only on the isolated provisioning VLAN.** Only a
 webservice with `surface: provisioning` mounts it, and that listener mounts
@@ -318,8 +319,8 @@ The canonical status-byte table is in
 | `500` | `ErrBootstrapBundleFailed` |
 | `503` | `ErrCANotInitialized`; unwired init or unseal backend |
 
-The orchestrator maps *inbound* statuses rather than emitting them. Anything
-outside 2xx from a seeding call becomes `ErrTemplateUploadFailed{StatusCode}` or
+The orchestrator maps *inbound* statuses rather than emitting them. Any status
+other than `200` or `201` from a seeding call becomes `ErrTemplateUploadFailed{StatusCode}` or
 `ErrProfileCreateFailed{StatusCode}` and aborts the seed phase; anything outside
 2xx from a BMC enrollment becomes `ErrBMCEnrollFailed` and is recorded without
 aborting.

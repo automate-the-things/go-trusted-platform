@@ -250,6 +250,9 @@ func TestCreateSnapshot_Body(t *testing.T) {
 	}{
 		{"truncated JSON", `{"reason": "before dns`, http.StatusBadRequest, ""},
 		{"reason is not a string", `{"reason": 7}`, http.StatusBadRequest, ""},
+		{"trailing text", `{} garbage`, http.StatusBadRequest, ""},
+		{"second JSON value", `{"reason": "a"} {"reason": "b"}`, http.StatusBadRequest, ""},
+		{"trailing whitespace", "{\"reason\": \"a\"} \n", http.StatusOK, "a"},
 		{"empty body", "", http.StatusOK, "manual"},
 		{"empty object", `{}`, http.StatusOK, "manual"},
 		{"reason given", `{"reason": "before dns change"}`, http.StatusOK, "before dns change"},

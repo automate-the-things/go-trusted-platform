@@ -111,12 +111,7 @@ func NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error) {
 	connCtx, connCancel := context.WithTimeout(ctx, config.Timeout)
 	defer connCancel()
 
-	quicConf := &quicgo.Config{
-		MaxIdleTimeout:  config.MaxIdleTimeout,
-		KeepAlivePeriod: 15 * time.Second,
-	}
-
-	conn, err := quicgo.DialAddr(connCtx, config.ServerAddr, tlsConf, quicConf)
+	conn, err := quicgo.DialAddr(connCtx, config.ServerAddr, tlsConf, quicConfig(config))
 	if err != nil {
 		cancel()
 		return nil, err
@@ -128,6 +123,17 @@ func NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error) {
 	c.logger.Debug("QUIC client connected", slog.String("server", config.ServerAddr))
 
 	return c, nil
+}
+
+// quicConfig returns the quic-go configuration for config. Without its own
+// handshake limit quic-go gives up after 5 s without an answer, however long
+// config.Timeout is.
+func quicConfig(config *ClientConfig) *quicgo.Config {
+	return &quicgo.Config{
+		HandshakeIdleTimeout: config.Timeout,
+		MaxIdleTimeout:       config.MaxIdleTimeout,
+		KeepAlivePeriod:      15 * time.Second,
+	}
 }
 
 // Close closes the QUIC connection
@@ -204,6 +210,10 @@ func exchange(ctx context.Context, conn *quicgo.Conn, token string, opcode byte,
 		return nil, err
 	}
 	defer stream.Close()
+	// Close ends only the send side. Without CancelRead the server's FIN stays
+	// unread when the exchange returns before or right after the response
+	// frame, and the connection keeps the stream's state until it closes.
+	defer stream.CancelRead(0)
 
 	req := &Request{
 		Opcode:  opcode,

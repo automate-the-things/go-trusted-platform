@@ -79,6 +79,17 @@ func (e *SentinelCauseError) Unwrap() []error {
 	return []error{e.Sentinel, e.Cause}
 }
 
+// TPMUnavailableError reports a recovery operation that needs the TPM on a
+// platform where no TPM opened.
+type TPMUnavailableError struct {
+	Operation string
+}
+
+// Error implements the error interface.
+func (e *TPMUnavailableError) Error() string {
+	return e.Operation + ": no TPM available"
+}
+
 // ResealNoSlotError reports that the volume configuration has no TPM-PCR key
 // slot, so the recovery reseal has nothing to reseal.
 type ResealNoSlotError struct {

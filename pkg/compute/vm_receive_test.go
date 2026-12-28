@@ -549,8 +549,9 @@ func TestFinalizeIncoming_UnsolicitedExitAfterAdoption(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		state, err := orch.GetState(context.Background(), spec.InstanceID)
-		return err == nil && state != StateRunning
-	}, 10*time.Second, 20*time.Millisecond, "an unsolicited exit must leave the running state")
+		// The exit passes through stopping, so wait for the state it ends in.
+		return err == nil && state == StateStopped
+	}, 10*time.Second, 20*time.Millisecond, "an unsolicited exit must end in the stopped state")
 
 	state, err := orch.GetState(context.Background(), spec.InstanceID)
 	require.NoError(t, err)
