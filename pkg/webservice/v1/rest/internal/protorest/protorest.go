@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -31,6 +32,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
@@ -276,6 +278,21 @@ func QueryBool(r *http.Request, name string) (bool, error) {
 		return false, &ErrInvalidQuery{Name: name, Value: v, Cause: err}
 	}
 	return parsed, nil
+}
+
+// QueryTime reads a query parameter and parses it as an RFC 3339 time.
+// Returns nil when the parameter is missing. An invalid value returns
+// ErrInvalidQuery.
+func QueryTime(r *http.Request, name string) (*timestamppb.Timestamp, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return nil, &ErrInvalidQuery{Name: name, Value: v, Cause: err}
+	}
+	return timestamppb.New(parsed), nil
 }
 
 // IsProtoMessage reports whether v implements proto.Message — used by tests
