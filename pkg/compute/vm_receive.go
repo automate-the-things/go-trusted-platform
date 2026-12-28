@@ -354,6 +354,9 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 		if qcfg.CPUs > 0 {
 			config.CPUs = qcfg.CPUs
 		}
+		if qcfg.MACAddress != "" {
+			config.MACAddress = qcfg.MACAddress
+		}
 	}
 
 	// A receiver whose QEMU exited after acknowledging the resume has no
@@ -609,6 +612,9 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 		return nil, ErrLiveMigrationRequiresSharedStorage
 	}
 	if err := checkInterfaces(spec.Config.Interfaces); err != nil {
+		return nil, err
+	}
+	if _, err := managementMAC(spec.Config); err != nil {
 		return nil, err
 	}
 
@@ -934,6 +940,11 @@ func receiverQEMUConfig(o *QEMUOrchestrator, spec MigrationSpec, workDir string)
 		networkMode = "bridge"
 	}
 
+	mac, err := managementMAC(spec.Config)
+	if err != nil {
+		return nil, false, err
+	}
+
 	qcfg := o.config.qemuBase()
 	diskPath, createDisk, err := receiverDisk(o, spec, workDir)
 	if err != nil {
@@ -947,7 +958,7 @@ func receiverQEMUConfig(o *QEMUOrchestrator, spec MigrationSpec, workDir string)
 	qcfg.SecureBoot = spec.Config.SecureBoot
 	qcfg.EnableKVM = spec.Config.EnableKVM
 	qcfg.NetworkMode = networkMode
-	qcfg.MACAddress = spec.Config.MACAddress
+	qcfg.MACAddress = mac
 	qcfg.SerialLogFile = filepath.Join(workDir, "serial.log")
 	qcfg.ConsoleSocketPath = filepath.Join(workDir, "console.sock")
 	return qcfg, createDisk, nil

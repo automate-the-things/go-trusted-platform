@@ -365,6 +365,27 @@ func checkInterfaces(list []InstanceInterface) error {
 	return checkSlots(list)
 }
 
+// managementMAC returns the address of the management interface: the one in the
+// interface list, or MACAddress for a configuration that has no list or no
+// address in it. It refuses a configuration that has two different ones.
+func managementMAC(c *InstanceConfig) (string, error) {
+	if len(c.Interfaces) == 0 || c.Interfaces[0].MACAddress == "" {
+		return c.MACAddress, nil
+	}
+	listed, err := parseInterfaceMAC(c.Interfaces[0].MACAddress)
+	if err != nil || c.MACAddress == "" {
+		return listed, err
+	}
+	single, err := parseInterfaceMAC(c.MACAddress)
+	if err != nil {
+		return "", err
+	}
+	if single != listed {
+		return "", invalidInterface(fmt.Sprintf("the management interface has the address %s in the interface list and %s in mac_address", listed, single))
+	}
+	return listed, nil
+}
+
 // lockForInterfaces returns the locked instance and its state. An interface
 // changes only while the machine runs or is stopped, and not while it moves
 // to another host, which was told the list when the move began.

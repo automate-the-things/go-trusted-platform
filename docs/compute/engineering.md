@@ -1646,6 +1646,11 @@ machine or the reverse, so a destination of another architecture refuses the
 spec before it issues credentials or starts a receiver. An empty `arch` is
 `x86_64`, the guest a configuration without an arch builds.
 
+The guest keeps the address of its management interface. The destination takes
+it from the first entry of `spec.interfaces`, and from `spec.mac_address` when
+the source sends no list. If both are there and differ, it refuses the spec
+before it issues credentials.
+
 If a step fails before the stream starts, the source calls
 `FinalizeMigration{commit=false}`. If the stream fails, the source first rolls
 back (cancels the migration and resumes a cold-paused guest) and then makes the
@@ -1705,6 +1710,7 @@ needs one ([Configuration](#4-configuration)).
 | Condition | gRPC status |
 |-----------|-------------|
 | Missing spec or receiver id | `INVALID_ARGUMENT` |
+| An interface list this host would not have made, or `mac_address` differs from it (`ErrInvalidInterface`) | `INVALID_ARGUMENT` |
 | Unknown receiver on finalize | `NOT_FOUND` |
 | TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Live migration without shared storage | `FAILED_PRECONDITION` |

@@ -647,6 +647,41 @@ func TestMigrationSpec_CarriesTheInterfaces(t *testing.T) {
 	assert.Len(t, host.ports, 4)
 }
 
+// The receiving machine has the address its interface list records.
+func TestReceiverQEMUConfig_ManagementMAC(t *testing.T) {
+	const listed, other = "52:54:00:aa:bb:01", "52:54:00:aa:bb:02"
+	list := []InstanceInterface{{ID: ManagementInterfaceID, MACAddress: listed, State: InterfaceAttached, Management: true}}
+	for name, tc := range map[string]struct {
+		config InstanceConfig
+		want   string
+	}{
+		"only the list":     {InstanceConfig{Interfaces: list}, listed},
+		"the same in both":  {InstanceConfig{Interfaces: list, MACAddress: strings.ToUpper(listed)}, listed},
+		"no list":           {InstanceConfig{MACAddress: other}, other},
+		"different in both": {InstanceConfig{Interfaces: list, MACAddress: other}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			orch := newOpsOrchestrator(t)
+			tc.config.DiskSize = "1G"
+			spec := MigrationSpec{InstanceID: "vm-migrated", Config: &tc.config}
+			qcfg, _, err := receiverQEMUConfig(orch, spec, t.TempDir())
+			if tc.want != "" {
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, qcfg.MACAddress)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidInterface)
+
+			// The request is refused before a certificate is issued.
+			creds := &fakeServerTLS{dir: t.TempDir()}
+			orch.config.MigrationTLS = creds
+			_, err = orch.ReceiveIncoming(context.Background(), spec)
+			require.ErrorIs(t, err, ErrInvalidInterface)
+			assert.False(t, creds.materialized)
+		})
+	}
+}
+
 func TestStart_PortRefusedLeavesTheMachineStopped(t *testing.T) {
 	orch, host, id, _ := newStartableMachine(t, VMSpec{Interfaces: []InterfaceRequest{{}, {}}})
 	host.openErr = errors.New("no bridge")
