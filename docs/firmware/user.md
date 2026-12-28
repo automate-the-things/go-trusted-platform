@@ -1,6 +1,6 @@
 # Firmware Trust — Using It
 
-> **Status: REFERENCE** · Scope: operator tasks for UEFI Secure Boot, UKIs and kernel module signing · Last verified: 2026-08-18
+> **Status: REFERENCE** · Scope: operator tasks for UEFI Secure Boot, UKIs and kernel module signing · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -21,7 +21,7 @@ The one thing to internalise before you start:
 > firmware, the machine boots only what the enrolled signature database accepts.
 > If that turns out to be nothing, you get the machine back by walking to it —
 > or by opening a BMC console — and clearing the keys in the firmware setup
-> menu. There is no `platformctl secure-boot rollback`, and there never will be.
+> menu. No `platformctl` command removes an enrolled key.
 
 Everything in the tooling is arranged around making that outcome impossible to
 reach by accident.
@@ -37,7 +37,9 @@ reach by accident.
 3. **You can reach the firmware setup menu** — physically, or through the BMC.
    This is your recovery path. Do not start without it.
 4. **You have a signed UKI on the ESP.** By default the platform installer puts
-   it at `/boot/efi/EFI/BOOT/BOOTX64.EFI`.
+   it at `/boot/efi/EFI/BOOT/BOOTX64.EFI` on x86_64 and at
+   `/boot/efi/EFI/BOOT/BOOTAA64.EFI` on aarch64. `platformctl secure-boot`
+   always looks for the x86_64 name, so pass `--uki` on any other architecture.
 5. **You have PK, KEK and DB certificates.** By default at
    `/etc/trusted-platform/secure-boot/{PK,KEK,DB}.crt`.
 
@@ -204,9 +206,11 @@ UKI — an attacker cannot append `init=/bin/sh` at the boot menu because there 
 no boot menu entry to edit. It also means changing the command line requires
 rebuilding and re-signing.
 
-**`--stub` is not architecture-aware.** Both UKI builders read
-`/usr/lib/systemd/boot/efi/linuxx64.efi.stub` regardless of what
-`SetArchitecture` was told. On aarch64 you must pass `--stub` explicitly.
+**The default stub is the one for the machine you build on.** On x86_64 that is
+`/usr/lib/systemd/boot/efi/linuxx64.efi.stub`, on aarch64
+`/usr/lib/systemd/boot/efi/linuxaa64.efi.stub`. To build for another
+architecture, pass `--stub`. `--use-objcopy` ignores `--stub`: it uses the kernel
+itself as the base image.
 
 **Verify with `platformctl authenticode verify --cert <DB.crt>`.** Without
 `--cert` it only proves the signature is intact, not who made it.
@@ -228,7 +232,7 @@ rebuild the UKI with the persisted command line, resolve the *existing* DB
 signer — locally from a `file://` key, or by hash-signing against the
 control-plane KMS — sign, **verify**, spot-check the new modules for signature
 trailers, and only then swap atomically. The previous image is kept as
-`BOOTX64.EFI.prev`.
+`BOOTX64.EFI.prev` (`BOOTAA64.EFI.prev` on aarch64).
 
 **It will never generate a new DB key.** A fresh key is not in your firmware's
 `db`, so a UKI signed with it would not boot. If the signer cannot be resolved
@@ -290,7 +294,8 @@ image. This gate is what stops you creating an unbootable machine — do not try
 to route around it.
 
 **"secure-boot: signed UKI not found at /boot/efi/EFI/BOOT/BOOTX64.EFI"**
-Either the ESP is not mounted, or your UKI lives somewhere else. Pass `--uki`.
+Either the ESP is not mounted, or your UKI lives somewhere else, for example at
+`BOOTAA64.EFI` on aarch64. Pass `--uki`.
 
 **"failed to load PK certificate from …"**
 The certificate is missing, is not PEM, or is not a `CERTIFICATE` block. Check
@@ -314,19 +319,19 @@ key (the development default, `MODULE_SIGNING_KEY` unset) only loads modules
 from that same build. Production kernels must be built with the stable key.
 
 **A `.ko.xz` module cannot be signed**
-It cannot, today. There is no pure-Go xz codec in the module graph and an
-installer-environment signer cannot shell out to `xz`. The file is left
-untouched rather than silently skipped. `.ko.gz` and `.ko.zst` work.
+xz compression is not supported. The attempt fails with an error and the file is
+left untouched. `.ko.gz` and `.ko.zst` work.
 
 **The UKI built but the machine hangs with no output**
 Almost always a missing or wrong EFI stub. The base PE must be systemd-stub —
 the kernel's own EFI stub does not read PE sections, so the kernel comes up with
 no command line and no initrd and hangs silently. Install the systemd EFI stub
-package, or pass `--stub`.
+package, or pass `--stub`, and do not build with `--use-objcopy`.
 
 **"failed to read EFI stub at /usr/lib/systemd/boot/efi/linuxx64.efi.stub
 (install systemd-efistub package)"**
-Exactly what it says.
+The systemd EFI stub is not installed on the build machine. Install the package,
+or pass `--stub`. The path names the stub of the machine's own architecture.
 
 ---
 
@@ -347,19 +352,18 @@ newly signed image.
 
 ## What is not here
 
-If you came from this folder's older documents looking for AVR microcontroller
-flashing, Raspberry Pi OTP secure boot, Android/GrapheneOS fastboot, firmware
-OTA updates or a `platformctl firmware` command: **none of that is implemented.**
-Those documents describe a plan. See [architecture.md](architecture.md) §8–§9
-for exactly what exists and what does not.
+The platform does not flash AVR microcontrollers, program Raspberry Pi OTP
+keys, flash Android devices or deliver firmware updates, and there is no
+`platformctl firmware` command. [architecture.md](architecture.md) §8 lists what
+this feature does not do.
 
 ---
 
 ## Where to go next
 
 - [cli.md](cli.md) — every verb and every flag
-- [api.md](api.md) — what is reachable over a transport (almost nothing, on
-  purpose) and what is a tracked gap
+- [api.md](api.md) — what is reachable over a transport: remote signing, and
+  nothing else
 - [architecture.md](architecture.md) — the trust model and why the guards are
   shaped the way they are
 - [`docs/ima/user.md`](../ima/user.md) — runtime file integrity, the layer above

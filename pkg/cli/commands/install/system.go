@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -28,6 +29,10 @@ import (
 	_ "github.com/jeremyhahn/go-trusted-platform/pkg/installer/alpine" // Register Alpine FIPS installer
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
+
+// defaultInstallConfigPath is the installer config file read when --config
+// names none.
+const defaultInstallConfigPath = "/etc/platformd/install.yaml"
 
 // systemFlags contains flags for the system install command
 type systemFlags struct {
@@ -148,6 +153,10 @@ func runSystemInstall(cmd *cobra.Command, _ *cli.CommonFlags, cmdFlags *systemFl
 	// Initialize logger
 	logger := getInstallLogger(cmdFlags.verbose, cmdFlags.debug)
 
+	if err := validateChoiceFlags(cmd, cmdFlags); err != nil {
+		return err
+	}
+
 	logger.Info("Starting system installation")
 
 	// Load configuration
@@ -159,8 +168,8 @@ func runSystemInstall(cmd *cobra.Command, _ *cli.CommonFlags, cmdFlags *systemFl
 	// Log where configuration was loaded from
 	if cmdFlags.config != "" {
 		logger.Info("Loaded configuration from file", "path", cmdFlags.config)
-	} else if _, statErr := os.Stat("/etc/platformd/install.yaml"); statErr == nil {
-		logger.Info("Loaded configuration from file", "path", "/etc/platformd/install.yaml")
+	} else if _, statErr := os.Stat(defaultInstallConfigPath); statErr == nil {
+		logger.Info("Loaded configuration from file", "path", defaultInstallConfigPath)
 	} else {
 		logger.Info("Using configuration from command-line flags")
 	}
@@ -239,7 +248,7 @@ func loadConfig(logger *logging.Logger, cmd *cobra.Command, cmdFlags *systemFlag
 	// Determine config file path
 	configPath := cmdFlags.config
 	if configPath == "" {
-		configPath = "/etc/platformd/install.yaml"
+		configPath = defaultInstallConfigPath
 	}
 
 	// Try to load config file if it exists
@@ -308,6 +317,35 @@ func identityEnroller(platform *app.App) installer.IdentityEnroller {
 		return nil
 	}
 	return platform
+}
+
+// validateChoiceFlags refuses a named flag whose value is not one of its
+// choices. Without it a misspelt value would install the default, or the value
+// of the config file, over the target disk.
+func validateChoiceFlags(cmd *cobra.Command, cmdFlags *systemFlags) error {
+	choices := []struct {
+		flag    string
+		value   string
+		allowed []string
+	}{
+		{"os", cmdFlags.os, []string{
+			string(installer.OSAlpine), string(installer.OSDebian),
+			string(installer.OSFedora), string(installer.OSUbuntu),
+		}},
+		{"partition-table", cmdFlags.partitionTable, []string{
+			string(installer.PartitionTableGPT), string(installer.PartitionTableMBR),
+		}},
+		{"filesystem", cmdFlags.filesystem, []string{
+			string(installer.FilesystemLVM), string(installer.FilesystemExt4),
+		}},
+		{"lockdown-mode", cmdFlags.lockdownMode, []string{"integrity", "confidentiality"}},
+	}
+	for _, c := range choices {
+		if cmd.Flags().Changed(c.flag) && !slices.Contains(c.allowed, c.value) {
+			return flagChoiceError{flag: c.flag, value: c.value, allowed: c.allowed}
+		}
+	}
+	return nil
 }
 
 // createConfigFromFlags builds a config from current flag values

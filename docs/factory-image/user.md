@@ -1,6 +1,6 @@
 # Factory Image — Using It
 
-> **Status: REFERENCE** · Scope: building, flashing and first-booting a Raspberry Pi factory image · Last verified: 2026-10-09
+> **Status: REFERENCE** · Scope: building, flashing and first-booting a Raspberry Pi factory image · Last verified: 2026-12-23
 > Task-oriented, in the order you do things. Internals are in
 > [engineering.md](engineering.md); the design is in
 > [architecture.md](architecture.md).
@@ -28,25 +28,29 @@ Three things to know before you start:
 3. **Hardware validation is your step.** The pipeline is exercised under
    emulation; booting a real Pi with a real TPM is the verification below.
 
-> **Partly built: the measurement manifest.** The SPEC row's
-> [acceptance](../SPEC.md#features) says every image carries a signed CoRIM of
-> the PCR values it determines, registered in the go-quicbaas
-> reference-values store. Manifest signing is opt-in: a Secure Boot build
-> run with `--manifest-key kms://<key>` (for example the tenant release key,
-> `kms://release-signer`, ruling 134; `make image-rpi
-> DISKIMAGE_MANIFEST_KEY=kms://<key>`) gets `<image>.corim` beside the image
-> (`bin/rpi.img.corim`), signed in the KMS (`--manifest-cert` names the key's
-> certificate on the platform CA when it is not the key's ID). With a key
-> named, the build reaches the platform and opens the key before it starts:
-> an unreachable platform or a bad key fails the build before anything is
-> assembled, and the earlier image is left as it was. Without a key the image
-> is measured but no manifest is signed, no platform is needed, and the build
-> reports why. An image with Secure Boot off is unmeasured and gets none.
-> Nothing is registered yet, so a node's quote is still checked against its
-> device profile's `PCRBaseline` table. The registration verbs need the
-> go-quicbaas SDK adoption (#906/#937); the platform pins v0.12.0-alpha. The
-> design is [architecture.md §8](architecture.md#8-measurement-manifest), and
-> the plan is [docs/plans/669.md](../plans/669.md).
+## The measurement manifest
+
+A build with Secure Boot on (the default) predicts the PCR values the image
+determines. Name a signing key, and the build also writes them as a signed
+manifest beside the image (`bin/trusted-platform-rpi.img.corim`):
+
+```sh
+make image-rpi DISKIMAGE_MANIFEST_KEY=kms://release-signer
+```
+
+- The key is an ECDSA key in the platform KMS. `--manifest-cert` names its
+  certificate when that is not stored under the key's ID; pass it through
+  `DISKIMAGE_FLAGS`.
+- The build reaches the platform and opens the key before it starts. An
+  unreachable platform or a bad key fails the build before anything is
+  assembled, and an earlier image is left as it was.
+- Without a key no platform is needed: the image is measured, no manifest is
+  written, and the build says why.
+- An image built with Secure Boot off is not measured and gets no manifest.
+- The manifest is not registered with the platform: `--register` is refused.
+  A node's quote is checked against the PCR baseline of its device profile.
+
+The design is in [architecture.md §8](architecture.md#8-measurement-manifest).
 
 ## Prerequisites
 
@@ -60,7 +64,7 @@ On the build host:
 - `mtools` (`mdir`, `mcopy`) if you want to inspect images.
 - Enough disk for the pre-fetched packages, the media and a 4 GB sparse image.
 
-The build fails early, with the remedy, if any of the first two is missing.
+The build fails early, with the remedy, if either of the first two is missing.
 
 On the device:
 
@@ -205,8 +209,8 @@ built without it. Do not enable the IMA feature on these nodes.
 
 A Compute Module 4 as a standalone control plane, booted from an SD card.
 It is built from `dedicated/raspberrypi/cm4/control-plane.yaml` with the
-desk overrides beside it: static 192.0.2.10/24 on an untagged eth0, VLAN 405,
-no gateway. What the control plane does without a gateway is in the
+desk overrides beside it: static 192.0.2.10/24 on an untagged eth0 in
+VLAN 1805, no gateway. What the control plane does without a gateway is in the
 [templates README](../../configs/platform/templates/dedicated/raspberrypi/README.md#control-plane).
 
 The board:
@@ -278,8 +282,7 @@ the platform KMS, which is sent a digest and never gives the key out.
 > `platformctl diskimage netboot`'s output (or the SHA-256 of `pubkey.bin`)
 > and check it twice. Everything before step 6 is reversible.
 >
-> **Pi 5 / CM5: do not burn.** Their OTP burn is UNSUPPORTED until Phase 6
-> hardware validation (#692); see step 6.
+> **Pi 5 / CM5: do not burn.** Their OTP burn is UNSUPPORTED; see step 6.
 
 ### 1. Make the fleet key
 
@@ -307,9 +310,8 @@ key, and the CA checks the CSR's key against the KMS key it names before
 certifying it, generating nothing. Do not use
 `ca issue` here — it always generates a new key, so its certificate would
 certify a key the KMS does not hold, and every `boot.sig` would fail against
-it. The CA stores the certificate under the key id, and
-`secureboot.NewKMSSigner` fetches it by that id when `--fleet-cert` is
-omitted; `platformctl ca certificate rpi/fleet --pem` prints it again. `fleet.pem` is the public key/certificate material
+it. The CA stores the certificate under the key id, and the build fetches it
+by that id when `--fleet-cert` is omitted; `platformctl ca certificate rpi/fleet --pem` prints it again. `fleet.pem` is the public key/certificate material
 for Raspberry Pi's EEPROM tooling; the private key never exists as a file.
 
 **Record the certificate's fingerprint.** `ca sign-csr` prints it as
@@ -340,7 +342,8 @@ TFTP tree this writes `http-boot/{boot.img,boot.sig,pubkey.bin}` and prints:
 ```
 HTTP boot (bin/netboot-media/http-boot):
   OTP customer key hash: 3f9a…c1
-  EEPROM: HTTP_HOST=<the container's address> HTTP_PORT=8080 HTTP_PATH=data/http-boot SIGNED_BOOT=1
+    Burning it into OTP is IRREVERSIBLE; see docs/factory-image/user.md first.
+  EEPROM: HTTP_HOST=<the container's address> HTTP_PATH=data/http-boot SIGNED_BOOT=1
   boot.img: 524288 bytes
 ```
 
@@ -422,10 +425,9 @@ its SHA-256 must equal the customer key hash you burn.
 > This is the one step that cannot be undone. Re-read the box above.
 
 > [!WARNING]
-> **Pi 5 / CM5: the OTP burn is UNSUPPORTED until Phase 6 hardware validation
-> (#692).** Their EEPROM also runs a customer-signed first stage
+> **Pi 5 / CM5: the OTP burn is UNSUPPORTED.** Their EEPROM also runs a customer-signed first stage
 > (`bootcode.bin`) whose signing this runbook does not yet cover (step 7). A
-> Pi 5 or CM5 burned now can be left unable to boot anything. Burn Pi 4 / 400 /
+> Pi 5 or CM5 with the hash burned can be left unable to boot anything. Burn Pi 4 / 400 /
 > CM4 only.
 
 Use the Raspberry Pi bootloader's own secure-boot provisioning from
@@ -444,14 +446,12 @@ unless a hardware validation run needs the explicit field; then pass
 Pi 4/400/CM4.
 
 > [!WARNING]
-> **Pi 5 / CM5 secure boot is UNSUPPORTED until Phase 6 hardware validation
-> (#692). Do not burn their OTP.** On the 2712 the customer key must also sign
-> the EEPROM's first-stage `bootcode.bin`, and that signing is not the
-> `rpi-eeprom-digest` flow above. An earlier revision of this page signed
-> `bootcode.bin` and `bootsys.bin` that way and embedded them with
-> `rpi-eeprom-config -b`/`-s`. Those steps were wrong and have been removed.
-> Until #692 validates the 2712 bootcode signing on hardware, the steps on
-> this page are for Pi 4 / 400 / CM4. For Pi 5 / CM5 they cover the parts
+> **Pi 5 / CM5 secure boot is UNSUPPORTED.
+> Do not burn their OTP.** On the 2712 the customer key must also sign the
+> EEPROM's first-stage `bootcode.bin`, and that signing is not the
+> `rpi-eeprom-digest` flow above: do not use that flow, or
+> `rpi-eeprom-config -b`/`-s`, for `bootcode.bin` or `bootsys.bin`. The steps
+> on this page are for Pi 4 / 400 / CM4. For Pi 5 / CM5 they cover the parts
 > short of the burn: `boot.img`/`boot.sig` and the probe.
 
 The platform serves plain HTTP, so no CA is involved by default. If the boot
@@ -473,10 +473,9 @@ trusted and the boards need replacing.
 
 ### What hardware must still confirm
 
-The pipeline above is exercised under emulation (`pkg/rpinetboot`'s HTTP-boot
-client is the EEPROM's, byte for byte on the signature, the key blob and the
-hash; golden vectors from upstream's `rpi-eeprom-digest` pin the format). A
-real Pi must still show — this is Phase 6 of the epic:
+The pipeline above is exercised under emulation: the probe checks the
+signature, the key blob and the hash as the EEPROM does. Only a real Pi can
+show that:
 
 - the EEPROM **accepts** the signed `boot.img`/`boot.sig` pair, with
   `target-soc` omitted by default and with an explicit `target-soc: 2711` or
@@ -485,13 +484,13 @@ real Pi must still show — this is Phase 6 of the epic:
   `bootconf.sig`, and the PEM-derived key embedded by `rpi-eeprom-config`;
 - the 2712 bootcode signing for Pi 5/CM5: how the customer key signs the
   EEPROM's first-stage `bootcode.bin` with the fleet KMS key, and that a
-  2712 with the OTP burned boots it. Until this is validated, the Pi 5/CM5
-  OTP burn is unsupported (step 6);
+  2712 with the OTP burned boots it (the Pi 5/CM5 OTP burn is unsupported,
+  step 6);
 - `HTTP_HOST`/`HTTP_PORT`/`HTTP_PATH` are read as above, including whether the
   port belongs in `HTTP_HOST`;
 - the OTP programming path of step 6, on the bootloader release you flash;
-- the largest `boot.img` the EEPROM takes (the emulated client's limit is
-  `rpinetboot.MaxImageBytes`, 256 MiB; the EEPROM's is its own), and that the
+- the largest `boot.img` the EEPROM takes (the probe's limit is
+  256 MiB; the EEPROM's is its own), and that the
   container's HTTP server's 30 s read/write timeout is long enough for a large
   image on a slow link;
 - the EEPROM FAT reader accepts both VFAT long names and lowercase 8.3 short

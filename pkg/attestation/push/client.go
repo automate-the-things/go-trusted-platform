@@ -19,10 +19,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"time"
@@ -30,6 +33,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 )
 
 // Client handles pushing attestation manifests to remote targets.
@@ -40,7 +45,7 @@ type Client struct {
 	// construction: the WithTLSConfig option, else ClientConfig.TLSConfig,
 	// else nil (system roots). Both the HTTP and gRPC transports consult
 	// it, so a custom CA or client identity supplied through the public
-	// option reaches every dial.
+	// option reaches every dial. It is a clone with the TLS 1.3 floor.
 	clientTLS *tls.Config
 	closed    atomic.Bool
 }
@@ -54,14 +59,22 @@ type clientOptions struct {
 	rootCAs    *x509.CertPool
 }
 
-// WithTLSConfig sets a custom TLS configuration.
+// WithTLSConfig sets a custom TLS configuration. The client dials with a clone
+// whose floor is TLS 1.3; a stricter floor in cfg is kept.
 func WithTLSConfig(cfg *tls.Config) ClientOption {
 	return func(o *clientOptions) {
 		o.tlsConfig = cfg
 	}
 }
 
-// WithHTTPClient sets a custom HTTP client.
+// WithHTTPClient sets a custom HTTP client. The push client works on a copy of
+// it: client and its transport are not changed.
+//
+// The transport has to be an *http.Transport (nil means http.DefaultTransport)
+// that leaves the TLS handshake to net/http, so that the TLS 1.3 floor holds;
+// NewClient refuses any other with ErrTLSConfigFailed. A configuration given
+// with WithTLSConfig or ClientConfig.TLSConfig replaces the transport's own
+// TLSClientConfig.
 func WithHTTPClient(client *http.Client) ClientOption {
 	return func(o *clientOptions) {
 		o.httpClient = client
@@ -99,10 +112,14 @@ func NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error) {
 	if clientTLS == nil {
 		clientTLS = config.TLSConfig
 	}
+	clientTLS = withTLS13Floor(clientTLS)
 
 	var httpClient *http.Client
 	if options.httpClient != nil {
-		httpClient = options.httpClient
+		var err error
+		if httpClient, err = tls13HTTPClient(options.httpClient, clientTLS); err != nil {
+			return nil, err
+		}
 	} else {
 		tlsConfig := clientTLS
 		if tlsConfig == nil {
@@ -140,7 +157,9 @@ func NewClient(config *ClientConfig, opts ...ClientOption) (*Client, error) {
 	return c, nil
 }
 
-// Push sends a manifest to a single target with retry logic.
+// Push sends a manifest to a single target with retry logic. A peer that does
+// not speak TLS 1.3 fails the push with bmc.ErrTLS13Required, which names the
+// peer's address, and is not tried again.
 func (c *Client) Push(ctx context.Context, target *PushTarget, request *PushRequest) (*PushResult, error) {
 	if c.closed.Load() {
 		return nil, ErrClientClosed{}
@@ -374,6 +393,19 @@ func (c *Client) pushHTTP(ctx context.Context, target *PushTarget, request *Push
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		// The error names the URL that failed, which a redirect may have
+		// moved away from the target's.
+		peer := req.URL
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			if u, perr := url.Parse(failed.URL); perr == nil {
+				peer = u
+			}
+		}
+		var refused bmc.ErrTLS13Required
+		if errors.As(bmc.TLS13Refusal(peerAddress(peer), err), &refused) {
+			return refused
+		}
 		if ctx.Err() != nil {
 			return ErrContextCanceled{Operation: "HTTP request"}
 		}
@@ -439,7 +471,8 @@ func (c *Client) pushGRPC(ctx context.Context, target *PushTarget, request *Push
 	if credsErr != nil {
 		return credsErr
 	}
-	dialOpts = append(dialOpts, grpc.WithTransportCredentials(creds))
+	watched := &refusalRecorder{TransportCredentials: creds, refused: &atomic.Pointer[bmc.ErrTLS13Required]{}}
+	dialOpts = append(dialOpts, grpc.WithTransportCredentials(watched))
 
 	conn, err := grpc.NewClient(target.Endpoint, dialOpts...)
 	if err != nil {
@@ -469,6 +502,9 @@ func (c *Client) pushGRPC(ctx context.Context, target *PushTarget, request *Push
 	var response []byte
 	err = conn.Invoke(ctx, "/attestation.PushService/Push", request.Payload, &response)
 	if err != nil {
+		if refused := watched.refused.Load(); refused != nil {
+			return *refused
+		}
 		return ErrPushFailed{
 			TargetID: target.ID,
 			Endpoint: target.Endpoint,
@@ -533,10 +569,107 @@ func (c *Client) grpcTransportCredentials(target *PushTarget) (credentials.Trans
 	return credentials.NewTLS(tlsConfig), nil
 }
 
+// refusalRecorder keeps the version refusal of the last handshake: gRPC reports
+// a failed handshake as a status, which carries the text of the error and not
+// its type.
+type refusalRecorder struct {
+	credentials.TransportCredentials
+	refused *atomic.Pointer[bmc.ErrTLS13Required]
+}
+
+// ClientHandshake runs the handshake and records whether the peer refused
+// TLS 1.3.
+func (r *refusalRecorder) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := r.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	err = bmc.TLS13Refusal(peerAddress(&url.URL{Host: authority}), err)
+	var refused bmc.ErrTLS13Required
+	if errors.As(err, &refused) {
+		r.refused.Store(&refused)
+	} else {
+		r.refused.Store(nil)
+	}
+	return conn, info, err
+}
+
+// Clone keeps the recorder on the copy.
+func (r *refusalRecorder) Clone() credentials.TransportCredentials {
+	return &refusalRecorder{TransportCredentials: r.TransportCredentials.Clone(), refused: r.refused}
+}
+
+// peerAddress is the host:port of a peer; the port is 443 when u has none.
+func peerAddress(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+// withTLS13Floor returns a clone of a supplied configuration that refuses
+// anything below TLS 1.3, keeping a floor that is already stricter. The
+// supplied configuration is not changed. A ceiling below TLS 1.3 then leaves
+// no version to offer, so the handshake fails instead of falling back. A nil
+// configuration stays nil.
+func withTLS13Floor(cfg *tls.Config) *tls.Config {
+	if cfg == nil {
+		return nil
+	}
+	cfg = cfg.Clone()
+	if cfg.MinVersion < tls.VersionTLS13 {
+		cfg.MinVersion = tls.VersionTLS13
+	}
+	return cfg
+}
+
+// tls13HTTPClient returns a copy of a supplied HTTP client whose transport
+// refuses anything below TLS 1.3. clientTLS, which already has the floor,
+// replaces the transport's own TLS configuration unless it is nil. A transport
+// that does its own TLS handshake, or that is not net/http's, is refused: the
+// floor cannot be enforced on it.
+func tls13HTTPClient(supplied *http.Client, clientTLS *tls.Config) (*http.Client, error) {
+	roundTripper := supplied.Transport
+	if roundTripper == nil {
+		roundTripper = http.DefaultTransport
+	}
+	transport, ok := roundTripper.(*http.Transport)
+	if !ok || transport == nil {
+		return nil, ErrTLSConfigFailed{
+			Reason: fmt.Sprintf("cannot enforce TLS 1.3 on the supplied HTTP client: its transport is %T, not a usable *http.Transport", roundTripper),
+		}
+	}
+	//nolint:staticcheck // DialTLS is deprecated, and net/http still calls it.
+	if transport.DialTLSContext != nil || transport.DialTLS != nil {
+		return nil, ErrTLSConfigFailed{
+			Reason: "cannot enforce TLS 1.3 on the supplied HTTP client: its transport dials TLS itself",
+		}
+	}
+
+	transport = transport.Clone()
+	switch {
+	case clientTLS != nil:
+		transport.TLSClientConfig = clientTLS.Clone()
+	case transport.TLSClientConfig != nil:
+		transport.TLSClientConfig = withTLS13Floor(transport.TLSClientConfig)
+	default:
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+	}
+	if len(transport.TLSNextProto) > 0 {
+		// The copied upgrade functions lead to the supplied transport's own
+		// HTTP/2 connections, which may be below TLS 1.3. The copy sets up
+		// HTTP/2 for itself. An empty map, which turns HTTP/2 off, is kept.
+		transport.TLSNextProto = nil
+		transport.ForceAttemptHTTP2 = true
+	}
+
+	client := *supplied
+	client.Transport = transport
+	return &client, nil
+}
+
 // buildTLSConfig builds a TLS configuration from auth config.
 func (c *Client) buildTLSConfig(auth *AuthConfig) (*tls.Config, error) {
 	if auth.TLSConfig != nil {
-		return auth.TLSConfig, nil
+		return withTLS13Floor(auth.TLSConfig), nil
 	}
 
 	tlsConfig := &tls.Config{
@@ -576,6 +709,12 @@ func (c *Client) buildTLSConfig(auth *AuthConfig) (*tls.Config, error) {
 
 // isRetryable determines if an error should trigger a retry.
 func (c *Client) isRetryable(err error, statusCode int, retry *RetryConfig) bool {
+	// A peer without TLS 1.3 is refused again on every attempt
+	var refused bmc.ErrTLS13Required
+	if errors.As(err, &refused) {
+		return false
+	}
+
 	// Network errors are usually retryable
 	if _, ok := err.(ErrTargetUnreachable); ok {
 		return true

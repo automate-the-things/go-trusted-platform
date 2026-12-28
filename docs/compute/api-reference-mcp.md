@@ -1,6 +1,6 @@
 # Compute MCP API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > The compute MCP tools, their arguments and error codes.
 
 Endpoint: `https://localhost:9445/mcp`
@@ -42,6 +42,8 @@ service runs.
 | `vm_reboot` | `RebootVM` | `id` |
 | `vm_suspend` | `SuspendVM` | `id` |
 | `vm_resume` | `ResumeVM` | `id` |
+| `vm_migration_prepare` | `PrepareMigration` | `spec` |
+| `vm_migration_finalize` | `FinalizeMigration` | `receiver_id` |
 
 `vm_start`, `vm_stop`, `vm_reboot`, `vm_suspend`, `vm_resume` and `vm_delete`
 return `{"status": {"success": true, "message": "..."}}`. `vm_create` returns
@@ -196,17 +198,19 @@ transport ([api.md §2](api.md#2-vm-lifecycle)). An unknown state, any
 }
 ```
 
-`vm_stop` and `vm_reboot` honour `force` and `timeout_seconds` as `StopVM` and
-`RebootVM` do ([api.md](api.md) §2): `force` with a timeout, or a timeout over
-3600, is invalid argument. A graceful stop may run past the server's 30-second
-`RequestTimeout`; the reply still answers, because the write deadline restarts
-once the reply is ready, and the tool runs as long as the HTTP request. Over
-stdio the call runs for its reply window, described next, when that is longer
-than `RequestTimeout`. The Go SDK's MCP transport waits for that reply for
-the stop's reply window — the guest's power-down window (`timeout_seconds`,
-30 by default, none when forced) plus 30 seconds — instead of its 5-second
-default request timeout ([api.md](api.md) §2). The service does not yet read `delete_disks`, on
-any transport.
+`vm_stop` honours `force` and `timeout_seconds`, and `vm_reboot` honours
+`force`, as `StopVM` and `RebootVM` do ([api.md](api.md) §2). `force` with a
+timeout, or a timeout over 3600, is invalid argument.
+
+A graceful stop may run past the server's 30-second `RequestTimeout`. Over HTTP
+the reply still arrives, because the write deadline restarts once the reply is
+ready. Over stdio the call runs for its reply window when that is longer than
+`RequestTimeout`. The reply window is the guest's power-down window
+(`timeout_seconds`, 30 by default, none when forced) plus 30 seconds. The Go
+SDK's MCP transport waits for the same window instead of its 5-second default
+request timeout.
+
+The service does not read `delete_disks`, on any transport.
 
 ### vm_migration_prepare
 
@@ -271,7 +275,7 @@ failed precondition, as `PrepareMigration` and `FinalizeMigration` do on gRPC.
 | `vm_disk_attach` | `vm_id`, `path` | `disk_id`, `bus`, `size_gb`, `readonly` (false) |
 | `vm_disk_detach` | `vm_id`, `disk_id` | — |
 | `vm_disk_resize` | `vm_id`, `disk_id`, `new_size_gb` | — |
-| `vm_logs` | `vm_id` | `tail_lines` (100) |
+| `vm_logs` | `vm_id` | `tail_lines` (all lines; 0 also means all) |
 | `vm_migrate` | `vm_id`, `destination_host` | `live` (false), `bandwidth_mbps` |
 
 ## Container tools
@@ -289,12 +293,19 @@ failed precondition, as `PrepareMigration` and `FinalizeMigration` do on gRPC.
 | `container_metrics` | `id` | — |
 | `container_attest` | `id` | — |
 
+Some container arguments are accepted and have no effect:
+
+- `container_create` reads only `name`, `image` and `attest_on_create`;
+- `container_stop` ignores `timeout`;
+- `container_remove` ignores `force`;
+- `container_list` ignores `filters`.
+
 `container_create` returns the container fields plus `status` (`{"success", "message"}`), the same status gRPC `CreateContainerResponse` carries. With `attest_on_create` true the daemon attests the container right after creating it: an orchestrator that cannot attest refuses the create (nothing is created), and a failed attestation still answers the created container with `status.success` false and the cause in `status.message`.
 
 ## Error Handling
 
 MCP errors follow JSON-RPC 2.0. A failed tool call answers the code for its
-error class (#505); the message is the error text and `data` names the tool:
+error class; the message is the error text and `data` names the tool:
 
 ```json
 {
@@ -317,6 +328,7 @@ error class (#505); the message is the error text and `data` names the tool:
 | -32005 | Not found |
 | -32006 | Already exists |
 | -32007 | Failed precondition (the VM lifecycle tools with no compute orchestrator) |
+| -32008 | Deadline exceeded |
 | -32603 | Unclassified failure |
 
 The classification rules are in [`docs/daemon/api.md`](../daemon/api.md) §1.

@@ -1,6 +1,6 @@
 # Virtual TPM — API
 
-> **Status: NORMATIVE** · Scope: vTPM routes on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: vTPM routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -15,7 +15,10 @@ over a Unix domain socket**, so gRPC and Unix share a column.
 `ServiceRegistry.VTPM` carries the service in-process.
 
 gRPC: `VTPMService`, 23 RPCs (`pkg/api/grpc/proto/vtpm.proto`).
-REST: base path `/api/v1/vtpm` (`pkg/webservice/v1/rest/vtpm/router.go`).
+REST: base path `/api/v1/vtpm`, served by the web service
+(`pkg/webservice/v1/rest/vtpm/router.go`) and by the daemon
+(`pkg/api/rest/vtpm_handlers.go`). The tables give the web service's routes; the
+daemon's differ for PCRs (§4).
 QUIC: **two top-level ranges** — `0x03`–`0x0F` for templates and bundles,
 `0x10`–`0x1F` for runtime operations (`sdk/go/wire/quicwire/protocol.go`).
 
@@ -53,7 +56,12 @@ The SDK REST transport claims all five template routes and translates the domain
 
 Note the REST import route is `POST /api/v1/vtpm/bundles/import` and is
 registered **before** the `{id}` routes, so `import` is not swallowed as a
-bundle id.
+bundle id. The web service reads at most 100 MiB of an upload and answers 200;
+the daemon answers 201.
+
+Validate answers 200 with `valid: false` and the reason in `errors` for a bundle
+that fails its checks. For an absent bundle the web service does the same, and
+the daemon answers 404.
 
 `GET /api/v1/vtpm/bundles` filters on the query parameters `mode`, `labels`
 (repeated, each `key=value`), `limit`, `offset` and `device_profile_id`. `mode`
@@ -61,7 +69,8 @@ takes `template` or `pre-assigned`, or the gRPC enum names
 `BUNDLE_MODE_TEMPLATE` and `BUNDLE_MODE_PRE_ASSIGNED` that the SDK sends; the
 create body's `mode` accepts the same. A `labels` value without `=` or an
 empty key, or a `device_profile_id` that is not an unsigned integer, is 400.
-Create takes `device_profile_id`, and every manifest returns it.
+Create accepts `device_profile_id`, but the manifest does not record it: a reply
+leaves the field out, and a list filtered on it is empty.
 
 The REST create bodies are flat and snake_case (`mode`, `hostname`,
 `ek_algorithm`, `secure_boot_enabled`, `labels`, `template_id`,
@@ -88,15 +97,15 @@ decodes it into the bundle's `Manifest`.
 | Is running | `GET /api/v1/vtpm/bundles/{id}/state` | `IsVTPMRunning` | `OpVTPMIsRunning` (`0x0F`) | `vtpm_is_running` | ✅ |
 | Get state | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpVTPMGetState` (`0x14`) | `MISSING — docs/13 G7` | — |
 | Quote | `POST /api/v1/vtpm/bundles/{id}/quote` | `QuoteVTPM` | `OpVTPMQuote` (`0x19`) | `vtpm_bundle_quote`, `vtpm_quote` | ✅ |
-| Verify quote | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpVTPMVerifyQuote` (`0x1A`) | `MISSING — docs/13 G7` | — |
+| Verify quote | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 | Seal | `POST /api/v1/vtpm/bundles/{id}/seal` | `SealVTPM` | `OpVTPMSeal` (`0x1D`) | `vtpm_bundle_seal`, `vtpm_seal` | ✅ |
 | Unseal | `POST /api/v1/vtpm/bundles/{id}/unseal` | `UnsealVTPM` | `OpVTPMUnseal` (`0x1E`) | `vtpm_bundle_unseal`, `vtpm_unseal` | ✅ |
 | Extend PCR | `POST /api/v1/vtpm/bundles/{id}/pcrs/extend` | `ExtendVTPMPCR` | `OpVTPMExtendPCR` (`0x1B`) | `vtpm_bundle_pcr_extend`, `vtpm_extend_pcr` | ✅ |
 | Read PCR | `GET /api/v1/vtpm/bundles/{id}/pcrs?pcr_index=N` | `ReadVTPMPCR` | `OpVTPMReadPCR` (`0x1C`) | `vtpm_bundle_pcr_read`, `vtpm_read_pcr` | ✅ |
-| Get EK | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpVTPMGetEK` (`0x16`) | `MISSING — docs/13 G7` | — |
-| Get AK | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpVTPMGetAK` (`0x17`) | `MISSING — docs/13 G7` | — |
-| Create AK | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpVTPMCreateAK` (`0x18`) | `MISSING — docs/13 G7` | — |
-| Get random | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `OpVTPMGetRandom` (`0x1F`) | `MISSING — docs/13 G7` | — |
+| Get EK | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
+| Get AK | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
+| Create AK | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
+| Get random | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | — |
 
 **REST carries every runtime operation gRPC carries.** The bundle id is the
 `{id}` path segment and never appears in the body. Request and reply bodies use
@@ -121,12 +130,18 @@ index and the SDK leaves a zero value out of the request; an absent
 as gRPC and QUIC.
 
 The daemon REST server (`pkg/api/rest/vtpm_handlers.go`) answers the same
-routes with a flat body. Its start and stop replies are `bundle_id`, `action`,
-`success` and `message`; start adds `running` and `socket_path`, the socket a
-guest VM attaches to.
+routes with a flat body, except that it names the PCR in the path:
+`GET …/{id}/pcr/{index}` and `POST …/{id}/pcr/{index}/extend`. Its start and
+stop replies are `bundle_id`, `action`, `success` and `message`; start adds
+`running` and `socket_path`.
 
-Six operations (get state, verify quote, get EK, get AK, create AK, get random)
-are **QUIC-only** — no gRPC, no REST, no MCP.
+`socket_path` takes TPM commands directly. It is not a socket to attach a VM to:
+the compute service runs its own swtpm for a VM.
+
+**Get state is served on QUIC only.** Five more QUIC opcodes are reserved and
+have no handler: `OpVTPMGetEK` (`0x16`), `OpVTPMGetAK` (`0x17`),
+`OpVTPMCreateAK` (`0x18`), `OpVTPMVerifyQuote` (`0x1A`) and `OpVTPMGetRandom`
+(`0x1F`). A call to one of them answers `StatusNotImplemented`.
 
 ---
 
@@ -136,7 +151,7 @@ Nine bundle operations have two MCP names. The `vtpm_bundle_*` name keeps its
 documented argument names, and the dispatcher renames them to the twin's
 (`vtpmBundleAliases`, `pkg/api/mcp/vtpm_tools_exec.go`). The call then runs the
 twin's executor against the same `vtpm.VTPMService` backend, and it carries
-the twin's scope in `toolPermissionCatalog` (`pkg/api/mcp/authz.go`):
+the twin's scope in `platformToolTable` (`pkg/api/mcp/tool_permissions.go`):
 
 | `vtpm_bundle_*` tool | Twin | gRPC method | Scope | Arguments renamed for the twin |
 |---|---|---|---|---|
@@ -173,7 +188,7 @@ adds `stopped`; quote adds `quote`, `signature`, `pcr_values` and
 `pcr_index` and `extended`; read adds `pcr_index` and `value`. Bytes are
 base64.
 
-The tools with no duplicate carry the scope of their gRPC method (#304), and
+The tools with no duplicate carry the scope of their gRPC method, and
 fail with the same gRPC class as that method:
 
 | Tools | Scope |
@@ -199,37 +214,54 @@ Both catalogs are **default-deny**
 On MCP, all 32 vTPM tool names carry a permission. Each of the nine
 `vtpm_bundle_*` names carries the scope of its `vtpm_*` twin. See §5.
 
-### REST is gated on the `admin` role (#165)
+### The web service's REST is gated on the `admin` role
 
-`/api/v1/vtpm/**` requires an authenticated caller holding `admin`. A vTPM
+On the web service `/api/v1/vtpm/**` requires an authenticated caller holding `admin`. A vTPM
 bundle carries the sealed state of a guest's virtual TPM, so create, import,
 export, validate and delete are all privileged, as are the NVRAM and
 tpm-socket reads on a bundle. The runtime routes in §4 sit behind the same
 gate: no vTPM route is reachable without `admin`.
 
-**REST has no read/write tiers.** The gRPC and MCP tiers (unseal in `read`,
-seal in `write`) do not apply on REST. `admin` is the only gate, so reading a
-PCR and sealing under a bundle need the same role.
+**These routes have no read/write tiers.** The gRPC and MCP tiers (unseal in
+`read`, seal in `write`) do not apply there. `admin` is the only gate, so reading
+a PCR and sealing under a bundle need the same role.
 
-Until #165 the surface answered callers with no token at all. See
-[`docs/auth/architecture.md`](../auth/architecture.md) §6c. **This does not
-change the gRPC or MCP positions above.**
+### The daemon's REST uses the gRPC scopes
+
+Each vTPM route of the daemon REST server needs the scope that the gRPC catalog
+gives its RPC (`RESTServer.SetVTPMService`, `pkg/api/daemon/rest_vtpm.go`).
 
 ---
 
 ## 7. Status and error mapping
 
-| QUIC byte | Name | REST | vTPM cause |
-|---|---|---|---|
-| `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | `ErrInvalidManifest`, `ErrMissingHostname` |
-| `0x02` | `StatusNotFound` | 404 | `ErrVTPMNotFound`, `ErrBundleNotFound`, `ErrTemplateNotFound` |
-| `0x03` | `StatusUnauthorized` | 401 | Token invalid |
-| `0x04` | `StatusInternalError` | 500 | `ErrGenerationFailed`, `ErrEKGenerationFailed`, `ErrSRKGenerationFailed`, `ErrEKCertInjectionFailed`, `ErrSecureBootEnrollmentFailed`, `ErrSWTPMOperationFailed` |
-| `0x06` | `StatusAlreadyExists` | 409 | `ErrVTPMAlreadyExists`, `ErrBundleAlreadyExists`, `ErrTemplateAlreadyExists` |
-| `0x07` | `StatusPermissionDenied` | 403 | Missing `vtpm:*` scope; `ErrTPMDeviceOpenFailed` on permissions |
-| `0x09` | `StatusInvalidArgument` | 400 | `ErrInvalidEKAlgorithm`, `ErrUnknownTPMTarget`, `ErrNotCharDevice`, `ErrNotUnixSocket`, `ErrNilTPMConfig` |
-| `0x0A` | `StatusUnavailable` | 503 | `ErrSwtpmSocketUnavailable`, `ErrHardwareTPMUnavailable`, `ErrNoTPMDetected` |
+gRPC and MCP share `mapVTPMError` (`pkg/api/daemon/vtpm_grpc_service.go`), QUIC
+has its own in `pkg/api/daemon/quic_vtpm.go`, and each REST server maps for
+itself.
+
+| Error | gRPC / MCP | QUIC | Web service REST | Daemon REST |
+|---|---|---|---|---|
+| `ErrBundleNotFound`, `ErrTemplateNotFound` | `NotFound` | `StatusNotFound` (`0x02`) | 404 | 404 |
+| `ErrBundleAlreadyExists`, `ErrTemplateAlreadyExists` | `AlreadyExists` | `StatusAlreadyExists` (`0x06`) | 500 | 409 |
+| `ErrInvalidEKAlgorithm`, `ErrInvalidConfig` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
+| `ErrInvalidNonce`, `ErrInvalidPCRIndex` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
+| `ErrInvalidManifest`, `ErrUnsupportedManifestVersion` | `InvalidArgument` | `StatusInvalidArgument` (`0x09`) | 400 | 400 |
+| `ErrVTPMNotRunning` | `FailedPrecondition` | `StatusUnavailable` (`0x0A`) | 409 | 409 |
+| `ErrVTPMAlreadyRunning` | `FailedPrecondition` | `StatusAlreadyExists` (`0x06`) | 409 | 409 |
+| `ErrChecksumMismatch` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 422 |
+| `ErrCAUnavailable` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 503 |
+| `ErrEKCertInjectionFailed`, `ErrSWTPMOperationFailed`, `ErrVTPMStartFailed` | `Internal` | `StatusInternalError` (`0x04`) | 500 | 500 |
+
+Every transport except the daemon's REST also classes an error by its text. A
+message with "not found", "does not exist" or "no such" is in the not-found
+class, and one with "invalid", "required", "must be" or "cannot be" is in the
+invalid-argument class. So a cause or a detail in the message can move an error
+of the last three rows, and an `ErrInvalidManifest` for an archive without a
+`manifest.json` is not found. gRPC and MCP also answer `PermissionDenied` for a
+message with "permission", "denied", "unauthorized" or "forbidden".
+
+A missing token is `StatusUnauthorized` (`0x03`, 401) and a missing scope is
+`StatusPermissionDenied` (`0x07`, 403).
 
 **The EK algorithm is `RSA` or `ECC`, in any letter case, and nothing else.**
 Bundle and template creation parse `ek_algorithm` (`algorithm` on the MCP
@@ -237,13 +269,10 @@ Bundle and template creation parse `ek_algorithm` (`algorithm` on the MCP
 transport. An omitted or empty value, or `EK_ALGORITHM_UNSPECIFIED` on gRPC,
 takes the daemon's configured `ek-algorithm`. Any other value — `ECDSA`
 included, which is not an alias — is `ErrInvalidEKAlgorithm`: 400 on REST,
-`StatusInvalidArgument` on QUIC, `InvalidArgument` on gRPC and MCP. Before #460
-an unrecognized value silently became RSA.
+`StatusInvalidArgument` on QUIC, `InvalidArgument` on gRPC and MCP.
 
 **409 (`FailedPrecondition`) on a runtime operation usually means the bundle
-is not started** (`ErrVTPMNotRunning`) — start it before quoting it. 503
-(`ErrSwtpmSocketUnavailable`) comes from the platform `tpm:` target, not a
-bundle: the configured swtpm socket is not there.
+is not started** (`ErrVTPMNotRunning`) — start it before quoting it.
 
 The REST runtime routes (§4) also return:
 
@@ -253,6 +282,7 @@ The REST runtime routes (§4) also return:
   never `Internal`.
 - 400 for `ErrInvalidNonce`, `ErrInvalidPCRIndex`, or a `pcr_index` query value
   that is not an integer.
+- 503 for `ErrSwtpmSocketUnavailable`, on the web service only.
 
 QUIC payloads are capped at `MaxPayloadSize` (16 MiB), which is why bundle
 export and import are streaming on gRPC.
@@ -262,4 +292,4 @@ export and import are streaming on gRPC.
 ## 8. Versioning
 
 REST under `/api/v1`; gRPC package `platform.v1`. Nothing deprecated. Both MCP
-families in §5 are served; which one is canonical awaits an owner ruling.
+families in §5 are served.

@@ -255,8 +255,8 @@ func TestMonitor964_CommandsSendExpectedExecute(t *testing.T) {
 		{"system_reset", func() error { return m.SystemReset(ctx) }, nil},
 		{"blockdev-del", func() error { return m.BlockdevDel(ctx, "node0") }, map[string]interface{}{"node-name": "node0"}},
 		{"device_del", func() error { return m.DeviceDel(ctx, "disk0") }, map[string]interface{}{"id": "disk0"}},
-		{"device_add", func() error { return m.AddVirtioBlkDevice(ctx, "disk0", "node0") },
-			map[string]interface{}{"driver": "virtio-blk-pci", "drive": "node0", "id": "disk0"}},
+		{"device_add", func() error { return m.AddVirtioBlkDevice(ctx, "disk0", "node0", "rp1") },
+			map[string]interface{}{"driver": "virtio-blk-pci", "drive": "node0", "id": "disk0", "bus": "rp1"}},
 		{"block_resize", func() error { return m.BlockResize(ctx, "node0", "", 2048) },
 			map[string]interface{}{"node-name": "node0", "size": float64(2048)}},
 		{"block_resize", func() error { return m.BlockResize(ctx, "", "drive0", 4096) },
@@ -381,11 +381,20 @@ func TestSnapshotManager964_HumanMonitorErrors(t *testing.T) {
 			require.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
 			assert.Equal(t, "s1", target.Name)
 		}},
+		{"restore of a snapshot QEMU says does not exist", `{"return":"Error: Snapshot 's1' does not exist in one or more devices\r\n"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			require.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
+			assert.Equal(t, "s1", target.Name)
+		}},
 		{"restore reports failure", `{"return":"Error: cannot load"}`, func(t *testing.T, sm *SnapshotManager) {
 			var target ErrSnapshotRestoreFailed
 			assert.True(t, errors.As(sm.Restore(context.Background(), "s1"), &target))
 		}},
 		{"delete of missing snapshot", `{"return":"Snapshot 's1' not found"}`, func(t *testing.T, sm *SnapshotManager) {
+			var target ErrSnapshotNotFound
+			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
+		}},
+		{"delete of a snapshot QEMU says does not exist", `{"return":"Error: Snapshot 's1' does not exist in one or more devices\r\n"}`, func(t *testing.T, sm *SnapshotManager) {
 			var target ErrSnapshotNotFound
 			assert.True(t, errors.As(sm.Delete(context.Background(), "s1"), &target))
 		}},

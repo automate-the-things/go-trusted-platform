@@ -37,12 +37,12 @@ func TestGatewayAPIRest_PathVariableRefusals(t *testing.T) {
 		want   error
 	}{
 		{"withdraw empty prefix", h.handleWithdrawPrefix, map[string]string{"prefix": ""}, ErrInvalidPrefix{}},
-		{"withdraw undecodable prefix", h.handleWithdrawPrefix, map[string]string{"prefix": "10.0.0.0%zz"}, ErrInvalidPrefix{Prefix: "10.0.0.0%zz"}},
+		{"withdraw undecodable prefix", h.handleWithdrawPrefix, map[string]string{"prefix": "192.0.2.0%zz"}, ErrInvalidPrefix{Prefix: "192.0.2.0%zz"}},
 		{"get pool empty id", h.handleGetIPAMPool, map[string]string{"id": ""}, ErrInvalidPoolID{}},
 		{"update pool empty id", h.handleUpdateIPAMPool, map[string]string{"id": ""}, ErrInvalidPoolID{}},
 		{"delete pool empty id", h.handleDeleteIPAMPool, map[string]string{"id": ""}, ErrInvalidPoolID{}},
 		{"release empty ip", h.handleReleaseIP, map[string]string{"ip": ""}, ErrInvalidIPAddress{}},
-		{"release undecodable ip", h.handleReleaseIP, map[string]string{"ip": "10.0.0.1%g"}, ErrInvalidIPAddress{IP: "10.0.0.1%g"}},
+		{"release undecodable ip", h.handleReleaseIP, map[string]string{"ip": "192.0.2.1%g"}, ErrInvalidIPAddress{IP: "192.0.2.1%g"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -61,7 +61,7 @@ func TestGatewayAPIRest_AdmittedVTEPsWithoutService(t *testing.T) {
 	}
 	for name, handle := range handlers {
 		t.Run(name, func(t *testing.T) {
-			rec := callGateway(handle, map[string]string{"vtep": "10.0.0.1"})
+			rec := callGateway(handle, map[string]string{"vtep": "192.0.2.1"})
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 			assert.Equal(t, ErrGatewayServiceNotAvailable{}.Error(), gatewayErrorMessage(t, rec))
 		})
@@ -99,7 +99,7 @@ func TestGatewayAPIRest_LBWithoutService(t *testing.T) {
 	}
 	for name, handle := range handlers {
 		t.Run(name, func(t *testing.T) {
-			rec := callGateway(handle, map[string]string{"protocol": "tcp", "address": "10.0.0.1", "port": "80"})
+			rec := callGateway(handle, map[string]string{"protocol": "tcp", "address": "192.0.2.1", "port": "80"})
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 			assert.Equal(t, ErrGatewayServiceNotAvailable{}.Error(), gatewayErrorMessage(t, rec))
 		})
@@ -122,7 +122,7 @@ func TestGatewayAPIRest_LBVIPRefusals(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := mux.SetURLVars(httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"backends":`)),
-				map[string]string{"protocol": "tcp", "address": "10.0.0.1", "port": tc.port})
+				map[string]string{"protocol": "tcp", "address": "192.0.2.1", "port": tc.port})
 			rec := httptest.NewRecorder()
 			tc.handle(rec, req)
 			require.Equal(t, http.StatusBadRequest, rec.Code)

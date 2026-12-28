@@ -3,6 +3,7 @@ package bmc
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"net"
 	"net/http"
@@ -85,6 +86,32 @@ func TestCaptureAndConfirmSPKI_DialFailed(t *testing.T) {
 	assert.Equal(t, addr.String(), dialErr.Host)
 	require.Error(t, dialErr.Unwrap())
 	assert.Contains(t, err.Error(), "bmc: TLS capture dial to "+addr.String()+" failed: ")
+}
+
+// TestCaptureAndConfirmSPKI_TLS12OnlyPeer: a controller that stops at TLS 1.2
+// is refused by name before the operator is asked to trust its certificate,
+// because the pinned reconnect would refuse it anyway.
+func TestCaptureAndConfirmSPKI_TLS12OnlyPeer(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().(*net.TCPAddr)
+	withStdin(t, "yes\n")
+
+	var pin string
+	stderr, err := captureStderr(t, func() error {
+		var captureErr error
+		pin, captureErr = captureAndConfirmSPKI(context.Background(), "127.0.0.1", addr.Port)
+		return captureErr
+	})
+
+	var dialErr ErrBMCCaptureDial
+	require.ErrorAs(t, err, &dialErr)
+	assert.Equal(t, addr.String(), dialErr.Host)
+	assert.Contains(t, err.Error(), "protocol version")
+	assert.Empty(t, pin)
+	assert.NotContains(t, stderr, "Do you trust this certificate?")
 }
 
 func TestCaptureAndConfirmSPKI_HonoursCancelledContext(t *testing.T) {
