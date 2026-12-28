@@ -293,6 +293,7 @@ different statuses.
 | Assign profile to a device identity (explicit `ek_serial`/`mac_address`, or `device_id` of a registered device — the server derives the EK serial from its stored EK certificate) | `POST /api/v1/device/profiles/{id}/assign` | `AssignProfileToDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceProfileSubAssign` (`0x20`) — see §3.7 | `profile_assign_to_device` | ✅ |
 | Unassign profile | `POST /api/v1/device/profiles/{id}/unassign` | `UnassignProfileFromDevice` | `OpProvisioningCategory` (`0xCF`) sub `DeviceProfileSubUnassign` (`0x21`) — see §3.7 | `profile_unassign_from_device` | ✅ |
 | Get profile over mTLS (device self-service) | `GET /api/v1/device/profile` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Get platform configuration over mTLS (device self-service; [Fetch Configuration with the IDevID](../provisioning/config-delivery.md#fetch-configuration-with-the-idevid)) | `GET /api/v1/device/configuration` | machine-facing REST only | machine-facing REST only | machine-facing REST only | machine-facing REST only |
 
 ### 3.1 One name per resource
 
