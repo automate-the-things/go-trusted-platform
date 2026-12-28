@@ -26,7 +26,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
+
+// writeAnswer answers payload as the platform's REST routes do.
+func writeAnswer(t *testing.T, w http.ResponseWriter, payload any) {
+	t.Helper()
+	answer := restwire.WebServiceResponse{Code: http.StatusOK, Success: true, Payload: payload}
+	assert.NoError(t, json.NewEncoder(w).Encode(answer))
+}
 
 // =============================================================================
 // Fetch Config Command Tests
@@ -79,7 +88,7 @@ func TestBuildConfigRequest(t *testing.T) {
 		output:    "/tmp/config.yaml",
 	}
 
-	req := buildConfigRequest(flags, "test-nonce-abc")
+	req := buildConfigRequest(flags, "test-nonce-abc", "")
 
 	assert.Equal(t, "EK-12345", req.EKSerial)
 	assert.Equal(t, "00:11:22:33:44:55", req.MACAddress)
@@ -98,7 +107,7 @@ func TestBuildConfigRequest_EmptyNonce(t *testing.T) {
 		output:    "/tmp/out.yaml",
 	}
 
-	req := buildConfigRequest(flags, "")
+	req := buildConfigRequest(flags, "", "")
 
 	assert.Equal(t, "EK-99999", req.EKSerial)
 	assert.Equal(t, "", req.Nonce)
@@ -272,8 +281,8 @@ func TestFetchNonce(t *testing.T) {
 		assert.Equal(t, http.MethodGet, r.Method)
 
 		w.Header().Set("Content-Type", "application/json")
-		resp := nonceResponse{Nonce: "test-nonce-12345"}
-		json.NewEncoder(w).Encode(resp)
+		resp := configdelivery.NonceResponse{Nonce: "test-nonce-12345"}
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -333,21 +342,21 @@ func TestSendConfigRequest_OK(t *testing.T) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
-		var req configRequest
+		var req configdelivery.ConfigRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		assert.Equal(t, "EK-123", req.EKSerial)
 
 		w.Header().Set("Content-Type", "application/json")
-		resp := configResponse{
+		resp := configdelivery.ConfigResponse{
 			Status: statusOK,
 			Config: "platform:\n  host: example.com\n",
 		}
-		json.NewEncoder(w).Encode(resp)
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
 	ctx := context.Background()
-	cfgReq := configRequest{
+	cfgReq := configdelivery.ConfigRequest{
 		EKSerial:   "EK-123",
 		MACAddress: "00:11:22:33:44:55",
 		EABKeyID:   "kid",
@@ -355,7 +364,7 @@ func TestSendConfigRequest_OK(t *testing.T) {
 		Nonce:      "nonce-abc",
 	}
 
-	resp, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
+	resp, _, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
 	require.NoError(t, err)
 	assert.Equal(t, statusOK, resp.Status)
 	assert.Contains(t, resp.Config, "example.com")
@@ -364,21 +373,21 @@ func TestSendConfigRequest_OK(t *testing.T) {
 func TestSendConfigRequest_Pending(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		resp := configResponse{
-			Status:       statusPending,
+		resp := configdelivery.PendingResponse{
 			SessionID:    "session-xyz",
 			ProvisionURL: "https://platform:8443/provision/session-xyz",
 		}
-		json.NewEncoder(w).Encode(resp)
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
 	ctx := context.Background()
-	cfgReq := configRequest{EKSerial: "EK-456"}
+	cfgReq := configdelivery.ConfigRequest{EKSerial: "EK-456"}
 
-	resp, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
+	config, resp, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
 	require.NoError(t, err)
-	assert.Equal(t, statusPending, resp.Status)
+	assert.Nil(t, config, "a pending device has no configuration yet")
+	require.NotNil(t, resp)
 	assert.Equal(t, "session-xyz", resp.SessionID)
 	assert.Contains(t, resp.ProvisionURL, "session-xyz")
 }
@@ -391,9 +400,9 @@ func TestSendConfigRequest_ServerError(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	cfgReq := configRequest{EKSerial: "EK-bad"}
+	cfgReq := configdelivery.ConfigRequest{EKSerial: "EK-bad"}
 
-	_, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
+	_, _, err := sendConfigRequest(ctx, server.Client(), server.URL, cfgReq)
 	require.Error(t, err)
 
 	var statusErr ErrUnexpectedStatus
@@ -403,9 +412,9 @@ func TestSendConfigRequest_ServerError(t *testing.T) {
 
 func TestSendConfigRequest_ConnectionRefused(t *testing.T) {
 	ctx := context.Background()
-	cfgReq := configRequest{EKSerial: "EK-123"}
+	cfgReq := configdelivery.ConfigRequest{EKSerial: "EK-123"}
 
-	_, err := sendConfigRequest(ctx, &http.Client{}, "http://127.0.0.1:1", cfgReq)
+	_, _, err := sendConfigRequest(ctx, &http.Client{}, "http://127.0.0.1:1", cfgReq)
 	require.Error(t, err)
 
 	var reqErr ErrConfigRequestFailed
@@ -418,15 +427,15 @@ func TestSendConfigRequest_ConnectionRefused(t *testing.T) {
 
 func TestPollSession_Fulfilled(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/provisioning/config/poll/session-abc", r.URL.Path)
+		assert.Equal(t, "/api/v1/provisioning/sessions/session-abc/poll", r.URL.Path)
 		assert.Equal(t, http.MethodGet, r.Method)
 
 		w.Header().Set("Content-Type", "application/json")
-		resp := pollResponse{
+		resp := configdelivery.ConfigResponse{
 			Status: statusOK,
 			Config: "platform:\n  approved: true\n",
 		}
-		json.NewEncoder(w).Encode(resp)
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 
@@ -440,8 +449,8 @@ func TestPollSession_Fulfilled(t *testing.T) {
 func TestPollSession_StillPending(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		resp := pollResponse{Status: statusPending}
-		json.NewEncoder(w).Encode(resp)
+		resp := configdelivery.ConfigResponse{Status: statusPending}
+		writeAnswer(t, w, resp)
 	}))
 	defer server.Close()
 

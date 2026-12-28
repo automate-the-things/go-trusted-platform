@@ -31,6 +31,12 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 | [icmp/rfc1191.txt](icmp/rfc1191.txt) | Path MTU Discovery | RFC 1191, November 1990 | the hosts' kernels; `pkg/sdn/gateway/services/loadbalancer/icmp.go` passes its errors through a VIP |
 | [icmp/rfc5508.txt](icmp/rfc5508.txt) | NAT Behavioral Requirements for ICMP | RFC 5508 (BCP 148), April 2009 | `pkg/sdn/gateway/services/loadbalancer/icmp.go` (ICMP errors about a VIP's connections, IPv4) |
 
+## Kubernetes
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [kubernetes/client-credential-plugins.md](kubernetes/client-credential-plugins.md) | Kubernetes client credential plugins: the fields the platform uses, a description and not a copy | `client.authentication.k8s.io/v1`, Kubernetes 1.36 | `pkg/cli/commands/kube/execcredential.go` (request and answer); the command is planned, row `kubernetes-credential-plugin` |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.
