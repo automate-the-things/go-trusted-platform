@@ -111,11 +111,13 @@ var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
 // leadingVerb matches text that starts with a format verb.
 var leadingVerb = regexp.MustCompile(`^` + formatVerb)
 
-// privateAddress is one private address of a file: its 1-based line and the
-// address as written, format verbs included, or its net.IPv4 call.
+// privateAddress is one private address of a file: its 1-based line, its byte
+// offset in the file and the address as written, format verbs included, or its
+// net.IPv4 call.
 type privateAddress struct {
-	line int
-	addr string
+	line   int
+	offset int
+	addr   string
 }
 
 // privateAddresses returns the IPv4 literals in data inside an RFC 1918
@@ -125,7 +127,10 @@ type privateAddress struct {
 // block as a concept and is not returned.
 func privateAddresses(name, data string) []privateAddress {
 	var found []privateAddress
+	next := 0
 	for i, line := range strings.Split(data, "\n") {
+		start := next
+		next += len(line) + 1
 		for _, loc := range ipv4Literal.FindAllStringIndex(line, -1) {
 			addr, err := netip.ParseAddr(line[loc[0]:loc[1]])
 			if err != nil || !addr.Is4() {
@@ -141,11 +146,12 @@ func privateAddresses(name, data string) []privateAddress {
 				if isProse(name) && addr == block.Addr() && namesBlock(line[loc[1]:], block.Bits()) {
 					break
 				}
-				found = append(found, privateAddress{line: i + 1, addr: addr.String()})
+				found = append(found, privateAddress{line: i + 1, offset: start + loc[0], addr: addr.String()})
 				break
 			}
 		}
-		for _, text := range formattedIPv4.FindAllString(line, -1) {
+		for _, loc := range formattedIPv4.FindAllStringIndex(line, -1) {
+			text := line[loc[0]:loc[1]]
 			if !strings.Contains(text, "%") {
 				continue
 			}
@@ -157,7 +163,7 @@ func privateAddresses(name, data string) []privateAddress {
 			}
 			for _, block := range privateRanges {
 				if block.Contains(addr) {
-					found = append(found, privateAddress{line: i + 1, addr: text})
+					found = append(found, privateAddress{line: i + 1, offset: start + loc[0], addr: text})
 					break
 				}
 			}
@@ -167,8 +173,9 @@ func privateAddresses(name, data string) []privateAddress {
 		first, second := data[m[2]:m[3]], data[m[4]:m[5]]
 		if privateIPv4Prefix(first, second) {
 			found = append(found, privateAddress{
-				line: 1 + strings.Count(data[:m[0]], "\n"),
-				addr: fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
+				line:   1 + strings.Count(data[:m[0]], "\n"),
+				offset: m[0],
+				addr:   fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
 			})
 		}
 	}
