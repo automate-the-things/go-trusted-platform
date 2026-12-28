@@ -32,6 +32,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 // ErrTPMUnavailable is returned when no TPM service is wired.

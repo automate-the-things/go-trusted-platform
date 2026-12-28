@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 
 	goluks "github.com/jeremyhahn/go-luks2/pkg/luks2"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/drive"
 

@@ -23,6 +23,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 )
 
 // ErrAlgorithm is returned when tpm.ssrk names a key algorithm a storage
