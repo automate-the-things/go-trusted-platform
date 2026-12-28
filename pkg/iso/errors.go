@@ -266,7 +266,7 @@ type InstallerKeyMissingError struct {
 // Error implements the error interface.
 func (e *InstallerKeyMissingError) Error() string {
 	return "no key signs the installer: " + e.Path + " does not exist; name the key in secure-boot.install-db, or put " +
-		installer.SecureBootInstallKeyFile + " and " + installer.SecureBootInstallCertFile + " in the keys directory (platformctl iso create generates them)"
+		installer.SecureBootInstallKeyFile + " and " + installer.SecureBootInstallCertFile + " in the keys directory (platformctl iso create generates them, unless the DB key is in a KMS)"
 }
 
 // OneKeyForBothUsesError is returned when the installer and the images that run

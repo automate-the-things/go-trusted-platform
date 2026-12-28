@@ -871,11 +871,11 @@ func (c *Customizer) mediaSigningEnabled() bool {
 	return c.config.Security.SecureBoot && (!c.sbMediaSigningKnown || c.sbMediaSigning)
 }
 
-// mediumSigned reports whether the boot image of this medium is signed. It is
-// when the media carries a DB key, and also when that key stays in the KMS and
-// the platform config names the installer's own key.
+// mediumSigned reports whether the boot image of this medium is signed: that of
+// every Secure Boot build is, wherever the DB key lies. The installer's own key
+// signs it, and a build without that key is refused (installerPair).
 func (c *Customizer) mediumSigned() bool {
-	return c.mediaSigningEnabled() || (c.config.Security.SecureBoot && c.sbInstallDBRef.KeyURI != "")
+	return c.config.Security.SecureBoot
 }
 
 // secureBootKeysDir returns the build host's keys directory.
@@ -933,7 +933,7 @@ func (c *Customizer) installerSigner(ctx context.Context) (authenticode.Authenti
 func (r *materialResolver) isInstallerPrivateKey(path string) (bool, error) {
 	named := isInstallerKeyName(filepath.Base(path))
 	if !named && !isKMSRef(r.sb.InstallDB.KeyURI) {
-		keyPath, _, err := r.installerPaths()
+		keyPath, err := r.installerFile(r.sb.InstallDB.KeyURI, filepath.Join(r.keysDir, installer.SecureBootInstallKeyFile))
 		if err != nil {
 			return false, err
 		}

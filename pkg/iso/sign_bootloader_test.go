@@ -267,6 +267,29 @@ func TestISOUKI_SignedWithTheInstallersKey(t *testing.T) {
 		verifies(t, isoDir)
 	})
 
+	t.Run("the DB key is in the KMS and no installer key is named", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		isoDir, _, _ := stageUKIMedia(t)
+		c := newUKICustomizer(t, isoDir)
+		c.sbMediaSigning = false
+		c.sbDBRef.KeyURI = "kms://platform/db"
+		require.NoError(t, os.Remove(filepath.Join(signingKeysDir(isoDir), "INSTALL-DB.key")))
+		boot := filepath.Join(isoDir, "efi", "boot", "bootx64.efi")
+		before, err := os.ReadFile(boot)
+		require.NoError(t, err)
+
+		var missing *InstallerKeyMissingError
+		require.ErrorAs(t, c.UpdateEFIBootloader(context.Background()), &missing)
+		assert.Equal(t, filepath.Join(signingKeysDir(isoDir), "INSTALL-DB.key"), missing.Path)
+		after, err := os.ReadFile(boot)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "no boot image is made")
+
+		// Without Secure Boot the medium needs no key.
+		c.config.Security.SecureBoot = false
+		assert.False(t, c.mediumSigned())
+	})
+
 	t.Run("one key for both uses is refused", func(t *testing.T) {
 		fakeEFIImageTools(t)
 		isoDir, _, _ := stageUKIMedia(t)
