@@ -472,15 +472,6 @@ sdn.identity.encode_zone_in_cert bool
 sdn.identity.platform_zone string
 sdn.ipam.asn uint
 sdn.ipam.backend string
-sdn.ipam.pools[].cidr text
-sdn.ipam.pools[].dhcp bool
-sdn.ipam.pools[].dns list of text
-sdn.ipam.pools[].gateway text
-sdn.ipam.pools[].lease-duration duration
-sdn.ipam.pools[].name string
-sdn.ipam.pools[].range-end text
-sdn.ipam.pools[].range-start text
-sdn.ipam.pools[].zone string
 sdn.management_vpn.allow_to list of string
 sdn.management_vpn.enabled bool
 sdn.management_vpn.type string
@@ -517,20 +508,6 @@ sdn.ovs.hw-offload bool
 sdn.ovs.protocols list of string
 sdn.ovs.socket string
 sdn.ovs.tc-policy string
-sdn.zones[].allow_to[].services list of string
-sdn.zones[].allow_to[].zone string
-sdn.zones[].internet_ingress bool
-sdn.zones[].isolate bool
-sdn.zones[].isolate_from list of string
-sdn.zones[].lifecycle_role string
-sdn.zones[].name string
-sdn.zones[].offset uint
-sdn.zones[].omit bool
-sdn.zones[].oob bool
-sdn.zones[].port_classes list of string
-sdn.zones[].privileged_access.approved_by string
-sdn.zones[].privileged_access.reason string
-sdn.zones[].services list of string
 secret-store.quicbaas-addr string
 secret-store.quicbaas-transport string
 secret-store.timeout duration

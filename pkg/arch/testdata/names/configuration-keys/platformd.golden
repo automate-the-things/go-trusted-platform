@@ -803,32 +803,6 @@ platform-dir string default=(depends on the machine)
 platform.so-pin secret string
 platform.user-pin secret string
 provisioning.require-ek bool
-proxy.defaults.attestation-max-age duration
-proxy.defaults.backend-zone string
-proxy.pools[].backends[].url string
-proxy.pools[].backends[].weight int
-proxy.pools[].balancer string
-proxy.pools[].id string
-proxy.pools[].idle-conn-timeout duration
-proxy.pools[].max-idle-conns-per-host int
-proxy.pools[].tls.mtls-client-cert bool
-proxy.pools[].tls.trust-class string
-proxy.routes[].auth.allowed-zones list of string
-proxy.routes[].auth.attestation-max-age duration
-proxy.routes[].auth.backend-zone string
-proxy.routes[].auth.mode string
-proxy.routes[].auth.opa-policy string
-proxy.routes[].auth.require-attestation bool
-proxy.routes[].auth.require-idevid bool
-proxy.routes[].auth.required-scopes list of string
-proxy.routes[].auth.token-zone string
-proxy.routes[].hosts list of string
-proxy.routes[].id string
-proxy.routes[].passthrough-tcp bool
-proxy.routes[].path-prefix string
-proxy.routes[].pool string
-proxy.routes[].preserve-host bool
-proxy.routes[].strip-prefix bool
 public-ip-lookup bool
 public-ipv4 string
 public-ipv6 string
@@ -929,15 +903,6 @@ sdn.identity.encode_zone_in_cert bool
 sdn.identity.platform_zone string
 sdn.ipam.asn uint
 sdn.ipam.backend string
-sdn.ipam.pools[].cidr text
-sdn.ipam.pools[].dhcp bool
-sdn.ipam.pools[].dns list of text
-sdn.ipam.pools[].gateway text
-sdn.ipam.pools[].lease-duration duration
-sdn.ipam.pools[].name string
-sdn.ipam.pools[].range-end text
-sdn.ipam.pools[].range-start text
-sdn.ipam.pools[].zone string
 sdn.management_vpn.allow_to list of string
 sdn.management_vpn.enabled bool
 sdn.management_vpn.type string
@@ -974,20 +939,6 @@ sdn.ovs.hw-offload bool
 sdn.ovs.protocols list of string
 sdn.ovs.socket string
 sdn.ovs.tc-policy string
-sdn.zones[].allow_to[].services list of string
-sdn.zones[].allow_to[].zone string
-sdn.zones[].internet_ingress bool
-sdn.zones[].isolate bool
-sdn.zones[].isolate_from list of string
-sdn.zones[].lifecycle_role string
-sdn.zones[].name string
-sdn.zones[].offset uint
-sdn.zones[].omit bool
-sdn.zones[].oob bool
-sdn.zones[].port_classes list of string
-sdn.zones[].privileged_access.approved_by string
-sdn.zones[].privileged_access.reason string
-sdn.zones[].services list of string
 seal-pcrs list of uint
 secrets.dynamic-secrets bool
 secrets.enabled bool
