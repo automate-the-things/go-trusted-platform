@@ -1,6 +1,6 @@
 # Key Management (re-export frontage) — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: the platform's KMS surface (`pkg/api/daemon/kms_*`, `pkg/webservice/v1/rest/kms/`, `pkg/cli/commands/kms/`) · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the platform's KMS surface (`pkg/api/daemon/kms_*`, `pkg/webservice/v1/rest/kms/`, `pkg/cli/commands/kms/`) · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -20,9 +20,11 @@ What is local is service and transport code:
 |---|---|
 | `pkg/api/daemon/kms_service.go`, `kms_service_extended.go`, `kms_service_secrets.go`, `kms_service_versions.go` | The service the transports call |
 | `pkg/api/daemon/kms_platform_service.go`, `kms_platform_rest.go` | Platform-scoped KMS service and its REST wiring |
-| `pkg/api/daemon/quic_kms.go`, `quic_kms_extended.go` | QUIC handlers |
-| `pkg/api/daemon/mcp_service_kms_lifecycle.go`, `mcp_service_kms_backend.go` | MCP tools |
-| `pkg/webservice/v1/rest/kms/` | REST routes |
+| `pkg/api/daemon/quic_kms.go`, `quic_kms_extended.go`, `quic_dek.go`, `quic_secrets.go` | QUIC handlers |
+| `pkg/api/mcp/kms_tools.go`, `kms_tools_exec.go`, `dek_tools.go` | MCP tool definitions and dispatch |
+| `pkg/api/daemon/mcp_service_kms_lifecycle.go`, `mcp_service_kms_backend.go`, `mcp_dek.go`, `mcp_secrets_prefix.go` | What the MCP tools call |
+| `pkg/webservice/v1/rest/kms/` | REST routes of the webservice |
+| `pkg/api/rest/kms_handlers.go` | REST routes of the daemon REST server |
 | `pkg/api/grpc/kms_service.go`, `kms_types.go` | gRPC service |
 | `pkg/cli/commands/kms/` | The CLI |
 
@@ -68,15 +70,24 @@ must not read "the verb exists" as "the capability exists".
 
 ## 3. Exported surface
 
-There is no KMS type exported from this repository. The surface is:
+The one Go package exported for KMS callers is the SDK client in
+`sdk/go/services/kms`. The surface is:
 
-- **gRPC** `KeyManagementService` — 23 RPCs
-  (`pkg/api/grpc/proto/kms.proto`).
-- **REST** — `/api/v1/kms`, the largest REST route set in the platform after
-  IAM.
-- **QUIC** — key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a
-  **KMS extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK
-  calls. The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
+- **gRPC** — the platform's own `KeyManagementService`, 23 RPCs
+  (`pkg/api/grpc/proto/kms.proto`), and the stack's `KeyManagement`, `Crypto`,
+  `DEKManagement` and `SecretsManagement` services
+  (`pkg/api/daemon/kms_service.go`). A stack RPC that the platform does not
+  implement answers `Unimplemented`.
+- **REST** — `/api/v1/kms`, on two listeners. The webservice routes
+  (`pkg/webservice/v1/rest/kms/router.go`) name a key in the path. The daemon
+  REST server mounts its own handlers (`pkg/api/rest/kms_handlers.go`), which
+  add key export and the batch operations; see [api.md](api.md) §1 and §6 for
+  what guards each.
+- **QUIC** — key management `0xC0`–`0xCB`, crypto `0xD0`–`0xDA`, the **KMS
+  extended category opcode `0xCD`** (subs `0x01`–`0x07` are key lifecycle calls,
+  `0x08`–`0x10` the DEK calls) and the secrets category opcode `0xCE`. `0xCC`
+  and `0xCF` belong to the switch and provisioning categories. The `OpDEK*`
+  bytes `0xF0`–`0xF5` are reserved and unserved.
 - **MCP** — 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.
 - **SDK** — `sdk/go/services/kms`.
 
@@ -109,7 +120,9 @@ A **key-encryption key** has none. `pkg/cli/commands/kms/key_safety.go` declares
 `kms key safety set|get|clear|check|report` behind the `key_safety` build tag.
 The shipped tag set omits it, and under it the file does not compile (no
 `SetKeySafety` / `GetKeySafety` on the SDK client); [cli.md](cli.md) §10. There
-is **no gRPC RPC, REST route, QUIC opcode or MCP tool** either, so nothing can
+is **no REST route, QUIC opcode or MCP tool** either, and the platform does not
+implement the `SetKeySafety` and `SafetyReport` RPCs of the stack's
+`KeyManagement` service (they answer `Unimplemented`), so nothing can
 report whether a fleet's keys are approaching their limit.
 
 ## 6. Configuration
@@ -128,7 +141,9 @@ in a cloud KMS, or in software.
 
 The unimplemented verbs have their own tests (`key_export_test.go`,
 `key_import_test.go`, `key_unwrap_test.go`, `key_test_backend_test.go`). They
-assert the refusal, so a stub cannot silently start half-working.
+check the command structure, the flags, the help text and the error messages.
+`errors_coverage_test.go` checks the text of the not-implemented errors. No unit
+test runs one of these commands and asserts that it returns the error.
 
 ## 8. YubiKey slots behind PKCS#11
 

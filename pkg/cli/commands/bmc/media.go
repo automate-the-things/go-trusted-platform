@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
@@ -161,6 +162,9 @@ func runMountISO(flags *bmcFlags, isoURL string, getFlags func() *cli.CommonFlag
 	if err := doPost(ctx, client, url, payload, &resp); err != nil {
 		return err
 	}
+	// The endpoint repeats neither the profile ID nor the action.
+	resp.ProfileID = flags.profileID
+	resp.Action = "mount"
 
 	commonFlags := getFlags()
 	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
@@ -190,6 +194,9 @@ func runUnmountISO(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	if err := doDelete(ctx, client, url, &resp); err != nil {
 		return err
 	}
+	// The endpoint repeats neither the profile ID nor the action.
+	resp.ProfileID = flags.profileID
+	resp.Action = "unmount"
 
 	commonFlags := getFlags()
 	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
@@ -215,10 +222,11 @@ func runMediaStatus(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 
 	url := buildURL(flags.serverURL, flags.profileID, "virtual-media")
 
-	var resp mediaStatusResponse
-	if err := doGet(ctx, client, url, &resp); err != nil {
+	var info bmc.VirtualMediaInfo
+	if err := doGet(ctx, client, url, &info); err != nil {
 		return err
 	}
+	resp := mediaStatusResponse{ProfileID: flags.profileID, Mounted: info.Mounted, ISOURL: info.ImageURL}
 
 	commonFlags := getFlags()
 	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {

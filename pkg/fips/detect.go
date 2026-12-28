@@ -330,8 +330,8 @@ func ResolveKeyslotPolicy(kdfType, hash *string) error {
 func ResolveFormatKeyslotPolicy(kdfType, hashAlgo *string) error {
 	// FIPS validation FIRST, so the caller gets the accurate error. Running the
 	// LUKS-specific checks first meant HashAlgo "sha1" under FIPS returned
-	// ErrHashUnsupportedByLUKS — whose message says the hash is FIPS-approved
-	// but unusable by LUKS, which is exactly backwards for SHA-1.
+	// ErrHashUnsupportedByLUKS, whose message names only the LUKS limit and
+	// not that SHA-1 is unapproved.
 	if err := ValidateKeyslotForMode(*kdfType, *hashAlgo, IsEnabled()); err != nil {
 		return err
 	}

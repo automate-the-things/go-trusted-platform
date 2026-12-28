@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl provision`, `install`, `iso`, `pxe` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl provision`, `install`, `iso`, `pxe` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -90,7 +90,11 @@ platformctl provision interactive \
 | `2` | The server answered `pending`: run `provision interactive` |
 
 `interactive` prints the session URL as text, not as a QR image, and polls every
-5 seconds until the session is fulfilled or `--timeout` passes.
+5 seconds until the session is fulfilled or `--timeout` passes. It polls
+`/api/v1/provisioning/config/poll/<session-id>` (`pollSession`,
+`pkg/cli/commands/provision/helpers.go`). The platform does not serve that path,
+so the command never sees the approval; the served one is
+`/api/v1/provisioning/sessions/<session-id>/poll`.
 
 **`--eab-hmac` is a credential on the command line.** It lands in shell history
 and in the process table. Expand it from a protected file or variable.
@@ -133,11 +137,13 @@ Every flag, with type, default and meaning, is in
 | Verb | Purpose | Flags |
 |---|---|---|
 | `system` | Install a complete operating system | [§2.1](../installer/cli.md#21-platformctl-install-system) |
+| `configured-disk` | Print the target disk an installer configuration names; installs nothing | [§2.4](../installer/cli.md#24-platformctl-install-configured-disk) |
 | `uki` | Build a Unified Kernel Image | [§2.2](../installer/cli.md#22-platformctl-install-uki) |
 | `uki-rebuild` | Rebuild and re-sign the UKI after a kernel update | [§2.3](../installer/cli.md#23-platformctl-install-uki-rebuild) |
 
 ```bash
 platformctl install system --config /etc/platformd/install.yaml
+platformctl install configured-disk --config /etc/platformd/install.yaml
 platformctl install uki --kernel /boot/vmlinuz-lts --initramfs /boot/initramfs-lts \
     --cmdline "root=/dev/mapper/vg0-root ro" --output /boot/efi/EFI/BOOT/BOOTX64.EFI
 platformctl install uki-rebuild

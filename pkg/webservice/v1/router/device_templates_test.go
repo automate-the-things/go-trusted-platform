@@ -65,7 +65,7 @@ func newSeededTemplateMux(t *testing.T) *mux.Router {
 }
 
 // TestDeviceRouter_SeederOwnsPluralTemplatePost pins route ownership: with
-// both routers mounted in platformd's order, POST /devices/templates is
+// both routers mounted in platformd's order, POST /platform/devices/templates is
 // answered by the bootstrap seeder handler — its 201 payload is `{id}` only —
 // and the CRUD create handler, whose payload is the full template, answers
 // only the singular POST /device/templates.
@@ -73,7 +73,7 @@ func TestDeviceRouter_SeederOwnsPluralTemplatePost(t *testing.T) {
 	m := newSeededTemplateMux(t)
 
 	rec := httptest.NewRecorder()
-	m.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/devices/templates",
+	m.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/platform/devices/templates",
 		strings.NewReader(`{"role":"worker","template":{"domain":"example.com"}}`)))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var seeded struct {
@@ -103,7 +103,7 @@ func TestDeviceRouter_SeededTemplatesListWithNameAndRole(t *testing.T) {
 
 	for _, role := range roles {
 		body := `{"role":"` + role + `","template":{"domain":"` + role + `.example.com"}}`
-		req := httptest.NewRequest(http.MethodPost, "/devices/templates", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", strings.NewReader(body))
 		rec := httptest.NewRecorder()
 		m.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
@@ -150,7 +150,7 @@ func TestDeviceRouter_SeededTemplatesListWithNameAndRole(t *testing.T) {
 func TestDeviceRouter_SeededTemplateUnknownRoleRejected(t *testing.T) {
 	m := newSeededTemplateMux(t)
 
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates",
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates",
 		strings.NewReader(`{"role":"compute","template":{"domain":"example.com"}}`))
 	rec := httptest.NewRecorder()
 	m.ServeHTTP(rec, req)
