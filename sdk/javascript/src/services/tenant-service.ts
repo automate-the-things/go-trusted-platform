@@ -6,7 +6,7 @@
 
 import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
-import type { ApiResponse } from '../types/api.js';
+import type { ApiResponse, RequestBody } from '../types/api.js';
 import { BaseService } from './base-service.js';
 import type {
   ListTenantsRequest,
@@ -67,7 +67,7 @@ const REQUESTED_ISOLATION_CLASS: ReadonlyMap<string, string> = new Map([
  * web service and the daemon read. A word that names no class goes as it is,
  * and the server refuses it.
  */
-function toCreateBody(request: CreateTenantRequest): unknown {
+function toCreateBody(request: CreateTenantRequest): RequestBody {
   const { isolationClass, ...body } = request;
   if (isolationClass === undefined) {
     return request;
