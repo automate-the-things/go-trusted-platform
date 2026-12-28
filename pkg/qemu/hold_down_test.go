@@ -185,6 +185,40 @@ func TestOVSNetwork_SetupLeavesAHeldTAPDown(t *testing.T) {
 	}
 }
 
+// stuckTAPHost refuses to delete a link while stuck is set.
+type stuckTAPHost struct {
+	*tapHost
+	stuck error
+}
+
+func (h *stuckTAPHost) LinkDel(l vnl.Link) error {
+	if h.stuck != nil {
+		return h.stuck
+	}
+	delete(h.links, l.Attrs().Name)
+	return nil
+}
+
+// Remove can be repeated after an error: the port that the first call took off
+// the bridge is no error of the second one, which deletes the TAP device.
+func TestOVSNetwork_RemoveFinishesWhatIsLeft(t *testing.T) {
+	host, db := &stuckTAPHost{tapHost: newTAPHost(t), stuck: errors.New("device busy")}, newFakeOVSDB(t)
+	netlink.SetNetlinkOps(host)
+	n := ovsNetworkOn(t, db, OVSConfig{PortName: "tap-a", HoldDown: true})
+	ctx := context.Background()
+	require.NoError(t, n.Setup(ctx))
+
+	require.ErrorIs(t, n.Remove(ctx), host.stuck)
+	assert.False(t, db.has("tap-a"))
+	assert.Equal(t, "tap-a", n.GetTAPName())
+
+	host.stuck = nil
+	require.NoError(t, n.Remove(ctx))
+	assert.False(t, host.links["tap-a"])
+	assert.Empty(t, n.GetTAPName())
+	require.NoError(t, n.Remove(ctx))
+}
+
 // Start raises the TAP of the first interface and no interface that is held
 // down, on the first start and on the next one.
 func TestStart_RaisesNoHeldInterface(t *testing.T) {

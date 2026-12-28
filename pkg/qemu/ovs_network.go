@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -185,6 +186,35 @@ func (n *OVSNetwork) Cleanup(ctx context.Context) error {
 	n.tapName = ""
 
 	return lastErr
+}
+
+// Remove takes the port off the bridge and deletes the TAP device. Unlike
+// Cleanup it forgets the device only once both are gone, so a call that failed
+// can be repeated. A port or a device that is already gone is no error.
+func (n *OVSNetwork) Remove(ctx context.Context) error {
+	if n.tapName == "" {
+		return nil
+	}
+	portErr := n.ovsClient.DeletePort(ctx, n.config.GetOVSBridgeName(), n.tapName)
+	if errors.Is(portErr, ovs.ErrPortNotFound) || errors.Is(portErr, ovs.ErrBridgeNotFound) {
+		portErr = nil
+	}
+	if portErr != nil {
+		portErr = &WrappedError{Msg: "failed to delete OVS port", Err: portErr}
+	}
+	tapErr := n.nlManager.DeleteTAP(n.tapName)
+	var linkErr *netlink.NetlinkError
+	if errors.As(tapErr, &linkErr) && linkErr.Type == netlink.ErrorTypeNotFound {
+		tapErr = nil
+	}
+	if tapErr != nil {
+		tapErr = &WrappedError{Msg: "failed to delete TAP device", Err: tapErr}
+	}
+	if err := errors.Join(portErr, tapErr); err != nil {
+		return err
+	}
+	n.tapName = ""
+	return nil
 }
 
 // Close disconnects from OVSDB

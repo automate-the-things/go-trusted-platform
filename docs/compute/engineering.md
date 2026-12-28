@@ -290,6 +290,13 @@ different concepts, one key name.
      gone. If the caller's context ends first it returns
      `qemu.ErrInterfaceHeldByGuest`, the back end stays, and the call can be
      repeated.
+   - **A port that could not be removed is not forgotten.** The orchestrator
+     drops its record of a port only when the bridge port and the TAP device
+     are both gone. `DetachInterface` returns the error and keeps the
+     interface as detaching, and the abort of a migration receiver returns it
+     and keeps the receiver. The next call does what is left; what an earlier
+     call removed is no error. If the VM has exited in between, a detach or the
+     next start removes the port.
    - **A monitor connection has one event reader.** The log stream and every
      removal share it. It runs until the connection closes, because the QMP
      library stops answering commands when an event finds no reader.
