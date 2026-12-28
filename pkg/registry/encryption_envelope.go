@@ -74,12 +74,20 @@ func encodeEncryptedLayer(l *EncryptedLayer) ([]byte, error) {
 }
 
 func decodeEncryptedLayer(data []byte) (*EncryptedLayer, error) {
+	// The version is read on its own first, so an envelope of another
+	// version whose fields have a different shape is refused by its version.
+	var head struct {
+		Version int `json:"v"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, &WrappedError{Msg: "registry: decode encrypted layer", Err: err}
+	}
+	if head.Version != encryptedLayerEnvelopeVersion {
+		return nil, &ErrUnsupportedEnvelopeVersion{Found: head.Version, Want: encryptedLayerEnvelopeVersion}
+	}
 	var env encryptedLayerEnvelope
 	if err := json.Unmarshal(data, &env); err != nil {
 		return nil, &WrappedError{Msg: "registry: decode encrypted layer", Err: err}
-	}
-	if env.Version != encryptedLayerEnvelopeVersion {
-		return nil, &ErrUnsupportedEnvelopeVersion{Found: env.Version, Want: encryptedLayerEnvelopeVersion}
 	}
 	return &EncryptedLayer{
 		Digest:       env.Digest,

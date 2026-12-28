@@ -90,11 +90,11 @@ func TestBuildDNSMasqConf_NoUpstreamsKeepsLocal(t *testing.T) {
 func TestBuildDNSMasqConf_UncoveredDomainStaysLocal(t *testing.T) {
 	conf := BuildDNSMasqConf(&DNSMasqConfig{
 		Enabled:         true,
-		UpstreamServers: []string{"/other.zone/10.0.0.1#9053"},
+		UpstreamServers: []string{"/other.zone/192.0.2.1#9053"},
 		LocalDomain:     "example.internal",
 	})
 
-	assert.Contains(t, conf, "server=/other.zone/10.0.0.1#9053\n")
+	assert.Contains(t, conf, "server=/other.zone/192.0.2.1#9053\n")
 	assert.Contains(t, conf, "domain=example.internal\n")
 	assert.Contains(t, conf, "local=/example.internal/\n")
 }
@@ -102,7 +102,7 @@ func TestBuildDNSMasqConf_UncoveredDomainStaysLocal(t *testing.T) {
 // TestBuildDNSMasqConf_NoLocalDomain ensures neither domain= nor local=
 // appears when no local domain is configured.
 func TestBuildDNSMasqConf_NoLocalDomain(t *testing.T) {
-	for _, upstream := range []string{"127.0.0.1#9053", "10.0.1.1#9053"} {
+	for _, upstream := range []string{"127.0.0.1#9053", "198.51.100.1#9053"} {
 		conf := BuildDNSMasqConf(&DNSMasqConfig{
 			Enabled:         true,
 			UpstreamServers: []string{upstream},
@@ -142,13 +142,13 @@ func TestBuildDNSMasqConf_NormalizesPortSeparator(t *testing.T) {
 	conf := BuildDNSMasqConf(&DNSMasqConfig{
 		Enabled: true,
 		UpstreamServers: []string{
-			"10.0.1.1:9053",
+			"198.51.100.1:9053",
 			"/example.internal/198.18.200.10:9053",
 		},
 		LocalDomain: "example.internal",
 	})
 
-	assert.Contains(t, conf, "server=10.0.1.1#9053\n")
+	assert.Contains(t, conf, "server=198.51.100.1#9053\n")
 	assert.Contains(t, conf, "server=/example.internal/198.18.200.10#9053\n")
 	assert.NotContains(t, conf, ":9053")
 	assert.NotContains(t, conf, "local=")
@@ -203,7 +203,7 @@ func TestNormalizeDNSMasqUpstream(t *testing.T) {
 		want  string
 	}{
 		{"hash form unchanged", "192.0.2.140#9053", "192.0.2.140#9053"},
-		{"colon form rewritten", "10.0.1.1:9053", "10.0.1.1#9053"},
+		{"colon form rewritten", "198.51.100.1:9053", "198.51.100.1#9053"},
 		{"bare ipv4 unchanged", "1.1.1.1", "1.1.1.1"},
 		{"bare ipv6 unchanged", "::1", "::1"},
 		{"bracketed ipv6 rewritten", "[::1]:9053", "::1#9053"},
@@ -240,18 +240,18 @@ func TestDnsmasqZoneHasUpstreamRoute(t *testing.T) {
 	}{
 		{"unscoped remote routes the zone", "example.internal", []string{"192.0.2.140#9053"}, true},
 		{"unscoped loopback routes the zone", "example.internal", []string{"127.0.0.1#9053"}, true},
-		{"unscoped colon shorthand routes the zone", "example.internal", []string{"10.0.1.1:9053"}, true},
+		{"unscoped colon shorthand routes the zone", "example.internal", []string{"198.51.100.1:9053"}, true},
 		{"scoped exact match routes the zone", "example.internal", []string{"/example.internal/198.18.200.10#9053"}, true},
-		{"parent scope covers subdomain", "node.example.internal", []string{"/example.internal/10.0.0.1#9053"}, true},
-		{"scope match is case-insensitive", "Example.Internal", []string{"/EXAMPLE.INTERNAL/10.0.0.1#9053"}, true},
-		{"trailing dot on scope still matches", "example.internal", []string{"/example.internal./10.0.0.1#9053"}, true},
-		{"scoped mismatch plus unscoped routes the zone", "example.internal", []string{"/other.zone/10.0.0.1#9053", "1.1.1.1"}, true},
+		{"parent scope covers subdomain", "node.example.internal", []string{"/example.internal/192.0.2.1#9053"}, true},
+		{"scope match is case-insensitive", "Example.Internal", []string{"/EXAMPLE.INTERNAL/192.0.2.1#9053"}, true},
+		{"trailing dot on scope still matches", "example.internal", []string{"/example.internal./192.0.2.1#9053"}, true},
+		{"scoped mismatch plus unscoped routes the zone", "example.internal", []string{"/other.zone/192.0.2.1#9053", "1.1.1.1"}, true},
 		{"malformed entry counts as unscoped route", "example.internal", []string{"/unterminated-scope"}, true},
 		{"no upstreams leaves the zone local", "example.internal", nil, false},
 		{"only empty entries leave the zone local", "example.internal", []string{"", "  "}, false},
-		{"only mismatched scopes leave the zone local", "example.internal", []string{"/other.zone/10.0.0.1#9053"}, false},
-		{"child scope does not cover parent domain", "example.internal", []string{"/node.example.internal/10.0.0.1#9053"}, false},
-		{"suffix without label boundary does not match", "notexample.internal", []string{"/example.internal/10.0.0.1#9053"}, false},
+		{"only mismatched scopes leave the zone local", "example.internal", []string{"/other.zone/192.0.2.1#9053"}, false},
+		{"child scope does not cover parent domain", "example.internal", []string{"/node.example.internal/192.0.2.1#9053"}, false},
+		{"suffix without label boundary does not match", "notexample.internal", []string{"/example.internal/192.0.2.1#9053"}, false},
 	}
 
 	for _, tt := range tests {

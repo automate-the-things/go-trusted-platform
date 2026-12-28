@@ -36,7 +36,7 @@ func TestInvoke_GetBGPStatus_SendsNoBodyAndDecodesTheServedStatus(t *testing.T) 
 	sender := gatewayCallRecorder(t, platformv1.GatewayService_GetBGPStatus_FullMethodName,
 		&platformv1.GetBGPStatusRequest{}, reply,
 		&quicwire.GatewayBGPStatusResponse{Status: &quicwire.BGPStatusInfo{
-			Enabled: true, RouterID: "10.0.0.1", LocalAS: 65001,
+			Enabled: true, RouterID: "192.0.2.1", LocalAS: 65001,
 			PeerCount: 3, EstablishedCount: 2, PrefixesSent: 5,
 		}})
 
@@ -44,7 +44,7 @@ func TestInvoke_GetBGPStatus_SendsNoBodyAndDecodesTheServedStatus(t *testing.T) 
 		t.Fatalf("payload = %x, want only the BGP status sub-opcode", sender.rawPayload)
 	}
 	s := reply.GetStatus()
-	if !s.GetRunning() || s.GetRouterId() != "10.0.0.1" || s.GetLocalAsn() != 65001 ||
+	if !s.GetRunning() || s.GetRouterId() != "192.0.2.1" || s.GetLocalAsn() != 65001 ||
 		s.GetPeerCount() != 3 || s.GetEstablishedPeers() != 2 || s.GetPrefixesAnnounced() != 5 {
 		t.Fatalf("status = %+v, want the served values", s)
 	}
@@ -55,10 +55,10 @@ func TestInvoke_ListBGPPeers_DecodesPeersAndTheEstablishedMoment(t *testing.T) {
 	sender := gatewayCallRecorder(t, platformv1.GatewayService_ListBGPPeers_FullMethodName,
 		&platformv1.ListBGPPeersRequest{}, reply,
 		&quicwire.GatewayBGPPeersResponse{Peers: []*quicwire.BGPPeerInfo{
-			{Address: "10.0.0.2", RemoteAS: 65002, State: "established", Description: "upstream",
+			{Address: "192.0.2.2", RemoteAS: 65002, State: "established", Description: "upstream",
 				PrefixesReceived: 7, PrefixesSent: 4, Uptime: 60},
 			nil,
-			{Address: "10.0.0.3", RemoteAS: 65003, State: "active"},
+			{Address: "192.0.2.3", RemoteAS: 65003, State: "active"},
 		}})
 
 	var sent quicwire.GatewayBGPPeersRequest
@@ -74,7 +74,7 @@ func TestInvoke_ListBGPPeers_DecodesPeersAndTheEstablishedMoment(t *testing.T) {
 		t.Fatalf("peers = %d, want 2 (the nil wire entry dropped)", len(peers))
 	}
 	up := peers[0]
-	if up.GetAddress() != "10.0.0.2" || up.GetAsn() != 65002 || up.GetState() != "established" ||
+	if up.GetAddress() != "192.0.2.2" || up.GetAsn() != 65002 || up.GetState() != "established" ||
 		up.GetDescription() != "upstream" || up.GetPrefixesReceived() != 7 || up.GetPrefixesSent() != 4 {
 		t.Fatalf("peer = %+v, want the served values", up)
 	}
@@ -89,12 +89,12 @@ func TestInvoke_ListBGPPeers_DecodesPeersAndTheEstablishedMoment(t *testing.T) {
 func TestInvoke_AnnouncePrefix_SendsTheServerShape(t *testing.T) {
 	reply := &platformv1.AnnouncePrefixResponse{}
 	sender := gatewayCallRecorder(t, platformv1.GatewayService_AnnouncePrefix_FullMethodName,
-		&platformv1.AnnouncePrefixRequest{Prefix: "203.0.113.0/24", NextHop: "10.0.0.1"}, reply,
+		&platformv1.AnnouncePrefixRequest{Prefix: "203.0.113.0/24", NextHop: "192.0.2.1"}, reply,
 		&quicwire.GatewayAnnouncePrefixResponse{Prefix: "203.0.113.0/24", Success: true})
 
 	var sent quicwire.GatewayAnnouncePrefixRequest
 	decodeSent(t, sender, quicwire.OpGatewayAnnouncePrefix, &sent)
-	if sent.Prefix != "203.0.113.0/24" || sent.NextHop != "10.0.0.1" {
+	if sent.Prefix != "203.0.113.0/24" || sent.NextHop != "192.0.2.1" {
 		t.Fatalf("sent = %+v, want the prefix and next hop", sent)
 	}
 	if !reply.GetStatus().GetSuccess() {
@@ -124,7 +124,7 @@ func TestInvoke_ListAnnouncedPrefixes_DecodesThePrefixes(t *testing.T) {
 	sender := gatewayCallRecorder(t, platformv1.GatewayService_ListAnnouncedPrefixes_FullMethodName,
 		&platformv1.ListAnnouncedPrefixesRequest{}, reply,
 		&quicwire.GatewayListPrefixesResponse{Prefixes: []*quicwire.PrefixInfo{
-			{Prefix: "203.0.113.0/24", NextHop: "10.0.0.1", AnnouncedAt: announced.Unix()},
+			{Prefix: "203.0.113.0/24", NextHop: "192.0.2.1", AnnouncedAt: announced.Unix()},
 			nil,
 			{Prefix: "198.51.100.0/24"},
 		}})
@@ -138,7 +138,7 @@ func TestInvoke_ListAnnouncedPrefixes_DecodesThePrefixes(t *testing.T) {
 	if len(prefixes) != 2 {
 		t.Fatalf("prefixes = %d, want 2 (the nil wire entry dropped)", len(prefixes))
 	}
-	if prefixes[0].GetPrefix() != "203.0.113.0/24" || prefixes[0].GetNextHop() != "10.0.0.1" ||
+	if prefixes[0].GetPrefix() != "203.0.113.0/24" || prefixes[0].GetNextHop() != "192.0.2.1" ||
 		!prefixes[0].GetAnnouncedAt().AsTime().Equal(announced) {
 		t.Fatalf("prefix = %+v, want the served values", prefixes[0])
 	}
@@ -212,7 +212,7 @@ func TestBGPWireConversions_NilAndEdgeValues(t *testing.T) {
 		t.Fatal("a reply without a status must decode as a nil status")
 	}
 	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	peer := bgpPeerFromWire(&quicwire.BGPPeerInfo{Address: "10.0.0.2", Uptime: 90}, now)
+	peer := bgpPeerFromWire(&quicwire.BGPPeerInfo{Address: "192.0.2.2", Uptime: 90}, now)
 	if want := now.Add(-90 * time.Second); !peer.GetUptime().AsTime().Equal(want) {
 		t.Fatalf("established = %v, want %v (now less the wire uptime)", peer.GetUptime().AsTime(), want)
 	}
@@ -377,7 +377,7 @@ func TestInvoke_BGPListPagingFailures(t *testing.T) {
 	})
 }
 
-func TestGatewayBGPPagers_RefuseTheWrongTypes(t *testing.T) {
+func TestGatewayPagers_RefuseTheWrongTypes(t *testing.T) {
 	cases := map[string]struct {
 		request proto.Message
 		reply   proto.Message
@@ -386,6 +386,10 @@ func TestGatewayBGPPagers_RefuseTheWrongTypes(t *testing.T) {
 			&platformv1.ListBGPPeersRequest{}, &platformv1.ListBGPPeersResponse{}},
 		platformv1.GatewayService_ListAnnouncedPrefixes_FullMethodName: {
 			&platformv1.ListAnnouncedPrefixesRequest{}, &platformv1.ListAnnouncedPrefixesResponse{}},
+		platformv1.GatewayService_ListIPAMPools_FullMethodName: {
+			&platformv1.ListIPAMPoolsRequest{}, &platformv1.ListIPAMPoolsResponse{}},
+		platformv1.GatewayService_ListAllocations_FullMethodName: {
+			&platformv1.ListAllocationsRequest{}, &platformv1.ListAllocationsResponse{}},
 	}
 	for method, tc := range cases {
 		pager, ok := categoryPagers[method]

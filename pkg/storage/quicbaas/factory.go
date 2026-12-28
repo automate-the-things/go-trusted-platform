@@ -66,7 +66,12 @@ type Factory struct {
 	webAuthnDAO      datastore.WebAuthnDAO
 	deviceDAO        devicedao.DeviceDAO
 	deviceProfileDAO devicedao.DeviceProfileDAO
+	templateDAO      devicedao.DeviceTemplateDAO
 	zoneDAO          dnsdao.ZoneDAO
+
+	// deviceIndexes selects the indexed qrdb device DAOs over the raw-key
+	// ones. NewFactory sets it from deviceQRDBIndexesServed; tests set it.
+	deviceIndexes bool
 
 	mu     sync.RWMutex
 	closed bool
@@ -99,8 +104,9 @@ func NewFactory(config *Config, logger *logging.Logger, ca xkmssdk.TrustedCA) (*
 	}
 
 	factory := &Factory{
-		config: config,
-		logger: logger,
+		config:        config,
+		logger:        logger,
+		deviceIndexes: deviceQRDBIndexesServed,
 	}
 
 	// Create client for all modes
@@ -139,6 +145,8 @@ func NewFactory(config *Config, logger *logging.Logger, ca xkmssdk.TrustedCA) (*
 //
 // All modes use SDK-based storage for DAO operations, providing a unified
 // abstraction that supports all transports (embedded, Unix, gRPC, REST, QUIC).
+//
+// Start on a running factory changes nothing and returns nil.
 func (f *Factory) Start(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -147,6 +155,14 @@ func (f *Factory) Start(ctx context.Context) error {
 	if f.closed || f.stopping {
 		return ErrFactoryClosed{}
 	}
+	// A running factory stays as it is: starting its parts again could fail,
+	// and the rollback would then stop the server its callers use (#3668).
+	if f.storage != nil && f.storage.IsStarted() && f.kvStore != nil {
+		return nil
+	}
+	// This start opens a new datastore: a DAO cached on an earlier one would
+	// keep answering from it.
+	f.dropDAOs()
 
 	clientUp, serverUp, err := f.startParts(ctx)
 	if err == nil {
@@ -169,11 +185,27 @@ func (f *Factory) Start(ctx context.Context) error {
 	// whose start-up cleanup failed and whose shutdown here succeeded. The
 	// factory stays open, so a fresh embedded server is put in its place and
 	// the next Start builds a new one, rather than answering
-	// ErrServerClosed for ever (#3481).
+	// ErrServerClosed for ever (#3481). The same holds for a client the
+	// rollback stopped: a start that failed after the client came up (#3556).
 	if f.embeddedServer != nil {
 		f.embeddedServer.renew()
 	}
+	if f.client != nil {
+		f.client.renew()
+	}
 	return err
+}
+
+// dropDAOs forgets the cached DAOs, so the getters build them again on the
+// datastore attached then. The caller holds f.mu.
+func (f *Factory) dropDAOs() {
+	f.userDAO = nil
+	f.registrationDAO = nil
+	f.invitationDAO = nil
+	f.webAuthnDAO = nil
+	f.deviceDAO = nil
+	f.deviceProfileDAO = nil
+	f.zoneDAO = nil
 }
 
 // startParts brings up, in order, the embedded server (embedded mode), the
@@ -227,11 +259,17 @@ func (f *Factory) startParts(ctx context.Context) (clientUp, serverUp bool, err 
 
 	// Adopt the qrdb data store: the user, registration and WebAuthn types
 	// are served from it. Fail closed on error.
-	store, err := f.sdkClient.Client().DataStore()
+	store, err := openDataStore(f.sdkClient.Client())
 	if err == nil {
 		err = f.adoptQRDBStore(ctx, store)
 	}
 	return clientUp, serverUp, err
+}
+
+// openDataStore obtains the qrdb data store from the SDK client. Tests
+// replace it to make a start fail after the client came up.
+var openDataStore = func(client quicbaas.Client) (quicbaas.QRDBKVStore, error) {
+	return client.DataStore()
 }
 
 // adoptQRDBStore makes the qrdb data store the factory's store for the user,
@@ -417,6 +455,18 @@ func (f *Factory) WebAuthnDAO() (datastore.WebAuthnDAO, error) {
 	return f.webAuthnDAO, nil
 }
 
+// rawDeviceStorage is the storage of the raw-key device, device profile and
+// device template DAOs: the factory's storage at the configured consistency
+// level (quicbaas.consistency-level). The other raw-key DAOs stay
+// linearizable, whatever the configuration says. f.mu is held.
+func (f *Factory) rawDeviceStorage() Storage {
+	sdk, ok := f.storage.(*SDKStorage)
+	if !ok {
+		return f.storage
+	}
+	return consistentStorage{SDKStorage: sdk, level: f.client.toSDKConsistency(f.config.ConsistencyLevel)}
+}
+
 // DeviceDAO returns the device DAO, creating it lazily if needed.
 func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	f.mu.Lock()
@@ -431,8 +481,8 @@ func (f *Factory) DeviceDAO() (devicedao.DeviceDAO, error) {
 	}
 
 	if f.deviceDAO == nil {
-		if !deviceQRDBIndexesServed {
-			f.deviceDAO = NewDeviceDAO(f.storage, f.logger)
+		if !f.deviceIndexes {
+			f.deviceDAO = NewDeviceDAO(f.rawDeviceStorage(), f.logger)
 			return f.deviceDAO, nil
 		}
 		if f.kvStore == nil {
@@ -461,8 +511,8 @@ func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 	}
 
 	if f.deviceProfileDAO == nil {
-		if !deviceQRDBIndexesServed {
-			f.deviceProfileDAO = NewDeviceProfileDAO(f.storage, f.logger)
+		if !f.deviceIndexes {
+			f.deviceProfileDAO = NewDeviceProfileDAO(f.rawDeviceStorage(), f.logger)
 			return f.deviceProfileDAO, nil
 		}
 		if f.kvStore == nil {
@@ -477,7 +527,40 @@ func (f *Factory) DeviceProfileDAO() (devicedao.DeviceProfileDAO, error) {
 	return f.deviceProfileDAO, nil
 }
 
-// deviceQRDBIndexesServed selects the device and device profile DAOs. While
+// DeviceTemplateDAO returns the device template DAO, creating it lazily if
+// needed. Like DeviceDAO it serves the raw-key DAO until the device indexes
+// are served, then the qrdb one.
+func (f *Factory) DeviceTemplateDAO() (devicedao.DeviceTemplateDAO, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.daoRefusal(); err != nil {
+		return nil, err
+	}
+
+	if f.storage == nil {
+		return nil, ErrStorageNotStarted{}
+	}
+
+	if f.templateDAO == nil {
+		if !f.deviceIndexes {
+			f.templateDAO = NewDeviceTemplateDAO(f.rawDeviceStorage(), f.logger)
+			return f.templateDAO, nil
+		}
+		if f.kvStore == nil {
+			return nil, ErrStorageNotStarted{}
+		}
+		dao, err := NewQRDBDeviceTemplateDAO(f.kvStore)
+		if err != nil {
+			return nil, err
+		}
+		f.templateDAO = dao
+	}
+	return f.templateDAO, nil
+}
+
+// deviceQRDBIndexesServed is the default of Factory.deviceIndexes, which
+// selects the device, device profile and device template DAOs. While
 // false, the getters serve the raw-key DAOs and the client facade does not
 // list the device types: the embedded qrdb store has no index service yet, so
 // the indexed DAOs cannot be built on it ("IndexServicer must not be nil").

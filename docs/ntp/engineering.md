@@ -1,11 +1,8 @@
 # Time Synchronization — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `pkg/ntp/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
-
-Every identifier below was read out of `pkg/ntp/`, `pkg/app/ntp.go` and
-`pkg/api/daemon/` on 2026-08-18.
 
 ---
 
@@ -154,6 +151,7 @@ adds in future. **They never fail.**
 | `MaxStratum` | `16` | First stratum meaning "unusable" |
 | `LargeStepThreshold` | `1 * time.Second` | Post-convergence correction that is an anomaly |
 | `DefaultGateTimeout` | `120 * time.Second` | Applied when `startup-gate.timeout` is omitted |
+| `DefaultNTSKEPort` | `4460` | NTS-KE TCP port when `serve.nts.port` is omitted |
 | `DefaultLocalStratum` | `10` | Orphan-mode stratum when `serve.local-stratum` is omitted |
 | `DefaultServiceName` | `"chronyd"` | |
 | `DefaultPollInterval` | `2 * time.Second` | Startup-gate poll cadence |
@@ -225,8 +223,7 @@ ntp:
 
 **There are no NTP environment variables.** The section is YAML only; there is
 no `PLATFORM_NTP_*` override anywhere in the code. Precedence is whatever the
-platform config loader applies to the file as a whole
-(`conventions/configuration.md`).
+platform config loader applies to the file as a whole.
 
 ### Derived accessors
 
@@ -246,8 +243,9 @@ platform config loader applies to the file as a whole
 
 ### Validation rules
 
-`Config.Validate()` — **a disabled or absent section always validates**, because
-it does nothing.
+`Config.Validate()` — **a disabled section always validates**, because
+it does nothing. A nil config returns `ErrNilConfig`; `App.StartNTP` returns
+before validation when the section is absent.
 
 Consume side (`validateConsume`):
 - `consume` must be present.
@@ -285,13 +283,12 @@ that actually serves NTS, and nothing otherwise.
 
 RFC 8915 key establishment is a TLS handshake, and a chronyd client verifies
 the NTS-KE certificate against **the name in its own `server` directive**.
-Platform certificates are DNS-only by standing ruling, so:
+Platform certificates are DNS-only by rule, so:
 
 - a consuming node's `ntp.consume.upstream[].address` with `nts: true` must
   be a DNS name the served certificate carries. An IP address there can
   never validate — chronyd retries the handshake indefinitely, the node
-  never synchronises, and every boot burns the full startup gate. That is
-  the failure #509 measured on the fleet.
+  never synchronises, and every boot burns the full startup gate.
 - a serving node lists those names in `ntp.serve.nts.server-names`.
   `pkg/app` puts them in the certificate's SANs (see §"NTS certificate
   identity" below); this package only reads them back for validation.
@@ -321,8 +318,8 @@ is the check:
 **Why two kinds and not one.** An unresolvable name has no address, so
 reporting it as an allow-list refusal would assert something the data does not
 support — the same conflation the collector avoids for `time_synced`. Both are
-findings because both leave clients unable to dial the name: on this fleet
-nodes forward the internal zone through the control plane, so a name the
+findings because both leave clients unable to dial the name: nodes
+forward the internal zone through the control plane, so a name the
 control plane cannot resolve is one no node can reach. They have different
 fixes (publish the record versus reconcile the allow list), so they carry
 different markers and the health message never collapses them.
@@ -356,7 +353,7 @@ configuration above:
 
 | Function | Answers |
 |---|---|
-| `App.ntsCertificateNames()` | the CN and the full DNS SAN set to ISSUE: this node's hostname, its FQDN, then every configured server name, deduplicated. The CN stays the FQDN, so the subject is unchanged from earlier releases |
+| `App.ntsCertificateNames()` | the CN and the full DNS SAN set to ISSUE: this node's hostname, its FQDN, then every configured server name, deduplicated. The CN is the FQDN |
 | `App.ntsExpectedHostnames()` | the names to VERIFY the served certificate against: the FQDN and every configured server name. Deliberately narrower — the bare hostname is issued because it costs nothing, but nothing dials it, and requiring it would leave the renewal target permanently due against a CA that normalises SANs |
 
 `App.ntsServedCertInvalid` verifies the certificate chronyd is actually
@@ -411,8 +408,11 @@ directory is removed after a successful swap.
 `*memguard.MemoryEnclave`, not a `[]byte`: the plaintext is borrowed inside
 `Open` for the store write and the digest that supersedes it, so no
 unprotected copy of a rotated key exists in the service at any point. A nil,
-empty, or destroyed enclave is rejected — `ErrNTSKeyEnclaveUnavailable`
-fails the rotation closed rather than publishing an empty key file.
+empty or destroyed enclave, or an empty certificate, is refused with
+`ErrMissingNTSMaterial`. An enclave that is destroyed between that check and
+the write fails the rotation with `ErrNTSKeyEnclaveUnavailable` rather than
+publishing an empty key file. A node that does not serve NTS answers
+`ErrDisabled`.
 
 ## 5. Error semantics
 
@@ -461,9 +461,9 @@ platform does not own.
 | `ErrNoReachableSource` | `Total` | `Step` with nothing reachable | `Aborted` / **409** |
 | `ErrStepRefused` | `Output` | chronyd answered `makestep` with `500 Failure`: it does not control the clock (`-x`, or no `CAP_SYS_TIME`) | `Aborted` / **409** |
 | `ErrRTCWriteFailed` | `Output`, `Cause` | `hwclock --systohc` failed | never surfaced — logged only |
-| `ErrInvalidNTSVersionLink` | `Target` | The material store's `current` link points at something the store did not generate | `Internal` / 500 |
+| `ErrInvalidNTSVersionLink` | `Target` | The material store's `current` link points at something the store did not generate. Surfaces as the `Cause` of `ErrRotatedNTSMaterialLost` | `Internal` / 500 |
 | `ErrRotatedNTSMaterialLost` | `Cause` | The published pair no longer matches the last rotation; restart to re-resolve from the KMS | `Internal` / 500 |
-| `ErrNTSKeyEnclaveUnavailable` | `Cause` | A rotation's key enclave was destroyed or never allocated | `Internal` / 500 |
+| `ErrNTSKeyEnclaveUnavailable` | `Cause` | A rotation's key enclave was destroyed before the key was written | `Internal` / 500 |
 
 Plus `daemon.ErrNTPNotConfigured` (`"ntp service is not configured on this
 node"`), returned by every transport when the backend is nil — see §8.
@@ -502,7 +502,8 @@ node"`), returned by every transport when the backend is nil — see §8.
 1. **A nil or disabled config means chrony is never touched.** Every method
    short-circuits on `Config.Active()`.
 2. **`Apply` is idempotent.** It byte-compares the rendered text against the
-   existing file; unchanged **and** the service reports running ⇒ no restart. A
+   existing file; unchanged, **with** unchanged NTS material, **and** the service
+   reports running ⇒ no restart. A
    platformd restart never disturbs a converged clock.
 3. **`rc-update add` is always run**, before the change check. It is idempotent
    in OpenRC, so this is safe on every boot and guarantees the service survives
@@ -588,12 +589,6 @@ HTTP 409 Conflict** in both REST listeners
 the documented REST contract for "you asked me to step and there is nothing to
 step towards."
 
-**Correction:** the doc comment on `NTPRouter.step`
-(`pkg/webservice/v1/rest/ntp/router.go`) says protorest maps the service's
-*`FailedPrecondition`* status onto 409. The service returns `Aborted`, not
-`FailedPrecondition`. Both map to 409 since #665, so the behaviour (409) is
-right either way; the comment names the wrong code. Recorded here; the comment is the defect.
-
 QUIC statuses come from `ntpQUICStatus` (`pkg/api/daemon/quic_ntp.go`), which
 maps `Aborted` → `StatusAlreadyExists`, the wire's conflict status. Full table
 in [api.md](api.md) §5.
@@ -614,7 +609,9 @@ type ErrNTPStartupGate struct{ Cause error }   // Unwrap() returns the ntp.ErrSy
    deliberately leaves it nil when a substitute is supplied, so **no fake ever
    reaches a transport**.
 4. `Apply` failure ⇒ log at error, return nil (boot continues).
-5. `WaitForSync` failure ⇒ `handleNTPGateTimeout`.
+5. `App.CheckNTSServeNames` — warns about, and latches, each advertised NTS-KE
+   name clients cannot usefully dial. Never fatal.
+6. `WaitForSync` failure ⇒ `handleNTPGateTimeout`.
 
 `handleNTPGateTimeout` returns `ErrNTPStartupGate` only when the cause is an
 `ntp.ErrSyncTimeout` **and** `TimeoutAction() == ActionFailStartup`. Any other
@@ -636,6 +633,8 @@ whenever the render output differs.
 | Unit | `pkg/ntp/chronyconf_test.go`, `templates_test.go` | Rendered directives per mode; the allow-list; `port 0`; `cmdport 0` |
 | Unit | `pkg/ntp/control_test.go` | CSV parsing, short records, poll-interval decoding, state/mode vocabularies |
 | Unit | `pkg/ntp/service_test.go` | Apply idempotency, gate policy, anomaly latch, `Step` refusal, RTC write-back |
+| Unit | `pkg/ntp/servename_test.go` | Allow-list evaluation, resolution, latching |
+| Unit | `pkg/app/ntp_test.go`, `nts_provision_test.go` | Bring-up policy; NTS certificate provisioning and renewal |
 | Unit | `pkg/ntp/errors_test.go` | Message formatting, nil-cause tolerance, `Unwrap` |
 | Unit | `pkg/cli/commands/ntp/*_test.go` | Command wiring against a fake client |
 | Unit | `pkg/webservice/v1/rest/ntp/*_test.go` | Route registration and status mapping |
@@ -670,9 +669,9 @@ daemon's chronyd has synchronised to it. The reference's config is
 chrony AppArmor profile loaded on the CI host also confines chronyd in the
 privileged container and lets it read only `/etc/chrony/` and write only
 `/run/chrony/`, so a config elsewhere fails with `Permission denied` even for
-root. A reference that does not start stops the run (`FATAL`). Without that source the clock never
-converged, the `ntp` component stayed degraded, and every transport's aggregate
-health answered not-healthy (#949). Both chronyds run `-x`, so a `Step` the ntp
+root. A reference that does not start stops the run (`FATAL`): without that
+source the clock never converges, the `ntp` component stays degraded, and every
+transport's aggregate health answers not-healthy. Both chronyds run `-x`, so a `Step` the ntp
 suite issues moves only chronyd's view, never the clock: no suite can move a
 clock.
 
@@ -681,10 +680,6 @@ clock.
 in memory, `WithController` bypasses `chronyc` entirely, and `WithPollInterval`
 shortens the gate. **No unit test touches the real clock, the real RTC, or a
 real chronyd.**
-
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
-`conventions/feature-docs.md` §4 is unmet repo-wide.
 
 ## 11. Observability
 
@@ -700,8 +695,9 @@ real chronyd.**
 | debug | `ntp: source enumeration failed` | `error` |
 | info | `ntp: system time written back to the hardware clock` | |
 | warn | `ntp: hardware clock write-back failed` | `error` |
-| warn | `ntp: failed to remove superseded NTS material version` | |
-| warn | `ntp: <kind>: <finding>` — one per serve-name finding (`CheckServeNames`) | |
+| warn | `ntp: failed to remove superseded NTS material version` | `version`, `error` |
+| warn | `ntp: <kind>: <finding>` — one per serve-name finding (`CheckServeNames`) | `kind`, `name`, `address`, `resolver_error`, `listen_networks` |
+| warn | `NTP: this node serves an NTS-KE certificate for <name> but refuses time to it — <finding>` | |
 | error | `NTP: failed to configure chrony: %v` | |
 | warn | `NTP: <timeout> — continuing startup with the node flagged time-unsynced; …` | |
 

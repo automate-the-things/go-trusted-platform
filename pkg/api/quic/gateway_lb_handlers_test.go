@@ -26,12 +26,12 @@ import (
 // testLBVIPSpec builds a valid VIP spec.
 func testLBVIPSpec() *LBVIPSpec {
 	return &LBVIPSpec{
-		Address:  "10.100.0.10",
+		Address:  "203.0.113.10",
 		Port:     443,
 		Protocol: "tcp",
 		Backends: []*LBBackendSpec{
-			{Address: "10.0.1.5", Port: 8443, Weight: 2},
-			{Address: "10.0.1.6", Port: 8443},
+			{Address: "198.51.100.5", Port: 8443, Weight: 2},
+			{Address: "198.51.100.6", Port: 8443},
 		},
 	}
 }
@@ -39,14 +39,14 @@ func testLBVIPSpec() *LBVIPSpec {
 // testLBVIPInfo builds the fake service response.
 func testLBVIPInfo() *LBVIPInfo {
 	return &LBVIPInfo{
-		Address:   "10.100.0.10",
+		Address:   "203.0.113.10",
 		Port:      443,
 		Protocol:  "tcp",
 		Algorithm: "hash",
 		CTZone:    7,
 		GroupID:   0x4C420001,
 		Backends: []*LBBackendInfo{
-			{Backend: &LBBackendSpec{Address: "10.0.1.5", Port: 8443, Weight: 2}, Healthy: true},
+			{Backend: &LBBackendSpec{Address: "198.51.100.5", Port: 8443, Weight: 2}, Healthy: true},
 		},
 	}
 }
@@ -75,7 +75,7 @@ func TestGatewayLBAddVIP(t *testing.T) {
 	if err := quicwire.DecodePayload(resp.Payload, &decoded); err != nil {
 		t.Fatalf("DecodePayload: %v", err)
 	}
-	if decoded.VIP == nil || decoded.VIP.Address != "10.100.0.10" || decoded.VIP.GroupID != 0x4C420001 {
+	if decoded.VIP == nil || decoded.VIP.Address != "203.0.113.10" || decoded.VIP.GroupID != 0x4C420001 {
 		t.Errorf("decoded VIP = %+v", decoded.VIP)
 	}
 	if service.lastVIPSpec == nil || len(service.lastVIPSpec.Backends) != 2 {
@@ -87,7 +87,7 @@ func TestGatewayLBAddVIPErrors(t *testing.T) {
 	t.Run("missing target", func(t *testing.T) {
 		handler, _ := createTestGatewayHandler()
 		resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBAddVIP,
-			&GatewayAddVIPRequest{VIP: &LBVIPSpec{Address: "10.0.0.1"}}))
+			&GatewayAddVIPRequest{VIP: &LBVIPSpec{Address: "192.0.2.1"}}))
 		if resp.Status != quicwire.StatusInvalidArgument {
 			t.Fatalf("status = 0x%02x", resp.Status)
 		}
@@ -127,7 +127,7 @@ func TestGatewayLBAddVIPErrors(t *testing.T) {
 func TestGatewayLBRemoveVIP(t *testing.T) {
 	handler, _ := createTestGatewayHandler()
 	resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBRemoveVIP,
-		&GatewayRemoveVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443}))
+		&GatewayRemoveVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443}))
 	if resp.Status != quicwire.StatusOK {
 		t.Fatalf("status = 0x%02x, payload = %s", resp.Status, resp.Payload)
 	}
@@ -146,7 +146,7 @@ func TestGatewayLBRemoveVIPErrors(t *testing.T) {
 		handler, service := createTestGatewayHandler()
 		service.removeVIPErr = ErrGatewayVIPNotFound
 		resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBRemoveVIP,
-			&GatewayRemoveVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443}))
+			&GatewayRemoveVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443}))
 		if resp.Status != quicwire.StatusNotFound {
 			t.Fatalf("status = 0x%02x", resp.Status)
 		}
@@ -167,7 +167,7 @@ func TestGatewayLBGetVIP(t *testing.T) {
 	service.vipResp = testLBVIPInfo()
 
 	resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBGetVIP,
-		&GatewayGetVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443}))
+		&GatewayGetVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443}))
 	if resp.Status != quicwire.StatusOK {
 		t.Fatalf("status = 0x%02x, payload = %s", resp.Status, resp.Payload)
 	}
@@ -185,7 +185,7 @@ func TestGatewayLBGetVIPNotFound(t *testing.T) {
 	handler, service := createTestGatewayHandler()
 	service.getVIPErr = ErrGatewayVIPNotFound
 	resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBGetVIP,
-		&GatewayGetVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443}))
+		&GatewayGetVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443}))
 	if resp.Status != quicwire.StatusNotFound {
 		t.Fatalf("status = 0x%02x", resp.Status)
 	}
@@ -227,9 +227,9 @@ func TestGatewayLBSetVIPBackends(t *testing.T) {
 	resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBSetVIPBackends,
 		&GatewaySetVIPBackendsRequest{
 			Protocol: "tcp",
-			Address:  "10.100.0.10",
+			Address:  "203.0.113.10",
 			Port:     443,
-			Backends: []*LBBackendSpec{{Address: "10.0.1.9", Port: 9000}},
+			Backends: []*LBBackendSpec{{Address: "198.51.100.9", Port: 9000}},
 		}))
 	if resp.Status != quicwire.StatusOK {
 		t.Fatalf("status = 0x%02x, payload = %s", resp.Status, resp.Payload)
@@ -241,7 +241,7 @@ func TestGatewayLBSetVIPBackendsErrors(t *testing.T) {
 		handler, service := createTestGatewayHandler()
 		service.setVIPBackendsErr = ErrGatewayInvalidVIP
 		resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBSetVIPBackends,
-			&GatewaySetVIPBackendsRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443}))
+			&GatewaySetVIPBackendsRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443}))
 		if resp.Status != quicwire.StatusInvalidArgument {
 			t.Fatalf("status = 0x%02x", resp.Status)
 		}
@@ -250,7 +250,7 @@ func TestGatewayLBSetVIPBackendsErrors(t *testing.T) {
 	t.Run("missing target", func(t *testing.T) {
 		handler, _ := createTestGatewayHandler()
 		resp := handler.HandleRequest(context.Background(), lbRequest(t, quicwire.OpGatewayLBSetVIPBackends,
-			&GatewaySetVIPBackendsRequest{Address: "10.100.0.10"}))
+			&GatewaySetVIPBackendsRequest{Address: "203.0.113.10"}))
 		if resp.Status != quicwire.StatusInvalidArgument {
 			t.Fatalf("status = 0x%02x", resp.Status)
 		}

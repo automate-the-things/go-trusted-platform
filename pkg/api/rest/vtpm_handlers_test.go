@@ -1721,6 +1721,22 @@ func TestHandleImportBundle(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 	})
 
+	t.Run("an unsupported manifest version is a bad request", func(t *testing.T) {
+		svc := newMockVTPMService()
+		svc.importErr = vtpm.ErrUnsupportedManifestVersion{Found: "99", Want: vtpm.ManifestVersion}
+		_, router := setupVTPMTestHandler(svc)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/vtpm/bundles/import", bytes.NewReader([]byte("archive-data")))
+		w := httptest.NewRecorder()
+
+		router.ServeHTTP(w, req)
+
+		resp := w.Result()
+		defer resp.Body.Close()
+
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	})
+
 	t.Run("returns error when service not available", func(t *testing.T) {
 		handlers := NewVTPMHandlers(nil, slog.Default())
 		router := mux.NewRouter()
