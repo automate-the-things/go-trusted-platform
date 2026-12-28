@@ -76,8 +76,8 @@ Without this a REST client would receive HTML for a mistyped endpoint.
 |---|---|
 | **A separately deployed frontend service** | Two artifacts, two TLS identities, a real CORS boundary, and an install path that cannot be a single ISO. |
 | **Server-side rendering** | A Node runtime inside the control plane: a second supply chain and a second attack surface beside the TPM and CA. A static export needs no runtime. |
-| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEB` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
-| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEB=1` gives it. Both modes exist because both deployments exist. |
+| **Embedding always** | Every UI change would need a Go rebuild and a binary redeploy. `WITH_WEBUI` is **off by default**, and the ISO installs `public_html` to disk instead, so a UI change does not need a new platform binary. |
+| **Embedding never** | An air-gapped or immutable-root deployment wants exactly one artifact. `WITH_WEBUI=1` gives it. Both modes exist because both deployments exist. |
 | **Serving the SPA shell for every miss** | REST clients would receive HTML for a mistyped endpoint. §2.2. |
 | **Serving `/index.html` for unmatched dynamic routes** | The browser would show the start page instead of the detail page. §2.1. |
 | **Mounting the OCI distribution API under `/api/v1`** | The distribution specification mandates `/v2/` at the host root; under `/api/v1` a `docker pull` against the registry fails. It is registered on the root router before the API subrouter. |
@@ -138,8 +138,8 @@ its own.
               │                    │                    │
               ▼                    ▼                    ▼
    pkg/webserver/embed/dist   public_html/     public_html.tar.gz
-   (make build WITH_WEB=1,    (copied by the   (platformctl iso
-    tag platform_web)          operator)        create --webui)
+   (make build WITH_WEBUI=1,  (copied by the   (platformctl iso
+    tag webui)                 operator)        create --webui)
               │                    │                    │
               ▼                    ▼                    ▼
    compiled into the binary   served from disk   installed to
@@ -149,9 +149,9 @@ its own.
 `make swagger` and `make swagger-ui` write the OpenAPI document and the Swagger
 UI to `public_html/swagger/`. The embed path does not include them.
 
-A binary built with `platform_web` while `dist/` holds nothing but its
-`.gitkeep` file has no console to serve (`embed.IsEmbedded` answers false), so
-it serves from disk like a build without the tag.
+A build with the `webui` tag and no `dist/index.html` does not compile, so a
+binary with the tag always has a console to serve. A build without the tag
+serves from disk.
 
 ### 5.2 A request arriving at the web server
 
@@ -314,7 +314,7 @@ answers `401` and the client logs in again
    the configured root; on the embedded path the FS is a `fs.Sub` of the
    compiled `dist/`. Directories outside the root are not reachable through
    either path.
-5. **The embedded bundle is part of the binary.** With `WITH_WEB=1` a
+5. **The embedded bundle is part of the binary.** With `WITH_WEBUI=1` a
    measurement of the binary covers the UI. Serving from `public_html` on disk
    leaves the UI outside that measurement.
 6. **Default index generation.** `ensureDirectoryExists` creates a missing

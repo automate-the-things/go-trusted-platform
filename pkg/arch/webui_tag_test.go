@@ -127,11 +127,11 @@ func TestWebUITag_ReachesPlatformdOnly(t *testing.T) {
 	// The lint and test targets take their tags from these variables.
 	t.Run("common tag sets", func(t *testing.T) {
 		for _, name := range []string{"BUILD_TAGS", "TEST_BUILD_TAGS", "GO_BUILD_TAGS_CSV"} {
-			print := func(withWebUI string) string {
+			valueWith := func(withWebUI string) string {
 				return webUIMake(t, root, "-s", "--eval", `_webui-print-%: ; @echo "$($*)"`,
 					"_webui-print-"+name, "WITH_WEBUI="+withWebUI)
 			}
-			require.Equal(t, print("0"), print("1"), "WITH_WEBUI=1 changes %s", name)
+			require.Equal(t, valueWith("0"), valueWith("1"), "WITH_WEBUI=1 changes %s", name)
 		}
 	})
 }
