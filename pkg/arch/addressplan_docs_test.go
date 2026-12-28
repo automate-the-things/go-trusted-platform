@@ -93,8 +93,17 @@ func isProse(name string) bool {
 // format verb may stand for, or inside, any later octet: "a.b.c.%d".
 var formattedIPv4 = regexp.MustCompile(`\b\d{1,3}(?:\.(?:\d|` + formatVerb + `)+){3}`)
 
-// formatVerb matches the fmt verbs that can write an octet.
-const formatVerb = `%(?:\[\d+\])?[-+# 0]*\d*[dsv]`
+// formatVerb matches the fmt verbs that can write an octet, in the order fmt
+// reads one: flags, width, precision, verb. The width and the precision are
+// each a number or a "*", and an argument index may stand before a "*" and
+// before the verb.
+const formatVerb = `%[-+# 0]*` + formatNumber + `(?:\.` + formatNumber + `)?` + formatIndex + `[dsv]`
+
+// formatNumber matches an optional width or precision of a format verb.
+const formatNumber = `(?:` + formatIndex + `\*|\d*)`
+
+// formatIndex matches an optional argument index of a format verb.
+const formatIndex = `(?:\[\d+\])?`
 
 // verbOctet matches an octet that holds a format verb.
 var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
@@ -306,6 +315,59 @@ func TestPrivateAddressFindingsFlagFormattedAddresses(t *testing.T) {
 		"10.4.%d",
 	} {
 		require.Empty(t, privateAddressFindings(name, `fmt.Sprintf("`+addr+`/32", n)`), addr)
+	}
+}
+
+// TestPrivateAddressFindingsFlagEveryVerbForm covers each form in which fmt
+// accepts a verb: flags, width, precision, "*" and an argument index.
+func TestPrivateAddressFindingsFlagEveryVerbForm(t *testing.T) {
+	const name = "x_test.go"
+	private := netip.AddrFrom4([4]byte{192, 168, 7, 0}).String()
+	private = strings.TrimSuffix(private, "0")
+	for _, verb := range []string{
+		"%d",
+		"%s",
+		"%v",
+		"%-d",
+		"%+v",
+		"%#v",
+		"% d",
+		"%03d",
+		"%-3d",
+		"%3d",
+		"%*d",
+		"%-*d",
+		"%.d",
+		"%.1d",
+		"%3.1d",
+		"%03.1d",
+		"%.*d",
+		"%3.*d",
+		"%*.1d",
+		"%*.*d",
+		"%[1]d",
+		"%-[1]d",
+		"%3[1]d",
+		"%[1]*d",
+		"%[2]*[1]d",
+		"%.1[1]d",
+		"%.[1]*d",
+		"%.[2]*[1]d",
+		"%3.[2]*[1]d",
+		"%[3]*.[2]*[1]d",
+		"%-[3]*.[2]*[1]d",
+	} {
+		t.Run(verb, func(t *testing.T) {
+			for _, addr := range []string{
+				private + verb,
+				private + "2" + verb,
+				strings.TrimSuffix(private, "7.") + verb + ".9",
+			} {
+				line := `fmt.Sprintf("` + addr + `/32", args...)`
+				require.Equal(t, []string{name + ":2: " + addr}, privateAddressFindings(name, "\n"+line))
+			}
+			require.Empty(t, privateAddressFindings(name, `fmt.Sprintf("198.18.7.`+verb+`/32", args...)`))
+		})
 	}
 }
 
