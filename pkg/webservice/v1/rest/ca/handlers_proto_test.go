@@ -157,7 +157,7 @@ func issueSANCertificate(t *testing.T) *x509.Certificate {
 		KeyUsage:       x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		DNSNames:       []string{"node-1.platform.example"},
-		IPAddresses:    []net.IP{net.ParseIP("10.0.0.1"), net.ParseIP("fd00::1")},
+		IPAddresses:    []net.IP{net.ParseIP("192.0.2.1"), net.ParseIP("2001:db8::1")},
 		EmailAddresses: []string{"ops@platform.example"},
 		URIs:           []*url.URL{spiffe},
 	}
@@ -199,7 +199,7 @@ func TestCertToProto(t *testing.T) {
 
 		require.NotNil(t, out.Sans)
 		assert.Equal(t, []string{"node-1.platform.example"}, out.Sans.DnsNames)
-		assert.Equal(t, []string{"10.0.0.1", "fd00::1"}, out.Sans.IpAddresses)
+		assert.Equal(t, []string{"192.0.2.1", "2001:db8::1"}, out.Sans.IpAddresses)
 		assert.Equal(t, []string{"ops@platform.example"}, out.Sans.EmailAddresses)
 		assert.Equal(t, []string{"spiffe://platform.example/node/1"}, out.Sans.Uris)
 

@@ -107,7 +107,7 @@ func TestBuildTLSConfig_ProviderErrorPropagates(t *testing.T) {
 }
 
 // TestBuildTLSConfig_NoProviderSystemRoots verifies that when no TLSProvider
-// is set the returned config uses system roots (no InsecureSkipVerify, TLS 1.2+).
+// is set the returned config uses system roots (no InsecureSkipVerify, TLS 1.3 only).
 func TestBuildTLSConfig_NoProviderSystemRoots(t *testing.T) {
 	cfg := &Config{Address: "192.0.2.1", Port: 443}
 	got, err := BuildTLSConfig(context.Background(), cfg)
@@ -117,8 +117,8 @@ func TestBuildTLSConfig_NoProviderSystemRoots(t *testing.T) {
 	if got.InsecureSkipVerify {
 		t.Error("system-roots default must not set InsecureSkipVerify")
 	}
-	if got.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %d, want TLS12", got.MinVersion)
+	if got.MinVersion != tls.VersionTLS13 || got.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", got.MinVersion, got.MaxVersion)
 	}
 	// RootCAs nil = system roots in the standard library.
 	if got.RootCAs != nil {
@@ -137,8 +137,8 @@ func TestBuildTLSConfig_EmptyConfig(t *testing.T) {
 	if got.InsecureSkipVerify {
 		t.Error("empty config must not produce InsecureSkipVerify")
 	}
-	if got.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %d, want TLS12", got.MinVersion)
+	if got.MinVersion != tls.VersionTLS13 || got.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", got.MinVersion, got.MaxVersion)
 	}
 }
 

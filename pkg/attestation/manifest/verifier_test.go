@@ -21,6 +21,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"log/slog"
 	"math/big"
 	"sync"
@@ -88,6 +89,31 @@ func createSignedTestManifest(t *testing.T) (*HostManifest, *rsa.PrivateKey) {
 	manifest.SignatureAlgorithm = "RSASSA-PKCS1-v1_5-SHA256"
 
 	return manifest, privateKey
+}
+
+// Verify refuses a manifest of a format version this build does not read
+// with the typed error and no result.
+func TestVerify_RefusesAnUnsupportedVersion(t *testing.T) {
+	verifier := NewManifestVerifier()
+	config := &VerifierConfig{
+		PlatformCACert:   createTestCACert(),
+		HashAlgorithm:    HashAlgorithmSHA256,
+		VerifyMerkleRoot: true,
+	}
+	if err := verifier.Initialize(context.Background(), config); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	manifest, privateKey := createSignedTestManifest(t)
+	manifest.Version = "99"
+
+	result, err := verifier.Verify(context.Background(), manifest, &privateKey.PublicKey, manifest.Nonce)
+	var verr ErrUnsupportedManifestVersion
+	if !errors.As(err, &verr) || verr.Found != "99" {
+		t.Fatalf("Verify error = %v (%T), want ErrUnsupportedManifestVersion naming 99", err, err)
+	}
+	if result != nil {
+		t.Fatalf("Verify returned a result with the error: %+v", result)
+	}
 }
 
 func TestNewManifestVerifier(t *testing.T) {

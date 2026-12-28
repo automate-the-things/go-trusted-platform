@@ -16,6 +16,8 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"reflect"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -469,6 +471,89 @@ func TestTenantGRPCServer_EntityToTenantPb(t *testing.T) {
 			t.Errorf("Annotations[note] = %q, want %q", result.Annotations["note"], "test annotation")
 		}
 	})
+}
+
+// holdTenant makes manager hold entity as one of its tenants. No call on the
+// manager gives a tenant an isolation class yet, so the entity goes straight
+// into the manager's cache, where every read finds it.
+func holdTenant(t *testing.T, manager *tenant.Manager, entity *tenant.TenantEntity) {
+	t.Helper()
+	field := reflect.ValueOf(manager).Elem().FieldByName("cache")
+	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.Map]() {
+		t.Fatal("tenant.Manager has no sync.Map field named cache")
+	}
+	(*sync.Map)(field.Addr().UnsafePointer()).Store(entity.ID, entity)
+}
+
+// isolationClassCases are the classes a tenant can show and the enum value
+// that carries each on the wire.
+var isolationClassCases = []struct {
+	name  string
+	class tenant.IsolationClass
+	want  platformv1.TenantIsolationClass
+}{
+	{"shared-network", tenant.IsolationClassSharedNetwork, platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK},
+	{"dedicated-cluster", tenant.IsolationClassDedicatedCluster, platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER},
+	{"no class", "", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED},
+	{"unknown word", tenant.IsolationClass("shared"), platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED},
+}
+
+// serverHoldingTenant returns a server whose manager holds one tenant of the
+// given class, and the id of that tenant.
+func serverHoldingTenant(t *testing.T, class tenant.IsolationClass) (*TenantGRPCServer, string) {
+	t.Helper()
+	server := createTestTenantGRPCServer(t)
+	created, err := server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: "classed"})
+	if err != nil {
+		t.Fatalf("CreateTenant() error = %v", err)
+	}
+	id := created.GetTenant().GetId()
+	entity, err := server.manager.GetTenant(operatorContext(), id)
+	if err != nil {
+		t.Fatalf("GetTenant() error = %v", err)
+	}
+	entity.IsolationClass = class
+	holdTenant(t, server.manager, entity)
+	return server, id
+}
+
+// TestTenantGRPCServer_GetTenant_ShowsIsolationClass checks that GetTenant
+// returns the class of the tenant the manager holds.
+func TestTenantGRPCServer_GetTenant_ShowsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			server, id := serverHoldingTenant(t, tt.class)
+
+			resp, err := server.GetTenant(operatorContext(), &platformv1.GetTenantRequest{TenantId: id})
+			if err != nil {
+				t.Fatalf("GetTenant() error = %v", err)
+			}
+			if got := resp.GetTenant().GetIsolationClass(); got != tt.want {
+				t.Errorf("IsolationClass = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTenantGRPCServer_ListTenants_ShowsIsolationClass checks that ListTenants
+// returns the class of each tenant the manager holds.
+func TestTenantGRPCServer_ListTenants_ShowsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassCases {
+		t.Run(tt.name, func(t *testing.T) {
+			server, id := serverHoldingTenant(t, tt.class)
+
+			resp, err := server.ListTenants(operatorContext(), &platformv1.ListTenantsRequest{})
+			if err != nil {
+				t.Fatalf("ListTenants() error = %v", err)
+			}
+			if len(resp.GetTenants()) != 1 || resp.GetTenants()[0].GetId() != id {
+				t.Fatalf("ListTenants() = %v, want the one tenant %q", resp.GetTenants(), id)
+			}
+			if got := resp.GetTenants()[0].GetIsolationClass(); got != tt.want {
+				t.Errorf("IsolationClass = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 // TestTenantGRPCServer_ListTenantsValidation tests ListTenants parameter handling.

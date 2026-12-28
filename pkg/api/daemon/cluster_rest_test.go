@@ -44,7 +44,7 @@ var clusterRESTCases = []struct {
 	{http.MethodGet, "/api/v1/cluster/status", nil},
 	{http.MethodGet, "/api/v1/cluster/nodes", nil},
 	{http.MethodPost, "/api/v1/cluster/bootstrap", map[string]string{"cluster_name": "alpha", "node_name": "node-1"}},
-	{http.MethodPost, "/api/v1/cluster/join", map[string]interface{}{"node_name": "node-1", "seed_addresses": []string{"10.0.0.2:7001"}}},
+	{http.MethodPost, "/api/v1/cluster/join", map[string]interface{}{"node_name": "node-1", "seed_addresses": []string{"198.18.0.2:7001"}}},
 	{http.MethodPost, "/api/v1/cluster/leave", map[string]string{}},
 }
 

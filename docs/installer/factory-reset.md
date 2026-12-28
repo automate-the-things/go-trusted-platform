@@ -1,7 +1,7 @@
 # TPM Factory Reset on First Boot
 
-> **Status: REFERENCE** · Last verified: 2026-10-22
-> The `factory-reset-on-firstboot` and `recovery-key-strategy` installer settings: what each does to the TPM and the recovery passphrase.
+> **Status: REFERENCE** · Last verified: 2026-12-27
+> The `factory-reset-on-firstboot`, `force-clear-via-ppi`, `allow-missing-ek-certificate` and `recovery-key-strategy` installer settings: what each does to the TPM and the recovery passphrase.
 
 ## What it is
 
@@ -9,21 +9,36 @@
 that controls whether `firstboot` issues a destructive `TPM2_Clear` before
 provisioning the platform's TPM keys.
 
+It governs first boot only. The installer attempts a `TPM2_Clear` of its own
+(`clearTPM`, `pkg/installer/installer.go`) on every install except an image
+build and a `diskless-nbd` node, whatever the flag says. A failure there does
+not stop the install; on dictionary-attack lockout the installer schedules a
+firmware clear and resets the machine.
+
 | | Behaviour |
 |---|---|
-| `factory-reset-on-firstboot: false` (Go default) | `firstboot` calls `FactoryReset(ownerAuth)`. On a TPM a previous install owned, `tpmowner.Prepare` first proves the SO PIN and returns the owner auth to empty; each persistent handle is then evicted under that empty auth. **Fails with `tpmowner.OwnerAuthRejectedError`** if the owner hierarchy auth is a value the configured SO PIN does not match. |
-| `factory-reset-on-firstboot: true` (reference templates default) | `firstboot` calls `FactoryResetWithClear(ownerAuth)`. **TPM2_Clear via the LOCKOUT hierarchy with empty auth runs FIRST**, then the regular eviction pass. The Clear resets owner / endorsement / lockout hierarchy auths to empty AND wipes all persistent objects in those hierarchies. Manufacturer EK certificates in the Platform hierarchy are preserved (TCG spec). |
+| `factory-reset-on-firstboot: false` (Go default) | `firstboot` calls `FactoryReset(nil)`. On a TPM a previous install owned, `tpmowner.Prepare` first proves the SO PIN and returns the owner auth to empty; each persistent handle is then evicted under that empty auth. **Fails with `tpmowner.OwnerAuthRejectedError`** if the owner hierarchy auth is a value the configured SO PIN does not match. |
+| `factory-reset-on-firstboot: true` (most reference templates) | `firstboot` calls `FactoryResetWithClear(nil)`. **TPM2_Clear via the LOCKOUT hierarchy with empty auth runs FIRST**, then the regular eviction pass. The Clear resets owner / endorsement / lockout hierarchy auths to empty AND wipes all persistent objects in those hierarchies. Manufacturer EK certificates in the Platform hierarchy are preserved. |
+
+A failed reset does not stop `firstboot` by itself. If the TPM is still owned
+after a failed clear, the owner-auth proof that follows decides whether
+provisioning continues.
+
+Two more keys of `disk.encryption.tpm` change this step:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `force-clear-via-ppi` | bool | `false` | When the clear fails with an authorization or lockout error, `firstboot` asks the firmware to clear the TPM through the UEFI Physical Presence Interface and reboots. It does this once: the marker `tpm2/ppi-clear-attempted` on the EFI partition stops a second reboot. It has an effect only with `factory-reset-on-firstboot: true`. |
+| `allow-missing-ek-certificate` | bool | `false` | Accept a TPM without an EK certificate, for example a software TPM. When it is `false`, `firstboot` refuses such a TPM before it changes anything. |
 
 ## Why two modes
 
 `TPM2_Clear` is destructive. It rolls back any state a previous owner — or a
-previous failed run — left in the TPM. The Go library has a hard rule that
-**destructive operations must be opt-in**: a method named `FactoryReset` is
-allowed to fail loudly, but it is never allowed to silently destroy state
-the operator didn't ask to destroy. So:
+previous failed run — left in the TPM. `firstboot` therefore clears only when
+the configuration asks for it:
 
-* The Go library function `FactoryReset()` is non-destructive (eviction only).
-* The Go library function `FactoryResetWithClear()` is destructive (Clear + eviction).
+* The Go library function `FactoryReset()` evicts the platform's handles and does not clear.
+* The Go library function `FactoryResetWithClear()` clears first, then evicts.
 * Which one `firstboot` calls is decided **by the installer config**, not by Go.
 
 ## When to enable
@@ -34,33 +49,27 @@ Set `factory-reset-on-firstboot: true` when:
   platform before.
 * You are **first-time provisioning** newly-purchased servers.
 * You are **recovering from a stuck TPM** where a previous failed install
-  attempt left owner-hierarchy auth set to an unknown value. (This is the
-  exact failure mode that took several hours to diagnose on `node-02` on
-  2026-04-07 — the previous failed attempt set owner auth, and every
-  subsequent retry hit `TPM_RC_BAD_AUTH` on the eviction pass.)
+  attempt left owner-hierarchy auth set to an unknown value. Every
+  retry without the clear then stops at the owner-auth proof.
 * Your reference architecture ships fresh ISO images to fresh nodes.
 
-The reference architecture templates in
-`configs/platform/templates/**/control-plane.yaml` and friends default this
-to `true` because that's the expected lifecycle.
+Most reference templates under `configs/platform/templates/` set it `true`.
 
 ## When to disable
 
 Set `factory-reset-on-firstboot: false` when:
 
-* You are **re-imaging a node** that already has known-good TPM state you
-  intend to preserve (e.g., manufacturer-provisioned IDevID/IAK certificates
-  in the EH hierarchy that you don't want to lose).
-* The TPM is **shared with another component** that owns one of the
-  hierarchy auths.
-* You are running **regulated workloads** where every TPM clear must be
-  audited and recorded out-of-band.
+* You want first boot to **refuse a TPM whose owner auth it cannot prove**
+  instead of clearing it.
 * You are testing the firstboot retry logic and want to assert that the
   non-destructive path fails the way you expect.
 
+`false` does not preserve existing TPM state through a reinstall, because the
+installer has already attempted its own clear.
+
 ## What gets cleared, what's preserved
 
-`TPM2_Clear` (per TCG TPM 2.0 Library Spec Part 1, §13.5):
+`TPM2_Clear`:
 
 | Hierarchy | Cleared |
 |---|---|
@@ -88,7 +97,8 @@ seal against its own PCRs, every subsequent production boot would fail
 `pkg/installer/installer.go` `prepareLUKSKeyForTPM()`:
 
 1. Generates a random 32-byte LUKS key and a recovery passphrase
-2. Formats target root LUKS2 with **slot 1 = LUKS key**, **slot 2 = recovery passphrase**
+2. Adds both to the LUKS2 root, which the disk step formatted with the configured
+   passphrase in slot 0: **slot 1 = LUKS key**, **slot 2 = recovery passphrase**
 3. Creates an ephemeral 100 MB LUKS2 container at `/boot/efi/tpm2/installer.luks`
    (password `"forensic-protection-only"` — model is wipe-before-exposure,
    not confidentiality)
@@ -97,11 +107,16 @@ seal against its own PCRs, every subsequent production boot would fail
 5. Installs the production UKI
 6. Reboots
 
-At this point the TPM has NOT been touched. No sealing has happened.
+At this point nothing is provisioned in the TPM and nothing is sealed. The
+installer's own clear, described above, is the only step of Phase A that aims to
+change the TPM.
 
-### Phase B — first production boot (in platform-initrd)
+### Phase B — first production boot
 
-`pkg/firstboot/strategy.go` `FirstbootSealStrategy.Unlock()`:
+`platform-initrd` opens `installer.luks` and unlocks the root with the key in it.
+After the switch to the real root, the OpenRC service `tpm-firstboot-seal` runs
+`platformctl firstboot`, which calls `FirstbootSealStrategy.Unlock()`
+(`pkg/firstboot/strategy.go`):
 
 1. `CanUnlock()` detects first boot via two intrinsic state signals:
    - `/boot/efi/tpm2/installer.luks` exists (set in Phase A)
@@ -112,27 +127,35 @@ At this point the TPM has NOT been touched. No sealing has happened.
      a literal as configured, or a `kms://…?ensure=true&enc=numeric&len=<n>`
      reference generated and staged at `/run/platform/firstboot-handoff/so-pin`
      for platformd to store at its kms path
-   - calls `FactoryReset` or `FactoryResetWithClear` per
-     `factory-reset-on-firstboot`; on a TPM a previous install owned,
-     `tpmowner.Prepare` first proves the SO PIN and returns the owner auth to
-     empty
+   - refuses a TPM that carries no EK certificate, before it touches the TPM,
+     unless `allow-missing-ek-certificate` is `true`
+   - with `factory-reset-on-firstboot: true`, calls `FactoryResetWithClear`
+   - runs `tpmowner.Prepare`; on a TPM that is still owned, it proves the SO PIN
+     and returns the owner auth to empty
+   - with `factory-reset-on-firstboot: false`, calls `FactoryReset`
    - `Install()` with a nil SO PIN (EK + SSRK + platform policy + IAK +
      IDevID), and creates the **Platform KeyStore SRK** (default
      `0x81000002`) through the same `pkg/platform` keychain path platformd
      uses — platformd then adopts the fully-provisioned TPM instead of
-     re-provisioning it (#61)
+     re-provisioning it
    - sets the owner hierarchy auth to the SO PIN with
      `TPM2_HierarchyChangeAuth` (`tpmowner.TakeOwnership`); the endorsement
      and lockout auth stay empty
      ([TPM engineering](../tpm/engineering.md) §4 item 5)
-4. Seals the LUKS key **under the Platform KeyStore SRK** to **live
+4. Seals the LUKS key **under the Platform KeyStore SRK**, or under
+   `disk.encryption.tpm.handle` when that key is set, to **live
    production PCRs** via `sealKeyToTPM()` (correct environment because we
    are inside the production UKI)
-5. Unlocks the LUKS root partition using the LUKS key
+   and kills keyslot 0, the installer passphrase
+5. Unlocks the LUKS root partition using the LUKS key, if it is not open
 6. Copies installer state to the root filesystem
 7. Applies `recovery-key-strategy` (see next section)
-8. `closeInstaller()` securely wipes `installer.luks` via `luks2.Wipe`
-   (random overwrite + TRIM + unlink)
+8. Closes the container and **keeps** `installer.luks`
+
+If a step fails, the boot continues and the service runs again at the next boot.
+The next boot that unlocks with `TPM-PCR` proves the seal, and
+`platform-initrd boot` then wipes the container securely (`sealConfirmation`,
+`pkg/boot/commands`).
 
 ### Phase C — platformd first run (post-pivot)
 
@@ -148,7 +171,11 @@ which:
    `tenants/{tenant}/nodes/{node}/secrets/luks/recovery`
 3. Writes an audit breadcrumb at
    `tenants/{tenant}/nodes/{node}/params/firstboot/escrowed_at`
-4. Shreds and unlinks the tmpfs file
+4. Shreds and unlinks the tmpfs file, also when the store step failed
+
+If the store step fails, platformd logs the error and starts anyway, but the
+passphrase is no longer available to it. Slot 1, the TPM-sealed key, still
+unlocks the root.
 
 The tmpfs directory does not survive a reboot, so the handoff is
 single-consumer by construction.
@@ -214,10 +241,10 @@ pkg/app/firstboot_handoff.go    (*App).ConsumeFirstbootHandoff()
 tenant secret store             tenants/{t}/nodes/{n}/secrets/luks/recovery
 ```
 
-## platformd's seal-preservation gate (#61)
+## platformd's seal-preservation gate
 
-platformd's startup carries its own TPM recovery path (`pkg/app/app.go`,
-`needsProvisioning`): when it decides the TPM needs provisioning, it
+platformd's startup carries its own TPM recovery path (`InitTPM`,
+`pkg/app/app.go`): when it decides the TPM needs provisioning, it
 factory-resets first. That path is **gated on the ESP seal artifacts**: when
 `seal-platform.pub`/`.priv` exist, a TPM-sealed LUKS unlock is in play, and
 platformd runs only the seal-preserving repair: the idempotent, non-clearing
@@ -242,7 +269,9 @@ filesystem an EFI System Partition can be), and carries the `EFI/`
 directory every ESP this platform booted from necessarily has. A
 mount-point string match alone proves nothing: an empty tmpfs or the wrong
 partition at `/boot/efi` would otherwise make the artifacts' absence look
-like proof while the real seal sits on the unmounted ESP. An unmounted or
+like proof while the real seal sits on the unmounted ESP. The in-process TPM
+simulator is the one exception: it cannot hold a seal across a restart, so the
+probe answers absent without reading the ESP. An unmounted or
 unverified ESP or an unreadable artifact path is INDETERMINATE, and `resolveTPMRecovery` turns
 that into a typed startup error (`ErrTPMSealStateUnknown`) telling the
 operator to make the ESP readable — never a guess in either direction.
@@ -260,13 +289,13 @@ the UEFI PPI ForceClear + warm reset unless the seal is proven absent — a
 Clear regenerates the storage primary seed and permanently strands the seal
 (`TPM_RC_INTEGRITY` on every subsequent unseal). The PPI escalation also
 syncs its `/var/lib/tpm2/ppi-clear-attempted` loop sentinel to disk before
-the SysRq reset, because SysRq-b does not flush filesystems and an unsynced
-sentinel turned the bounded escalation into a reboot loop.
+the SysRq reset: SysRq-b does not flush filesystems, and a lost sentinel would
+turn the bounded escalation into a reboot loop.
 
 Adoption is completed, not just tolerated: firstboot creates the identity
-HANDLES (IAK/IDevID), but only `ProvisionPlatform` used to import the EK
+HANDLES (IAK/IDevID), but it does not import the EK
 certificate, issue the IAK/IDevID certificates (ACME device enrollment or
-local TCG-CSR signing), and activate the node. After an adoption or a
+local TCG-CSR signing), or activate the node. After an adoption or a
 seal-preserving repair, `InitTPM` checks the TPM certificate store
 (`platformIdentityComplete`) and, when the certificates are missing, runs
 `CompletePlatformIdentity` — the non-destructive tail of

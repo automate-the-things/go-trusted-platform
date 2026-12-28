@@ -202,7 +202,7 @@ func TestSDNEnrollmentHookWiring_ZoneMismatchQuarantines(t *testing.T) {
 	event := &policy.EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   wiringCertWithZone(t, "control-plane"),
-		ClientIP:      "192.168.1.50",
+		ClientIP:      "192.0.2.50",
 		IsTCGCSR:      true,
 		ProductSerial: "SRV-WIRE-01",
 	}
@@ -234,7 +234,7 @@ func TestSDNEnrollmentHookWiring_MatchingZoneActivatesClean(t *testing.T) {
 	event := &policy.EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   wiringCertWithZone(t, "provisioning"),
-		ClientIP:      "192.168.1.50",
+		ClientIP:      "192.0.2.50",
 		IsTCGCSR:      true,
 		ProductSerial: "SRV-WIRE-01",
 	}
@@ -260,7 +260,7 @@ func TestSDNEnrollmentHookWiring_MissingTenantOURefuses(t *testing.T) {
 	event := &policy.EnrollmentEvent{
 		Context:       context.Background(),
 		Certificate:   wiringCert(t, "provisioning", nil),
-		ClientIP:      "192.168.1.50",
+		ClientIP:      "192.0.2.50",
 		IsTCGCSR:      true,
 		ProductSerial: "SRV-WIRE-01",
 	}

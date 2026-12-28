@@ -69,8 +69,8 @@ type Config struct {
 	// TLS is the runtime TLS provider injected by the daemon after config
 	// loading. It is never serialized; callers that load Config from YAML
 	// must inject a provider separately. When non-nil, BuildTLSConfig
-	// delegates to it exclusively. When nil, system roots with TLS 1.2+
-	// minimum are used — connections to BMCs presenting self-signed or
+	// delegates to it exclusively. When nil, system roots with TLS 1.3 only
+	// are used — connections to BMCs presenting self-signed or
 	// private-CA certificates will fail, which is the correct secure
 	// default; operators must configure a TLSProvider.
 	TLS TLSProvider `yaml:"-" json:"-"`

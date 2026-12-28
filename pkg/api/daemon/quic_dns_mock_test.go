@@ -34,16 +34,17 @@ type MockDNSService struct {
 	mu sync.RWMutex
 
 	// Zone operations
-	ZoneFunc         func(ctx context.Context, zoneName string) (*entities.Zone, error)
-	CreateZoneFunc   func(ctx context.Context, zoneName string) error
-	DeleteZoneFunc   func(ctx context.Context, zoneName string) error
-	ListZonesFunc    func(ctx context.Context) ([]*entities.Zone, error)
-	SaveFunc         func(ctx context.Context, zone *entities.Zone) error
-	SaveAndSignFunc  func(ctx context.Context, zone *entities.Zone) error
-	DeleteFunc       func(ctx context.Context, zone *entities.Zone) error
-	RegisterFunc     func(ctx context.Context, fqdn, ip string) (*entities.Zone, error)
-	InternalZoneFunc func(ctx context.Context) (*entities.Zone, error)
-	PublicZoneFunc   func(ctx context.Context) (*entities.Zone, error)
+	ZoneFunc           func(ctx context.Context, zoneName string) (*entities.Zone, error)
+	CreateZoneFunc     func(ctx context.Context, zoneName string) error
+	DeleteZoneFunc     func(ctx context.Context, zoneName string) error
+	ListZonesFunc      func(ctx context.Context) ([]*entities.Zone, error)
+	SaveFunc           func(ctx context.Context, zone *entities.Zone) error
+	CreateZoneFromFunc func(ctx context.Context, zone *entities.Zone) error
+	SaveAndSignFunc    func(ctx context.Context, zone *entities.Zone) error
+	DeleteFunc         func(ctx context.Context, zone *entities.Zone) error
+	RegisterFunc       func(ctx context.Context, fqdn, ip string) (*entities.Zone, error)
+	InternalZoneFunc   func(ctx context.Context) (*entities.Zone, error)
+	PublicZoneFunc     func(ctx context.Context) (*entities.Zone, error)
 
 	// Record operations
 	AddRecordFunc     func(ctx context.Context, name, recordType, value string, ttl int) error
@@ -189,6 +190,19 @@ func (m *MockDNSService) Save(ctx context.Context, zone *entities.Zone) error {
 		return m.SaveFunc(ctx, zone)
 	}
 	return nil
+}
+
+// CreateZoneFrom records the call; with no CreateZoneFromFunc it stores
+// through Save, so a test that scripts SaveFunc scripts the create too.
+func (m *MockDNSService) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	m.trackCall("CreateZoneFrom")
+	if m.CreateZoneFromFunc != nil {
+		m.mu.Lock()
+		m.SavedZone = zone
+		m.mu.Unlock()
+		return m.CreateZoneFromFunc(ctx, zone)
+	}
+	return m.Save(ctx, zone)
 }
 
 // SaveAndSign implements dns.DNSService.SaveAndSign

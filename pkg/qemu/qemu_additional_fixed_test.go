@@ -306,7 +306,7 @@ func TestBuildQEMUCommand_PXEModeNoGraphic(t *testing.T) {
 		WorkDir:       tmpDir,
 		NetworkMode:   "user",
 		PXEEnabled:    true,
-		PXEServerIP:   "192.168.1.100",
+		PXEServerIP:   "192.0.2.100",
 		NoGraphic:     true,
 		SerialConsole: true,
 		OVMFCode:      ovmfCode,

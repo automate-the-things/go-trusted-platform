@@ -151,7 +151,7 @@ to the quicbaas SDK Security().Auth().Factors() surface (M10 + M14).`,
 }
 
 // newAuthLoginCommand implements "auth login [--method mtls|fido2|piv]
-// [--factor <id>] [--username <subject>] [--client-cert <path>]
+// [--factor <id>] [--username <subject>] [--tenant <id>] [--client-cert <path>]
 // [--device <id>] [--reader <name>] [--slot 9a] [--pin <pin>]
 // [--rp-id <id>] [--save-token] [--token-path <path>]".
 func newAuthLoginCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
@@ -181,6 +181,7 @@ PIV-compliant device.`,
 	cmd.Flags().StringVar(&opts.Method, "method", "", "Auth method: mtls | fido2 | piv (default: auto-discover)")
 	cmd.Flags().StringVar(&opts.FactorID, "factor", "", "Enrolled factor id")
 	cmd.Flags().StringVar(&opts.Username, "username", "", "Username (subject) for login")
+	cmd.Flags().StringVar(&opts.Tenant, "tenant", "", "Tenant ID the login runs in (required for --method fido2)")
 	cmd.Flags().StringVar(&opts.ClientCertPath, "client-cert", "", "Client certificate PEM path (--method mtls)")
 	cmd.Flags().StringVar(&opts.Device, "device", "", "FIDO2 device id (--method fido2)")
 	cmd.Flags().StringVar(&opts.RPID, "rp-id", "", "WebAuthn relying-party id (--method fido2; default: platform)")
@@ -198,6 +199,7 @@ type authLoginOptions struct {
 	Method         string
 	FactorID       string
 	Username       string
+	Tenant         string
 	ClientCertPath string
 	Device         string
 	RPID           string
@@ -450,6 +452,7 @@ func runAuthLogin(ctx context.Context, flags *cli.CommonFlags, opts *authLoginOp
 
 	resp, err := svc.Login(ctx, &authsvc.LoginRequest{
 		Username:       opts.Username,
+		Tenant:         opts.Tenant,
 		Method:         opts.Method,
 		FactorID:       opts.FactorID,
 		ClientCertPath: opts.ClientCertPath,
