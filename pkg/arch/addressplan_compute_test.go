@@ -109,11 +109,12 @@ func fixtureFindings(name, data string, exempt map[exemptAddress]bool) ([]string
 	if err != nil {
 		return nil, err
 	}
-	// enclosing returns the top-level function holding line, or "".
-	enclosing := func(line int) string {
+	// enclosing returns the top-level function whose source, from "func" to its
+	// closing brace, holds the byte at offset, or "".
+	enclosing := func(offset int) string {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if ok && fn.Recv == nil && fset.Position(fn.Pos()).Line <= line && line <= fset.Position(fn.End()).Line {
+			if ok && fn.Recv == nil && fset.Position(fn.Pos()).Offset <= offset && offset < fset.Position(fn.End()).Offset {
 				return fn.Name.Name
 			}
 		}
@@ -121,7 +122,7 @@ func fixtureFindings(name, data string, exempt map[exemptAddress]bool) ([]string
 	}
 	var findings []string
 	for _, p := range found {
-		key := exemptAddress{name, enclosing(p.line), p.addr}
+		key := exemptAddress{name, enclosing(p.offset), p.addr}
 		if _, ok := exempt[key]; ok {
 			exempt[key] = true
 			continue
@@ -182,6 +183,10 @@ func TestFixtureFindings_ExemptsOnlyTheNamedCase(t *testing.T) {
 		{"another function", name, classifier + "\nfunc TestLocalAddresses() {\n\t_ = \"10.0.0.5\"\n\t_ = \"10.1.2.3\"\n}\n",
 			[]string{name + ":8: 10.0.0.5", name + ":9: 10.1.2.3"}, true},
 		{"outside any function", name, classifier + "\nvar addr = \"10.1.2.3\"\n", []string{name + ":7: 10.1.2.3"}, true},
+		{"on the line of the closing brace", name, strings.TrimSuffix(classifier, "\n") + "; var addr = \"10.1.2.3\"\n",
+			[]string{name + ":5: 10.1.2.3"}, true},
+		{"on the first line", name, strings.Replace(classifier, "func ", "var addr = \"10.1.2.3\"; func ", 1),
+			[]string{name + ":3: 10.1.2.3"}, true},
 		{"another address in the function", name, strings.ReplaceAll(classifier, "10.1.2.3", "10.1.2.4"),
 			[]string{name + ":4: 10.1.2.4"}, false},
 		{"another file", "pkg/util/other_test.go", classifier, []string{"pkg/util/other_test.go:4: 10.1.2.3"}, false},
