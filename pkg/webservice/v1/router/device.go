@@ -41,7 +41,7 @@ type DeviceRouter struct {
 }
 
 // SetLifecycleHandler supplies the handler for the operator Enable/Disable
-// Device flow (#250): POST /devices/{id}/disable and /devices/{id}/enable.
+// Device flow (#250): POST /platform/devices/{id}/disable and /platform/devices/{id}/enable.
 // Both are operator work on the admin gate: they cut or re-admit a switch
 // port. Nil leaves the routes unregistered.
 func (r *DeviceRouter) SetLifecycleHandler(handler device.LifecycleHandler) {
@@ -82,7 +82,7 @@ func (r *DeviceRouter) requireScope(scope string, handler http.HandlerFunc) http
 }
 
 // SetAttestCertHandler supplies the handler for
-// POST /devices/{id}/attest-cert/record. Like the attestation verifier it
+// POST /platform/devices/{id}/attest-cert/record. Like the attestation verifier it
 // is operator work on the admin gate: it rewrites the trust anchor every
 // later quote from the device is verified against. Nil leaves the route
 // unregistered.
@@ -172,11 +172,11 @@ func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 	// machine-facing half. Both attestation routes are device writes and
 	// require device:write wherever the authenticator carries scopes.
 	if r.attestHandler != nil {
-		router.Handle("/devices/{id}/attest",
+		router.Handle("/platform/devices/{id}/attest",
 			r.requireScope(deviceWriteScope, r.attestHandler.HandleAttestDevice)).Methods("POST")
 		// The single-use attestation challenge (#2136) creates server state.
 		if ch, ok := r.attestHandler.(device.AttestChallengeHandler); ok {
-			router.Handle("/devices/{id}/attest/challenge",
+			router.Handle("/platform/devices/{id}/attest/challenge",
 				r.requireScope(deviceWriteScope, ch.HandleIssueAttestationChallenge)).Methods("POST")
 		}
 	}
@@ -185,7 +185,7 @@ func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 	// (#473). Admin gate for the same reason as the verifier above: the
 	// recorded certificate is the anchor the verifier chains quotes to.
 	if r.attestCertHandler != nil {
-		router.Handle("/devices/{id:[0-9]+}/attest-cert/record",
+		router.Handle("/platform/devices/{id:[0-9]+}/attest-cert/record",
 			r.requireScope(deviceWriteScope, r.attestCertHandler.HandleRecordAttestCert)).Methods("POST")
 	}
 
@@ -194,9 +194,9 @@ func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 	// quarantine zone pending re-attestation. Both take device:write, as on
 	// every other scoped transport.
 	if r.lifecycleHandler != nil {
-		router.Handle("/devices/{id:[0-9]+}/disable",
+		router.Handle("/platform/devices/{id:[0-9]+}/disable",
 			r.requireScope(deviceWriteScope, r.lifecycleHandler.HandleDisable)).Methods("POST")
-		router.Handle("/devices/{id:[0-9]+}/enable",
+		router.Handle("/platform/devices/{id:[0-9]+}/enable",
 			r.requireScope(deviceWriteScope, r.lifecycleHandler.HandleEnable)).Methods("POST")
 	}
 }
@@ -275,39 +275,39 @@ func (r *DeviceRouter) heartbeat(router *mux.Router) {
 func (r *DeviceRouter) registerDeviceCRUD(router *mux.Router) {
 	// Device CRUD operations. Each takes the scope of its gRPC twin
 	// (CreateDevice, ListDevices, ...) as on QUIC and MCP (#484).
-	// POST /api/v1/devices - Create device
-	router.Handle("/devices",
+	// POST /api/v1/platform/devices - Create device
+	router.Handle("/platform/devices",
 		r.requireScope(deviceWriteScope, r.crudHandler.CreateDevice)).Methods("POST")
 
-	// GET /api/v1/devices - List devices
-	router.Handle("/devices",
+	// GET /api/v1/platform/devices - List devices
+	router.Handle("/platform/devices",
 		r.requireScope(deviceReadScope, r.crudHandler.ListDevices)).Methods("GET")
 
-	// GET /api/v1/devices/count - Count devices
-	router.Handle("/devices/count",
+	// GET /api/v1/platform/devices/count - Count devices
+	router.Handle("/platform/devices/count",
 		r.requireScope(deviceReadScope, r.crudHandler.CountDevices)).Methods("GET")
 
-	// GET /api/v1/devices/serial/{serial} - Find device by serial
-	router.Handle("/devices/serial/{serial}",
+	// GET /api/v1/platform/devices/serial/{serial} - Find device by serial
+	router.Handle("/platform/devices/serial/{serial}",
 		r.requireScope(deviceReadScope, r.crudHandler.FindDeviceBySerial)).Methods("GET")
 
-	// GET /api/v1/devices/{id} - Get device
-	router.Handle("/devices/{id:[0-9]+}",
+	// GET /api/v1/platform/devices/{id} - Get device
+	router.Handle("/platform/devices/{id:[0-9]+}",
 		r.requireScope(deviceReadScope, r.crudHandler.GetDevice)).Methods("GET")
 
-	// PUT /api/v1/devices/{id} - Update device
-	router.Handle("/devices/{id:[0-9]+}",
+	// PUT /api/v1/platform/devices/{id} - Update device
+	router.Handle("/platform/devices/{id:[0-9]+}",
 		r.requireScope(deviceWriteScope, r.crudHandler.UpdateDevice)).Methods("PUT")
 
-	// DELETE /api/v1/devices/{id} - Delete device
-	router.Handle("/devices/{id:[0-9]+}",
+	// DELETE /api/v1/platform/devices/{id} - Delete device
+	router.Handle("/platform/devices/{id:[0-9]+}",
 		r.requireScope(deviceDeleteScope, r.crudHandler.DeleteDevice)).Methods("DELETE")
 }
 
 // registerProfileCRUD registers device profile CRUD endpoints.
 //
 // Profiles and templates live under the singular `/device/` prefix, and
-// device records under the plural `/devices/`. No path is served under both
+// device records under the plural `/platform/devices/`. No path is served under both
 // (#266). The plural profile and template aliases are gone, and
 // TestDeviceRoutesHaveOneName fails if either prefix gains a path the other
 // already serves.

@@ -238,7 +238,7 @@ func TestSeeder_WritesOnlyTemplatesAndProfiles(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet || r.Method == http.MethodHead:
 			write = ""
-		case write == "POST /api/v1/devices/templates":
+		case write == "POST /api/v1/platform/devices/templates":
 			var upload templateRequest
 			if json.Unmarshal(body, &upload) == nil {
 				write = templateUpload(upload.Role)
@@ -334,7 +334,7 @@ func TestSeederContract_CreateProfile_EKCertRefused(t *testing.T) {
 	})
 	require.NoError(t, err)
 	url := "https://" + cp.server.Listener.Addr().String() +
-		"/api/v1/devices/templates/" + templateID + "/create-profile"
+		"/api/v1/platform/devices/templates/" + templateID + "/create-profile"
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(string(encoded)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
@@ -374,7 +374,7 @@ func TestSeederContract_CreateProfile_FirstUseOnlyNotHonoured(t *testing.T) {
 	})
 	require.NoError(t, err)
 	url := "https://" + cp.server.Listener.Addr().String() +
-		"/api/v1/devices/templates/" + templateID + "/create-profile"
+		"/api/v1/platform/devices/templates/" + templateID + "/create-profile"
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(string(encoded)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
@@ -467,7 +467,7 @@ func TestSeederContract_CreateProfile_NullConfig(t *testing.T) {
 	require.NotEmpty(t, templateID)
 
 	url := "https://" + cp.server.Listener.Addr().String() +
-		"/api/v1/devices/templates/" + templateID + "/create-profile"
+		"/api/v1/platform/devices/templates/" + templateID + "/create-profile"
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url,
 		strings.NewReader(`{"hostname":"node-02","config":null}`))
 	require.NoError(t, err)
