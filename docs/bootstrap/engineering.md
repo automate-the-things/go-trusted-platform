@@ -326,7 +326,9 @@ refuses with `ErrCmdline`; the installer's `nbd` target calls it.
 
 `Serve` returns `nil` when its context is cancelled or `Close` is called. In
 either case it first closes the listener and every open connection, then
-waits for their goroutines.
+waits for their goroutines. If the listener fails for any other reason,
+`Serve` ends the open connections the same way and returns
+`ErrServeFailed{Cause}`.
 
 **Negotiation.** Only fixed newstyle is accepted. The server greets with
 `NBD_FLAG_FIXED_NEWSTYLE | NBD_FLAG_NO_ZEROES`. A client whose flags lack
@@ -348,8 +350,11 @@ and the presented intermediates. This is the same check attestation caller
 admission makes, and there is no second trust store. A CA rotation on disk
 applies to the next handshake.
 
-**Refusals.** Each one ends the connection, or refuses the option, with the
-typed error that `serveConn` returns and `Serve` logs:
+**Refusals.** Each one ends the connection or refuses the option. After a
+refused option the client may send another one; the refusal becomes the
+session's error if the client then leaves. `serveConn` returns the typed error
+and `Serve` logs it. Identities and export names are compared without regard
+to case.
 
 | Condition | On the wire | Typed error |
 |---|---|---|
@@ -361,6 +366,8 @@ typed error that `serveConn` returns and `Serve` logs:
 | verified identity not a `diskless-nbd` node | TLS alert | `ErrUnknownIdentity` |
 | export name neither empty nor the identity | `NBD_REP_ERR_POLICY`; `EXPORT_NAME` closes | `ErrExportNotPermitted` |
 | volume cannot be created or opened | `NBD_REP_ERR_PLATFORM`; `EXPORT_NAME` closes | `ErrVolume` |
+| `STARTTLS` sent twice or with data, malformed `INFO`/`GO` data | `NBD_REP_ERR_INVALID` | `ErrProtocol` |
+| after TLS, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
 | bad magic, oversized option, truncated message, `HandshakeTimeout` passed | closed | `ErrProtocol` |
 | any other handshake failure | closed | `ErrTLSHandshake` |
 
@@ -372,8 +379,8 @@ SEND_FUA | SEND_TRIM`. The largest payload is 32 MiB.
 |---|---|---|
 | `READ` | reads the range | `EINVAL` out of range, over 32 MiB or unknown flags; `EIO` on a read failure |
 | `WRITE` | writes the payload; with `FUA`, fsyncs before replying | `ENOSPC` past the end; `EINVAL` over 32 MiB (payload discarded) or unknown flags; `EIO` |
-| `FLUSH` | fsyncs the volume | `EIO` |
-| `TRIM` | punches a hole (`FALLOC_FL_PUNCH_HOLE`), or writes zeros where the filesystem cannot, so a trimmed range reads back as zeros | `EINVAL` out of range; `EIO` |
+| `FLUSH` | fsyncs the volume | `EINVAL` unknown flags; `EIO` |
+| `TRIM` | punches a hole (`FALLOC_FL_PUNCH_HOLE`), or writes zeros where the filesystem cannot, so a trimmed range reads back as zeros; with `FUA`, fsyncs before replying | `EINVAL` out of range or unknown flags; `EIO` |
 | `DISC` | fsyncs, closes the volume and the connection; no reply | — (a failed fsync ends the session with `ErrVolume`) |
 | any other | — | `EINVAL` |
 
@@ -492,11 +499,14 @@ manifest MAC's own export is read, and only that path in it.
 The UKI's command line is the signed one the installer embedded
 (`platform_nbd_server` and the root parameters,
 [kernel-cmdline](../reference/kernel-cmdline.md)); the script passes none,
-and under Secure Boot systemd-stub ignores load options anyway. The boot after
-this needs the initrd half, which is **Planned** (`pkg/initrd`): attach
-`/dev/nbd0`, unlock the LUKS2 root on `/dev/nbd0p2` from the seal in
-`/dev/nbd0p1`, and activate the volume group inside it, since the UKI carries
-no `rd.luks.*` or `rd.lvm.*`.
+and under Secure Boot systemd-stub ignores load options anyway.
+
+**The boot of the installed UKI is not available yet.** `platform-initrd boot`
+without `--device` recognises `platform_boot_model=diskless-nbd` and calls
+`initrd.AttachNBDOverlay` before the unlock chain. The attach brings the
+provisioning network up and then stops at the enroll-01 step, whose client is
+not wired, so the boot fails rather than continue without the overlay. In a
+FIPS build it refuses with `ErrNBDOverlayUnavailable` before any step runs.
 
 ## 3. Invariants
 
@@ -893,6 +903,7 @@ Every error in this feature is a typed struct or a package sentinel;
 `HealthWaitTimeoutError{Cause, LastProbe}` (unwraps to both — `errors.Is` on the
 context error still works, and the message carries the last probe failure, e.g.
 an `x509` verification error, instead of a bare deadline),
+`HealthProbeFailures` (a list: the last probe error of every candidate address),
 `CABundleUnavailableError{Hostname, Attempts, Cause, LastErr}` (same shape, for
 the pre-probe capture),
 `ControlPlaneStaticIPRequiredError{Hostname}`, `ControlPlaneTLSNameUnknownError{}`,
@@ -956,6 +967,30 @@ Generic shapes used where nothing else fits: `MessageError{Msg}` and
 `pkg/cli/commands/bootstrap`; `bootstrap/container` has its own
 `MessageError`), plus `CommandOutputError` and `SentinelCauseError` in
 `firstboot`.
+
+### Boot container and NBD export
+
+`pkg/bootstrap/container/errors.go`:
+
+| Error | Returned when |
+|---|---|
+| `ErrManifestNotFound{Path}` | The manifest file does not exist (`LoadManifest`) |
+| `ErrManifestRead{Path, Cause}`, `ErrManifestParse{Path, Cause}` | The manifest cannot be read, or is not valid YAML |
+| `ErrManifestWrite{Path, Cause}` | The manifest cannot be encoded or written |
+| `ErrMediaSet{Path, Reason, Err}` | A media set cannot be served: an unreadable or inconsistent descriptor, a missing file, no usable payload list, no set staged at all, or two sets that are both the default of one architecture |
+| `ErrUnknownMediaSet{MAC, MediaSet, Architecture}` | A manifest entry names a set that is not staged, or names none and its architecture has no default set |
+| `ErrNetbootMedia{Path, Reason, Err}` | The index of a netboot media build cannot be read or parsed, or names a path that is outside the build or missing |
+| `ErrPayloadList{Line, Reason, Err}` | A payload list has a malformed line, an unsafe path or a repeated destination, or a source that is missing or does not match its digest |
+| `ErrDisklessUnavailable{MAC, MediaSet}` | A `diskless` node's media set has no diskless root |
+| `ErrMACNotInManifest{MAC}`, `ErrNotDisklessNBD{MAC, BootModel}` | A request for a MAC the manifest does not carry; a UKI request for a node that is not `diskless-nbd` |
+| `ErrInvalidServerConfig{Field, Reason, Err}`, `ErrServerStartFailed{Cause}` | `NewServer` refuses its configuration; a listener does not start |
+| `ErrNBDCredentials{CertFile, KeyFile, Err}`, `ErrNBDServerAddress{ListenAddr, Err}` | The export server's certificate and key cannot be loaded; no dialable address follows from its listen address |
+
+`pkg/bootstrap/nbd/errors.go` (build tag `nbd`): `ErrServeFailed{Cause}`, when
+the listener fails for a reason other than shutdown, and
+`ErrInvalidConfig{Field, Reason}`, when `NewServer` refuses its configuration.
+The errors that end or refuse a session, and those of the volumes, the kernel
+command line and the metadata area, are in §2, *NBD export server*.
 
 ### First boot sentinels
 
@@ -1290,7 +1325,7 @@ Recorded because a reader will otherwise assume they are covered.
    discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
    `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
    none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
-   The provisioning client's `/api/v1/devices/templates/{id}/create-profile`
+   The provisioning client's `/api/v1/platform/devices/templates/{id}/create-profile`
    refuses `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
    therefore needs the admin client certificate
    (`SeederParams.ClientCertificate`) to carry the `device:write` scope. The
@@ -1314,8 +1349,8 @@ per-phase specifics (`smb_url`, `exit_code`, `profile_id`, `macs_total`,
 `config_bytes`, `spki_captured`). First boot writes a fixed `[FIRSTBOOT-SEAL]`
 banner sequence to stderr because in the initramfs the kernel console is often
 the only channel; `platform-initrd boot` additionally mirrors numbered
-breadcrumbs (`step01` … `step08`, with `step01a` for the diskless-nbd attach and
-`step04a`/`step04b` for the PCR-selection fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
+breadcrumbs (`step01` … `step08`, with `step01a` for the `diskless-nbd` attach
+and `step04a`/`step04b` for the PCR-selection fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
 localised afterwards.
 
 **Forensics.** `dumpFirstbootForensics` runs deferred on every return from first

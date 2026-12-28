@@ -40,7 +40,9 @@ func (c *gatewayIPCClients) Close() error {
 // three are the gatewayd datapath child, reached over live IPC on the #557
 // supervisor seam, and BGP is the routing child on the socket beside it:
 // every API read and control action goes to the process that owns the
-// state, and a child that is not running reports unavailable. The IPC perf
+// state. A child that is not running reports unavailable; one that runs
+// without a service (perf, with no OVS runtime) says so, and that service's
+// verbs answer SERVICE_NOT_CONFIGURED. The IPC perf
 // replaces localPerf. Without a socket only localPerf (OVS on this host, may
 // be nil) is wired, and the load-balancer, NAT64 and BGP verbs stay
 // unavailable.

@@ -92,6 +92,7 @@ Examples:
 	cmd.AddCommand(newCertCommand(getFlags))
 	cmd.AddCommand(newEnrollCommand(getFlags))
 	cmd.AddCommand(newUserCommand(getFlags))
+	refuseTLS12Platformd(cmd, getFlags)
 
 	return cmd
 }

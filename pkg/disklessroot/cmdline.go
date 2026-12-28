@@ -18,7 +18,15 @@ const (
 	ParamVeritySalt = "platform_verity_salt"
 	ParamRootFSSize = "platform_rootfs_size"
 	ParamVeritySize = "platform_verity_size"
+	// ParamBootImage says where the running boot image came from. Its one
+	// value is BootImageNetwork; an image an installer wrote to the node's
+	// disk carries no such parameter.
+	ParamBootImage = "platform_boot_image"
 )
+
+// BootImageNetwork is the ParamBootImage value of an image the boot server
+// served: the initrd mounts no local partition and reads no local settings.
+const BootImageNetwork = "network"
 
 // ownedParams are the parameters this package reads. Each may appear at most
 // once: with two values, which one the kernel, the dracut hook and Go each
@@ -31,11 +39,15 @@ var ownedParams = map[string]bool{
 	ParamVeritySalt: true,
 	ParamRootFSSize: true,
 	ParamVeritySize: true,
+	ParamBootImage:  true,
 }
 
-// BootParams are the diskless root parameters the installer writes into the
-// signed UKI command line and platform-initrd reads back.
+// BootParams are the diskless root parameters written into the signed UKI
+// command line and read back by platform-initrd.
 type BootParams struct {
+	// BootImage is BootImageNetwork for an image the boot server served, ""
+	// for one installed on the node's disk.
+	BootImage  string
 	RootFSURL  string
 	VerityURL  string
 	RootHash   string
@@ -69,6 +81,11 @@ func NewBootParams(m Manifest, baseURL string) (BootParams, error) {
 
 // Validate checks every parameter.
 func (p BootParams) Validate() error {
+	if p.BootImage != "" {
+		if err := validateBootImage(p.BootImage); err != nil {
+			return err
+		}
+	}
 	if err := validateURL(ParamRootFSURL, p.RootFSURL); err != nil {
 		return err
 	}
@@ -91,7 +108,7 @@ func (p BootParams) DataBlocks() int64 {
 
 // Args renders the parameters, boot model first, for a kernel command line.
 func (p BootParams) Args() []string {
-	return []string{
+	args := []string{
 		ParamBootModel + "=" + BootModel,
 		ParamRootFSURL + "=" + p.RootFSURL,
 		ParamVerityURL + "=" + p.VerityURL,
@@ -100,6 +117,10 @@ func (p BootParams) Args() []string {
 		ParamRootFSSize + "=" + strconv.FormatInt(p.RootFSSize, 10),
 		ParamVeritySize + "=" + strconv.FormatInt(p.VeritySize, 10),
 	}
+	if p.BootImage != "" {
+		args = append(args, ParamBootImage+"="+p.BootImage)
+	}
+	return args
 }
 
 // BootModelFromCmdline returns the boot model a kernel command line names:
@@ -133,6 +154,7 @@ func ParamsFromCmdline(cmdline string) (BootParams, bool, error) {
 		return BootParams{}, true, err
 	}
 	params := BootParams{
+		BootImage:  values[ParamBootImage],
 		RootFSURL:  values[ParamRootFSURL],
 		VerityURL:  values[ParamVerityURL],
 		RootHash:   values[ParamRootHash],
@@ -147,7 +169,7 @@ func ParamsFromCmdline(cmdline string) (BootParams, bool, error) {
 }
 
 // scanCmdline collects the owned parameters, refusing a repeated one and a
-// boot model this package does not know.
+// boot model or boot image this package does not know.
 func scanCmdline(cmdline string) (map[string]string, error) {
 	values := map[string]string{}
 	for _, field := range strings.Fields(cmdline) {
@@ -163,7 +185,21 @@ func scanCmdline(cmdline string) (map[string]string, error) {
 	if model, ok := values[ParamBootModel]; ok && model != BootModel {
 		return nil, &FieldError{Field: ParamBootModel, Reason: "must be " + BootModel + ", got " + strconv.Quote(model)}
 	}
+	if image, ok := values[ParamBootImage]; ok {
+		if err := validateBootImage(image); err != nil {
+			return nil, err
+		}
+	}
 	return values, nil
+}
+
+// validateBootImage accepts the one value ParamBootImage has. Anything else is
+// refused: read as "installed", it would let the node's disk back into the boot.
+func validateBootImage(image string) error {
+	if image != BootImageNetwork {
+		return &FieldError{Field: ParamBootImage, Reason: "must be " + BootImageNetwork + ", got " + strconv.Quote(image)}
+	}
+	return nil
 }
 
 func parseSize(field, value string) (int64, error) {
