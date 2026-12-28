@@ -2,7 +2,7 @@
  * Unit tests for BaseService URL building.
  *
  * buildUrlUnder exists for services whose routes span more than one prefix:
- * DeviceService serves device records under `/v1/devices` and profiles and
+ * DeviceService serves device records under `/v1/platform/devices` and profiles and
  * templates under `/v1/device` (#266). The prefix must come from the
  * argument, and the service's own base path must not leak into the URL.
  */

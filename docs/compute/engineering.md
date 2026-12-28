@@ -15,6 +15,7 @@
 | Placement (library; nothing calls it) | `placement.go` |
 | Port authentication | `port_auth.go` |
 | QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| VM command line and QMP monitor | `pkg/qemu/`: `config.go`, `arch.go`, `qemu.go`, `monitor.go`, `monitor_blockdev.go`, `monitor_netdev.go` |
 | GPU assignment and measurement | `gpu.go`, `gpu_spdm.go`, `launch_register.go` |
 | VM operations | `vm_create.go`, `vm_stop.go`, `reboot.go`, `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
 | Containers | `container/`, `podman/` |
@@ -250,6 +251,36 @@ different concepts, one key name.
    takes the scheme from the IAK's key attributes (`vm.QuoteSignatureAlgorithm`),
    because the evidence type is the SDK's `orchestration.ContainerAttestation`
    and the verifier owns the IAK that signed it.
+11. **Every VM starts with eight PCIe root ports.** A PCIe root bus takes no
+   hot-plugged device, and a port cannot be added to a running VM, so
+   `buildQEMUCommand` gives both architectures `rp1` to `rp8`
+   (`qemu.RootPortCount`).
+   - **One device per port.** Each hot-plugged disk and each entry of
+     `qemu.Config.Interfaces` takes one. The first network interface, the
+     boot disk and the other devices of the VM stay on the root bus. The ports
+     follow them on the command line, so their PCI addresses do not move.
+   - **A ninth device is refused** with `qemu.ErrNoRootPort`, which gives the
+     number of ports. `AttachDisk` returns it under `ErrInvalidState`
+     (`FAILED_PRECONDITION`) before it creates an image or a block node.
+   - **QEMU says which ports are taken** (`Monitor.RootPortsInUse`). The
+     orchestrator's disk list is not enough: a detached disk leaves the list
+     when QEMU accepts the removal, but holds its port until the guest lets go.
+   - **Cost on the host**, measured with QEMU 10.0 without KVM and with 512 MiB
+     of guest memory: about 1.4 MiB of QEMU memory and 25 ms of start time on
+     x86_64, and about 0.7 MiB and 10 ms on aarch64.
+12. **A hot-plugged interface has no link until it is given one.**
+   `Monitor.AddInterface` (`pkg/qemu/monitor_netdev.go`) adds the back end and
+   the device with the link down; `SetLink` raises it. If QEMU refuses the
+   device, the back end is removed again. The orchestrator does not call these
+   operations: a VM is created with one interface.
+   - **Removal waits for the guest.** `Monitor.RemoveInterface` asks for the
+     device back and removes the back end only when QEMU reports the device
+     gone. If the caller's context ends first it returns
+     `qemu.ErrInterfaceHeldByGuest`, the back end stays, and the call can be
+     repeated.
+   - **A monitor connection has one event reader.** The log stream and every
+     removal share it. It runs until the connection closes, because the QMP
+     library stops answering commands when an event finds no reader.
 
 ## 6. Streaming operations are transport-limited
 
@@ -1925,6 +1956,86 @@ shorter compute work directory. swtpm never uses the system temporary directory.
 - [QEMU TPM Documentation](https://qemu.readthedocs.io/en/latest/specs/tpm.html)
 
 ---
+
+### Settings in the platform configuration
+
+`platformd` reads these keys from the `compute:` section of its configuration
+file. Write each key as the table spells it: `platformd` ignores an unknown key
+in this section without an error. [Configuration](#4-configuration) explains the
+spelling.
+
+These keys select the provider and the place for the files of local VMs:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.provider` | string | `local-container` | The provider that runs the workloads: `local-container`, `local-qemu`, `aws`, `gcp` or `azure`. |
+| `compute.workdir` | string | `/var/lib/platformd/compute` | The directory where the `local-qemu` provider keeps its files. Each VM has a directory below it, named after the instance ID. The other providers do not use it. |
+
+Only the `local-qemu` provider uses these keys:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.arch` | string | the host's architecture | Guest architecture: `x86_64` or `aarch64`. |
+| `compute.qemubinary` | string | per `arch` | The QEMU system emulator. |
+| `compute.ovmfcode` | string | per `arch` | The UEFI firmware code image. |
+| `compute.ovmfcodesecure` | string | per `arch` | The UEFI firmware code image of a Secure Boot VM. |
+| `compute.ovmfvars` | string | per `arch` | The template for the UEFI variables. Each VM gets its own copy. |
+| `compute.networkbridge` | string | `br-int` | The bridge that the primary network interface of every VM attaches to. |
+| `compute.enablekvm` | boolean | `false` | Runs guests with KVM when the guest architecture is the host's and the KVM device can be opened. Otherwise QEMU emulates the CPU. |
+| `compute.defaultmemory` | integer | `512` | Memory of a new VM in MB, when the request names none. |
+| `compute.defaultcpus` | integer | `1` | Virtual CPUs of a new VM, when the request names none. |
+| `compute.migration_listen_address` | string | `0.0.0.0:0` | The `IP:port` where the receiver of a migration listens. Port 0 takes a free port for each receiver. |
+| `compute.shared_storage.enabled` | boolean | `false` | Declares that the hosts share the VM disks. Live migration is refused without it. |
+| `compute.shared_storage.mount_path` | string | none | The directory where the shared storage is mounted. The receiver of a live migration opens a disk only below it. |
+
+[Configuration](#4-configuration) lists the firmware defaults of each
+architecture. [VM migration](#vm-migration) explains the last three keys.
+
+The cloud providers read the keys below. Each needs a binary built with its tag
+([Cloud providers are compiled out by default](#3-cloud-providers-are-compiled-out-by-default)).
+A key marked "required" has no default, and the provider does not start without
+it. [cloud-providers.md](cloud-providers.md#configuration) has an example.
+
+AWS (build tag `awscompute`):
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.aws.region` | string | required | The region where instances are launched. |
+| `compute.aws.ami_id` | string | required | The image to launch. It must be registered with `TpmSupport=v2.0` and boot with UEFI. |
+| `compute.aws.instance_type` | string | required | A Nitro instance type that supports NitroTPM. |
+| `compute.aws.access_key_id` | string | none | A static access key ID. It is used only together with `secret_access_key`; otherwise the AWS default credential chain applies. |
+| `compute.aws.secret_access_key` | string | none | The secret of the static access key. |
+| `compute.aws.session_token` | string | none | The session token of temporary credentials. It is used only with the static access key. |
+| `compute.aws.endpoint` | string | the region's endpoint | Another EC2 API endpoint. |
+| `compute.aws.subnet_id` | string | the AWS default subnet | The subnet of new instances. |
+| `compute.aws.security_group_ids` | list of strings | none | The security groups of new instances. |
+| `compute.aws.key_name` | string | none | The EC2 key pair for SSH access. |
+| `compute.aws.iam_instance_profile` | string | none | The name of the instance profile of new instances. |
+| `compute.aws.root_volume_size_gib` | integer | the size in the image | The size in GiB of the volume `/dev/xvda`. It is the root volume only when the image names its root device `/dev/xvda`. |
+| `compute.aws.skip_nitro_tpm_assertion` | boolean | `false` | `true` skips the check that the image supports NitroTPM. The guest may then have no TPM, so do not rely on its attestation. |
+
+Google Cloud (build tag `gcpcompute`):
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.gcp.project_id` | string | required | The project where instances are created. |
+| `compute.gcp.zone` | string | required | The Compute Engine zone. It is not a network zone of the platform. |
+| `compute.gcp.machine_type` | string | required | The machine type of new instances. |
+| `compute.gcp.source_image` | string | required | The boot image. It must support Shielded VM. |
+| `compute.gcp.network` | string | the project's default network | The VPC network of new instances. |
+| `compute.gcp.subnetwork` | string | none | The subnet of new instances. |
+| `compute.gcp.credentials_file` | string | none | The path of a service account key file. Without it, the application default credentials apply. |
+
+Azure (build tag `azurecompute`):
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `compute.azure.subscription_id` | string | required | The subscription that holds the VMs. |
+| `compute.azure.resource_group` | string | required | The resource group where VMs are created. |
+| `compute.azure.location` | string | required | The Azure region. |
+| `compute.azure.vm_size` | string | required | The VM size. It must support Trusted Launch. |
+| `compute.azure.image_reference` | string | required | The source image, as `publisher:offer:sku:version` or as a resource ID. |
+| `compute.azure.tenant_id` | string | none | The tenant that the default Azure credential chain signs in to. |
 
 ## 10. Related
 

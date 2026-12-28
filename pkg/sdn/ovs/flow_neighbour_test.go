@@ -35,6 +35,10 @@ func TestParseMatchString_NeighbourFields(t *testing.T) {
 		{"arp,", "arp_tpa=192.0.2.5", int(openflow.OFPXMTOFBArpTpa), v4},
 		{"arp,", "arp_sha=02:00:00:00:00:05", int(openflow.OFPXMTOFBArpSha), []byte{2, 0, 0, 0, 0, 5}},
 		{"icmp6,icmpv6_type=135,", "nd_target=2001:db8::5", int(openflow.OFPXMTOFBIPv6NdTarget), v6},
+		{"arp,", "arp_op=1", int(openflow.OFPXMTOFBArpOp), []byte{0, 1}},
+		{"arp,", "arp_op=65535", int(openflow.OFPXMTOFBArpOp), []byte{0xff, 0xff}},
+		{"icmp6,icmpv6_type=135,", "nd_sll=02:00:00:00:00:05", int(openflow.OFPXMTOFBIPv6NdSll), []byte{2, 0, 0, 0, 0, 5}},
+		{"icmp6,icmpv6_type=136,", "nd_tll=02:00:00:00:00:05", int(openflow.OFPXMTOFBIPv6NdTll), []byte{2, 0, 0, 0, 0, 5}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.token, func(t *testing.T) {
@@ -52,8 +56,17 @@ func TestParseMatchString_NeighbourFields(t *testing.T) {
 
 			formatted := formatMatchString(m)
 			assert.Contains(t, strings.Split(formatted, ","), tc.token, "formatted %q", formatted)
+
+			again := openflow.NewMatch()
+			require.NoError(t, parseMatchString(again, formatted))
+			assert.Equal(t, m.Fields, again.Fields)
 		})
 	}
+
+	// Hexadecimal is read as the same operation code.
+	m := openflow.NewMatch()
+	require.NoError(t, parseMatchString(m, "arp,arp_op=0x2"))
+	assert.Equal(t, "dl_type=0x0806,arp_op=2", formatMatchString(m))
 }
 
 func TestParseMatchString_NeighbourFieldsRefused(t *testing.T) {
@@ -68,6 +81,18 @@ func TestParseMatchString_NeighbourFieldsRefused(t *testing.T) {
 		{"icmp6,icmpv6_type=135,", "nd_target", "fe80::5%eth0"},
 		{"icmp6,icmpv6_type=135,", "nd_target", "::ffff:192.0.2.5"},
 		{"icmp6,icmpv6_type=135,", "nd_target", "192.0.2.5"},
+		{"arp,", "arp_op", ""},
+		{"arp,", "arp_op", "request"},
+		{"arp,", "arp_op", "65536"},
+		{"arp,", "arp_op", "0x10001"},
+		{"arp,", "arp_op", "1/0xffff"},
+		{"arp,", "arp_sha", "02:00:00:00:00:05/ff:ff:ff:ff:ff:ff"},
+		{"icmp6,icmpv6_type=135,", "nd_sll", "02:00:00:00:00"},
+		{"icmp6,icmpv6_type=135,", "nd_sll", "02:00:00:00:00:00:00:05"},
+		{"icmp6,icmpv6_type=135,", "nd_sll", "02:00:00:00:00:05/ff:ff:ff:ff:ff:ff"},
+		{"icmp6,icmpv6_type=136,", "nd_tll", "02:00:00:00:00"},
+		{"icmp6,icmpv6_type=136,", "nd_tll", "02:00:00:00:00:00:00:05"},
+		{"icmp6,icmpv6_type=136,", "nd_tll", "02:00:00:00:00:05/ff:ff:ff:ff:ff:ff"},
 	} {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
 			err := parseMatchString(openflow.NewMatch(), tc.prefix+tc.key+"="+tc.value)

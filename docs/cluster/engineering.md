@@ -1,6 +1,6 @@
 # Cluster — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/cluster/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/cluster/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -136,6 +136,7 @@ Cluster deployment is configured under **`quicbaas:`**, not `cluster:`
 | `quicbaas.storage-backend` | string | `memory` \| `file` \| `pebble`. **`raft` is NOT a valid value** |
 | `quicbaas.data-dir` | string | required for `file`/`pebble` |
 | `quicbaas.wal-dir` | string | required for `pebble`; defaults to `<data-dir>/wal` |
+| `quicbaas.spiffe-trust-domain` | string | required with `transport: embedded`, clustered or not; no default |
 | `quicbaas.node-id` | uint64 | unique per node |
 | `quicbaas.raft-address` | string | `host:port` advertised to peers; env `PLATFORMD_QUICBAAS_RAFT_ADDRESS`, flag `--raft-address` |
 | `quicbaas.raft-listen-address` | string | `host:port` the Raft transport binds; empty binds `raft-address`; env `PLATFORMD_QUICBAAS_RAFT_LISTEN_ADDRESS`, flag `--raft-listen-address` |
@@ -307,7 +308,7 @@ left leaderless in the registry's view.
 | `membershipManager.GetNodes` / `GetLeader` | `ErrClusterUnavailable{Reason}`, `ErrNoLeader` |
 | `membershipManager.WaitForLeader` | `ErrLeadershipTimeout` |
 | `membershipManager.tryJoin` | `ErrInvalidAddress`, `ErrTimeout{Operation}`, `ErrJoinFailed` |
-| `ExtendedNodeRegistry` | `ErrNilNode`, `ErrInvalidNodeID`, `ErrNodeNotFound`, `ErrInvalidNodeState` |
+| `ExtendedNodeRegistry` | `ErrNilNode`, `ErrInvalidNodeID`, `ErrNodeNotFound`, `ErrInvalidNodeState`, `ErrNoLeader` |
 | `RaftStateManager` | `ErrContextCancelled`, `ErrInvalidClusterState`, `ErrInvalidStateTransition` |
 
 Declared and never returned by any code path:
@@ -462,8 +463,10 @@ Its `mapError`:
 - `Start`/`Stop` drive `Coordinator.Start`/`Stop`; `Name()` is `"cluster"`.
 - The rest (`Bootstrap`, `Join`, `Leave`, `Status`, `Nodes`, `IsLeader`,
   `GetLeader`, `WaitForLeader`, `IsHealthy`, `HealthCheck`, `NodeID`, `Config`,
-  `Coordinator`) delegates, wrapping failures as `ErrProvisionFailed` or
-  `ErrShutdownFailed`.
+  `Coordinator`) delegates. Before `Start`, every call but `Stop` that can return
+  an error answers `ErrServiceNotRunning`. A failed start, stop or lifecycle call is wrapped as
+  `ErrProvisionFailed` or `ErrShutdownFailed`; `Status` returns the coordinator's
+  error as it is.
 
 **The stub's method signatures differ from the tagged version's** — `Status`,
 `Nodes`, `GetLeader`, `WaitForLeader`, `Config` and `Coordinator` return

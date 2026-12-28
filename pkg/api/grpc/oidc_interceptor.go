@@ -506,15 +506,13 @@ func extractBearerToken(ctx context.Context) (string, error) {
 		return "", ErrMissingAuthorizationHeader{}
 	}
 
-	authHeader := authHeaders[0]
-	if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+	// The scheme name is case-insensitive (RFC 9110 section 11.1).
+	scheme, token, found := strings.Cut(authHeaders[0], " ")
+	if !found || !strings.EqualFold(scheme, "bearer") {
 		return "", ErrInvalidAuthorizationHeader{}
 	}
 
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	token = strings.TrimPrefix(token, "bearer ")
 	token = strings.TrimSpace(token)
-
 	if token == "" {
 		return "", ErrInvalidAuthorizationHeader{}
 	}

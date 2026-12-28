@@ -1,6 +1,6 @@
 # Platform Tenancy — API
 
-> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -20,7 +20,7 @@ QUIC: 15 tenant opcodes in the `0xDB`–`0xEB` range
 (`sdk/go/wire/quicwire/protocol.go`), and five sub-operations under the
 **tenant barrier category opcode `0x9E`** (`OpTenantBarrierCategory`): the
 per-tenant barrier and the owner invitation. `0xE7` and `0xE8` are
-reserved and answer `StatusNotImplemented`.
+reserved: the QUIC guard refuses both with `StatusPermissionDenied`.
 MCP: 20 tools in two naming families — see §5. Arguments and results are in §11.
 
 The daemon has a second REST server with its own tenant routes; §7 lists them.
@@ -69,6 +69,8 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 | REST, daemon server (`pkg/api/rest/tenant_handlers.go`) | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
 | REST, web service (`pkg/webservice/v1/rest/tenant`) | `isolationClass` | the gRPC enum names | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
 | MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
+
+A stored word that is neither class is shown as no class.
 
 The class is read-only: no create or update request takes it, and no tenant is
 given one yet.
@@ -313,7 +315,9 @@ catalogs above, with the tenant binding behind them.
 
 `GET /api/v1/tenants` takes `limit` and `offset` as query parameters, both
 non-negative; a page is 100 tenants when `limit` is absent or `0`. Create,
-barrier init and the owner invitation answer `201`.
+barrier init and the owner invitation answer `201`. The daemon REST server below
+takes the same two parameters and refuses no value: a `limit` that is not above
+`0` means 100, and a negative `offset` means `0`.
 
 ### The daemon REST server checks the scope and the binding
 
@@ -378,8 +382,8 @@ status differs for four causes.
 | `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
 | `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
 | `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
-| `ErrInvalidState` | `FailedPrecondition` | `0x01` | 409 | 400 |
-| `ErrInvalidTransition` | `FailedPrecondition` | `0x01` | 409 | 409 |
+| `ErrInvalidState` | `FailedPrecondition` | `0x0C` | 409 | 400 |
+| `ErrInvalidTransition` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrQuotaExceeded` | `ResourceExhausted` | `0x08` | 429 | 403 |
 | `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` | `Internal` | `0x04` | 500 | 500 |
 | `ErrBarrierNotSupported` | `Internal` | `0x04` | 500 | 501 |
@@ -393,7 +397,9 @@ The daemon REST route for the owner invitation maps the gRPC code instead:
 `FailedPrecondition` is `412`, and `503` means the route is not wired.
 
 Same-state transitions succeed (idempotency), so "suspend an already-suspended
-tenant" succeeds.
+tenant" succeeds. A tenant in the state `created`, which every tenant is after a
+daemon restart ([engineering.md](engineering.md) §6), can be neither suspended nor
+resumed: both are `ErrInvalidTransition`.
 
 ---
 
