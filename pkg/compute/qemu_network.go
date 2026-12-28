@@ -145,8 +145,12 @@ func (o *QEMUOrchestrator) releasePorts(ctx context.Context, ports interfacePort
 }
 
 // openPorts opens a port for each interface beside the management interface
-// and returns what QEMU starts with. A failure leaves no port behind.
+// and returns what QEMU starts with. The list is checked before the first port
+// is made. A failure leaves no port behind.
 func (o *QEMUOrchestrator) openPorts(ctx context.Context, instanceID string, list []InstanceInterface) ([]qemu.NetworkInterface, interfacePorts, error) {
+	if err := checkSlots(list); err != nil {
+		return nil, nil, err
+	}
 	var nics []qemu.NetworkInterface
 	ports := make(interfacePorts)
 	for _, nic := range list {
@@ -293,8 +297,23 @@ func newInterfaces(reqs []InterfaceRequest) ([]InstanceInterface, error) {
 	return list, nil
 }
 
+// checkSlots refuses a list whose secondary interfaces do not each have a
+// usable id and a root port of their own.
+func checkSlots(list []InstanceInterface) error {
+	var nics []qemu.NetworkInterface
+	for _, nic := range list {
+		if !nic.Management {
+			nics = append(nics, nic.device(""))
+		}
+	}
+	if err := qemu.ValidateInterfaceSlots(nics); err != nil {
+		return &SentinelCauseError{Sentinel: ErrInvalidInterface, Cause: err}
+	}
+	return nil
+}
+
 // checkInterfaces refuses a list another host sent that this host would not
-// have made. QEMU's own configuration checks the ids and the root ports.
+// have made.
 func checkInterfaces(list []InstanceInterface) error {
 	if len(list) > maxInterfaces {
 		return invalidInterface(fmt.Sprintf("a machine has at most %d interfaces", maxInterfaces))
@@ -319,7 +338,7 @@ func checkInterfaces(list []InstanceInterface) error {
 			return err
 		}
 	}
-	return nil
+	return checkSlots(list)
 }
 
 // lockForInterfaces returns the locked instance and its state. An interface

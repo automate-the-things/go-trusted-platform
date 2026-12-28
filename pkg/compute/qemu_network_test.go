@@ -561,3 +561,39 @@ func TestStart_PortRefusedLeavesTheMachineStopped(t *testing.T) {
 	startMachine(t, orch, id) // the start can be repeated
 	require.NoError(t, orch.Stop(context.Background(), id))
 }
+
+// A list with an unusable id or root port is refused before the host has a
+// port for any of its interfaces.
+func TestInterfaceSlots_CheckedBeforeAnyPortIsOpen(t *testing.T) {
+	ctx := context.Background()
+	nic := func(id, rootPort, mac string) InstanceInterface {
+		return InstanceInterface{ID: id, RootPort: rootPort, MACAddress: mac, State: InterfaceAttached}
+	}
+	const macA, macB = "52:54:00:00:00:0a", "52:54:00:00:00:0b"
+	for name, second := range map[string]InstanceInterface{
+		"id used twice":        nic("a", "rp2", macB),
+		"root port used twice": nic("b", "rp1", macB),
+		"option in the id":     nic("b,x=y", "rp2", macB),
+		"unknown root port":    nic("b", "rp99", macB),
+	} {
+		t.Run(name, func(t *testing.T) {
+			list := []InstanceInterface{
+				{ID: ManagementInterfaceID, Management: true, State: InterfaceAttached},
+				nic("a", "rp1", macA),
+				second,
+			}
+			orch, host, id, _ := newStartableMachine(t, VMSpec{})
+			orch.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
+			orch.config.MigrationListenAddress = "127.0.0.1:0"
+			_, err := orch.ReceiveIncoming(ctx, MigrationSpec{InstanceID: "vm-moved", Config: &InstanceConfig{
+				Memory: 512, CPUs: 1, DiskSize: "1G", Interfaces: list,
+			}})
+			require.ErrorIs(t, err, ErrInvalidInterface)
+			require.ErrorIs(t, checkInterfaces(list), ErrInvalidInterface)
+
+			orch.instances[id].instance.Config.Interfaces = list
+			require.ErrorIs(t, orch.Start(ctx, id), ErrInvalidInterface)
+			assert.Empty(t, host.log, "no port was opened")
+		})
+	}
+}

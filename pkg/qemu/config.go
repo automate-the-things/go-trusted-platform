@@ -115,14 +115,13 @@ func nicID(interfaceID string) string    { return "nic-" + interfaceID }
 
 // validate refuses an interface QEMU would refuse or misread.
 func (n NetworkInterface) validate() error {
+	if err := n.validateSlot(); err != nil {
+		return err
+	}
 	var msg string
 	switch {
-	case !interfaceIDPattern.MatchString(n.ID):
-		msg = fmt.Sprintf("network interface id %q is not a QEMU identifier", n.ID)
 	case !tapNamePattern.MatchString(n.TapDevice):
 		msg = fmt.Sprintf("network interface %s: %q is not a TAP device name", n.ID, n.TapDevice)
-	case !isRootPort(n.RootPort):
-		msg = fmt.Sprintf("network interface %s: the machine has no root port %q", n.ID, n.RootPort)
 	case n.MACAddress != "":
 		if mac, err := net.ParseMAC(n.MACAddress); err != nil || len(mac) != 6 {
 			msg = fmt.Sprintf("network interface %s: %q is not a MAC address", n.ID, n.MACAddress)
@@ -130,6 +129,51 @@ func (n NetworkInterface) validate() error {
 	}
 	if msg != "" {
 		return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: msg}}
+	}
+	return nil
+}
+
+// validateSlot refuses an id QEMU would misread and a root port the machine
+// does not have.
+func (n NetworkInterface) validateSlot() error {
+	var msg string
+	switch {
+	case !interfaceIDPattern.MatchString(n.ID):
+		msg = fmt.Sprintf("network interface id %q is not a QEMU identifier", n.ID)
+	case !isRootPort(n.RootPort):
+		msg = fmt.Sprintf("network interface %s: the machine has no root port %q", n.ID, n.RootPort)
+	default:
+		return nil
+	}
+	return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: msg}}
+}
+
+// ValidateInterfaceSlots checks the ids and the root ports of interfaces that
+// have no TAP device yet, and refuses one used twice. A caller asks before it
+// makes the TAP devices.
+func ValidateInterfaceSlots(nics []NetworkInterface) error {
+	if len(nics) > RootPortCount {
+		return ErrNoRootPort{Ports: RootPortCount}
+	}
+	seen := make(map[string]bool, 2*len(nics))
+	for _, n := range nics {
+		if err := n.validateSlot(); err != nil {
+			return err
+		}
+		if err := markUsed(seen, "network interface id "+n.ID, "root port "+n.RootPort); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// markUsed adds the names to seen and refuses one that is there.
+func markUsed(seen map[string]bool, names ...string) error {
+	for _, name := range names {
+		if seen[name] {
+			return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: name + " is used twice"}}
+		}
+		seen[name] = true
 	}
 	return nil
 }
@@ -146,10 +190,10 @@ func isRootPort(id string) bool {
 // validateInterfaces checks every interface and refuses an id, a TAP device or
 // a root port used twice. firstTap is the TAP device of the first interface.
 func validateInterfaces(firstTap string, nics []NetworkInterface) error {
-	if len(nics) > RootPortCount {
-		return ErrNoRootPort{Ports: RootPortCount}
+	if err := ValidateInterfaceSlots(nics); err != nil {
+		return err
 	}
-	seen := make(map[string]bool, 3*len(nics))
+	seen := make(map[string]bool, 1+len(nics))
 	if firstTap != "" {
 		seen["TAP device "+firstTap] = true
 	}
@@ -157,11 +201,8 @@ func validateInterfaces(firstTap string, nics []NetworkInterface) error {
 		if err := n.validate(); err != nil {
 			return err
 		}
-		for _, name := range []string{"network interface id " + n.ID, "TAP device " + n.TapDevice, "root port " + n.RootPort} {
-			if seen[name] {
-				return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: name + " is used twice"}}
-			}
-			seen[name] = true
+		if err := markUsed(seen, "TAP device "+n.TapDevice); err != nil {
+			return err
 		}
 	}
 	return nil
