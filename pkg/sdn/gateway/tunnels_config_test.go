@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	ipsecconfig "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipsec/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 )
 
@@ -100,6 +102,15 @@ gateway:
       gateway-v6: "2001:db8:a::1"
       addresses: ["198.51.100.6/29"]
       priority: 1100
+  tunnel-ipsec:
+    vici-socket: /run/charon.vici
+    token:
+      handle: 6970736563
+      pin-file: /etc/platform/ipsec/token.pin
+    certificate-file: /etc/platform/ipsec/tunnel.pem
+    crl-files: [/etc/platform/ipsec/root.crl, /etc/platform/ipsec/tunnel.crl]
+    cert-lifetime: 96h
+    cp-outage-tolerance: 24h
   tunnels:
     - name: ipsec-relay-a
       type: gre
@@ -248,6 +259,91 @@ func TestGatewayConfig_Validate_Tunnels(t *testing.T) {
 		var invalid *tunnel.ErrInvalidTunnelConfig
 		require.True(t, errors.As(cfg.Validate(), &invalid))
 		assert.Contains(t, invalid.Reason, "key-ref")
+	})
+}
+
+func TestGatewayConfig_Validate_TunnelIPsec(t *testing.T) {
+	const local = "198.51.100.6"
+	valid := func() *GatewayConfig {
+		cfg := baseGatewayConfig("tunnel-ipsec")
+		cfg.TunnelIPsec = &ipsecconfig.TunnelsConfig{
+			Token:           ipsecconfig.TokenConfig{Handle: "6970736563"},
+			CertificateFile: "/etc/platform/ipsec/tunnel.pem",
+			CRLFiles:        []string{"/etc/platform/ipsec/root.crl"},
+		}
+		cfg.Tunnels = []TunnelConfig{{
+			Name: "ipsec-a", Type: "gre", Transport: tunnel.TransportIPsec,
+			Local: local, Remote: "203.0.113.100", TunnelIP: "192.0.2.2/31",
+			IPsec: &tunnel.IPsecConfig{KeyRef: "kms://tunnel/relay-a/out", SPIOut: 256, SPIIn: 257},
+		}}
+		return cfg
+	}
+	overlayAt := func(cfg *GatewayConfig, address string) {
+		cfg.Overlay = validOverlayServiceConfig()
+		cfg.Overlay.LocalVTEP = netip.MustParseAddr(address)
+		withOverlayIPsec(cfg.Overlay)
+		cfg.Overlay.IPsec.CRLFiles = []string{"/etc/platform/ipsec/root.crl"}
+	}
+	asGRE := func(cfg *GatewayConfig) {
+		cfg.Tunnels[0].Transport = tunnel.TransportGRE
+		cfg.Tunnels[0].IPsec = nil
+	}
+
+	for name, edit := range map[string]func(*GatewayConfig){
+		"an ipsec tunnel with the section":             func(*GatewayConfig) {},
+		"a gre tunnel needs no section":                func(c *GatewayConfig) { asGRE(c); c.TunnelIPsec = nil },
+		"an overlay with IPsec on another address":     func(c *GatewayConfig) { overlayAt(c, "192.0.2.20") },
+		"a gre tunnel on the overlay's address":        func(c *GatewayConfig) { asGRE(c); overlayAt(c, local) },
+		"an overlay without IPsec on the same address": func(c *GatewayConfig) { overlayAt(c, local); c.Overlay.IPsec.Enabled = false },
+		"a disabled overlay on the same address":       func(c *GatewayConfig) { overlayAt(c, local); c.Overlay.Enabled = false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := valid()
+			edit(cfg)
+			require.NoError(t, cfg.Validate())
+		})
+	}
+
+	t.Run("an ipsec tunnel without the section is refused", func(t *testing.T) {
+		cfg := valid()
+		cfg.TunnelIPsec = nil
+		var required *ErrTunnelIPsecRequired
+		require.ErrorAs(t, cfg.Validate(), &required)
+		assert.Equal(t, "ipsec-a", required.Tunnel)
+	})
+
+	t.Run("an invalid section is refused, used or not", func(t *testing.T) {
+		cfg := valid()
+		asGRE(cfg)
+		cfg.TunnelIPsec.CRLFiles = nil
+		var invalid *ipsecconfig.ConfigError
+		require.ErrorAs(t, cfg.Validate(), &invalid)
+		assert.Equal(t, "gateway.tunnel-ipsec", invalid.Section)
+		assert.Equal(t, "crl-files", invalid.Field)
+	})
+
+	for _, address := range []string{local, "::ffff:" + local} {
+		t.Run("the overlay's address is refused as local "+address, func(t *testing.T) {
+			cfg := valid()
+			overlayAt(cfg, local)
+			cfg.Tunnels[0].Local = address
+			var conflict *ErrTunnelIPsecLocalConflict
+			require.ErrorAs(t, cfg.Validate(), &conflict)
+			assert.Equal(t, "ipsec-a", conflict.Tunnel)
+			assert.Equal(t, netip.MustParseAddr(local), conflict.Local)
+		})
+	}
+
+	t.Run("every key decodes", func(t *testing.T) {
+		cfg := decodeGatewayDoc(t, tunnelsDoc)
+		assert.Equal(t, &ipsecconfig.TunnelsConfig{
+			VICISocket:        "/run/charon.vici",
+			Token:             ipsecconfig.TokenConfig{Handle: "6970736563", PINFile: "/etc/platform/ipsec/token.pin"},
+			CertificateFile:   "/etc/platform/ipsec/tunnel.pem",
+			CRLFiles:          []string{"/etc/platform/ipsec/root.crl", "/etc/platform/ipsec/tunnel.crl"},
+			CertLifetime:      96 * time.Hour,
+			CPOutageTolerance: 24 * time.Hour,
+		}, cfg.TunnelIPsec)
 	})
 }
 

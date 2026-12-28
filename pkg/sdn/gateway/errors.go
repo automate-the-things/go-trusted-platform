@@ -15,6 +15,7 @@ package gateway
 
 import (
 	"fmt"
+	"net/netip"
 	"time"
 )
 
@@ -532,6 +533,27 @@ func (e *ErrFHRPConfigInvalid) Unwrap() error {
 // ErrOverlayIPsecConfigInvalid wraps an overlay ipsec section error.
 type ErrOverlayIPsecConfigInvalid struct {
 	Cause error
+}
+
+// ErrTunnelIPsecRequired reports an ipsec tunnel in a gateway section that
+// has no tunnel-ipsec section.
+type ErrTunnelIPsecRequired struct {
+	Tunnel string
+}
+
+func (e *ErrTunnelIPsecRequired) Error() string {
+	return fmt.Sprintf("tunnel %q uses transport ipsec, which needs the gateway.tunnel-ipsec section", e.Tunnel)
+}
+
+// ErrTunnelIPsecLocalConflict reports an ipsec tunnel whose local address is
+// the one the overlay's IPsec negotiates from.
+type ErrTunnelIPsecLocalConflict struct {
+	Tunnel string
+	Local  netip.Addr
+}
+
+func (e *ErrTunnelIPsecLocalConflict) Error() string {
+	return fmt.Sprintf("tunnel %q uses transport ipsec from %s, the local-address of gateway.overlay.ipsec", e.Tunnel, e.Local)
 }
 
 func (e *ErrOverlayIPsecConfigInvalid) Error() string {
