@@ -270,8 +270,10 @@ func WithConfigurationService(service *ConfigurationService) HandlerOption {
 // the calling device. The device identity comes from the verified client
 // certificate, which must be the IDevID recorded at enrollment. The
 // configuration carries the device's secrets, so neither the answer nor a
-// failure to write it is logged with its content.
+// failure to write it is logged with its content. Every device asks at the same
+// URL, so no answer may be cached, a refusal or an absence included.
 func (h *Handler) GetConfiguration(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if h.configuration == nil {
 		h.responseWriter.Error500(w, r, ErrConfigurationNotConfigured{})
 		return
@@ -300,7 +302,6 @@ func (h *Handler) GetConfiguration(w http.ResponseWriter, r *http.Request) {
 	}
 	h.logger.Info("device configuration served", "serial", resp.SerialNumber)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		h.logger.Error(err, "failed to write the device configuration response")
 	}

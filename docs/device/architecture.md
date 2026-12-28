@@ -141,6 +141,11 @@ device's": `ProfileService.FindProfileForDevice`. It takes the profile whose EK
 serial is that of the EK certificate on the device record, else a profile whose
 match rules fit the device's serial and model, else `ErrNoProfileForDevice`.
 
+Its answer may be another device's profile, since a match rule fits many
+devices, so it never releases a configuration. `GET /api/v1/device/configuration`
+uses `ProfileService.FindBoundProfile`, which takes only a profile whose EK
+certificate has the public key of the one on the device record.
+
 **The boot fetch is unauthenticated by design, and its listener is its trust
 boundary.** Its caller is a machine still booting, with no credential
 yet. So the route is mounted only on a webservice whose `surface` is

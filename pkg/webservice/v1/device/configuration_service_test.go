@@ -37,6 +37,24 @@ import (
 // configurationMarker stands for a value only the device may see.
 const configurationMarker = "only-for-node-1"
 
+// ResolveIDevID finds the record that holds leaf, whatever name it carries.
+func (f *fakeBootDevices) ResolveIDevID(_ context.Context, identity string, leaf *x509.Certificate) (*entities.Device, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.dev != nil {
+		if chain, err := provisioning.ParseCertificateChain([]byte(f.dev.IDevIDCert)); err == nil && chain[0].Equal(leaf) {
+			copied := *f.dev
+			return &copied, nil
+		}
+	}
+	return nil, &platformdevice.IdentityNotFoundError{Identity: identity, Cause: &MessageError{Msg: "no record"}}
+}
+
+func (f *fakeBootProfiles) FindBoundProfile(context.Context, *entities.Device) (*entities.DeviceProfile, error) {
+	return f.profile, f.err
+}
+
 // configurationFixture is an enrolled device whose profile holds a platform
 // configuration, and the log its handler writes.
 type configurationFixture struct {
@@ -72,6 +90,7 @@ func (f *configurationFixture) get(leaf *x509.Certificate) *httptest.ResponseRec
 func (f *configurationFixture) requireRefused(t *testing.T, rec *httptest.ResponseRecorder, reason string) {
 	t.Helper()
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Contains(t, rec.Body.String(), ErrConfigurationRefused{}.Error())
 	assert.NotContains(t, rec.Body.String(), configurationMarker)
 	assert.NotContains(t, rec.Body.String(), reason)
@@ -113,7 +132,7 @@ func TestConfiguration_CertificateNotRecordedRefused(t *testing.T) {
 	t.Run("same name and CA, another certificate", func(t *testing.T) {
 		f := newConfigurationFixture(t)
 		other, _, _ := f.pki.issue(t, "node-1.example", x509.ExtKeyUsageClientAuth)
-		f.requireRefused(t, f.get(other), "not the recorded IDevID")
+		f.requireRefused(t, f.get(other), "no device records the presented certificate")
 	})
 	t.Run("recorded certificate of another CA", func(t *testing.T) {
 		f := newConfigurationFixture(t)
@@ -124,12 +143,12 @@ func TestConfiguration_CertificateNotRecordedRefused(t *testing.T) {
 	t.Run("no certificate recorded", func(t *testing.T) {
 		f := newConfigurationFixture(t)
 		f.devices.dev.IDevIDCert = ""
-		f.requireRefused(t, f.get(f.pki.leaf), "no IDevID was recorded")
+		f.requireRefused(t, f.get(f.pki.leaf), "no device records the presented certificate")
 	})
 	t.Run("unknown device", func(t *testing.T) {
 		f := newConfigurationFixture(t)
 		f.devices.err = &platformdevice.IdentityNotFoundError{Identity: "node-1.example", Cause: &MessageError{Msg: "no record"}}
-		f.requireRefused(t, f.get(f.pki.leaf), "no device is enrolled")
+		f.requireRefused(t, f.get(f.pki.leaf), "no device records the presented certificate")
 	})
 }
 
@@ -149,6 +168,7 @@ func TestConfiguration_DeviceWithoutProfile(t *testing.T) {
 		f.profiles.err = platformdevice.ErrNoProfileForDevice{}
 		rec := f.get(f.pki.leaf)
 		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "an absence is this device's and may end")
 		assert.Contains(t, rec.Body.String(), ErrConfigurationUnbound{Serial: "SN-42"}.Error())
 	})
 	t.Run("a profile with no configuration", func(t *testing.T) {
@@ -168,7 +188,9 @@ func TestConfiguration_ServerFaultIsNotARefusal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newConfigurationFixture(t)
 			breakIt(f)
-			assert.Equal(t, http.StatusInternalServerError, f.get(f.pki.leaf).Code)
+			rec := f.get(f.pki.leaf)
+			assert.Equal(t, http.StatusInternalServerError, rec.Code)
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 		})
 	}
 	t.Run("not configured", func(t *testing.T) {

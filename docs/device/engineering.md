@@ -69,9 +69,10 @@ option is `ClearTLSServerName`.
 `DeviceTemplateService` adds `FindByName(ctx, tenantID, name)`, `ToProfile`,
 `ToProfileWithConfigOverrides`.
 
-**`FindConfigForDevice`, `AssignToDevice`, `PinFirstUseEK` and `DAO` are on the
-concrete `*ProfileService` only** — they are not members of the `DeviceProfileService`
-interface. `FindConfigForDevice` has its own one-method interface,
+**`FindConfigForDevice`, `FindBoundProfile`, `AssignToDevice`, `PinFirstUseEK`
+and `DAO` are on the concrete `*ProfileService` only** — they are not members of the `DeviceProfileService`
+interface, as `ResolveIDevID`, which finds a device by its recorded IDevID
+certificate, is on `*Service` only. `FindConfigForDevice` has its own one-method interface,
 `ConfigForDeviceFinder`: the REST handler and the daemon's `DeviceGRPCService`
 assert the profile service they were given against it, so gRPC, Unix and the
 embedded transport resolve configs through the same method REST does.
@@ -322,11 +323,11 @@ The service errors are listed here; the attestation-certificate
 |---|---|---|
 | `ErrInvalidDeviceID` | `*MessageError` value | Device id or `device.ID` is zero; `Update` or `Delete` given a nil device |
 | `ErrNilDevice` | `*MessageError` value | `Create` or `Save` given a nil device |
-| `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity |
+| `ErrIdentityRequired` | `*MessageError` value | `ResolveIdentity` / `RecordHeartbeat` with an empty identity, `ResolveIDevID` with no certificate |
 | `ErrDeviceSerialRequired{}` | struct | `DecodeCreateRequest` (REST) or gRPC `CreateDevice` with no serial; not from `Service.Create` |
 | `ErrDeviceSerialExists{…}` | struct | Create or `Update` with a serial another device holds |
-| `ErrDeviceRequired{}` | struct | `FindProfileForDevice` given a nil device |
-| `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule |
+| `ErrDeviceRequired{}` | struct | `FindProfileForDevice` or `FindBoundProfile` given a nil device |
+| `ErrNoProfileForDevice{DeviceID, Serial, EKSerial}` | struct | `FindProfileForDevice`: no EK-bound profile and no matching rule; `FindBoundProfile`: no profile holds the device's EK key |
 | `ErrDeviceHasNoEKCert{…}` | struct | `BindingFromDevice` on a device record with no EK certificate and no serial or MAC supplied |
 | `ErrInvalidProfileID{}` | struct | Profile id is zero, or `Update` given a nil profile |
 | `ErrTLSServerNameClearConflict{}` | struct | Profile `Update` given both a TLS server name and `ClearTLSServerName` |

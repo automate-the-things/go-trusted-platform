@@ -217,6 +217,19 @@ func (f enrolledFleet) ResolveIdentity(_ context.Context, identity string) (*ent
 	return nil, &devicepkg.IdentityNotFoundError{Identity: identity}
 }
 
+func (f enrolledFleet) ResolveIDevID(ctx context.Context, identity string, leaf *x509.Certificate) (*entities.Device, error) {
+	for i, cert := range f.idevids {
+		if cert.Equal(leaf) {
+			return f.ResolveIdentity(ctx, f.idevids[i].Subject.CommonName)
+		}
+	}
+	return nil, &devicepkg.IdentityNotFoundError{Identity: identity}
+}
+
+func (f enrolledFleet) FindBoundProfile(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
+	return f.FindProfileForDevice(ctx, dev)
+}
+
 func (f enrolledFleet) FindProfileForDevice(_ context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
 	profile := &entities.DeviceProfile{ID: dev.ID}
 	if n := dev.ID - f.firstID; n < uint64(len(f.configs)) {
@@ -416,6 +429,7 @@ func TestDeviceRouter_ConfigurationNeedsTheRecordedIDevID(t *testing.T) {
 		answer, err := io.ReadAll(res.Body)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusUnauthorized, res.StatusCode)
+		assert.Equal(t, "no-store", res.Header.Get("Cache-Control"))
 		assert.NotContains(t, string(answer), "diskless_nbd")
 		assert.NotContains(t, string(answer), "node-7", "the refusal names no device")
 	})

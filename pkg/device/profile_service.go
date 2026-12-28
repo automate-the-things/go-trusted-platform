@@ -15,6 +15,7 @@ package device
 
 import (
 	"context"
+	"crypto"
 	"errors"
 	"slices"
 	"strconv"
@@ -476,6 +477,54 @@ func (s *ProfileService) FindProfileForDevice(ctx context.Context, dev *entities
 		return nil, &WrappedError{Msg: "failed to match a profile to the device", Err: err}
 	}
 	return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: ekSerial}
+}
+
+// FindBoundProfile returns the profile bound to dev: the one whose EK
+// certificate holds the public key of the EK certificate recorded for dev.
+// AssignToDeviceWithEK, the bootstrap seeder and PinFirstUseEK all record that
+// certificate. Match rules bind nothing, and neither does an EK serial alone,
+// which is unique only within one EK issuer, so the caller may release the
+// profile's configuration to dev. The profile assigned last wins when several
+// hold the key. ErrNoProfileForDevice means none does.
+func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
+	if dev == nil {
+		return nil, ErrDeviceRequired{}
+	}
+	if dev.EKCert == "" {
+		return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial}
+	}
+	recorded, err := entities.ParseEKCertPEM(dev.EKCert)
+	if err != nil {
+		return nil, &WrappedError{Msg: "the device's recorded EK certificate is unusable", Err: err}
+	}
+	ek, ok := recorded.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok {
+		return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: recorded.SerialNumber.String()}
+	}
+
+	var bound *entities.DeviceProfile
+	err = s.profileDAO.ForEachPage(ctx, resolverPageQuery(), func(page datastore.PageResult[*entities.DeviceProfile]) error {
+		for _, profile := range page.Entities {
+			if profile == nil || profile.EKCert == "" {
+				continue
+			}
+			cert, certErr := entities.ParseEKCertPEM(profile.EKCert)
+			if certErr != nil || !ek.Equal(cert.PublicKey) {
+				continue
+			}
+			if bound == nil || profile.AssignedAt.After(bound.AssignedAt) {
+				bound = profile
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, &WrappedError{Msg: "failed to look up the profile bound to the device", Err: err}
+	}
+	if bound == nil {
+		return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: recorded.SerialNumber.String()}
+	}
+	return bound, nil
 }
 
 // isNotFoundByIndex reports whether a DAO lookup error means "no such

@@ -258,6 +258,11 @@ func (r *DeviceRouter) profile(router *mux.Router) {
 // GET /api/v1/device/configuration - the calling device's platform configuration (mTLS with its recorded IDevID)
 func (r *DeviceRouter) configuration(router *mux.Router) {
 	router.Handle("/device/configuration", negroni.New(
+		// Before Verify, whose refusals do not reach the handler.
+		negroni.HandlerFunc(func(w http.ResponseWriter, req *http.Request, next http.HandlerFunc) {
+			w.Header().Set("Cache-Control", "no-store")
+			next(w, req)
+		}),
 		negroni.HandlerFunc(r.mtlsMiddleware.Verify),
 		negroni.Wrap(http.HandlerFunc(r.deviceHandler.GetConfiguration)),
 	)).Methods("GET")
