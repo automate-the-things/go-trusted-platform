@@ -78,8 +78,9 @@ only when the manifest has a `boot_model: diskless-nbd` entry; without the tag
 **Media sets.** Every installer pxeboot serves is a media set from a netboot
 media build (`platformctl diskimage netboot`, `make netboot-media`); nothing is
 baked into the image. Each directory under `--media-dir` with a
-`media-set.yaml` is one: its name, architecture (`x86_64` or `arm64`), kernel,
-initrd (the release's initramfs rewritten as the installer's, which runs the
+`media-set.yaml` is one: its name, architecture (`x86_64` or `arm64`), kernel
+(and, in a set built with Secure Boot that can serve a diskless node,
+`installer_kernel`, which every node that is not diskless boots), initrd (the release's initramfs rewritten as the installer's, which runs the
 autoinstall), modloop and flavour kernel arguments, whether it is its
 architecture's default (one set at most for each architecture), and whether it
 also serves the diskless root (`diskless`). Every set carries a
