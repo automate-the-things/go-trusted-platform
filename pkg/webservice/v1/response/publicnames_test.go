@@ -25,8 +25,10 @@ import (
 // new reason cannot be left out.
 func TestPublicNames_MatchTheFile(t *testing.T) {
 	constants := map[string]string{
-		"response.ReasonServiceNotConfigured": ReasonServiceNotConfigured,
-		"response.ErrorInfoDomain":            ErrorInfoDomain,
+		"response.ReasonServiceNotConfigured":  ReasonServiceNotConfigured,
+		"response.ReasonBGPSpeakerStopped":     ReasonBGPSpeakerStopped,
+		"response.ReasonBGPRoutingUnreachable": ReasonBGPRoutingUnreachable,
+		"response.ErrorInfoDomain":             ErrorInfoDomain,
 	}
 	literals, err := publicnames.Literals("google.golang.org/genproto/googleapis/rpc/errdetails", "ErrorInfo")
 	if err != nil {
