@@ -27,7 +27,7 @@ import (
 var ErrSNPGuestUnsupported = errors.New("operation not supported for an SEV-SNP guest")
 
 // SNPConfig asks for a VM to be launched as an AMD SEV-SNP guest. The
-// firmware is the orchestrator's ovmf_snp. Untried on an SNP host: a
+// firmware is the orchestrator's ovmfsnp. Untried on an SNP host: a
 // launched SNP guest proves nothing until its report is appraised.
 type SNPConfig struct {
 	// Policy is the SNP guest policy. Bit 17 must be set and the debug
@@ -66,7 +66,7 @@ func (o *QEMUOrchestrator) snpHostProbe() func() (qemu.SNPHost, error) {
 }
 
 // checkSNPSpec refuses an SNP spec the orchestrator cannot honour, before
-// anything is provisioned: a non-x86_64 guest, KVM off, no ovmf_snp, a
+// anything is provisioned: a non-x86_64 guest, KVM off, no ovmfsnp, a
 // vTPM (the host swtpm is outside the guest's trust boundary), Secure
 // Boot (it needs SMM), GPUs, or a debug or malformed policy. A host
 // without SNP is refused with qemu.ErrSNPUnavailable as the cause.
@@ -78,9 +78,9 @@ func (o *QEMUOrchestrator) checkSNPSpec(spec VMSpec) error {
 	case arch != qemu.ArchX86_64:
 		return invalidVMSpec("an SEV-SNP guest is x86_64, and this orchestrator runs " + string(arch))
 	case !o.config.EnableKVM:
-		return invalidVMSpec("an SEV-SNP guest needs KVM, and enable_kvm is off")
+		return invalidVMSpec("an SEV-SNP guest needs KVM, and enablekvm is off")
 	case o.config.OVMFSNP == "":
-		return invalidVMSpec("an SEV-SNP guest needs SNP firmware, and ovmf_snp is not configured")
+		return invalidVMSpec("an SEV-SNP guest needs SNP firmware, and ovmfsnp is not configured")
 	case !spec.DisableTPM:
 		return invalidVMSpec("an SEV-SNP guest takes no host vTPM: set disable_tpm")
 	case spec.SecureBoot:
