@@ -163,9 +163,24 @@ func TestRenderKubeletConfig_NoKubeletCertificateBootstrap(t *testing.T) {
 		{"ServingKeyFile", func(p *KubeletParams) { p.ServingKeyFile = "" }},
 		{"ClusterCAFile", func(p *KubeletParams) { p.ClusterCAFile = "" }},
 		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster..example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster_1.example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = ".cluster.example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = "cluster-.example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = strings.Repeat("c", 64) + ".example" }},
+		{"ClusterDomain", func(p *KubeletParams) { p.ClusterDomain = strings.Repeat("c.", 126) + "cc" }},
 		{"ClusterDNS", func(p *KubeletParams) { p.ClusterDNS = nil }},
 		{"ClusterDNS", func(p *KubeletParams) { p.ClusterDNS = []string{"10.96.0.10", ""} }},
 	}, func(p KubeletParams) error { _, err := RenderKubeletConfig(p); return err })
+
+	for _, domain := range []string{"local", strings.Repeat("c", 63) + ".example", strings.Repeat("c.", 126) + "c"} {
+		p := testParams()
+		p.ClusterDomain = domain
+		if _, err := RenderKubeletConfig(p); err != nil {
+			t.Errorf("cluster domain %q: %v", domain, err)
+		}
+	}
 }
 
 func TestKubeletArgs_NoBootstrapKubeconfig(t *testing.T) {
@@ -191,7 +206,24 @@ func TestKubeletArgs_NoBootstrapKubeconfig(t *testing.T) {
 		{"NodeName", func(p *KubeletParams) { p.NodeName = "" }},
 		{"NodeName", func(p *KubeletParams) { p.NodeName = "Node-1" }},
 		{"NodeName", func(p *KubeletParams) { p.NodeName = "node-1 " }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "node_1" }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "node 1" }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "node-1\n" }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "-node" }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "node-" }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "node..example" }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = "node.example." }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = strings.Repeat("n", 64) }},
+		{"NodeName", func(p *KubeletParams) { p.NodeName = strings.Repeat("n", 32) + "." + strings.Repeat("n", 31) }},
 	}, func(p KubeletParams) error { _, err := KubeletArgs(p); return err })
+
+	for _, name := range []string{"1", "node-1.cluster.example", strings.Repeat("n", 63)} {
+		p := testParams()
+		p.NodeName = name
+		if _, err := KubeletArgs(p); err != nil {
+			t.Errorf("node name %q: %v", name, err)
+		}
+	}
 }
 
 // The kubeconfig authenticates with the client certificate files and nothing
@@ -230,9 +262,21 @@ func TestRenderKubeconfig_ClientCertificateFiles(t *testing.T) {
 		{"APIServer", func(p *KubeletParams) { p.APIServer = "http://api.cluster.example" }},
 		{"APIServer", func(p *KubeletParams) { p.APIServer = "https://" }},
 		{"APIServer", func(p *KubeletParams) { p.APIServer = "https://user:secret@api.cluster.example" }},
+		{"APIServer", func(p *KubeletParams) { p.APIServer = "https://api.cluster.example:0" }},
+		{"APIServer", func(p *KubeletParams) { p.APIServer = "https://api.cluster.example:65536" }},
+		{"APIServer", func(p *KubeletParams) { p.APIServer = "https://[fd00::1]:99999999999999999999" }},
+		{"APIServer", func(p *KubeletParams) { p.APIServer = "https://api.cluster.example:https" }},
 		{"ClusterCAFile", func(p *KubeletParams) { p.ClusterCAFile = "" }},
 		{"ClientCertFile", func(p *KubeletParams) { p.ClientCertFile = "" }},
 		{"ClientKeyFile", func(p *KubeletParams) { p.ClientKeyFile = "" }},
 		{"ClientKeyFile", func(p *KubeletParams) { p.ClientKeyFile = "/run/kube/../client.key" }},
 	}, func(p KubeletParams) error { _, err := RenderKubeconfig(p); return err })
+
+	for _, server := range []string{"https://api.cluster.example", "https://api.cluster.example:1", "https://[fd00::1]:65535"} {
+		p := testParams()
+		p.APIServer = server
+		if _, err := RenderKubeconfig(p); err != nil {
+			t.Errorf("API server %q: %v", server, err)
+		}
+	}
 }
