@@ -103,11 +103,13 @@ func (n *OVSNetwork) Setup(ctx context.Context) error {
 		return &SentinelCauseError{Sentinel: ErrTAPCreationFailed, Cause: &MessageError{Msg: fmt.Sprintf("%v", err)}}
 	}
 
-	// Bring up the TAP device
-	if err := n.nlManager.SetTAPUp(n.tapName); err != nil {
-		// Cleanup TAP on failure
-		_ = n.nlManager.DeleteTAP(n.tapName)
-		return &SentinelCauseError{Sentinel: ErrTAPCreationFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to bring up TAP: %v", err)}}
+	// Bring up the TAP device. A new one is down.
+	if !n.config.OVS.HoldDown {
+		if err := n.nlManager.SetTAPUp(n.tapName); err != nil {
+			// Cleanup TAP on failure
+			_ = n.nlManager.DeleteTAP(n.tapName)
+			return &SentinelCauseError{Sentinel: ErrTAPCreationFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to bring up TAP: %v", err)}}
+		}
 	}
 
 	// Add TAP device as OVS port
@@ -146,6 +148,10 @@ func (n *OVSNetwork) Setup(ctx context.Context) error {
 			// Non-fatal - log warning and continue
 			n.logger.Warnf("failed to set OVS port external IDs for %s: %v", n.tapName, err)
 		}
+	}
+
+	if n.config.OVS.HoldDown {
+		return nil
 	}
 
 	// Set port to UP state

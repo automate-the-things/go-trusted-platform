@@ -94,6 +94,11 @@ type NetworkInterface struct {
 
 	// RootPort is the root port the device is on (see FreeRootPort).
 	RootPort string `yaml:"root_port" json:"root_port" mapstructure:"root_port"`
+
+	// HoldDown leaves TapDevice down when the machine starts. Whoever admits
+	// the interface to its network raises the device; until then it carries
+	// no frame.
+	HoldDown bool `yaml:"hold_down" json:"hold_down" mapstructure:"hold_down"`
 }
 
 // QEMU's option parser would split a ',' or '=' in a name into further
@@ -162,14 +167,17 @@ func validateInterfaces(firstTap string, nics []NetworkInterface) error {
 	return nil
 }
 
-// tapDevices returns the TAP devices the machine opens when it starts.
-func (c *Config) tapDevices() []string {
+// startupTAPs returns the TAP devices Start raises: every one the machine
+// opens, except those held down.
+func (c *Config) startupTAPs() []string {
 	var taps []string
 	if c.TapDevice != "" {
 		taps = append(taps, c.TapDevice)
 	}
 	for _, n := range c.Interfaces {
-		taps = append(taps, n.TapDevice)
+		if !n.HoldDown {
+			taps = append(taps, n.TapDevice)
+		}
 	}
 	return taps
 }
@@ -341,6 +349,10 @@ type Config struct {
 	// root port, so it can be removed while the machine runs.
 	Interfaces []NetworkInterface `yaml:"interfaces" json:"interfaces" mapstructure:"interfaces"`
 
+	// RaiseLink brings up a host link by its name. Start calls it for the
+	// TAP devices that are not held down. Nil means the ip command.
+	RaiseLink func(link string) error `yaml:"-" json:"-" mapstructure:"-"`
+
 	// PortForwards specifies port forwarding rules for user-mode networking.
 	// Each entry maps a host port to a guest port.
 	// Format: []PortForward{{HostPort: 8443, GuestPort: 8443, Protocol: "tcp"}}
@@ -486,6 +498,10 @@ type OVSConfig struct {
 	// ExternalIDs are key-value pairs attached to the OVS port.
 	// Useful for identifying VM ports and policy association.
 	ExternalIDs map[string]string `yaml:"external_ids" json:"external_ids" mapstructure:"external_ids"`
+
+	// HoldDown puts the port on the bridge with its TAP device down, so it
+	// carries no frame until the device is raised.
+	HoldDown bool `yaml:"hold_down" json:"hold_down" mapstructure:"hold_down"`
 }
 
 // OVSQoSConfig holds QoS configuration for OVS ports

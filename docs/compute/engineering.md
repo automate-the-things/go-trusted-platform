@@ -271,8 +271,20 @@ different concepts, one key name.
 12. **A hot-plugged interface has no link until it is given one.**
    `Monitor.AddInterface` (`pkg/qemu/monitor_netdev.go`) adds the back end and
    the device with the link down; `SetLink` raises it. If QEMU refuses the
-   device, the back end is removed again. The orchestrator does not call these
-   operations: a VM is created with one interface.
+   device, the back end is removed again.
+   - **A secondary interface has no open port before its verdict.** The
+     orchestrator sets `HoldDown` on every interface but the management one,
+     in `qemu.NetworkInterface` and in the `qemu.OVSConfig` of its port. The
+     order is: create the TAP device, leave it down, put it on the bridge,
+     start QEMU or hot-plug the device. `VM.Start` raises the TAP of the
+     management interface and of no held one; a migration receiver raises
+     none. A restart opens new ports by the same steps. Only the step that has
+     the verdict raises the TAP; until it exists, a secondary interface
+     carries no frame. After a start the orchestrator takes each held TAP down
+     once more and fails the start if it cannot, then takes the links down.
+   - **`qemu.Config.RaiseLink` is the one place that raises a link** for
+     `VM.Start`. Tests replace it, so none of them changes a link of the host
+     they run on.
    - **Removal waits for the guest.** `Monitor.RemoveInterface` asks for the
      device back and removes the back end only when QEMU reports the device
      gone. If the caller's context ends first it returns
