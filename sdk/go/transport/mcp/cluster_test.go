@@ -38,30 +38,28 @@ func TestClusterTools_CoverEveryMethod(t *testing.T) {
 
 // A request travels under its proto field names, a repeated field as a list.
 func TestClusterTools_BuildTheRequestArguments(t *testing.T) {
-	build := mcpArgBuilders[platformv1.ClusterService_Join_FullMethodName]
+	build := mcpArgBuilders[platformv1.ClusterService_ListNodes_FullMethodName]
 
-	args, err := build(&platformv1.JoinClusterRequest{
-		NodeName:      "node-2",
-		BindPort:      7001,
-		SeedAddresses: []string{"192.0.2.1:7001"},
+	args, err := build(&platformv1.ListClusterNodesRequest{
+		Roles:      []platformv1.NodeRole{platformv1.NodeRole_NODE_ROLE_LEADER},
+		Pagination: &platformv1.PaginationRequest{PageSize: 10, SortBy: "id"},
 	})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]interface{}{
-		"node_name":      "node-2",
-		"bind_port":      float64(7001),
-		"seed_addresses": []interface{}{"192.0.2.1:7001"},
+		"roles":      []interface{}{"NODE_ROLE_LEADER"},
+		"pagination": map[string]interface{}{"page_size": float64(10), "sort_by": "id"},
 	}, args)
 }
 
 func TestClusterTools_RefuseAnArgumentOfAnotherType(t *testing.T) {
-	build := mcpArgBuilders[platformv1.ClusterService_Join_FullMethodName]
+	build := mcpArgBuilders[platformv1.ClusterService_ListNodes_FullMethodName]
 
 	_, err := build("192.0.2.1:7001")
 
 	var unexpected ErrUnexpectedArgsType
 	require.True(t, errors.As(err, &unexpected), "error = %v", err)
-	assert.Equal(t, platformv1.ClusterService_Join_FullMethodName, unexpected.Method)
+	assert.Equal(t, platformv1.ClusterService_ListNodes_FullMethodName, unexpected.Method)
 }
 
 // A tool result decodes into the gRPC response, enums by name.

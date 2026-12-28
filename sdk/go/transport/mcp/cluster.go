@@ -25,9 +25,6 @@ import (
 // clusterToolMap maps each ClusterService gRPC method to the platformd MCP
 // tool that serves it.
 var clusterToolMap = map[string]string{
-	platformv1.ClusterService_Bootstrap_FullMethodName: "platform_cluster_bootstrap",
-	platformv1.ClusterService_Join_FullMethodName:      "platform_cluster_join",
-	platformv1.ClusterService_Leave_FullMethodName:     "platform_cluster_leave",
 	platformv1.ClusterService_GetStatus_FullMethodName: "platform_cluster_status",
 	platformv1.ClusterService_ListNodes_FullMethodName: "platform_cluster_list_nodes",
 }

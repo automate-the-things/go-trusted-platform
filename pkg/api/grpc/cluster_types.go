@@ -15,18 +15,9 @@ package grpc
 
 import "context"
 
-// ClusterService defines the interface for cluster management operations.
+// ClusterService reads the state and the membership of the cluster.
 // This interface is implemented by cluster service providers and used by the gRPC service.
 type ClusterService interface {
-	// Bootstrap initializes a new cluster with this node as the initial leader.
-	Bootstrap(ctx context.Context, req *ClusterBootstrapRequest) (*ClusterBootstrapResponse, error)
-
-	// Join adds this node to an existing cluster.
-	Join(ctx context.Context, req *ClusterJoinRequest) (*ClusterJoinResponse, error)
-
-	// Leave gracefully removes this node from the cluster.
-	Leave(ctx context.Context, req *ClusterLeaveRequest) (*ClusterLeaveResponse, error)
-
 	// GetStatus returns the current cluster status including leader and health.
 	GetStatus(ctx context.Context, req *ClusterGetStatusRequest) (*ClusterGetStatusResponse, error)
 
@@ -120,67 +111,6 @@ type ClusterInfoData struct {
 }
 
 // =============================================================================
-// Bootstrap Request/Response Types
-// =============================================================================
-
-// ClusterBootstrapRequest represents a cluster bootstrap request.
-type ClusterBootstrapRequest struct {
-	ClusterName      string
-	NodeName         string
-	BindAddress      string
-	BindPort         uint32
-	AdvertiseAddress string
-	AdvertisePort    uint32
-	Labels           map[string]string
-	Metadata         map[string]string
-}
-
-// ClusterBootstrapResponse represents a cluster bootstrap response.
-type ClusterBootstrapResponse struct {
-	Cluster *ClusterInfoData
-	Node    *ClusterNodeInfo
-}
-
-// =============================================================================
-// Join Request/Response Types
-// =============================================================================
-
-// ClusterJoinRequest represents a cluster join request.
-type ClusterJoinRequest struct {
-	NodeName         string
-	BindAddress      string
-	BindPort         uint32
-	AdvertiseAddress string
-	AdvertisePort    uint32
-	SeedAddresses    []string
-	Labels           map[string]string
-	Metadata         map[string]string
-}
-
-// ClusterJoinResponse represents a cluster join response.
-type ClusterJoinResponse struct {
-	Cluster *ClusterInfoData
-	Node    *ClusterNodeInfo
-}
-
-// =============================================================================
-// Leave Request/Response Types
-// =============================================================================
-
-// ClusterLeaveRequest represents a cluster leave request.
-type ClusterLeaveRequest struct {
-	NodeID         string
-	Force          bool
-	TimeoutSeconds uint32
-}
-
-// ClusterLeaveResponse represents a cluster leave response.
-type ClusterLeaveResponse struct {
-	Success bool
-	Message string
-}
-
-// =============================================================================
 // GetStatus Request/Response Types
 // =============================================================================
 
@@ -241,19 +171,6 @@ func (e ErrClusterServiceUnavailable) Error() string {
 	return "cluster service not configured"
 }
 
-// ErrLeaveNodeNotLocal is returned when a leave request names a node other
-// than the one serving it. A node only removes itself; the named node must
-// be asked directly.
-type ErrLeaveNodeNotLocal struct {
-	NodeID      string
-	LocalNodeID string
-}
-
-func (e ErrLeaveNodeNotLocal) Error() string {
-	return "leave removes the serving node " + e.LocalNodeID + ", not node " + e.NodeID +
-		"; send the leave request to node " + e.NodeID
-}
-
 // ErrUnsupportedNodeSortField is returned when a list request sorts by a
 // field the node listing does not support.
 type ErrUnsupportedNodeSortField struct {
@@ -271,55 +188,6 @@ func (e ErrClusterNotInitialized) Error() string {
 	return "cluster is not initialized"
 }
 
-// ErrClusterAlreadyInitialized is returned when attempting to bootstrap an already initialized cluster.
-type ErrClusterAlreadyInitialized struct{}
-
-func (e ErrClusterAlreadyInitialized) Error() string {
-	return "cluster is already initialized"
-}
-
-// ErrNodeAlreadyInCluster is returned when a node is already a member of the cluster.
-type ErrNodeAlreadyInCluster struct{}
-
-func (e ErrNodeAlreadyInCluster) Error() string {
-	return "node is already a member of the cluster"
-}
-
-// ErrNodeNotInCluster is returned when the node is not a member of the cluster.
-type ErrNodeNotInCluster struct{}
-
-func (e ErrNodeNotInCluster) Error() string {
-	return "node is not a member of the cluster"
-}
-
-// ErrMissingClusterName is returned when a cluster name is required but not provided.
-type ErrMissingClusterName struct{}
-
-func (e ErrMissingClusterName) Error() string {
-	return "cluster name is required"
-}
-
-// ErrMissingNodeName is returned when a node name is required but not provided.
-type ErrMissingNodeName struct{}
-
-func (e ErrMissingNodeName) Error() string {
-	return "node name is required"
-}
-
-// ErrMissingSeedAddresses is returned when seed addresses are required but not provided.
-type ErrMissingSeedAddresses struct{}
-
-func (e ErrMissingSeedAddresses) Error() string {
-	return "at least one seed address is required"
-}
-
-// ErrMissingNodeID is returned when a node ID is required but not provided.
-type ErrMissingNodeID struct{}
-
-func (e ErrMissingNodeID) Error() string {
-	return "node ID is required"
-}
-
 // ErrClusterOperationFailed is returned when a cluster operation fails.
 type ErrClusterOperationFailed struct {
 	Operation string
@@ -328,32 +196,4 @@ type ErrClusterOperationFailed struct {
 
 func (e ErrClusterOperationFailed) Error() string {
 	return "cluster operation " + e.Operation + " failed: " + e.Reason
-}
-
-// ErrCannotLeaveAsLeader is returned when attempting to leave cluster as the leader.
-type ErrCannotLeaveAsLeader struct{}
-
-func (e ErrCannotLeaveAsLeader) Error() string {
-	return "cannot leave cluster as leader without transferring leadership first"
-}
-
-// ErrNoSeedReachable is returned when none of the seed addresses are reachable.
-type ErrNoSeedReachable struct{}
-
-func (e ErrNoSeedReachable) Error() string {
-	return "no seed addresses are reachable"
-}
-
-// ErrJoinTimeout is returned when the join operation times out.
-type ErrJoinTimeout struct{}
-
-func (e ErrJoinTimeout) Error() string {
-	return "join operation timed out"
-}
-
-// ErrLeaveTimeout is returned when the leave operation times out.
-type ErrLeaveTimeout struct{}
-
-func (e ErrLeaveTimeout) Error() string {
-	return "leave operation timed out"
 }

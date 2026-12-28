@@ -42,8 +42,7 @@ var _ ClusterSurface = (quicbaasservice.QuicBaaS)(nil)
 // clusterBackend is the daemon.ClusterServicer over the Raft cluster the
 // embedded go-quicbaas server already runs in-process. That server's
 // ClusterStatus reports Raft membership, not liveness, so node health is
-// reported as unknown until the SDK exposes liveness. Join and Leave answer
-// Unavailable because the pinned go-quicbaas has no join or leave seam.
+// reported as unknown until the SDK exposes liveness.
 type clusterBackend struct {
 	svc         ClusterSurface
 	nodeID      uint64
@@ -208,32 +207,4 @@ func (b *clusterBackend) IsLeader() bool {
 // NodeID returns this node's configured Raft node ID.
 func (b *clusterBackend) NodeID() uint64 {
 	return b.nodeID
-}
-
-// Bootstrap reports whether the cluster is already formed. Raft forms when
-// the embedded go-quicbaas server starts in cluster mode from the quicbaas
-// config; bootstrapping a node that started standalone at runtime needs a
-// go-quicbaas call this SDK version does not have. A cluster with a leader
-// answers ErrClusterAlreadyInitialized, one without ErrClusterNotInitialized.
-func (b *clusterBackend) Bootstrap(ctx context.Context) error {
-	resp, err := b.clusterStatus(ctx, "bootstrap")
-	if err != nil {
-		return err
-	}
-	if clusterLeaderID(resp) != 0 {
-		return grpcapi.ErrClusterAlreadyInitialized{}
-	}
-	return grpcapi.ErrClusterNotInitialized{}
-}
-
-// Join answers Unavailable: the pinned go-quicbaas has no join seam (AddNode on
-// the remote leader plus a local replica started in join mode), an upstream
-// gap.
-func (b *clusterBackend) Join(context.Context, []string) error {
-	return grpcapi.ErrClusterServiceUnavailable{}
-}
-
-// Leave answers Unavailable: the pinned go-quicbaas routes RemoveNode through the local replica, which rejects it unless it leads, so a stable cluster has no working leave seam.
-func (b *clusterBackend) Leave(context.Context) error {
-	return grpcapi.ErrClusterServiceUnavailable{}
 }

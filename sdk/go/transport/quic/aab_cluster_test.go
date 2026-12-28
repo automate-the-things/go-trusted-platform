@@ -60,20 +60,23 @@ func TestClusterSubOpcodesAreDistinct(t *testing.T) {
 // TestClusterCategoryPayloadCarriesTheSubOpcode verifies the adapter prefixes
 // the encoded request with the method's sub-opcode byte.
 func TestClusterCategoryPayloadCarriesTheSubOpcode(t *testing.T) {
-	request := &platformv1.JoinClusterRequest{NodeName: "node-2", SeedAddresses: []string{"192.0.2.1:7000"}}
-	payload, err := buildCategoryPayload(quicwire.ClusterSubJoin, request)
+	request := &platformv1.ListClusterNodesRequest{
+		Roles:      []platformv1.NodeRole{platformv1.NodeRole_NODE_ROLE_LEADER},
+		Pagination: &platformv1.PaginationRequest{SortBy: "address"},
+	}
+	payload, err := buildCategoryPayload(quicwire.ClusterSubListNodes, request)
 	if err != nil {
 		t.Fatalf("buildCategoryPayload() error = %v", err)
 	}
-	if len(payload) < 2 || payload[0] != quicwire.ClusterSubJoin {
-		t.Fatalf("payload = %v, want sub-opcode 0x%02x then the request", payload, quicwire.ClusterSubJoin)
+	if len(payload) < 2 || payload[0] != quicwire.ClusterSubListNodes {
+		t.Fatalf("payload = %v, want sub-opcode 0x%02x then the request", payload, quicwire.ClusterSubListNodes)
 	}
 
-	var decoded platformv1.JoinClusterRequest
+	var decoded platformv1.ListClusterNodesRequest
 	if err := quicwire.DecodePayload(payload[1:], &decoded); err != nil {
 		t.Fatalf("DecodePayload() error = %v", err)
 	}
-	if decoded.GetNodeName() != "node-2" || len(decoded.GetSeedAddresses()) != 1 {
-		t.Fatalf("decoded = %+v, want node-2 with one seed", &decoded)
+	if decoded.GetPagination().GetSortBy() != "address" || len(decoded.GetRoles()) != 1 {
+		t.Fatalf("decoded = %+v, want one role sorted by address", &decoded)
 	}
 }
