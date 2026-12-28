@@ -15,11 +15,12 @@
 // service. VIP traffic is diverted from the conntrack gate (table 20) into
 // the load balancer dispatch table (table 26), where new connections are
 // spread across an OpenFlow select group whose buckets DNAT to the healthy
-// backends via ct(commit,zone=Z,nat(dst=...),table=28). Table 28 also
-// source-NATs a connection to the VIP, in a second (hairpin) zone, when the
-// client is on a hairpin prefix. A backend's replies are steered by their
-// source address:port back through ct(nat) in the hairpin zone and then in
-// the VIP's zone (table 29), which reverses both translations, so the
+// backends via ct(commit,zone=Z,nat(dst=...),table=28). Z is one conntrack
+// zone, shared by the connections of every VIP. Table 28 also source-NATs a
+// connection to the VIP, in a second (hairpin) zone, when the client is on
+// a hairpin prefix. A backend's replies are steered by their source
+// address:port back through ct(nat) in the hairpin zone and then in the
+// connection zone (table 29), which reverses both translations, so the
 // client hears from the VIP it addressed. Selection is hash-based (OVS
 // dp_hash) and per-connection sticky through conntrack. See
 // docs/gateway/engineering.md ("The load balancer datapath") for the
@@ -32,6 +33,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,8 +66,8 @@ const lbGatePriority = 3
 
 // Load balancer pipeline priorities.
 const (
-	// prioLBDivert diverts VIP traffic in table 20 into the load balancer
-	// conntrack zone. It outranks the NAT DNAT divert (200) so a VIP takes
+	// prioLBDivert marks VIP traffic in table 20 with its VIP and diverts it
+	// into the connection zone. It outranks the NAT DNAT divert (200) so a VIP takes
 	// precedence over an overlapping DNAT binding.
 	prioLBDivert = 250
 
@@ -84,7 +86,7 @@ const (
 	prioLBMissT26 = 0
 
 	// prioLBReplyDivert steers a backend's packets (by source address and
-	// port) through the hairpin and VIP conntrack zones in table 20 so a
+	// port) through the hairpin and connection zones in table 20 so a
 	// reply is reverse-translated. It outranks the VIP divert so a packet
 	// that matches both is classified as a reply.
 	prioLBReplyDivert = 260
@@ -97,9 +99,9 @@ const (
 	prioLBMissHairpin = 0
 
 	// prioLBReplyUnDNAT takes a backend reply, back from the hairpin zone,
-	// through ct(nat) in its VIP's zone, in table 29: one flow per backend.
-	// It matches ct_zone, so a packet already back from the VIP zone falls
-	// through to the verdicts below.
+	// through ct(nat) in the connection zone, in table 29: one flow per
+	// backend. It matches ct_zone, so a packet already back from the
+	// connection zone falls through to the verdicts below.
 	prioLBReplyUnDNAT = 200
 
 	// prioLBReplyEst forwards a reply of a VIP connection in table 29.
@@ -121,14 +123,38 @@ const (
 	replyMarkSet   = "load:1->NXM_NX_REG1[0]"
 )
 
-// AllocatorOwnerLB is the ct.ZoneAllocator owner name for per-VIP conntrack
-// zones. Keys are vipKey strings ("tcp/198.18.0.1:80").
+// The VIP mark is the upper half of register 1: the low 16 bits of the
+// VIP's group ID, which no two VIPs share. The table 20 request divert
+// writes it while the packet still names its VIP. After the DNAT neither
+// the packet's destination nor its conntrack zone says which VIP the client
+// addressed; registers survive recirculation, so the mark still does.
+
+// vipMarkSet is the action that writes the mark of the VIP with groupID.
+func vipMarkSet(groupID uint32) string {
+	return fmt.Sprintf("load:0x%04x->NXM_NX_REG1[16..31]", groupID&^GroupIDMask)
+}
+
+// vipMarkMatch is the match on the mark of the VIP with groupID.
+func vipMarkMatch(groupID uint32) string {
+	return fmt.Sprintf("reg1=0x%04x0000/0xffff0000", groupID&^GroupIDMask)
+}
+
+// AllocatorOwnerLB is the ct.ZoneAllocator owner name of the service's two
+// conntrack zones.
 const AllocatorOwnerLB = "lb"
 
-// hairpinZoneKey is the AllocatorOwnerLB key of the one conntrack zone the
-// hairpin source NAT shares across VIPs. It cannot collide with a vipKey,
-// which always carries a protocol and an address.
-const hairpinZoneKey = "hairpin"
+// The AllocatorOwnerLB keys. Every VIP of the bridge shares both zones: a
+// connection's entry is keyed by the VIP's address:port one way and by the
+// backend's the other, and each of those belongs to one VIP only.
+const (
+	// connectionZoneKey is the key of the zone that holds the connections
+	// and their destination NAT.
+	connectionZoneKey = "connections"
+
+	// hairpinZoneKey is the key of the zone that holds the hairpin source
+	// NAT.
+	hairpinZoneKey = "hairpin"
+)
 
 // OpenFlow group ID range owned by the load balancer. Group IDs carry no
 // cookie, so the service claims a dedicated range ("LB" = 0x4C42) and
@@ -186,7 +212,6 @@ func (d *Deps) validate() error {
 // vipState is the installed state of one VIP.
 type vipState struct {
 	vip     VIP
-	zone    uint16
 	groupID uint32
 	healthy map[netip.AddrPort]bool
 	flows   []zoneflows.FlowRule
@@ -213,11 +238,12 @@ type Service struct {
 	cookie string
 	prober *prober
 
-	mu            sync.Mutex
-	active        bool
-	vips          map[vipKey]*vipState
-	hairpinZone   uint16
-	lastReconcile time.Time
+	mu             sync.Mutex
+	active         bool
+	vips           map[vipKey]*vipState
+	connectionZone uint16
+	hairpinZone    uint16
+	lastReconcile  time.Time
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -326,7 +352,8 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 
 // vipFlowRules builds every flow one VIP owns:
 //
-//   - table 20: the request divert into the VIP's conntrack zone;
+//   - table 20: the request divert, which marks the packet with its VIP
+//     and takes it into the connection zone;
 //   - table 26: the dispatch of new connections to the select group;
 //   - table 28: per hairpin prefix, the source NAT to the VIP in the
 //     hairpin zone (committed on the first packet, applied to the rest);
@@ -334,15 +361,13 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 //     source address:port, through ct(nat) in the hairpin zone, which
 //     reverses a hairpin connection's source NAT;
 //   - table 29: per backend, for a packet back from the hairpin zone,
-//     ct(nat) in the VIP's zone, which reverses the DNAT so the reply's
-//     source is the VIP.
+//     ct(nat) in the connection zone, which reverses the DNAT so the
+//     reply's source is the VIP.
 //
-// The hairpin flows match ct_zone, which the bucket's conntrack commit
-// set: after the DNAT the packet's destination is the backend, so the zone
-// is what still says which VIP it is for. The hairpin zone is shared by
-// every VIP: its entries are keyed by the backend address:port, which
-// belongs to one VIP only.
-func (s *Service) vipFlowRules(vip VIP, zone uint16, groupID uint32) []zoneflows.FlowRule {
+// The hairpin flows match the VIP mark: after the DNAT the packet's
+// destination is the backend, so the mark is what still says which VIP to
+// source-NAT to.
+func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 	proto := ipProtocols[vip.Protocol]
 	match := fmt.Sprintf("dl_type=0x0800,nw_proto=%d,nw_dst=%s,tp_dst=%d", proto, vip.Address, vip.Port)
 	rules := []zoneflows.FlowRule{
@@ -350,7 +375,8 @@ func (s *Service) vipFlowRules(vip VIP, zone uint16, groupID uint32) []zoneflows
 			Table:    int(modes.TableCTGate),
 			Priority: prioLBDivert,
 			Match:    match,
-			Actions:  fmt.Sprintf("ct(table=%d,zone=%d,nat)", modes.TableLoadBalancer, zone),
+			Actions: fmt.Sprintf("%s,ct(table=%d,zone=%d,nat)",
+				vipMarkSet(groupID), modes.TableLoadBalancer, s.connectionZone),
 		},
 		{
 			Table:    int(modes.TableLoadBalancer),
@@ -360,7 +386,7 @@ func (s *Service) vipFlowRules(vip VIP, zone uint16, groupID uint32) []zoneflows
 		},
 	}
 	for _, prefix := range s.cfg.HairpinPrefixes {
-		source := fmt.Sprintf("ct_zone=%d,dl_type=0x0800,nw_src=%s", zone, prefix.Masked())
+		source := fmt.Sprintf("%s,dl_type=0x0800,nw_src=%s", vipMarkMatch(groupID), prefix.Masked())
 		rules = append(rules,
 			zoneflows.FlowRule{
 				Table:    int(modes.TableLBHairpin),
@@ -391,7 +417,7 @@ func (s *Service) vipFlowRules(vip VIP, zone uint16, groupID uint32) []zoneflows
 				Table:    int(modes.TableLBReply),
 				Priority: prioLBReplyUnDNAT,
 				Match:    fmt.Sprintf("ct_zone=%d,%s", s.hairpinZone, source),
-				Actions:  fmt.Sprintf("ct(table=%d,zone=%d,nat)", modes.TableLBReply, zone),
+				Actions:  fmt.Sprintf("ct(table=%d,zone=%d,nat)", modes.TableLBReply, s.connectionZone),
 			},
 		)
 	}
@@ -399,7 +425,7 @@ func (s *Service) vipFlowRules(vip VIP, zone uint16, groupID uint32) []zoneflows
 }
 
 // groupMod builds the select group for a VIP from its healthy backends.
-// Each bucket commits the connection into the VIP's conntrack zone, DNATs
+// Each bucket commits the connection into the connection zone, DNATs
 // to the backend, and recirculates into the hairpin stage (table 28) —
 // ct(commit,zone=Z,nat(dst=B:P),table=28). Zero healthy backends produce a
 // bucketless group: new connections are dropped (fail closed) while
@@ -409,7 +435,7 @@ func (s *Service) groupMod(state *vipState) *openflow.GroupMod {
 	for _, b := range state.healthyBackends() {
 		g.AddBucket(b.weight(), openflow.NewActionCT(
 			openflow.NXCTFCommit,
-			state.zone,
+			s.connectionZone,
 			modes.TableLBHairpin,
 			openflow.NewActionNATDst(b.Address, b.Port),
 		))
@@ -418,8 +444,8 @@ func (s *Service) groupMod(state *vipState) *openflow.GroupMod {
 }
 
 // checkBackendsFreeLocked refuses backends any other VIP of the same
-// protocol already serves: a backend's replies are steered to its VIP's
-// zone by source address:port alone. The caller holds s.mu.
+// protocol already serves: a backend's replies are told apart by source
+// address:port alone. The caller holds s.mu.
 func (s *Service) checkBackendsFreeLocked(self vipKey, protocol string, backends []Backend) error {
 	for key, state := range s.vips {
 		if key == self || key.proto != protocol {
@@ -460,8 +486,7 @@ func (s *Service) effectiveAlgorithm(vip VIP) string {
 	return s.cfg.Algorithm
 }
 
-// installVIPLocked allocates the VIP's conntrack zone and group ID,
-// programs the select group, and installs the VIP flows. existingGroups
+// installVIPLocked allocates the VIP's group ID, programs the select group, and installs the VIP flows. existingGroups
 // lists group IDs already present on the bridge (from Start recovery) so
 // the group is modified instead of re-added. The caller holds s.mu.
 func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups map[uint32]struct{}) (err error) {
@@ -473,15 +498,10 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 		return err
 	}
 
-	zone, err := s.deps.Allocator.Allocate(ctx, AllocatorOwnerLB, key.String())
-	if err != nil {
-		return &OpError{Op: "allocate", Err: err}
-	}
 	// A VIP is installed whole or not at all: every step below that fails
 	// takes back what the steps before it put on the switch, so nothing is
 	// left behind that no VIP state accounts for.
 	var undo []func() error
-	undo = append(undo, func() error { return s.deps.Allocator.Release(ctx, AllocatorOwnerLB, key.String()) })
 	defer func() {
 		if err == nil {
 			return
@@ -504,7 +524,6 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 
 	state := &vipState{
 		vip:     vip,
-		zone:    zone,
 		groupID: groupID,
 		healthy: make(map[netip.AddrPort]bool, len(vip.Backends)),
 	}
@@ -525,7 +544,7 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 	}
 	undo = append(undo, func() error { return s.deps.Groups.DeleteGroup(ctx, s.cfg.Bridge, groupID) })
 
-	flows := s.vipFlowRules(vip, zone, groupID)
+	flows := s.vipFlowRules(vip, groupID)
 	if err := s.deps.Controller.InstallFlows(s.cfg.Bridge, flows); err != nil {
 		// A batch that failed may still have installed some of its flows.
 		undo = append(undo, func() error { return s.deleteFlowsLocked(ctx, flows) })
@@ -542,8 +561,8 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 	return nil
 }
 
-// removeVIPLocked tears down a VIP's flows, group, and conntrack zone. The
-// caller holds s.mu.
+// removeVIPLocked tears down a VIP's flows and group. The caller holds
+// s.mu.
 func (s *Service) removeVIPLocked(ctx context.Context, key vipKey) error {
 	state, exists := s.vips[key]
 	if !exists {
@@ -558,12 +577,64 @@ func (s *Service) removeVIPLocked(ctx context.Context, key vipKey) error {
 		return &OpError{Op: "group-delete", Err: err}
 	}
 
-	if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, key.String()); err != nil {
-		return &OpError{Op: "release", Err: err}
-	}
-
 	delete(s.vips, key)
 	return nil
+}
+
+// allocateZonesLocked allocates the two zones every VIP's flows name, or
+// neither. The caller holds s.mu.
+func (s *Service) allocateZonesLocked(ctx context.Context) error {
+	for _, zone := range []struct {
+		key string
+		id  *uint16
+	}{
+		{hairpinZoneKey, &s.hairpinZone},
+		{connectionZoneKey, &s.connectionZone},
+	} {
+		id, err := s.deps.Allocator.Allocate(ctx, AllocatorOwnerLB, zone.key)
+		if err != nil {
+			err = &OpError{Op: "allocate", Err: err}
+			if releaseErr := s.releaseZonesLocked(ctx); releaseErr != nil {
+				err = errors.Join(err, &OpError{Op: "rollback", Err: releaseErr})
+			}
+			return err
+		}
+		*zone.id = id
+	}
+	return nil
+}
+
+// releaseZonesLocked releases whichever of the two zones is held. The
+// caller holds s.mu.
+func (s *Service) releaseZonesLocked(ctx context.Context) error {
+	var errs []error
+	for _, key := range []string{hairpinZoneKey, connectionZoneKey} {
+		if _, held := s.deps.Allocator.Lookup(AllocatorOwnerLB, key); !held {
+			continue
+		}
+		if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, key); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	s.hairpinZone, s.connectionZone = 0, 0
+	return errors.Join(errs...)
+}
+
+// releaseUnusedZones releases every zone held for the load balancer that is
+// not one of its two: a version that kept one zone per VIP left them in the
+// allocator's snapshot.
+func (s *Service) releaseUnusedZones(ctx context.Context) error {
+	var errs []error
+	for held := range s.deps.Allocator.Snapshot() {
+		key, ours := strings.CutPrefix(held, AllocatorOwnerLB+"/")
+		if !ours || key == hairpinZoneKey || key == connectionZoneKey {
+			continue
+		}
+		if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, key); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Start programs the load balancer pipeline: per-VIP select groups first
@@ -575,7 +646,8 @@ func (s *Service) removeVIPLocked(ctx context.Context, key vipKey) error {
 // The flows a previous run left are reconciled the same way (#557): every
 // flow this start installs carries a fresh generation under the load
 // balancer owner, and after the gate is in place every load balancer flow
-// of an older generation is swept.
+// of an older generation is swept. Only then are the zones of the previous
+// run that no flow names any more released.
 func (s *Service) Start(ctx context.Context) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -590,12 +662,10 @@ func (s *Service) Start(ctx context.Context) (err error) {
 	}
 	s.cookie = fmt.Sprintf("0x%x", cookie)
 
-	// The hairpin zone comes first: every VIP's reply diverts name it.
-	hairpinZone, err := s.deps.Allocator.Allocate(ctx, AllocatorOwnerLB, hairpinZoneKey)
-	if err != nil {
-		return &OpError{Op: "allocate", Err: err}
+	// The zones come first: every VIP's flows name them.
+	if err := s.allocateZonesLocked(ctx); err != nil {
+		return err
 	}
-	s.hairpinZone = hairpinZone
 
 	// Start is transactional. The gateway registers the service only when
 	// Start succeeds, so a failed Start has no Stop to clean up after it:
@@ -651,6 +721,9 @@ func (s *Service) Start(ctx context.Context) (err error) {
 	if err := ovs.SweepStaleGenerations(ctx, s.deps.OVS, s.cfg.Bridge, cookie); err != nil {
 		return &OpError{Op: "sweep", Err: err}
 	}
+	if err := s.releaseUnusedZones(ctx); err != nil {
+		return &OpError{Op: "release", Err: err}
+	}
 
 	proberCtx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -675,8 +748,8 @@ func (s *Service) Start(ctx context.Context) (err error) {
 // rollbackStartLocked takes back a failed Start: the gate first, on its own,
 // so a failed owner-wide delete cannot leave it steering traffic into flows
 // nobody manages; then every load-balancer flow (one cookie-masked delete
-// covers the scaffolding and VIP flows), the installed VIPs' groups and
-// conntrack zones, and the hairpin zone. It carries on past a failed step so
+// covers the scaffolding and VIP flows), the installed VIPs' groups, and
+// the two conntrack zones. It carries on past a failed step so
 // one refusal does not strand the rest. The caller holds s.mu.
 func (s *Service) rollbackStartLocked(ctx context.Context) error {
 	var errs []error
@@ -686,19 +759,15 @@ func (s *Service) rollbackStartLocked(ctx context.Context) error {
 	if err := s.deps.OVS.DeleteFlowsByCookie(ctx, s.cfg.Bridge, CookieLoadBalancer, CookieMask); err != nil {
 		errs = append(errs, err)
 	}
-	for key, state := range s.vips {
+	for _, state := range s.vips {
 		if err := s.deps.Groups.DeleteGroup(ctx, s.cfg.Bridge, state.groupID); err != nil {
 			errs = append(errs, err)
 		}
-		if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, key.String()); err != nil {
-			errs = append(errs, err)
-		}
 	}
-	if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, hairpinZoneKey); err != nil {
+	if err := s.releaseZonesLocked(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	s.vips = make(map[vipKey]*vipState)
-	s.hairpinZone = 0
 	if len(errs) > 0 {
 		return &OpError{Op: "rollback", Err: errors.Join(errs...)}
 	}
@@ -719,7 +788,8 @@ func (s *Service) deleteGate(ctx context.Context) error {
 
 // Stop cancels health probing, removes the table 10 gate first (so traffic
 // falls back to the base pipeline), deletes every load-balancer-owned flow
-// by cookie, removes the select groups, and releases the conntrack zones.
+// by cookie, removes the select groups, and releases the two conntrack
+// zones.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.active {
@@ -744,16 +814,13 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 
 	var teardownErrs []error
-	for key, state := range s.vips {
+	for _, state := range s.vips {
 		if err := s.deps.Groups.DeleteGroup(ctx, s.cfg.Bridge, state.groupID); err != nil {
-			teardownErrs = append(teardownErrs, err)
-		}
-		if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, key.String()); err != nil {
 			teardownErrs = append(teardownErrs, err)
 		}
 	}
 
-	if err := s.deps.Allocator.Release(ctx, AllocatorOwnerLB, hairpinZoneKey); err != nil {
+	if err := s.releaseZonesLocked(ctx); err != nil {
 		teardownErrs = append(teardownErrs, err)
 	}
 
@@ -856,7 +923,7 @@ func (s *Service) SetBackends(ctx context.Context, protocol string, addr netip.A
 	if err := s.checkBackendsFreeLocked(key, protocol, backends); err != nil {
 		return err
 	}
-	flows := s.vipFlowRules(candidate, state.zone, state.groupID)
+	flows := s.vipFlowRules(candidate, state.groupID)
 	if err := s.deps.Controller.InstallFlows(s.cfg.Bridge, flows); err != nil {
 		return &OpError{Op: "install", Err: err}
 	}
@@ -1032,7 +1099,7 @@ func (s *Service) statusLocked(state *vipState) VIPStatus {
 	vip.Algorithm = s.effectiveAlgorithm(vip)
 	status := VIPStatus{
 		VIP:      vip,
-		CTZone:   state.zone,
+		CTZone:   s.connectionZone,
 		GroupID:  state.groupID,
 		Backends: make([]BackendStatus, 0, len(state.vip.Backends)),
 	}
