@@ -20,11 +20,14 @@ import (
 	"time"
 
 	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -35,6 +38,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -480,6 +484,29 @@ func TestGetNetworkTopology_SystemCertificateNeedsSDNRead(t *testing.T) {
 	resp, err := seven.GetNetworkTopology(tokenCallerContext("system"), &platformv1.GetNetworkTopologyRequest{})
 	require.NoError(t, err)
 	assert.Len(t, resp.GetTopology().GetHosts(), 2)
+}
+
+// The grant a transport puts on the context of a system-tenant caller gives
+// the whole network only with sdn:read.
+func TestGetNetworkTopology_SystemGrantNeedsSDNRead(t *testing.T) {
+	svc := newTopologyTestService()
+	for name, withGrant := range map[string]func(context.Context, *platformtoken.AuthorizedContext) context.Context{
+		"QUIC":        quic.ContextWithAuthorizedContext,
+		"MCP":         mcp.ContextWithAuthorizedContext,
+		"web service": webiam.SetAuthorizedContext,
+	} {
+		t.Run(name, func(t *testing.T) {
+			grant := topologyGrant("system")
+			resp, err := svc.GetNetworkTopology(withGrant(context.Background(), grant), &platformv1.GetNetworkTopologyRequest{})
+			require.NoError(t, err)
+			assert.Len(t, resp.GetTopology().GetHosts(), 1)
+
+			grant.Scopes = []string{"sdn:write"}
+			resp, err = svc.GetNetworkTopology(withGrant(context.Background(), grant), &platformv1.GetNetworkTopologyRequest{})
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Nil(t, resp)
+		})
+	}
 }
 
 // A part of the network is never given as the whole.
