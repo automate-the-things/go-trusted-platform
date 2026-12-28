@@ -38,9 +38,9 @@ func TestTenantIsolationClass_CreateRefused_MultiProtocol(t *testing.T) {
 		class  string
 		reason string
 	}{
-		{"shared-network", "tenant isolation class not available"},
-		{"dedicated-cluster", "tenant isolation class not available"},
-		{"shared", "tenant isolation class"},
+		{"shared-network", "tenant isolation class not available in this deployment: shared-network"},
+		{"dedicated-cluster", "tenant isolation class not available in this deployment: dedicated-cluster"},
+		{"shared", "invalid tenant isolation class"},
 	}
 
 	gate := helpers.NewAdapterGate(t, "tenant-isolation-class", helpers.AdapterNames(adapters)...)

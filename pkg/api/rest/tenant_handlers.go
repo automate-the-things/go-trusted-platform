@@ -106,6 +106,22 @@ type CreateTenantRequest struct {
 	// IsolationClass is the class the tenant asks for: its word, or the enum
 	// name the web service's API uses for it. Empty asks for none.
 	IsolationClass string `json:"isolation_class,omitempty"`
+	// IsolationClassCamel is the same class under the key the web service's
+	// API uses for it. A body gives the class under one of the two keys.
+	IsolationClassCamel string `json:"isolationClass,omitempty"`
+}
+
+// isolationClass returns the class of the body, from either of its two keys. A
+// body that gives a different word under each key is refused.
+func (r *CreateTenantRequest) isolationClass() (tenant.IsolationClass, error) {
+	word := r.IsolationClass
+	if word == "" {
+		word = r.IsolationClassCamel
+	}
+	if r.IsolationClassCamel != "" && r.IsolationClassCamel != word {
+		return "", ErrInvalidRequestBody{Reason: "isolation_class and isolationClass name different classes"}
+	}
+	return requestedIsolationClass(word), nil
 }
 
 // isolationClassEnumNames maps the enum names of the isolation classes onto the
@@ -628,7 +644,19 @@ func (h *TenantHandlers) handleCreateTenant(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	class, err := req.isolationClass()
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	if req.Name == "" {
+		// An unknown class is named before a missing name: a client learns from
+		// this order that the server reads the class (docs/tenant/api.md).
+		if class != "" && !class.Valid() {
+			h.writeTenantError(w, "create_tenant", tenant.ErrInvalidIsolationClass{Value: string(class)})
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, ErrMissingRequiredField{Field: "name"})
 		return
 	}
@@ -638,7 +666,7 @@ func (h *TenantHandlers) handleCreateTenant(w http.ResponseWriter, r *http.Reque
 		DisplayName:    req.DisplayName,
 		Labels:         req.Labels,
 		Annotations:    req.Annotations,
-		IsolationClass: requestedIsolationClass(req.IsolationClass),
+		IsolationClass: class,
 	}
 
 	entity, err := h.manager.CreateTenant(ctx, createReq)

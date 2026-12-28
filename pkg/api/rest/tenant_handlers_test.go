@@ -832,6 +832,9 @@ func TestHandleCreateTenant_PassesIsolationClass(t *testing.T) {
 		{"enum name of dedicated-cluster", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}`, tenant.IsolationClassDedicatedCluster},
 		{"enum name of no class", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_UNSPECIFIED"}`, ""},
 		{"unknown word", `{"name":"classed","isolation_class":"shared"}`, tenant.IsolationClass("shared")},
+		{"key of the web service", `{"name":"classed","isolationClass":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}`, tenant.IsolationClassDedicatedCluster},
+		{"unknown word, key of the web service", `{"name":"classed","isolationClass":"shared"}`, tenant.IsolationClass("shared")},
+		{"both keys, one class", `{"name":"classed","isolation_class":"shared-network","isolationClass":"shared-network"}`, tenant.IsolationClassSharedNetwork},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -857,6 +860,40 @@ func TestHandleCreateTenant_PassesIsolationClass(t *testing.T) {
 
 // TestHandleCreateTenant_IsolationClassRefused checks the status and the
 // message of the refusals of a class.
+// TestHandleCreateTenant_ClassRefusedBeforeManager checks the refusals that do
+// not reach the manager. An unknown class is named before a missing name, which
+// is how a client learns that the server reads the class.
+func TestHandleCreateTenant_ClassRefusedBeforeManager(t *testing.T) {
+	tests := []struct{ name, body, want string }{
+		{"two classes", `{"name":"classed","isolation_class":"shared-network","isolationClass":"dedicated-cluster"}`, "name different classes"},
+		{"unknown class and no name", `{"isolation_class":"-1"}`, "invalid tenant isolation class"},
+		{"known class and no name", `{"isolation_class":"shared-network"}`, "name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := &classRecordingTenantManager{mockTenantManager: newMockTenantManager()}
+			router := mux.NewRouter()
+			NewTenantHandlers(
+				WithTenantManager(mgr),
+				WithTenantLogger(slog.Default()),
+				WithTenantGuard(tenantTestGuard()),
+				WithTenantSystemTenant(tenantSystemID),
+			).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants", json.RawMessage(tt.body))
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d", rr.Code, http.StatusBadRequest)
+			}
+			if !strings.Contains(rr.Body.String(), tt.want) {
+				t.Errorf("reply = %s, want it to say %q", rr.Body, tt.want)
+			}
+			if len(mgr.classes) != 0 {
+				t.Errorf("the manager was asked for %q", mgr.classes)
+			}
+		})
+	}
+}
+
 func TestHandleCreateTenant_IsolationClassRefused(t *testing.T) {
 	tests := []struct {
 		name   string

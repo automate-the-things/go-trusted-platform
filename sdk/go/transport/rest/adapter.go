@@ -78,14 +78,25 @@ func encodeCreateTenant(req *platformv1.CreateTenantRequest) (map[string]interfa
 	return body, nil
 }
 
-// isolationClassNotAvailable is in the message of every creation refused
+// isolationClassNotAvailable starts the message of every creation refused
 // because the deployment does not give the class it asks for.
 const isolationClassNotAvailable = "tenant isolation class not available"
 
+// createTenantErrorWrappers are what the daemon and the web service put before
+// the message of a refused creation.
+var createTenantErrorWrappers = []string{
+	"tenant operation create_tenant failed: ",
+	"rpc error: code = FailedPrecondition desc = ",
+}
+
 // createTenantConflictCode tells an isolation class the deployment does not
-// give from a tenant name that is taken.
+// give from a tenant name that is taken. The message of a taken name holds the
+// name, which may be any text, so only the start of the message counts.
 func createTenantConflictCode(message string) codes.Code {
-	if strings.Contains(message, isolationClassNotAvailable) {
+	for _, wrapper := range createTenantErrorWrappers {
+		message = strings.TrimPrefix(message, wrapper)
+	}
+	if strings.HasPrefix(message, isolationClassNotAvailable) {
 		return codes.FailedPrecondition
 	}
 	return codes.AlreadyExists

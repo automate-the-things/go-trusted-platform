@@ -14,6 +14,7 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
@@ -76,29 +77,42 @@ func (b *TenantBinding) GetTenant(tenantID string) (map[string]interface{}, erro
 	return protoToMap(resp)
 }
 
-// CreateTenant creates a new tenant. An empty isolationClass asks for no class;
-// a word that names none is refused before anything is sent.
-func (b *TenantBinding) CreateTenant(name string, displayName string, isolationClass string) (map[string]interface{}, error) {
-	class, err := sdktenant.IsolationClassToProto(sdktenant.IsolationClass(isolationClass))
-	if err != nil {
-		return nil, err
-	}
+// CreateTenant creates a new tenant that asks for no isolation class.
+func (b *TenantBinding) CreateTenant(name string, displayName string) (map[string]interface{}, error) {
+	return b.createTenant(&platformv1.CreateTenantRequest{Name: name, DisplayName: displayName})
+}
 
+// CreateTenantWithIsolationClass creates a new tenant that asks for an isolation
+// class, shared-network or dedicated-cluster. Any other word, the empty one
+// included, is refused before anything is sent.
+func (b *TenantBinding) CreateTenantWithIsolationClass(name string, displayName string, isolationClass string) (map[string]interface{}, error) {
+	req := &platformv1.CreateTenantRequest{Name: name, DisplayName: displayName}
+	switch sdktenant.IsolationClass(isolationClass) {
+	case sdktenant.IsolationClassSharedNetwork:
+		req.IsolationClass = platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK
+	case sdktenant.IsolationClassDedicatedCluster:
+		req.IsolationClass = platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER
+	default:
+		return nil, fmt.Errorf("invalid tenant isolation class: %q (want %s or %s)", isolationClass,
+			sdktenant.IsolationClassSharedNetwork, sdktenant.IsolationClassDedicatedCluster)
+	}
+	return b.createTenant(req)
+}
+
+// createTenant sends req through the SDK's tenant client, which sends a class
+// only to a server that reads it.
+func (b *TenantBinding) createTenant(req *platformv1.CreateTenantRequest) (map[string]interface{}, error) {
 	cl, err := b.getClient()
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := cl.Tenant().CreateTenant(b.conn.ctx, &platformv1.CreateTenantRequest{
-		Name:           name,
-		DisplayName:    displayName,
-		IsolationClass: class,
-	})
+	created, err := sdktenant.NewClientFromGRPC(cl.Tenant()).Create(b.conn.ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	return protoToMap(resp)
+	return protoToMap(&platformv1.CreateTenantResponse{Tenant: created})
 }
 
 // UpdateTenant updates an existing tenant.

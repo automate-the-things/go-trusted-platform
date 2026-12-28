@@ -253,13 +253,15 @@ func (s *TenantGRPCServer) CreateTenant(
 		return nil, err
 	}
 
-	if req.GetName() == "" {
-		return nil, status.Error(codes.InvalidArgument, "name is required")
-	}
-
+	// An unknown class is named before a missing name: a client learns from this
+	// order that the server reads the class (docs/tenant/api.md).
 	class, err := isolationClassFromPb(req.GetIsolationClass())
 	if err != nil {
 		return nil, s.toGRPCError(err)
+	}
+
+	if req.GetName() == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
 	createReq := &tenant.CreateTenantRequest{

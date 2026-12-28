@@ -357,7 +357,10 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		// Tenant.
 		{"Tenant.ListTenants", func() error { return cov964Err(s.tenant.ListTenants(10, 0)) }},
 		{"Tenant.GetTenant", func() error { return cov964Err(s.tenant.GetTenant("t1")) }},
-		{"Tenant.CreateTenant", func() error { return cov964Err(s.tenant.CreateTenant("t", "T", "")) }},
+		{"Tenant.CreateTenant", func() error { return cov964Err(s.tenant.CreateTenant("t", "T")) }},
+		{"Tenant.CreateTenantWithIsolationClass", func() error {
+			return cov964Err(s.tenant.CreateTenantWithIsolationClass("t", "T", "shared-network"))
+		}},
 		{"Tenant.UpdateTenant", func() error { return cov964Err(s.tenant.UpdateTenant("t1", "T")) }},
 		{"Tenant.DeleteTenant", func() error { return cov964Err(s.tenant.DeleteTenant("t1")) }},
 		{"Tenant.SuspendTenant", func() error { return cov964Err(s.tenant.SuspendTenant("t1")) }},

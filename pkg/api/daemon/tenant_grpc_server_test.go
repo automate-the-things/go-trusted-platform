@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
@@ -626,12 +627,27 @@ func TestTenantGRPCServer_CreateTenant_RefusesIsolationClass(t *testing.T) {
 
 // dialTenantUnixSocket serves server on a Unix socket, with every call made by
 // the operator, and returns a client of it.
+// TestTenantGRPCServer_CreateTenant_NamesUnknownClassFirst checks that a
+// creation with neither a name nor a known class is refused for its class. A
+// client asks this to learn that the server reads the class.
+func TestTenantGRPCServer_CreateTenant_NamesUnknownClassFirst(t *testing.T) {
+	server := createTestTenantGRPCServer(t)
+	_, err := server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{IsolationClass: -1})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Errorf("CreateTenant() code = %v, want %v", status.Code(err), codes.InvalidArgument)
+	}
+	if got, want := status.Convert(err).Message(), (tenant.ErrInvalidIsolationClass{Value: "-1"}).Error(); got != want {
+		t.Errorf("CreateTenant() message = %q, want %q", got, want)
+	}
+	requireNoTenants(t, server)
+}
+
 func dialTenantUnixSocket(t *testing.T, server *TenantGRPCServer) platformv1.TenantServiceClient {
 	t.Helper()
 	asOperator := func(_ context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		return handler(operatorContext(), req)
 	}
-	socket := filepath.Join(t.TempDir(), "platformd.sock")
+	socket := filepath.Join(socktest.Dir(t), "platformd.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("Listen() error = %v", err)

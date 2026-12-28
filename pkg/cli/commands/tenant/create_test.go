@@ -28,7 +28,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil/socktest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
-	sdktenant "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/tenant"
 )
 
 // classServer refuses every class, as a deployment that gives none, and keeps
@@ -39,6 +38,9 @@ type classServer struct {
 }
 
 func (s *classServer) CreateTenant(ctx context.Context, r *platformv1.CreateTenantRequest) (*platformv1.CreateTenantResponse, error) {
+	if _, known := platformv1.TenantIsolationClass_name[int32(r.GetIsolationClass())]; !known {
+		return nil, status.Error(codes.InvalidArgument, "invalid tenant isolation class")
+	}
 	s.asked = append(s.asked, r.GetIsolationClass())
 	if r.GetIsolationClass() != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
 		return nil, status.Error(codes.FailedPrecondition, "tenant isolation class not available in this deployment")
@@ -102,9 +104,8 @@ func TestCreateCommand_RefusesAnUnknownIsolationClass(t *testing.T) {
 	srv := &classServer{inProcTenantServer: inProcTenantServer{tenants: map[string]*platformv1.Tenant{}}}
 	err := createAgainst(t, srv, "--name", "acme", "--isolation-class", "shared")
 
-	var unknown sdktenant.ErrUnknownIsolationClass
-	require.ErrorAs(t, err, &unknown)
-	assert.Equal(t, sdktenant.IsolationClass("shared"), unknown.Class)
+	require.ErrorContains(t, err, `invalid tenant isolation class: "shared" (want shared-network or dedicated-cluster)`)
+	assert.Empty(t, srv.asked)
 	assert.Empty(t, srv.tenants)
 }
 

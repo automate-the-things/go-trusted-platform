@@ -41,9 +41,9 @@ func TestCreateParamsToProto_CarriesIsolationClass(t *testing.T) {
 // error before anything is sent: the client here has no connection to send on.
 func TestCreateDomain_RefusesAnUnknownIsolationClass(t *testing.T) {
 	_, err := (&Client{}).CreateDomain(context.Background(), &CreateParams{Name: "acme", IsolationClass: "shared"})
-	var unknown ErrUnknownIsolationClass
-	if !errors.As(err, &unknown) || unknown.Class != "shared" {
-		t.Fatalf("err = %v, want ErrUnknownIsolationClass for the word", err)
+	var unknown errUnknownIsolationClass
+	if !errors.As(err, &unknown) || unknown.class != "shared" {
+		t.Fatalf("err = %v, want errUnknownIsolationClass for the word", err)
 	}
 }
 

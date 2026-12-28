@@ -113,20 +113,20 @@ func storageQuotaFromProto(p *platformv1.StorageQuota) *StorageQuota {
 	}
 }
 
-// ErrUnknownIsolationClass is returned when a creation asks for an isolation
-// class that names none.
-type ErrUnknownIsolationClass struct {
-	Class IsolationClass
+// errUnknownIsolationClass is returned when a creation asks for an isolation
+// class that names none. Its message starts as the server's refusal does.
+type errUnknownIsolationClass struct {
+	class IsolationClass
 }
 
-func (e ErrUnknownIsolationClass) Error() string {
-	return fmt.Sprintf("unknown tenant isolation class %q (want %s or %s)",
-		string(e.Class), IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
+func (e errUnknownIsolationClass) Error() string {
+	return fmt.Sprintf("%s: %q (want %s or %s)", invalidIsolationClass,
+		string(e.class), IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
 }
 
-// IsolationClassToProto converts an IsolationClass to its platformv1 value. A
+// isolationClassToProto converts an IsolationClass to its platformv1 value. A
 // word that names no class has none, and is an error.
-func IsolationClassToProto(class IsolationClass) (platformv1.TenantIsolationClass, error) {
+func isolationClassToProto(class IsolationClass) (platformv1.TenantIsolationClass, error) {
 	if class == "" {
 		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil
 	}
@@ -135,12 +135,12 @@ func IsolationClassToProto(class IsolationClass) (platformv1.TenantIsolationClas
 			return value, nil
 		}
 	}
-	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, ErrUnknownIsolationClass{Class: class}
+	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, errUnknownIsolationClass{class: class}
 }
 
 // createParamsToProto converts CreateParams to a platformv1.CreateTenantRequest.
 func createParamsToProto(params *CreateParams) (*platformv1.CreateTenantRequest, error) {
-	class, err := IsolationClassToProto(params.IsolationClass)
+	class, err := isolationClassToProto(params.IsolationClass)
 	if err != nil {
 		return nil, err
 	}
