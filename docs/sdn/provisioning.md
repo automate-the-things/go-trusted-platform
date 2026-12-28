@@ -1,6 +1,6 @@
 # Device Provisioning Flow
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The SDN side of device provisioning.
 
 ## Overview
@@ -168,12 +168,10 @@ Device                             Platform Server
 
 ### RFC 8555 Compliance
 
-The ACME order finalize response contains only standard fields:
-- Certificate URL
-- Order status
-- Finalized timestamp
-
-No custom extensions or proprietary data in the ACME response.
+The ACME order finalize response is the RFC 8555 order object, with the order
+status and the certificate URL. The device profile and the network
+configuration are not part of it: the device fetches them from
+`/api/v1/device/profile`.
 
 ### mTLS Profile Retrieval
 
@@ -223,16 +221,13 @@ Retrieves device profile using mTLS with IDevID.
       "match": {"protocol": "tcp", "dst_ip": "198.18.0.0/15", "dst_port": "443"},
       "action": "allow"
     }
-  ],
-  "rateLimit": {
-    "ingressMbps": 1000,
-    "egressMbps": 1000
-  }
+  ]
 }
 ```
 
-`staticIP`, `gateway`, `dns`, `provisioningNetwork`, `acls` and `rateLimit`
-are omitted when empty. The `match` keys are `protocol`, `src_ip`, `dst_ip`,
+`staticIP`, `gateway`, `dns`, `provisioningNetwork` and `acls` are omitted when
+empty. The type also has a `rateLimit` field, but this endpoint never fills it,
+so a profile's rate limit is not in the response. The `match` keys are `protocol`, `src_ip`, `dst_ip`,
 `src_port` and `dst_port`; a key the profile does not set, and the protocol
 `any`, are left out.
 
@@ -241,7 +236,7 @@ are omitted when empty. The `match` keys are `protocol`, `src_ip`, `dst_ip`,
 |------|-------------|
 | 400 | No device serial in the request context |
 | 401 | No TLS, no client certificate, a certificate that does not verify for client auth, or no device serial in the certificate |
-| 404 | Profile not found for device serial |
+| 404 | No profile for the device serial, or the device or profile lookup failed (every lookup error answers 404) |
 | 500 | Profile retrieval is not configured on this server |
 
 ### POST /api/v1/device/activate
@@ -319,6 +314,7 @@ Signals device is ready for the admitted network transition.
 | 404 | No pending activation for device (including a device already activated: a successful activation consumes it) |
 | 404 | No port registered for the device MAC (not yet attached to the fabric — retry after attaching; the pending activation is retained) |
 | 500 | Activation is not configured on this server (no SDN enrollment) |
+| 500 | The profile has no admitted (post-enrollment) network — refused by the precheck, nothing changed |
 | 500 | Failed to apply network policy |
 | 500 | Pending activation superseded by a concurrent re-enrollment — nothing was applied, the switch was never touched; a retry prechecks the current record |
 | 500 | Physical switch VLAN transition failed after SDN activation (`ErrSwitchVLANTransitionFailed`) — SDN side authorized, physical port verified closed on the provisioning VLAN, pending activation reinstated (retry activation, no re-enrollment needed) |
@@ -418,8 +414,12 @@ if err != nil {
 applyNetworkConfig(profile.AdmittedNetwork, activation)
 ```
 
-`FetchProfile`, `Activate`, `Heartbeat` and `BootDelivery` are also available
-on their own.
+The client requires TLS 1.3. `ClientConfig.Timeout` limits each request and
+defaults to 30 seconds. Without `TLSCertificate` the client presents only the
+leaf in `Certificate`.
+
+`FetchProfile`, `Activate`, `Heartbeat` (`POST /api/v1/device/heartbeat`) and
+`BootDelivery` (`POST /api/v1/device/boot`) are also available on their own.
 
 ## Security Considerations
 
@@ -447,6 +447,10 @@ If enrollment fails, device remains in provisioning VLAN:
   port is left Unauthorized and the pending activation is restored.
 
 In both cases the device retries activation without enrolling again.
+
+Pending activations are held in memory only. A daemon restart between enrollment
+and activation loses them: activation then answers 404, and the device must
+enroll again.
 
 ### Network Transition Failure
 

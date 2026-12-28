@@ -61,6 +61,25 @@ func addResolveTestZones(dao *mocks.MockZoneDAO) {
 	}
 }
 
+// TestResolveName_IPv4ValueIsNoAAAAAnswer checks that a stored AAAA record
+// holding an IPv4 address does not answer, while its valid sibling does.
+func TestResolveName_IPv4ValueIsNoAAAAAnswer(t *testing.T) {
+	svc, dao := createServiceWithMockDAO(t, "tenant-1")
+	addResolveTestZones(dao)
+	zone, err := dao.GetByName(context.Background(), "example.com.")
+	require.NoError(t, err)
+	zone.RecordSet.AAAARecords = append(zone.RecordSet.AAAARecords,
+		&entities.AAAARecord{Name: "www", Value: "192.0.2.10"},
+		&entities.AAAARecord{Name: "www", Value: "::ffff:192.0.2.10"})
+
+	for _, recordType := range []string{"AAAA", ""} {
+		resolution, err := ResolveName(context.Background(), svc, "www.example.com.", recordType)
+		require.NoError(t, err)
+		require.Len(t, resolution.Records.AAAARecords, 1)
+		assert.Equal(t, "fd00::2", resolution.Records.AAAARecords[0].Value)
+	}
+}
+
 // answerValues flattens a resolution's records to sorted "TYPE value" lines.
 func answerValues(rs *entities.RecordSet) []string {
 	values := []string{}

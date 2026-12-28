@@ -150,6 +150,9 @@ type Manager struct {
 	quotaEnforcer *quota.Enforcer
 	usageTracker  *quota.Tracker
 
+	// Stored quota records; nil keeps the limits in memory only
+	quotaStore quota.RecordStore
+
 	// Configuration
 	config *Config
 	logger *slog.Logger
@@ -173,8 +176,11 @@ type ManagerConfig struct {
 	BarrierManager      *barrier.Manager
 	QuotaEnforcer       *quota.Enforcer
 	UsageTracker        *quota.Tracker
-	Config              *Config
-	Logger              *slog.Logger
+	// QuotaStore keeps each tenant's limits across restarts and shares them
+	// between nodes. Without it they live in this manager's memory.
+	QuotaStore quota.RecordStore
+	Config     *Config
+	Logger     *slog.Logger
 }
 
 // CreateTenantRequest contains parameters for creating a new tenant.
@@ -243,6 +249,7 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		barrierManager:      cfg.BarrierManager,
 		quotaEnforcer:       cfg.QuotaEnforcer,
 		usageTracker:        cfg.UsageTracker,
+		quotaStore:          cfg.QuotaStore,
 		config:              cfg.Config,
 		logger:              cfg.Logger,
 	}
@@ -260,6 +267,7 @@ const rollbackTimeout = 30 * time.Second
 // 2. Initialize quotas
 // 3. Create DEK (if enabled)
 // 4. Initialize per-tenant barrier (if barrier client configured)
+// 5. Store the requested quotas (if a quota store is configured)
 func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*TenantEntity, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "create request is required"}
@@ -402,6 +410,14 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 			m.logger.Info("per-tenant barrier initialized",
 				slog.String("tenant_id", tenantID),
 			)
+		}
+	}
+
+	// Step 5: Store the quotas the request carries. A tenant with none keeps
+	// no record and has the defaults. Last, so an undone create leaves none.
+	if req.ComputeQuota != nil || req.NetworkQuota != nil || req.StorageQuota != nil {
+		if err := m.storeLimits(ctx, entity); err != nil {
+			return nil, err
 		}
 	}
 
@@ -775,10 +791,90 @@ func (m *Manager) ResumeTenant(ctx context.Context, id string) error {
 	return nil
 }
 
-// GetQuotas returns tenant quotas.
+// storeLimits writes the entity's limits to the tenant's stored quota record
+// and leaves the rest of the record as it is. Without a quota store it does
+// nothing.
+func (m *Manager) storeLimits(ctx context.Context, entity *TenantEntity) error {
+	if m.quotaStore == nil {
+		return nil
+	}
+	err := m.quotaStore.UpdateRecord(ctx, entity.ID, func(record *quota.Record) error {
+		// The entity has no volume count, so a stored one is kept.
+		limits := quota.TenantQuotas{}
+		if record.Limits != nil {
+			limits = *record.Limits
+		}
+		limits.TenantID = entity.ID
+		limits.Compute = quota.ComputeQuota{
+			MaxVMs:        entity.ComputeQuota.MaxVMs,
+			MaxContainers: entity.ComputeQuota.MaxContainers,
+			MaxVCPUs:      entity.ComputeQuota.MaxVCPUs,
+			MaxMemoryMB:   entity.ComputeQuota.MaxMemoryMB,
+		}
+		limits.Network = quota.NetworkQuota{
+			MaxBridges:       entity.NetworkQuota.MaxBridges,
+			MaxPorts:         entity.NetworkQuota.MaxPorts,
+			MaxBandwidthMbps: entity.NetworkQuota.MaxBandwidthMbps,
+		}
+		limits.Storage.MaxDiskGB = entity.ComputeQuota.MaxDiskGB
+		limits.Storage.MaxSnapshots = entity.StorageQuota.MaxSnapshots
+		limits.UpdatedAt = time.Now().UTC()
+		record.Limits = &limits
+		record.MaxVolumesGB = entity.StorageQuota.MaxVolumesGB
+		return nil
+	})
+	if err != nil {
+		return ErrStorageFailed{Operation: "store tenant quotas", Err: err}
+	}
+	return nil
+}
+
+// loadLimits sets the entity's limits from the tenant's stored quota record,
+// or from the configured defaults when no limits are stored. Without a quota
+// store the entity keeps the limits it has.
+func (m *Manager) loadLimits(ctx context.Context, entity *TenantEntity) error {
+	if m.quotaStore == nil {
+		return nil
+	}
+	record, err := m.quotaStore.GetRecord(ctx, entity.ID)
+	var absent quota.ErrTenantNotFound
+	if err != nil && !errors.As(err, &absent) {
+		return ErrStorageFailed{Operation: "read tenant quotas", Err: err}
+	}
+	if err != nil || record.Limits == nil {
+		entity.ComputeQuota.SetLimits(m.config.DefaultComputeQuota)
+		entity.NetworkQuota.SetLimits(m.config.DefaultNetworkQuota)
+		entity.StorageQuota.SetLimits(m.config.DefaultStorageQuota)
+		return nil
+	}
+	limits := record.Limits
+	entity.ComputeQuota.SetLimits(ComputeQuota{
+		MaxVMs:        limits.Compute.MaxVMs,
+		MaxContainers: limits.Compute.MaxContainers,
+		MaxVCPUs:      limits.Compute.MaxVCPUs,
+		MaxMemoryMB:   limits.Compute.MaxMemoryMB,
+		MaxDiskGB:     limits.Storage.MaxDiskGB,
+	})
+	entity.NetworkQuota.SetLimits(NetworkQuota{
+		MaxBridges:       limits.Network.MaxBridges,
+		MaxPorts:         limits.Network.MaxPorts,
+		MaxBandwidthMbps: limits.Network.MaxBandwidthMbps,
+	})
+	entity.StorageQuota.SetLimits(StorageQuota{
+		MaxVolumesGB: record.MaxVolumesGB,
+		MaxSnapshots: limits.Storage.MaxSnapshots,
+	})
+	return nil
+}
+
+// GetQuotas returns tenant quotas. With a quota store the limits are the
+// stored ones, or the configured defaults for a tenant that has none.
 func (m *Manager) GetQuotas(ctx context.Context, tenantID string) (*TenantQuotas, error) {
 	entity, err := m.GetTenant(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.loadLimits(ctx, entity); err != nil {
 		return nil, err
 	}
 
@@ -810,6 +906,11 @@ func (m *Manager) UpdateQuotas(ctx context.Context, tenantID string, quotas *Ten
 	entity.NetworkQuota.SetLimits(quotas.Network)
 	entity.StorageQuota.SetLimits(quotas.Storage)
 	entity.UpdatedAt = time.Now()
+
+	// The stored record first: limits the store refused are not in force.
+	if err := m.storeLimits(ctx, entity); err != nil {
+		return err
+	}
 
 	// Update cache
 	m.cache.Store(tenantID, entity)

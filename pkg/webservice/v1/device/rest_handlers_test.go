@@ -418,7 +418,7 @@ func TestCRUDHandler_CreateDevice(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 
 	body := `{"id": 1, "model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -437,7 +437,7 @@ func TestCRUDHandler_CreateDevice_MissingID(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 
 	body := `{"model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -461,7 +461,7 @@ func TestCRUDHandler_CreateDevice_NoSerialIsRefused(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 
 	body := `{"model": "TestTPM"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -480,7 +480,7 @@ func TestCRUDHandler_CreateDevice_StorageFailureIsNotA201(t *testing.T) {
 	deviceSvc.saveErr = errors.New("storage write failed")
 
 	body := `{"model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -495,7 +495,7 @@ func TestCRUDHandler_CreateDevice_InvalidJSON(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
 	body := `{"invalid json`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -509,7 +509,7 @@ func TestCRUDHandler_CreateDevice_NilService(t *testing.T) {
 	handler.deviceService = nil
 
 	body := `{"id": 1, "model": "TestTPM", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -526,7 +526,7 @@ func TestCRUDHandler_GetDevice(t *testing.T) {
 		Serial: "SN001",
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -544,7 +544,7 @@ func TestCRUDHandler_GetDevice(t *testing.T) {
 func TestCRUDHandler_GetDevice_InvalidID(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/invalid", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/invalid", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
 	w := httptest.NewRecorder()
 
@@ -556,7 +556,7 @@ func TestCRUDHandler_GetDevice_InvalidID(t *testing.T) {
 func TestCRUDHandler_GetDevice_NotFound(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/999", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/999", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "999"})
 	w := httptest.NewRecorder()
 
@@ -574,7 +574,7 @@ func TestCRUDHandler_UpdateDevice(t *testing.T) {
 	}
 
 	body := `{"model": "NewModel", "serial": "SN001"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -589,7 +589,7 @@ func TestCRUDHandler_UpdateDevice_InvalidID(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
 	body := `{"model": "NewModel"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/invalid", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/invalid", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -603,7 +603,7 @@ func TestCRUDHandler_DeleteDevice(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -617,7 +617,7 @@ func TestCRUDHandler_DeleteDevice(t *testing.T) {
 func TestCRUDHandler_DeleteDevice_InvalidID(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/invalid", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/invalid", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
 	w := httptest.NewRecorder()
 
@@ -631,7 +631,7 @@ func TestCRUDHandler_ListDevices(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1, Model: "TPM1"}
 	deviceSvc.devices[2] = &entities.Device{ID: 2, Model: "TPM2"}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices?page=1&page_size=10", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices?page=1&page_size=10", nil)
 	w := httptest.NewRecorder()
 
 	handler.ListDevices(w, req)
@@ -650,7 +650,7 @@ func TestCRUDHandler_ListDevices_WithPagination(t *testing.T) {
 		deviceSvc.devices[i] = &entities.Device{ID: i}
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices?page=2&page_size=5&sort_order=desc", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices?page=2&page_size=5&sort_order=desc", nil)
 	w := httptest.NewRecorder()
 
 	handler.ListDevices(w, req)
@@ -662,7 +662,7 @@ func TestCRUDHandler_FindDeviceBySerial(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.devices[1] = &entities.Device{ID: 1, Serial: "SN001"}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/serial/SN001", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/serial/SN001", nil)
 	req = mux.SetURLVars(req, map[string]string{"serial": "SN001"})
 	w := httptest.NewRecorder()
 
@@ -674,7 +674,7 @@ func TestCRUDHandler_FindDeviceBySerial(t *testing.T) {
 func TestCRUDHandler_FindDeviceBySerial_EmptySerial(t *testing.T) {
 	handler, _, _ := newTestHandler()
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/serial/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/serial/", nil)
 	req = mux.SetURLVars(req, map[string]string{"serial": ""})
 	w := httptest.NewRecorder()
 
@@ -688,7 +688,7 @@ func TestCRUDHandler_CountDevices(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 	deviceSvc.devices[2] = &entities.Device{ID: 2}
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/count", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/count", nil)
 	w := httptest.NewRecorder()
 
 	handler.CountDevices(w, req)
