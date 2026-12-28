@@ -397,9 +397,6 @@ console makes against the routes the server registers.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `ClusterService.Bootstrap` | - | - | - | - | missing |
-| `ClusterService.Join` | - | - | - | - | missing |
-| `ClusterService.Leave` | - | - | - | - | missing |
 | `ClusterService.GetStatus` | - | - | - | - | missing |
 | `ClusterService.ListNodes` | - | - | - | - | missing |
 
@@ -1017,7 +1014,7 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | CAService | 13 | 7 | 0 | 6 | 0 | 0 | 0 |
 | CacheService | 4 | 0 | 0 | 0 | 0 | 4 | 0 |
 | CeremonyService | 7 | 0 | 0 | 7 | 0 | 0 | 0 |
-| ClusterService | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
+| ClusterService | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
 | ComputeService | 37 | 28 | 4 | 0 | 5 | 0 | 0 |
 | ConfigDeliveryService | 7 | 3 | 0 | 0 | 4 | 0 | 0 |
 | PlatformDaemon | 16 | 12 | 0 | 0 | 4 | 0 | 0 |
@@ -1047,7 +1044,7 @@ the server's capabilities, so a server-side refusal shows when the call is made.
 | TPMService | 31 | 31 | 0 | 0 | 0 | 0 | 0 |
 | VPNService | 8 | 8 | 0 | 0 | 0 | 0 | 0 |
 | VTPMService | 23 | 14 | 8 | 0 | 1 | 0 | 0 |
-| **Total** | **531** | **324** | **54** | **59** | **53** | **39** | **2** |
+| **Total** | **528** | **324** | **54** | **56** | **53** | **39** | **2** |
 
 ### Proposed slices
 
@@ -1061,7 +1058,7 @@ lists them all under its first item.
 3. **BMCService (2/2): ReplaceWebCertificate, BMC, FactoryCert, User**: see item 2.
 4. **CAService: CAInfo, CA, CACertificate, CSR, Certificate**: 6 missing: GetCAInfo, InitCA, InstallCACertificates, UninstallCACertificates, SignCSR, VerifyCertificate.
 5. **CeremonyService: Init, Status, Cert, Share, CSR**: 7 missing: Init, Status, ClaimCertBegin, ClaimCertComplete, ClaimShareBegin, ClaimShareComplete, SignCSR.
-6. **ClusterService: Bootstrap, Join, Leave, Status, Node**: 5 missing: Bootstrap, Join, Leave, GetStatus, ListNodes.
+6. **ClusterService: Status, Node**: 2 missing: GetStatus, ListNodes.
 7. **ComputeService (1/2): VM, VMMetric, Disk, Snapshot, Migration**: 4 partial: GetContainer, ExecContainer, GetContainerMetrics, AttestContainer.
 8. **ComputeService (2/2): Container, ContainerMetric, VMAttestation**: see item 7.
 9. **ConfigDeliveryService: FulfillSession, Session**: none open.
