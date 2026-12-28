@@ -10,10 +10,13 @@ import (
 // go-quicbaas/sdk/go/xkms/acme as App.EnrollIdentity
 // (pkg/app/enroll_identity.go) and the installer seam
 // installer.IdentityEnroller call it. The initrd takes the same client;
-// there is no second enrollment path.
+// there is no second enrollment path. ACMEIdentityClient calls it on a node
+// that has no datastore and no platform CA.
 type IdentityClient interface {
 	EnrollIdentity(ctx context.Context) (*x509.Certificate, error)
 }
+
+var _ IdentityClient = (*ACMEIdentityClient)(nil)
 
 // ACMEIdentityEnroll is the diskless-nbd attach's enroll-01 step
 // (NBDIdentityEnroller). It runs on the provisioning network, before the

@@ -114,3 +114,29 @@ func (e *ResealStoreError) Error() string {
 	return fmt.Sprintf("reseal refused for TPM-PCR slot(s) %v: the resealed data cannot be stored, "+
 		"the initrd has no writer for %s and %s", e.Slots, pcrPublicFile, pcrPrivateFile)
 }
+
+// The steps of ACMEIdentityClient.EnrollIdentity, as IdentityEnrollError
+// names them.
+const (
+	IdentityEnrollStepSettings    = "check the enrollment settings"
+	IdentityEnrollStepOrder       = "order the IDevID certificate"
+	IdentityEnrollStepStoreIAK    = "store the IAK certificate"
+	IdentityEnrollStepStoreIDevID = "store the IDevID certificate"
+)
+
+// IdentityEnrollError reports the step at which a node in its initrd failed
+// to enroll.
+type IdentityEnrollError struct {
+	Step string
+	Err  error
+}
+
+// Error implements the error interface.
+func (e *IdentityEnrollError) Error() string {
+	return e.Step + ": " + e.Err.Error()
+}
+
+// Unwrap returns the wrapped cause.
+func (e *IdentityEnrollError) Unwrap() error {
+	return e.Err
+}

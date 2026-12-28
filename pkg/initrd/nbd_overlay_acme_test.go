@@ -23,11 +23,17 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -45,6 +51,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	acmequicbaas "github.com/jeremyhahn/go-trusted-platform/pkg/acme/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 )
@@ -238,7 +245,10 @@ func newACMETestServer(t *testing.T, serverTPM xkmssdk.TrustedPlatformModule) *a
 
 	s := &acmeTestServer{port: freeTCPPort(t)}
 	routes := mux.NewRouter()
-	s.Server = httptest.NewUnstartedServer(routes)
+	s.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requests.Add(1)
+		routes.ServeHTTP(w, r)
+	}))
 	s.Server.Config.ErrorLog = slog.NewLogLogger(acmeTestLogger().Handler(), slog.LevelError)
 	s.StartTLS()
 	t.Cleanup(s.Close)
@@ -317,4 +327,163 @@ func TestACMEIdentityClient_EnrollsWithNoDatastore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, key, result.IDevIDCertificate.PublicKey, "the certificate is for the TPM's own IDevID key")
 	require.Equal(t, "enroll-test-root", result.IDevIDCertificate.Issuer.CommonName)
+}
+
+// newInitrdClient is the client of a node that knows its TPM, the control
+// plane's address and the CA bundle.
+func newInitrdClient(tpm xkmssdk.TrustedPlatformModule, server *acmeTestServer) *initrd.ACMEIdentityClient {
+	return &initrd.ACMEIdentityClient{
+		TPM:          tpm,
+		ControlPlane: server.URL,
+		CABundle:     server.bundle,
+		Address:      netip.MustParseAddr("127.0.0.1"),
+		CommonName:   "node-01",
+		Port:         server.port,
+		Timeout:      30 * time.Second,
+	}
+}
+
+// enrollStep runs the attach's enroll-01 step with client.
+func enrollStep(t *testing.T, client *initrd.ACMEIdentityClient) *x509.Certificate {
+	t.Helper()
+	step := &initrd.ACMEIdentityEnroll{Client: client}
+	require.NoError(t, step.Enroll(context.Background()))
+	return step.IDevID
+}
+
+// requireHeld checks that cert is for the TPM's IDevID key and that the TPM
+// holds it.
+func requireHeld(t *testing.T, tpm xkmssdk.TrustedPlatformModule, cert *x509.Certificate) {
+	t.Helper()
+	held, err := tpm.IDevIDCertificate()
+	require.NoError(t, err)
+	require.Equal(t, cert.Raw, held.Raw, "the TPM holds the certificate the step returned")
+	key, err := tpm.IDevID()
+	require.NoError(t, err)
+	require.Equal(t, key, cert.PublicKey)
+}
+
+// TestACMEIdentityClient_PresentsTheHeldIDevID enrolls once; the next start
+// presents that certificate and makes no request.
+func TestACMEIdentityClient_PresentsTheHeldIDevID(t *testing.T) {
+	tpm := newInitrdTPM(t)
+	server := newACMETestServer(t, tpm)
+
+	issued := enrollStep(t, newInitrdClient(tpm, server))
+	require.Equal(t, "enroll-test-root", issued.Issuer.CommonName)
+	requireHeld(t, tpm, issued)
+	iak, err := tpm.IAKCertificate()
+	require.NoError(t, err)
+	require.Equal(t, "enroll-test-root", iak.Issuer.CommonName)
+
+	requests := server.requests.Load()
+	require.NotZero(t, requests)
+	presented := enrollStep(t, newInitrdClient(tpm, server))
+	require.Equal(t, issued.Raw, presented.Raw)
+	require.Equal(t, requests, server.requests.Load(), "a held IDevID needs no order")
+}
+
+// TestACMEIdentityClient_OrdersWhenTheHeldOneHasEnded replaces an IDevID
+// certificate that has ended, in the NVRAM index that holds it.
+func TestACMEIdentityClient_OrdersWhenTheHeldOneHasEnded(t *testing.T) {
+	tpm := newInitrdTPM(t)
+	enrollStep(t, newInitrdClient(tpm, newACMETestServer(t, tpm)))
+	key, err := tpm.IDevID()
+	require.NoError(t, err)
+	ended := issueTestCertificate(t, key, -time.Hour)
+	require.NoError(t, tpm.DeleteIDevIDCertificate())
+	require.NoError(t, tpm.ProvisionIDevIDCert(ended))
+	requireHeld(t, tpm, ended)
+
+	server := newACMETestServer(t, tpm)
+	renewed := enrollStep(t, newInitrdClient(tpm, server))
+	require.NotZero(t, server.requests.Load())
+	require.Equal(t, "enroll-test-root", renewed.Issuer.CommonName)
+	require.True(t, renewed.NotAfter.After(time.Now()))
+	requireHeld(t, tpm, renewed)
+}
+
+// TestACMEIdentityClient_UntrustedServerRefused checks that a control plane
+// the CA bundle does not verify gets no request, and that the error names the
+// step.
+func TestACMEIdentityClient_UntrustedServerRefused(t *testing.T) {
+	tpm := newInitrdTPM(t)
+	server := newACMETestServer(t, tpm)
+	stranger := issueTestCertificate(t, serverKey(t), time.Hour)
+	other := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: stranger.Raw})
+
+	for name, tt := range map[string]struct {
+		change func(*initrd.ACMEIdentityClient)
+		step   string
+	}{
+		"bundle of another CA": {func(c *initrd.ACMEIdentityClient) { c.CABundle = other }, initrd.IdentityEnrollStepOrder},
+		"no bundle":            {func(c *initrd.ACMEIdentityClient) { c.CABundle = nil }, initrd.IdentityEnrollStepSettings},
+		"plain http": {func(c *initrd.ACMEIdentityClient) {
+			c.ControlPlane = "http://" + server.Listener.Addr().String()
+		}, initrd.IdentityEnrollStepSettings},
+		"no address": {func(c *initrd.ACMEIdentityClient) { c.Address = netip.Addr{} }, initrd.IdentityEnrollStepSettings},
+		"no TPM":     {func(c *initrd.ACMEIdentityClient) { c.TPM = nil }, initrd.IdentityEnrollStepSettings},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newInitrdClient(tpm, server)
+			tt.change(client)
+			step := &initrd.ACMEIdentityEnroll{Client: client}
+			err := step.Enroll(context.Background())
+			var failed *initrd.IdentityEnrollError
+			require.ErrorAs(t, err, &failed)
+			require.Equal(t, tt.step, failed.Step)
+			require.ErrorContains(t, err, tt.step)
+			require.Nil(t, step.IDevID)
+			require.Zero(t, server.requests.Load(), "nothing is sent to a server that is not verified")
+			_, err = tpm.IDevIDCertificate()
+			require.Error(t, err, "the TPM is given no certificate")
+		})
+	}
+}
+
+func serverKey(t *testing.T) crypto.PublicKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return key.Public()
+}
+
+// TestACMEIdentityClient_WritesNoFile enrolls with every directory the process
+// writes to by default inside one root, and compares the whole root.
+func TestACMEIdentityClient_WritesNoFile(t *testing.T) {
+	root := t.TempDir()
+	tpm := newInitrdTPM(t)
+	server := newACMETestServer(t, tpm)
+	for variable, dir := range map[string]string{
+		"HOME": "root", "TMPDIR": "tmp", "XDG_CONFIG_HOME": "etc", "XDG_DATA_HOME": "var",
+		"XDG_CACHE_HOME": "cache", "XDG_STATE_HOME": "state", "XDG_RUNTIME_DIR": "run",
+	} {
+		path := filepath.Join(root, dir)
+		require.NoError(t, os.Mkdir(path, 0o700))
+		t.Setenv(variable, path)
+	}
+	t.Chdir(root)
+
+	before := filesUnder(t, root)
+	enrollStep(t, newInitrdClient(tpm, server))
+	require.Equal(t, before, filesUnder(t, root))
+}
+
+// filesUnder describes every file and directory under root, a write to one of
+// them included.
+func filesUnder(t *testing.T, root string) map[string]string {
+	t.Helper()
+	found := map[string]string{}
+	require.NoError(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		found[path] = fmt.Sprint(info.Mode(), info.Size(), info.ModTime().UnixNano())
+		return nil
+	}))
+	return found
 }
