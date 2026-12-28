@@ -2061,6 +2061,11 @@ func (registry *HandlerRegistry) configDeliveryParams() configdelivery.ServicePa
 	if registry.params.ServiceRegistry != nil {
 		if ps := registry.params.ServiceRegistry.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service or the CA the checker stays unset
+			// and diskless configurations are refused.
+			if ds := registry.params.ServiceRegistry.DeviceService(); ds != nil && registry.params.CA != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, registry.params.CA)
+			}
 		}
 		cdParams.EABService = registry.params.ServiceRegistry.EABService()
 	}
@@ -2406,7 +2411,7 @@ func (registry *HandlerRegistry) AttestationServiceServer() platformv1.Attestati
 
 // DeviceServiceServer returns the in-process DeviceService gRPC
 // implementation, or nil. The REST device router delegates
-// POST /devices/{id}/attest to it so device attestation has exactly one
+// POST /platform/devices/{id}/attest to it so device attestation has exactly one
 // verifier behind every transport (#226).
 func (registry *HandlerRegistry) DeviceServiceServer() platformv1.DeviceServiceServer {
 	return registry.params.DeviceServiceServer

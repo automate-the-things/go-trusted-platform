@@ -17,8 +17,8 @@ being able to publish records on demand.
 
 Authoritative DNS **inside the platform**, with CoreDNS as the serving engine and
 the platform as the source of truth. The Corefile is **generated**
-(`NewCorefileForServer`) from platform state; nothing reads a
-hand-maintained one.
+(`NewCorefileForServer`) from the `dns` configuration: each listener's port and
+forwarders, and `dns64`. Nothing reads a hand-maintained one.
 
 DNSSEC signing keys live in a pluggable key store with three backends (xkms,
 quicbaas KMS, SDK), so key custody is not fixed in the DNS code. platformd uses
@@ -39,7 +39,8 @@ the quicbaas KMS store.
 | Piece | Package | Owner |
 |---|---|---|
 | Service façade, zones, records | `pkg/dns/service.go`, `dao/` (the `ZoneDAO` interface only), `entities/` | this repo |
-| Resolver and forwarding | `pkg/dns/resolver.go` | this repo |
+| Client-side resolver configuration (`dns.resolver`) | `pkg/dns/resolver.go` | this repo |
+| Forwarding | CoreDNS's `forward` plugin, configured by `pkg/dns/corefile.go` | CoreDNS |
 | DNSSEC signing and status | `pkg/dns/dnssec.go` | this repo |
 | DNSSEC key stores | `pkg/dns/dnssec_keystore*.go` | this repo — **backed by the stack's KMS** |
 | CoreDNS integration | `pkg/dns/corefile.go`, `plugin.go`, `parser.go` | this repo |
@@ -143,7 +144,9 @@ the quicbaas KMS store.
 
 The DNS Service (`pkg/dns/service.go`) provides the core zone and record management operations:
 
-- Zone CRUD operations (Save, Delete, Zone)
+- Zone operations (`CreateZone`, `Save`, `Zone`, `ListZones`, `Delete`)
+- Record operations (`AddRecord`, `GetRecord`, `ListRecords`, `DeleteRecord`)
+- Lookups in the stored zones (`Resolve`)
 - Host and device registration
 - Internal/external zone separation
 - Custom net.Resolver for platform DNS lookups
@@ -307,7 +310,10 @@ All DNS zone data is stored under the partition:
 dns/zones
 ```
 
-Zone IDs are generated using `util.NewID([]byte(zoneName))` for consistent, deterministic identification.
+A zone's ID is `util.NewID([]byte(zoneName))`, a hash of its name with the
+trailing dot, so the same name always gives the same ID. Queries and API calls
+look a zone up by that ID. A zone in the configuration that sets its own `id`
+is stored under that one and is not found by name, so leave `id` unset.
 
 ## CoreDNS Integration
 
@@ -344,7 +350,9 @@ The platform dynamically generates CoreDNS Corefiles at runtime:
 ```
 
 An empty forwarder list renders no `forward` directive rather than a `forward .`
-with no upstream, which CoreDNS refuses at setup.
+with no upstream, which CoreDNS refuses at setup. The `dns64` block also gets
+`translate_all` when `dns64.translate-all` is set, and `allow_ipv4` when
+`dns64.allow-ipv4` is set.
 
 ### Plugin Registration
 
@@ -366,8 +374,10 @@ no AAAA, so it must wrap the authoritative plugin rather than sit behind it.
 Behind it there would be nothing to intercept for the platform's own zones, and
 RFC 7050 prefix discovery would not work at all — the `ipv4only.arpa` answer the
 plugin synthesises from is served by `trustedPlatform`. Questions that are not
-AAAA in class IN over IPv6 pass straight through, and with no `dns64:` section
-the plugin is never instantiated. See
+AAAA in class IN pass straight through, and so do questions that arrive over IPv4
+unless `allow-ipv4` is set. The plugin is not instantiated on a listener that
+`dns64.servers` does not name (an empty list means the internal one only), nor
+anywhere when DNS64 is not enabled. See
 [engineering.md](engineering.md) for the full contract, including the
 DNSSEC caveat: the upstream plugin synthesises regardless of the DO bit, so a
 validating resolver must not be pointed at a synthesising listener.

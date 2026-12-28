@@ -566,6 +566,133 @@ func TestBootService_Certificate_Faults(t *testing.T) {
 	assert.ErrorAs(t, err, &ErrBootUnavailable{})
 }
 
+// fakeFleet resolves several enrolled devices and the profile each is bound to.
+type fakeFleet struct {
+	devices  []*entities.Device
+	profiles map[uint64]*entities.DeviceProfile
+	err      error
+}
+
+func (f *fakeFleet) ResolveIdentity(ctx context.Context, identity string) (*entities.Device, error) {
+	for _, dev := range f.devices {
+		if found, err := (&fakeBootDevices{dev: dev}).ResolveIdentity(ctx, identity); err == nil {
+			return found, nil
+		}
+	}
+	return nil, &device.IdentityNotFoundError{Identity: identity, Cause: &MessageError{Msg: "no record"}}
+}
+
+func (f *fakeFleet) FindProfileForDevice(_ context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if profile, ok := f.profiles[dev.ID]; ok {
+		return profile, nil
+	}
+	return nil, device.ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial}
+}
+
+func TestProfileIDevIDChecker_CheckProfileIDevID(t *testing.T) {
+	pki := newBootPKI(t)
+	otherLeaf, _, otherChain := pki.issue(t, "node-2.example", x509.ExtKeyUsageClientAuth)
+	sameName, _, _ := pki.issue(t, "node-1.example", x509.ExtKeyUsageClientAuth)
+	stranger, _, _ := pki.issue(t, "node-9.example", x509.ExtKeyUsageClientAuth)
+	unnamed, _, _ := pki.issue(t, "", x509.ExtKeyUsageClientAuth)
+	_, _, ekPEM := pki.issue(t, "ek-1", x509.ExtKeyUsageClientAuth)
+	_, _, otherEKPEM := pki.issue(t, "ek-2", x509.ExtKeyUsageClientAuth)
+	foreignCA := newBootPKI(t)
+
+	profile := &entities.DeviceProfile{ID: 7}
+	otherProfile := &entities.DeviceProfile{ID: 8}
+	fault := &MessageError{Msg: "store is down"}
+
+	type fixture struct {
+		node  *entities.Device
+		fleet *fakeFleet
+		ca    *fakeBootCA
+	}
+	tests := []struct {
+		name    string
+		leaf    *x509.Certificate
+		profile *entities.DeviceProfile
+		change  func(*fixture)
+		refused bool
+		fault   bool
+	}{
+		{name: "the recorded IDevID and its own profile", leaf: pki.leaf, profile: profile},
+		{name: "no bound profile but the same EK key", leaf: pki.leaf,
+			profile: &entities.DeviceProfile{ID: 9, EKCert: ekPEM},
+			change:  func(f *fixture) { f.node.EKCert = ekPEM; f.fleet.profiles = nil }},
+		{name: "a profile with another EK key", leaf: pki.leaf,
+			profile: &entities.DeviceProfile{ID: 9, EKCert: otherEKPEM},
+			change:  func(f *fixture) { f.node.EKCert = ekPEM }, refused: true},
+		{name: "no certificate", profile: profile, refused: true},
+		{name: "no profile", leaf: pki.leaf, refused: true},
+		{name: "another enrolled device", leaf: otherLeaf, profile: profile, refused: true},
+		{name: "same name but not the recorded certificate", leaf: sameName, profile: profile, refused: true},
+		{name: "a name that is not enrolled", leaf: stranger, profile: profile, refused: true},
+		{name: "a certificate without a name", leaf: unnamed, profile: profile, refused: true},
+		{name: "a revoked device", leaf: pki.leaf, profile: profile,
+			change: func(f *fixture) { f.node.State = entities.DeviceStateRevoked }, refused: true},
+		{name: "a suspended device", leaf: pki.leaf, profile: profile,
+			change: func(f *fixture) { f.node.State = entities.DeviceStateSuspended }, refused: true},
+		{name: "the profile of another device", leaf: pki.leaf, profile: otherProfile, refused: true},
+		{name: "a device bound to no profile", leaf: pki.leaf, profile: profile,
+			change: func(f *fixture) { f.fleet.profiles = nil }, refused: true},
+		{name: "an IDevID of another CA", leaf: pki.leaf, profile: profile,
+			change: func(f *fixture) { f.ca.bundle = foreignCA.caPEM }, refused: true},
+		{name: "a profile store fault", leaf: pki.leaf, profile: profile,
+			change: func(f *fixture) { f.fleet.err = fault }, fault: true},
+		{name: "a CA fault", leaf: pki.leaf, profile: profile,
+			change: func(f *fixture) { f.ca.err = fault }, fault: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			node := &entities.Device{ID: 1, Serial: "SN-1", Hostname: "node-1.example",
+				IDevIDCert: pki.chainPEM}
+			other := &entities.Device{ID: 2, Serial: "SN-2", Hostname: "node-2.example",
+				IDevIDCert: otherChain}
+			f := &fixture{
+				node: node,
+				fleet: &fakeFleet{
+					devices:  []*entities.Device{node, other},
+					profiles: map[uint64]*entities.DeviceProfile{1: profile, 2: otherProfile},
+				},
+				ca: &fakeBootCA{bundle: pki.caPEM},
+			}
+			if tt.change != nil {
+				tt.change(f)
+			}
+
+			err := NewProfileIDevIDChecker(f.fleet, f.fleet, f.ca).CheckProfileIDevID(context.Background(), tt.leaf, tt.profile)
+
+			var refusal ErrBootRefused
+			switch {
+			case tt.refused:
+				require.ErrorAs(t, err, &refusal)
+			case tt.fault:
+				require.ErrorIs(t, err, fault)
+				assert.False(t, errors.As(err, &refusal), "a server fault is not a refusal")
+			default:
+				require.NoError(t, err)
+			}
+		})
+	}
+
+	t.Run("a device store fault is not a refusal", func(t *testing.T) {
+		checker := NewProfileIDevIDChecker(&fakeBootDevices{err: fault}, &fakeFleet{}, &fakeBootCA{bundle: pki.caPEM})
+		err := checker.CheckProfileIDevID(context.Background(), pki.leaf, profile)
+		require.ErrorIs(t, err, fault)
+		var refusal ErrBootRefused
+		assert.False(t, errors.As(err, &refusal))
+	})
+	t.Run("a missing dependency yields nil", func(t *testing.T) {
+		assert.Nil(t, NewProfileIDevIDChecker(nil, &fakeFleet{}, &fakeBootCA{}))
+		assert.Nil(t, NewProfileIDevIDChecker(&fakeFleet{}, nil, &fakeBootCA{}))
+		assert.Nil(t, NewProfileIDevIDChecker(&fakeFleet{}, &fakeFleet{}, nil))
+	})
+}
+
 func TestNewBootService_MissingDependencyYieldsNil(t *testing.T) {
 	f := newBootFixture(t)
 	assert.Nil(t, NewBootService(nil, f.profiles, f.attestor, f.ca))

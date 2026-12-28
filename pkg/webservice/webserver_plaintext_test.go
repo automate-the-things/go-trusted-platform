@@ -34,7 +34,7 @@ import (
 
 func newPlaintextTestServer(cfg *v1.Config) *WebServerV1 {
 	router := mux.NewRouter()
-	router.HandleFunc("/api/v1/devices", func(w http.ResponseWriter, r *http.Request) {
+	router.HandleFunc("/api/v1/platform/devices", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})
 	return &WebServerV1{
@@ -65,7 +65,7 @@ func TestPlaintextHandler_RedirectsWhenTLSIsConfigured(t *testing.T) {
 		wantCode int
 		wantLoc  string
 	}{
-		"api route":             {http.MethodGet, "http://cp.example.internal:9080/api/v1/devices?page=2", http.StatusMovedPermanently, "https://cp.example.internal:9443/api/v1/devices?page=2"},
+		"api route":             {http.MethodGet, "http://cp.example.internal:9080/api/v1/platform/devices?page=2", http.StatusMovedPermanently, "https://cp.example.internal:9443/api/v1/platform/devices?page=2"},
 		"console":               {http.MethodGet, "http://cp.example.internal:9080/", http.StatusMovedPermanently, "https://cp.example.internal:9443/"},
 		"head":                  {http.MethodHead, "http://cp.example.internal:9080/login", http.StatusMovedPermanently, "https://cp.example.internal:9443/login"},
 		"post keeps its method": {http.MethodPost, "http://cp.example.internal:9080/api/v1/auth/login", http.StatusPermanentRedirect, "https://cp.example.internal:9443/api/v1/auth/login"},
@@ -104,7 +104,7 @@ func TestPlaintextHandler_LoopbackOnlyMayServeTheRouter(t *testing.T) {
 			server := newPlaintextTestServer(&v1.Config{Port: 9080, BindHost: host})
 			handler, err := server.plaintextHandler()
 			require.NoError(t, err)
-			req := httptest.NewRequest(http.MethodGet, "http://localhost:9080/api/v1/devices", nil)
+			req := httptest.NewRequest(http.MethodGet, "http://localhost:9080/api/v1/platform/devices", nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			assert.Equal(t, http.StatusUnauthorized, rec.Code, "the router itself should answer")

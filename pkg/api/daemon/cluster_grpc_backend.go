@@ -305,9 +305,8 @@ func paginateClusterNodes(nodes []*grpcapi.ClusterNodeInfo, page, pageSize uint3
 	}
 }
 
-// clusterStates maps ClusterStatusInfo.State (the pkg/cluster
-// ClusterState values) to the gRPC cluster state. Unknown states map to
-// ClusterStateUnspecified.
+// clusterStates maps ClusterStatusInfo.State to the gRPC cluster state.
+// Unknown states map to ClusterStateUnspecified.
 var clusterStates = map[string]grpcapi.ClusterStateType{
 	"bootstrapping": grpcapi.ClusterStateInitializing,
 	"joining":       grpcapi.ClusterStateInitializing,
@@ -324,9 +323,8 @@ type clusterNodeCondition struct {
 	health grpcapi.HealthStatusType
 }
 
-// clusterNodeConditions maps ClusterNodeInfo.State (the pkg/cluster
-// NodeState strings) to the gRPC node state and health. Unknown states map
-// to the unspecified values.
+// clusterNodeConditions maps ClusterNodeInfo.State to the gRPC node state and
+// health. Unknown states map to the unspecified values.
 var clusterNodeConditions = map[string]clusterNodeCondition{
 	"healthy":   {grpcapi.NodeStateActive, grpcapi.HealthStatusHealthy},
 	"suspect":   {grpcapi.NodeStateUnreachable, grpcapi.HealthStatusDegraded},
