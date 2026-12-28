@@ -2,6 +2,7 @@ package measure
 
 import (
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,7 +16,8 @@ type ImageFiles struct {
 	UBoot string
 	// UKI is the signed UKI as written to the image's EFI system partition.
 	UKI string
-	// CertDir holds PK.crt, KEK.crt and DB.crt (PEM), the certificates
+	// CertDir holds PK.crt, KEK.crt and DB.crt (PEM), and INSTALL-DB.crt when
+	// the installer is signed: the certificates
 	// U-Boot's build preseeds (iso.SecureBootMaterial.CertDir).
 	CertDir string
 	// OwnerGUID is the SignatureOwner of U-Boot's preseeded lists, the U-Boot
@@ -48,7 +50,16 @@ func ReadImage(files ImageFiles) (Image, error) {
 		return Image{}, &MissingInputError{PCR: 7, Input: "the Secure Boot certificate directory"}
 	}
 	certs := make(map[string][]byte, 3)
-	for _, name := range []string{"PK.crt", "KEK.crt", "DB.crt"} {
+	names := []string{"PK.crt", "KEK.crt", "DB.crt"}
+	// The certificate of the installer, which U-Boot's build preseeds into db
+	// beside DB.crt when the directory has it.
+	const installerCert = "INSTALL-DB.crt"
+	_, statErr := os.Lstat(filepath.Join(files.CertDir, installerCert))
+	withInstaller := !errors.Is(statErr, os.ErrNotExist)
+	if withInstaller {
+		names = append(names, installerCert)
+	}
+	for _, name := range names {
 		path := filepath.Join(files.CertDir, name)
 		data, err := readInput(7, path)
 		if err != nil {
@@ -62,6 +73,9 @@ func ReadImage(files ImageFiles) (Image, error) {
 	}
 	list := func(name string) []byte { return uefi.NewSignatureListFromCert(certs[name], owner).Bytes() }
 	img.SecureBoot = SecureBootVariables{PK: list("PK.crt"), KEK: list("KEK.crt"), DB: list("DB.crt")}
+	if withInstaller {
+		img.SecureBoot.DB = append(img.SecureBoot.DB, list(installerCert)...)
+	}
 	img.Authority = SignatureData(NewGUID(owner.Data1, owner.Data2, owner.Data3, owner.Data4), certs["DB.crt"])
 	return img, nil
 }

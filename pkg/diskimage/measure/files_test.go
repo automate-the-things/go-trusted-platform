@@ -96,6 +96,26 @@ func TestReadImage(t *testing.T) {
 	}
 }
 
+// The firmware of a board with a disk holds the certificate of the installer
+// too, so the predicted db does; the image itself is signed by the first.
+func TestReadImage_InstallersCertificate(t *testing.T) {
+	files, ders := writeImageFiles(t)
+	installer := ders["KEK.crt"] // any certificate that is not DB.crt
+	if err := os.WriteFile(filepath.Join(files.CertDir, "INSTALL-DB.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: installer}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img, err := ReadImage(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := append(testESL(ders["DB.crt"]), testESL(installer)...); !bytes.Equal(img.SecureBoot.DB, want) {
+		t.Errorf("db %x, want both lists %x", img.SecureBoot.DB, want)
+	}
+	if want := append(append([]byte{}, testOwnerBytes...), ders["DB.crt"]...); !bytes.Equal(img.Authority, want) {
+		t.Errorf("authority %x, want the owner and the DB certificate", img.Authority)
+	}
+}
+
 func TestReadImageRefusesMissingInputs(t *testing.T) {
 	for _, tc := range []struct {
 		name string
