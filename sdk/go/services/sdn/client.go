@@ -99,6 +99,22 @@ func (c *Client) ListBridges(ctx context.Context, selector *platformv1.LabelSele
 	return resp.Bridges, pageResult, nil
 }
 
+// Topology Operations
+
+// GetNetworkTopology returns the hosts of the network with their bridges and
+// ports, and the links between them. pagination pages by host; its sort_by is
+// "id" (the default) or "name". A tenant's caller gets its own part.
+func (c *Client) GetNetworkTopology(ctx context.Context, pagination *platformv1.PaginationRequest) (*platformv1.NetworkTopology, error) {
+	resp, err := c.grpc.GetNetworkTopology(ctx, &platformv1.GetNetworkTopologyRequest{Pagination: pagination})
+	if err != nil {
+		return nil, &ErrGetNetworkTopologyFailed{Cause: err}
+	}
+	if resp.GetTopology() == nil {
+		return nil, &ErrGetNetworkTopologyFailed{Cause: &ErrNoNetworkTopology{}}
+	}
+	return resp.GetTopology(), nil
+}
+
 // Port Operations
 
 // AddPort adds a port to a bridge.
