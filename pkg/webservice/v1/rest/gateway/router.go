@@ -33,6 +33,8 @@ type GatewayRouter struct {
 	logger     *logging.Logger
 	server     platformv1.GatewayServiceServer
 	respWriter response.HttpWriter
+	// systemTenant guards the BGP routes; see SetSystemTenantGuard.
+	systemTenant func(http.Handler) http.Handler
 	router.WebServiceRouter
 }
 
@@ -45,7 +47,16 @@ func NewGatewayRouter(
 	return &GatewayRouter{logger: logger, server: server, respWriter: respWriter}
 }
 
-// RegisterRoutes mounts gateway routes.
+// SetSystemTenantGuard sets the guard of the BGP routes, whose speaker is one
+// for the whole deployment: it admits only callers in the system tenant, and
+// the caller composes the route's sdn scope into it. Without one every BGP
+// route answers 403.
+func (r *GatewayRouter) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
+	r.systemTenant = guard
+}
+
+// RegisterRoutes mounts gateway routes. The BGP routes also need the system
+// tenant guard.
 //
 //	GET    /api/v1/gateway/status                   - GetGatewayStatus
 //	POST   /api/v1/gateway/mode                     - SetGatewayMode
@@ -62,11 +73,11 @@ func (r *GatewayRouter) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix(basePath).Subrouter()
 	sr.HandleFunc("/status", r.getStatus).Methods("GET")
 	sr.HandleFunc("/mode", r.setMode).Methods("POST")
-	sr.HandleFunc("/bgp/status", r.getBGPStatus).Methods("GET")
-	sr.HandleFunc("/bgp/peers", r.listBGPPeers).Methods("GET")
-	sr.HandleFunc("/bgp/prefixes", r.listAnnouncedPrefixes).Methods("GET")
-	sr.HandleFunc("/bgp/prefixes", r.announcePrefix).Methods("POST")
-	sr.HandleFunc("/bgp/prefixes", r.withdrawPrefix).Methods("DELETE")
+	sr.Handle("/bgp/status", systemTenantOnly(r.systemTenant, r.getBGPStatus)).Methods("GET")
+	sr.Handle("/bgp/peers", systemTenantOnly(r.systemTenant, r.listBGPPeers)).Methods("GET")
+	sr.Handle("/bgp/prefixes", systemTenantOnly(r.systemTenant, r.listAnnouncedPrefixes)).Methods("GET")
+	sr.Handle("/bgp/prefixes", systemTenantOnly(r.systemTenant, r.announcePrefix)).Methods("POST")
+	sr.Handle("/bgp/prefixes", systemTenantOnly(r.systemTenant, r.withdrawPrefix)).Methods("DELETE")
 	sr.HandleFunc("/ipam/pools", r.listIPAMPools).Methods("GET")
 	sr.HandleFunc("/ipam/allocations", r.listAllocations).Methods("GET")
 	sr.HandleFunc("/ipam/allocations", r.allocateIP).Methods("POST")

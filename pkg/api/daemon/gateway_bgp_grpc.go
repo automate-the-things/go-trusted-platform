@@ -55,11 +55,6 @@ func WithBGP(backend GatewayBGPInterface) GatewayServiceOption {
 	}
 }
 
-// BGP returns the routing service the BGP verbs answer from, or nil.
-func (s *GatewayService) BGP() GatewayBGPInterface {
-	return s.bgp
-}
-
 // errBGPNotConfigured answers a BGP verb on a gateway without BGP.
 func errBGPNotConfigured() error {
 	return serviceNotConfigured("gateway", "BGP speaker not configured on this node")
@@ -75,12 +70,14 @@ func (s *GatewayService) requireBGP() error {
 
 // bgpErrToGRPC maps a routing service error to its gRPC status. A gateway
 // without BGP, a stopped speaker and a routing process that did not answer
-// are all Unavailable, told apart by the ErrorInfo reason; operation names
-// the failed verb in every other error.
+// are all Unavailable, told apart by the ErrorInfo reason; a prefix the
+// anycast service owns is FailedPrecondition. operation names the failed verb
+// in every other error.
 func bgpErrToGRPC(operation string, err error) error {
 	var notConfigured *gateway.ErrBGPNotConfigured
 	var stopped *gateway.ErrBGPSpeakerStopped
 	var notActive *gateway.ErrServiceNotActive
+	var reserved *gateway.ErrBGPPrefixReserved
 	switch {
 	case errors.As(err, &notConfigured):
 		return errBGPNotConfigured()
@@ -89,6 +86,8 @@ func bgpErrToGRPC(operation string, err error) error {
 	case errors.As(err, &notActive):
 		// *ipc.ErrServiceUnreachable reads as the transit service not active.
 		return bgpUnavailable(reasonBGPRoutingUnreachable, "the gateway's routing process did not answer: "+err.Error())
+	case errors.As(err, &reserved):
+		return status.Error(codes.FailedPrecondition, reserved.Error())
 	case errors.Is(err, bgp.ErrInvalidPrefix):
 		return status.Error(codes.InvalidArgument, err.Error())
 	default:

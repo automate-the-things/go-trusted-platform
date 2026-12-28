@@ -14,9 +14,12 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 )
@@ -61,6 +64,29 @@ func speakerError(err error) error {
 	return err
 }
 
+// checkAnycastOwner refuses prefix when conflicts says it conflicts with the
+// configured anycast prefix, whose only originator is the anycast service. An
+// anycast section that does not parse refuses every prefix.
+func (g *Gateway) checkAnycastOwner(prefix netip.Prefix, conflicts func(prefix, anycast netip.Prefix) bool) error {
+	if g.config.Anycast == nil {
+		return nil
+	}
+	owned, err := netip.ParsePrefix(g.config.Anycast.Prefix)
+	if err != nil {
+		return &ErrAnycastConfigInvalid{Reason: fmt.Sprintf("prefix %q: %v", g.config.Anycast.Prefix, err)}
+	}
+	owned = owned.Masked()
+	if conflicts(prefix.Masked(), owned) {
+		return &ErrBGPPrefixReserved{Prefix: prefix.String(), Anycast: owned.String()}
+	}
+	return nil
+}
+
+// comparePrefix orders prefixes by address, then by length.
+func comparePrefix(a, b netip.Prefix) int {
+	return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
+}
+
 // BGPStatus returns the transit speaker's identity and session counts.
 func (g *Gateway) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
 	speaker, err := g.runningSpeaker()
@@ -93,7 +119,8 @@ func (g *Gateway) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
 	return out, nil
 }
 
-// BGPPeers returns every peer the transit speaker holds.
+// BGPPeers returns every peer the transit speaker holds, ordered by address
+// so a caller can page through repeated reads.
 func (g *Gateway) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
 	speaker, err := g.runningSpeaker()
 	if err != nil {
@@ -109,11 +136,14 @@ func (g *Gateway) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
 			out = append(out, *peer)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b bgp.PeerInfo) int { return a.Address.Compare(b.Address) })
 	return out, nil
 }
 
 // BGPPrefixes returns the IPv4 and IPv6 prefixes the transit speaker
-// originates: the paths of its RIB that no peer sent.
+// originates: the paths of its RIB that no peer sent. They are ordered by
+// family, IPv4 first, then prefix and next hop, so a caller can page through
+// repeated reads.
 func (g *Gateway) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
 	speaker, err := g.runningSpeaker()
 	if err != nil {
@@ -125,17 +155,23 @@ func (g *Gateway) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
 		if err != nil {
 			return nil, speakerError(err)
 		}
+		first := len(out)
 		for _, path := range paths {
 			if path != nil && !path.SourceID.IsValid() {
 				out = append(out, *path)
 			}
 		}
+		slices.SortStableFunc(out[first:], func(a, b bgp.Path) int {
+			return cmp.Or(comparePrefix(a.Prefix, b.Prefix), a.NextHop.Compare(b.NextHop))
+		})
 	}
 	return out, nil
 }
 
 // BGPAnnounce originates prefix from the transit speaker. An invalid next hop
-// announces it with the speaker's own.
+// announces it with the speaker's own. A prefix that overlaps the anycast
+// prefix is *ErrBGPPrefixReserved: an equal, covering or more specific route
+// would keep it in BGP while its owner withdraws it.
 func (g *Gateway) BGPAnnounce(ctx context.Context, prefix netip.Prefix, nextHop netip.Addr) error {
 	if !prefix.IsValid() {
 		return bgp.ErrInvalidPrefix
@@ -144,16 +180,24 @@ func (g *Gateway) BGPAnnounce(ctx context.Context, prefix netip.Prefix, nextHop 
 	if err != nil {
 		return err
 	}
+	if err := g.checkAnycastOwner(prefix, netip.Prefix.Overlaps); err != nil {
+		return err
+	}
 	return speakerError(speaker.AddPath(ctx, unicastPath(prefix, nextHop)))
 }
 
-// BGPWithdraw withdraws a prefix the transit speaker originates.
+// BGPWithdraw withdraws a prefix the transit speaker originates. The anycast
+// prefix is *ErrBGPPrefixReserved: only its owner withdraws it.
 func (g *Gateway) BGPWithdraw(ctx context.Context, prefix netip.Prefix) error {
 	if !prefix.IsValid() {
 		return bgp.ErrInvalidPrefix
 	}
 	speaker, err := g.runningSpeaker()
 	if err != nil {
+		return err
+	}
+	same := func(a, b netip.Prefix) bool { return a == b }
+	if err := g.checkAnycastOwner(prefix, same); err != nil {
 		return err
 	}
 	return speakerError(speaker.DeletePath(ctx, unicastPath(prefix, netip.Addr{})))

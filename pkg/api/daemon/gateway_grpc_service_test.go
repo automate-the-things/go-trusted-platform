@@ -377,7 +377,7 @@ func TestNewGatewayService(t *testing.T) {
 		svc := NewGatewayService()
 		assert.NotNil(t, svc)
 		assert.Nil(t, svc.Gateway())
-		assert.Nil(t, svc.BGP())
+		assert.Nil(t, svc.bgp)
 		assert.Nil(t, svc.IPAMAllocator())
 	})
 
@@ -394,7 +394,7 @@ func TestNewGatewayService(t *testing.T) {
 
 		assert.NotNil(t, svc)
 		assert.Equal(t, gw, svc.Gateway())
-		assert.Equal(t, bgpSpeaker, svc.BGP())
+		assert.Equal(t, bgpSpeaker, svc.bgp)
 		assert.Equal(t, allocator, svc.IPAMAllocator())
 	})
 }
@@ -408,7 +408,7 @@ func TestGatewayService_SetDependencies(t *testing.T) {
 
 	bgpSpeaker := newMockBGPSpeaker()
 	WithBGP(bgpSpeaker)(svc)
-	assert.Equal(t, bgpSpeaker, svc.BGP())
+	assert.Equal(t, bgpSpeaker, svc.bgp)
 
 	allocator := newMockIPAMAllocator()
 	svc.SetIPAMAllocator(allocator)

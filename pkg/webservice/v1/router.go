@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -815,7 +816,17 @@ func (v1Router *Router) gatewayRoutes() {
 		// BGP announce and withdraw, IPAM allocate and release, gateway
 		// mode. These are operator controls over routing and addressing;
 		// an anonymous announce is a route hijack.
-		r.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+		v1Router.guardBGPRoutes(r)
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() { r.RegisterRoutes(group) })
+		if _, scoped := v1Router.authMiddleware().(middleware.ScopeAuthorizer); !scoped && v1Router.serviceRegistry != nil {
+			// Every BGP route answers 403 without a scope authorizer.
+			for route := range routes {
+				if path, err := route.GetPathTemplate(); err == nil && strings.Contains(path, "/gateway/bgp/") {
+					v1Router.serviceRegistry.recordUnavailable("platform-token", route)
+				}
+			}
+		}
 
 		// Full IPAM pool CRUD under /sdn/gateway/ipam — the WebUI's
 		// Networking → IPAM contract (docs/sdn/ipam). Registered here,
@@ -862,6 +873,25 @@ func (v1Router *Router) gatewayRoutes() {
 		cp.RegisterGatewayFacingRoutes(v1Router.router)
 		cp.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	}
+}
+
+// guardBGPRoutes sets the guard of the BGP routes. The speaker is one for the
+// whole deployment, with no tenant filter, and these routes call the service
+// in process, past the gRPC scope interceptor: the guard admits the system
+// tenant only, then the RPC's scope as on gRPC (sdn:read for the reads,
+// sdn:write to announce or withdraw). A guard that cannot be built leaves the
+// routes answering 403.
+func (v1Router *Router) guardBGPRoutes(r *restgateway.GatewayRouter) {
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err, "Gateway BGP routes refuse every caller: the RBAC guard could not be built")
+		return
+	}
+	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+	scoped, _ := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	r.SetSystemTenantGuard(func(next http.Handler) http.Handler {
+		return systemTenant(methodScope(scoped, bgpScopes, next))
+	})
 }
 
 // gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
@@ -948,21 +978,38 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 // sdnMethodScope admits to next a caller holding the sdn scope of the
 // request's method, as the gateway RPC behind each load balancer, NAT64 and
 // perf route needs on gRPC: sdn:read to read, sdn:write to add or replace,
-// sdn:delete to remove. With no authorizer (the legacy JWT handler, whose
+// sdn:delete to remove.
+func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
+	return methodScope(authorizer, map[string]string{
+		http.MethodGet:    "sdn:read",
+		http.MethodPost:   "sdn:write",
+		http.MethodPut:    "sdn:write",
+		http.MethodDelete: "sdn:delete",
+	}, next)
+}
+
+// bgpScopes are the scopes of the BGP RPCs by the method of their route.
+// WithdrawPrefix needs sdn:write, as AnnouncePrefix does.
+var bgpScopes = map[string]string{
+	http.MethodGet:    "sdn:read",
+	http.MethodPost:   "sdn:write",
+	http.MethodDelete: "sdn:write",
+}
+
+// methodScope admits to next a caller holding the scope that scopes names
+// for the request's method. With no authorizer (the legacy JWT handler, whose
 // role-only session carries no scopes), and for any other method, it fails
 // closed with 403.
-func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
+func methodScope(authorizer middleware.ScopeAuthorizer, scopes map[string]string, next http.Handler) http.Handler {
 	forbidden := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 	})
 	if authorizer == nil {
 		return forbidden
 	}
-	byMethod := map[string]http.Handler{
-		http.MethodGet:    authorizer.RequireScope("sdn:read")(next),
-		http.MethodPost:   authorizer.RequireScope("sdn:write")(next),
-		http.MethodPut:    authorizer.RequireScope("sdn:write")(next),
-		http.MethodDelete: authorizer.RequireScope("sdn:delete")(next),
+	byMethod := make(map[string]http.Handler, len(scopes))
+	for method, scope := range scopes {
+		byMethod[method] = authorizer.RequireScope(scope)(next)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if h, ok := byMethod[req.Method]; ok {
