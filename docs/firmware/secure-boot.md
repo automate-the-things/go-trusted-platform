@@ -34,10 +34,12 @@ Two keys sign images, and what is signed picks the key:
 | Key | Signs | Enrolled on |
 |-----|-------|-------------|
 | `db` | Images that run: a node's own image, the image a diskless node is served, iPXE | Every machine |
-| `install-db` | The installer medium: its boot image and boot loader | A machine with a disk |
+| `install-db` | The installer: the boot image and boot loader of its medium, and the kernel a machine with a disk installs from over the network | A machine with a disk |
 
 A diskless node never boots an installer, so it does not trust one. The two
-keys must differ. A build that needs the installer's key and has none stops.
+keys must differ. A netboot media set that can serve a diskless node holds the
+kernel twice, one signed with each key, and the boot server picks the file by
+the node's boot model. A build that needs the installer's key and has none stops.
 An `install-db` key in a KMS needs its `cert-uri`.
 
 Each key reference contains:

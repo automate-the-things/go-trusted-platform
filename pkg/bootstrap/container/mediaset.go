@@ -54,11 +54,16 @@ type MediaSet struct {
 	// arm64).
 	Architecture string `yaml:"architecture"`
 	// Kernel, Initrd and Modloop are file names in the set's directory.
-	// The kernel of an arm64 set is db-signed when it was built: U-Boot
-	// verifies it.
+	// Built with Secure Boot, Kernel is signed: U-Boot and the firmware
+	// verify it.
 	Kernel  string `yaml:"kernel"`
 	Initrd  string `yaml:"initrd"`
 	Modloop string `yaml:"modloop"`
+	// InstallerKernel is Kernel signed with the installer's own key, when
+	// Kernel is signed with the DB key. A node that installs to its disk
+	// boots it; a diskless one boots Kernel. Empty when one kernel serves
+	// every node of the set.
+	InstallerKernel string `yaml:"installer_kernel,omitempty"`
 	// KernelArgs are the flavour's own arguments: the modules its
 	// initramfs needs to reach the network and the consoles the board has.
 	// The installer arguments every set shares are added by the container.
@@ -136,12 +141,15 @@ func (m *MediaSet) validate(dirName string) error {
 	return m.checkFiles()
 }
 
-// checkFiles verifies the set's kernel, initrd and modloop are in its
+// checkFiles verifies the set's kernels, initrd and modloop are in its
 // directory — and a diskless set's squashfs and hash tree — and loads its
 // payload list.
 func (m *MediaSet) checkFiles() error {
 	descriptor := filepath.Join(m.dir, MediaSetDescriptor)
 	files := []struct{ field, file string }{{"kernel", m.Kernel}, {"initrd", m.Initrd}, {"modloop", m.Modloop}}
+	if m.InstallerKernel != "" {
+		files = append(files, struct{ field, file string }{"installer kernel", m.InstallerKernel})
+	}
 	if m.Diskless {
 		files = append(files,
 			struct{ field, file string }{"rootfs", disklessroot.RootFSFile},
@@ -230,6 +238,20 @@ func (m *MediaSet) url(base, file string) string {
 	return base + path.Join(m.urlPath, file)
 }
 
+// kernelFor is the kernel file a node of the boot model boots: the one signed
+// with the DB key for a diskless node, whose firmware is given no other
+// certificate, and the installer's, where the set has one, for every other.
+func (m *MediaSet) kernelFor(bootModel string) string {
+	switch bootModel {
+	case disklessroot.BootModel, disklessroot.BootModelNBD:
+		return m.Kernel
+	}
+	if m.InstallerKernel != "" {
+		return m.InstallerKernel
+	}
+	return m.Kernel
+}
+
 // bootArgs are the set's kernel arguments: its flavour's own, then what
 // every installer boot needs —
 //   - alpine_start=autoinstall: run the platform's autoinstall instead of
@@ -268,7 +290,7 @@ func (m *MediaSet) bootEntry(config *ServerConfig) ipxe.BootEntry {
 		Name:         m.Name,
 		Description:  "Bootstrap installer (" + m.Name + ")",
 		Architecture: m.Architecture,
-		Kernel:       m.url(base, m.Kernel),
+		Kernel:       m.url(base, m.kernelFor("")),
 		Initrd:       m.url(base, m.Initrd),
 		Args:         m.bootArgs(config),
 	}
