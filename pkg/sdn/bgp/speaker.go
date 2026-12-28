@@ -1047,7 +1047,7 @@ func (s *Speaker) GetServerInfo(ctx context.Context) (*ServerInfo, error) {
 		}
 	})
 	if err != nil {
-		s.logger.Warn("error counting peers", "error", err)
+		return nil, &ErrServerOperationFailed{Operation: "list_peers", Cause: err}
 	}
 
 	// Count paths
@@ -1287,7 +1287,11 @@ func (s *Speaker) peerToPeerInfo(p *api.Peer) *PeerInfo {
 	if p.Timers != nil && p.Timers.State != nil {
 		info.NegotiatedHoldTime = uint16(p.Timers.State.NegotiatedHoldTime)
 		if p.Timers.State.Uptime != nil {
-			info.Uptime = time.Duration(p.Timers.State.Uptime.Seconds) * time.Second
+			// GoBGP reports when the session was established, and the epoch
+			// for a session that never was.
+			if since := p.Timers.State.Uptime.AsTime(); since.Unix() > 0 {
+				info.Uptime = max(time.Since(since), 0)
+			}
 		}
 	}
 

@@ -257,7 +257,8 @@ func (s *gatewayRESTService) ListAnnouncedPrefixes(ctx context.Context) ([]rest.
 // gatewayBGPRESTError maps a gateway gRPC status error to the typed REST
 // error its handler turns into an HTTP status: Unavailable is a stopped
 // speaker or an unreachable routing process when its ErrorInfo says so, and
-// not configured otherwise; InvalidArgument is an invalid next hop when
+// not configured otherwise; FailedPrecondition is a prefix the anycast service
+// owns; InvalidArgument is an invalid next hop when
 // nextHop does not parse and an invalid prefix otherwise. Any other error
 // passes through.
 func gatewayBGPRESTError(prefix, nextHop string, err error) error {
@@ -271,6 +272,8 @@ func gatewayBGPRESTError(prefix, nextHop string, err error) error {
 			}
 		}
 		return rest.ErrGatewayFeatureNotConfigured{Feature: "bgp"}
+	case codes.FailedPrecondition:
+		return rest.ErrBGPPrefixReserved{Reason: grpcstatus.Convert(err).Message()}
 	case codes.InvalidArgument:
 		if nextHop != "" {
 			if _, parseErr := netip.ParseAddr(nextHop); parseErr != nil {

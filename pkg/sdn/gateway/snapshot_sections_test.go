@@ -296,6 +296,12 @@ func TestSnapshot_CarriesTheSpeakersError(t *testing.T) {
 
 		section := gw.Snapshot().BGP
 		assert.Contains(t, section.Error, "the configured BGP speaker is not running")
+		assert.Contains(t, section.Error, "port 179 busy", "the snapshot says why it did not start")
+		for verb, err := range bgpVerbErrors(gw) {
+			var stopped *ErrBGPSpeakerStopped
+			require.ErrorAs(t, err, &stopped, verb)
+			assert.Contains(t, stopped.Reason, "port 179 busy", verb)
+		}
 		assert.Equal(t, uint32(64512), section.LocalASN, "the configured identity still reports")
 	})
 

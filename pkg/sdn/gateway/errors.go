@@ -360,6 +360,20 @@ func (e *ErrBGPSpeakerStopped) Error() string {
 	return "the configured BGP speaker is not running"
 }
 
+// ErrBGPPrefixReserved refuses a BGP verb on a prefix the anycast service
+// owns: only its originator, gated on attestation and permit, may announce or
+// withdraw it.
+type ErrBGPPrefixReserved struct {
+	// Prefix is the prefix the caller named.
+	Prefix string
+	// Anycast is the configured anycast prefix it conflicts with.
+	Anycast string
+}
+
+func (e *ErrBGPPrefixReserved) Error() string {
+	return "prefix " + e.Prefix + " is reserved: the anycast service owns " + e.Anycast
+}
+
 func (e *ErrBGPOperationFailed) Error() string {
 	if e.Cause != nil {
 		return fmt.Sprintf("BGP operation %q failed: %v", e.Operation, e.Cause)

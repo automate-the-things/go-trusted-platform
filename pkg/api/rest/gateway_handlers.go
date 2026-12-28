@@ -62,6 +62,13 @@ func (e ErrBGPUnavailable) Error() string {
 	return "BGP is unavailable: " + e.Reason
 }
 
+// ErrBGPPrefixReserved is returned when an announcement or withdrawal names a
+// prefix the gateway's anycast service owns. It is answered with 409.
+type ErrBGPPrefixReserved struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPPrefixReserved) Error() string { return e.Reason }
+
 // ErrInvalidGatewayMode is returned when a gateway mode is invalid.
 type ErrInvalidGatewayMode struct {
 	Mode uint32
@@ -1158,6 +1165,8 @@ func (h *GatewayHandlers) writeGatewayError(w http.ResponseWriter, operation str
 		statusCode = http.StatusServiceUnavailable
 	case ErrBGPUnavailable:
 		statusCode = http.StatusServiceUnavailable
+	case ErrBGPPrefixReserved:
+		statusCode = http.StatusConflict
 	case ErrNAT64NotConfigured:
 		statusCode = http.StatusServiceUnavailable
 	case ErrNAT64ModuleUnavailable:

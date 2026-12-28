@@ -55,7 +55,9 @@ func newBGPWithdrawRESTClient(t *testing.T, speaker GatewayBGPInterface) (platfo
 
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent, api := newWebserviceRESTMux()
-	gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil)).RegisterRoutes(api)
+	router := gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
+	router.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	router.RegisterRoutes(api)
 
 	adapter := connectPhase35REST(t, parent)
 	return platformv1.NewGatewayServiceClient(adapter.Connection()), svc
