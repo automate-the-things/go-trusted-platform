@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -24,6 +26,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/uefi"
 )
@@ -44,24 +48,50 @@ type enrollOptions struct {
 	kekCertPath string
 	dbCertPath  string
 	ukiPath     string
+	bootModel   string
 	commit      bool
+}
+
+// bootModelSD is the boot model of a Raspberry Pi that runs from its card. A
+// machine without a boot model runs from its disk.
+const bootModelSD = "sd"
+
+// installsFromMedium reports whether a machine of the boot model runs from a
+// disk of its own, and so may boot an installer again. A diskless one never
+// does. A model bootstrap.yaml does not know is refused: a misspelled one
+// would leave a diskless machine trusting the installer.
+func installsFromMedium(bootModel string) (bool, error) {
+	switch bootModel {
+	case "", bootModelSD:
+		return true, nil
+	case disklessroot.BootModel, disklessroot.BootModelNBD:
+		return false, nil
+	default:
+		return false, ErrUnknownBootModel{BootModel: bootModel}
+	}
 }
 
 // enrollResult reports what the enroll pipeline did (or, on a dry run, would
 // have done).
 type enrollResult struct {
-	DryRun         bool     `json:"dry_run" yaml:"dry_run"`
-	EfivarsDir     string   `json:"efivars_dir" yaml:"efivars_dir"`
-	UKIPath        string   `json:"uki_path" yaml:"uki_path"`
-	UKIVerified    bool     `json:"uki_verified" yaml:"uki_verified"`
-	PKSubject      string   `json:"pk_subject" yaml:"pk_subject"`
-	KEKSubject     string   `json:"kek_subject" yaml:"kek_subject"`
-	DBSubject      string   `json:"db_subject" yaml:"db_subject"`
-	Enrolled       bool     `json:"enrolled" yaml:"enrolled"`
-	EnrollOrder    []string `json:"enroll_order" yaml:"enroll_order"`
-	PostSetupMode  bool     `json:"post_setup_mode" yaml:"post_setup_mode"`
-	PostSecureBoot bool     `json:"post_secure_boot" yaml:"post_secure_boot"`
-	PostPKPresent  bool     `json:"post_pk_present" yaml:"post_pk_present"`
+	DryRun      bool   `json:"dry_run" yaml:"dry_run"`
+	EfivarsDir  string `json:"efivars_dir" yaml:"efivars_dir"`
+	UKIPath     string `json:"uki_path" yaml:"uki_path"`
+	UKIVerified bool   `json:"uki_verified" yaml:"uki_verified"`
+	PKSubject   string `json:"pk_subject" yaml:"pk_subject"`
+	KEKSubject  string `json:"kek_subject" yaml:"kek_subject"`
+	DBSubject   string `json:"db_subject" yaml:"db_subject"`
+	// InstallDBSubject names the certificate of the installer. It is empty
+	// for a diskless machine, and where the keys directory holds none.
+	InstallDBSubject string `json:"install_db_subject,omitempty" yaml:"install_db_subject,omitempty"`
+	// InstallDBMissing reports that the machine installs from a medium and
+	// the keys directory holds no certificate of the installer.
+	InstallDBMissing bool     `json:"install_db_missing,omitempty" yaml:"install_db_missing,omitempty"`
+	Enrolled         bool     `json:"enrolled" yaml:"enrolled"`
+	EnrollOrder      []string `json:"enroll_order" yaml:"enroll_order"`
+	PostSetupMode    bool     `json:"post_setup_mode" yaml:"post_setup_mode"`
+	PostSecureBoot   bool     `json:"post_secure_boot" yaml:"post_secure_boot"`
+	PostPKPresent    bool     `json:"post_pk_present" yaml:"post_pk_present"`
 }
 
 // newEnrollCommand creates the enroll subcommand (dry-run by default).
@@ -82,9 +112,16 @@ Guards (all run on both dry-run and --commit):
 
 Without --commit nothing is written; the command reports exactly what a
 commit would do. Writing PK takes the firmware out of Setup Mode and
-activates Secure Boot enforcement on the next boot.`,
+activates Secure Boot enforcement on the next boot.
+
+db holds two certificates: DB.crt for the images that run, and
+INSTALL-DB.crt for the installer. A diskless machine never boots an
+installer, so --boot-model diskless leaves the second one out.`,
 		Example: `  # Dry-run: run every guard, write nothing
   platformctl secure-boot enroll
+
+  # Enroll a diskless machine, which gets no installer certificate
+  platformctl secure-boot enroll --boot-model diskless --commit
 
   # Enroll keys from the default key directory
   platformctl secure-boot enroll --commit
@@ -112,6 +149,8 @@ func addEnrollFlags(cmd *cobra.Command, opts *enrollOptions) {
 		"efivarfs directory (override for rehearsal against a fixture directory)")
 	cmd.Flags().StringVar(&opts.keysDir, "keys-dir", DefaultKeysDir,
 		"directory holding PK.crt, KEK.crt, and DB.crt")
+	cmd.Flags().StringVar(&opts.bootModel, "boot-model", "",
+		"boot model of this machine: sd, diskless or diskless-nbd (default: a machine with a disk); a diskless one is not given the installer's certificate")
 	cmd.Flags().StringVar(&opts.pkCertPath, "pk-cert", "", "explicit PK certificate path (overrides --keys-dir)")
 	cmd.Flags().StringVar(&opts.kekCertPath, "kek-cert", "", "explicit KEK certificate path (overrides --keys-dir)")
 	cmd.Flags().StringVar(&opts.dbCertPath, "db-cert", "", "explicit DB certificate path (overrides --keys-dir)")
@@ -125,6 +164,11 @@ func addEnrollFlags(cmd *cobra.Command, opts *enrollOptions) {
 // tests inject their own uefi.UKIVerifier.
 func runEnroll(ctx context.Context, opts *enrollOptions, verifier uefi.UKIVerifier) (*enrollResult, error) {
 	logger := logging.DefaultLogger()
+
+	withInstaller, err := installsFromMedium(opts.bootModel)
+	if err != nil {
+		return nil, err
+	}
 
 	// Gate 1: efivarfs must be present and readable.
 	status, err := uefi.ReadSecureBootStatusFromDir(opts.efivarsDir)
@@ -141,6 +185,12 @@ func runEnroll(ctx context.Context, opts *enrollOptions, verifier uefi.UKIVerifi
 	pkCert, kekCert, dbCert, err := loadEnrollCertificates(opts)
 	if err != nil {
 		return nil, err
+	}
+	var installerCerts []*x509.Certificate
+	if withInstaller {
+		if installerCerts, err = loadInstallerCertificates(opts.keysDir); err != nil {
+			return nil, err
+		}
 	}
 
 	// Gate 4: verify-before-enforce. The signed UKI must exist, carry a valid
@@ -166,6 +216,11 @@ func runEnroll(ctx context.Context, opts *enrollOptions, verifier uefi.UKIVerifi
 		KEKSubject:  kekCert.Subject.String(),
 		DBSubject:   dbCert.Subject.String(),
 		EnrollOrder: []string{"db", "KEK", "PK"},
+
+		InstallDBMissing: withInstaller && len(installerCerts) == 0,
+	}
+	for _, cert := range installerCerts {
+		result.InstallDBSubject = cert.Subject.String()
 	}
 
 	if !opts.commit {
@@ -175,7 +230,7 @@ func runEnroll(ctx context.Context, opts *enrollOptions, verifier uefi.UKIVerifi
 	// Commit: write db -> KEK -> PK. PK LAST — Secure Boot only activates
 	// when PK is written, so any earlier failure leaves the node bootable.
 	if err := uefi.EnrollKeysToEfivarsDir(ctx, opts.efivarsDir, pkCert, kekCert, dbCert,
-		uefi.NewEFITime(time.Now())); err != nil {
+		uefi.NewEFITime(time.Now()), installerCerts...); err != nil {
 		return nil, err
 	}
 	result.Enrolled = true
@@ -207,6 +262,21 @@ func loadEnrollCertificates(opts *enrollOptions) (pk, kek, db *x509.Certificate,
 		return nil, nil, nil, err
 	}
 	return pk, kek, db, nil
+}
+
+// loadInstallerCertificates loads the certificate of the installer from the
+// keys directory. A directory written before the installer had a key of its
+// own holds none, which is reported and not refused; one that does not parse
+// is an error.
+func loadInstallerCertificates(keysDir string) ([]*x509.Certificate, error) {
+	cert, err := loadRoleCertificate("installer DB", "", keysDir, installer.SecureBootInstallCertFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []*x509.Certificate{cert}, nil
 }
 
 // loadRoleCertificate loads one PEM certificate from the explicit path when
@@ -245,6 +315,13 @@ func printEnrollResult(flags *cli.CommonFlags, result *enrollResult) error {
 	printer.PrintKeyValue("PK", result.PKSubject)
 	printer.PrintKeyValue("KEK", result.KEKSubject)
 	printer.PrintKeyValue("DB", result.DBSubject)
+	if result.InstallDBSubject != "" {
+		printer.PrintKeyValue("DB (installer)", result.InstallDBSubject)
+	}
+	if result.InstallDBMissing {
+		printer.PrintWarning("the keys directory holds no " + installer.SecureBootInstallCertFile +
+			": this machine will refuse an installer signed with its own key")
+	}
 	if result.Enrolled {
 		printer.PrintSuccess("Secure Boot keys enrolled (db -> KEK -> PK)")
 		printer.PrintKeyValue("SetupMode (post)", boolWord(result.PostSetupMode))
