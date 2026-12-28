@@ -14,6 +14,17 @@ const (
 	MachineRISCV64 uint16 = 0x5064
 )
 
+// StubPE returns MinimalPE with its .text section's data moved to file offset
+// 0x400, which leaves room in the headers for the sections a unified kernel
+// image adds. Unlike SectionedPE it has data directories, so what is built on
+// it can be signed.
+func StubPE(machine uint16) []byte {
+	pe := MinimalPE(machine)
+	binary.LittleEndian.PutUint32(pe[0xD4:0xD8], 0x400)   // SizeOfHeaders
+	binary.LittleEndian.PutUint32(pe[0x19C:0x1A0], 0x400) // .text PointerToRawData
+	return pe
+}
+
 // MinimalPE returns a 4 KiB PE32+ EFI application with the given machine:
 // a DOS header, the PE signature at 0x80, a COFF header with one section,
 // a 240-byte optional header with 16 data directories (the certificate
