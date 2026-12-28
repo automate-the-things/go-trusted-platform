@@ -1833,7 +1833,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Info("BMC gRPC enroller wired")
 			bmcGRPCService.SetRestorer(config.App, config.DeviceProfileService)
 			logger.Info("BMC gRPC restorer wired")
-			bmcGRPCService.SetCredentialStore(bmcCredStore)
+			bmcGRPCService.setCredentialStore(bmcCredStore)
 		}
 
 		if grpcServer != nil {

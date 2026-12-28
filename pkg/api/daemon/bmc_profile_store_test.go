@@ -276,7 +276,7 @@ func TestBMCGRPCEnrollAndRestore_UseStoredCredential(t *testing.T) {
 	svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
 	svc.SetEnroller(enroller, profiles)
 	svc.SetRestorer(restorer, profiles)
-	svc.SetCredentialStore(storeWithFixtureAccount(t))
+	svc.setCredentialStore(storeWithFixtureAccount(t))
 
 	if _, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6}); err != nil {
 		t.Fatalf("EnrollBMC: %v", err)
@@ -313,7 +313,7 @@ func TestBMCGRPCEnrollBMC_StoreErrorTextIsNotExposed(t *testing.T) {
 			logged.Reset()
 			svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
 			svc.SetEnroller(&fakeBMCEnroller{enrollResult: goodEnrollResult()}, profileSvcWithBMCAccount(6))
-			svc.SetCredentialStore(tc.store)
+			svc.setCredentialStore(tc.store)
 
 			_, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6})
 			if status.Code(err) != codes.Internal {
@@ -339,7 +339,7 @@ func TestBMCGRPCEnrollBMC_StoreErrorFails(t *testing.T) {
 	enroller := &fakeBMCEnroller{enrollResult: goodEnrollResult()}
 	svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
 	svc.SetEnroller(enroller, profileSvcWithBMCAccount(6))
-	svc.SetCredentialStore(&failingCredStore{err: errors.New("secrets service unavailable")})
+	svc.setCredentialStore(&failingCredStore{err: errors.New("secrets service unavailable")})
 
 	_, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6})
 	if err == nil {
