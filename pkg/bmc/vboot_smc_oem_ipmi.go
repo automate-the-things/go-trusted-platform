@@ -165,8 +165,20 @@ func (b *vbootSmcOEMIPMI) SetBootDevice(ctx context.Context, device BootDevice, 
 		}
 	}
 
+	// Port 623 may be another controller's when the Redfish port is not
+	// a standard one, so the account stays on the port it belongs to and
+	// the dispatcher uses the Redfish PATCH.
+	if err := checkAlternatePort(b.c.config, ipmiDefaultPort); err != nil {
+		return ErrBootOverrideUnsupported{
+			Backend: b.Name(),
+			Vendor:  "Supermicro",
+			Device:  string(device),
+			Reason:  err.Error(),
+		}
+	}
+
 	// The redfishClient was constructed with a Config whose Port
-	// field is the Redfish HTTPS port (443/8443). IPMI RMCP+ lives
+	// field is the Redfish HTTPS port (443). IPMI RMCP+ lives
 	// on UDP 623. Clone the Config and switch the port so the
 	// session opens on the right transport. Address / Username /
 	// Password / EncryptionKey are reused as-is — the BMC accepts

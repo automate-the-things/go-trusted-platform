@@ -759,3 +759,52 @@ func TestService_Invalidate_Concurrent(t *testing.T) {
 		}
 	}
 }
+
+// A client is used again only while the profile's endpoint and account are
+// those it was built from.
+func TestService_ClientFollowsTheConfiguration(t *testing.T) {
+	ctx := context.Background()
+	base := Config{Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI, Username: "admin", Password: "pw", EncryptionKey: "00"}
+	for name, change := range map[string]func(*Config){
+		"address":        func(c *Config) { c.Address = "198.51.100.2" },
+		"port":           func(c *Config) { c.Port = 8623 },
+		"protocol":       func(c *Config) { c.Protocol = ProtocolRedfish },
+		"user name":      func(c *Config) { c.Username = "operator" },
+		"password":       func(c *Config) { c.Password = "new" },
+		"encryption key": func(c *Config) { c.EncryptionKey = "01" },
+		"SOL instance":   func(c *Config) { c.SOLPayloadInstance = 2 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := base
+			factory := &recordingFactory{}
+			svc := newInvalidateService(t, factory, &invalidateStore{configs: map[uint64]*Config{1: &config}})
+			for range 2 {
+				if _, err := svc.PowerStatus(ctx, 1); err != nil {
+					t.Fatalf("PowerStatus: %v", err)
+				}
+			}
+			if got := len(factory.snapshot()); got != 1 {
+				t.Fatalf("built %d clients for one configuration, want 1", got)
+			}
+			// The store keeps the same *Config and changes it in place.
+			change(&config)
+			if err := svc.PowerOn(ctx, 1); err != nil {
+				t.Fatalf("PowerOn: %v", err)
+			}
+			built := factory.snapshot()
+			if len(built) != 2 {
+				t.Fatalf("built %d clients, want 2", len(built))
+			}
+			if built[0].client.PowerOnCalls() != 0 || built[1].client.PowerOnCalls() != 1 || built[0].client.CloseCalls() != 1 {
+				t.Errorf("old client: %d PowerOn, %d Close; new client: %d PowerOn; want 0, 1, 1",
+					built[0].client.PowerOnCalls(), built[0].client.CloseCalls(), built[1].client.PowerOnCalls())
+			}
+			if err := svc.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if got := built[1].client.CloseCalls(); got != 1 {
+				t.Errorf("current client closed %d times by Close, want 1", got)
+			}
+		})
+	}
+}
