@@ -364,8 +364,12 @@ every bank the TPM supports.
 
 There is no per-policy PCR list in the configuration (`attestation.policies`
 does not exist). The `attestation:` section (`config.Attestation`,
-`pkg/config/attestation.go`) carries the quote PCR selection and one policy
-engine block:
+`pkg/config/attestation.go`) carries a quote PCR selection, one policy engine
+block, the `workload` and `manifest` groups and the `reporting` group. Only
+`reporting` changes what the daemon does; it runs the control plane's collector
+and selects who may request a quote. Every key is listed in the
+[attestation configuration](../attestation/engineering.md#5-configuration). The
+quote and policy keys look like this:
 
 ```yaml
 attestation:
@@ -403,6 +407,7 @@ decision.
 - [PCRs](engineering.md#pcr-assignments) - Platform Configuration Register reference
 - [Security](security.md) - Security considerations and CVEs
 - [API Reference](api.md) - index of transports and RPCs
+- [Attestation](../attestation/architecture.md) - the control plane's collector, baselines and device verdicts
 - [CA ACME](../ca/acme.md) - ACME server and enroll-01
 
 ## References

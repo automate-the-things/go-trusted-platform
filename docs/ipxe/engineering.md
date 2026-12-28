@@ -1,6 +1,6 @@
 # iPXE Network Boot — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/`, `cmd/pxeboot` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -25,7 +25,7 @@
 | `media_watch.go` | `mediaWatcher`, the sampler behind `/media/status` |
 | `clock.go` | The time source of the lease tables, replaceable in tests |
 | `hook.go` | Lets the repository's own tests replace the HTTP and TFTP listeners of a `ServerConfig` through `internal/ipxehook` |
-| `testenv.go` | `TestEnv`, `TestEnvConfig`, `DefaultTestEnvConfig`, `NewTestEnv`, `Setup`, `Start`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network` |
+| `testenv.go` | `TestEnv`, `TestEnvConfig`, `DefaultTestEnvConfig`, `NewTestEnv`, `Setup`, `Start`, `Ready`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network` |
 | `errors.go` | Sentinels, structured error types, `MessageError`, `WrappedError`, `SentinelCauseError` (§5) |
 
 `cmd/pxeboot/main.go` builds a `container.ServerConfig` and calls
@@ -148,6 +148,10 @@ with colons.
 An argument containing a space becomes two arguments; an argument containing a
 newline breaks the script. Callers own the quoting.
 
+`EntriesForArchitecture(entries []BootEntry, arch string) []BootEntry` and
+`ClientArchitectures(architecture string) []string` choose entries by
+architecture (invariant 16).
+
 `GenerateDefaultMenu` renders a menu from a list of entries; no server route
 calls it. `/menu.ipxe` is rendered by the HTTP server.
 
@@ -268,14 +272,14 @@ from `cmd/pxeboot` flags plus a manifest, `pkg/compute/pxe` and
 | `HTTPPort` | int | `DefaultHTTPPort` = `8080` |
 | `TFTPPort` | int | `DefaultTFTPPort` = `69` |
 | `FirmwareDir` | string | `""` → the cache directory (below) |
-| `FirmwareUpstream` | string | `https://boot.ipxe.org` |
+| `FirmwareUpstream` | string | `""` → `DefaultFirmwareUpstream` = `https://boot.ipxe.org` |
 | `FirmwareOffline` | bool | `false`; `true` forbids downloads |
 | `TFTPDir` | string | `""`; a directory tree served over TFTP for names outside the firmware set, such as the files a Raspberry Pi bootloader fetches |
 | `ExternalURL` | string | `""` → auto-detected by `NewServer` |
 | `LocalFilesDir` | string | `/var/lib/ipxe` |
 | `InstallsDir` | string | `/data/installs` |
 | `DataDir` | string | `""`: `/data/` and `/media/status` serve nothing |
-| `DeviceFacing` | bool | `false`; `true` for a listener that booting machines reach: `/config/` and the `/installs/` index answer 403, and `/proxy/` fetches only the configured boot assets and `ProxyAllowedHosts` |
+| `DeviceFacing` | bool | `false`; `true` for a listener that booting machines reach: `/config/` and every `/installs/` route, uploads included, answer 403, and `/proxy/` fetches only the configured boot assets and `ProxyAllowedHosts` |
 | `ProxyAllowedHosts` | `[]string` | `nil`; ignored unless `DeviceFacing` |
 | `UnauthenticatedConfigWrites` | bool | `false`: `PUT /config/mac/…` answers 403. Set by the bootstrap container only |
 | `EnableDHCP` | bool | `false` |
@@ -298,6 +302,20 @@ from `cmd/pxeboot` flags plus a manifest, `pkg/compute/pxe` and
 | `IPXEScript` | string | `""` → auto-detected |
 | `BootEntries` | `[]BootEntry` | `[]` (**must be non-empty to validate**) |
 | `ProxyCACertPool` | `*x509.CertPool` | `nil` → system pool |
+
+`BootEntry`, one element of `BootEntries` (every field is a string and
+defaults to `""`):
+
+| Field | Meaning |
+|---|---|
+| `Name` | Identifier, and the name in `/boot/<name>.ipxe`. Required |
+| `Description` | The menu text. Required |
+| `ISOURL` | URL of an ISO. The kernel and initrd URLs are derived from it, unless `Kernel` or `Initrd` is itself an `http` or `https` URL. The ISO is not booted as an image |
+| `Kernel` | Path or URL of the kernel. An `https` URL is rewritten to go through `/proxy/` |
+| `Initrd` | Path or URL of the initrd, rewritten the same way. An entry with only an `Initrd` passes `Validate`, but its boot script answers 500 |
+| `Args` | Kernel arguments; `https` URLs in them are rewritten the same way |
+| `Architecture` | `x86_64`, `arm64`, `i386`, or empty for every client (invariant 16) |
+| `AutoInstall` | Not read by any code; setting it has no effect |
 
 **Readiness.** `Server.Ready()` returns a channel closed once every enabled
 listener has bound. Each sub-server binds (`net.Listen`, `net.ListenPacket`,
@@ -391,10 +409,10 @@ field.
 | TFTP request for a name outside the firmware set | Served from `TFTPDir` when that is set; otherwise `ErrFirmwareNotFound` wrapped in `SentinelCauseError` | **closed** |
 | Firmware missing with `FirmwareOffline` | `ErrFirmwareUnavailable`; fatal for `ipxe.efi`, a warning for the others | **closed** for `ipxe.efi` |
 | `/proxy/…` with a non-HTTPS scheme | 400 | closed on scheme |
-| `/proxy/https/…` destination | TLS verified; loopback, private, link-local and shared-address destinations are refused (`proxyDestinationBlocked`), and a `DeviceFacing` listener refuses any URL that is neither a configured boot asset nor on `ProxyAllowedHosts` | closed |
+| `/proxy/https/…` destination | TLS verified; loopback, private, link-local, multicast, unspecified and shared-address destinations are refused (`proxyDestinationBlocked`) unless the URL is exactly a configured boot asset, and a `DeviceFacing` listener refuses any URL that is neither a configured boot asset nor on `ProxyAllowedHosts` | closed |
 | `/proxy/https/…` redirect chain | At most 5 hops, each `https` and dialled through the destination guard; a sixth hop is a 502 before it is fetched | closed |
 | `/config/mac/…` malformed path or `..` | 400 | closed on shape |
-| `PUT /config/mac/…` | 403, unless the listener set `UnauthenticatedConfigWrites` (bootstrap container only); reads and the install index are 403 on a `DeviceFacing` listener too | closed on platformd's PXE listener |
+| `PUT /config/mac/…` | 403, unless the listener set `UnauthenticatedConfigWrites` (bootstrap container only); config reads and every `/installs/` route are 403 on a `DeviceFacing` listener too | closed on platformd's PXE listener |
 | `/installs/…` upload over 16 MiB | 413 | closed |
 | `/installs/…` upload | Written via `.partial` + atomic rename | closed on partial reads |
 | DHCP request from a non-PXE client | Ignored unless `DHCPRespondToAll` | **closed by default** |
