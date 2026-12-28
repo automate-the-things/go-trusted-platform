@@ -14,7 +14,7 @@ sdk/go.Client.Close method func() error
 sdk/go.Client.Cluster method func() platformv1.ClusterServiceClient
 sdk/go.Client.Compute method func() platformv1.ComputeServiceClient
 sdk/go.Client.ConfigDelivery method func() platformv1.ConfigDeliveryServiceClient
-sdk/go.Client.DEK method func() kmspb.DEKManagementClient
+sdk/go.Client.DEK method func() dekpb.DEKManagementClient
 sdk/go.Client.DNS method func() platformv1.DNSServiceClient
 sdk/go.Client.Daemon method func() platformv1.PlatformDaemonClient
 sdk/go.Client.Device method func() platformv1.DeviceServiceClient
@@ -170,7 +170,7 @@ sdk/go.ServiceClients.Ceremony field platformv1.CeremonyServiceClient
 sdk/go.ServiceClients.Cluster field platformv1.ClusterServiceClient
 sdk/go.ServiceClients.Compute field platformv1.ComputeServiceClient
 sdk/go.ServiceClients.ConfigDelivery field platformv1.ConfigDeliveryServiceClient
-sdk/go.ServiceClients.DEK field kmspb.DEKManagementClient
+sdk/go.ServiceClients.DEK field dekpb.DEKManagementClient
 sdk/go.ServiceClients.DNS field platformv1.DNSServiceClient
 sdk/go.ServiceClients.Daemon field platformv1.PlatformDaemonClient
 sdk/go.ServiceClients.Device field platformv1.DeviceServiceClient
