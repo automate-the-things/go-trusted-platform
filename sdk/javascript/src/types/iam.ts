@@ -416,48 +416,6 @@ export interface CheckIAMPermissionResponse {
 }
 
 /**
- * Create token request
- */
-export interface CreateIAMTokenRequest {
-  /** Tenant ID */
-  tenantId: string;
-  /** User ID */
-  userId: string;
-  /** Token scopes */
-  scopes?: string[];
-  /** Expires in seconds */
-  expiresIn?: number;
-}
-
-/**
- * Create token response
- */
-export interface CreateIAMTokenResponse {
-  /** Token ID */
-  tokenId: string;
-  /** Access token */
-  accessToken: string;
-  /** Refresh token */
-  refreshToken: string;
-  /** Expires in seconds */
-  expiresIn: number;
-  /** Token type */
-  tokenType: string;
-  /** Response timestamp */
-  timestamp: string;
-}
-
-/**
- * Revoke token request
- */
-export interface RevokeIAMTokenRequest {
-  /** Token ID */
-  tokenId?: string;
-  /** Token value */
-  token?: string;
-}
-
-/**
  * Verify token request
  */
 export interface VerifyIAMTokenRequest {
@@ -469,18 +427,23 @@ export interface VerifyIAMTokenRequest {
  * Verify token response
  */
 export interface VerifyIAMTokenResponse {
-  /** Whether valid */
+  /** Whether the token is valid for the caller's tenant */
   valid: boolean;
-  /** User ID */
+  /**
+   * Why the token is not valid, when the server says; `foreign_tenant` for
+   * a valid token of another tenant
+   */
+  reason?: string;
+  /** The token's subject (the server's `subject`) */
   userId?: string;
   /** Tenant ID */
   tenantId?: string;
   /** Token scopes */
   scopes?: string[];
-  /** Expires at timestamp */
+  /** Token roles */
+  roles?: string[];
+  /** Expiry, in unix seconds */
   expiresAt?: number;
-  /** Response timestamp */
-  timestamp: string;
 }
 
 // =============================================================================
@@ -1024,16 +987,6 @@ export interface AddGroupMemberResponse {
  * Remove group member response
  */
 export interface RemoveGroupMemberResponse {
-  /** Operation status */
-  status: IAMStatus;
-  /** Response timestamp */
-  timestamp: string;
-}
-
-/**
- * Revoke token response
- */
-export interface RevokeIAMTokenResponse {
   /** Operation status */
   status: IAMStatus;
   /** Response timestamp */

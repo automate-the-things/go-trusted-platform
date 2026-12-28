@@ -1,16 +1,16 @@
 # Daemon Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
-> The `daemon:` listen-address keys, the `platformd serve` flags and environment, and the keys required at load.
+> **Status: REFERENCE** · Last verified: 2026-12-27
+> The `daemon:` listen-address keys, the `platformd serve` flags and environment, the top-level node keys, and the keys required at load.
 
 Configuration reference for the Trusted Platform daemon (`platformd serve`).
 
 ## Configuration Structure
 
 The daemon's listener configuration comes from three sources, and only these
-(the root command's persistent flags — `--config`, `--config-dir`,
-`--platform-dir`, `--log-dir`, `--ca-dir`, `--env`, the PIN flags — select
-the platform YAML and data directories and are not listener settings):
+(the root command's persistent flags select the platform YAML, the data
+directories and the PINs and are not listener settings; see
+[Node identity, directories and logging](#node-identity-directories-and-logging)):
 
 | Source | What it sets |
 |---|---|
@@ -146,12 +146,19 @@ the environment.
 | `PLATFORMD_QUICBAAS_RAFT_ADDRESS` | `quicbaas.raft-address` | Raft advertised address |
 | `PLATFORMD_QUICBAAS_RAFT_LISTEN_ADDRESS` | `quicbaas.raft-listen-address` | Raft bind address |
 
-## Logging and the administrator email
+## Node identity, directories and logging
 
 These keys are at the top level of the platform YAML, not under `daemon:`.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
+| `hostname` | the operating system's hostname | The node's name in its certificates and in its fully qualified name, `<hostname>.<domain>`. |
+| `domain` | none | The node's DNS domain. |
+| `hostmaster` | none | The contact email written into the certificates the platform requests. It is not an account. |
+| `environment` | the value of `--env` | `dev`, `preprod`, `prod`, `test` or a name of your own. The key in the file wins over `--env`. `test` keeps the CA keys and certificates in memory, so they are lost at a restart; never set it on a real node. |
+| `tenant-id` | `default` | The tenant name used until first boot creates the system tenant; the platform then uses the ID of that tenant. |
+| `platform-dir` | `trusted-data` in the working directory | Where the platform keeps its data. The `--platform-dir` flag wins. |
+| `log-dir` | `trusted-data/log` | Where `platformd` writes its log file. The directory is created when it is missing. The file is emptied at each start. The `--log-dir` flag wins. |
 | `debug` | `false` | `true` logs at debug level. Otherwise only errors are logged. The `--debug` flag does the same. |
 | `log-format` | `json` | `json` or `text`. Any other value is read as `json`. |
 | `debug-secrets` | `false` | `true` writes generated PINs to the debug log. Never set it in production. The `--debug-secrets` flag does the same. |
@@ -159,6 +166,36 @@ These keys are at the top level of the platform YAML, not under `daemon:`.
 
 The keys of each web listener (`webservices[]`) are in
 [web engineering](../web/engineering.md).
+
+### Which file is loaded
+
+`--config` names the file. Without it, `platformd` reads the first `config.yaml`
+it finds in these directories, in this order: `etc/config/<name>` under the
+working directory, `<platform-dir>/etc`, `$HOME/.<name>`, the directory of
+`--config-dir` (default `/etc/<name>`), and the working directory. `<name>` is the
+application name of the build, normally `trusted-platform`. When no `config.yaml`
+is found, it looks in the same directories for `config.<env>.yaml`, where `<env>` is
+the value of `--env` (default `dev`).
+
+An unknown key in the `network`, `sdn`, `proxy` or `volume` section stops
+`platformd`, and so does the retired key `certificate-authority.platform-ca`. In
+other sections an unknown key is normally ignored, so check the spelling of a key
+that has no effect.
+
+## Heartbeat
+
+A node that is enrolled through ACME can report to the control plane that it is
+alive. The keys are in the top-level `heartbeat:` section. The reporter starts
+only when `acme.client` names a directory; it sends to the host of that
+directory. A failed report is logged and tried again at the next interval.
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `heartbeat.enabled` | bool | `false` | Turns the reporter on. |
+| `heartbeat.interval` | duration | `1m` | Time between two reports. Write the unit: a value under `10s` stops startup. |
+| `heartbeat.cert-file` | path | none | Client certificate to use instead of the TPM-backed IDevID. Set it together with `heartbeat.key-file`; one without the other stops startup. |
+| `heartbeat.key-file` | path | none | Private key of `heartbeat.cert-file`. |
+| `heartbeat.ca-file` | path | none | PEM bundle that verifies the control plane. Without it the platform CA store is used, then the operating system's trust store. |
 
 ## Required keys at load
 

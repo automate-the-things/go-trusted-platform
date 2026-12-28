@@ -75,7 +75,7 @@ func TestDaemonRESTDeviceAttest_ChallengeKeepsTheBearerTenant(t *testing.T) {
 			svc := challengeService(t, f, &clock, WithDeviceAttestChallengeRequired())
 			s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
 			require.NoError(t, surface.mount(s, svc))
-			base := "/api/v1/devices/" + itoa(f.device.ID) + "/attest"
+			base := "/api/v1/platform/devices/" + itoa(f.device.ID) + "/attest"
 
 			issue := func(t *testing.T, token string) restapi.DeviceAttestChallengeResponse {
 				t.Helper()

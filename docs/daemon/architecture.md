@@ -1,6 +1,6 @@
 # Daemon Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/api/daemon/`, `pkg/api/{grpc,rest,quic,mcp,noise,tpmnv}/`, `cmd/*` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/api/daemon/`, `pkg/api/{grpc,rest,quic,mcp,noise,tpmnv}/`, `cmd/*` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md) ·
@@ -149,7 +149,7 @@ The `Daemon` struct (`daemon.go`) manages the complete lifecycle:
 | Component | Description |
 |-----------|-------------|
 | `config` | Daemon configuration |
-| `server` | Unix socket gRPC server |
+| `grpcUDSServer` | Unix socket gRPC server |
 | `grpcServer` | TCP gRPC server |
 | `quicServer` | QUIC protocol server |
 | `restServer` | REST HTTP server |
@@ -166,6 +166,7 @@ The REST server (`rest_service.go`) provides HTTP/HTTPS access:
 ```
 REST Server
     |
+    +-- /health, /health/live, /health/ready   GET  - Probes, status only
     +-- /api/v1/health      GET  - Health check
     +-- /api/v1/status      GET  - Daemon status
     +-- /api/v1/version     GET  - Version info
@@ -174,6 +175,10 @@ REST Server
     +-- /api/v1/protocols   GET  - Protocol status
     +-- /api/v1/tpm/...     TPM routes (restapi.TPMHandlers, SetTPMHandlers)
 ```
+
+Each subsystem service that is wired adds its own routes under `/api/v1` through
+a `Set*` method: CA, vTPM, device, SDN, DNS, compute, IAM, tenant and others.
+The full list is in [api.md](api.md).
 
 Each TPM route needs a platform bearer token granting `tpm:read`, `tpm:write`
 or `tpm:delete`, checked by the shared platform-token validator, and quote and
@@ -269,6 +274,7 @@ that `Daemon` value cannot be started again: a later `Start` returns
 Stop()
    |
    +-- Shut down the gRPC health service and the device challenge sweeper
+   +-- End the open service streams
    +-- Close health registry
    +-- Stop QUIC server
    +-- Stop REST server
@@ -287,6 +293,11 @@ Stop()
 
 `ForceStop()` follows the same order without waiting for in-flight work. It also
 makes a graceful `Stop` that is still waiting give way.
+
+When `platformd serve` ends, on a stop signal or on a startup that failed after
+the application was initialized, it closes the application after `Stop()`: the
+device heartbeat stops and the embedded QuicBaaS server shuts down. This close
+is limited to 30 seconds, and a failure is logged.
 
 ### Lifecycle guarantees
 
@@ -456,8 +467,8 @@ pool (gRPC, QUIC, REST) is a typed error, never a listener that merely does
 not ask for a client certificate. The daemon REST server has no token
 middleware — mTLS at the TLS layer is its only listener-wide authentication;
 the CA sign-csr and `/api/v1/tpm` routes check a platform token per route, and
-the scope-guarded VPN, NTP, application service, compute and tenant routes
-take a `Bearer` token or the client certificate
+the scope-guarded routes of the other services, such as VPN, NTP, device,
+compute and tenant, take a `Bearer` token or the client certificate
 ([`api.md`](api.md) §5), over a connection that has already passed mTLS — so
 `EnableREST` without `EnableMTLS` is refused by both `New` and
 `RESTServer.Start`; in daemon-only mode `platformd serve --enable-rest`

@@ -713,7 +713,9 @@ clean-up rows in [SPEC.md §Interfaces](../SPEC.md#interfaces) move to go-qrdb.
 
 Applications: an absent application and another tenant's answer the same 404
 and text on get, update, rotate and delete, whatever the backend answers for
-the miss. A backend error with an explicit code other than NotFound is never
+the miss. The backend's list skips a record it cannot read, so an ID minted
+for the caller's own tenant that the list omits is read directly: a failed
+read answers its own failure (503, 504 or 500), never a 404. A backend error with an explicit code other than NotFound is never
 read as a miss, whatever its text. A failed application list takes no
 application: an explicit NotFound is the unknown tenant (404), and the
 embedded store's missing-record error is a missing index record (500).
@@ -723,7 +725,9 @@ message text, and before the type of any error it wraps: a gRPC or SDK
 Unavailable is 503 (even when it wraps an Unimplemented), DeadlineExceeded or
 Timeout 504, ResourceExhausted 429, AlreadyExists 409, PermissionDenied 403,
 Unauthenticated 401, whatever words (`invalid`, `required`, `not found`,
-`permission denied`) the backend's message holds. An explicit Unknown or
+`permission denied`) the backend's message holds. An Unavailable whose cause
+is a service not configured keeps the `SERVICE_NOT_CONFIGURED` reason and the
+service name on its 503. An explicit Unknown or
 Internal is 500, and its text is never read. The embedded store's bare error
 is classified by its database code the same way: unavailable is 503, timed
 out 504, a conflict 409, an internal error 500. Only an error with no code

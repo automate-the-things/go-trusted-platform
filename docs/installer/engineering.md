@@ -634,7 +634,7 @@ carry, laid down by the installer and firstboot:
 | Path | Written by | Purpose |
 |---|---|---|
 | `/usr/bin/gatewayd`, `/usr/sbin/gatewayd` → symlink | installer (`installGatewaydBinary`, from the ISO's `platformd-bin/`) | the edge daemon |
-| `/etc/init.d/gatewayd` | firstboot (`installGatewaydService`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
+| `/etc/init.d/gatewayd` | firstboot (`installGatewaydInRoot`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
 | apk `jool-modules-lts` (`jool-modules-rpi` on `linux-rpi`), `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on `linux-lts` or `linux-rpi` adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
 | `/etc/gatewayd/config.yaml` (0600) | firstboot (`renderGatewaydConfig`) | the `gateway:`, `proxy:`, `trust:`, `sdn:`, `control-plane:` sections of the platform config |
 | `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (nothing in this repository produces them) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
@@ -936,8 +936,14 @@ On this model `nbd_install_target` (`nbdInstallTargetFunction`) sets
 `INSTALL_DISK` to `/dev/nbd0`, and the local-disk scan does not run, so a node
 with no local disk does not stop at "No suitable installation disk found". It
 matches only the whole word `platform_boot_model=diskless-nbd`; every other
-node scans its disks as before. The installer validates the rest of the line
-(`checkBootModel`) and checks the attachment (`useNBDTarget`).
+node installs onto the `disk.device` of its configuration
+(`installDiskSelection`). The script reads it with `platformctl install
+configured-disk`, which loads the file as `install system` does
+(`loadUnifiedConfig`), so both name the same disk. It stops when the
+configuration cannot be read, or when the disk is not a block device the kernel
+lists under that name (`kernel_disk`), and scans its disks only when
+`disk.device` is empty. The installer validates the rest of
+the line (`checkBootModel`) and checks the attachment (`useNBDTarget`).
 
 The attach itself is `initrd.AttachNBDOverlay` ([above](#the-overlay-attach)),
 the code `platform-initrd` uses. The installer runs it inside `Install`, before

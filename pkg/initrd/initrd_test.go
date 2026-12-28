@@ -17,6 +17,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -327,11 +328,15 @@ func TestRegisterDefaultStrategies(t *testing.T) {
 		t.Fatalf("NewManager failed: %v", err)
 	}
 
-	// Should have registered: FirstbootSeal, Keyfile, TPMPCRStrategy, TPMUpgradeStrategy, PasswordStrategy
-	// Total: 5 strategies
-	count := mgr.(*initrdManager).chain.Count()
-	if count < 3 {
-		t.Errorf("expected at least 3 strategies, got %d", count)
+	// The three configured methods and the keyfile, which is always
+	// registered, in the order of their priority.
+	want := []string{StrategyNameTPMPCR, "TPM-Upgrade", "Keyfile", "Password"}
+	var got []string
+	for _, strategy := range mgr.(*initrdManager).chain.List() {
+		got = append(got, strategy.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("registered strategies = %q, want %q", got, want)
 	}
 }
 

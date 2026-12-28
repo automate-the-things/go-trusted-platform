@@ -3,7 +3,7 @@
 # Builds OpenSSL FIPS provider module in Docker container
 
 OPENSSL_VERSION ?= 3.4.1
-OUTPUT_DIR ?= $(PWD)/output
+OUTPUT_DIR ?= $(CURDIR)/output
 DOCKER_IMAGE ?= openssl-fips-provider-builder
 RUN_BUILDER ?= ../run-builder.sh
 
