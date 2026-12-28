@@ -18,8 +18,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -65,7 +67,7 @@ func TestQEMUSNP_LaunchArguments(t *testing.T) {
 	require.NotNil(t, qcfg.SNP, "the SNP block reaches the QEMU launch")
 	assert.Equal(t, qemu.SNPDefaultPolicy, qcfg.SNP.Policy)
 	assert.Equal(t, byte(0xaa), qcfg.SNP.HostData[0])
-	assert.Equal(t, orch.config.OVMFSNP, qcfg.SNP.Firmware, "the firmware is ovmf_snp")
+	assert.Equal(t, orch.config.OVMFSNP, qcfg.SNP.Firmware, "the firmware is ovmfsnp")
 	assert.True(t, qcfg.EnableKVM)
 	assert.Empty(t, qcfg.TPMSocket, "no host swtpm for an SNP guest")
 	require.NotNil(t, qcfg.SNPProbe)
@@ -99,8 +101,8 @@ func TestQEMUSNP_SpecValidation(t *testing.T) {
 	}{
 		{name: "valid"},
 		{name: "aarch64 guest", mutate: func(o *QEMUOrchestrator, _ *VMSpec) { o.config.Arch = qemu.ArchAArch64 }, wantErr: "x86_64"},
-		{name: "KVM off", mutate: func(o *QEMUOrchestrator, _ *VMSpec) { o.config.EnableKVM = false }, wantErr: "enable_kvm"},
-		{name: "no SNP firmware", mutate: func(o *QEMUOrchestrator, _ *VMSpec) { o.config.OVMFSNP = "" }, wantErr: "ovmf_snp"},
+		{name: "KVM off", mutate: func(o *QEMUOrchestrator, _ *VMSpec) { o.config.EnableKVM = false }, wantErr: "enablekvm"},
+		{name: "no SNP firmware", mutate: func(o *QEMUOrchestrator, _ *VMSpec) { o.config.OVMFSNP = "" }, wantErr: "ovmfsnp"},
 		{name: "vTPM", mutate: func(_ *QEMUOrchestrator, s *VMSpec) { s.DisableTPM = false }, wantErr: "disable_tpm"},
 		{name: "Secure Boot", mutate: func(_ *QEMUOrchestrator, s *VMSpec) { s.SecureBoot = true }, wantErr: "SMM"},
 		{name: "GPU", mutate: func(_ *QEMUOrchestrator, s *VMSpec) { s.GPUs = []string{"0000:01:00.0"} }, wantErr: "GPU"},
@@ -130,6 +132,19 @@ func TestQEMUSNP_SpecValidation(t *testing.T) {
 			assertNothingCreated(t, orch)
 		})
 	}
+}
+
+func TestQEMUSNP_FirmwareKeyDecodesFromTheComputeSection(t *testing.T) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(strings.NewReader("compute:\n  enablekvm: true\n  ovmfsnp: /opt/edk2/OVMF.snp.fd\n")))
+	var file struct {
+		Compute *OrchestratorConfig `mapstructure:"compute"`
+	}
+	require.NoError(t, v.Unmarshal(&file))
+	require.NotNil(t, file.Compute)
+	assert.Equal(t, "/opt/edk2/OVMF.snp.fd", file.Compute.OVMFSNP, "the key the refusal names is the key the loader reads")
+	assert.True(t, file.Compute.EnableKVM)
 }
 
 func TestQEMUSNP_RefusedWithoutHostSupport(t *testing.T) {
