@@ -91,8 +91,10 @@ this medium. `iso create` generates the pair with the other keys when none is
 configured and none is there. With `--generate-keys=false` a missing pair fails
 the build with `InstallerKeyMissingError`, and one key for both uses fails it
 with `OneKeyForBothUsesError`. The certificate is staged on the medium; the
-private key is not. `iso create` and `iso customize` have no KMS client, so
-they cannot sign with an `install-db` key held in a KMS and stop. See
+private key is not. When the DB key is in a KMS, nothing is generated, and the
+medium is signed only if `install-db` names a `file://` key. `iso create` and
+`iso customize` have no KMS client, so they cannot sign with an `install-db`
+key held in a KMS and stop. See
 [Key Structure](../firmware/secure-boot.md#key-structure).
 
 If you add the installer's key to an existing key set, enroll `INSTALL-DB.crt`
