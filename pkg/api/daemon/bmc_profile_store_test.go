@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -24,6 +25,8 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -284,6 +287,52 @@ func TestBMCGRPCEnrollAndRestore_UseStoredCredential(t *testing.T) {
 		t.Fatalf("RestoreFactoryCert: %v", err)
 	}
 	assertAccount(t, restorer.calls().lastBMCCfg, credFixtureStoredUser, credFixtureStoredPassword)
+}
+
+// The store's own text does not reach the client; the operator finds it in
+// the log and code finds it in the chain.
+func TestBMCGRPCEnrollBMC_StoreErrorTextIsNotExposed(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	const storeText = "dial secrets-backend.internal.test: refused"
+	fault := errors.New(storeText)
+	dead := bmc.NewCredentialsFromStrings(credFixtureStoredUser, credFixtureStoredPassword)
+	dead.Password.Destroy()
+	for name, tc := range map[string]struct {
+		store bmc.CredentialStore
+		cause error
+		text  string
+	}{
+		"store refuses":       {&failingCredStore{err: fault}, fault, storeText},
+		"password not opened": {&fixedCredStore{creds: dead}, bmc.ErrSecretDestroyed, bmc.ErrSecretDestroyed.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged.Reset()
+			svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
+			svc.SetEnroller(&fakeBMCEnroller{enrollResult: goodEnrollResult()}, profileSvcWithBMCAccount(6))
+			svc.SetCredentialStore(tc.store)
+
+			_, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6})
+			if status.Code(err) != codes.Internal {
+				t.Errorf("code = %v, want Internal (err = %v)", status.Code(err), err)
+			}
+			if err != nil && strings.Contains(err.Error(), tc.text) {
+				t.Errorf("client error holds the store's text: %q", err.Error())
+			}
+			if !strings.Contains(logged.String(), tc.text) {
+				t.Errorf("log lacks the store's error: %q", logged.String())
+			}
+
+			_, err = newDeviceProfileStore(profileSvcWithBMCAccount(6), nil, tc.store).Get(context.Background(), 6)
+			assertStoreFailure(t, err, 6, tc.cause)
+			if err != nil && strings.Contains(err.Error(), tc.text) {
+				t.Errorf("lookup error holds the store's text: %q", err.Error())
+			}
+		})
+	}
 }
 
 func TestBMCGRPCEnrollBMC_StoreErrorFails(t *testing.T) {

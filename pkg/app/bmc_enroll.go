@@ -22,6 +22,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -837,12 +838,37 @@ func (errStoredAccountIncomplete) Error() string {
 	return "stored BMC account record is incomplete"
 }
 
+// errStoredAccountAccess indicates that the credential store could not be
+// read or written. Its text is fixed because it reaches the client;
+// errors.Is and errors.As find the store's error.
+type errStoredAccountAccess struct {
+	cause error
+}
+
+// Error returns the error message.
+func (errStoredAccountAccess) Error() string {
+	return "stored BMC account could not be read or written"
+}
+
+// Unwrap returns the store's error.
+func (e errStoredAccountAccess) Unwrap() error { return e.cause }
+
+// storedAccountAccessError logs the credential store's error and returns the
+// step's failure, whose text does not repeat it.
+func storedAccountAccessError(ctx context.Context, name string, err error) error {
+	slog.ErrorContext(ctx, "bmc enroll: stored account could not be read or written",
+		slog.String("name", name),
+		slog.String("error", err.Error()))
+	return errStoredAccountAccess{cause: err}
+}
+
 // enrollCredentials stores the profile's account under name when the
 // credential store holds none, and returns the step detail. A record that is
 // already stored is left as it is; one without a user name or a password is
 // an error. So is a store that cannot be read (other than not-found) or
 // written. A profile account that lacks a part is not stored. Neither the
-// detail nor the error carries the password. Rotation is not done here.
+// detail nor the error carries the password or the store's own text.
+// Rotation is not done here.
 func enrollCredentials(ctx context.Context, name string, core *enrollCore) (string, error) {
 	existing, err := core.credStore.Get(ctx, name)
 	if err == nil {
@@ -859,7 +885,7 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 	}
 	var notFound bmc.ErrCredentialsNotFound
 	if !errors.As(err, &notFound) {
-		return "", err
+		return "", storedAccountAccessError(ctx, name, err)
 	}
 	var creds *bmc.Credentials
 	if core.initialCreds != nil {
@@ -882,7 +908,7 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 		if errors.As(err, &exists) {
 			return "already stored", nil
 		}
-		return "", err
+		return "", storedAccountAccessError(ctx, name, err)
 	}
 	return "stored", nil
 }
