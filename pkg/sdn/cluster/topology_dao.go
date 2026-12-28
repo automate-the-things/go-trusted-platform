@@ -16,10 +16,12 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/storagelookup"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -36,13 +38,20 @@ const (
 // network, as the host itself last read it.
 type TopologyDAO struct {
 	storage        quicbaas.Storage
+	records        *quicbaas.GenericDAO[*topologyEntity]
 	logger         *logging.Logger
 	requestTimeout time.Duration
 }
 
 // NewTopologyDAO creates a new TopologyDAO instance.
 func NewTopologyDAO(storage quicbaas.Storage, logger *logging.Logger) *TopologyDAO {
-	return &TopologyDAO{storage: storage, logger: logger, requestTimeout: defaultRequestTimeout}
+	return &TopologyDAO{
+		storage: storage,
+		records: quicbaas.NewGenericDAO(storage, entityTypeTopology,
+			func() *topologyEntity { return &topologyEntity{} }, logger),
+		logger:         logger,
+		requestTimeout: defaultRequestTimeout,
+	}
 }
 
 // Put stores host as the record of the host host.ID, in place of the one
@@ -98,24 +107,41 @@ func (d *TopologyDAO) ListByHost(ctx context.Context, hostIDs []string) ([]topol
 	return hosts, nil
 }
 
-// get reads the record of one host; it is nil when the host has none.
+// get reads the record of one host; it is nil when the host has none. The
+// lookup is the strict one, because the storage's Get answers a shard or a
+// route that is not found as a record that is not there.
 func (d *TopologyDAO) get(ctx context.Context, hostID string) (*topology.Host, error) {
 	if hostID == "" {
 		return nil, ErrInvalidHostID{Reason: "host ID is required"}
 	}
-	data, found, err := d.storage.Get(ctx, entityTypeTopology, hashString(hostID), 0)
+	record, found, err := storagelookup.Lookup[*topologyEntity](ctx, d.records, hashString(hostID))
+	var broken quicbaas.ErrDeserializationFailed
+	if errors.As(err, &broken) {
+		return nil, ErrDeserializationFailed{EntityType: entityTypeTopology, Cause: broken.Cause}
+	}
 	if err != nil {
 		return nil, ErrOperationFailed{Operation: "get_topology", Cause: err}
 	}
 	if !found {
 		return nil, nil
 	}
-	var host topology.Host
-	if err := json.Unmarshal(data, &host); err != nil {
-		return nil, ErrDeserializationFailed{EntityType: entityTypeTopology, Cause: err}
-	}
-	if err := checkNaturalKey(entityTypeTopology, hostID, host.ID); err != nil {
+	if err := checkNaturalKey(entityTypeTopology, hostID, record.host.ID); err != nil {
 		return nil, err
 	}
-	return &host, nil
+	return &record.host, nil
+}
+
+// topologyEntity is a host's record as the strict lookup reads it. The store
+// holds the host alone, without the id it is kept under.
+type topologyEntity struct {
+	id   uint64
+	host topology.Host
+}
+
+func (e *topologyEntity) EntityID() uint64      { return e.id }
+func (e *topologyEntity) SetEntityID(id uint64) { e.id = id }
+
+// UnmarshalJSON reads the stored host.
+func (e *topologyEntity) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, &e.host)
 }

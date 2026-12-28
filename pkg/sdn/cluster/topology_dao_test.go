@@ -116,6 +116,38 @@ func TestTopologyDAO_ListByHost(t *testing.T) {
 	assert.ErrorIs(t, err, down)
 }
 
+// foldingStorage answers Get as the store's client does: a route that is not
+// found reads as a record that is not there.
+type foldingStorage struct{ *quicbaas.MockStorage }
+
+func (s foldingStorage) Get(ctx context.Context, entityType string, id, shardID uint64) ([]byte, bool, error) {
+	data, found, err := s.MockStorage.Get(ctx, entityType, id, shardID)
+	if err != nil {
+		return nil, false, nil
+	}
+	return data, found, nil
+}
+
+func TestTopologyDAO_NoRouteIsNoMissingRecord(t *testing.T) {
+	ctx := context.Background()
+	_, storage := newTopologyTestDAO(t)
+	dao := NewTopologyDAO(foldingStorage{storage}, logging.DefaultLogger())
+	require.NoError(t, dao.Put(ctx, topologyRecord("7")))
+
+	// A host with no record is left out.
+	got, err := dao.ListByHost(ctx, []string{"7", "8"})
+	require.NoError(t, err)
+	assert.Equal(t, []topology.Host{topologyRecord("7")}, got)
+
+	noRoute := errors.New("shard 1 not found")
+	storage.GetError = noRoute
+	got, err = dao.ListByHost(ctx, []string{"7", "8"})
+	assert.ErrorIs(t, err, noRoute)
+	var failed ErrOperationFailed
+	assert.ErrorAs(t, err, &failed)
+	assert.Empty(t, got)
+}
+
 func TestTopologyDAO_Refuses(t *testing.T) {
 	ctx := context.Background()
 	dao, storage := newTopologyTestDAO(t)
