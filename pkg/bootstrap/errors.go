@@ -725,6 +725,49 @@ func (e ErrDisklessImageTarget) Error() string {
 		" but its config sets install-target: image; set install-target: disk in its overrides"
 }
 
+// ErrNBDOverlayKey is an overlay key that is not 32 bytes in base64. It does
+// not carry the text, which may be most of a key.
+type ErrNBDOverlayKey struct{}
+
+func (ErrNBDOverlayKey) Error() string {
+	return "bootstrap: the overlay key is not 32 bytes in base64"
+}
+
+// ErrNBDOverlayState is a node's overlay key and address that cannot be made,
+// read or stored under backups_dir.
+type ErrNBDOverlayState struct {
+	Hostname string
+	Cause    error
+}
+
+func (e ErrNBDOverlayState) Error() string {
+	return "bootstrap: overlay key of node " + e.Hostname + ": " + e.Cause.Error()
+}
+
+func (e ErrNBDOverlayState) Unwrap() error { return e.Cause }
+
+// ErrNBDOverlayNetworkFull is an overlay network with fewer host addresses
+// than the boot server and the diskless-nbd nodes need.
+type ErrNBDOverlayNetworkFull struct {
+	Network string
+	Nodes   int
+}
+
+func (e ErrNBDOverlayNetworkFull) Error() string {
+	return fmt.Sprintf("bootstrap: deployer.nbd.overlay_network %s has too few addresses for the boot server and %d diskless-nbd nodes",
+		e.Network, e.Nodes)
+}
+
+// ErrNBDOverlayUnknownNode is a diskless-nbd node that bootstrap.yaml's nodes
+// do not list, so it has no overlay key.
+type ErrNBDOverlayUnknownNode struct {
+	Hostname string
+}
+
+func (e ErrNBDOverlayUnknownNode) Error() string {
+	return "bootstrap: node " + e.Hostname + " has no overlay key; it is not a diskless-nbd node of bootstrap.yaml"
+}
+
 // ErrDuplicateNodeAddress is two nodes whose merged configs give the
 // same address, usually because both take it from a shared role template.
 type ErrDuplicateNodeAddress struct {
