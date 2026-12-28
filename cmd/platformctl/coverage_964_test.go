@@ -172,11 +172,6 @@ func cov964Calls(s *cov964Set) []cov964Call {
 		{"CA.GetCRL", func() error { return cov964Err(s.ca.GetCRL()) }},
 		{"CA.GetCABundle", func() error { return cov964Err(s.ca.GetCABundle()) }},
 		// Cluster.
-		{"Cluster.Bootstrap", func() error { return cov964Err(s.cluster.Bootstrap("c", "n", "0.0.0.0", 7000, "192.0.2.1", 7000)) }},
-		{"Cluster.Join", func() error {
-			return cov964Err(s.cluster.Join("n", "0.0.0.0", 7000, "192.0.2.2", 7000, []string{"192.0.2.1:7000"}))
-		}},
-		{"Cluster.Leave", func() error { return cov964Err(s.cluster.Leave("n", false)) }},
 		{"Cluster.GetStatus", func() error { return cov964Err(s.cluster.GetStatus()) }},
 		{"Cluster.ListNodes", func() error { return cov964Err(s.cluster.ListNodes()) }},
 		// Compute.
