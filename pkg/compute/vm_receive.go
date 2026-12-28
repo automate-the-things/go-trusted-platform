@@ -340,6 +340,7 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 	config := &InstanceConfig{}
 	if tr.spec.Config != nil {
 		*config = *tr.spec.Config
+		config.Interfaces = cloneInterfaces(config.Interfaces)
 	}
 	if qcfg := vm.GetConfig(); qcfg != nil {
 		config.WorkDir = qcfg.WorkDir
@@ -409,6 +410,9 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 			Metadata:           map[string]string{"migrated": "true"},
 			PID:                vm.GetPID(),
 		},
+	}
+	if holder, ok := tr.recv.(interface{ takePorts() interfacePorts }); ok {
+		qemuInst.ports = holder.takePorts()
 	}
 	// The run and its exit watcher are in place before the instance is
 	// published, so a stop that lands at once finds the run to wait on and
@@ -604,6 +608,9 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 	if spec.Mode == MigrateModeLive && !o.config.SharedStorageEnabled() {
 		return nil, ErrLiveMigrationRequiresSharedStorage
 	}
+	if err := checkInterfaces(spec.Config.Interfaces); err != nil {
+		return nil, err
+	}
 
 	serverTLS, ok := o.config.MigrationTLS.(MigrationServerTLSProvider)
 	if !ok || o.config.MigrationTLS == nil {
@@ -733,6 +740,17 @@ type qemuIncomingReceiver struct {
 	// proc waits on the receiving QEMU from its launch, so an aborted
 	// receiver is reaped and an adopted one keeps the same waiter.
 	proc *receiverProcess
+	// ports are the host ports of the guest's interfaces: an abort removes
+	// them, an adopted guest takes them over.
+	orch  *QEMUOrchestrator
+	ports interfacePorts
+}
+
+// takePorts hands the host ports to the adopted instance.
+func (r *qemuIncomingReceiver) takePorts() interfacePorts {
+	ports := r.ports
+	r.ports = nil
+	return ports
 }
 
 // receiverStopGrace bounds each wait for the receiver process to exit:
@@ -822,7 +840,10 @@ func (r *qemuIncomingReceiver) Commit(ctx context.Context) error {
 	return nil
 }
 
-func (r *qemuIncomingReceiver) Abort(_ context.Context) error {
+func (r *qemuIncomingReceiver) Abort(ctx context.Context) error {
+	if r.orch != nil {
+		defer r.orch.releasePorts(ctx, r.ports)
+	}
 	if r.proc != nil {
 		return r.proc.terminate()
 	}
@@ -944,6 +965,19 @@ func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) 
 		return nil, err
 	}
 
+	// The guest's devices load only on the interfaces it left with, on the
+	// same root ports. Their host ports are this host's own, and closed.
+	nics, ports, err := o.openPorts(ctx, p.spec.InstanceID, p.spec.Config.NetworkInterfaces())
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !launched {
+			o.releasePorts(ctx, ports)
+		}
+	}()
+	qcfg.Interfaces = nics
+
 	vm, err := qemu.NewVM(qcfg, o.logger)
 	if err != nil {
 		return nil, &WrappedError{Msg: "create receiver VM", Err: err}
@@ -992,7 +1026,7 @@ func defaultNewIncomingReceiver(ctx context.Context, p *incomingReceiverParams) 
 	}
 
 	launched = true
-	return &qemuIncomingReceiver{vm: vm, monitor: mon, mgr: mgr, port: port, proc: proc}, nil
+	return &qemuIncomingReceiver{vm: vm, monitor: mon, mgr: mgr, port: port, proc: proc, orch: o, ports: ports}, nil
 }
 
 // receiverPort is the TCP port the receiver listens on: the configured port,

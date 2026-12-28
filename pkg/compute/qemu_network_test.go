@@ -415,6 +415,85 @@ func TestStart_AfterStopHasEveryInterface(t *testing.T) {
 	}
 }
 
+// attachDuringPrepare is a destination that tries to change the machine while
+// it is told about it.
+type attachDuringPrepare struct {
+	fakeCoordinator
+	orch *QEMUOrchestrator
+	err  error
+}
+
+func (c *attachDuringPrepare) PrepareIncoming(ctx context.Context, destination string, spec MigrationSpec) (*IncomingEndpoint, error) {
+	_, c.err = c.orch.AttachInterface(ctx, spec.InstanceID, InterfaceRequest{})
+	return c.fakeCoordinator.PrepareIncoming(ctx, destination, spec)
+}
+
+func TestMigrationSpec_CarriesTheInterfaces(t *testing.T) {
+	ctx := context.Background()
+	source, _, _, _ := migrateTestOrchestrator(t, false)
+	(&fakeNetHost{}).install(source)
+	coord := &attachDuringPrepare{orch: source}
+	source.config.MigrationCoordinator = coord
+	blue, err := source.AttachInterface(ctx, "vm1", InterfaceRequest{Network: "blue", IPAddresses: []string{"192.0.2.7"}})
+	require.NoError(t, err)
+	red, err := source.AttachInterface(ctx, "vm1", InterfaceRequest{Network: "red"})
+	require.NoError(t, err)
+	sent := listInterfaces(t, source, "vm1")
+
+	cfg := source.instances["vm1"].instance.Config
+	cfg.Interfaces[1].State = InterfaceDetaching
+	_, err = source.MigrateVM(ctx, "vm1", "dest.example:10443", MigrateOptions{})
+	require.ErrorIs(t, err, ErrInvalidState)
+	assert.False(t, coord.prepared)
+	cfg.Interfaces[1].State = InterfaceAttached
+
+	_, err = migrateOnFakeClock(t, source, MigrateOptions{})
+	require.NoError(t, err)
+	require.ErrorIs(t, coord.err, ErrInvalidState, "the list does not change during the move")
+	assert.Equal(t, sent, coord.spec.Config.Interfaces)
+
+	// The destination starts its receiver with the list, on its own ports.
+	dest, host, _, args := newStartableMachine(t, VMSpec{})
+	dest.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
+	dest.config.MigrationListenAddress = "127.0.0.1:0"
+	tools := t.TempDir()
+	writeTestFile(t, tools, "qemu-img", "#!/bin/sh\nfor a; do case $a in *.qcow2) f=$a;; esac; done\n: > \"$f\"\n", 0o755)
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	handle, err := dest.ReceiveIncoming(ctx, coord.spec)
+	require.NoError(t, err)
+	for i, nic := range []*InstanceInterface{blue, red} {
+		assert.Contains(t, args(), fmt.Sprintf("ifname=tap%d,", i))
+		assert.Contains(t, args(), "bus="+nic.RootPort+",mac="+nic.MACAddress)
+	}
+	require.NoError(t, dest.FinalizeIncoming(ctx, handle.ReceiverID, false))
+	require.Len(t, host.ports, 2)
+	for _, p := range host.ports {
+		assert.True(t, p.released, "an aborted receiver leaves port %s", p.tap)
+	}
+
+	handle, err = dest.ReceiveIncoming(ctx, coord.spec)
+	require.NoError(t, err)
+	require.NoError(t, dest.FinalizeIncoming(ctx, handle.ReceiverID, true))
+	assert.Equal(t, sent, listInterfaces(t, dest, "vm1"))
+	require.Len(t, host.ports, 4)
+	assert.False(t, host.ports[2].released, "the adopted machine keeps its ports")
+	require.NoError(t, dest.DetachInterface(ctx, "vm1", blue.ID))
+	require.NoError(t, dest.Stop(ctx, "vm1"))
+	for _, p := range host.ports {
+		assert.True(t, p.released, p.tap)
+	}
+	assert.Len(t, listInterfaces(t, dest, "vm1"), 2)
+
+	// A list this host would not have made is refused before a port is open.
+	bad := coord.spec
+	bad.Config = &InstanceConfig{Interfaces: cloneInterfaces(sent)}
+	bad.Config.Interfaces[2].Management = true
+	_, err = dest.ReceiveIncoming(ctx, bad)
+	require.ErrorIs(t, err, ErrInvalidInterface)
+	assert.Len(t, host.ports, 4)
+}
+
 func TestStart_PortRefusedLeavesTheMachineStopped(t *testing.T) {
 	orch, host, id, _ := newStartableMachine(t, VMSpec{Interfaces: []InterfaceRequest{{}, {}}})
 	host.openErr = errors.New("no bridge")

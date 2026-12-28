@@ -293,11 +293,17 @@ func checkInterfaces(list []InstanceInterface) error {
 		return invalidInterface(fmt.Sprintf("a machine has at most %d interfaces", maxInterfaces))
 	}
 	for i, nic := range list {
-		if nic.Management && i != 0 {
-			return invalidInterface("only the first interface is the management interface")
+		first := i == 0
+		if nic.Management != first || (nic.ID == ManagementInterfaceID) != first || (nic.RootPort == "") != first {
+			return invalidInterface("the first interface, and no other, is the management interface")
 		}
 		if nic.State != InterfaceAttached {
 			return invalidInterface(fmt.Sprintf("interface %q is not attached", nic.ID))
+		}
+		for _, ip := range nic.IPAddresses {
+			if _, err := netip.ParseAddr(ip); err != nil {
+				return invalidInterface(fmt.Sprintf("%q is not an IP address", ip))
+			}
 		}
 		if nic.MACAddress == "" && nic.Management {
 			continue
