@@ -486,6 +486,11 @@ func TestGetNetworkTopology_SystemCertificateNeedsSDNRead(t *testing.T) {
 	assert.Len(t, resp.GetTopology().GetHosts(), 2)
 }
 
+// topologyGrant is the grant of a caller of tenant that holds sdn:read.
+func topologyGrant(tenant string) *platformtoken.AuthorizedContext {
+	return &platformtoken.AuthorizedContext{Subject: "7301", TenantID: tenant, Scopes: []string{"sdn:read"}}
+}
+
 // The grant a transport puts on the context of a system-tenant caller gives
 // the whole network only with sdn:read.
 func TestGetNetworkTopology_SystemGrantNeedsSDNRead(t *testing.T) {
