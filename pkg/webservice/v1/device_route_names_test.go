@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	pluralDevicePrefix   = "/api/v1/devices"
+	pluralDevicePrefix   = "/api/v1/platform/devices"
 	singularDevicePrefix = "/api/v1/device"
 )
 
@@ -37,12 +37,12 @@ const (
 // its `{role, template}` body is a different contract from the CRUD create,
 // and pkg/bootstrap/seeder.go calls them by these names. The exemption is
 // keyed by method AND path, so a new CRUD alias on one of these paths, such
-// as GET /devices/templates, is still reported. The seeder's GET
-// /devices/config, which the templates' config-server-url names, is not in
+// as GET /platform/devices/templates, is still reported. The seeder's GET
+// /platform/devices/config, which the templates' config-server-url names, is not in
 // this table: only the provisioning surface mounts it (#177).
 var seederPluralRoutes = map[string]bool{
-	"POST /api/v1/devices/templates":                            true,
-	"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile": true,
+	"POST /api/v1/platform/devices/templates":                            true,
+	"POST /api/v1/platform/devices/templates/{id:[0-9]+}/create-profile": true,
 }
 
 // deviceRouteSuffix splits a "METHOD /path" route into the path below the
@@ -62,7 +62,7 @@ func deviceRouteSuffix(route string) (suffix string, plural, singular bool) {
 }
 
 // dualNamedDeviceRoutes returns, sorted, every path below the device prefixes
-// that is registered under BOTH `/devices` and `/device`, whatever the
+// that is registered under BOTH `/platform/devices` and `/device`, whatever the
 // methods. Seeder routes do not count on the plural side.
 func dualNamedDeviceRoutes(routes []string) []string {
 	pluralSuffixes := map[string]bool{}
@@ -88,7 +88,7 @@ func dualNamedDeviceRoutes(routes []string) []string {
 }
 
 // TestDeviceRoutesHaveOneName pins the #266 ruling on the router platformd
-// actually builds: device records live under `/devices`, profiles and
+// actually builds: device records live under `/platform/devices`, profiles and
 // templates under `/device`, and no path answers under both. The removed
 // plural aliases were partial: they covered list and `{id}`, but not
 // count, match, serial, mac, find-config or assign. That left clients
@@ -109,11 +109,11 @@ func TestDeviceRoutesHaveOneName(t *testing.T) {
 			singular++
 		}
 	}
-	require.Positive(t, plural, "no /devices routes were built")
+	require.Positive(t, plural, "no /platform/devices routes were built")
 	require.Positive(t, singular, "no /device routes were built")
 
 	assert.Empty(t, dualNamedDeviceRoutes(built),
-		"these paths are served under both /api/v1/devices and /api/v1/device; "+
+		"these paths are served under both /api/v1/platform/devices and /api/v1/device; "+
 			"#266 gives each device resource exactly one name (docs/device/api.md §3.1)")
 
 	// The exemption cannot go stale: each seeder route must still be
@@ -134,11 +134,11 @@ func TestDualNamedDeviceRoutes_ReportsAnAlias(t *testing.T) {
 	ok := func(http.ResponseWriter, *http.Request) {}
 	fixture := mux.NewRouter()
 	fixture.HandleFunc("/api/v1/device/profiles", ok).Methods(http.MethodGet)
-	fixture.HandleFunc("/api/v1/devices/profiles", ok).Methods(http.MethodPost)
+	fixture.HandleFunc("/api/v1/platform/devices/profiles", ok).Methods(http.MethodPost)
 	fixture.HandleFunc("/api/v1/device/templates", ok).Methods(http.MethodGet)
 	// A CRUD alias on a seeder path is still an alias.
-	fixture.HandleFunc("/api/v1/devices/templates", ok).Methods(http.MethodGet)
-	fixture.HandleFunc("/api/v1/devices/{id:[0-9]+}", ok).Methods(http.MethodGet)
+	fixture.HandleFunc("/api/v1/platform/devices/templates", ok).Methods(http.MethodGet)
+	fixture.HandleFunc("/api/v1/platform/devices/{id:[0-9]+}", ok).Methods(http.MethodGet)
 
 	assert.Equal(t, []string{"/profiles", "/templates"}, dualNamedDeviceRoutes(testutil.WalkRoutes(t, fixture)))
 }
@@ -148,15 +148,15 @@ func TestDualNamedDeviceRoutes_ReportsAnAlias(t *testing.T) {
 // beside the singular CRUD ones.
 func TestDualNamedDeviceRoutes_AllowsTheSplitAndTheSeeder(t *testing.T) {
 	routes := []string{
-		"GET /api/v1/devices",
-		"GET /api/v1/devices/{id:[0-9]+}",
+		"GET /api/v1/platform/devices",
+		"GET /api/v1/platform/devices/{id:[0-9]+}",
 		"GET /api/v1/device/profiles",
 		"POST /api/v1/device/templates",
-		"POST /api/v1/devices/templates",
+		"POST /api/v1/platform/devices/templates",
 		"POST /api/v1/device/templates/{id:[0-9]+}/create-profile",
-		"POST /api/v1/devices/templates/{id:[0-9]+}/create-profile",
+		"POST /api/v1/platform/devices/templates/{id:[0-9]+}/create-profile",
 		// Neither prefix: a longer word and an unrelated tree.
-		"GET /api/v1/devicesx/profiles",
+		"GET /api/v1/platform/devicesx/profiles",
 		"GET /api/v1/provisioning/sessions",
 		"malformed",
 	}
@@ -171,11 +171,11 @@ func TestDeviceRouteSuffix(t *testing.T) {
 		plural   bool
 		singular bool
 	}{
-		{"GET /api/v1/devices", "", true, false},
-		{"GET /api/v1/devices/count", "/count", true, false},
+		{"GET /api/v1/platform/devices", "", true, false},
+		{"GET /api/v1/platform/devices/count", "/count", true, false},
 		{"GET /api/v1/device/profiles", "/profiles", false, true},
 		{"GET /api/v1/device", "", false, true},
-		{"GET /api/v1/devicesx", "", false, false},
+		{"GET /api/v1/platform/devicesx", "", false, false},
 		{"GET /api/v1/deviceprofiles", "", false, false},
 		{"GET /api/v1/tenants", "", false, false},
 		{"no-space", "", false, false},

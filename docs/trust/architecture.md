@@ -1,6 +1,6 @@
 # Trust — Architecture
 
-> **Status: NORMATIVE** · Scope: the platform trust anchor and trust resolver (`pkg/trust`) · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Scope: the platform trust anchor and trust resolver (`pkg/trust`) · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -19,9 +19,8 @@ admits a caller:
    presents a self-signed or vendor certificate; a node on first boot has no CA
    bundle yet. This is a policy, and an operator chooses it.
 
-Conflating the two (the earlier `default` / `bmc` / `internal` class model)
-made "verify a platform service" look like a choice an operator could get
-wrong. It was split.
+The two are kept apart, because one shared setting would make "verify a platform
+service" look like a choice an operator could get wrong.
 
 ## 2. The shape chosen
 
@@ -34,7 +33,7 @@ graph TD
     end
     S[AnchorSource<br/>CA root of IDevID chain, or file] --> A
     C --> R
-    R --> G[go-xkms generic resolver<br/>via quicbaas sdk/go/xkms/trust/resolver]
+    R --> G[go-xkms generic resolver<br/>via go-quicbaas sdk/go/xkms/trust/resolver]
     A --> P1[attestation, proxy backends, gateway reporter, gRPC dials]
     R --> P2[first-boot CA fetch, BMC TLS]
 ```
@@ -56,6 +55,7 @@ effect on the next verification, not the next restart.
 | Control plane | its own CA: the root of the chain that issued its IDevID (`App.PlatformAnchor`) |
 | Enrolled platformd node | the control plane's CA: the root of its IDevID issuing chain, which enrollment imports into the node's certificate store |
 | gatewayd | `FileAnchorSource` over the top-level `platform-ca-file:` key — the bundle provisioning projects onto a node that runs no CA |
+| Bootstrap container serving NBD | `FileAnchorSource` over the `ca_file` of its NBD configuration |
 
 Fail-closed behaviour: a node that has not enrolled has no anchor and
 verification fails with `ErrAnchorUnavailable`; a source that yields no CA
@@ -81,22 +81,22 @@ are never verified through a class.
 
 | Alternative | Why not |
 |---|---|
-| A third class (`internal`, later `platform`) configured in `trust:` | The platform CA has one answer. A configurable class lets a mis-edit silently trust something else, and config decoding ignores unknown keys so a stale `trust.internal` would vanish without error |
+| A class for platform services configured in `trust:` | The platform CA has one answer. A configurable class lets a mis-edit silently trust something else, and config decoding ignores unknown keys so a misspelled class would vanish without error |
 | A `default` class for everything unclassified | "Default trust" is the failure mode: an unknown or unconfigured class must be a typed error, never a fallback |
 | Caching the anchor at start-up | A node that enrolls after boot, or a CA rotation, would need a restart |
-| Reimplementing DANE / Noise / SPKI fetch locally | Owned by go-xkms; the platform consumes it through the quicbaas SDK re-export (SDK-consumption invariant) |
-| `tofu` barred for `bmc` (previous rule) | It only fetched a bundle, and a BMC serves none. go-xkms v0.12.0-alpha made `tofu` pin the endpoint's SPKI on first contact and persist it, so it is allowed again |
+| Reimplementing DANE / Noise / SPKI fetch locally | Owned by go-xkms; the platform consumes it through the go-quicbaas SDK re-export |
+| Barring `tofu` for `bmc` | A BMC serves no CA bundle to fetch, but on the TLS path `tofu` pins the endpoint's SPKI on first contact and keeps the pin, so a changed certificate is refused |
 
 ## 4. Component boundaries
 
 | Concern | Owner |
 |---|---|
 | Class constants, per-class strategy allowlists, `Config` validation, `Anchor`, `AnchorSource`, typed errors | **this repo**, `pkg/trust/` |
-| Strategy dispatch, per-strategy fetch (DANE, Noise_NK, SPKI, CA file, TOFU), caching, OS-store install | **go-xkms** `pkg/trust/resolver`, reached through `quicbaas/sdk/go/xkms/trust/resolver` |
-| TOFU pin persistence | platform `quicbaas.NewTOFUPinStore` over the SDK client, wired by `App.buildTOFUResolverOpts` |
+| Strategy dispatch, per-strategy fetch (DANE, Noise_NK, SPKI, CA file, TOFU), caching, OS-store install | **go-xkms** `pkg/trust/resolver`, reached through `github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver` |
+| TOFU pin persistence | platformd: `quicbaas.NewTOFUPinStore` over the SDK client, wired by `App.buildTOFUResolverOpts`; gatewayd: a file store under its data directory; a bootstrap run: memory only ([engineering.md §5](engineering.md#5-persistence)) |
 | CA bundle publication (DANE TLSA, Noise server, `/api/v1/ca/bootstrap`) | [`docs/bootstrap/`](../bootstrap/) |
 
-`pkg/trust` imports only the quicbaas SDK, never go-xkms directly.
+`pkg/trust` imports only the go-quicbaas SDK, never go-xkms directly.
 
 ## 5. Data flow
 
@@ -115,11 +115,13 @@ are never verified through a class.
 | Consumer | Uses | Feature |
 |---|---|---|
 | attestation caller admission and collection | anchor | [`docs/attestation/`](../attestation/) |
+| overlay IPsec peer verification, provisioning after enrollment | anchor | [`docs/sdn/`](../sdn/) |
 | proxy backends with `tls.trust-class: platform`, proxy client CAs | anchor | [`docs/proxy/`](../proxy/) |
 | proxy backends with `tls.trust-class: bmc` | resolver, class `bmc` | [`docs/proxy/`](../proxy/) |
 | gateway control-plane reporter, secret-store session, platformd gRPC dial | anchor | [`docs/gateway/`](../gateway/) |
-| BMC enrollment, restore, certificate init, standalone BMC CLI | resolver, class `bmc` | [`docs/bmc/`](../bmc/) |
-| first-boot CA fetch (`platformctl bootstrap trust`, orchestrator, PXE) | resolver, class `bootstrap` | [`docs/bootstrap/`](../bootstrap/) |
+| the daemon's BMC service (enrollment, restore, sessions), the bootstrap orchestrator, the standalone BMC CLI | resolver, class `bmc` | [`docs/bmc/`](../bmc/) |
+| NBD export server of the bootstrap container (client certificates) | anchor, from its `ca_file` | [`docs/bootstrap/`](../bootstrap/) |
+| first-boot CA fetch (`platformctl bootstrap trust`, `App.BootstrapTrust` at daemon start) | resolver, class `bootstrap` | [`docs/bootstrap/`](../bootstrap/) |
 
 ## 6. Trust boundaries
 
@@ -128,9 +130,13 @@ are never verified through a class.
   pinned digest (`spki`), the image (`embedded`) or first contact (`tofu`).
 - `tofu` is never an implicit fallback; it must be listed. It requires a
   `TOFUPinStore` at construction.
-- TLS verification is never skipped on any path in this package.
-- The pin captured by `tofu` is logged as a warning ("verify this host
-  manually") by the default confirm hook.
+- TLS verification is never skipped on any path in this package. The standalone
+  BMC CLI reads a BMC's certificate once without verification, only to show its
+  digest to a person on a terminal, and then pins it.
+- Every connection made with a config from this package is TLS 1.3 or it fails,
+  a BMC's included.
+- platformd logs each pin that `tofu` captures as a warning ("verify this host
+  manually"). gatewayd and the bootstrap orchestrator install no such hook.
 
 ## 7. What it deliberately does not do
 

@@ -45,13 +45,13 @@ const (
 	ctFWVLANBeta  = 111
 	ctFWVLANGamma = 112
 
-	ctFWSubnetAlpha = "10.230.1.0/24"
-	ctFWSubnetBeta  = "10.230.2.0/24"
-	ctFWSubnetGamma = "10.230.3.0/24"
+	ctFWSubnetAlpha = "198.18.1.0/24"
+	ctFWSubnetBeta  = "198.18.2.0/24"
+	ctFWSubnetGamma = "198.18.3.0/24"
 
-	ctFWClientIP  = "10.230.1.5"
-	ctFWAllowedIP = "10.230.2.5"
-	ctFWDeniedIP  = "10.230.3.5"
+	ctFWClientIP  = "198.18.1.5"
+	ctFWAllowedIP = "198.18.2.5"
+	ctFWDeniedIP  = "198.18.3.5"
 
 	// The IPv6 leg of each zone (#554): the same three endpoints are
 	// dual-stack, so the IPv6 verdicts are exercised on the same bridge.

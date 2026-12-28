@@ -138,11 +138,14 @@ setup_devices() {
 start_platformd() {
     echo "=== Starting Platform Daemon ==="
 
-    # Build platformd if not already built
-    if [ ! -f /workspace/bin/platformd ]; then
-        echo "Building platformd..."
-        cd /workspace && go build -o bin/platformd ./cmd/platformd/
-    fi
+    # Built on every start, with the tags `make build` uses: a binary left in
+    # the workspace may be older than the source mounted over it. The output
+    # stays out of the workspace, where it would be a file of root's. With an
+    # unchanged source the build cache makes this a link at most.
+    echo "Building platformd..."
+    local tags
+    tags=$(make -s -C /workspace print-build-tags) || return 1
+    (cd /workspace && go build -buildvcs=false -tags "$tags" -o /tmp/platformd ./cmd/platformd/) || return 1
 
     # Create socket directory
     mkdir -p /run
@@ -153,7 +156,7 @@ start_platformd() {
     # interfaces, so the sandbox names them explicitly (PLATFORM_BIND_HOST
     # narrows it back).
     echo "Starting platformd with multi-protocol API..."
-    /workspace/bin/platformd serve \
+    /tmp/platformd serve \
         --socket-path="${PLATFORM_SOCKET_PATH:-/run/platformd.sock}" \
         --rest-bind-host="${PLATFORM_BIND_HOST:-0.0.0.0}" \
         --rest-port="${PLATFORM_REST_PORT:-8443}" \
@@ -204,13 +207,35 @@ stop_platformd() {
 # Helper Functions
 # =============================================================================
 
+# verify_tool <label> <cmd...> prints the first line cmd writes. It returns 1
+# when the tool is not installed, or cannot run: a missing shared library ends
+# with 127, a signal with 128 and more.
+verify_tool() {
+    local label="$1" out rc=0
+    shift
+    if ! command -v "$1" > /dev/null; then
+        printf '%-13s NOT FOUND\n' "$label"
+        return 1
+    fi
+    out=$("$@" 2>&1) || rc=$?
+    if [ "$rc" -ge 126 ]; then
+        printf '%-13s CANNOT RUN (exit %s): %s\n' "$label" "$rc" "${out%%$'\n'*}"
+        return 1
+    fi
+    printf '%-13s %s\n' "$label" "${out%%$'\n'*}"
+}
+
+# verify_tools reports the environment and returns 1 when a tool is missing.
+# Devices and services depend on how the container was started, so they are
+# reported only.
 verify_tools() {
+    local missing=0
     echo "=== Development Environment Verification ==="
-    echo "Go:           $(go version 2>/dev/null || echo 'NOT FOUND')"
-    echo "swtpm:        $(swtpm --version 2>&1 | head -1 || echo 'NOT FOUND')"
-    echo "QEMU:         $(qemu-system-x86_64 --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
-    echo "OVS:          $(ovs-vsctl --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
-    echo "xorriso:      $(xorriso --version 2>&1 | head -1 || echo 'NOT FOUND')"
+    verify_tool "Go:" go version || missing=$((missing + 1))
+    verify_tool "swtpm:" swtpm --version || missing=$((missing + 1))
+    verify_tool "QEMU:" qemu-system-x86_64 --version || missing=$((missing + 1))
+    verify_tool "OVS:" ovs-vsctl --version || missing=$((missing + 1))
+    verify_tool "xorriso:" xorriso --version || missing=$((missing + 1))
     echo "Device Status:"
     echo "/dev/net/tun: $([ -e /dev/net/tun ] && echo 'available' || echo 'NOT AVAILABLE')"
     echo "/dev/kvm:     $([ -e /dev/kvm ] && echo 'available' || echo 'NOT AVAILABLE')"
@@ -239,6 +264,10 @@ verify_tools() {
         echo "platformd: not running"
     fi
     echo "============================================="
+    if [ "$missing" -gt 0 ]; then
+        echo "verify: ${missing} tool(s) missing or not able to run" >&2
+        return 1
+    fi
 }
 
 show_help() {

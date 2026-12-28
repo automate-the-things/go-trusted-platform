@@ -112,6 +112,9 @@ type InitOptions struct {
 // InitResult contains the result of a CA init operation.
 type InitResult struct {
 	Success bool
+	// IsInitialized is the CA state the answer reports.
+	IsInitialized bool
+	// Message is the daemon's status message; platformctl does not print it.
 	Message string
 }
 
@@ -438,12 +441,18 @@ type ExportBundleResult struct {
 type InstallCACertificatesResult struct {
 	Success   bool
 	Installed []string
-	Message   string
+	// CertificatesInstalled counts the trust files this call wrote.
+	CertificatesInstalled int32
+	// InstallPath is the daemon's trust path for the root certificate.
+	InstallPath string
+	Message     string
 }
 
 // UninstallCACertificatesResult contains the result of uninstalling CA certificates.
 type UninstallCACertificatesResult struct {
 	Success     bool
 	Uninstalled []string
-	Message     string
+	// CertificatesRemoved counts the certificates this call removed.
+	CertificatesRemoved int32
+	Message             string
 }

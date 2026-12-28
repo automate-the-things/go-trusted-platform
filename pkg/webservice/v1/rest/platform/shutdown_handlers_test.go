@@ -144,6 +144,24 @@ func TestShutdown_UnsupportedOptionsAre400BeforeThe202(t *testing.T) {
 	waitShutdown(t, f.fakeShutdowner)
 }
 
+// A JSON object with no graceful key, or a null one, keeps the graceful
+// default: the proto decode must not reset it to false.
+func TestShutdown_ObjectWithoutGracefulIsGraceful(t *testing.T) {
+	for _, body := range []string{`{}`, `{"timeoutSeconds":0}`, `{"graceful":null}`, `{"graceful":true}`} {
+		pr, root := newMountedRouter(t)
+		f := validatingShutdowner{newFakeShutdowner()}
+		pr.SetShutdowner(f)
+
+		rec := serve(root, http.MethodPost, shutdownPath, body, nil)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("body %s: status = %d, want 202 (body %s)", body, rec.Code, rec.Body.String())
+		}
+		if req := waitShutdown(t, f.fakeShutdowner); !req.GetGraceful() {
+			t.Fatalf("body %s: request graceful = false, want true", body)
+		}
+	}
+}
+
 func TestShutdown_BadJSONIs400(t *testing.T) {
 	pr, root := newMountedRouter(t)
 	f := newFakeShutdowner()

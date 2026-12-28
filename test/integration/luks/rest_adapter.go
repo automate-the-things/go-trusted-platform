@@ -17,7 +17,9 @@ package luks
 
 import (
 	"context"
+	"crypto/tls"
 	"os"
+	"time"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	lukssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/luks"
@@ -26,6 +28,11 @@ import (
 	// The REST transport registers itself with the platform SDK.
 	_ "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
 )
+
+// restRequestTimeout bounds one REST request. It equals the limit the scenario
+// gives each call: a LUKS key derivation is slow by design and can outlast the
+// SDK's default timeout.
+const restRequestTimeout = 30 * time.Second
 
 // RESTAdapter implements LUKSCommands through the platform SDK over REST, so
 // every call travels the SDK's REST route map and wire decoders exactly as a
@@ -48,13 +55,19 @@ func NewRESTAdapter() *RESTAdapter {
 // Name returns "REST".
 func (r *RESTAdapter) Name() string { return "REST" }
 
-// Setup connects the platform SDK client over REST.
-func (r *RESTAdapter) Setup(ctx context.Context) error {
-	client, err := platform.Connect(ctx, platform.NewOptions(
+// options returns the SDK connection options of the adapter with tlsConfig.
+func (r *RESTAdapter) options(tlsConfig *tls.Config) *platform.Options {
+	return platform.NewOptions(
 		platform.WithOnlyProtocol(platform.ProtocolREST),
 		platform.WithRESTAddr(r.endpoint),
-		platform.WithTLSConfig(helpers.TLSConfigOrInsecure()),
-	))
+		platform.WithTLSConfig(tlsConfig),
+		platform.WithTimeout(restRequestTimeout),
+	)
+}
+
+// Setup connects the platform SDK client over REST.
+func (r *RESTAdapter) Setup(ctx context.Context) error {
+	client, err := platform.Connect(ctx, r.options(helpers.TLSConfigOrInsecure()))
 	if err != nil {
 		return ErrConnectionFailed{Protocol: "REST", Endpoint: r.endpoint, Err: err}
 	}

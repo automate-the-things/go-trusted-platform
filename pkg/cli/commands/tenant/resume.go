@@ -65,7 +65,7 @@ func runTenantResume(flags *cli.CommonFlags, tenantName string) error {
 	// First get the tenant by name to get the ID using domain-typed method
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("resume", tenantName, err)
 	}
 
 	// Resume the tenant

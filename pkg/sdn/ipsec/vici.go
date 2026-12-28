@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
@@ -329,25 +330,93 @@ func (s *viciSession) Conns(ctx context.Context) ([]string, error) {
 }
 
 func (s *viciSession) IKESAs(ctx context.Context, conn string) ([]HeldSA, error) {
-	req, err := request("list-sas", listSAsRequest{IKE: conn, NoBlock: true})
+	var held []HeldSA
+	err := s.listSAs(ctx, conn, func(name string, sa *govici.Message) error {
+		held = append(held, HeldSA{Conn: name, SA: parseSA(sa)})
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var held []HeldSA
+	return held, nil
+}
+
+func (s *viciSession) ChildSAs(ctx context.Context, conn string) ([]HeldChild, error) {
+	var held []HeldChild
+	err := s.listSAs(ctx, conn, func(name string, sa *govici.Message) error {
+		children, err := parseChildren(name, sa)
+		held = append(held, children...)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// listSAs hands visit each IKE_SA of the named connection, or every one
+// when conn is empty, with the name of its connection. An error of visit
+// ends it.
+func (s *viciSession) listSAs(ctx context.Context, conn string, visit func(name string, sa *govici.Message) error) error {
+	req, err := request("list-sas", listSAsRequest{IKE: conn, NoBlock: true})
+	if err != nil {
+		return err
+	}
 	for ev, err := range s.c.CallStreaming(ctx, "list-sas", "list-sa", req) {
 		if refused := refusal("list-sas", ev); refused != nil {
-			return nil, refused
+			return refused
 		}
 		if err != nil {
-			return nil, &CommandError{Command: "list-sas", Err: err}
+			return &CommandError{Command: "list-sas", Err: err}
 		}
 		for _, name := range ev.Keys() {
-			if section, ok := ev.Get(name).(*govici.Message); ok {
-				held = append(held, HeldSA{Conn: name, SA: parseSA(section)})
+			section, ok := ev.Get(name).(*govici.Message)
+			if !ok {
+				continue
+			}
+			if err := visit(name, section); err != nil {
+				return &CommandError{Command: "list-sas", Err: err}
 			}
 		}
 	}
-	return held, nil
+	return nil
+}
+
+// parseChildren reads the CHILD_SAs of one IKE_SA of connection conn.
+// charon gives install-time as the seconds since the installation, and
+// leaves it out while there is none.
+func parseChildren(conn string, sa *govici.Message) ([]HeldChild, error) {
+	children, ok := sa.Get("child-sas").(*govici.Message)
+	if !ok {
+		return nil, nil
+	}
+	ike := text(sa, "uniqueid")
+	var out []HeldChild
+	for _, key := range children.Keys() {
+		child, ok := children.Get(key).(*govici.Message)
+		if !ok {
+			continue
+		}
+		held := HeldChild{Conn: conn, IKE: ike, Name: text(child, "name"), State: text(child, "state")}
+		if age := text(child, "install-time"); age != "" {
+			seconds, err := strconv.ParseUint(age, 10, 32)
+			if err != nil {
+				return nil, err
+			}
+			held.Age = time.Duration(seconds) * time.Second
+		}
+		out = append(out, held)
+	}
+	return out, nil
+}
+
+// text is the value of key in m, or empty when m holds none.
+func text(m *govici.Message, key string) string {
+	value, ok := m.Get(key).(string)
+	if !ok {
+		return ""
+	}
+	return value
 }
 
 func (s *viciSession) TerminateIKE(ctx context.Context, uniqueID string) error {

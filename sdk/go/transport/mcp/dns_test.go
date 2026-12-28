@@ -52,11 +52,11 @@ func TestDNSTools_CarryTheProtoJSONForm(t *testing.T) {
 		{platformv1.DNSService_AddRecord_FullMethodName, "dns_record_create",
 			&platformv1.AddRecordRequest{ZoneName: "example.internal.", Record: &platformv1.Record{
 				Type:   platformv1.RecordType_RECORD_TYPE_A,
-				Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "10.0.0.2"}}}},
+				Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: "192.0.2.2"}}}},
 			map[string]interface{}{"status": map[string]interface{}{"success": true}},
 			&platformv1.AddRecordResponse{},
 			map[string]interface{}{"zone_name": "example.internal.", "record": map[string]interface{}{
-				"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "10.0.0.2"}}},
+				"type": "RECORD_TYPE_A", "a": map[string]interface{}{"name": "www", "value": "192.0.2.2"}}},
 			&platformv1.AddRecordResponse{Status: &platformv1.Status{Success: true}}},
 		{platformv1.DNSService_SignZone_FullMethodName, "dns_zone_sign",
 			&platformv1.SignZoneRequest{ZoneName: "example.internal."},
@@ -71,10 +71,10 @@ func TestDNSTools_CarryTheProtoJSONForm(t *testing.T) {
 			map[string]interface{}{"zone_name": "example.internal."},
 			&platformv1.GetDNSSECStatusResponse{Status: &platformv1.DNSSECStatus{Enabled: true, ZoneSigned: true}}},
 		{platformv1.DNSService_Register_FullMethodName, "dns_register",
-			&platformv1.RegisterRequest{Fqdn: "host1.example.internal.", Ip: "10.0.0.7"},
+			&platformv1.RegisterRequest{Fqdn: "host1.example.internal.", Ip: "192.0.2.7"},
 			map[string]interface{}{"zone": map[string]interface{}{"name": "example.internal."}},
 			&platformv1.RegisterResponse{},
-			map[string]interface{}{"fqdn": "host1.example.internal.", "ip": "10.0.0.7"},
+			map[string]interface{}{"fqdn": "host1.example.internal.", "ip": "192.0.2.7"},
 			&platformv1.RegisterResponse{Zone: &platformv1.Zone{Name: "example.internal."}}},
 	}
 	for _, tt := range tests {

@@ -91,17 +91,31 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 		t.Fatalf("the fixture does not start with %s", current)
 	}
 	changed := `version: "99"` + strings.TrimPrefix(string(data), current)
-	path := filepath.Join(t.TempDir(), installConfigFixtureFile)
-	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// A future config whose fields have another shape.
+	future := "version: \"2.0\"\ndisk:\n  - device: /dev/sda\nos: debian\nsecurity: [tpm]\n"
 
-	_, err = LoadInstallConfig(path)
-	var verr *ErrUnsupportedConfigVersion
-	if !errors.As(err, &verr) {
-		t.Fatalf("want *ErrUnsupportedConfigVersion, got %T: %v", err, err)
-	}
-	if verr.Found != "99" || verr.Want != ConfigVersion {
-		t.Errorf("Found, Want = %q, %q, want \"99\", %q", verr.Found, verr.Want, ConfigVersion)
+	for _, tc := range []struct {
+		name    string
+		data    string
+		version string
+	}{
+		{name: "version 99", data: changed, version: "99"},
+		{name: "future shape", data: future, version: "2.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), installConfigFixtureFile)
+			if err := os.WriteFile(path, []byte(tc.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := LoadInstallConfig(path)
+			var verr *ErrUnsupportedConfigVersion
+			if !errors.As(err, &verr) {
+				t.Fatalf("want *ErrUnsupportedConfigVersion, got %T: %v", err, err)
+			}
+			if verr.Found != tc.version || verr.Want != ConfigVersion {
+				t.Errorf("Found, Want = %q, %q, want %q, %q", verr.Found, verr.Want, tc.version, ConfigVersion)
+			}
+		})
 	}
 }

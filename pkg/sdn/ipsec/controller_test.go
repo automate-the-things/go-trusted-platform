@@ -1179,3 +1179,178 @@ func TestLostEventAuditsEverySA(t *testing.T) {
 		t.Fatalf("terminated %v", h.charon.killed)
 	}
 }
+
+// newRelayController builds a controller of the relay profile for pairs,
+// whose tunnel certificate names every local address of them.
+func newRelayController(t *testing.T, dropper Dropper, pairs ...endpointPair) *Controller {
+	t.Helper()
+	pki := newTestPKI(t)
+	leaf := *pki.leaf
+	for _, pair := range pairs {
+		leaf.IPAddresses = append(leaf.IPAddresses, pair.local.AsSlice())
+	}
+	id := &TunnelIdentity{Chain: []*x509.Certificate{&leaf, pki.ca}, Token: TokenKey{KeyID: []byte("ipsec")}}
+	ctl, err := newController(settings{profile: relayProfile(), reauthTime: time.Hour, replayWindow: 1024},
+		pairs, staticPeersOnly{}, dropper, &fakeIdentity{id: id})
+	if err != nil {
+		t.Fatalf("newController: %v", err)
+	}
+	return ctl
+}
+
+// TestController_TwoPairsWithOneRemote checks that two local addresses with
+// one remote are two connections, each loaded, checked and ended by itself,
+// and that an eviction, which is of the remote, cuts both.
+func TestController_TwoPairsWithOneRemote(t *testing.T) {
+	ctx := context.Background()
+	remote := addr("203.0.113.100")
+	locals := []netip.Addr{addr("192.0.2.6"), addr("198.51.100.6")}
+	names := []string{"relay-192.0.2.6-203.0.113.100", "relay-198.51.100.6-203.0.113.100"}
+	dropper := &fakeDropper{dropped: make(map[netip.Addr]struct{})}
+	ctl := newRelayController(t, dropper, endpointPair{locals[1], remote}, endpointPair{locals[0], remote})
+	charon := newFakeSession()
+	if err := ctl.Attach(ctx, charon); err != nil {
+		t.Fatalf("Attach: %v", err)
+	}
+	if got := charon.loaded(); !slices.Equal(got, names) {
+		t.Fatalf("charon holds %v, want %v", got, names)
+	}
+	for i, name := range names {
+		conn, local := charon.conns[name], locals[i].String()
+		if !slices.Equal(conn.LocalAddrs, []string{local}) || conn.Local.ID != local {
+			t.Errorf("%s runs from %v as %q, want %s", name, conn.LocalAddrs, conn.Local.ID, local)
+		}
+		if !slices.Equal(conn.RemoteAddrs, []string{remote.String()}) || conn.Remote.ID != remote.String() {
+			t.Errorf("%s runs to %v as %q, want %v", name, conn.RemoteAddrs, conn.Remote.ID, remote)
+		}
+	}
+	if got := ctl.Peers(); !slices.Equal(got, []netip.Addr{remote}) {
+		t.Fatalf("Peers = %v, want the one remote once", got)
+	}
+
+	// A wrong identity on one connection ends that connection's SA alone.
+	charon.sas[names[0]] = []IKESA{{UniqueID: "1", RemoteHost: remote.String(), RemoteID: "203.0.113.9"}}
+	charon.sas[names[1]] = []IKESA{{UniqueID: "2", RemoteHost: remote.String(), RemoteID: remote.String()}}
+	var mismatch *IdentityMismatchError
+	if err := ctl.Audit(ctx); !errors.As(err, &mismatch) || mismatch.Conn != names[0] {
+		t.Fatalf("Audit: err = %v, want the mismatch on %s", err, names[0])
+	}
+	if !slices.Equal(charon.killed, []string{"1"}) {
+		t.Fatalf("terminated %v, want the mismatched SA alone", charon.killed)
+	}
+
+	charon.sas[names[0]] = []IKESA{{UniqueID: "3", RemoteHost: remote.String(), RemoteID: remote.String()}}
+	if err := ctl.Evict(ctx, remote); err != nil {
+		t.Fatalf("Evict: %v", err)
+	}
+	if got := charon.loaded(); len(got) != 0 {
+		t.Fatalf("charon holds %v of an evicted remote", got)
+	}
+	if !slices.Equal(charon.killed, []string{"1", "3", "2"}) {
+		t.Fatalf("terminated %v, want the SAs of both connections", charon.killed)
+	}
+	if err := ctl.Readmit(ctx, remote); err != nil {
+		t.Fatalf("Readmit: %v", err)
+	}
+	if got := charon.loaded(); !slices.Equal(got, names) {
+		t.Fatalf("charon holds %v after the readmission, want %v", got, names)
+	}
+
+	// Converge brings back both when neither could be loaded.
+	restarted := newFakeSession()
+	restarted.fail["load-conn"] = errInjected
+	if err := ctl.Attach(ctx, restarted); !errors.Is(err, errInjected) {
+		t.Fatalf("Attach: err = %v, want the load failures", err)
+	}
+	if got := ctl.Status().Unsynced; !slices.Equal(got, []netip.Addr{remote}) {
+		t.Fatalf("Unsynced = %v, want the one remote once", got)
+	}
+	delete(restarted.fail, "load-conn")
+	if err := ctl.Converge(ctx); err != nil {
+		t.Fatalf("Converge: %v", err)
+	}
+	if got := restarted.loaded(); !slices.Equal(got, names) {
+		t.Fatalf("charon holds %v after Converge, want %v", got, names)
+	}
+}
+
+// TestController_LeavesTheOtherProfileAlone runs a controller of each
+// profile over one charon that holds connections of both, to the same
+// remote: neither unloads a connection or ends an SA of the other.
+func TestController_LeavesTheOtherProfileAlone(t *testing.T) {
+	ctx := context.Background()
+	const (
+		vtep, staleVTEP   = "vtep-198.51.100.1", "vtep-198.51.100.9"
+		relay, staleRelay = "relay-198.51.100.6-198.51.100.1", "relay-198.51.100.6-198.51.100.9"
+	)
+	remote := addr("198.51.100.1")
+	tests := []struct {
+		name string
+		ctl  func(t *testing.T) *Controller
+		// After the attach, the audit's end and the eviction of remote.
+		attached, evicted []string
+		conn              string
+		killed            []string
+	}{
+		{
+			name:     "overlay",
+			ctl:      func(t *testing.T) *Controller { return newDetachedHarness(t).ctl },
+			attached: []string{relay, staleRelay, vtep, "vtep-198.51.100.2"},
+			evicted:  []string{relay, staleRelay, "vtep-198.51.100.2"},
+			conn:     vtep,
+			killed:   []string{"v-bad", "v-good"},
+		},
+		{
+			name: "relay",
+			ctl: func(t *testing.T) *Controller {
+				return newRelayController(t, &fakeDropper{dropped: make(map[netip.Addr]struct{})},
+					endpointPair{addr("198.51.100.6"), remote})
+			},
+			attached: []string{relay, vtep, staleVTEP},
+			evicted:  []string{vtep, staleVTEP},
+			conn:     relay,
+			killed:   []string{"r-bad", "r-good"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			charon := newFakeSession(vtep, staleVTEP, relay, staleRelay)
+			for conn, id := range map[string]string{vtep: "v", relay: "r"} {
+				charon.sas[conn] = []IKESA{
+					{UniqueID: id + "-good", RemoteHost: remote.String(), RemoteID: remote.String()},
+					{UniqueID: id + "-bad", RemoteHost: remote.String(), RemoteID: "198.51.100.66"},
+				}
+			}
+			ctl := tt.ctl(t)
+
+			// The attach unloads the profile's own stale connection, and its
+			// audit ends the profile's own mismatched SA.
+			var mismatch *IdentityMismatchError
+			if err := ctl.Attach(ctx, charon); !errors.As(err, &mismatch) || mismatch.Conn != tt.conn {
+				t.Fatalf("Attach: err = %v, want the mismatch on %s", err, tt.conn)
+			}
+			if got := charon.loaded(); !slices.Equal(got, tt.attached) {
+				t.Fatalf("charon holds %v after the attach, want %v", got, tt.attached)
+			}
+			if got := ctl.Status().Unsynced; len(got) != 0 {
+				t.Fatalf("the attach left %v unsynced, want no work on the other profile's connections", got)
+			}
+			if !slices.Equal(charon.killed, tt.killed[:1]) {
+				t.Fatalf("the attach terminated %v, want %v", charon.killed, tt.killed[:1])
+			}
+			if err := ctl.Audit(ctx); err != nil || !slices.Equal(charon.killed, tt.killed[:1]) {
+				t.Fatalf("Audit: err = %v, terminated %v, want the other profile's SAs left", err, charon.killed)
+			}
+
+			if err := ctl.Evict(ctx, remote); err != nil {
+				t.Fatalf("Evict: %v", err)
+			}
+			if got := charon.loaded(); !slices.Equal(got, tt.evicted) {
+				t.Fatalf("charon holds %v after the unload, want %v", got, tt.evicted)
+			}
+			if !slices.Equal(charon.killed, tt.killed) {
+				t.Fatalf("terminated %v, want %v", charon.killed, tt.killed)
+			}
+		})
+	}
+}

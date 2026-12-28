@@ -22,8 +22,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/services/common"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
 )
@@ -59,7 +63,10 @@ type Client struct {
 	restBaseURL   string
 	httpClient    *http.Client
 	grpcTransport transport.Adapter
-	authToken     string
+
+	// authMu guards authToken: SetAuthToken may run while calls are made.
+	authMu    sync.RWMutex
+	authToken string
 }
 
 // ClientConfig holds configuration for creating an invitation client.
@@ -132,8 +139,11 @@ func NewGRPCClient(conn transport.Adapter) (*Client, error) {
 	})
 }
 
-// SetAuthToken sets the authentication token for API calls.
+// SetAuthToken sets the authentication token for API calls. It is safe to
+// call while other calls are made.
 func (c *Client) SetAuthToken(token string) {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
 	c.authToken = token
 }
 
@@ -220,7 +230,7 @@ func (c *Client) Revoke(ctx context.Context, id uint64) error {
 // REST Transport Implementation
 
 func (c *Client) createREST(ctx context.Context, req *CreateInvitationRequest) (*Invitation, error) {
-	body, err := json.Marshal(req)
+	body, err := protojson.Marshal(createRequestToProto(req))
 	if err != nil {
 		return nil, &ErrCreateInvitationFailed{Cause: err}
 	}
@@ -246,12 +256,15 @@ func (c *Client) createREST(ctx context.Context, req *CreateInvitationRequest) (
 		return nil, c.handleErrorResponse(resp, "create invitation")
 	}
 
-	var invitation Invitation
-	if err := json.NewDecoder(resp.Body).Decode(&invitation); err != nil {
+	reply := &platformv1.CreateInvitationResponse{}
+	if err := decodeReply(resp.Body, reply); err != nil {
 		return nil, &ErrCreateInvitationFailed{Cause: err}
 	}
+	if reply.GetInvitation() == nil {
+		return nil, &ErrCreateInvitationFailed{Cause: errReplyWithoutInvitation{}}
+	}
 
-	return &invitation, nil
+	return invitationFromProto(reply.GetInvitation()), nil
 }
 
 func (c *Client) getREST(ctx context.Context, id uint64) (*Invitation, error) {
@@ -282,12 +295,15 @@ func (c *Client) getREST(ctx context.Context, id uint64) (*Invitation, error) {
 		return nil, c.handleErrorResponse(resp, "get invitation")
 	}
 
-	var invitation Invitation
-	if err := json.NewDecoder(resp.Body).Decode(&invitation); err != nil {
+	reply := &platformv1.GetInvitationResponse{}
+	if err := decodeReply(resp.Body, reply); err != nil {
 		return nil, &ErrGetInvitationFailed{ID: id, Cause: err}
 	}
+	if reply.GetInvitation() == nil {
+		return nil, &ErrGetInvitationFailed{ID: id, Cause: errReplyWithoutInvitation{}}
+	}
 
-	return &invitation, nil
+	return invitationFromProto(reply.GetInvitation()), nil
 }
 
 func (c *Client) getByTokenREST(ctx context.Context, token string) (*Invitation, error) {
@@ -320,12 +336,15 @@ func (c *Client) getByTokenREST(ctx context.Context, token string) (*Invitation,
 		return nil, c.handleErrorResponse(resp, "get invitation by token")
 	}
 
-	var invitation Invitation
-	if err := json.NewDecoder(resp.Body).Decode(&invitation); err != nil {
+	reply := &platformv1.GetInvitationResponse{}
+	if err := decodeReply(resp.Body, reply); err != nil {
 		return nil, &ErrGetInvitationFailed{Token: token, Cause: err}
 	}
+	if reply.GetInvitation() == nil {
+		return nil, &ErrGetInvitationFailed{Token: token, Cause: errReplyWithoutInvitation{}}
+	}
 
-	return &invitation, nil
+	return invitationFromProto(reply.GetInvitation()), nil
 }
 
 func (c *Client) listREST(ctx context.Context) ([]*Invitation, error) {
@@ -350,24 +369,24 @@ func (c *Client) listREST(ctx context.Context) ([]*Invitation, error) {
 		return nil, c.handleErrorResponse(resp, "list invitations")
 	}
 
-	var result ListInvitationsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		// Try decoding as array directly for simpler responses
-		resp.Body = io.NopCloser(bytes.NewReader([]byte{}))
-		var invitations []*Invitation
-		if arrErr := json.NewDecoder(resp.Body).Decode(&invitations); arrErr != nil {
-			return nil, &ErrListInvitationsFailed{Cause: err}
-		}
-		return invitations, nil
+	reply := &platformv1.ListInvitationsResponse{}
+	if err := decodeReply(resp.Body, reply); err != nil {
+		return nil, &ErrListInvitationsFailed{Cause: err}
+	}
+	invitations := make([]*Invitation, 0, len(reply.GetInvitations()))
+	for _, inv := range reply.GetInvitations() {
+		invitations = append(invitations, invitationFromProto(inv))
 	}
 
-	return result.Invitations, nil
+	return invitations, nil
 }
 
+// revokeREST posts to the revoke route. DELETE on the invitation itself
+// removes the record instead of marking it revoked.
 func (c *Client) revokeREST(ctx context.Context, id uint64) error {
-	url := fmt.Sprintf("%s/invitations/%d", c.restBaseURL, id)
+	url := fmt.Sprintf("%s/invitations/%d/revoke", c.restBaseURL, id)
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return &ErrRevokeInvitationFailed{ID: id, Cause: err}
 	}
@@ -398,8 +417,11 @@ func (c *Client) revokeREST(ctx context.Context, id uint64) error {
 func (c *Client) setHeaders(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.authToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	c.authMu.RLock()
+	token := c.authToken
+	c.authMu.RUnlock()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 }
 

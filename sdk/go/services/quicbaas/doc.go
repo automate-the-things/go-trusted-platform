@@ -85,29 +85,40 @@
 //
 //	client, err := platform.NewClient(ctx,
 //	    platform.WithGRPCAddr("platform.example.com:10443"),
-//	    platform.WithQuicBaaSAddress("quicbaas.example.com:10443"),
-//	    platform.WithQuicBaaSTransport(platform.QuicBaaSGRPC),
+//	    platform.WithTLSConfig(platformTLS),
+//	    platform.WithQuicBaaSAddr("quicbaas.example.com:10443"),
+//	    platform.WithQuicBaaSTransport("grpc"),
+//	    platform.WithQuicBaaSTLSConfig(quicbaasTLS),
 //	)
 //	if err != nil {
-//	    log.Fatal(err)
+//	    return err
 //	}
 //	defer client.Close()
 //
-//	// Access QuicBaaS services
-//	db := client.QuicBaaS()
+//	db, err := client.QuicBaaS()
+//	if err != nil {
+//	    return err
+//	}
 //
 //	// KV operations
-//	err = db.KV().Put(ctx, &quicbaas.PutRequest{
-//	    Key:   "mykey",
-//	    Value: []byte("myvalue"),
+//	_, err = db.KV().Put(ctx, &quicbaas.PutRequest{
+//	    EntityType: "users",
+//	    ID:         1,
+//	    Data:       []byte("value"),
 //	})
+//	if err != nil {
+//	    return err
+//	}
 //
 //	// Vector search
-//	results, err := db.Vector().Search(ctx, &quicbaas.VectorSearchRequest{
-//	    Namespace: "embeddings",
-//	    Vector:    embedding,
-//	    TopK:      10,
+//	results, err := db.Vector().SearchSimilar(ctx, &quicbaas.VectorSearchRequest{
+//	    Namespace:   "embeddings",
+//	    QueryVector: embedding,
+//	    K:           10,
 //	})
+//
+// The package example holds the same calls as compiled code. The quicbaas
+// name above is the go-quicbaas SDK, imported as shown below.
 //
 // Direct usage without the platform client is also supported:
 //
