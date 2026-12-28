@@ -133,10 +133,10 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultPostEnrollmentNetwork: {
 						VLAN:     100,
-						StaticIP: "10.0.0.2",
-						Gateway:  "10.0.0.1",
+						StaticIP: "198.18.0.2",
+						Gateway:  "198.18.0.1",
 						DHCPPool: &deviceentities.DHCPPoolConfig{
-							Network: "10.0.0.0/24",
+							Network: "198.18.0.0/24",
 						},
 					},
 				},
@@ -147,23 +147,23 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
 						VLAN:     10,
-						StaticIP: "10.0.0.3",
+						StaticIP: "198.18.0.3",
 					},
 				},
 			},
 			baseConfig: DefaultNetworkConfig(),
 			validate: func(t *testing.T, cfg *NetworkConfig) {
-				if cfg.ServerIP.String() != "10.0.0.2" {
-					t.Errorf("ServerIP = %v, want 10.0.0.2", cfg.ServerIP)
+				if cfg.ServerIP.String() != "198.18.0.2" {
+					t.Errorf("ServerIP = %v, want 198.18.0.2", cfg.ServerIP)
 				}
-				if cfg.ClientIP.String() != "10.0.0.3" {
-					t.Errorf("ClientIP = %v, want 10.0.0.3", cfg.ClientIP)
+				if cfg.ClientIP.String() != "198.18.0.3" {
+					t.Errorf("ClientIP = %v, want 198.18.0.3", cfg.ClientIP)
 				}
-				if cfg.GatewayIP.String() != "10.0.0.1" {
-					t.Errorf("GatewayIP = %v, want 10.0.0.1", cfg.GatewayIP)
+				if cfg.GatewayIP.String() != "198.18.0.1" {
+					t.Errorf("GatewayIP = %v, want 198.18.0.1", cfg.GatewayIP)
 				}
-				if cfg.Subnet.String() != "10.0.0.0/24" {
-					t.Errorf("Subnet = %v, want 10.0.0.0/24", cfg.Subnet)
+				if cfg.Subnet.String() != "198.18.0.0/24" {
+					t.Errorf("Subnet = %v, want 198.18.0.0/24", cfg.Subnet)
 				}
 			},
 		},
@@ -174,11 +174,11 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultPostEnrollmentNetwork: {
 						DHCPPool: &deviceentities.DHCPPoolConfig{
-							Network:    "192.168.1.0/24",
-							RangeStart: "192.168.1.10",
-							RangeEnd:   "192.168.1.100",
+							Network:    "198.18.1.0/24",
+							RangeStart: "198.18.1.10",
+							RangeEnd:   "198.18.1.100",
 						},
-						Gateway: "192.168.1.1",
+						Gateway: "198.18.1.1",
 					},
 				},
 			},
@@ -187,19 +187,19 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
 						DHCPPool: &deviceentities.DHCPPoolConfig{
-							Network:    "192.168.1.0/24",
-							RangeStart: "192.168.1.20",
+							Network:    "198.18.1.0/24",
+							RangeStart: "198.18.1.20",
 						},
 					},
 				},
 			},
 			baseConfig: DefaultNetworkConfig(),
 			validate: func(t *testing.T, cfg *NetworkConfig) {
-				if cfg.ServerIP.String() != "192.168.1.10" {
-					t.Errorf("ServerIP = %v, want 192.168.1.10", cfg.ServerIP)
+				if cfg.ServerIP.String() != "198.18.1.10" {
+					t.Errorf("ServerIP = %v, want 198.18.1.10", cfg.ServerIP)
 				}
-				if cfg.ClientIP.String() != "192.168.1.20" {
-					t.Errorf("ClientIP = %v, want 192.168.1.20", cfg.ClientIP)
+				if cfg.ClientIP.String() != "198.18.1.20" {
+					t.Errorf("ClientIP = %v, want 198.18.1.20", cfg.ClientIP)
 				}
 			},
 		},
@@ -209,8 +209,8 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Name: "server",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultPostEnrollmentNetwork: {
-						Subnet:  "172.16.0.0/16",
-						Gateway: "172.16.0.1",
+						Subnet:  "198.19.0.0/16",
+						Gateway: "198.19.0.1",
 					},
 				},
 			},
@@ -218,18 +218,18 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Name: "client",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
-						Subnet: "172.16.0.0/16",
+						Subnet: "198.19.0.0/16",
 					},
 				},
 			},
 			baseConfig: DefaultNetworkConfig(),
 			validate: func(t *testing.T, cfg *NetworkConfig) {
 				// IP should be network address + 1
-				if cfg.ServerIP.String() != "172.16.0.1" {
-					t.Errorf("ServerIP = %v, want 172.16.0.1", cfg.ServerIP)
+				if cfg.ServerIP.String() != "198.19.0.1" {
+					t.Errorf("ServerIP = %v, want 198.19.0.1", cfg.ServerIP)
 				}
-				if cfg.Subnet.String() != "172.16.0.0/16" {
-					t.Errorf("Subnet = %v, want 172.16.0.0/16", cfg.Subnet)
+				if cfg.Subnet.String() != "198.19.0.0/16" {
+					t.Errorf("Subnet = %v, want 198.19.0.0/16", cfg.Subnet)
 				}
 			},
 		},
@@ -239,24 +239,24 @@ func TestProfileNetworkBuilder_Build_Success(t *testing.T) {
 				Name: "client",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
-						StaticIP: "10.1.1.3",
-						Gateway:  "10.1.1.1",
+						StaticIP: "198.18.2.3",
+						Gateway:  "198.18.2.1",
 						DHCPPool: &deviceentities.DHCPPoolConfig{
-							Network: "10.1.1.0/24",
+							Network: "198.18.2.0/24",
 						},
 					},
 				},
 			},
 			baseConfig: DefaultNetworkConfig(),
 			validate: func(t *testing.T, cfg *NetworkConfig) {
-				if cfg.ClientIP.String() != "10.1.1.3" {
-					t.Errorf("ClientIP = %v, want 10.1.1.3", cfg.ClientIP)
+				if cfg.ClientIP.String() != "198.18.2.3" {
+					t.Errorf("ClientIP = %v, want 198.18.2.3", cfg.ClientIP)
 				}
-				if cfg.GatewayIP.String() != "10.1.1.1" {
-					t.Errorf("GatewayIP = %v, want 10.1.1.1", cfg.GatewayIP)
+				if cfg.GatewayIP.String() != "198.18.2.1" {
+					t.Errorf("GatewayIP = %v, want 198.18.2.1", cfg.GatewayIP)
 				}
-				if cfg.Subnet.String() != "10.1.1.0/24" {
-					t.Errorf("Subnet = %v, want 10.1.1.0/24", cfg.Subnet)
+				if cfg.Subnet.String() != "198.18.2.0/24" {
+					t.Errorf("Subnet = %v, want 198.18.2.0/24", cfg.Subnet)
 				}
 			},
 		},
@@ -304,7 +304,7 @@ func TestProfileNetworkBuilder_Build_Errors(t *testing.T) {
 				Name: "client",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
-						StaticIP: "10.0.0.3",
+						StaticIP: "198.18.0.3",
 					},
 				},
 			},
@@ -317,9 +317,9 @@ func TestProfileNetworkBuilder_Build_Errors(t *testing.T) {
 				Name: "server",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultPostEnrollmentNetwork: {
-						StaticIP: "10.0.0.2",
+						StaticIP: "198.18.0.2",
 						DHCPPool: &deviceentities.DHCPPoolConfig{
-							Network: "10.0.0.0/24",
+							Network: "198.18.0.0/24",
 						},
 					},
 				},
@@ -344,7 +344,7 @@ func TestProfileNetworkBuilder_Build_Errors(t *testing.T) {
 				Name: "client",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
-						StaticIP: "10.0.0.3",
+						StaticIP: "198.18.0.3",
 					},
 				},
 			},
@@ -357,10 +357,10 @@ func TestProfileNetworkBuilder_Build_Errors(t *testing.T) {
 				Name: "server",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultPostEnrollmentNetwork: {
-						StaticIP: "10.0.0.2",
+						StaticIP: "198.18.0.2",
 						Gateway:  "invalid-ip",
 						DHCPPool: &deviceentities.DHCPPoolConfig{
-							Network: "10.0.0.0/24",
+							Network: "198.18.0.0/24",
 						},
 					},
 				},
@@ -369,7 +369,7 @@ func TestProfileNetworkBuilder_Build_Errors(t *testing.T) {
 				Name: "client",
 				Networks: map[string]*deviceentities.NetworkPhaseConfig{
 					deviceentities.DefaultEnrollmentNetwork: {
-						StaticIP: "10.0.0.3",
+						StaticIP: "198.18.0.3",
 					},
 				},
 			},
@@ -431,28 +431,28 @@ func TestProfileNetworkBuilder_extractIPFromNetworkPhase(t *testing.T) {
 		{
 			name: "static IP configured",
 			phase: &deviceentities.NetworkPhaseConfig{
-				StaticIP: "192.168.1.10",
+				StaticIP: "198.18.1.10",
 			},
-			expectedIP:  "192.168.1.10",
+			expectedIP:  "198.18.1.10",
 			expectError: false,
 		},
 		{
 			name: "DHCP pool configured",
 			phase: &deviceentities.NetworkPhaseConfig{
 				DHCPPool: &deviceentities.DHCPPoolConfig{
-					Network:    "10.0.0.0/24",
-					RangeStart: "10.0.0.100",
+					Network:    "198.18.0.0/24",
+					RangeStart: "198.18.0.100",
 				},
 			},
-			expectedIP:  "10.0.0.100",
+			expectedIP:  "198.18.0.100",
 			expectError: false,
 		},
 		{
 			name: "legacy subnet field",
 			phase: &deviceentities.NetworkPhaseConfig{
-				Subnet: "172.16.0.0/24",
+				Subnet: "198.19.0.0/24",
 			},
-			expectedIP:  "172.16.0.1",
+			expectedIP:  "198.19.0.1",
 			expectError: false,
 		},
 		{
@@ -476,7 +476,7 @@ func TestProfileNetworkBuilder_extractIPFromNetworkPhase(t *testing.T) {
 			name: "invalid DHCP range start",
 			phase: &deviceentities.NetworkPhaseConfig{
 				DHCPPool: &deviceentities.DHCPPoolConfig{
-					Network:    "10.0.0.0/24",
+					Network:    "198.18.0.0/24",
 					RangeStart: "invalid",
 				},
 			},
@@ -524,26 +524,26 @@ func TestProfileNetworkBuilder_extractSubnetFromNetworkPhase(t *testing.T) {
 			name: "DHCP pool network",
 			phase: &deviceentities.NetworkPhaseConfig{
 				DHCPPool: &deviceentities.DHCPPoolConfig{
-					Network: "10.0.0.0/24",
+					Network: "198.18.0.0/24",
 				},
 			},
-			expectedSubnet: "10.0.0.0/24",
+			expectedSubnet: "198.18.0.0/24",
 			expectError:    false,
 		},
 		{
 			name: "legacy subnet field",
 			phase: &deviceentities.NetworkPhaseConfig{
-				Subnet: "172.16.0.0/16",
+				Subnet: "198.19.0.0/16",
 			},
-			expectedSubnet: "172.16.0.0/16",
+			expectedSubnet: "198.19.0.0/16",
 			expectError:    false,
 		},
 		{
 			name: "inferred from static IP (IPv4)",
 			phase: &deviceentities.NetworkPhaseConfig{
-				StaticIP: "192.168.1.10",
+				StaticIP: "198.18.1.10",
 			},
-			expectedSubnet: "192.168.1.0/24",
+			expectedSubnet: "198.18.1.0/24",
 			expectError:    false,
 		},
 		{
@@ -616,10 +616,10 @@ func TestProfileNetworkBuilder_Build_WithNilBaseConfig(t *testing.T) {
 		Name: "server",
 		Networks: map[string]*deviceentities.NetworkPhaseConfig{
 			deviceentities.DefaultPostEnrollmentNetwork: {
-				StaticIP: "10.0.0.2",
-				Gateway:  "10.0.0.1",
+				StaticIP: "198.18.0.2",
+				Gateway:  "198.18.0.1",
 				DHCPPool: &deviceentities.DHCPPoolConfig{
-					Network: "10.0.0.0/24",
+					Network: "198.18.0.0/24",
 				},
 			},
 		},
@@ -628,7 +628,7 @@ func TestProfileNetworkBuilder_Build_WithNilBaseConfig(t *testing.T) {
 		Name: "client",
 		Networks: map[string]*deviceentities.NetworkPhaseConfig{
 			deviceentities.DefaultEnrollmentNetwork: {
-				StaticIP: "10.0.0.3",
+				StaticIP: "198.18.0.3",
 			},
 		},
 	})
@@ -648,11 +648,11 @@ func TestProfileNetworkBuilder_Build_WithNilBaseConfig(t *testing.T) {
 	}
 
 	// But IPs should be from profiles
-	if cfg.ServerIP.String() != "10.0.0.2" {
-		t.Errorf("ServerIP = %v, want 10.0.0.2", cfg.ServerIP)
+	if cfg.ServerIP.String() != "198.18.0.2" {
+		t.Errorf("ServerIP = %v, want 198.18.0.2", cfg.ServerIP)
 	}
-	if cfg.ClientIP.String() != "10.0.0.3" {
-		t.Errorf("ClientIP = %v, want 10.0.0.3", cfg.ClientIP)
+	if cfg.ClientIP.String() != "198.18.0.3" {
+		t.Errorf("ClientIP = %v, want 198.18.0.3", cfg.ClientIP)
 	}
 }
 

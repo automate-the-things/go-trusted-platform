@@ -40,7 +40,7 @@ func TestCoreDHCPServer_ReplyToAnUnaddressedClientIsBroadcastWithTheServerIdenti
 		WithLeaseStore(srv.leases))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, plugin.Close()) })
-	handle := srv.createHandlerFunc(plugin, nil, netip.MustParseAddr("192.168.1.1"))
+	handle := srv.createHandlerFunc(plugin, nil, netip.MustParseAddr("192.0.2.1"))
 
 	// A client with no address sends from 0.0.0.0:68.
 	conn := &addressingConn{}
@@ -48,7 +48,7 @@ func TestCoreDHCPServer_ReplyToAnUnaddressedClientIsBroadcastWithTheServerIdenti
 		newReplyTestRequest(t, dhcpv4.MessageTypeDiscover))
 	require.Len(t, conn.sent, 1)
 	assert.Equal(t, dhcpv4.MessageTypeOffer, conn.sent[0].MessageType())
-	assert.Equal(t, "192.168.1.1", conn.sent[0].ServerIdentifier().String(),
+	assert.Equal(t, "192.0.2.1", conn.sent[0].ServerIdentifier().String(),
 		"the client copies the identifier into its REQUEST")
 	assert.Equal(t, (&net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}).String(), conn.to[0].String(),
 		"a reply to 0.0.0.0 never leaves the host")

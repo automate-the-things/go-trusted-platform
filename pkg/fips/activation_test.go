@@ -526,8 +526,8 @@ func TestAlgorithmNamesAreNormalized(t *testing.T) {
 // TestFormatErrorsAreAccurate pins the ordering: FIPS validation runs before the
 // narrower LUKS rules, so a caller gets the error that actually describes the
 // problem. Previously SHA-1 on the format path returned
-// ErrHashUnsupportedByLUKS, whose message says the hash IS FIPS-approved —
-// exactly backwards.
+// ErrHashUnsupportedByLUKS, which does not tell the caller that the hash is
+// unapproved.
 func TestFormatErrorsAreAccurate(t *testing.T) {
 	withFIPSActivation(t, true)
 

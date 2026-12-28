@@ -59,7 +59,8 @@ type NodeQuoteSourceConfig struct {
 	Addresses AddressResolver
 	// TLS produces per-endpoint client TLS. Required.
 	TLS TLSDialer
-	// Timeout bounds one collection, across all candidate endpoints.
+	// Timeout bounds one collection, across all candidate endpoints. Each
+	// endpoint gets an equal share of the time left when it is tried.
 	Timeout time.Duration
 	// PCRs selects the indices the node is asked to quote. Empty asks for
 	// the node's default selection.
@@ -123,7 +124,9 @@ func (s *NodeQuoteSource) Collect(ctx context.Context, deviceID string, nonce []
 	var attempts []string
 	var causes []error
 	for _, ep := range endpoints {
-		evidence, err := s.collectFrom(ctx, ep, nonce)
+		epCtx, epCancel := endpointContext(ctx, len(endpoints)-len(attempts))
+		evidence, err := s.collectFrom(epCtx, ep, nonce)
+		epCancel()
 		if err == nil {
 			return evidence.Encode()
 		}
@@ -136,6 +139,18 @@ func (s *NodeQuoteSource) Collect(ctx context.Context, deviceID string, nonce []
 		}
 	}
 	return nil, ErrNodeUnreachable{DeviceID: deviceID, Attempts: attempts, Causes: causes}
+}
+
+// endpointContext bounds one attempt to an equal share of the time ctx has
+// left for the endpoints not tried yet, so an endpoint that never answers
+// cannot use up the time of those after it. Time an attempt does not use goes
+// to the next ones, and the last endpoint gets all that is left.
+func endpointContext(ctx context.Context, endpointsLeft int) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok || endpointsLeft <= 1 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(endpointsLeft))
 }
 
 // requestBody encodes the CollectHostAttestation request the node's REST
@@ -216,19 +231,23 @@ func (s *NodeQuoteSource) ClockSynced(ctx context.Context, deviceID string) (boo
 	defer cancel()
 
 	var attempts []string
+	var causes []error
 	for _, ep := range endpoints {
-		payload, err := s.request(ctx, ep, http.MethodGet, nodeClockPath, nil)
+		epCtx, epCancel := endpointContext(ctx, len(endpoints)-len(attempts))
+		payload, err := s.request(epCtx, ep, http.MethodGet, nodeClockPath, nil)
+		epCancel()
 		if err == nil {
 			return decodeNodeClock(payload)
 		}
 		attempts = append(attempts, ep.Address+" ("+ep.Source+"): "+err.Error())
+		causes = append(causes, err)
 		s.logger.Debug("attestation reporting: endpoint did not report clock state",
 			"device_id", deviceID, "endpoint", ep.Address, "source", ep.Source, "error", err)
 		if ctx.Err() != nil {
 			break
 		}
 	}
-	return false, ErrClockStateUnavailable{DeviceID: deviceID, Attempts: attempts}
+	return false, ErrClockStateUnavailable{DeviceID: deviceID, Attempts: attempts, Causes: causes}
 }
 
 // request performs one mTLS request against a node endpoint on a fresh
@@ -270,7 +289,10 @@ func (s *NodeQuoteSource) dial(ctx context.Context, ep Endpoint) (*tls.Conn, err
 		// dialer that would accept less is refused, never raised quietly.
 		return nil, ErrWeakTLSDialer{Endpoint: ep.Address}
 	}
-	tlsCfg.MinVersion = tls.VersionTLS13
+	if tlsCfg.MinVersion == 0 {
+		// Only the default is supplied here; a stricter floor is kept.
+		tlsCfg.MinVersion = tls.VersionTLS13
+	}
 	tlsCfg.NextProtos = []string{"http/1.1"}
 
 	var dialer net.Dialer

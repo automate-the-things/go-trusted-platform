@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func (s *stubOverlayController) ForgetMAC(_ context.Context, _ net.HardwareAddr,
 
 func TestOverlayQUICAdapter_Status(t *testing.T) {
 	t.Run("happy path returns populated status", func(t *testing.T) {
-		vtepIP := netip.MustParseAddr("10.0.0.1")
+		vtepIP := netip.MustParseAddr("198.18.0.1")
 		ctrl := &stubOverlayController{
 			running: true,
 			cfg: &overlay.Config{
@@ -110,8 +111,8 @@ func TestOverlayQUICAdapter_Status(t *testing.T) {
 		if !status.Enabled {
 			t.Error("expected Enabled = true")
 		}
-		if status.LocalVTEP != "10.0.0.1" {
-			t.Errorf("expected LocalVTEP=10.0.0.1, got %q", status.LocalVTEP)
+		if status.LocalVTEP != "198.18.0.1" {
+			t.Errorf("expected LocalVTEP=198.18.0.1, got %q", status.LocalVTEP)
 		}
 		if status.VTEPCount != 1 {
 			t.Errorf("expected VTEPCount=1, got %d", status.VTEPCount)
@@ -148,7 +149,7 @@ func TestOverlayQUICAdapter_ListVTEPs(t *testing.T) {
 		ctrl := &stubOverlayController{
 			running: true,
 			vteps: []overlay.VTEPInfo{
-				{NodeID: "node-a", IP: netip.MustParseAddr("10.1.0.1"), Healthy: true, TunnelCount: 2},
+				{NodeID: "node-a", IP: netip.MustParseAddr("198.19.1.1"), Healthy: true, TunnelCount: 2},
 			},
 		}
 		a := newOverlayControllerQUICAdapter(ctrl)
@@ -193,8 +194,8 @@ func TestOverlayQUICAdapter_GetVTEP(t *testing.T) {
 		ctrl := &stubOverlayController{
 			running: true,
 			vteps: []overlay.VTEPInfo{
-				{NodeID: "node-1", IP: netip.MustParseAddr("10.0.0.2"), Healthy: false},
-				{NodeID: "node-2", IP: netip.MustParseAddr("10.0.0.3"), Healthy: true},
+				{NodeID: "node-1", IP: netip.MustParseAddr("198.18.0.2"), Healthy: false},
+				{NodeID: "node-2", IP: netip.MustParseAddr("198.18.0.3"), Healthy: true},
 			},
 		}
 		a := newOverlayControllerQUICAdapter(ctrl)
@@ -223,6 +224,50 @@ func TestOverlayQUICAdapter_GetVTEP(t *testing.T) {
 			t.Errorf("expected ErrOverlayMissingVTEPID, got %v", err)
 		}
 	})
+}
+
+// TestOverlayQUICAdapter_VTEPsReportTheConfiguredVNIs: a listed and a single
+// VTEP carry the configured VNIs, and none when the controller has no state.
+func TestOverlayQUICAdapter_VTEPsReportTheConfiguredVNIs(t *testing.T) {
+	vteps := []overlay.VTEPInfo{
+		{NodeID: "node-1", IP: netip.MustParseAddr("198.18.0.2"), Healthy: true},
+		{NodeID: "node-2", IP: netip.MustParseAddr("198.18.0.3"), Healthy: true},
+	}
+	tests := []struct {
+		name  string
+		state *overlay.State
+		want  []uint32
+	}{
+		{"two VNIs", &overlay.State{VNIs: []overlay.VNIInfo{{VNI: 100}, {VNI: 200}}}, []uint32{100, 200}},
+		{"no VNI", &overlay.State{}, nil},
+		{"no state", nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newOverlayControllerQUICAdapter(&stubOverlayController{running: true, state: tt.state, vteps: vteps})
+
+			listed, err := a.ListVTEPs(context.Background())
+			if err != nil {
+				t.Fatalf("ListVTEPs: %v", err)
+			}
+			if len(listed) != len(vteps) {
+				t.Fatalf("listed %d VTEPs, want %d", len(listed), len(vteps))
+			}
+			for _, v := range listed {
+				if !slices.Equal(v.VNIs, tt.want) {
+					t.Errorf("listed VTEP %s: VNIs = %v, want %v", v.ID, v.VNIs, tt.want)
+				}
+			}
+
+			one, err := a.GetVTEP(context.Background(), "node-2")
+			if err != nil {
+				t.Fatalf("GetVTEP: %v", err)
+			}
+			if !slices.Equal(one.VNIs, tt.want) {
+				t.Errorf("GetVTEP: VNIs = %v, want %v", one.VNIs, tt.want)
+			}
+		})
+	}
 }
 
 // =============================================================================
@@ -386,8 +431,8 @@ func TestOverlayQUICAdapter_ListTunnels(t *testing.T) {
 				Tunnels: []overlay.TunnelInfo{
 					{
 						ID:         "tun-1",
-						LocalVTEP:  netip.MustParseAddr("10.0.0.1"),
-						RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+						LocalVTEP:  netip.MustParseAddr("198.18.0.1"),
+						RemoteVTEP: netip.MustParseAddr("198.18.0.2"),
 						VNI:        100,
 						BytesTx:    4096,
 						BytesRx:    2048,
@@ -439,9 +484,9 @@ func TestOverlayQUICAdapter_TunnelStats(t *testing.T) {
 			running: true,
 			state: &overlay.State{
 				Tunnels: []overlay.TunnelInfo{
-					{ID: "tun-100", LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.2"), VNI: 100, BytesTx: 10, BytesRx: 20},
-					{ID: "tun-200", LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.2"), VNI: 200, BytesTx: 30, BytesRx: 40},
-					{ID: "tun-300", LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.3"), VNI: 300, BytesTx: 50, BytesRx: 60},
+					{ID: "tun-100", LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.2"), VNI: 100, BytesTx: 10, BytesRx: 20},
+					{ID: "tun-200", LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.2"), VNI: 200, BytesTx: 30, BytesRx: 40},
+					{ID: "tun-300", LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.3"), VNI: 300, BytesTx: 50, BytesRx: 60},
 				},
 			},
 		}
@@ -455,9 +500,9 @@ func TestOverlayQUICAdapter_TunnelStats(t *testing.T) {
 		wantTx int64
 		wantRx int64
 	}{
-		{"remote and VNI select one tunnel", "10.0.0.2", 200, "tun-200", 30, 40},
-		{"VNI 0 selects the first tunnel to the remote", "10.0.0.2", 0, "tun-100", 10, 20},
-		{"another remote", "10.0.0.3", 300, "tun-300", 50, 60},
+		{"remote and VNI select one tunnel", "198.18.0.2", 200, "tun-200", 30, 40},
+		{"VNI 0 selects the first tunnel to the remote", "198.18.0.2", 0, "tun-100", 10, 20},
+		{"another remote", "198.18.0.3", 300, "tun-300", 50, 60},
 	}
 	for _, tc := range selections {
 		t.Run(tc.name, func(t *testing.T) {
@@ -483,11 +528,11 @@ func TestOverlayQUICAdapter_TunnelStats(t *testing.T) {
 		vni     uint32
 		wantErr error
 	}{
-		{"not running", &stubOverlayController{running: false}, "10.0.0.2", 0, quic.ErrOverlayServiceNotAvailable},
+		{"not running", &stubOverlayController{running: false}, "198.18.0.2", 0, quic.ErrOverlayServiceNotAvailable},
 		{"remote is not an address", newCtrl(), "vtep-b", 0, quic.ErrOverlayInvalidRemoteVTEP},
-		{"no tunnel to the remote", newCtrl(), "10.0.0.9", 0, quic.ErrOverlayTunnelNotFound},
-		{"remote does not carry the VNI", newCtrl(), "10.0.0.3", 100, quic.ErrOverlayTunnelNotFound},
-		{"no state", &stubOverlayController{running: true}, "10.0.0.2", 0, quic.ErrOverlayTunnelNotFound},
+		{"no tunnel to the remote", newCtrl(), "198.18.0.9", 0, quic.ErrOverlayTunnelNotFound},
+		{"remote does not carry the VNI", newCtrl(), "198.18.0.3", 100, quic.ErrOverlayTunnelNotFound},
+		{"no state", &stubOverlayController{running: true}, "198.18.0.2", 0, quic.ErrOverlayTunnelNotFound},
 	}
 	for _, tc := range failures {
 		t.Run(tc.name, func(t *testing.T) {
@@ -513,7 +558,7 @@ func TestOverlayQUICAdapter_ListMACs(t *testing.T) {
 				{
 					MAC:        hwAddr,
 					VNI:        100,
-					RemoteVTEP: netip.MustParseAddr("10.0.0.5"),
+					RemoteVTEP: netip.MustParseAddr("198.18.0.5"),
 					Source:     "evpn",
 					LearnedAt:  time.Now(),
 				},

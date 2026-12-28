@@ -391,3 +391,64 @@ func TestServiceCommandBareHelpSkipsConfig(t *testing.T) {
 		t.Errorf("service list with a malformed config: got %v, want a config error", err)
 	}
 }
+
+// TestServiceCommandRunsTheNearestAncestorHookOnce mounts `service` under an
+// intermediate command that has its own hook, once as PersistentPreRunE and
+// once as PersistentPreRun, below a root that has another (#3463). `list`
+// and `status` run the intermediate hook exactly once, for the executing
+// command, and never the root's, as Cobra does for a group with no hook.
+func TestServiceCommandRunsTheNearestAncestorHookOnce(t *testing.T) {
+	type hookKind struct {
+		name  string
+		mount func(mid *cobra.Command, hook func(c *cobra.Command))
+	}
+	kinds := []hookKind{
+		{"PersistentPreRunE", func(mid *cobra.Command, hook func(c *cobra.Command)) {
+			mid.PersistentPreRunE = func(c *cobra.Command, _ []string) error {
+				hook(c)
+				return nil
+			}
+		}},
+		{"PersistentPreRun", func(mid *cobra.Command, hook func(c *cobra.Command)) {
+			mid.PersistentPreRun = func(c *cobra.Command, _ []string) { hook(c) }
+		}},
+	}
+	verbs := [][]string{{"list"}, {"status", "tpm"}}
+
+	for _, kind := range kinds {
+		for _, verb := range verbs {
+			t.Run(kind.name+"/"+verb[0], func(t *testing.T) {
+				rootCalls := 0
+				root := &cobra.Command{
+					Use: "platformctl", SilenceUsage: true, SilenceErrors: true,
+					PersistentPreRunE: func(*cobra.Command, []string) error {
+						rootCalls++
+						return nil
+					},
+				}
+				mid := &cobra.Command{Use: "ctl"}
+				var midRan []string
+				kind.mount(mid, func(c *cobra.Command) { midRan = append(midRan, c.Name()) })
+				// No GetContext: the verb fails before any dial, after the hook.
+				mid.AddCommand(NewServiceCommand(func() *cli.CommonFlags {
+					return &cli.CommonFlags{OutputFormat: cli.OutputFormatTable}
+				}))
+				root.AddCommand(mid)
+				var out bytes.Buffer
+				root.SetOut(&out)
+				root.SetErr(&out)
+				root.SetArgs(append([]string{"ctl", "service"}, verb...))
+				_ = root.Execute()
+
+				if len(midRan) != 1 || midRan[0] != verb[0] {
+					t.Errorf("ctl service %s: intermediate %s ran for %v, want exactly once for %q",
+						strings.Join(verb, " "), kind.name, midRan, verb[0])
+				}
+				if rootCalls != 0 {
+					t.Errorf("ctl service %s: root hook ran %d times, want 0 under an intermediate hook",
+						strings.Join(verb, " "), rootCalls)
+				}
+			})
+		}
+	}
+}

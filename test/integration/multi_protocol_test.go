@@ -1147,7 +1147,7 @@ func testDNSResolveRecord(t *testing.T, ctx context.Context, adapter ProtocolAda
 }
 
 func testDNSResolveA(t *testing.T, ctx context.Context, adapter ProtocolAdapter) {
-	testDNSResolveRecord(t, ctx, adapter, "A", "10.20.30.40")
+	testDNSResolveRecord(t, ctx, adapter, "A", "198.51.100.40")
 }
 
 func testDNSResolveAAAA(t *testing.T, ctx context.Context, adapter ProtocolAdapter) {
@@ -1173,7 +1173,7 @@ func testDNSCreateRecord(t *testing.T, ctx context.Context, adapter ProtocolAdap
 		ZoneName:   zoneName,
 		Name:       recordName,
 		RecordType: "A",
-		Value:      "10.0.0.1",
+		Value:      "192.0.2.1",
 		TTL:        300,
 	})
 	if missing := surfaceMissing(adapter, "DNS", "AddRecord", err); missing != nil {
@@ -1198,7 +1198,7 @@ func testDNSDeleteRecord(t *testing.T, ctx context.Context, adapter ProtocolAdap
 		ZoneName:   zoneName,
 		Name:       recordName,
 		RecordType: "A",
-		Value:      "10.0.0.2",
+		Value:      "192.0.2.2",
 		TTL:        300,
 	})
 	if missing := surfaceMissing(adapter, "DNS", "AddRecord", err); missing != nil {

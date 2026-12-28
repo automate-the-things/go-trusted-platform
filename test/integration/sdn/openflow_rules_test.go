@@ -350,7 +350,7 @@ func TestACLToOpenFlowTranslation(t *testing.T) {
 		flowMod := &ovs.FlowMod{
 			Table:    0,
 			Priority: 1000,
-			Match:    fmt.Sprintf("in_port=%d,dl_type=0x0800,nw_src=10.0.0.0/24", ofport),
+			Match:    fmt.Sprintf("in_port=%d,dl_type=0x0800,nw_src=198.51.100.0/24", ofport),
 			Actions:  "NORMAL",
 		}
 
@@ -362,7 +362,7 @@ func TestACLToOpenFlowTranslation(t *testing.T) {
 		flowMod := &ovs.FlowMod{
 			Table:    0,
 			Priority: 1000,
-			Match:    fmt.Sprintf("in_port=%d,dl_type=0x0800,nw_dst=192.168.1.0/24", ofport),
+			Match:    fmt.Sprintf("in_port=%d,dl_type=0x0800,nw_dst=203.0.113.0/24", ofport),
 			Actions:  "NORMAL",
 		}
 

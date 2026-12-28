@@ -17,7 +17,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -77,6 +76,8 @@ type TLSConfig struct {
 
 	// CipherSuites is the list of allowed cipher suites
 	CipherSuites []uint16 `yaml:"cipher_suites" json:"cipher_suites"`
+
+	removedTLSKeys `yaml:"-"`
 }
 
 // RegistryAttestationConfig holds attestation requirements for registry clients
@@ -184,48 +185,71 @@ func DefaultTLSConfig() TLSConfig {
 	}
 }
 
-// removedTLSKeys are the keys the tls section no longer has, each with the
-// reason it went. A file that still names one is refused with the key named,
-// never read as if the key were absent.
-var removedTLSKeys = map[string]string{
-	"min_version": "removed: the registry speaks TLS 1.3 only and has no version setting",
-}
+// removedMinVersion stands where the tls section had min_version. The registry
+// speaks TLS 1.3 only and has no version setting, so a document that still
+// names the key is refused with the key named, never read as if the key were
+// absent.
+//
+// It is a field, not an UnmarshalJSON on TLSConfig, so that encoding/json
+// matches the key by its own rules (it ignores case) and the caller's decoder
+// keeps its settings: a custom decoder of the whole section is handed bytes
+// and cannot know that DisallowUnknownFields was asked for.
+//
+// It holds nothing, so there is no value to set and none is ever encoded.
+type removedMinVersion struct{}
 
-// refuseRemovedTLSKey returns ErrInvalidConfig naming key when the tls
-// section no longer has it.
-func refuseRemovedTLSKey(key string) error {
-	if reason, ok := removedTLSKeys[key]; ok {
-		return ErrInvalidConfig{Field: "tls." + key, Reason: reason}
+// errMinVersionRemoved names the removed key.
+func errMinVersionRemoved() error {
+	return ErrInvalidConfig{
+		Field:  "tls.min_version",
+		Reason: "removed: the registry speaks TLS 1.3 only and has no version setting",
 	}
-	return nil
 }
 
-// UnmarshalYAML decodes the tls section and refuses a removed key by name.
-func (c *TLSConfig) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			if err := refuseRemovedTLSKey(node.Content[i].Value); err != nil {
-				return err
-			}
-		}
+// UnmarshalJSON refuses the key whatever its value.
+func (*removedMinVersion) UnmarshalJSON([]byte) error { return errMinVersionRemoved() }
+
+// removedTLSKeys is the private decode representation of the keys the tls
+// section no longer has. encoding/json only fills exported fields, and an
+// embedded struct promotes its exported fields; the two parts declare the same
+// field name at the same depth, so Go promotes neither and TLSConfig has no
+// MinVersion, while encoding/json, which goes by key, still finds the one key.
+type removedTLSKeys struct {
+	removedTLSKeysDecoded
+	removedTLSKeysHidden
+}
+
+// removedTLSKeysDecoded is the part encoding/json reads.
+type removedTLSKeysDecoded struct {
+	MinVersion removedMinVersion `json:"min_version,omitzero"`
+}
+
+// removedTLSKeysHidden repeats each field name of removedTLSKeysDecoded, so
+// that none is promoted.
+type removedTLSKeysHidden struct {
+	MinVersion removedMinVersion `json:"-"`
+}
+
+// UnmarshalYAML decodes the tls section and refuses the removed key by name.
+//
+// It takes the decoder's own function, not a node: node.Decode starts a new
+// decoder and drops the caller's KnownFields setting. The first pass reads the
+// keys as the decoder resolves them, so a key that arrives through a merge is
+// seen too.
+func (c *TLSConfig) UnmarshalYAML(unmarshal func(any) error) error {
+	var keys struct {
+		MinVersion yaml.Node            `yaml:"min_version"`
+		Rest       map[string]yaml.Node `yaml:",inline"`
 	}
-	type plain TLSConfig
-	return node.Decode((*plain)(c))
-}
-
-// UnmarshalJSON decodes the tls section and refuses a removed key by name.
-func (c *TLSConfig) UnmarshalJSON(data []byte) error {
-	var keys map[string]json.RawMessage
-	if err := jsonDecoder()(data, &keys); err != nil {
+	err := unmarshal(&keys)
+	if !keys.MinVersion.IsZero() {
+		return errMinVersionRemoved()
+	}
+	if err != nil {
 		return err
 	}
-	for key := range keys {
-		if err := refuseRemovedTLSKey(key); err != nil {
-			return err
-		}
-	}
 	type plain TLSConfig
-	return jsonDecoder()(data, (*plain)(c))
+	return unmarshal((*plain)(c))
 }
 
 // DefaultAttestationConfig returns a RegistryAttestationConfig with sensible defaults

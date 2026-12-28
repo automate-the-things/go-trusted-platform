@@ -16,6 +16,8 @@ import type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
+  SignCSRResponse,
   GetCAInfoResponse,
   IssueCertificateResponse,
   GetCertificateResponse,
@@ -32,6 +34,17 @@ import {
   REVOCATION_REASON_PROTO_NAMES,
 } from '../types/ca.js';
 import { encodeEnum } from './wire-enum.js';
+
+/** Decodes a base64 `bytes` field of a server answer. */
+function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
+  return Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+}
+
+/** Maps a successful answer's data and passes a refusal through. */
+function mapData<W, T>(resp: ApiResponse<W>, map: (data: W) => T): ApiResponse<T> {
+  const { data, ...rest } = resp;
+  return resp.success && data !== undefined ? { ...rest, data: map(data) } : rest;
+}
 
 /**
  * The protojson body of a platform.v1.CertificateRequest. The REST decoder
@@ -139,6 +152,24 @@ export class CAService extends BaseService {
   }
 
   /**
+   * Certify the KMS key a CSR names, for code signing only
+   * (POST /v1/ca/sign-csr; the server answers 201).
+   *
+   * Needs a platform token with the `ca:sign-csr` scope; without it the
+   * server answers 403, which is returned as it is.
+   *
+   * @param request - The PEM CSR and the validity in days
+   * @returns The issued certificate, as issueCertificate answers it
+   */
+  async signCSR(request: SignCSRRequest): Promise<ApiResponse<SignCSRResponse>> {
+    const body: { csrPem: string; validDays?: number } = { csrPem: request.csrPem };
+    if (request.validDays !== undefined) {
+      body.validDays = request.validDays;
+    }
+    return this.client.post<SignCSRResponse>(this.buildUrl('/sign-csr'), body);
+  }
+
+  /**
    * Revoke a certificate
    *
    * @param request - Revocation request with serial and reason
@@ -187,14 +218,12 @@ export class CAService extends BaseService {
   }
 
   /**
-   * Download CRL in binary format
+   * Get the CRL as DER bytes, decoded from the /crl answer
    *
    * @returns CRL binary data
    */
   async downloadCRL(): Promise<ApiResponse<ArrayBuffer>> {
-    return this.client.get<ArrayBuffer>(this.buildUrl('/crl/download'), {
-      headers: { Accept: 'application/pkix-crl' },
-    });
+    return mapData(await this.getCRL(), (data) => decodeBase64(data.crl.data).buffer);
   }
 
   /**
@@ -207,14 +236,12 @@ export class CAService extends BaseService {
   }
 
   /**
-   * Download CA bundle in PEM format
+   * Get the CA bundle as PEM text, decoded from the /bundle answer
    *
    * @returns PEM-encoded bundle
    */
   async downloadBundle(): Promise<ApiResponse<string>> {
-    return this.client.get<string>(this.buildUrl('/bundle/download'), {
-      headers: { Accept: 'application/x-pem-file' },
-    });
+    return mapData(await this.getBundle(), (data) => new TextDecoder().decode(decodeBase64(data.bundle.pem)));
   }
 
   /**

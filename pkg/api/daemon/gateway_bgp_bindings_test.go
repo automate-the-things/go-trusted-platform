@@ -519,12 +519,12 @@ func TestGatewayBGP_TransportParity(t *testing.T) {
 		st, err := tr.grpc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
 		require.NoError(t, err)
 		assert.Equal(t, uint32(65001), st.GetStatus().GetLocalAsn())
-		assert.Equal(t, "10.0.0.1", st.GetStatus().GetRouterId())
+		assert.Equal(t, "198.18.0.1", st.GetStatus().GetRouterId())
 
 		peers, err := tr.grpc.ListBGPPeers(ctx, &platformv1.ListBGPPeersRequest{})
 		require.NoError(t, err)
 		require.Len(t, peers.GetPeers(), 1)
-		assert.Equal(t, "10.0.0.2", peers.GetPeers()[0].GetAddress())
+		assert.Equal(t, "198.18.0.2", peers.GetPeers()[0].GetAddress())
 		assert.WithinDuration(t, time.Now().Add(-time.Hour), peers.GetPeers()[0].GetUptime().AsTime(), 2*time.Second)
 
 		_, err = tr.grpc.AnnouncePrefix(ctx, &platformv1.AnnouncePrefixRequest{Prefix: prefix})
@@ -545,14 +545,14 @@ func TestGatewayBGP_TransportParity(t *testing.T) {
 		var st quic.GatewayBGPStatusResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &st))
 		assert.Equal(t, uint32(65001), st.Status.LocalAS)
-		assert.Equal(t, "10.0.0.1", st.Status.RouterID)
+		assert.Equal(t, "198.18.0.1", st.Status.RouterID)
 
 		resp = bgpQUICCall(t, tr.quic, quicwire.OpGatewayBGPPeers, struct{}{})
 		require.Equal(t, quicwire.StatusOK, resp.Status, string(resp.Payload))
 		var peers quic.GatewayBGPPeersResponse
 		require.NoError(t, quicwire.DecodePayload(resp.Payload, &peers))
 		require.Len(t, peers.Peers, 1)
-		assert.Equal(t, "10.0.0.2", peers.Peers[0].Address)
+		assert.Equal(t, "198.18.0.2", peers.Peers[0].Address)
 		assert.InDelta(t, 3600, peers.Peers[0].Uptime, 2)
 
 		resp = bgpQUICCall(t, tr.quic, quicwire.OpGatewayAnnouncePrefix, quic.GatewayAnnouncePrefixRequest{Prefix: prefix})
@@ -575,14 +575,14 @@ func TestGatewayBGP_TransportParity(t *testing.T) {
 		var st rest.BGPStatusResponse
 		require.NoError(t, json.Unmarshal(body, &st))
 		assert.Equal(t, uint32(65001), st.LocalASN)
-		assert.Equal(t, "10.0.0.1", st.RouterID)
+		assert.Equal(t, "198.18.0.1", st.RouterID)
 
 		code, body = doJSONAs(t, tr.rest, s6OperatorToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/peers", nil)
 		require.Equal(t, http.StatusOK, code, string(body))
 		var peers rest.BGPPeerListResponse
 		require.NoError(t, json.Unmarshal(body, &peers))
 		require.Len(t, peers.Peers, 1)
-		assert.Equal(t, "10.0.0.2", peers.Peers[0].Address)
+		assert.Equal(t, "198.18.0.2", peers.Peers[0].Address)
 		assert.WithinDuration(t, time.Now().Add(-time.Hour), peers.Peers[0].Uptime, 2*time.Second)
 
 		code, body = doJSONAs(t, tr.rest, s6OperatorToken, http.MethodPost, "/api/v1/sdn/gateway/bgp/prefixes", rest.AnnouncePrefixRequest{Prefix: prefix})
@@ -603,13 +603,13 @@ func TestGatewayBGP_TransportParity(t *testing.T) {
 		st, err := tr.mcp.GatewayBGPStatus(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, uint32(65001), st.(*bgpStatusView).LocalASN)
-		assert.Equal(t, "10.0.0.1", st.(*bgpStatusView).RouterID)
+		assert.Equal(t, "198.18.0.1", st.(*bgpStatusView).RouterID)
 
 		peers, err := tr.mcp.GatewayBGPPeers(ctx)
 		require.NoError(t, err)
 		require.Len(t, peers, 1)
 		peer := peers[0].(*bgpPeerView)
-		assert.Equal(t, "10.0.0.2", peer.Address)
+		assert.Equal(t, "198.18.0.2", peer.Address)
 		require.NotNil(t, peer.EstablishedAt)
 		assert.WithinDuration(t, time.Now().Add(-time.Hour), *peer.EstablishedAt, 2*time.Second)
 

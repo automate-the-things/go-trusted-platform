@@ -15,6 +15,7 @@ package ipsec
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
@@ -32,6 +33,9 @@ type Session interface {
 	// IKESAs lists the named connection's IKE_SAs, or every IKE_SA charon
 	// holds when conn is empty.
 	IKESAs(ctx context.Context, conn string) ([]HeldSA, error)
+	// ChildSAs lists the CHILD_SAs of the named connection's IKE_SAs, or of
+	// every IKE_SA charon holds when conn is empty.
+	ChildSAs(ctx context.Context, conn string) ([]HeldChild, error)
 	// TerminateIKE destroys one IKE_SA without waiting for the peer to
 	// confirm the delete.
 	TerminateIKE(ctx context.Context, uniqueID string) error
@@ -118,6 +122,28 @@ type HeldSA struct {
 	SA   IKESA
 }
 
+// HeldChild is a CHILD_SA charon holds, and the connection and IKE_SA it
+// belongs to.
+type HeldChild struct {
+	Conn string
+	// IKE is the unique ID of its IKE_SA.
+	IKE string
+	// Name is the name the connection gives the CHILD_SA.
+	Name string
+	// State is charon's name for its state: "INSTALLED", "REKEYING", ...
+	State string
+	// Age is how long the CHILD_SA has been installed, in the whole seconds
+	// charon reports. It is zero for one that is not installed.
+	Age time.Duration
+}
+
+// installed reports whether the kernel sends through the CHILD_SA: it is
+// installed, or installed and about to be replaced. One already replaced
+// (REKEYED) only still receives.
+func (h HeldChild) installed() bool {
+	return h.State == "INSTALLED" || h.State == "UPDATING" || h.State == "REKEYING"
+}
+
 // Connection is a load-conn connection. Empty fields are left out of the
 // message, so charon's defaults apply.
 type Connection struct {
@@ -152,6 +178,7 @@ type ChildSA struct {
 	DPDAction    string   `vici:"dpd_action"`
 	CloseAction  string   `vici:"close_action"`
 	ESPProposals []string `vici:"esp_proposals"`
+	RekeyTime    string   `vici:"rekey_time"`
 	ReplayWindow uint32   `vici:"replay_window"`
 	LocalTS      []string `vici:"local_ts"`
 	RemoteTS     []string `vici:"remote_ts"`
