@@ -1,6 +1,6 @@
 # ACME External Account Binding — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -189,6 +189,9 @@ func (e *ExportedCredential) DecodeHMACKey() ([]byte, error)
 `ToQRCodeSized(cred, 0)` falls back to the configured size, so a wire-level
 optional size field can be passed straight through.
 
+`ToURL` puts `kid`, `hmac` and `profile` in the query string. `ToURLWithPath`
+puts only `kid` and `hmac` there.
+
 ## 3. Invariants
 
 1. **The `hmac_key` field is filled on exactly one path.**
@@ -227,7 +230,7 @@ All errors are typed structs in `pkg/eab/errors.go`. Match with `errors.As`.
 | `ErrCredentialExpired` | `ID`, `KeyID` | Status is `StatusExpired`, or `IsExpired()` at validation |
 | `ErrCredentialRevoked` | `ID`, `KeyID` | Status is `StatusRevoked` |
 | `ErrCredentialAlreadyUsed` | `ID`, `KeyID` | Status is `StatusUsed` |
-| `ErrInvalidCredential` | `Reason` | Empty KeyID / empty HMAC key / zero id / HMAC mismatch / unconfigured delivery base URL |
+| `ErrInvalidCredential` | `Reason` | Empty KeyID / empty HMAC key / HMAC key length from 1 to 31 / zero id / HMAC mismatch / unconfigured or invalid delivery base URL / invalid JSON in `ParseExportedCredential` |
 | `ErrInvalidProfileID` | `ProfileID` | `ProfileID == 0` on generate or list-by-profile |
 | `ErrInvalidTenantID` | `TenantID` | Empty tenant on generate or list-by-tenant |
 | `ErrInvalidExpiresAt` | `Reason` | Negative `ExpiresIn` |
@@ -247,8 +250,17 @@ MCP errors (`pkg/api/mcp/eab_tools.go`), all plain `errors.New`
 sentinels: `ErrEABNotConfigured`, `ErrEABCredentialIDRequired`,
 `ErrEABKeyIDRequired`, `ErrEABHMACKeyRequired`, `ErrEABProfileIDRequired`,
 `ErrEABTenantIDRequired`. The provider (`pkg/api/daemon/mcp_eab.go`) adds
-`ErrEABInvalidHMACKey` and `ErrEABUnsupportedStatusFilter`, and wraps every
-failure in `ErrEABToolFailure`, which carries the gRPC class.
+`ErrEABInvalidHMACKey`, and wraps every failure in `ErrEABToolFailure`, which
+carries the gRPC class.
+
+`pkg/api/daemon/errors.go` holds three more request errors. Each one gives
+`InvalidArgument`:
+
+| Error | Field | Returned when |
+|---|---|---|
+| `ErrEABUnsupportedSortField` | `Field` | A list asks for a sort field other than `id` or `created_at` |
+| `ErrEABInvalidQRCodeSize` | `Size` | A QR code request has a negative size |
+| `ErrEABUnsupportedStatusFilter` | `Status` | An MCP list names an unknown status |
 
 ### gRPC status mapping
 

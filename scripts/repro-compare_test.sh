@@ -184,6 +184,59 @@ printf '\x1f\x8bnot gzip' >"$TMP/a/$server"
 cp "$TMP/a/$server" "$TMP/b/$server"
 expect "a tarball that does not decompress exits 2" 2 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
 
+# The gzip signature: a file too short to hold it is no gzip file, and a file
+# whose first bytes cannot be read is not taken for one that is not gzip.
+fresh
+: >"$TMP/a/empty"
+printf '\x1f' >"$TMP/a/one-byte"
+cp "$TMP/a/empty" "$TMP/a/one-byte" "$TMP/b/"
+expect "files shorter than the gzip signature pass" 0 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+stub od <<<'exit 1'
+fresh
+pack "$TMP/a"
+pack "$TMP/b"
+failing od "a failed read of the gzip signature exits 2" ""
+
+# A match in one form of a tarball does not hide that the other could not be
+# read: this grep is the real one, but the compressed file is absent to it. Only
+# the string that matches is given, as one that does not fails the scan anyway.
+stub grep <<EOF
+for arg; do
+	shift
+	case \$arg in */$server) arg=\$arg.absent ;; esac
+	set -- "\$@" "\$arg"
+done
+exec "$(command -v grep)" "\$@"
+EOF
+PATH=$TMP/stub-grep:$PATH expect "a leak beside a failed scan is named and exits 2" 2 \
+	"leaks a/$server checkout /work/leg-a/go-trusted-platform
+leaks b/$server checkout /work/leg-a/go-trusted-platform" -- \
+	--checkout /work/leg-a/go-trusted-platform "$TMP/a" "$TMP/b"
+
+# The script's own temporary files are no assets, wherever TMPDIR puts them:
+# in either directory, by a relative path or through a symbolic link.
+inside() { # inside <TMPDIR> <name>
+	local -x TMPDIR=$1
+	expect "a TMPDIR $2 is not compared" 0 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+}
+fresh
+inside "$TMP/a" "that is directory a"
+inside "$TMP/b/sub" "inside directory b"
+ln -s "$TMP/a/sub" "$TMP/link-to-a"
+inside "$TMP/link-to-a" "linked into directory a"
+pushd "$TMP" >/dev/null
+inside b "relative to the working directory"
+popd >/dev/null
+printf 'x' >"$TMP/b/sub/extra"
+TMPDIR=$TMP/b/sub expect "a file beside the temporary directory is still compared" 1 \
+	"extra sub/extra" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+
+fresh
+TMPDIR=$TMP/absent expect "no temporary directory exits 2" 2 "" -- "${BUILDER[@]}" "$TMP/a" "$TMP/b"
+if [[ $(<"$TMP/stderr") != *"repro-compare: cannot create a temporary directory"* ]]; then
+	fail "no temporary directory is not explained: $(<"$TMP/stderr")"
+fi
+
 # With no builder option the strings are the job's own: the git top level (the
 # working directory outside a checkout), $HOME, `id -un` and `uname -n`.
 stub id <<<'[ "$*" = -un ] && echo own-builder'

@@ -24,8 +24,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	devicepkg "github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // TestNewCRUDHandler tests the NewCRUDHandler constructor.
@@ -54,7 +56,7 @@ func TestCRUDHandler_UpdateDevice_ServiceError(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 
 	body := `{"model": "NewModel"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -70,7 +72,7 @@ func TestCRUDHandler_UpdateDevice_InvalidBody(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 
 	body := `{broken json`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -86,7 +88,7 @@ func TestCRUDHandler_UpdateDevice_NilService(t *testing.T) {
 	handler.deviceService = nil
 
 	body := `{"model": "NewModel"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -101,7 +103,7 @@ func TestCRUDHandler_DeleteDevice_NilService(t *testing.T) {
 	handler, _, _ := newTestHandler()
 	handler.deviceService = nil
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -113,9 +115,9 @@ func TestCRUDHandler_DeleteDevice_NilService(t *testing.T) {
 // TestCRUDHandler_DeleteDevice_GetError tests DeleteDevice when Get fails.
 func TestCRUDHandler_DeleteDevice_GetError(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
-	deviceSvc.getErr = errors.New("failed to get device")
+	deviceSvc.getErr = &devicepkg.WrappedError{Msg: "failed to get device", Err: quicbaas.ErrNotFound{EntityType: "device", ID: 1}}
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -130,7 +132,7 @@ func TestCRUDHandler_DeleteDevice_DeleteError(t *testing.T) {
 	deviceSvc.devices[1] = &entities.Device{ID: 1}
 	deviceSvc.deleteErr = errors.New("database locked")
 
-	req := httptest.NewRequest(http.MethodDelete, "/devices/1", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/platform/devices/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	w := httptest.NewRecorder()
 
@@ -144,7 +146,7 @@ func TestCRUDHandler_ListDevices_NilService(t *testing.T) {
 	handler, _, _ := newTestHandler()
 	handler.deviceService = nil
 
-	req := httptest.NewRequest(http.MethodGet, "/devices", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices", nil)
 	w := httptest.NewRecorder()
 
 	handler.ListDevices(w, req)
@@ -157,7 +159,7 @@ func TestCRUDHandler_ListDevices_ServiceError(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.pageErr = errors.New("database unavailable")
 
-	req := httptest.NewRequest(http.MethodGet, "/devices", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices", nil)
 	w := httptest.NewRecorder()
 
 	handler.ListDevices(w, req)
@@ -170,7 +172,7 @@ func TestCRUDHandler_FindDeviceBySerial_NilService(t *testing.T) {
 	handler, _, _ := newTestHandler()
 	handler.deviceService = nil
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/serial/SN001", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/serial/SN001", nil)
 	req = mux.SetURLVars(req, map[string]string{"serial": "SN001"})
 	w := httptest.NewRecorder()
 
@@ -184,7 +186,7 @@ func TestCRUDHandler_FindDeviceBySerial_ServiceError(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.findBySerialErr = errors.New("database unavailable")
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/serial/SN001", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/serial/SN001", nil)
 	req = mux.SetURLVars(req, map[string]string{"serial": "SN001"})
 	w := httptest.NewRecorder()
 
@@ -198,7 +200,7 @@ func TestCRUDHandler_CountDevices_NilService(t *testing.T) {
 	handler, _, _ := newTestHandler()
 	handler.deviceService = nil
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/count", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/count", nil)
 	w := httptest.NewRecorder()
 
 	handler.CountDevices(w, req)
@@ -211,7 +213,7 @@ func TestCRUDHandler_CountDevices_ServiceError(t *testing.T) {
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.countErr = errors.New("database unavailable")
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/count", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/count", nil)
 	w := httptest.NewRecorder()
 
 	handler.CountDevices(w, req)
@@ -378,7 +380,7 @@ func TestCRUDHandler_DeleteProfile_InvalidID(t *testing.T) {
 // TestCRUDHandler_DeleteProfile_GetError tests DeleteProfile when Get fails.
 func TestCRUDHandler_DeleteProfile_GetError(t *testing.T) {
 	handler, _, profileSvc := newTestHandler()
-	profileSvc.getErr = errors.New("not found")
+	profileSvc.getErr = quicbaas.ErrNotFound{EntityType: "device_profile", ID: 1}
 
 	req := httptest.NewRequest(http.MethodDelete, "/profiles/1", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})

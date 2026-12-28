@@ -22,6 +22,12 @@ export type TenantState =
   | 'DELETING'
   | 'DELETED';
 
+/**
+ * Tenant isolation class: how a tenant's records are kept apart from those of
+ * the other tenants.
+ */
+export type TenantIsolationClass = 'shared-network' | 'dedicated-cluster';
+
 // =============================================================================
 // Data Types
 // =============================================================================
@@ -74,6 +80,8 @@ export interface Tenant {
   displayName?: string;
   /** Tenant state */
   state: TenantState;
+  /** Isolation class; absent for a tenant that shows none */
+  isolationClass?: TenantIsolationClass;
   /** DEK path */
   dekPath?: string;
   /** Compute quota */

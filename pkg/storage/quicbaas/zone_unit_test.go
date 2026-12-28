@@ -189,6 +189,29 @@ func TestZoneDAO_GetByName_NotFound_Mock(t *testing.T) {
 	assert.ErrorAs(t, err, &notFoundErr)
 }
 
+// A stored zone that cannot be decoded may hold the wanted name, so a scan
+// that finds no readable match reports it and does not answer a miss.
+func TestZoneDAO_GetByName_UnreadableZoneIsNoMiss_Mock(t *testing.T) {
+	dao, mock := setupMockZoneDAO(t)
+	defer mock.Stop(context.Background())
+
+	ctx := context.Background()
+	mock.SetData(entityTypeZone, 7, []byte("not-json"))
+	require.NoError(t, dao.Save(ctx, &entities.Zone{ID: 8, Name: "example.com."}))
+
+	// Force scan
+	mock.QueryError = errors.New("no index")
+
+	_, err := dao.GetByName(ctx, "nonexistent.com.")
+
+	var unreadable ErrDeserializationFailed
+	require.ErrorAs(t, err, &unreadable)
+	assert.Equal(t, entityTypeZone, unreadable.EntityType)
+	assert.Contains(t, err.Error(), "zone id 7")
+	var notFoundErr ErrNotFoundByIndex
+	assert.False(t, errors.As(err, &notFoundErr), "an unreadable zone is not a miss")
+}
+
 func TestZoneDAO_GetByName_WithIndex_Mock(t *testing.T) {
 	dao, mock := setupMockZoneDAO(t)
 	defer mock.Stop(context.Background())

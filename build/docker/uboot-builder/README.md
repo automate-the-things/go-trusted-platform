@@ -16,7 +16,7 @@ finds `EFI/BOOT/BOOTAA64.EFI` on the first FAT partition.
 
 ```
 make build KEYS_DIR=~/.trusted-platform/secure-boot   # PK.crt KEK.crt DB.crt
-make verify                                           # recompute SHA256SUMS
+make verify                                           # check the output against SHA256SUMS
 ```
 
 or, from the repository root, `make uboot-build`. Output:
@@ -31,7 +31,7 @@ output/manifest.json    # version, tarball sha256, cache key, owner GUID, measur
 the same inputs (`make cache-key`), skips the build when `manifest.json`
 already carries it, and verifies `SHA256SUMS` before anything is staged.
 
-Source: the release tarball (`UBOOT_SHA256`) first; if it cannot be downloaded, the GitHub tag archive `v$(UBOOT_VERSION).tar.gz`, pinned by `UBOOT_FALLBACK_SHA256` and verified fail-closed the same way.
+Source: the release tarball (`UBOOT_SHA256`) first; if it cannot be downloaded, the GitHub tag archive `v$(UBOOT_VERSION).tar.gz`, pinned by `UBOOT_FALLBACK_SHA256` and verified fail-closed the same way. The verified archive is kept in the Docker volume `trusted-platform-uboot-src` and reused. `build-uboot.sh` applies every `patches/*.patch` to the unpacked source.
 
 ## Network boot
 

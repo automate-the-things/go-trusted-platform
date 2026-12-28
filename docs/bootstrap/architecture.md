@@ -1,6 +1,6 @@
 # Bootstrap — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/bootstrap/`, `pkg/firstboot/`, `pkg/boot/`, the barrier/seal touchpoints in `pkg/barrier/` and `pkg/api/rest/init_handlers.go` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/bootstrap/`, `pkg/firstboot/`, `pkg/boot/`, the barrier/seal touchpoints in `pkg/barrier/` and `pkg/api/rest/init_handlers.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -48,12 +48,13 @@ control plane answers.
 
 ### 2. Node first boot — inside-out, from an encrypted installer container
 
-`firstboot.FirstbootSealStrategy` runs in the initramfs of a freshly installed
-node. Every provisioning artefact is produced **inside** a LUKS container
+`firstboot.FirstbootSealStrategy` runs on the first boot of a freshly installed
+node, after `switch_root`: the `tpm-firstboot-seal` service starts it through
+`platformctl firstboot`. Every provisioning artefact is produced **inside** a LUKS container
 (`installer.luks`) that the installer left on the EFI partition, so no plaintext
 key or platform state is ever written to unencrypted storage. Only after the
-LUKS root is unlocked are the contents copied out, and only after sealing
-succeeds is the container securely wiped.
+LUKS root is unlocked are the contents copied out. The container is securely
+wiped by a later boot, once a `TPM-PCR` unlock has proved the seal (Phase 3a).
 
 ### 3. Trust establishment — several independent channels, none of them implicit
 
@@ -249,8 +250,8 @@ deploy that names such a node fails closed when the container starts. The
 server lives as long as the container does, so the Phase 7 teardown stops it.
 
 All of this sits behind the `nbd` build tag: `pkg/bootstrap/nbd`,
-the installer's `nbd_*` files, `pkg/bootstrap/container/nbd.go` and
-pxeboot's `-nbd-*` flags compile only with it. `pkg/iso` and `pkg/ipxe` never
+the installer's `nbd_*` files, the overlay attach in `pkg/initrd`
+(`nbd_overlay_*`), `pkg/bootstrap/container/nbd.go` and pxeboot's `-nbd-*` flags compile only with it. `pkg/iso` and `pkg/ipxe` never
 import the NBD package themselves. The boot-model name the export server and
 the node agree on, `diskless-nbd`, lives outside it
 (`disklessroot.BootModelNBD`, which `nbd.BootModel` aliases), so a binary
@@ -404,11 +405,11 @@ EK gets it as `ek_cert`, prestaged on the profile; a node without one gets
 `ek_first_use: true`, and config delivery pins the first EK the node presents
 ([config delivery](../provisioning/config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
 Only that route decides which EK a profile trusts: the provisioning client's
-`POST /api/v1/devices/templates/{id}/create-profile` refuses `ek_cert`
+`POST /api/v1/platform/devices/templates/{id}/create-profile` refuses `ek_cert`
 (`ErrEKCertNotAccepted`) and never sets `ek_first_use`.
 
 The node reads its profile's config back at boot with
-`GET /api/v1/devices/config?mac=…` (or `?serial=…`). The route is
+`GET /api/v1/platform/devices/config?mac=…` (or `?serial=…`). The route is
 unauthenticated by design, because its caller is a machine that is still
 booting and holds no credential, so the boundary is where it is served:
 
@@ -453,9 +454,11 @@ phase recorded) with every node's outcome in the result.
 
 Runs only when at least one node sets `bmc_enroll: true`. Each enrollment is a
 POST to the control plane using the seeder's already-verified HTTP client;
-outcomes land in `BootstrapResult.BMCEnrollments` and, when `backups_dir` is
-set, the factory certificate and metadata are written to disk with restrictive
-permissions.
+outcomes land in `BootstrapResult.BMCEnrollments`. After a successful enrollment
+the factory certificate, its metadata and the decoded response are written to
+`<backups_dir>/<hostname>/bmc/` (directories 0700, files 0600). `backups_dir`
+defaults to `backups` beside the bootstrap configuration. A failed write is a
+warning.
 
 ### Phase 7 · Health gate, then teardown
 
@@ -551,8 +554,8 @@ platform is first drawn here.
    plaintext LUKS key and is protected by a well-known password whose only job is
    forensic protection — recovering the file from a discarded SSD should not
    yield a plaintext key. It is **not** access control. Anyone with the file and
-   the software has the key, which is why it is securely wiped once sealing has
-   succeeded, and why "preserved for retry" is a degraded state to resolve, not
+   the software has the key, which is why it is securely wiped once a later boot
+   has proved the seal, and why "preserved for retry" is a degraded state to resolve, not
    to live in.
 
 7. **Barrier and seal.** Before the barrier is unsealed the daemon exposes only

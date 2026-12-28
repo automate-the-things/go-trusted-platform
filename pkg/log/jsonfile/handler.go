@@ -293,39 +293,28 @@ func (h *Handler) cullLocked() {
 		}
 		rs = append(rs, rotatedFile{filepath.Join(h.dir, name), info.ModTime()})
 	}
-	// Oldest first.
+	// Oldest first; the timestamped name decides between equal mtimes.
 	for i := 0; i < len(rs); i++ {
 		for j := i + 1; j < len(rs); j++ {
-			if rs[j].mod.Before(rs[i].mod) {
+			if rs[j].mod.Before(rs[i].mod) || (rs[j].mod.Equal(rs[i].mod) && rs[j].path < rs[i].path) {
 				rs[i], rs[j] = rs[j], rs[i]
 			}
 		}
 	}
 	now := time.Now()
-	for _, r := range rs {
+	for i, r := range rs {
 		drop := false
 		if h.opts.MaxAge > 0 && now.Sub(r.mod) > h.opts.MaxAge {
 			drop = true
 		}
-		if !drop && h.opts.MaxFiles > 0 && len(rs)-h.numKeptAbove(rs, r) > h.opts.MaxFiles {
+		// len(rs)-i counts this file and every newer one.
+		if !drop && h.opts.MaxFiles > 0 && len(rs)-i > h.opts.MaxFiles {
 			drop = true
 		}
 		if drop {
 			_ = os.Remove(r.path)
 		}
 	}
-}
-
-// numKeptAbove counts entries with mod >= r.mod inclusive — used to
-// keep the N newest. Avoids importing sort just for this tiny case.
-func (h *Handler) numKeptAbove(rs []rotatedFile, r rotatedFile) int {
-	cnt := 0
-	for _, x := range rs {
-		if !x.mod.Before(r.mod) {
-			cnt++
-		}
-	}
-	return cnt
 }
 
 // Close flushes and closes the underlying file. After Close, the

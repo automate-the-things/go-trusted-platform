@@ -94,6 +94,10 @@ func ApplyNetworkConfig(platformData []byte, netConfig *testenv.NetworkConfig, p
 	if err := yaml.Unmarshal(platformData, &config); err != nil {
 		return nil, ErrPlatformConfigUnmarshal{Path: "<in-memory>", Reason: err.Error()}
 	}
+	// A document that is empty or holds only comments leaves the map nil.
+	if config == nil {
+		config = map[string]interface{}{}
+	}
 
 	// Set debug flag
 	config["debug"] = debug

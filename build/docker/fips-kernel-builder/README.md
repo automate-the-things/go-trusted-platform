@@ -10,7 +10,7 @@ Instead of compiling the kernel during installation (which takes 15-30 minutes a
 
 ## Kernel Version
 
-We use Linux 6.12.8 to match Alpine 3.22 LTS (NOT 6.13 which is bleeding edge).
+The default is Linux 6.12.8, from the 6.12 series that Alpine 3.22 uses. Set `KERNEL_VERSION` to build another version.
 
 ## FIPS Configuration
 
@@ -27,7 +27,7 @@ The kernel is built with:
   `build/docker/kernel-config/platform-required.config`: the overlay datapath
   (OVS, VXLAN), IPsec (ESP, XFRM_USER, GCM), conntrack/NAT, VRF, vsock,
   `MODULE_SIG_FORCE`, the lockdown LSM, IMA appraisal, core scheduling,
-  `CRYPTO_FIPS` and the DRBG. The fragment is baked into the image through the
+  `CRYPTO_FIPS`, the DRBG and FUSE (`FUSE_FS`, for shared files). The fragment is baked into the image through the
   `kernelconfig` named build context (`docker build --build-context
   kernelconfig=../kernel-config`), merged after the settings in
   `build-fips-kernel.sh`, and `require-config.sh` fails the build if
@@ -75,13 +75,13 @@ Check the configuration only (defconfig, the settings, the required fragment,
 make config-check
 ```
 
-Clean build artifacts:
+Remove `output/` and the builder image:
 
 ```bash
 make clean
 ```
 
-Test the built kernel:
+Check that the kernel image and the version file exist, and print the sizes and the SHA-256 (nothing is booted):
 
 ```bash
 make test
@@ -96,11 +96,12 @@ After building, you'll find in `output/`:
 - `System.map-fips` - System map for debugging
 - `config-fips` - Kernel configuration
 - `kernel-version.txt` - Kernel version string
-- `*.sha256` - SHA256 checksums
+- `kernel-build.log` - Output of the kernel build
+- `*.sha256` - SHA256 checksums of the kernel image and the modules tarball
 
 ## Integration
 
-The FIPS kernel is automatically included in the ISO during the build process and installed during the Alpine installation. See `pkg/installer/alpine/fips.go` for integration details.
+Only a FIPS ISO (`platformctl iso create --fips`) carries this kernel. The ISO build does not read `output/`: it runs the `fips-kernel-builder` image again, so build the image first, and copies `vmlinuz-fips` and `modules-fips.tar.gz` to `fips-artifacts/` on the ISO (`CopyFIPSArtifacts` in `pkg/iso/customize.go`). The Alpine installation installs them from there (`pkg/installer/alpine/fips.go`).
 
 ## Reference
 
