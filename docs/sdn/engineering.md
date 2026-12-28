@@ -106,11 +106,18 @@ nothing knows about carries no authorisation.
 
 `sdn.Config` (`pkg/sdn/config.go`) carries `Enabled`, `Controller`,
 `Environment` (a `netplan.Environment`), `Zones`, and the nested `OVSConfig`
-(with its `DPDKConfig`), `IPAMConfig` (with its `PoolConfig` list),
+(with its `DPDKConfig`), `IPAMConfig`,
 `DHCPConfig`, `OverlayConfig`, `GatewayConfig`, `fabric.FabricConfig`,
 `IdentityConfig` and `ManagementVPNConfig`. There is
 no per-network or per-VLAN configuration: `Validate` resolves the zones,
 validates them and derives the plan, which `Config.Plan()` returns.
+
+The SDN start creates the plan's IPAM pools in one allocator and marks them
+read-only (`App.IPAMAllocator()`). `platformd` hands that allocator to the
+daemon as `daemon.Config.IPAMAllocator`, and every transport serves it: each
+lists the plan's pools and refuses to update or delete one. Without an
+allocator, for example with SDN disabled, the daemon serves an empty
+in-memory one.
 
 **`sdn.identity.encode_zone_in_cert` is a trust decision, not a formatting one.** When true,
 a device's network zone is carried inside its IDevID certificate, so the zone is
