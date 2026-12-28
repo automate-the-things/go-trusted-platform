@@ -3381,9 +3381,13 @@ func (app *App) CompletePlatformIdentity(
 	}
 	// The builder takes no digest since go-xkms #355: platform policy is
 	// conveyed by IDevIDConfig.PlatformPolicy, not a passed-in value.
-	idevidAttrs, err := xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
-	if err != nil {
-		return nil, err
+	// A platform without an IDevID section has no attributes to report.
+	var idevidAttrs *xkmssdk.KeyAttributes
+	if app.TPMConfig.IDevID != nil {
+		idevidAttrs, err = xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Create IAK & IDevID keys and certificates
