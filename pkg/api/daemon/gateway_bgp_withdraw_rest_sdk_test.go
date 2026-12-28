@@ -56,20 +56,10 @@ func newBGPWithdrawRESTClient(t *testing.T, speaker BGPSpeakerInterface) (platfo
 
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent, api := newWebserviceRESTMux()
-	r := gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
-	r.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
-	r.SetScopeAuthorizer(admitGatewayScopes{})
-	r.RegisterRoutes(api)
+	gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil)).RegisterRoutes(api)
 
 	adapter := connectPhase35REST(t, parent)
 	return platformv1.NewGatewayServiceClient(adapter.Connection()), svc
-}
-
-// admitGatewayScopes is a scope authorizer that admits every caller.
-type admitGatewayScopes struct{}
-
-func (admitGatewayScopes) RequireScope(string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler { return next }
 }
 
 // newWebserviceRESTMux returns a root router that answers the /health probe

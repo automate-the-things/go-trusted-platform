@@ -39,7 +39,6 @@ type ControlPlane struct {
 	cfgSource  DesiredConfigSource
 	vpnLeases  VPNLeaseSink
 	respWriter response.HttpWriter
-	operatorAccess
 }
 
 // VPNLeaseSink records the management VPN leases a gateway admits, renews
@@ -89,26 +88,26 @@ func NewControlPlane(logger *logging.Logger, store gwstate.Store, cfgSource Desi
 // RegisterRoutes mounts the OPERATOR half of the control-plane surface on
 // the provided router, which the caller must have gated.
 //
-//	GET    /api/v1/gateway/state         - List all reported gateways, newest first (sdn:read)
-//	GET    /api/v1/gateway/state/{id}    - Get a specific gateway's snapshot (sdn:read)
-//	DELETE /api/v1/gateway/state/{id}    - Clear a stale gateway record (sdn:delete)
+//	GET    /api/v1/gateway/state         - List all reported gateways (newest first)
+//	GET    /api/v1/gateway/state/{id}    - Get a specific gateway's snapshot
+//	DELETE /api/v1/gateway/state/{id}    - Clear a stale gateway record
 //
 // These are the WebUI's fleet-wide read and admin surface. They are not
 // cert-bound, because the caller is a human operator rather than a
 // gateway: a fleet-wide list is precisely what no single gateway's
-// certificate should authorise. The caller supplies the admin role gate
-// (#165); each route then needs the system tenant and its sdn scope. The
-// reads have the scope of the GetGatewaySnapshot and ListGatewaySnapshots
-// RPCs; the removal has no RPC.
+// certificate should authorise. Which operator authorization they carry
+// (JWT scope versus RBAC role) was previously left open here; #165 answers
+// it with the same RBAC role guard #159 established for the rest of the
+// API, and the caller supplies it.
 //
 // The gatewayd-facing half is RegisterGatewayFacingRoutes and must not be
 // mounted here — it authenticates itself and would be broken by a role
 // guard.
 func (c *ControlPlane) RegisterRoutes(parent *mux.Router) {
 	sr := parent.PathPrefix("/gateway").Subrouter()
-	sr.Handle("/state", c.require(scopeSDNRead, c.listState)).Methods("GET")
-	sr.Handle("/state/{id}", c.require(scopeSDNRead, c.getState)).Methods("GET")
-	sr.Handle("/state/{id}", c.require(scopeSDNDelete, c.deleteState)).Methods("DELETE")
+	sr.HandleFunc("/state", c.listState).Methods("GET")
+	sr.HandleFunc("/state/{id}", c.getState).Methods("GET")
+	sr.HandleFunc("/state/{id}", c.deleteState).Methods("DELETE")
 }
 
 // RegisterGatewayFacingRoutes mounts the two routes gatewayd itself calls,

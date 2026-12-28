@@ -110,18 +110,8 @@ func newIPAMTestRouter(t *testing.T, svc platformv1.GatewayServiceServer) *mux.R
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	writer := response.NewResponseWriter(logger, nil)
 	mr := mux.NewRouter()
-	r := NewIPAMRouter(logger, svc, writer)
-	admitOperators(r)
-	r.RegisterRoutes(mr)
+	NewIPAMRouter(logger, svc, writer).RegisterRoutes(mr)
 	return mr
-}
-
-func TestIPAMRouter_WithoutAGuardRefusesEveryRoute(t *testing.T) {
-	logger := logging.NewLogger(slog.LevelError, io.Discard)
-	assertRefusesWithoutAGuard(t, func() operatorRouter {
-		// A request that reaches the service answers 501, not 403.
-		return NewIPAMRouter(logger, &mockIPAMGatewayService{}, response.NewResponseWriter(logger, nil))
-	}, 8)
 }
 
 type ipamEnvelope struct {
