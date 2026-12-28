@@ -19,9 +19,6 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ClusterService_Bootstrap_FullMethodName = "/platform.v1.ClusterService/Bootstrap"
-	ClusterService_Join_FullMethodName      = "/platform.v1.ClusterService/Join"
-	ClusterService_Leave_FullMethodName     = "/platform.v1.ClusterService/Leave"
 	ClusterService_GetStatus_FullMethodName = "/platform.v1.ClusterService/GetStatus"
 	ClusterService_ListNodes_FullMethodName = "/platform.v1.ClusterService/ListNodes"
 )
@@ -30,15 +27,10 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ClusterService provides cluster management operations for distributed
-// platform deployments including bootstrap, membership, and health monitoring.
+// ClusterService reports the state and the membership of the cluster this node
+// belongs to. It only reads: a node founds or joins a cluster by its
+// configuration at start.
 type ClusterServiceClient interface {
-	// Bootstrap initializes a new cluster with this node as the initial leader.
-	Bootstrap(ctx context.Context, in *BootstrapClusterRequest, opts ...grpc.CallOption) (*BootstrapClusterResponse, error)
-	// Join adds this node to an existing cluster.
-	Join(ctx context.Context, in *JoinClusterRequest, opts ...grpc.CallOption) (*JoinClusterResponse, error)
-	// Leave gracefully removes this node from the cluster.
-	Leave(ctx context.Context, in *LeaveClusterRequest, opts ...grpc.CallOption) (*LeaveClusterResponse, error)
 	// GetStatus returns the current cluster status including leader and health.
 	GetStatus(ctx context.Context, in *GetClusterStatusRequest, opts ...grpc.CallOption) (*GetClusterStatusResponse, error)
 	// ListNodes returns all nodes in the cluster with their status.
@@ -51,36 +43,6 @@ type clusterServiceClient struct {
 
 func NewClusterServiceClient(cc grpc.ClientConnInterface) ClusterServiceClient {
 	return &clusterServiceClient{cc}
-}
-
-func (c *clusterServiceClient) Bootstrap(ctx context.Context, in *BootstrapClusterRequest, opts ...grpc.CallOption) (*BootstrapClusterResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BootstrapClusterResponse)
-	err := c.cc.Invoke(ctx, ClusterService_Bootstrap_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *clusterServiceClient) Join(ctx context.Context, in *JoinClusterRequest, opts ...grpc.CallOption) (*JoinClusterResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(JoinClusterResponse)
-	err := c.cc.Invoke(ctx, ClusterService_Join_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *clusterServiceClient) Leave(ctx context.Context, in *LeaveClusterRequest, opts ...grpc.CallOption) (*LeaveClusterResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(LeaveClusterResponse)
-	err := c.cc.Invoke(ctx, ClusterService_Leave_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (c *clusterServiceClient) GetStatus(ctx context.Context, in *GetClusterStatusRequest, opts ...grpc.CallOption) (*GetClusterStatusResponse, error) {
@@ -107,15 +69,10 @@ func (c *clusterServiceClient) ListNodes(ctx context.Context, in *ListClusterNod
 // All implementations must embed UnimplementedClusterServiceServer
 // for forward compatibility.
 //
-// ClusterService provides cluster management operations for distributed
-// platform deployments including bootstrap, membership, and health monitoring.
+// ClusterService reports the state and the membership of the cluster this node
+// belongs to. It only reads: a node founds or joins a cluster by its
+// configuration at start.
 type ClusterServiceServer interface {
-	// Bootstrap initializes a new cluster with this node as the initial leader.
-	Bootstrap(context.Context, *BootstrapClusterRequest) (*BootstrapClusterResponse, error)
-	// Join adds this node to an existing cluster.
-	Join(context.Context, *JoinClusterRequest) (*JoinClusterResponse, error)
-	// Leave gracefully removes this node from the cluster.
-	Leave(context.Context, *LeaveClusterRequest) (*LeaveClusterResponse, error)
 	// GetStatus returns the current cluster status including leader and health.
 	GetStatus(context.Context, *GetClusterStatusRequest) (*GetClusterStatusResponse, error)
 	// ListNodes returns all nodes in the cluster with their status.
@@ -130,15 +87,6 @@ type ClusterServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedClusterServiceServer struct{}
 
-func (UnimplementedClusterServiceServer) Bootstrap(context.Context, *BootstrapClusterRequest) (*BootstrapClusterResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Bootstrap not implemented")
-}
-func (UnimplementedClusterServiceServer) Join(context.Context, *JoinClusterRequest) (*JoinClusterResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Join not implemented")
-}
-func (UnimplementedClusterServiceServer) Leave(context.Context, *LeaveClusterRequest) (*LeaveClusterResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Leave not implemented")
-}
 func (UnimplementedClusterServiceServer) GetStatus(context.Context, *GetClusterStatusRequest) (*GetClusterStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetStatus not implemented")
 }
@@ -164,60 +112,6 @@ func RegisterClusterServiceServer(s grpc.ServiceRegistrar, srv ClusterServiceSer
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&ClusterService_ServiceDesc, srv)
-}
-
-func _ClusterService_Bootstrap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BootstrapClusterRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ClusterServiceServer).Bootstrap(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ClusterService_Bootstrap_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ClusterServiceServer).Bootstrap(ctx, req.(*BootstrapClusterRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ClusterService_Join_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(JoinClusterRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ClusterServiceServer).Join(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ClusterService_Join_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ClusterServiceServer).Join(ctx, req.(*JoinClusterRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ClusterService_Leave_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(LeaveClusterRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ClusterServiceServer).Leave(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ClusterService_Leave_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ClusterServiceServer).Leave(ctx, req.(*LeaveClusterRequest))
-	}
-	return interceptor(ctx, in, info, handler)
 }
 
 func _ClusterService_GetStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -263,18 +157,6 @@ var ClusterService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "platform.v1.ClusterService",
 	HandlerType: (*ClusterServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
-		{
-			MethodName: "Bootstrap",
-			Handler:    _ClusterService_Bootstrap_Handler,
-		},
-		{
-			MethodName: "Join",
-			Handler:    _ClusterService_Join_Handler,
-		},
-		{
-			MethodName: "Leave",
-			Handler:    _ClusterService_Leave_Handler,
-		},
 		{
 			MethodName: "GetStatus",
 			Handler:    _ClusterService_GetStatus_Handler,

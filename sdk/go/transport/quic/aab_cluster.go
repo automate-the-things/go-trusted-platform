@@ -32,9 +32,6 @@ import (
 
 // clusterSubOpcodes routes each ClusterService method to its sub-opcode byte.
 var clusterSubOpcodes = map[string]byte{
-	platformv1.ClusterService_Bootstrap_FullMethodName: quicwire.ClusterSubBootstrap,
-	platformv1.ClusterService_Join_FullMethodName:      quicwire.ClusterSubJoin,
-	platformv1.ClusterService_Leave_FullMethodName:     quicwire.ClusterSubLeave,
 	platformv1.ClusterService_GetStatus_FullMethodName: quicwire.ClusterSubGetStatus,
 	platformv1.ClusterService_ListNodes_FullMethodName: quicwire.ClusterSubListNodes,
 }

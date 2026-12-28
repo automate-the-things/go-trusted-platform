@@ -7,18 +7,10 @@ option go_package = "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen;platfo
 import "google/protobuf/timestamp.proto";
 import "common.proto";
 
-// ClusterService provides cluster management operations for distributed
-// platform deployments including bootstrap, membership, and health monitoring.
+// ClusterService reports the state and the membership of the cluster this node
+// belongs to. It only reads: a node founds or joins a cluster by its
+// configuration at start.
 service ClusterService {
-  // Bootstrap initializes a new cluster with this node as the initial leader.
-  rpc Bootstrap(BootstrapClusterRequest) returns (BootstrapClusterResponse);
-
-  // Join adds this node to an existing cluster.
-  rpc Join(JoinClusterRequest) returns (JoinClusterResponse);
-
-  // Leave gracefully removes this node from the cluster.
-  rpc Leave(LeaveClusterRequest) returns (LeaveClusterResponse);
-
   // GetStatus returns the current cluster status including leader and health.
   rpc GetStatus(GetClusterStatusRequest) returns (GetClusterStatusResponse);
 
@@ -90,53 +82,6 @@ message ClusterInfo {
 // =============================================================================
 // Request/Response Messages
 // =============================================================================
-
-// Bootstrap request/response
-message BootstrapClusterRequest {
-  string cluster_name = 1;
-  string node_name = 2;
-  string bind_address = 3;
-  uint32 bind_port = 4;
-  string advertise_address = 5;
-  uint32 advertise_port = 6;
-  map<string, string> labels = 7;
-  map<string, string> metadata = 8;
-}
-
-message BootstrapClusterResponse {
-  Status status = 1;
-  ClusterInfo cluster = 2;
-  ClusterNode node = 3;
-}
-
-// Join request/response
-message JoinClusterRequest {
-  string node_name = 1;
-  string bind_address = 2;
-  uint32 bind_port = 3;
-  string advertise_address = 4;
-  uint32 advertise_port = 5;
-  repeated string seed_addresses = 6;
-  map<string, string> labels = 7;
-  map<string, string> metadata = 8;
-}
-
-message JoinClusterResponse {
-  Status status = 1;
-  ClusterInfo cluster = 2;
-  ClusterNode node = 3;
-}
-
-// Leave request/response
-message LeaveClusterRequest {
-  string node_id = 1;
-  bool force = 2;
-  uint32 timeout_seconds = 3;
-}
-
-message LeaveClusterResponse {
-  Status status = 1;
-}
 
 // GetStatus request/response
 message GetClusterStatusRequest {
