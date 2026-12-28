@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/overlay"
@@ -444,6 +445,69 @@ func TestStartTopologyPublisher(t *testing.T) {
 	<-asked
 	stop()
 	assert.Empty(t, c.records.written)
+}
+
+// configured is the source of the daemon of node 7 with the datastore config.
+func (c *topologyTestCluster) configured(backend *clusterGRPCBackend, config *quicbaas.Config) topologySource {
+	src := newTopologySource(&Config{App: &app.App{QuicBaaSConfig: config}}, backend, nil)
+	src.records = c.records
+	return src
+}
+
+func TestStartTopologyPublisher_MemberOfACluster(t *testing.T) {
+	c := newTopologyTestCluster(t, 7)
+	c.nodes.nodeID = 7
+	backend := newClusterGRPCBackend()
+	member := &quicbaas.Config{NodeID: 7, JoinAddresses: []string{"7=192.0.2.7:4001", "8=192.0.2.8:4001"}}
+
+	// A member that has no node id yet writes no record under another name.
+	starting := newTopologyTestService()
+	starting.setTopologySource(c.configured(backend, member))
+	stop := starting.startTopologyPublisher(logging.DefaultLogger())
+	defer stop()
+	select {
+	case id := <-c.records.written:
+		assert.Empty(t, id)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher tried no record")
+	}
+	assert.Zero(t, c.storage.Count("SDNTopology"))
+	stop()
+
+	backend.set(c.nodes)
+	clustered := newTopologyTestService()
+	clustered.setTopologySource(c.configured(backend, member))
+	c.publish(t, clustered)
+	assert.Equal(t, 1, c.storage.Count("SDNTopology"))
+}
+
+// A standalone datastore has a node id as a cluster's does, so the
+// configuration says which of the two a host is.
+func TestStartTopologyPublisher_StandaloneWritesNoRecord(t *testing.T) {
+	c := newTopologyTestCluster(t, 7)
+	c.nodes.nodeID = 7
+	backend := newClusterGRPCBackend()
+	backend.set(c.nodes)
+	for name, config := range map[string]*quicbaas.Config{"standalone": {NodeID: 7}, "no datastore": nil} {
+		svc := newTopologyTestService()
+		src := c.configured(backend, config)
+		svc.setTopologySource(src)
+		assert.Equal(t, "7", src.host().ID, name)
+		assert.False(t, src.inCluster(), name)
+
+		// The publisher asks whether it is in a cluster before it reads.
+		asked := make(chan struct{}, 8)
+		inCluster := src.clustered
+		src.clustered = func() bool {
+			defer func() { asked <- struct{}{} }()
+			return inCluster()
+		}
+		svc.setTopologySource(src)
+		stop := svc.startTopologyPublisher(logging.DefaultLogger())
+		<-asked
+		stop()
+		assert.Empty(t, c.records.written, name)
+	}
 }
 
 func TestClusterTopologyMembers(t *testing.T) {

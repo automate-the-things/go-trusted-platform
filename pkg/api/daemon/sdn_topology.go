@@ -58,6 +58,33 @@ type topologyRecords interface {
 	ListByHost(ctx context.Context, hostIDs []string) ([]topology.Host, error)
 }
 
+// newTopologySource is the source of the daemon's topology, without the
+// records. The configuration says whether this host is in a cluster: a
+// standalone datastore has a node id too, so the id only names the host.
+func newTopologySource(config *Config, backend *clusterGRPCBackend, overlay OverlayControllerInterface) topologySource {
+	name, clustered := "", false
+	if config.App != nil {
+		name = config.App.Hostname
+		clustered = config.App.QuicBaaSConfig != nil && config.App.QuicBaaSConfig.IsClustered()
+	}
+	return topologySource{
+		host: func() topology.Identity {
+			self := clusterTopologyHost(backend, name)
+			if _, ok := clusterNodeID(backend); clustered && !ok {
+				// The records are kept by node id. Without one the store
+				// refuses the record, and the next check tries again.
+				self.ID = ""
+			}
+			return self
+		},
+		tunnels:   func() []topology.Tunnel { return overlayTopologyTunnels(overlay) },
+		clustered: func() bool { return clustered },
+		members: func(ctx context.Context) ([]topology.Identity, error) {
+			return clusterTopologyMembers(ctx, backend)
+		},
+	}
+}
+
 func (src topologySource) time() time.Time {
 	if src.now == nil {
 		return time.Now()

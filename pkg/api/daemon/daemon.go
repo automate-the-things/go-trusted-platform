@@ -59,7 +59,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
@@ -1025,21 +1024,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// The network topology names this host by its cluster node id, has the
 	// overlay's tunnels, and reads the other hosts from their records in the
 	// system tenant's store.
-	topologyHostname := ""
-	if config.App != nil {
-		topologyHostname = config.App.Hostname
-	}
-	topologySrc := topologySource{
-		host:    func() topology.Identity { return clusterTopologyHost(clusterBackend, topologyHostname) },
-		tunnels: func() []topology.Tunnel { return overlayTopologyTunnels(overlayCtrl) },
-		clustered: func() bool {
-			_, ok := clusterNodeID(clusterBackend)
-			return ok
-		},
-		members: func(ctx context.Context) ([]topology.Identity, error) {
-			return clusterTopologyMembers(ctx, clusterBackend)
-		},
-	}
+	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
 	if storage := platformStorage(config); storage != nil {
 		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
 	}
