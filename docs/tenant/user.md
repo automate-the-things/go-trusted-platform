@@ -53,6 +53,12 @@ provider's cluster, confined to the tenant's own serving set) or
 `dedicated-cluster` (a cluster engine of its own). No tenant is given a class
 yet, so both print `none`.
 
+`create --isolation-class` asks for a class. A word that is neither class is
+refused, and so is a class your deployment does not give. No deployment gives
+one yet, so leave the flag out: with either class the command fails and creates
+no tenant. It also fails, and creates none, against a server too old to know
+isolation classes.
+
 CLI verbs take the tenant **name**. The API is keyed by **ID**, with a separate
 `by-name` lookup. That difference will bite when you script against both.
 Signed in as a tenant, you can name only your own tenant; any other name is
@@ -105,11 +111,15 @@ platformctl tenant delete tenant-a   # no prompt, no undo
 ```
 
 **A daemon restart forgets part of a tenant.** The daemon stores a tenant's ID,
-names and timestamps. It keeps the state, the quotas, the labels and the
+names, timestamps and quota limits. It keeps the state, the labels and the
 annotations in memory only. After a restart every tenant is in the state
-`created` with every limit at `0`, a suspended one included. In that state
-`suspend` and `resume` are refused, and `delete` works. Set the limits again with
-`quotas set`, and the labels and annotations with `update`.
+`created`, a suspended one included. In that state `suspend` and `resume` are
+refused, and `delete` works. Set the labels and annotations again with `update`.
+
+The limits survive the restart, and `quotas get` shows them. `show` and
+`quotas check` do not read the stored limits: until the next `quotas set` on the
+tenant, `show` has every limit at `0` and `quotas check` admits nothing. Any
+`quotas set` brings all the stored limits back for both.
 
 ---
 
@@ -203,8 +213,9 @@ where `suspend` and `resume` are refused.
 table prints it as `unlimited`.
 
 **A quota you set had no effect.**
-Check the unit and confirm with `quotas get`. A daemon restart sets every limit
-back to `0`.
+Check the unit and confirm with `quotas get`, which reads the stored limits. They
+survive a daemon restart, but `show` and `quotas check` see them again only after
+the next `quotas set`.
 
 **Every call says the service is unavailable.**
 The tenant service is not running in the daemon.

@@ -319,3 +319,13 @@ func (e *EnrollmentError) Error() string {
 }
 
 func (e *EnrollmentError) Unwrap() error { return e.Err }
+
+// InitramfsFormatError reports an initramfs that cannot be written again
+// without what its build left in it.
+type InitramfsFormatError struct {
+	Reason string
+}
+
+func (e *InitramfsFormatError) Error() string {
+	return "initramfs: " + e.Reason
+}
