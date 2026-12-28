@@ -245,6 +245,57 @@ func TestResolveInstallerEnrollCerts(t *testing.T) {
 
 // TestFileURIPath covers the case-insensitive file:// scheme extraction and the
 // non-file:// (kms://, empty) cases.
+// TestEnforceSecureBoot_ConfiguredInstallerCertificate: a configured
+// certificate of the installer that cannot be read reaches the caller as a
+// typed error, and the step stops there, before it resolves or writes any key.
+// Without a configured certificate, or on a diskless machine, the step goes on
+// as before.
+func TestEnforceSecureBoot_ConfiguredInstallerCertificate(t *testing.T) {
+	dir := t.TempDir()
+	malformed := filepath.Join(dir, "malformed.crt")
+	require.NoError(t, os.WriteFile(malformed, []byte("not a certificate"), 0o644))
+	newInst := func(t *testing.T, bootModel, certURI string) (*installer, string) {
+		dbDir := t.TempDir()
+		return &installer{
+			logger:    logging.DefaultLogger(),
+			bootModel: bootModel,
+			config: &Config{OS: &OSConfig{Hostname: "test"}, SecureBoot: &SecureBootConfig{
+				Enabled: true,
+				Enforce: true,
+				DB: SecureBootKeyRef{
+					KeyConfig: common.KeyConfig{StoreType: "not-a-backend"},
+					KeyURI:    "file://" + filepath.Join(dbDir, "DB.key"),
+				},
+				InstallDB: SecureBootKeyRef{CertURI: certURI},
+			}},
+		}, dbDir
+	}
+
+	for name, uri := range map[string]string{
+		"missing":              "file://" + filepath.Join(dir, "absent.crt"),
+		"malformed":            "file://" + malformed,
+		"kms, and none staged": "kms://platform/installer-cert",
+	} {
+		t.Run(name, func(t *testing.T) {
+			i, dbDir := newInst(t, "", uri)
+			var ierr *InstallerError
+			require.ErrorAs(t, i.enforceSecureBoot(context.Background(), nil), &ierr)
+			assert.Equal(t, ErrorTypeSecureBoot, ierr.Type)
+			entries, err := os.ReadDir(dbDir)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
+	t.Run("none configured", func(t *testing.T) {
+		i, _ := newInst(t, "", "")
+		require.NoError(t, i.enforceSecureBoot(context.Background(), nil))
+	})
+	t.Run("diskless", func(t *testing.T) {
+		i, _ := newInst(t, disklessroot.BootModel, "file://"+malformed)
+		require.NoError(t, i.enforceSecureBoot(context.Background(), nil))
+	})
+}
+
 func TestFileURIPath(t *testing.T) {
 	assert.Equal(t, "/etc/secureboot/PK.crt", fileURIPath("file:///etc/secureboot/PK.crt"))
 	assert.Equal(t, "/etc/secureboot/PK.crt", fileURIPath("FILE:///etc/secureboot/PK.crt"))
