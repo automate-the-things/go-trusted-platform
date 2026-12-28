@@ -17,6 +17,8 @@ import (
 	"errors"
 	"testing"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -57,6 +59,25 @@ func TestLookupOperationPermission_DirectOpcodes(t *testing.T) {
 				t.Fatalf("opcode 0x%02X: got %+v, want %+v", tc.opcode, got, tc.want)
 			}
 		})
+	}
+}
+
+// Reading the network topology over QUIC needs the scope its gRPC method
+// needs, and a call without a caller is never let through.
+func TestOpcodePermissions_NetworkTopology(t *testing.T) {
+	got, preAuth, err := LookupOperationPermission(quicwire.OpSDNGetTopology, nil)
+	if err != nil {
+		t.Fatalf("unexpected error %v", err)
+	}
+	if preAuth {
+		t.Fatal("the topology opcode is classified as pre-auth")
+	}
+	want := grpcapi.ScopeForMethod(platformv1.SDNService_GetNetworkTopology_FullMethodName)
+	if want != "sdn:read" {
+		t.Fatalf("the gRPC method needs %q, want sdn:read", want)
+	}
+	if got.Scope() != want {
+		t.Fatalf("the topology opcode needs %q, want %q", got.Scope(), want)
 	}
 }
 

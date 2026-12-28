@@ -776,6 +776,7 @@ func TestOpcodeToString(t *testing.T) {
 		{OpSDNListPolicies, "SDNListPolicies"},
 		{OpSDNGetBridge, "SDNGetBridge"},
 		{OpSDNListBridges, "SDNListBridges"},
+		{OpSDNGetTopology, "SDNGetTopology"},
 		{OpSDNGetMetrics, "SDNGetMetrics"},
 		{OpSDNSetVLAN, "SDNSetVLAN"},
 		{OpSDNGetVLAN, "SDNGetVLAN"},
