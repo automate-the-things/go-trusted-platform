@@ -82,8 +82,15 @@ func (c *Client) GetByName(ctx context.Context, name string) (*platformv1.Tenant
 	return resp.Tenant, nil
 }
 
-// Create creates a new tenant.
+// Create creates a new tenant. A request that names an isolation class is sent
+// only to a server that reads the class: an older one would ignore it and create
+// the tenant without one.
 func (c *Client) Create(ctx context.Context, req *platformv1.CreateTenantRequest) (*platformv1.Tenant, error) {
+	if req.GetIsolationClass() != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		if err := c.requireIsolationClassSupport(ctx); err != nil {
+			return nil, &ErrCreateTenantFailed{Cause: err}
+		}
+	}
 	resp, err := c.grpc.CreateTenant(ctx, req)
 	if err != nil {
 		return nil, &ErrCreateTenantFailed{Cause: err}
@@ -304,7 +311,10 @@ func (c *Client) ListDomain(ctx context.Context, limit, offset int32) ([]*Tenant
 
 // CreateDomain creates a new tenant using domain parameters and returns a domain Tenant.
 func (c *Client) CreateDomain(ctx context.Context, params *CreateParams) (*Tenant, error) {
-	req := createParamsToProto(params)
+	req, err := createParamsToProto(params)
+	if err != nil {
+		return nil, err
+	}
 	proto, err := c.Create(ctx, req)
 	if err != nil {
 		return nil, err

@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TenantService } from '../tenant-service.js';
 import type { ApiClient } from '../../client/api-client.js';
+import type { TenantIsolationClass } from '../../types/tenant.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -27,6 +28,12 @@ const CLASSES: Array<[string, string]> = [
   ['TENANT_ISOLATION_CLASS_SHARED_NETWORK', 'shared-network'],
   ['TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER', 'dedicated-cluster'],
 ];
+
+/** What a server that reads the class answers to the question about it. */
+const READS_CLASS = {
+  success: false,
+  error: { code: 'HTTP_400', message: 'invalid tenant isolation class: "-1"', status: 400 },
+};
 
 const NO_CLASS = ['TENANT_ISOLATION_CLASS_UNSPECIFIED', 'TENANT_ISOLATION_CLASS_ORBITAL'];
 
@@ -50,6 +57,53 @@ describe('TenantService isolation class', () => {
     expect((await service.getTenantByName('acme')).data?.tenant).toEqual(expected);
     expect((await service.createTenant({ name: 'acme' })).data?.tenant).toEqual(expected);
     expect((await service.updateTenant({ tenantId: 't-1' })).data?.tenant).toEqual(expected);
+  });
+
+  it.each([...CLASSES, ['orbital', 'orbital']])(
+    'asks for %s with the word %s at creation',
+    async (sent, word) => {
+      vi.mocked(mockClient.post).mockResolvedValue(READS_CLASS);
+
+      await service.createTenant({ name: 'acme', isolationClass: word as TenantIsolationClass });
+
+      expect(vi.mocked(mockClient.post).mock.calls.map((call) => call[1])).toEqual([
+        { name: '', isolation_class: '-1' },
+        { name: 'acme', isolation_class: sent },
+      ]);
+    }
+  );
+
+  it('sends no class to a server that does not read it', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: false,
+      error: { code: 'HTTP_400', message: 'name is required', status: 400 },
+    });
+
+    const reply = await service.createTenant({ name: 'acme', isolationClass: 'dedicated-cluster' });
+
+    expect(reply.success).toBe(false);
+    expect(reply.error?.message).toContain('does not support tenant isolation classes');
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the failure of the question when it is not about the class', async () => {
+    const error = { code: 'HTTP_403', message: 'forbidden', status: 403 };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false, error });
+
+    const reply = await service.createTenant({ name: 'acme', isolationClass: 'shared-network' });
+
+    expect(reply).toEqual({ success: false, error });
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for no class when the creation names none', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: false });
+
+    await service.createTenant({ name: 'acme' });
+
+    expect(vi.mocked(mockClient.post).mock.calls.map((call) => call[1])).toEqual([
+      { name: 'acme' },
+    ]);
   });
 
   it.each(NO_CLASS)('leaves the class out for %s', async (served) => {
