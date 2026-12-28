@@ -95,7 +95,7 @@ func NewAsker(provider PaymentProvider, logger *logging.Logger) (*Asker, error) 
 // unknown value has given no state.
 func (a *Asker) Ask(ctx context.Context, payment Payment) (PaymentState, error) {
 	if payment.TenantID == "" || payment.PlanID == "" {
-		return "", ErrInvalidPayment{TenantID: payment.TenantID, PlanID: payment.PlanID}
+		return "", ErrInvalidPayment(payment)
 	}
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
