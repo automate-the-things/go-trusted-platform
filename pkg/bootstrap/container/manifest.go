@@ -43,6 +43,20 @@ type ManifestEntry struct {
 	// that boots the set's diskless root, empty for one that installs to its
 	// disk.
 	BootModel string `yaml:"boot_model,omitempty" json:"boot_model,omitempty"`
+	// NBDPeer is the node's end of the overlay its root volume is served
+	// over; nil for a node that does not boot diskless-nbd.
+	NBDPeer *NBDPeer `yaml:"nbd_peer,omitempty" json:"nbd_peer,omitempty"`
+}
+
+// NBDPeer is what the boot server knows of a diskless-nbd node's end of the
+// overlay. The manifest is readable by every user of the deployer host, so it
+// has no field for a private key.
+type NBDPeer struct {
+	// PublicKey is the node's public key in base64.
+	PublicKey string `yaml:"public_key" json:"public_key"`
+	// Address is the node's address in the overlay network, the only one
+	// the boot server accepts from it.
+	Address string `yaml:"address" json:"address"`
 }
 
 // DiscoveredNodeInfo holds the minimal fields needed to build manifest
@@ -56,6 +70,7 @@ type DiscoveredNodeInfo struct {
 	Architecture string
 	MediaSet     string
 	BootModel    string
+	NBDPeer      *NBDPeer
 }
 
 // BuildManifest creates a manifest from discovered node info. One entry is
@@ -76,6 +91,7 @@ func BuildManifest(nodes []DiscoveredNodeInfo) *Manifest {
 				Architecture: node.Architecture,
 				MediaSet:     node.MediaSet,
 				BootModel:    node.BootModel,
+				NBDPeer:      node.NBDPeer,
 			})
 		}
 	}
