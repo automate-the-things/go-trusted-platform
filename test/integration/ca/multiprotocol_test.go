@@ -37,6 +37,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -859,22 +860,51 @@ func testCAInit(t *testing.T, ctx context.Context, cmd CACommands) {
 }
 
 // daemonTrustPath is where platformd installs the CA's root certificate
-// (defaultCATrustInstallPath in pkg/api/daemon).
-const daemonTrustPath = "/usr/local/share/ca-certificates/trusted-platform-ca.crt"
+// (defaultCATrustInstallPath in pkg/api/daemon), and
+// daemonIntermediateTrustPath where it installs the intermediate, one
+// certificate per file. The suite runs as root in the daemon's container, so
+// it reads both files directly.
+const (
+	daemonTrustPath             = "/usr/local/share/ca-certificates/trusted-platform-ca.crt"
+	daemonIntermediateTrustPath = "/usr/local/share/ca-certificates/trusted-platform-ca-intermediate-1.crt"
+)
+
+// requireTrustFile requires that path holds exactly cert as one PEM block, and
+// returns its file information.
+func requireTrustFile(t *testing.T, path string, cert *x509.Certificate) os.FileInfo {
+	t.Helper()
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err, "The daemon must have written %s", path)
+	want := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	require.Equal(t, string(want), string(got), "%s must hold the certificate %q of the CA", path, cert.Subject.CommonName)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	return info
+}
+
+// requireNoTrustFiles requires that neither trust file of the CA exists.
+func requireNoTrustFiles(t *testing.T) {
+	t.Helper()
+
+	for _, path := range []string{daemonTrustPath, daemonIntermediateTrustPath} {
+		_, err := os.Lstat(path)
+		require.ErrorIs(t, err, fs.ErrNotExist, "%s must not exist", path)
+	}
+}
 
 // testCATrustInstallUninstall installs the CA into the daemon's system trust
-// path and removes it again, repeating each step to check it is idempotent.
+// path and removes it again, repeating each step to check it is idempotent,
+// and checks the installed files against the CA's own certificates.
 func testCATrustInstallUninstall(t *testing.T, ctx context.Context, cmd CACommands) {
 	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	if !platformAdminAdapters[cmd.Name()] {
-		t.Run("RefusesANonAdminAdapter", func(t *testing.T) {
-			_, err := cmd.InstallCACertificates(testCtx)
-			require.Error(t, err, "Trust install must be refused")
-			_, err = cmd.UninstallCACertificates(testCtx)
-			require.Error(t, err, "Trust uninstall must be refused")
-		})
+	if _, gap := caLifecycleGaps[cmd.Name()]; gap {
+		_, err := cmd.InstallCACertificates(testCtx)
+		requireDeclaredGap(t, cmd, opTrustInstall, err)
+		_, err = cmd.UninstallCACertificates(testCtx)
+		requireDeclaredGap(t, cmd, opTrustUninstall, err)
 		return
 	}
 
@@ -886,16 +916,21 @@ func testCATrustInstallUninstall(t *testing.T, ctx context.Context, cmd CAComman
 		assert.NoError(t, err, "Cleanup should leave no CA certificate in the trust path")
 	})
 
+	root, intermediate := caCertificates(t, testCtx, cmd)
+
 	// Start-up may have installed the bundle: begin with nothing installed.
 	_, err := cmd.UninstallCACertificates(testCtx)
 	require.NoError(t, err, "Clearing the trust path should succeed")
+	requireNoTrustFiles(t)
 
 	installed, err := cmd.InstallCACertificates(testCtx)
 	require.NoError(t, err, "Install should succeed")
 	require.NotNil(t, installed)
 	assert.True(t, installed.Success)
-	assert.Positive(t, installed.CertificatesInstalled, "Install should report what it wrote")
+	assert.Equal(t, int32(2), installed.CertificatesInstalled, "Install should report the root and the intermediate")
 	assert.Equal(t, daemonTrustPath, installed.InstallPath)
+	rootFile := requireTrustFile(t, daemonTrustPath, root)
+	intermediateFile := requireTrustFile(t, daemonIntermediateTrustPath, intermediate)
 
 	again, err := cmd.InstallCACertificates(testCtx)
 	require.NoError(t, err, "A second install should succeed")
@@ -903,16 +938,35 @@ func testCATrustInstallUninstall(t *testing.T, ctx context.Context, cmd CAComman
 	assert.Equal(t, "CA certificates already installed", again.Message)
 	assert.Zero(t, again.CertificatesInstalled, "A second install should write nothing")
 	assert.Equal(t, daemonTrustPath, again.InstallPath)
+	assert.Equal(t, rootFile.ModTime(), requireTrustFile(t, daemonTrustPath, root).ModTime(), "A second install must not rewrite the root file")
+	assert.Equal(t, intermediateFile.ModTime(), requireTrustFile(t, daemonIntermediateTrustPath, intermediate).ModTime(), "A second install must not rewrite the intermediate file")
 
 	removed, err := cmd.UninstallCACertificates(testCtx)
 	require.NoError(t, err, "Uninstall should succeed")
 	require.NotNil(t, removed)
 	assert.True(t, removed.Success)
 	assert.Equal(t, installed.CertificatesInstalled, removed.CertificatesRemoved, "Uninstall should remove what install wrote")
+	requireNoTrustFiles(t)
 
 	nothing, err := cmd.UninstallCACertificates(testCtx)
 	require.NoError(t, err, "A second uninstall should succeed")
 	require.NotNil(t, nothing)
 	assert.Equal(t, "nothing installed", nothing.Message)
 	assert.Zero(t, nothing.CertificatesRemoved, "A second uninstall should remove nothing")
+
+	// A file at the trust path that the CA did not write is not the daemon's
+	// to remove. The intermediate alone at the root's path is such a file.
+	foreign := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw})
+	require.NoError(t, os.WriteFile(daemonTrustPath, foreign, 0o644))
+	// Registered after the uninstall cleanup, so it runs before it.
+	t.Cleanup(func() {
+		if err := os.Remove(daemonTrustPath); err != nil {
+			assert.ErrorIs(t, err, fs.ErrNotExist)
+		}
+	})
+	_, err = cmd.UninstallCACertificates(testCtx)
+	requireFailedPrecondition(t, cmd, err)
+	kept, err := os.ReadFile(daemonTrustPath)
+	require.NoError(t, err, "A refused uninstall must leave the file")
+	assert.Equal(t, string(foreign), string(kept), "A refused uninstall must leave the file as it was")
 }
