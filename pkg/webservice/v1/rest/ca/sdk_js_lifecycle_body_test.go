@@ -15,10 +15,13 @@ package ca
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -92,6 +95,40 @@ func TestSDKJSSignCSRBody(t *testing.T) {
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 	assert.True(t, key.PublicKey.Equal(cert.PublicKey), "the certificate does not certify the CSR's key")
+}
+
+// TestSDKJSVerifyCertificateBody sends the router the body the JavaScript
+// SDK's verifyCertificate builds from a PEM certificate: certificate_pem is a
+// bytes field, so the PEM text travels as base64. The PEM text itself, which
+// the SDK used to send, is refused by the decoder.
+func TestSDKJSVerifyCertificateBody(t *testing.T) {
+	key := deviceKey(t)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "verify.example.com"}}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	post := func(certificatePem string) (*fakeCAService, int) {
+		body, err := json.Marshal(map[string]any{"certificatePem": certificatePem, "verifyRevocation": true})
+		require.NoError(t, err)
+		service := &fakeCAService{}
+		writer := &mockHttpWriter{}
+		caRouter := NewCARouter(newTestLogger(), &mockCertificateAuthority{initialized: true}, writer).WithService(service)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/certificates/verify", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		newTestRouter(caRouter).ServeHTTP(httptest.NewRecorder(), req)
+		return service, writer.lastStatus
+	}
+
+	service, code := post(base64.StdEncoding.EncodeToString(certPEM))
+	require.Equal(t, http.StatusOK, code)
+	require.NotNil(t, service.verifyReq)
+	assert.Equal(t, certPEM, service.verifyReq.GetCertificatePem())
+	assert.True(t, service.verifyReq.GetVerifyRevocation())
+
+	service, code = post(string(certPEM))
+	assert.Equal(t, http.StatusBadRequest, code)
+	assert.Nil(t, service.verifyReq, "PEM text is not base64")
 }
 
 // TestSDKJSSignCSRBody_NeedsTheScope pins the 403 the SDK passes on: the same
