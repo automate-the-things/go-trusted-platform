@@ -124,6 +124,17 @@ func (h *SDNHandlers) ListBridges(w http.ResponseWriter, r *http.Request) {
 	h.reply(w, r, resp, err)
 }
 
+// GetNetworkTopology handles GET /api/v1/sdn/topology; an optional body
+// carries the GetNetworkTopologyRequest pagination.
+func (h *SDNHandlers) GetNetworkTopology(w http.ResponseWriter, r *http.Request) {
+	req := &platformv1.GetNetworkTopologyRequest{}
+	if !h.decode(w, r, req) {
+		return
+	}
+	resp, err := h.sdnService.GetNetworkTopology(r.Context(), req)
+	h.reply(w, r, resp, err)
+}
+
 // GetBridge handles GET /api/v1/sdn/bridges/{name}.
 func (h *SDNHandlers) GetBridge(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureAvailable(w, r) {

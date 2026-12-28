@@ -1433,10 +1433,21 @@ func (v1Router *Router) sdnRoutes() {
 				v1Router.logger,
 				sdnService,
 				v1Router.restHandlerRegistry.ResponseWriter())
+			// The network topology needs sdn:read, as on gRPC.
+			scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+			if hasScopes {
+				sdnRouter.SetScopeAuthorizer(scoped)
+			}
 			// Bridge, port, flow and VLAN mutation. Flow rules ARE the
 			// network policy this platform enforces; an anonymous caller
 			// that can add one can route around every other control.
-			sdnRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+			group := v1Router.gated(common.ROLE_ADMIN)
+			sdnRouter.RegisterRoutes(group)
+			// Without the platform token middleware the topology route
+			// answers 403, so the capabilities listing must not offer it.
+			if !hasScopes {
+				v1Router.serviceRegistry.recordUnavailable("platform-token", group.Get(sdn.TopologyRoute))
+			}
 		},
 	)
 }
