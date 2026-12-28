@@ -15,7 +15,6 @@ package cluster
 
 import (
 	"fmt"
-	"net"
 	"strings"
 	"time"
 )
@@ -86,14 +85,6 @@ func formatUptime(startTime time.Time) string {
 	return formatDuration(time.Since(startTime))
 }
 
-// formatBool formats a boolean for display
-func formatBool(b bool) string {
-	if b {
-		return "Yes"
-	}
-	return "No"
-}
-
 // formatRaftState formats a Raft state for display
 func formatRaftState(state RaftState) string {
 	switch state {
@@ -134,47 +125,6 @@ func formatTerm(term uint64) string {
 // formatCommitIndex formats a Raft commit index for display
 func formatCommitIndex(index uint64) string {
 	return fmt.Sprintf("%d", index)
-}
-
-// parseAddressList parses a comma-separated list of addresses
-func parseAddressList(s string) []string {
-	if s == "" {
-		return nil
-	}
-	parts := strings.Split(s, ",")
-	result := make([]string, 0, len(parts))
-	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed != "" {
-			result = append(result, trimmed)
-		}
-	}
-	return result
-}
-
-// validateAddress validates an address format (host:port)
-func validateAddress(addr string) error {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return &MessageError{Msg: "must be in host:port format"}
-	}
-	if host == "" {
-		return &MessageError{Msg: "host cannot be empty"}
-	}
-	if port == "" {
-		return &MessageError{Msg: "port cannot be empty"}
-	}
-	return nil
-}
-
-// validateAddressList validates a list of addresses
-func validateAddressList(addrs []string) error {
-	for _, addr := range addrs {
-		if err := validateAddress(addr); err != nil {
-			return ErrInvalidJoinAddr{Addr: addr, Reason: err.Error()}
-		}
-	}
-	return nil
 }
 
 // truncateString truncates a string to the specified length
@@ -231,33 +181,4 @@ type NodeListResponse struct {
 	TotalCount int         `json:"total_count" yaml:"total_count"`
 	VoterCount int         `json:"voter_count" yaml:"voter_count"`
 	LeaderID   string      `json:"leader_id" yaml:"leader_id"`
-}
-
-// BootstrapResult represents the result of a bootstrap operation
-type BootstrapResult struct {
-	ClusterID  string `json:"cluster_id" yaml:"cluster_id"`
-	NodeID     string `json:"node_id" yaml:"node_id"`
-	ListenAddr string `json:"listen_addr" yaml:"listen_addr"`
-	DataDir    string `json:"data_dir" yaml:"data_dir"`
-	Success    bool   `json:"success" yaml:"success"`
-	Message    string `json:"message" yaml:"message"`
-}
-
-// JoinResult represents the result of a join operation
-type JoinResult struct {
-	NodeID     string   `json:"node_id" yaml:"node_id"`
-	ClusterID  string   `json:"cluster_id" yaml:"cluster_id"`
-	LeaderID   string   `json:"leader_id" yaml:"leader_id"`
-	LeaderAddr string   `json:"leader_addr" yaml:"leader_addr"`
-	JoinedFrom []string `json:"joined_from" yaml:"joined_from"`
-	Success    bool     `json:"success" yaml:"success"`
-	Message    string   `json:"message" yaml:"message"`
-}
-
-// LeaveResult represents the result of a leave operation
-type LeaveResult struct {
-	NodeID  string `json:"node_id" yaml:"node_id"`
-	Force   bool   `json:"force" yaml:"force"`
-	Success bool   `json:"success" yaml:"success"`
-	Message string `json:"message" yaml:"message"`
 }

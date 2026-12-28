@@ -40,68 +40,6 @@ func (b *ClusterBinding) getClient() (platform.Client, error) {
 	return *cl, nil
 }
 
-// Bootstrap initializes a new cluster with this node as the initial leader.
-func (b *ClusterBinding) Bootstrap(clusterName string, nodeName string, bindAddress string, bindPort uint32, advertiseAddress string, advertisePort uint32) (map[string]interface{}, error) {
-	cl, err := b.getClient()
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := cl.Cluster().Bootstrap(b.conn.ctx, &platformv1.BootstrapClusterRequest{
-		ClusterName:      clusterName,
-		NodeName:         nodeName,
-		BindAddress:      bindAddress,
-		BindPort:         bindPort,
-		AdvertiseAddress: advertiseAddress,
-		AdvertisePort:    advertisePort,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return protoToMap(resp)
-}
-
-// Join adds this node to an existing cluster.
-func (b *ClusterBinding) Join(nodeName string, bindAddress string, bindPort uint32, advertiseAddress string, advertisePort uint32, seedAddresses []string) (map[string]interface{}, error) {
-	cl, err := b.getClient()
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := cl.Cluster().Join(b.conn.ctx, &platformv1.JoinClusterRequest{
-		NodeName:         nodeName,
-		BindAddress:      bindAddress,
-		BindPort:         bindPort,
-		AdvertiseAddress: advertiseAddress,
-		AdvertisePort:    advertisePort,
-		SeedAddresses:    seedAddresses,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return protoToMap(resp)
-}
-
-// Leave gracefully removes this node from the cluster.
-func (b *ClusterBinding) Leave(nodeID string, force bool) (map[string]interface{}, error) {
-	cl, err := b.getClient()
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := cl.Cluster().Leave(b.conn.ctx, &platformv1.LeaveClusterRequest{
-		NodeId: nodeID,
-		Force:  force,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return protoToMap(resp)
-}
-
 // GetStatus returns the current cluster status including leader and health.
 func (b *ClusterBinding) GetStatus() (map[string]interface{}, error) {
 	cl, err := b.getClient()
