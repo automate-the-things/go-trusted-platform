@@ -30,3 +30,17 @@ func (e *NotX86_64EFIError) Error() string {
 }
 
 func (e *NotX86_64EFIError) Unwrap() error { return e.Err }
+
+// PreviousBuildKeptError is a new build that could not take the place of the
+// published one, which could not be put back either. The published build is
+// complete at Path until an operator moves it.
+type PreviousBuildKeptError struct {
+	Path string
+	Err  error
+}
+
+func (e *PreviousBuildKeptError) Error() string {
+	return "the previous build is kept at " + e.Path + " and is not published: " + e.Err.Error()
+}
+
+func (e *PreviousBuildKeptError) Unwrap() error { return e.Err }
