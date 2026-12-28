@@ -160,6 +160,40 @@ func TestDeviceProfileStore_Get_StoreErrorFails(t *testing.T) {
 	assertStoreFailure(t, err, 3, fault)
 }
 
+// Two controllers behind one host on different ports: the account stored for
+// one is never used for the other.
+func TestDeviceProfileStore_Get_AccountPerPort(t *testing.T) {
+	for _, address := range []string{credFixtureAddress, "2001:db8::10"} {
+		for _, tc := range []struct{ storedPort, otherPort int }{{8443, 8444}, {8443, 443}, {443, 8443}} {
+			profiles := profileSvcWithBMCAccount(3)
+			profiles.profiles[4] = profileSvcWithBMCAccount(4).profiles[4]
+			for id, port := range map[uint64]int{3: tc.storedPort, 4: tc.otherPort} {
+				profiles.profiles[id].BMC.Address = address
+				profiles.profiles[id].BMC.Port = port
+			}
+
+			creds := bmc.NewMemoryStore()
+			t.Cleanup(creds.DestroyAll)
+			if err := creds.Put(context.Background(), bmc.CredentialName(address, tc.storedPort),
+				bmc.NewCredentialsFromStrings(credFixtureStoredUser, credFixtureStoredPassword)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			store := newDeviceProfileStore(profiles, nil, creds)
+
+			stored, err := store.Get(context.Background(), 3)
+			if err != nil {
+				t.Fatalf("Get(%s, port %d): %v", address, tc.storedPort, err)
+			}
+			assertAccount(t, stored, credFixtureStoredUser, credFixtureStoredPassword)
+			other, err := store.Get(context.Background(), 4)
+			if err != nil {
+				t.Fatalf("Get(%s, port %d): %v", address, tc.otherPort, err)
+			}
+			assertAccount(t, other, credFixtureProfileUser, credFixtureProfilePassword)
+		}
+	}
+}
+
 func TestProfileLookupAdapter_BMCConfig_StoredCredential(t *testing.T) {
 	lookup := &profileLookupAdapter{profileSvc: profileSvcWithBMCAccount(4), credStore: storeWithFixtureAccount(t)}
 	cfg, err := lookup.BMCConfig(context.Background(), 4, nil)

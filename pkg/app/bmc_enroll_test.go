@@ -291,7 +291,7 @@ func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := reader.Get(ctx, host)
+	got, err := reader.Get(ctx, bmc.CredentialName(host, port))
 	if err != nil {
 		t.Fatalf("read back: %v", err)
 	}
@@ -301,6 +301,55 @@ func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
 	}
 	if string(got.Password.Bytes()) != enrollTestPassword {
 		t.Error("stored password is not the profile's")
+	}
+}
+
+// TestEnrollBMC_AccountPerController enrolls controllers that share an
+// address on different ports, over IPv4, IPv6 and a host name. The platform's
+// secrets service keeps one account for each, under bmc.CredentialName.
+func TestEnrollBMC_AccountPerController(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	a.trustResolver = &fakeResolver{}
+
+	off := false
+	var names []string
+	for i, address := range []string{"192.0.2.10", "bmc.example.test", "2001:db8::10"} {
+		deviceID := uint64(i + 1)
+		if err := a.saveDeviceForEnroll(ctx, &entities.Device{ID: deviceID}); err != nil {
+			t.Fatalf("save device: %v", err)
+		}
+		for _, port := range []int{443, 8443, 8444} {
+			name := bmc.CredentialName(address, port)
+			names = append(names, name)
+			cfg := &bmc.Config{
+				Address:  address,
+				Port:     port,
+				Protocol: bmc.ProtocolRedfish,
+				Username: "admin@" + name,
+				Password: enrollTestPassword,
+			}
+			result, err := a.EnrollBMC(ctx, 3, cfg, &BMCEnrollOptions{DeviceID: deviceID, DNSRegister: &off, DANEPublish: &off})
+			if err != nil {
+				t.Fatalf("EnrollBMC(%s, %d): %v", address, port, err)
+			}
+			if st := findStep(t, result, "credentials", true, ""); st.Detail != "stored" {
+				t.Errorf("EnrollBMC(%s, %d): credentials detail = %q, want %q", address, port, st.Detail, "stored")
+			}
+		}
+	}
+
+	store := a.BMCCredentialStore()
+	for _, name := range names {
+		creds, err := store.Get(ctx, name)
+		if err != nil {
+			t.Errorf("Get(%q): %v", name, err)
+			continue
+		}
+		if want := "admin@" + name; creds.Username != want {
+			t.Errorf("Get(%q) = the account of %q, want %q", name, creds.Username, want)
+		}
+		creds.Destroy()
 	}
 }
 
@@ -429,6 +478,7 @@ func minimalCore(t *testing.T) *enrollCore {
 	dev := &entities.Device{ID: 1, State: entities.DeviceStateActivated}
 	return &enrollCore{
 		resolver: &fakeResolver{},
+		credName: enrollTestHost,
 		deviceLoader: func(_ context.Context, id uint64) (*entities.Device, error) {
 			return dev, nil
 		},
@@ -1104,6 +1154,7 @@ func TestRunEnrollCore_FullCeremony_HappyPath(t *testing.T) {
 		resolver:    &fakeResolver{},
 		certFetcher: &fakeCertFetcher{cert: factoryCert},
 		credStore:   newFakeCredStore(),
+		credName:    "node-01",
 		certIssuer: func(_ context.Context) (*x509.Certificate, []byte, []byte, error) {
 			return newCert, leafPEM, nil, nil
 		},
