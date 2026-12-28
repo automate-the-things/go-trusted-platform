@@ -20,6 +20,8 @@ import (
 	"crypto/x509"
 	"fmt"
 	"time"
+
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // CACommands defines the central command set for CA integration testing.
@@ -455,4 +457,32 @@ type UninstallCACertificatesResult struct {
 	// CertificatesRemoved counts the certificates this call removed.
 	CertificatesRemoved int32
 	Message             string
+}
+
+// initResult converts the daemon's InitCA answer.
+func initResult(resp *pb.InitCAResponse) *InitResult {
+	return &InitResult{
+		Success:       resp.GetStatus().GetSuccess(),
+		IsInitialized: resp.GetCaInfo().GetIsInitialized(),
+		Message:       resp.GetStatus().GetMessage(),
+	}
+}
+
+// installResult converts the daemon's InstallCACertificates answer.
+func installResult(resp *pb.InstallCACertificatesResponse) *InstallCACertificatesResult {
+	return &InstallCACertificatesResult{
+		Success:               resp.GetStatus().GetSuccess(),
+		CertificatesInstalled: resp.GetCertificatesInstalled(),
+		InstallPath:           resp.GetInstallPath(),
+		Message:               resp.GetStatus().GetMessage(),
+	}
+}
+
+// uninstallResult converts the daemon's UninstallCACertificates answer.
+func uninstallResult(resp *pb.UninstallCACertificatesResponse) *UninstallCACertificatesResult {
+	return &UninstallCACertificatesResult{
+		Success:             resp.GetStatus().GetSuccess(),
+		CertificatesRemoved: resp.GetCertificatesRemoved(),
+		Message:             resp.GetStatus().GetMessage(),
+	}
 }
