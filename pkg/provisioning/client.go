@@ -150,6 +150,48 @@ func (c *Client) FetchProfile(ctx context.Context) (*ProfileResponse, error) {
 	return &profile, nil
 }
 
+// FetchConfiguration retrieves the platform configuration of the profile bound
+// to this device. The server finds the device by the IDevID presented in mTLS,
+// so the request carries no identifier and no binding credential.
+//
+// ErrConfigurationNotBound reports a server that holds no configuration for
+// this device. The configuration carries the device's secrets: neither it nor
+// a refused response's body is logged.
+func (c *Client) FetchConfiguration(ctx context.Context) (*ConfigurationResponse, error) {
+	url := c.config.ServerURL + ConfigurationPath
+	c.logger.Info("Fetching device configuration via mTLS", "url", url)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrConfigurationFetchFailed, Cause: err}
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrConfigurationNotBound
+	default:
+		return nil, &SentinelCauseError{Sentinel: ErrServerError, Cause: &MessageError{Msg: fmt.Sprintf("server returned status %d", resp.StatusCode)}}
+	}
+
+	var configuration ConfigurationResponse
+	if err := json.NewDecoder(resp.Body).Decode(&configuration); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidResponse, Cause: &MessageError{Msg: "the configuration response does not decode"}}
+	}
+	if len(configuration.Config) == 0 || string(configuration.Config) == "null" {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidResponse, Cause: &MessageError{Msg: "the response holds no configuration"}}
+	}
+	c.logger.Info("Device configuration fetched", "serial", configuration.SerialNumber)
+	return &configuration, nil
+}
+
 // Activate signals the server that the device is ready for network transition.
 // A 200 response carries the outcome in Status: "activated" means the port
 // was transitioned to the admitted VLAN; "quarantined" means the server
