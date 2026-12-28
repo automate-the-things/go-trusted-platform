@@ -29,6 +29,12 @@ type BMCEnrollment struct {
 	// Device entity itself carries no BMC address.
 	Host string `yaml:"host" json:"host"`
 
+	// Port is the HTTPS port of the controller at Host: 443 for one on the
+	// standard ports. With Host it names one controller, because several can
+	// share an address. Zero means the record was stored before the port was
+	// recorded, so its controller is known only by Host.
+	Port int `yaml:"port,omitempty" json:"port,omitempty"`
+
 	// PinSPKISHA256 is the hex-encoded SHA-256 of the SubjectPublicKeyInfo
 	// of the BMC's current TLS leaf certificate (platform-issued if
 	// ReplaceCertificate was true, factory otherwise). This matches the

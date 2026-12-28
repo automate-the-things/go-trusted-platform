@@ -496,7 +496,7 @@ are in [api.md](api.md) §7.
 |---|---|---|
 | BMC connection settings | Device profile entity | `entities.BMCConfig`, five fields |
 | BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password"}`); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
-| Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
+| Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `Port`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
 | Managed cert targets | `CertTargetRegistry`, in memory | `CertTarget` named `bmc.<nodeID>` |
 | Factory certificate backup | **client side only**, under `<backups-dir>/<hostname>/bmc/` | `factory-cert.pem`, `factory-cert.json`, `enrollment.json`; directory `0700`, files `0600` |
 
@@ -507,14 +507,32 @@ and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
 **Where a profile operation's account comes from.** The daemon turns a device
 profile into a `bmc.Config` in one place (`profileBMCConfig` in
 `pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
-REST and gRPC enrollment and restore. It looks up the record named by the
-profile's BMC address in the store `App.BMCCredentialStore` builds from the
+REST and gRPC enrollment and restore. It looks up the record named by
+`bmc.CredentialName` for the profile's BMC address and port (the address alone
+for ports 0, 443 and 623, `address:port` for any other) in the store `App.BMCCredentialStore` builds from the
 secrets service. A record replaces the profile's `username` and `password`;
 `ErrCredentialsNotFound` keeps the profile's own account; any other store error
 fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
 to the profile's password. Neither error carries a password. With no App or no
-secrets service the store is nil and the profile's account is used. A BMC
-client already cached by `Service` keeps the account it was built with.
+secrets service the store is nil and the profile's account is used. `Service` reads the account
+again for every operation, also when the client is cached: an account that is
+incomplete or cannot be read fails the operation, and one that changed builds a
+new client.
+
+**Which controller a record belongs to.** A controller is a BMC host and its
+HTTPS port. `BMCEnrollment.Port` records that port (443 for ports 0, 443 and
+623), and enrollment, restore, certificate replacement and the renewal's DNS
+name match a device on host and port (`bmcControllers` in
+`pkg/app/bmc_controller.go`). An enrollment with no port is from before the port
+was recorded. It matches only the controller on the standard port, and only when
+it is the one such enrollment at the host and no profile puts a controller on
+another port there. Any other match is refused; naming the device enrolls it
+again and records the port. In the same way `App.BMCCredentialStore` refuses the
+account stored under a bare address while a profile puts a controller on another
+port at that address and no device is recorded as enrolled there on the standard
+port. Both refusals are the caller's precondition: REST answers 409, gRPC
+`FailedPrecondition`. The operator's procedure is in
+[user.md](user.md#one-address-several-controllers).
 
 Compatibility: `credentialRecord` is the on-disk contract for stored
 credentials; changing its field names breaks every stored credential.

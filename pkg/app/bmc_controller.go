@@ -1,0 +1,254 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
+)
+
+// errBMCDeviceAmbiguous is returned when the only enrollments at a BMC host
+// record no port and more than one controller can own them.
+type errBMCDeviceAmbiguous struct {
+	host string
+	port int
+}
+
+// Error returns the error message.
+func (e errBMCDeviceAmbiguous) Error() string {
+	return fmt.Sprintf("bmc: a device is enrolled at BMC host %q without a port, and it is not known to be the one on port %d; "+
+		"enroll this controller again and name its device", e.host, e.port)
+}
+
+// BMCCallerPrecondition marks the error as the caller's precondition, which
+// the transports answer as a conflict.
+func (errBMCDeviceAmbiguous) BMCCallerPrecondition() bool { return true }
+
+// errBMCAccountOwnerUnknown is returned when the account stored under a bare
+// BMC address can belong to more than one controller at that address.
+type errBMCAccountOwnerUnknown struct {
+	host string
+}
+
+// Error returns the error message.
+func (e errBMCAccountOwnerUnknown) Error() string {
+	return fmt.Sprintf("bmc: more than one controller uses address %q and the owner of the account stored under it is not known; "+
+		"delete that stored account, then enroll each controller again and name its device", e.host)
+}
+
+// BMCCallerPrecondition marks the error as the caller's precondition, which
+// the transports answer as a conflict.
+func (errBMCAccountOwnerUnknown) BMCCallerPrecondition() bool { return true }
+
+// bmcControllers finds which controller, a BMC host and port, a device
+// enrollment or a stored account belongs to. Ports are HTTPS ports as
+// bmcControllerPort gives them.
+type bmcControllers struct {
+	// devices lists every device record.
+	devices func(ctx context.Context) ([]*entities.Device, error)
+	// profiles lists every device profile. Nil means there are none.
+	profiles func(ctx context.Context) ([]*entities.DeviceProfile, error)
+}
+
+// bmcControllers returns the lookup over the platform's own records.
+func (app *App) bmcControllers() bmcControllers {
+	return bmcControllers{devices: app.listDevicesForBMCTrust, profiles: app.listProfilesForBMCTrust}
+}
+
+// bmcControllerPort returns the HTTPS port of cfg's controller. The standard
+// ports of one controller (0, 443 and 623) are all 443.
+func bmcControllerPort(cfg *bmc.Config) int {
+	return bmcEndpointPort(bmc.HTTPSEndpoint(cfg))
+}
+
+// bmcEndpointPort returns the port of a host:port endpoint, or 0 when it has
+// none.
+func bmcEndpointPort(endpoint string) int {
+	_, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// ownsBareAddress reports whether the account of the controller at host and
+// port is stored under the address alone.
+func ownsBareAddress(host string, port int) bool {
+	return bmc.CredentialName(host, port) == host
+}
+
+// enrolledDevice returns the device enrolled at the controller at host and
+// port, or nil when there is none. An enrollment stored before the port was
+// recorded matches only when no other controller can own it: it is the one
+// such enrollment at the host, the controller has the standard port, and no
+// profile puts another controller at the host. Otherwise the match is
+// refused.
+func (c bmcControllers) enrolledDevice(ctx context.Context, host string, port int) (*entities.Device, error) {
+	if c.devices == nil || host == "" {
+		return nil, nil
+	}
+	devs, err := c.devices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var noPort []*entities.Device
+	for _, dev := range devs {
+		if dev == nil || dev.BMCEnrollment == nil || dev.BMCEnrollment.Host != host {
+			continue
+		}
+		switch dev.BMCEnrollment.Port {
+		case port:
+			return dev, nil
+		case 0:
+			noPort = append(noPort, dev)
+		}
+	}
+	if len(noPort) == 0 {
+		return nil, nil
+	}
+	if len(noPort) > 1 || !ownsBareAddress(host, port) {
+		return nil, errBMCDeviceAmbiguous{host: host, port: port}
+	}
+	shared, err := c.hasOtherController(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if shared {
+		return nil, errBMCDeviceAmbiguous{host: host, port: port}
+	}
+	return noPort[0], nil
+}
+
+// hasOtherController reports whether a profile puts a controller with a
+// nonstandard port at host.
+func (c bmcControllers) hasOtherController(ctx context.Context, host string) (bool, error) {
+	if c.profiles == nil {
+		return false, nil
+	}
+	profiles, err := c.profiles(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range profiles {
+		if p != nil && p.BMC != nil && p.BMC.Address == host && !ownsBareAddress(host, p.BMC.EffectivePort()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkBareAccount refuses the account stored under the bare address host
+// when its owner is not known. Before accounts were kept per port, every
+// controller at an address stored its account there. The owner is known when
+// the address has no controller on another port, or when a device is recorded
+// as enrolled on the standard port: such an enrollment runs only while the
+// owner is known, so it stored or confirmed the account.
+func (c bmcControllers) checkBareAccount(ctx context.Context, host string) error {
+	shared, err := c.hasOtherController(ctx, host)
+	if err != nil || !shared {
+		return err
+	}
+	devs, err := c.devices(ctx)
+	if err != nil {
+		return err
+	}
+	for _, dev := range devs {
+		if dev == nil || dev.BMCEnrollment == nil {
+			continue
+		}
+		if e := dev.BMCEnrollment; e.Host == host && e.Port != 0 && ownsBareAddress(host, e.Port) {
+			return nil
+		}
+	}
+	return errBMCAccountOwnerUnknown{host: host}
+}
+
+// ownedCredentialStore is a bmc.CredentialStore whose Get never answers with
+// an account that can belong to another controller at the same address.
+type ownedCredentialStore struct {
+	bmc.CredentialStore
+	controllers bmcControllers
+}
+
+// Get returns the account stored under name. The account under a bare address
+// is refused while its owner is not known. So is the lookup of a controller
+// on another port that has no account of its own: the one under the bare
+// address can be its account, and the caller would otherwise go on with the
+// profile's, which can be an old one.
+func (s *ownedCredentialStore) Get(ctx context.Context, name string) (*bmc.Credentials, error) {
+	creds, err := s.CredentialStore.Get(ctx, name)
+	host, _, splitErr := net.SplitHostPort(name)
+	if splitErr != nil {
+		// A bare address.
+		if err != nil {
+			return nil, err
+		}
+		if err := s.controllers.checkBareAccount(ctx, name); err != nil {
+			if creds != nil {
+				creds.Destroy()
+			}
+			return nil, err
+		}
+		return creds, nil
+	}
+	var notFound bmc.ErrCredentialsNotFound
+	if !errors.As(err, &notFound) {
+		return creds, err
+	}
+	bare, bareErr := s.CredentialStore.Get(ctx, host)
+	if bareErr != nil {
+		if errors.As(bareErr, &notFound) {
+			return nil, err
+		}
+		return nil, bareErr
+	}
+	if bare != nil {
+		bare.Destroy()
+	}
+	if ownerErr := s.controllers.checkBareAccount(ctx, host); ownerErr != nil {
+		return nil, ownerErr
+	}
+	return nil, err
+}
+
+// listProfilesForBMCTrust lists the device profiles searched for the
+// controllers at a BMC host. No profile service means no profiles.
+func (app *App) listProfilesForBMCTrust(ctx context.Context) ([]*entities.DeviceProfile, error) {
+	sr, err := app.ServiceRegistry()
+	if err != nil {
+		return nil, err
+	}
+	svc := sr.ProfileService()
+	if svc == nil {
+		return nil, nil
+	}
+	return allPages(ctx, func(ctx context.Context, q datastore.PageQuery) ([]*entities.DeviceProfile, bool, error) {
+		page, err := svc.Page(ctx, q)
+		if err != nil {
+			return nil, false, err
+		}
+		return page.Entities, page.HasMore, nil
+	})
+}

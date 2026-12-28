@@ -102,22 +102,21 @@ func (e ErrBMCRestoreNoEnrolledDevice) BMCCallerPrecondition() bool { return tru
 
 // restoreDeviceForHost returns a restoreCore.deviceLoader that ignores the
 // ID it is given (a BMC profile ID, not a device ID) and returns the device
-// whose BMC enrollment names host.
+// enrolled at the controller at host and port.
 func restoreDeviceForHost(
-	list func(ctx context.Context) ([]*entities.Device, error),
+	controllers bmcControllers,
 	host string,
+	port int,
 ) func(ctx context.Context, id uint64) (*entities.Device, error) {
 	return func(ctx context.Context, _ uint64) (*entities.Device, error) {
-		devs, err := list(ctx)
+		dev, err := controllers.enrolledDevice(ctx, host, port)
 		if err != nil {
 			return nil, err
 		}
-		for _, dev := range devs {
-			if dev != nil && dev.BMCEnrollment != nil && host != "" && dev.BMCEnrollment.Host == host {
-				return dev, nil
-			}
+		if dev == nil {
+			return nil, ErrBMCRestoreNoEnrolledDevice{Host: host}
 		}
-		return nil, ErrBMCRestoreNoEnrolledDevice{Host: host}
+		return dev, nil
 	}
 }
 
@@ -197,8 +196,8 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		pinUpdater:    app.bmcPinUpdater(),
 		daneUnpublish: daneUnpublish,
 		// deviceID is the BMC profile ID the REST and gRPC routes carry;
-		// the device is the one enrolled at the profile's BMC address.
-		deviceLoader: restoreDeviceForHost(app.listDevicesForBMCTrust, host),
+		// the device is the one enrolled at the profile's controller.
+		deviceLoader: restoreDeviceForHost(app.bmcControllers(), host, bmcControllerPort(bmcCfg)),
 		deviceSaver:  app.saveDeviceForEnroll,
 	}
 	mgr, err := bmc.NewAutoCertManager(bmcCfg, bmc.CertBackendAuto, app.Logger.Slog())
@@ -353,8 +352,9 @@ func runRestoreCore(
 	dev.BMCEnrollment = &entities.BMCEnrollment{
 		EnrolledAt:        time.Time{}, // zero: no active enrollment
 		Host:              host,        // join key to the BMC profile, kept for re-enrollment
-		PinSPKISHA256:     newPin,      // restored cert's pin, or empty when removed
-		DNSName:           "",          // DNS record left in place (not our responsibility to remove A record)
+		Port:              bmcEndpointPort(endpoint),
+		PinSPKISHA256:     newPin, // restored cert's pin, or empty when removed
+		DNSName:           "",     // DNS record left in place (not our responsibility to remove A record)
 		TLSAPublished:     false,
 		FactoryCertSHA256: prevFactorySHA, // preserve for audit
 		// CertSerial and CertNotAfter are zero: platform cert is gone

@@ -29,8 +29,10 @@ defaults and putting them under the platform's control.
 1. **Network reachability.** IPMI is UDP `623`. Redfish and vendor CGI are HTTPS
    `443`. **You will need both**, even for a profile configured as IPMI: virtual
    media has no IPMI equivalent, so the platform quietly opens an HTTPS
-   connection to the same host on 443 for it. The HTTPS side must speak TLS 1.3;
-   the platform refuses a BMC that offers only older versions.
+   connection to the same host on 443 for it. It does not when the profile has
+   a port other than 623 or 443: use a Redfish profile for such a controller.
+   The HTTPS side must speak TLS 1.3; the platform refuses a BMC that offers
+   only older versions.
 2. **A BMC account.** Username and password. Do not put the password on a
    command line; use `--bmc-pass-file` with the file at mode `0600`, or a
    `kms://` reference in configuration.
@@ -289,6 +291,45 @@ A skipped step is reported as `ok` with the reason, so a partial ceremony is
 still a complete record. **If `dane-publish` fails, the certificate is already
 installed** — DNS was simply unavailable. Re-run enrollment once DNS is back;
 nothing is broken in the meantime.
+
+### One address, several controllers
+
+A controller is an address and an HTTPS port. When port forwarding puts several
+BMCs behind one address, give each its own profile and its own device. The
+account of the controller on the standard port is stored as `bmc/<address>`, any
+other as `bmc/<address>:<port>`.
+
+Older releases stored every account as `bmc/<address>` and did not record the
+port of an enrolled device. After an upgrade, the platform cannot tell which
+controller such a record belongs to when a profile puts a controller on a port
+other than 443 or 623 at that address. It then refuses the stored account for
+every controller at the address, and refuses to guess the enrolled device, with
+an error that says so (REST `409`, gRPC `FailedPrecondition`). Nothing is sent
+to a BMC. An address with one controller on the standard port needs no action.
+
+To upgrade such an address:
+
+1. Find out which account each controller accepts, for example with a standalone
+   command against each port. Enter that account in the controller's profile.
+2. Delete the ambiguous account. This also removes its history, so note it
+   first if you still need it:
+
+   ```bash
+   platformctl kms secrets delete bmc/192.0.2.10
+   ```
+
+3. Enroll each controller again and name its device:
+
+   ```bash
+   platformctl bmc enroll --profile-id 7 --device-id 20
+   platformctl bmc enroll --profile-id 8 --device-id 21
+   ```
+
+If the enrollment of the controller on the standard port fails after its
+`credentials` step, its account is refused again: repeat from step 2. Do this
+while the profiles of all controllers at the address exist. If the profile of
+the controller on the other port was deleted before the upgrade, nothing shows
+the platform that the address was shared, so delete `bmc/<address>` yourself.
 
 ---
 

@@ -188,17 +188,21 @@ func (f *racingSecrets) GetSecret(_ context.Context, req *baasservice.GetSecretR
 	return nil, status.Error(codes.NotFound, "secret not found")
 }
 
-// gatedCredStore holds each Get answer until every enrollment sharing
-// the gate has its own, so all of them go on to Create.
+// gatedCredStore holds the first Get answer until every enrollment sharing
+// the gate has its own, so all of them go on to Create. Each enrollment has
+// its own gatedCredStore.
 type gatedCredStore struct {
 	bmc.CredentialStore
-	gate *sync.WaitGroup
+	gate   *sync.WaitGroup
+	passed sync.Once
 }
 
 func (g *gatedCredStore) Get(ctx context.Context, name string) (*bmc.Credentials, error) {
 	creds, err := g.CredentialStore.Get(ctx, name)
-	g.gate.Done()
-	g.gate.Wait()
+	g.passed.Do(func() {
+		g.gate.Done()
+		g.gate.Wait()
+	})
 	return creds, err
 }
 
@@ -317,11 +321,11 @@ func TestEnrollBMC_AccountPerController(t *testing.T) {
 	off := false
 	var names []string
 	for i, address := range []string{"192.0.2.10", "bmc.example.test", "2001:db8::10"} {
-		deviceID := uint64(i + 1)
-		if err := a.saveDeviceForEnroll(ctx, &entities.Device{ID: deviceID}); err != nil {
-			t.Fatalf("save device: %v", err)
-		}
-		for _, port := range []int{443, 8443, 8444} {
+		for j, port := range []int{443, 8443, 8444} {
+			deviceID := uint64(10*(i+1) + j)
+			if err := a.saveDeviceForEnroll(ctx, &entities.Device{ID: deviceID}); err != nil {
+				t.Fatalf("save device: %v", err)
+			}
 			name := bmc.CredentialName(address, port)
 			names = append(names, name)
 			cfg := &bmc.Config{
@@ -1432,7 +1436,7 @@ func TestResolveEnrollDevice_RefusesDeviceEnrolledAtAnotherHost(t *testing.T) {
 	load := func(_ context.Context, id uint64) (*entities.Device, error) { return devs[id], nil }
 	list := func(context.Context) ([]*entities.Device, error) { return nil, nil }
 
-	_, err := resolveEnrollDevice(context.Background(), load, list, 1, "10.0.0.5")
+	_, err := resolveEnrollDevice(context.Background(), load, bmcControllers{devices: list}, 1, "10.0.0.5", 443)
 	var mismatch bmc.ErrEnrollDeviceHostMismatch
 	if !errors.As(err, &mismatch) || mismatch.DeviceID != 1 || mismatch.EnrolledHost != "10.0.0.9" || mismatch.Host != "10.0.0.5" {
 		t.Fatalf("err = %v, want ErrEnrollDeviceHostMismatch for device 1", err)
@@ -1442,7 +1446,7 @@ func TestResolveEnrollDevice_RefusesDeviceEnrolledAtAnotherHost(t *testing.T) {
 	}
 	// The same host (re-enroll) and a device with no enrollment are allowed.
 	for _, id := range []uint64{2, 3} {
-		dev, err := resolveEnrollDevice(context.Background(), load, list, id, "10.0.0.5")
+		dev, err := resolveEnrollDevice(context.Background(), load, bmcControllers{devices: list}, id, "10.0.0.5", 443)
 		if err != nil || dev.ID != id {
 			t.Fatalf("device %d: dev=%v err=%v", id, dev, err)
 		}

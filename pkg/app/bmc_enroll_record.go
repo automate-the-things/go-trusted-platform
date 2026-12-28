@@ -31,6 +31,7 @@ func nextBMCEnrollment(prev *entities.BMCEnrollment, result *BMCEnrollResult, ne
 	}
 	next.EnrolledAt = time.Now().UTC()
 	next.Host = result.Hostname
+	next.Port = bmcEndpointPort(result.Endpoint)
 
 	captured := result.FactoryCertMeta
 	// A certificate with a recorded serial was issued by the platform. When the

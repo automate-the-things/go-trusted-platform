@@ -45,22 +45,26 @@ type bmcCertTrust struct {
 	prePublish func(ctx context.Context, leaf *x509.Certificate, hostname string, port uint16, zone string) error
 	// pinUpdater stores the TOFU SPKI pin; nil when no pin store is wired.
 	pinUpdater func(ctx context.Context, host string, port int, spkiPin, certFP string) error
-	// devices lists the device records searched for the BMC's enrollment.
-	devices func(ctx context.Context) ([]*entities.Device, error)
+	// controllers finds the device enrolled at the BMC.
+	controllers bmcControllers
 	// saveDevice persists a device record after its enrollment moved.
 	saveDevice func(ctx context.Context, d *entities.Device) error
 }
 
 // BeforeReplace pre-publishes the new leaf's DANE-EE record for the device
-// enrolled at cfg's host. A failure aborts the replace with the BMC
-// untouched.
+// enrolled at cfg's controller. A failure aborts the replace with the BMC
+// untouched, and so does an enrollment whose controller is not known, which
+// AfterReplace could not move.
 func (t *bmcCertTrust) BeforeReplace(ctx context.Context, _ uint64, cfg *bmc.Config, leaf *x509.Certificate) error {
-	if t.prePublish == nil || t.zone == "" || cfg == nil {
+	if cfg == nil {
 		return nil
 	}
-	dev, err := t.enrolledDevice(ctx, cfg.Address)
+	dev, err := t.controllers.enrolledDevice(ctx, cfg.Address, bmcControllerPort(cfg))
 	if err != nil || dev == nil {
 		return err
+	}
+	if t.prePublish == nil || t.zone == "" {
+		return nil
 	}
 	dnsName := strings.TrimSuffix(dev.BMCEnrollment.DNSName, ".")
 	if dnsName == "" {
@@ -83,7 +87,7 @@ func (t *bmcCertTrust) AfterReplace(ctx context.Context, _ uint64, cfg *bmc.Conf
 			errs = append(errs, err)
 		}
 	}
-	dev, err := t.enrolledDevice(ctx, cfg.Address)
+	dev, err := t.controllers.enrolledDevice(ctx, cfg.Address, bmcControllerPort(cfg))
 	switch {
 	case err != nil:
 		errs = append(errs, err)
@@ -99,32 +103,14 @@ func (t *bmcCertTrust) AfterReplace(ctx context.Context, _ uint64, cfg *bmc.Conf
 	return errors.Join(errs...)
 }
 
-// enrolledDevice returns the device whose BMC enrollment ran against host,
-// or nil when none did (or no device listing is wired).
-func (t *bmcCertTrust) enrolledDevice(ctx context.Context, host string) (*entities.Device, error) {
-	if t.devices == nil || host == "" {
-		return nil, nil
-	}
-	devs, err := t.devices(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, dev := range devs {
-		if dev != nil && dev.BMCEnrollment != nil && dev.BMCEnrollment.Host == host {
-			return dev, nil
-		}
-	}
-	return nil, nil
-}
-
 // BMCCertTrustTransition returns the trust transition the BMC service runs
 // around a web certificate replace, so the replace moves the pin, the TLSA
 // record and the enrollment instead of being refused.
 func (app *App) BMCCertTrustTransition() bmc.CertTrustTransition {
 	t := &bmcCertTrust{
-		pinUpdater: app.bmcPinUpdater(),
-		devices:    app.listDevicesForBMCTrust,
-		saveDevice: app.saveDeviceForEnroll,
+		pinUpdater:  app.bmcPinUpdater(),
+		controllers: app.bmcControllers(),
+		saveDevice:  app.saveDeviceForEnroll,
 	}
 	if app.DNSConfig != nil && app.DNSConfig.InternalServer != nil {
 		t.zone = app.DNSConfig.InternalServer.Zone.Name
@@ -151,7 +137,7 @@ func (app *App) listDevicesForBMCTrust(ctx context.Context) ([]*entities.Device,
 	if svc == nil {
 		return nil, nil
 	}
-	return allDevicePages(ctx, func(ctx context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error) {
+	return allPages(ctx, func(ctx context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error) {
 		page, err := svc.Page(ctx, q)
 		if err != nil {
 			return nil, false, err
@@ -160,23 +146,23 @@ func (app *App) listDevicesForBMCTrust(ctx context.Context) ([]*entities.Device,
 	})
 }
 
-// allDevicePages reads every page from page: the device a trust change
-// or an enrollment targets can sit past page 1. It stops at an empty page
-// or one that reports no more pages.
-func allDevicePages(
+// allPages reads every page from page: the record a trust change or an
+// enrollment targets can sit past page 1. It stops at an empty page or one
+// that reports no more pages.
+func allPages[E any](
 	ctx context.Context,
-	page func(ctx context.Context, q datastore.PageQuery) ([]*entities.Device, bool, error),
-) ([]*entities.Device, error) {
-	var devices []*entities.Device
+	page func(ctx context.Context, q datastore.PageQuery) ([]E, bool, error),
+) ([]E, error) {
+	var all []E
 	q := datastore.NewPageQuery()
 	for {
 		ents, more, err := page(ctx, q)
 		if err != nil {
 			return nil, err
 		}
-		devices = append(devices, ents...)
+		all = append(all, ents...)
 		if !more || len(ents) == 0 {
-			return devices, nil
+			return all, nil
 		}
 		q.Page++
 	}

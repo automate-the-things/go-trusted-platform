@@ -1026,6 +1026,15 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &noEnrolled) {
 		return status.Error(codes.FailedPrecondition, noEnrolled.Error())
 	}
+	// An enrollment or a stored account whose controller is not known: the
+	// message tells the operator how to settle it.
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	if errors.As(err, &precondition) && precondition.BMCCallerPrecondition() {
+		return status.Error(codes.FailedPrecondition, precondition.Error())
+	}
 	var deviceLoad app.ErrBMCEnrollDeviceLoad
 	// Only a load that named no device is not found; a datastore fault
 	// falls through to Internal.

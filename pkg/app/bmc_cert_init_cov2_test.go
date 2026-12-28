@@ -173,7 +173,7 @@ func TestW1bBuildBMCRenewalHooks_NilBMCConfig(t *testing.T) {
 // registry.
 func TestW1bBuildBMCDNSNameLoader_EmptyHost(t *testing.T) {
 	app := &App{Logger: logging.DefaultLogger()}
-	loader := app.buildBMCDNSNameLoader("")
+	loader := app.buildBMCDNSNameLoader("", 443)
 	if loader == nil {
 		t.Fatal("expected non-nil loader closure")
 	}
@@ -247,7 +247,7 @@ func TestW1bBuildBMCDNSNameLoader_NonEmptyHostNilDeviceService(t *testing.T) {
 		Logger:          logging.DefaultLogger(),
 		serviceRegistry: &service.Registry{}, // DeviceService() returns nil on zero-value
 	}
-	loader := app.buildBMCDNSNameLoader("1.2.3.4")
+	loader := app.buildBMCDNSNameLoader("1.2.3.4", 443)
 	if loader == nil {
 		t.Fatal("expected non-nil loader closure")
 	}
