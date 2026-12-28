@@ -13,7 +13,11 @@
 
 package compute
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+)
 
 var (
 	// ErrInstanceNotFound is returned when an instance cannot be found
@@ -58,6 +62,23 @@ var (
 
 	// ErrNetworkDetachmentFailed is returned when network detachment fails
 	ErrNetworkDetachmentFailed = errors.New("network detachment failed")
+
+	// ErrInvalidInterface is returned when a network interface has a value
+	// the machine cannot take
+	ErrInvalidInterface = errors.New("invalid network interface")
+
+	// ErrInterfaceNotFound is returned when a machine has no network
+	// interface with the given id
+	ErrInterfaceNotFound = errors.New("network interface not found")
+
+	// ErrManagementInterface is returned when the management interface would
+	// be detached
+	ErrManagementInterface = errors.New("the management interface cannot be detached")
+
+	// ErrInterfaceHeldByGuest is returned when the guest has not given up an
+	// interface that is being detached. Its port is closed; the detach can be
+	// repeated
+	ErrInterfaceHeldByGuest = qemu.ErrInterfaceHeldByGuest
 
 	// ErrOrchestratorNotInitialized is returned when orchestrator is not properly initialized
 	ErrOrchestratorNotInitialized = errors.New("orchestrator not initialized")
