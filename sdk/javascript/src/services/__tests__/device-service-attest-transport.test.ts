@@ -61,14 +61,14 @@ describe('DeviceService attestDevice over a real ApiClient', () => {
     expect(response.error?.status).not.toBe(409);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const sent = requestOf(fetchImpl.mock.calls[0]);
-    expect(sent.url.endsWith('/devices/7/attest')).toBe(true);
+    expect(sent.url.endsWith('/api/v1/platform/devices/7/attest')).toBe(true);
     expect(sent.method).toBe('POST');
   });
 
   it('the same client does retry a plain POST on a lost response', async () => {
     const { fetchImpl, client } = lostThen409();
 
-    const response = await client.post('/v1/devices/7/attest-probe', {});
+    const response = await client.post('/v1/platform/devices/7/attest-probe', {});
 
     expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(response.success).toBe(false);
@@ -85,7 +85,7 @@ describe('DeviceService attestDevice over a real ApiClient', () => {
     expect(response.error?.status).not.toBe(409);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const sent = requestOf(fetchImpl.mock.calls[0]);
-    expect(sent.url.endsWith('/devices/7/attest')).toBe(true);
+    expect(sent.url.endsWith('/api/v1/platform/devices/7/attest')).toBe(true);
     expect(sent.method).toBe('POST');
   });
 });

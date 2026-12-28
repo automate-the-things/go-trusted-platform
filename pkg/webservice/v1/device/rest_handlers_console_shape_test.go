@@ -33,7 +33,7 @@ import (
 // The console reaches this handler, not pkg/api/rest's
 // handleRegisterDevice: its SDK baseUrl is "/api"
 // (web/src/app/providers.tsx:27), same-origin with the webservice that
-// serves the console, and DeviceService appends "/v1/devices".
+// serves the console, and DeviceService appends "/v1/platform/devices".
 //
 // The form posts `{device: {serial, name}}` — the nested SDK envelope
 // from the proto's `CreateDeviceRequest { Device device = 1; }`, plus a
@@ -53,7 +53,7 @@ func savedDevice(t *testing.T, svc *mockDeviceService) *entities.Device {
 func postConsoleBody(t *testing.T, body string) (*httptest.ResponseRecorder, *mockDeviceService) {
 	t.Helper()
 	handler, deviceSvc, _ := newTestHandler()
-	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.CreateDevice(w, req)
@@ -67,7 +67,7 @@ func putConsoleBody(t *testing.T, id uint64, existing *entities.Device, body str
 	handler, deviceSvc, _ := newTestHandler()
 	deviceSvc.devices[id] = existing
 
-	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/devices/%d", id), bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/platform/devices/%d", id), bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", id)})
 	w := httptest.NewRecorder()

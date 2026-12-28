@@ -27,7 +27,7 @@ The kernel is built with:
   `build/docker/kernel-config/platform-required.config`: the overlay datapath
   (OVS, VXLAN), IPsec (ESP, XFRM_USER, GCM), conntrack/NAT, VRF, vsock,
   `MODULE_SIG_FORCE`, the lockdown LSM, IMA appraisal, core scheduling,
-  `CRYPTO_FIPS` and the DRBG. The fragment is baked into the image through the
+  `CRYPTO_FIPS`, the DRBG and FUSE (`FUSE_FS`, for shared files). The fragment is baked into the image through the
   `kernelconfig` named build context (`docker build --build-context
   kernelconfig=../kernel-config`), merged after the settings in
   `build-fips-kernel.sh`, and `require-config.sh` fails the build if

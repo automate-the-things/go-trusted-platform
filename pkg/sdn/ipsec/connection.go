@@ -54,7 +54,11 @@ func (s *settings) connection(pair endpointPair, root *x509.Certificate) *Connec
 			Revocation: "strict",
 			CACerts:    []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))},
 		},
-		Children: s.profile.children(s.replayWindow),
+		Children: s.profile.children(childSettings{
+			replayWindow: s.replayWindow,
+			rekeyTime:    s.rekeyTime,
+			protocols:    s.protocols,
+		}),
 	}
 }
 

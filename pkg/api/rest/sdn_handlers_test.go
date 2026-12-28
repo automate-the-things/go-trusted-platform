@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -364,6 +365,41 @@ func TestSDNHandlers_GetPolicyEncodedSlashID(t *testing.T) {
 	rec = sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/policies/team/web", "")
 	assert.Equal(t, http.StatusNotFound, rec.Code, "an unescaped slash is a different route")
 	assert.Empty(t, svc.rpc)
+}
+
+// A path value is unescaped exactly once, so an ID that itself holds "%2F"
+// (sent as %252F) is not read as one that holds a slash.
+func TestSDNHandlers_PolicyIDIsUnescapedOnce(t *testing.T) {
+	t.Parallel()
+	for segment, want := range map[string]string{
+		"team%2Fweb":     "team/web",
+		"team%252Fweb":   "team%2Fweb",
+		"team%25252Fweb": "team%252Fweb",
+		"50%25":          "50%",
+	} {
+		svc := &recordingSDN{}
+		rec := sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/policies/"+segment, "")
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", segment, rec.Body.String())
+		assert.True(t, proto.Equal(&platformv1.GetPolicyRequest{PolicyId: want}, svc.req), "%s: got %v", segment, svc.req)
+	}
+}
+
+// A path value that is no valid escape is answered 400 and never reaches the
+// route. net/http refuses such a request line, so the variable is set here.
+func TestUnescapedPathVars_InvalidEscapeIs400(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"team%2", "team%zz", "%"} {
+		reached := false
+		h := unescapedPathVars(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+		req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/", nil), map[string]string{"policy_id": raw})
+		rec := httptest.NewRecorder()
+
+		h.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusBadRequest, rec.Code, raw)
+		assert.Contains(t, rec.Body.String(), "policy_id", raw)
+		assert.False(t, reached, "%s reached the route", raw)
+	}
 }
 
 func TestSDNHandlers_RefusesWhatTheBindingCannotDecode(t *testing.T) {
