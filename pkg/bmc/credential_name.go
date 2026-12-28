@@ -14,6 +14,7 @@
 package bmc
 
 import (
+	"fmt"
 	"net"
 	"strconv"
 )
@@ -26,9 +27,29 @@ import (
 // the address alone. Any other port is part of the name, as net.JoinHostPort
 // writes it, so an IPv6 address keeps its own colons apart from the port's.
 func CredentialName(address string, port int) string {
-	switch port {
-	case 0, 443, ipmiBMCPort:
+	if standardPort(port) {
 		return address
 	}
 	return net.JoinHostPort(address, strconv.Itoa(port))
+}
+
+// standardPort reports whether port is one of the standard ports of the one
+// controller at an address: 0 (not set), 443 (Redfish) or 623 (IPMI).
+func standardPort(port int) bool {
+	return port == 0 || port == 443 || port == ipmiBMCPort
+}
+
+// checkAlternatePort refuses to send cfg's account to another port of
+// cfg.Address unless both ports are known to be the same controller's. Only
+// the standard ports are: on any other port the service at alternate can be a
+// different controller, which must not receive this one's password.
+func checkAlternatePort(cfg *Config, alternate int) error {
+	if cfg.Port == alternate || standardPort(cfg.Port) {
+		return nil
+	}
+	return ErrInvalidConfig{
+		Field: "port",
+		Reason: fmt.Sprintf("the account of the controller on port %d is not sent to port %d: "+
+			"the two ports are not known to be one controller", cfg.Port, alternate),
+	}
 }

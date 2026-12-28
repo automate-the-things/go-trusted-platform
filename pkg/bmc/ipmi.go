@@ -727,6 +727,8 @@ func definitiveIPMIError(err error) bool {
 
 // ensureRedfishClient lazily creates a Redfish client for virtual media operations.
 // Uses the same BMC address and credentials but connects via HTTPS (port 443).
+// A config with a nonstandard IPMI port is refused before any connection:
+// port 443 may be another controller's (see checkAlternatePort).
 // The TLSProvider from the parent IPMI config is carried over so all Redfish
 // connections use the same class-BMC trust resolver as the IPMI client itself.
 // When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.3 only)
@@ -740,9 +742,12 @@ func (c *ipmiClient) ensureRedfishClient() error {
 	if c.redfishClient != nil {
 		return nil
 	}
+	if err := checkAlternatePort(c.config, redfishProbePort); err != nil {
+		return err
+	}
 	redfishConfig := &Config{
 		Address:  c.config.Address,
-		Port:     443,
+		Port:     redfishProbePort,
 		Username: c.config.Username,
 		Password: c.config.Password,
 		Protocol: ProtocolRedfish,

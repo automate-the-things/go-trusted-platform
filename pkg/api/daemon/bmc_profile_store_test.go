@@ -227,6 +227,52 @@ func TestDeviceProfileStore_Get_AccountPerPort(t *testing.T) {
 	}
 }
 
+// A BMC operation reads the stored account again before it uses the client of
+// the one before: a record that lost its password stops it, and a record with
+// a new password gives a client built from that.
+func TestBMCService_StoredAccountIsReadForEveryOperation(t *testing.T) {
+	ctx := context.Background()
+	store := &fixedCredStore{creds: bmc.NewCredentialsFromStrings(credFixtureStoredUser, credFixtureStoredPassword)}
+	var clients []*bmc.MockClient
+	var configs []bmc.Config
+	svc, err := bmc.NewService(bmc.ServiceParams{
+		Factory: &bmc.MockClientFactory{ClientFn: func(cfg *bmc.Config) (bmc.Client, error) {
+			client := bmc.NewMockClient()
+			clients, configs = append(clients, client), append(configs, *cfg)
+			return client, nil
+		}},
+		Profiles: newDeviceProfileStore(profileSvcWithBMCAccount(3), nil, store),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if _, err := svc.PowerStatus(ctx, 3); err != nil {
+		t.Fatalf("PowerStatus: %v", err)
+	}
+
+	store.creds = &bmc.Credentials{Username: credFixtureStoredUser}
+	assertStoreFailure(t, svc.PowerOn(ctx, 3), 3, errStoredAccountIncomplete{})
+	if len(clients) != 1 || clients[0].PowerOnCalls() != 0 {
+		t.Fatalf("clients = %d, want 1 with no PowerOn", len(clients))
+	}
+
+	store.creds = bmc.NewCredentialsFromStrings(credFixtureStoredUser, "changed-password")
+	if err := svc.PowerOn(ctx, 3); err != nil {
+		t.Fatalf("PowerOn with a complete record: %v", err)
+	}
+	if len(clients) != 2 {
+		t.Fatalf("clients = %d, want a second one for the changed account", len(clients))
+	}
+	assertAccount(t, &configs[1], credFixtureStoredUser, "changed-password")
+	if clients[0].PowerOnCalls() != 0 || clients[0].CloseCalls() != 1 || clients[1].PowerOnCalls() != 1 {
+		t.Errorf("old client: %d PowerOn, %d Close; new client: %d PowerOn; want 0, 1, 1",
+			clients[0].PowerOnCalls(), clients[0].CloseCalls(), clients[1].PowerOnCalls())
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
 func TestProfileLookupAdapter_BMCConfig_StoredCredential(t *testing.T) {
 	lookup := &profileLookupAdapter{profileSvc: profileSvcWithBMCAccount(4), credStore: storeWithFixtureAccount(t)}
 	cfg, err := lookup.BMCConfig(context.Background(), 4, nil)
@@ -276,7 +322,7 @@ func TestBMCGRPCEnrollAndRestore_UseStoredCredential(t *testing.T) {
 	svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
 	svc.SetEnroller(enroller, profiles)
 	svc.SetRestorer(restorer, profiles)
-	svc.setCredentialStore(storeWithFixtureAccount(t))
+	svc.SetCredentialStore(storeWithFixtureAccount(t))
 
 	if _, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6}); err != nil {
 		t.Fatalf("EnrollBMC: %v", err)
@@ -313,7 +359,7 @@ func TestBMCGRPCEnrollBMC_StoreErrorTextIsNotExposed(t *testing.T) {
 			logged.Reset()
 			svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
 			svc.SetEnroller(&fakeBMCEnroller{enrollResult: goodEnrollResult()}, profileSvcWithBMCAccount(6))
-			svc.setCredentialStore(tc.store)
+			svc.SetCredentialStore(tc.store)
 
 			_, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6})
 			if status.Code(err) != codes.Internal {
@@ -339,7 +385,7 @@ func TestBMCGRPCEnrollBMC_StoreErrorFails(t *testing.T) {
 	enroller := &fakeBMCEnroller{enrollResult: goodEnrollResult()}
 	svc := NewBMCGRPCService(&fakeBMCService{}, nil, slog.Default())
 	svc.SetEnroller(enroller, profileSvcWithBMCAccount(6))
-	svc.setCredentialStore(&failingCredStore{err: errors.New("secrets service unavailable")})
+	svc.SetCredentialStore(&failingCredStore{err: errors.New("secrets service unavailable")})
 
 	_, err := svc.EnrollBMC(context.Background(), &platformv1.BMCEnrollRequest{ProfileId: 6})
 	if err == nil {

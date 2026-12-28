@@ -19,9 +19,27 @@ import (
 	"sync"
 )
 
+// cachedClient is a client and the connection settings it was built from.
+type cachedClient struct {
+	client Client
+	config Config
+}
+
+// builtFrom reports whether the client was built from config's endpoint,
+// protocol and account.
+func (c *cachedClient) builtFrom(config *Config) bool {
+	return c.config.Address == config.Address &&
+		c.config.Port == config.Port &&
+		c.config.Protocol == config.Protocol &&
+		c.config.Username == config.Username &&
+		c.config.Password == config.Password &&
+		c.config.EncryptionKey == config.EncryptionKey &&
+		c.config.SOLPayloadInstance == config.SOLPayloadInstance
+}
+
 // Service manages BMC client lifecycle and provides the business logic layer.
 type Service struct {
-	clients sync.Map // map[uint64]Client
+	clients sync.Map // map[uint64]*cachedClient
 	// cacheMu orders the store of a newly built client against Invalidate,
 	// and generation counts the Invalidate calls: clientFor stores a client
 	// only if no Invalidate ran since it began to read the configuration, so
@@ -93,14 +111,13 @@ func NewService(params ServiceParams) (*Service, error) {
 	}, nil
 }
 
-// clientFor returns a cached BMC client for the given profile ID,
-// creating one if it does not already exist.
+// clientFor returns the BMC client of the given profile ID. The profile's
+// configuration is read on every call, so a profile or stored account that
+// can no longer be used fails the call, and a cached client is used only
+// while its endpoint and account are the current ones. Otherwise a new client
+// takes its place and the old one is closed.
 func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, error) {
 	for {
-		if existing, ok := s.clients.Load(profileID); ok {
-			return existing.(Client), nil
-		}
-
 		// The generation is read before the configuration, so a change in it
 		// at store time means an Invalidate may have dropped a configuration
 		// this build read.
@@ -115,8 +132,12 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 		if err != nil {
 			return nil, err
 		}
+		if cached, ok := s.cached(profileID); ok && cached.builtFrom(config) {
+			return cached.client, nil
+		}
 
-		client, err := s.factory.NewClient(config)
+		built := &cachedClient{config: *config}
+		built.client, err = s.factory.NewClient(config)
 		if err != nil {
 			return nil, err
 		}
@@ -126,21 +147,35 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 			s.cacheMu.Unlock()
 			// An Invalidate ran while this client was built: it may hold a
 			// stale configuration, so close it and read the profile again.
-			s.closeClient(profileID, client, "bmc: failed to close stale client")
+			s.closeClient(profileID, built.client, "bmc: failed to close stale client")
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		// Use LoadOrStore to handle concurrent creation for the same profile.
-		actual, loaded := s.clients.LoadOrStore(profileID, client)
-		s.cacheMu.Unlock()
-		if loaded {
+		previous, ok := s.cached(profileID)
+		if ok && previous.builtFrom(config) {
+			s.cacheMu.Unlock()
 			// Another goroutine created the client first; close ours.
-			s.closeClient(profileID, client, "bmc: failed to close duplicate client")
+			s.closeClient(profileID, built.client, "bmc: failed to close duplicate client")
+			return previous.client, nil
 		}
-		return actual.(Client), nil
+		s.clients.Store(profileID, built)
+		s.cacheMu.Unlock()
+		if ok {
+			s.closeClient(profileID, previous.client, "bmc: failed to close replaced client")
+		}
+		return built.client, nil
 	}
+}
+
+// cached returns the profile's cache entry.
+func (s *Service) cached(profileID uint64) (*cachedClient, bool) {
+	value, ok := s.clients.Load(profileID)
+	if !ok {
+		return nil, false
+	}
+	return value.(*cachedClient), true
 }
 
 // closeClient closes a client that is not (or no longer) cached and logs a
@@ -168,7 +203,7 @@ func (s *Service) Invalidate(profileID uint64) {
 	if !ok {
 		return
 	}
-	s.closeClient(profileID, cached.(Client), "bmc: failed to close invalidated client")
+	s.closeClient(profileID, cached.(*cachedClient).client, "bmc: failed to close invalidated client")
 }
 
 // PowerOn powers on the system identified by the given profile ID.
@@ -283,7 +318,7 @@ func (s *Service) GetSystemInfo(ctx context.Context, profileID uint64) (*SystemI
 func (s *Service) Close() error {
 	var firstErr error
 	s.clients.Range(func(key, value any) bool {
-		client := value.(Client)
+		client := value.(*cachedClient).client
 		if err := client.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}

@@ -205,7 +205,7 @@ func TestRedfishPaths_ServiceKeepsTheFirstCachedClient(t *testing.T) {
 	var svc *Service
 	factory := &MockClientFactory{ClientFn: func(*Config) (Client, error) {
 		// A concurrent caller caches its client while this one is built.
-		svc.clients.Store(uint64(profileID), winner)
+		svc.clients.Store(uint64(profileID), &cachedClient{client: winner, config: Config{Address: "198.51.100.7"}})
 		return loser, nil
 	}}
 	svc, err := NewService(ServiceParams{

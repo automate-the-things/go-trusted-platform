@@ -38,10 +38,10 @@ func (s *BMCGRPCService) SetEnroller(enroller BMCEnroller, profileSvc device.Dev
 	s.profileSvc = profileSvc
 }
 
-// setCredentialStore wires the store whose account, kept under
+// SetCredentialStore wires the store whose account, kept under
 // bmc.CredentialName of a profile's BMC address and port, enrollment and
 // restore use over the profile's own. nil keeps the profile's account.
-func (s *BMCGRPCService) setCredentialStore(credStore bmc.CredentialStore) {
+func (s *BMCGRPCService) SetCredentialStore(credStore bmc.CredentialStore) {
 	s.credStore = credStore
 }
 
