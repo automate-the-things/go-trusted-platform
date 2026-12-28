@@ -122,6 +122,10 @@ func NewServer(node Node, policy Policy) *Server {
 			peercred.UnixCredentialsUnaryInterceptorRequired(),
 			policy.unaryInterceptor(),
 		),
+		grpc.ChainStreamInterceptor(
+			peercred.UnixCredentialsStreamInterceptorRequired(),
+			policy.streamInterceptor(),
+		),
 	)
 	ipcv1.RegisterProcessControlServiceServer(s.grpc, s)
 	ipcv1.RegisterDatapathServiceServer(s.grpc, s)

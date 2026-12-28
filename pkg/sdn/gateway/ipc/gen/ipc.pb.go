@@ -224,6 +224,8 @@ const (
 	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED ServiceRefusalClass = 21
 	// bgp.ErrInvalidPrefix.
 	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX ServiceRefusalClass = 22
+	// gateway.ErrBGPPrefixReserved: prefix and anycast_prefix.
+	ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED ServiceRefusalClass = 23
 )
 
 // Enum value maps for ServiceRefusalClass.
@@ -252,6 +254,7 @@ var (
 		20: "SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED",
 		21: "SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED",
 		22: "SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX",
+		23: "SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED",
 	}
 	ServiceRefusalClass_value = map[string]int32{
 		"SERVICE_REFUSAL_CLASS_UNSPECIFIED":              0,
@@ -277,6 +280,7 @@ var (
 		"SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED":       20,
 		"SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED":      21,
 		"SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX":       22,
+		"SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED":      23,
 	}
 )
 
@@ -434,7 +438,9 @@ func (*BGPPeersRequest) Descriptor() ([]byte, []int) {
 
 type BGPPeersResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// peers_json is a list of bgp.PeerInfo.
+	// peers_json is the next part of the JSON list of bgp.PeerInfo; the parts
+	// of the stream joined in order are the document. A refusal is the
+	// stream's only message.
 	PeersJson     []byte          `protobuf:"bytes,1,opt,name=peers_json,json=peersJson,proto3" json:"peers_json,omitempty"`
 	Refusal       *ServiceRefusal `protobuf:"bytes,2,opt,name=refusal,proto3" json:"refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -523,7 +529,9 @@ func (*BGPPrefixesRequest) Descriptor() ([]byte, []int) {
 
 type BGPPrefixesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// paths_json is a list of bgp.Path.
+	// paths_json is the next part of the JSON list of bgp.Path; the parts of
+	// the stream joined in order are the document. A refusal is the stream's
+	// only message.
 	PathsJson     []byte          `protobuf:"bytes,1,opt,name=paths_json,json=pathsJson,proto3" json:"paths_json,omitempty"`
 	Refusal       *ServiceRefusal `protobuf:"bytes,2,opt,name=refusal,proto3" json:"refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2847,6 +2855,10 @@ type ServiceRefusal struct {
 	// not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
 	// have the service at all, as opposed to a service that is not running.
 	NotConfigured bool `protobuf:"varint,9,opt,name=not_configured,json=notConfigured,proto3" json:"not_configured,omitempty"`
+	// prefix is the refused prefix and anycast_prefix the gateway's anycast
+	// prefix it conflicts with, for BGP_PREFIX_RESERVED.
+	Prefix        string `protobuf:"bytes,10,opt,name=prefix,proto3" json:"prefix,omitempty"`
+	AnycastPrefix string `protobuf:"bytes,11,opt,name=anycast_prefix,json=anycastPrefix,proto3" json:"anycast_prefix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2942,6 +2954,20 @@ func (x *ServiceRefusal) GetNotConfigured() bool {
 		return x.NotConfigured
 	}
 	return false
+}
+
+func (x *ServiceRefusal) GetPrefix() string {
+	if x != nil {
+		return x.Prefix
+	}
+	return ""
+}
+
+func (x *ServiceRefusal) GetAnycastPrefix() string {
+	if x != nil {
+		return x.AnycastPrefix
+	}
+	return ""
 }
 
 var File_ipc_proto protoreflect.FileDescriptor
@@ -3094,7 +3120,7 @@ const file_ipc_proto_rawDesc = "" +
 	"\x15PerfConntrackResponse\x12\x1f\n" +
 	"\vresult_json\x18\x01 \x01(\fR\n" +
 	"resultJson\x129\n" +
-	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\x99\x02\n" +
+	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\xd8\x02\n" +
 	"\x0eServiceRefusal\x12:\n" +
 	"\x05class\x18\x01 \x01(\x0e2$.gatewayd.ipc.v1.ServiceRefusalClassR\x05class\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +
@@ -3104,7 +3130,10 @@ const file_ipc_proto_rawDesc = "" +
 	"\x05cause\x18\x06 \x01(\tR\x05cause\x12\x14\n" +
 	"\x05count\x18\a \x01(\x05R\x05count\x12\x10\n" +
 	"\x03max\x18\b \x01(\x05R\x03max\x12%\n" +
-	"\x0enot_configured\x18\t \x01(\bR\rnotConfigured*\xd4\x01\n" +
+	"\x0enot_configured\x18\t \x01(\bR\rnotConfigured\x12\x16\n" +
+	"\x06prefix\x18\n" +
+	" \x01(\tR\x06prefix\x12%\n" +
+	"\x0eanycast_prefix\x18\v \x01(\tR\ranycastPrefix*\xd4\x01\n" +
 	"\fProcessState\x12\x1d\n" +
 	"\x19PROCESS_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPROCESS_STATE_INITIALIZING\x10\x01\x12\x19\n" +
@@ -3120,7 +3149,7 @@ const file_ipc_proto_rawDesc = "" +
 	"$VPN_PEER_REFUSAL_CLASS_PEER_CONFLICT\x10\x03\x12&\n" +
 	"\"VPN_PEER_REFUSAL_CLASS_NOT_STARTED\x10\x04\x12*\n" +
 	"&VPN_PEER_REFUSAL_CLASS_LEASE_NOT_FOUND\x10\x05\x12&\n" +
-	"\"VPN_PEER_REFUSAL_CLASS_UNAVAILABLE\x10\x06*\xce\b\n" +
+	"\"VPN_PEER_REFUSAL_CLASS_UNAVAILABLE\x10\x06*\xfd\b\n" +
 	"\x13ServiceRefusalClass\x12%\n" +
 	"!SERVICE_REFUSAL_CLASS_UNSPECIFIED\x10\x00\x12,\n" +
 	"(SERVICE_REFUSAL_CLASS_SERVICE_NOT_ACTIVE\x10\x01\x12(\n" +
@@ -3145,7 +3174,8 @@ const file_ipc_proto_rawDesc = "" +
 	"-SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE\x10\x13\x12,\n" +
 	"(SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED\x10\x14\x12-\n" +
 	")SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED\x10\x15\x12,\n" +
-	"(SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX\x10\x162\x84\x02\n" +
+	"(SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX\x10\x16\x12-\n" +
+	")SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED\x10\x172\x84\x02\n" +
 	"\x15ProcessControlService\x12I\n" +
 	"\x06Status\x12\x1e.gatewayd.ipc.v1.StatusRequest\x1a\x1f.gatewayd.ipc.v1.StatusResponse\x12O\n" +
 	"\bSnapshot\x12 .gatewayd.ipc.v1.SnapshotRequest\x1a!.gatewayd.ipc.v1.SnapshotResponse\x12O\n" +
@@ -3156,7 +3186,7 @@ const file_ipc_proto_rawDesc = "" +
 	"\x0eInstallVPNPeer\x12&.gatewayd.ipc.v1.InstallVPNPeerRequest\x1a'.gatewayd.ipc.v1.InstallVPNPeerResponse\x12^\n" +
 	"\rRemoveVPNPeer\x12%.gatewayd.ipc.v1.RemoveVPNPeerRequest\x1a&.gatewayd.ipc.v1.RemoveVPNPeerResponse\x12j\n" +
 	"\x11ReconcileVPNPeers\x12).gatewayd.ipc.v1.ReconcileVPNPeersRequest\x1a*.gatewayd.ipc.v1.ReconcileVPNPeersResponse\x12[\n" +
-	"\fRenewVPNPeer\x12$.gatewayd.ipc.v1.RenewVPNPeerRequest\x1a%.gatewayd.ipc.v1.RenewVPNPeerResponse2\xa5\n" +
+	"\fRenewVPNPeer\x12$.gatewayd.ipc.v1.RenewVPNPeerRequest\x1a%.gatewayd.ipc.v1.RenewVPNPeerResponse2\xa9\n" +
 	"\n" +
 	"\x16GatewayServicesService\x12O\n" +
 	"\bLBStatus\x12 .gatewayd.ipc.v1.LBStatusRequest\x1a!.gatewayd.ipc.v1.LBStatusResponse\x12O\n" +
@@ -3169,9 +3199,9 @@ const file_ipc_proto_rawDesc = "" +
 	"\tPerfFlows\x12!.gatewayd.ipc.v1.PerfFlowsRequest\x1a\".gatewayd.ipc.v1.PerfFlowsResponse\x12[\n" +
 	"\fPerfDatapath\x12$.gatewayd.ipc.v1.PerfDatapathRequest\x1a%.gatewayd.ipc.v1.PerfDatapathResponse\x12^\n" +
 	"\rPerfConntrack\x12%.gatewayd.ipc.v1.PerfConntrackRequest\x1a&.gatewayd.ipc.v1.PerfConntrackResponse\x12R\n" +
-	"\tBGPStatus\x12!.gatewayd.ipc.v1.BGPStatusRequest\x1a\".gatewayd.ipc.v1.BGPStatusResponse\x12O\n" +
-	"\bBGPPeers\x12 .gatewayd.ipc.v1.BGPPeersRequest\x1a!.gatewayd.ipc.v1.BGPPeersResponse\x12X\n" +
-	"\vBGPPrefixes\x12#.gatewayd.ipc.v1.BGPPrefixesRequest\x1a$.gatewayd.ipc.v1.BGPPrefixesResponse\x12X\n" +
+	"\tBGPStatus\x12!.gatewayd.ipc.v1.BGPStatusRequest\x1a\".gatewayd.ipc.v1.BGPStatusResponse\x12Q\n" +
+	"\bBGPPeers\x12 .gatewayd.ipc.v1.BGPPeersRequest\x1a!.gatewayd.ipc.v1.BGPPeersResponse0\x01\x12Z\n" +
+	"\vBGPPrefixes\x12#.gatewayd.ipc.v1.BGPPrefixesRequest\x1a$.gatewayd.ipc.v1.BGPPrefixesResponse0\x01\x12X\n" +
 	"\vBGPAnnounce\x12#.gatewayd.ipc.v1.BGPAnnounceRequest\x1a$.gatewayd.ipc.v1.BGPAnnounceResponse\x12X\n" +
 	"\vBGPWithdraw\x12#.gatewayd.ipc.v1.BGPWithdrawRequest\x1a$.gatewayd.ipc.v1.BGPWithdrawResponseBIZGgithub.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen;ipcv1b\x06proto3"
 

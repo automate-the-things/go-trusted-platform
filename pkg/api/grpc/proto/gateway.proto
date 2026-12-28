@@ -172,6 +172,9 @@ message SnapshotBGP {
   repeated string announced_prefixes = 5;
   uint32 received_prefixes = 6;
   repeated SnapshotBGPPeer peers = 7;
+  // error says why the speaker's sessions could not be read, or why the
+  // speaker is not running. Empty with no peers means there are none.
+  string error = 8;
 }
 
 message SnapshotBGPPeer {

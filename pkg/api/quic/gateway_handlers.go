@@ -300,6 +300,7 @@ type SnapshotBGPInfo struct {
 	EstablishedPeers int                   `codec:"established_peers"`
 	ReceivedPrefixes int                   `codec:"received_prefixes"`
 	Peers            []SnapshotBGPPeerInfo `codec:"peers,omitempty"`
+	Error            string                `codec:"error,omitempty"`
 }
 
 // SnapshotBGPPeerInfo is one session in the snapshot's BGP section.

@@ -646,15 +646,16 @@ type GatewayServicesServiceClient interface {
 	PerfDatapath(ctx context.Context, in *PerfDatapathRequest, opts ...grpc.CallOption) (*PerfDatapathResponse, error)
 	// PerfConntrack reads the conntrack entry counts.
 	PerfConntrack(ctx context.Context, in *PerfConntrackRequest, opts ...grpc.CallOption) (*PerfConntrackResponse, error)
-	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. Every child
-	// holds the gateway's configuration, so any of them answers whether BGP is
-	// configured; only the routing child runs the speaker.
+	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+	// child runs the speaker; the supervisor answers it on its own socket with
+	// the refusal that says whether the gateway has BGP configured.
 	BGPStatus(ctx context.Context, in *BGPStatusRequest, opts ...grpc.CallOption) (*BGPStatusResponse, error)
-	// BGPPeers returns the speaker's peers, a list of bgp.PeerInfo.
-	BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (*BGPPeersResponse, error)
-	// BGPPrefixes returns the prefixes the speaker originates, a list of
-	// bgp.Path.
-	BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (*BGPPrefixesResponse, error)
+	// BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+	// parts that each fit a message.
+	BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPeersResponse], error)
+	// BGPPrefixes streams the prefixes the speaker originates, one list of
+	// bgp.Path cut into parts that each fit a message.
+	BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPrefixesResponse], error)
 	// BGPAnnounce originates a prefix from the speaker.
 	BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error)
 	// BGPWithdraw withdraws a prefix the speaker originates.
@@ -779,25 +780,43 @@ func (c *gatewayServicesServiceClient) BGPStatus(ctx context.Context, in *BGPSta
 	return out, nil
 }
 
-func (c *gatewayServicesServiceClient) BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (*BGPPeersResponse, error) {
+func (c *gatewayServicesServiceClient) BGPPeers(ctx context.Context, in *BGPPeersRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPeersResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BGPPeersResponse)
-	err := c.cc.Invoke(ctx, GatewayServicesService_BGPPeers_FullMethodName, in, out, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &GatewayServicesService_ServiceDesc.Streams[0], GatewayServicesService_BGPPeers_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	x := &grpc.GenericClientStream[BGPPeersRequest, BGPPeersResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
 }
 
-func (c *gatewayServicesServiceClient) BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (*BGPPrefixesResponse, error) {
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPeersClient = grpc.ServerStreamingClient[BGPPeersResponse]
+
+func (c *gatewayServicesServiceClient) BGPPrefixes(ctx context.Context, in *BGPPrefixesRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[BGPPrefixesResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(BGPPrefixesResponse)
-	err := c.cc.Invoke(ctx, GatewayServicesService_BGPPrefixes_FullMethodName, in, out, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &GatewayServicesService_ServiceDesc.Streams[1], GatewayServicesService_BGPPrefixes_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	x := &grpc.GenericClientStream[BGPPrefixesRequest, BGPPrefixesResponse]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
 }
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPrefixesClient = grpc.ServerStreamingClient[BGPPrefixesResponse]
 
 func (c *gatewayServicesServiceClient) BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -854,15 +873,16 @@ type GatewayServicesServiceServer interface {
 	PerfDatapath(context.Context, *PerfDatapathRequest) (*PerfDatapathResponse, error)
 	// PerfConntrack reads the conntrack entry counts.
 	PerfConntrack(context.Context, *PerfConntrackRequest) (*PerfConntrackResponse, error)
-	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. Every child
-	// holds the gateway's configuration, so any of them answers whether BGP is
-	// configured; only the routing child runs the speaker.
+	// BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+	// child runs the speaker; the supervisor answers it on its own socket with
+	// the refusal that says whether the gateway has BGP configured.
 	BGPStatus(context.Context, *BGPStatusRequest) (*BGPStatusResponse, error)
-	// BGPPeers returns the speaker's peers, a list of bgp.PeerInfo.
-	BGPPeers(context.Context, *BGPPeersRequest) (*BGPPeersResponse, error)
-	// BGPPrefixes returns the prefixes the speaker originates, a list of
-	// bgp.Path.
-	BGPPrefixes(context.Context, *BGPPrefixesRequest) (*BGPPrefixesResponse, error)
+	// BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+	// parts that each fit a message.
+	BGPPeers(*BGPPeersRequest, grpc.ServerStreamingServer[BGPPeersResponse]) error
+	// BGPPrefixes streams the prefixes the speaker originates, one list of
+	// bgp.Path cut into parts that each fit a message.
+	BGPPrefixes(*BGPPrefixesRequest, grpc.ServerStreamingServer[BGPPrefixesResponse]) error
 	// BGPAnnounce originates a prefix from the speaker.
 	BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error)
 	// BGPWithdraw withdraws a prefix the speaker originates.
@@ -910,11 +930,11 @@ func (UnimplementedGatewayServicesServiceServer) PerfConntrack(context.Context, 
 func (UnimplementedGatewayServicesServiceServer) BGPStatus(context.Context, *BGPStatusRequest) (*BGPStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BGPStatus not implemented")
 }
-func (UnimplementedGatewayServicesServiceServer) BGPPeers(context.Context, *BGPPeersRequest) (*BGPPeersResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BGPPeers not implemented")
+func (UnimplementedGatewayServicesServiceServer) BGPPeers(*BGPPeersRequest, grpc.ServerStreamingServer[BGPPeersResponse]) error {
+	return status.Error(codes.Unimplemented, "method BGPPeers not implemented")
 }
-func (UnimplementedGatewayServicesServiceServer) BGPPrefixes(context.Context, *BGPPrefixesRequest) (*BGPPrefixesResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method BGPPrefixes not implemented")
+func (UnimplementedGatewayServicesServiceServer) BGPPrefixes(*BGPPrefixesRequest, grpc.ServerStreamingServer[BGPPrefixesResponse]) error {
+	return status.Error(codes.Unimplemented, "method BGPPrefixes not implemented")
 }
 func (UnimplementedGatewayServicesServiceServer) BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BGPAnnounce not implemented")
@@ -1142,41 +1162,27 @@ func _GatewayServicesService_BGPStatus_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
-func _GatewayServicesService_BGPPeers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BGPPeersRequest)
-	if err := dec(in); err != nil {
-		return nil, err
+func _GatewayServicesService_BGPPeers_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(BGPPeersRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
 	}
-	if interceptor == nil {
-		return srv.(GatewayServicesServiceServer).BGPPeers(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: GatewayServicesService_BGPPeers_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(GatewayServicesServiceServer).BGPPeers(ctx, req.(*BGPPeersRequest))
-	}
-	return interceptor(ctx, in, info, handler)
+	return srv.(GatewayServicesServiceServer).BGPPeers(m, &grpc.GenericServerStream[BGPPeersRequest, BGPPeersResponse]{ServerStream: stream})
 }
 
-func _GatewayServicesService_BGPPrefixes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(BGPPrefixesRequest)
-	if err := dec(in); err != nil {
-		return nil, err
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPeersServer = grpc.ServerStreamingServer[BGPPeersResponse]
+
+func _GatewayServicesService_BGPPrefixes_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(BGPPrefixesRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
 	}
-	if interceptor == nil {
-		return srv.(GatewayServicesServiceServer).BGPPrefixes(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: GatewayServicesService_BGPPrefixes_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(GatewayServicesServiceServer).BGPPrefixes(ctx, req.(*BGPPrefixesRequest))
-	}
-	return interceptor(ctx, in, info, handler)
+	return srv.(GatewayServicesServiceServer).BGPPrefixes(m, &grpc.GenericServerStream[BGPPrefixesRequest, BGPPrefixesResponse]{ServerStream: stream})
 }
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type GatewayServicesService_BGPPrefixesServer = grpc.ServerStreamingServer[BGPPrefixesResponse]
 
 func _GatewayServicesService_BGPAnnounce_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BGPAnnounceRequest)
@@ -1266,14 +1272,6 @@ var GatewayServicesService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _GatewayServicesService_BGPStatus_Handler,
 		},
 		{
-			MethodName: "BGPPeers",
-			Handler:    _GatewayServicesService_BGPPeers_Handler,
-		},
-		{
-			MethodName: "BGPPrefixes",
-			Handler:    _GatewayServicesService_BGPPrefixes_Handler,
-		},
-		{
 			MethodName: "BGPAnnounce",
 			Handler:    _GatewayServicesService_BGPAnnounce_Handler,
 		},
@@ -1282,6 +1280,17 @@ var GatewayServicesService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _GatewayServicesService_BGPWithdraw_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "BGPPeers",
+			Handler:       _GatewayServicesService_BGPPeers_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "BGPPrefixes",
+			Handler:       _GatewayServicesService_BGPPrefixes_Handler,
+			ServerStreams: true,
+		},
+	},
 	Metadata: "ipc.proto",
 }

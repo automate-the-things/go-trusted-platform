@@ -1014,8 +1014,11 @@ type SnapshotBGP struct {
 	AnnouncedPrefixes []string               `protobuf:"bytes,5,rep,name=announced_prefixes,json=announcedPrefixes,proto3" json:"announced_prefixes,omitempty"`
 	ReceivedPrefixes  uint32                 `protobuf:"varint,6,opt,name=received_prefixes,json=receivedPrefixes,proto3" json:"received_prefixes,omitempty"`
 	Peers             []*SnapshotBGPPeer     `protobuf:"bytes,7,rep,name=peers,proto3" json:"peers,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// error says why the speaker's sessions could not be read, or why the
+	// speaker is not running. Empty with no peers means there are none.
+	Error         string `protobuf:"bytes,8,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SnapshotBGP) Reset() {
@@ -1095,6 +1098,13 @@ func (x *SnapshotBGP) GetPeers() []*SnapshotBGPPeer {
 		return x.Peers
 	}
 	return nil
+}
+
+func (x *SnapshotBGP) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
 }
 
 type SnapshotBGPPeer struct {
@@ -5872,7 +5882,7 @@ const file_gateway_proto_rawDesc = "" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x1a=\n" +
 	"\x0fComponentsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa3\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb9\x02\n" +
 	"\vSnapshotBGP\x12\x1b\n" +
 	"\tlocal_asn\x18\x01 \x01(\rR\blocalAsn\x12\x1b\n" +
 	"\trouter_id\x18\x02 \x01(\tR\brouterId\x12\x1d\n" +
@@ -5881,7 +5891,8 @@ const file_gateway_proto_rawDesc = "" +
 	"\x11established_peers\x18\x04 \x01(\rR\x10establishedPeers\x12-\n" +
 	"\x12announced_prefixes\x18\x05 \x03(\tR\x11announcedPrefixes\x12+\n" +
 	"\x11received_prefixes\x18\x06 \x01(\rR\x10receivedPrefixes\x122\n" +
-	"\x05peers\x18\a \x03(\v2\x1c.platform.v1.SnapshotBGPPeerR\x05peers\"\xee\x04\n" +
+	"\x05peers\x18\a \x03(\v2\x1c.platform.v1.SnapshotBGPPeerR\x05peers\x12\x14\n" +
+	"\x05error\x18\b \x01(\tR\x05error\"\xee\x04\n" +
 	"\x0fSnapshotBGPPeer\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x10\n" +
 	"\x03asn\x18\x02 \x01(\rR\x03asn\x12 \n" +

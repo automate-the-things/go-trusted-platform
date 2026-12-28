@@ -15,10 +15,16 @@ package ipc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -198,19 +204,19 @@ func closedClient(t *testing.T) *Client {
 }
 
 func TestRoutingClient_AsksTheRoutingChildOnly(t *testing.T) {
-	routing, datapath := &fakeBGP{}, &fakeBGP{}
-	backend := NewRoutingClient(serveBGP(t, routing, selfPolicy()), serveBGP(t, datapath, selfPolicy()))
+	routing, supervisor := &fakeBGP{}, &fakeBGP{}
+	backend := NewRoutingClient(serveBGP(t, routing, selfPolicy()), serveBGP(t, supervisor, selfPolicy()))
 	for name, err := range everyBGPCall(testContext(t), backend) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if routing.calls != 5 || datapath.calls != 0 {
-		t.Errorf("routing called %d times, datapath %d", routing.calls, datapath.calls)
+	if routing.calls != 5 || supervisor.calls != 0 {
+		t.Errorf("routing called %d times, supervisor %d", routing.calls, supervisor.calls)
 	}
 }
 
-func TestRoutingClient_ToldNotConfiguredByTheDatapathChild(t *testing.T) {
+func TestRoutingClient_ToldNotConfiguredByTheSupervisor(t *testing.T) {
 	backend := NewRoutingClient(closedClient(t), serveBGP(t, &fakeBGP{err: &gateway.ErrBGPNotConfigured{}}, selfPolicy()))
 	for name, err := range everyBGPCall(testContext(t), backend) {
 		var notConfigured *gateway.ErrBGPNotConfigured
@@ -222,12 +228,159 @@ func TestRoutingClient_ToldNotConfiguredByTheDatapathChild(t *testing.T) {
 
 func TestRoutingClient_AnUnreachableRoutingChildStaysUnreachable(t *testing.T) {
 	configured := serveBGP(t, &fakeBGP{err: &gateway.ErrServiceNotActive{Service: gateway.ServiceTransit}}, selfPolicy())
-	for _, datapath := range []*Client{configured, closedClient(t)} {
-		for name, err := range everyBGPCall(testContext(t), NewRoutingClient(closedClient(t), datapath)) {
+	for _, supervisor := range []*Client{configured, closedClient(t)} {
+		for name, err := range everyBGPCall(testContext(t), NewRoutingClient(closedClient(t), supervisor)) {
 			var unreachable *ErrServiceUnreachable
 			if !errors.As(err, &unreachable) || unreachable.Service != gateway.ServiceTransit {
 				t.Errorf("%s: %v, want the routing child unreachable", name, err)
 			}
 		}
+	}
+}
+
+// stalledBGP accepts every call and answers none until its caller gives up.
+type stalledBGP struct{}
+
+func (stalledBGP) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
+	<-ctx.Done()
+	return bgp.SpeakerStatus{}, ctx.Err()
+}
+
+func (stalledBGP) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (stalledBGP) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (stalledBGP) BGPAnnounce(ctx context.Context, _ netip.Prefix, _ netip.Addr) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (stalledBGP) BGPWithdraw(ctx context.Context, _ netip.Prefix) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRoutingClient_AStalledChildIsUnreachable(t *testing.T) {
+	stalled := serveBGP(t, stalledBGP{}, selfPolicy())
+	configured := serveBGP(t, &fakeBGP{err: &gateway.ErrServiceNotActive{Service: gateway.ServiceTransit}}, selfPolicy())
+	for name, supervisor := range map[string]*Client{"routing child": configured, "routing child and supervisor": stalled} {
+		t.Run(name, func(t *testing.T) {
+			backend := NewRoutingClient(stalled, supervisor)
+			if backend.callTimeout <= 0 || backend.configTimeout <= 0 {
+				t.Fatalf("no default deadline: %v, %v", backend.callTimeout, backend.configTimeout)
+			}
+			backend.callTimeout, backend.configTimeout = 50*time.Millisecond, 50*time.Millisecond
+			// The caller sets no deadline: only the client's own can end the call.
+			for call, err := range everyBGPCall(context.Background(), backend) {
+				var unreachable *ErrServiceUnreachable
+				if !errors.As(err, &unreachable) || unreachable.Service != gateway.ServiceTransit {
+					t.Errorf("%s: %v, want the routing child unreachable", call, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRoutingClient_AnEarlierCallerDeadlineEndsTheCall(t *testing.T) {
+	stalled := serveBGP(t, stalledBGP{}, selfPolicy())
+	backend := NewRoutingClient(stalled, stalled)
+	backend.callTimeout, backend.configTimeout = time.Hour, time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	for call, err := range everyBGPCall(ctx, backend) {
+		if err == nil {
+			t.Errorf("%s: a stalled child answered", call)
+		}
+	}
+}
+
+// longBGP answers with lists that no single gRPC message can hold.
+type longBGP struct {
+	fakeBGP
+	peers []bgp.PeerInfo
+	paths []bgp.Path
+}
+
+func (l *longBGP) BGPPeers(context.Context) ([]bgp.PeerInfo, error) { return l.peers, nil }
+func (l *longBGP) BGPPrefixes(context.Context) ([]bgp.Path, error)  { return l.paths, nil }
+
+func TestBGP_ListsLongerThanAMessageArriveWhole(t *testing.T) {
+	const receiveLimit = 4 << 20
+	long := &longBGP{}
+	for i := range 60000 {
+		addr := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
+		long.peers = append(long.peers, bgp.PeerInfo{Address: addr, ASN: uint32(i), State: bgp.PeerStateEstablished})
+		long.paths = append(long.paths, bgp.Path{Family: bgp.AFamilyIPv4Unicast, Prefix: netip.PrefixFrom(addr, 32), NextHop: testNextHop})
+	}
+	for name, list := range map[string]any{"peers": long.peers, "prefixes": long.paths} {
+		if raw, err := json.Marshal(list); err != nil || len(raw) <= receiveLimit {
+			t.Fatalf("%s: %d bytes, %v: the list has to exceed the receive limit", name, len(raw), err)
+		}
+	}
+	client := serveBGP(t, long, selfPolicy())
+	if got, err := client.BGPPeers(testContext(t)); err != nil || !reflect.DeepEqual(got, long.peers) {
+		t.Errorf("BGPPeers = %d peers, %v, want %d", len(got), err, len(long.peers))
+	}
+	if got, err := client.BGPPrefixes(testContext(t)); err != nil || !reflect.DeepEqual(got, long.paths) {
+		t.Errorf("BGPPrefixes = %d paths, %v, want %d", len(got), err, len(long.paths))
+	}
+}
+
+func TestBGP_TheReservedPrefixRefusalCrossesTheSocket(t *testing.T) {
+	want := &gateway.ErrBGPPrefixReserved{Prefix: testPrefix.String(), Anycast: "198.51.100.7/32"}
+	client := serveBGP(t, &fakeBGP{err: want}, selfPolicy())
+	for name, err := range everyBGPCall(testContext(t), client) {
+		var reserved *gateway.ErrBGPPrefixReserved
+		if !errors.As(err, &reserved) || *reserved != *want {
+			t.Errorf("%s: %v, want %v", name, err, want)
+		}
+	}
+}
+
+func TestDialSupervised_ReachesASocketOfTheDirectorysOwner(t *testing.T) {
+	path := serveBGP(t, &fakeBGP{}, selfPolicy()).path
+	client, err := DialSupervised(path)
+	if err != nil {
+		t.Fatalf("DialSupervised: %v", err)
+	}
+	defer client.Close()
+	if got, err := client.BGPStatus(testContext(t)); err != nil || got != testStatus {
+		t.Errorf("BGPStatus = %+v, %v", got, err)
+	}
+
+	link := filepath.Join(t.TempDir(), "routing.sock")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	var untrusted *ErrSocketUntrusted
+	if _, err := dialOwned(testContext(t), link); !errors.As(err, &untrusted) {
+		t.Errorf("a link to the socket: %v, want *ErrSocketUntrusted", err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o777); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	if _, err := dialOwned(testContext(t), path); !errors.As(err, &untrusted) {
+		t.Errorf("a directory anyone may write: %v, want *ErrSocketUntrusted", err)
+	}
+	if _, err := dialOwned(testContext(t), path+".absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an absent socket: %v", err)
+	}
+}
+
+func TestOwnedSocket_RefusesASiblingsSocket(t *testing.T) {
+	const supervisor, parser = 0, 990
+	runtimeDir := unix.Stat_t{Mode: unix.S_IFDIR | unix.S_ISVTX | unix.S_ISGID | 0o770, Uid: supervisor}
+	if err := ownedSocket("routing.sock", runtimeDir, unix.Stat_t{Mode: unix.S_IFSOCK | 0o660, Uid: supervisor}); err != nil {
+		t.Errorf("the supervisor's socket: %v", err)
+	}
+	var untrusted *ErrSocketUntrusted
+	if err := ownedSocket("routing.sock", runtimeDir, unix.Stat_t{Mode: unix.S_IFSOCK | 0o660, Uid: parser}); !errors.As(err, &untrusted) {
+		t.Errorf("a socket of the parsers' account: %v, want *ErrSocketUntrusted", err)
 	}
 }

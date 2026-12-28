@@ -16,7 +16,12 @@ package ipc
 import (
 	"context"
 	"errors"
+	"io"
 	"net/netip"
+	"slices"
+	"time"
+
+	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -33,24 +38,47 @@ func (s *Server) BGPStatus(ctx context.Context, _ *ipcv1.BGPStatusRequest) (*ipc
 	return &ipcv1.BGPStatusResponse{StatusJson: body, Refusal: refusal}, nil
 }
 
-// BGPPeers returns the transit speaker's peers.
-func (s *Server) BGPPeers(ctx context.Context, _ *ipcv1.BGPPeersRequest) (*ipcv1.BGPPeersResponse, error) {
-	speaker := s.loadServices().BGP
-	if speaker == nil {
-		return &ipcv1.BGPPeersResponse{Refusal: notHosted(gateway.ServiceTransit)}, nil
+// listPartBytes is the most JSON one message of a list stream carries. It is
+// well under the 4 MiB a gRPC client receives in one message by default.
+const listPartBytes = 1 << 20
+
+// sendList sends a list document in parts, or its refusal alone.
+func sendList(body []byte, refusal *ipcv1.ServiceRefusal, send func(part []byte, refusal *ipcv1.ServiceRefusal) error) error {
+	if refusal != nil {
+		return send(nil, refusal)
 	}
-	body, refusal := encodeResult(speaker.BGPPeers(ctx))
-	return &ipcv1.BGPPeersResponse{PeersJson: body, Refusal: refusal}, nil
+	for part := range slices.Chunk(body, listPartBytes) {
+		if err := send(part, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// BGPPrefixes returns the prefixes the transit speaker originates.
-func (s *Server) BGPPrefixes(ctx context.Context, _ *ipcv1.BGPPrefixesRequest) (*ipcv1.BGPPrefixesResponse, error) {
+// BGPPeers streams the transit speaker's peers.
+func (s *Server) BGPPeers(_ *ipcv1.BGPPeersRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPeersResponse]) error {
+	send := func(part []byte, refusal *ipcv1.ServiceRefusal) error {
+		return stream.Send(&ipcv1.BGPPeersResponse{PeersJson: part, Refusal: refusal})
+	}
 	speaker := s.loadServices().BGP
 	if speaker == nil {
-		return &ipcv1.BGPPrefixesResponse{Refusal: notHosted(gateway.ServiceTransit)}, nil
+		return send(nil, notHosted(gateway.ServiceTransit))
 	}
-	body, refusal := encodeResult(speaker.BGPPrefixes(ctx))
-	return &ipcv1.BGPPrefixesResponse{PathsJson: body, Refusal: refusal}, nil
+	body, refusal := encodeResult(speaker.BGPPeers(stream.Context()))
+	return sendList(body, refusal, send)
+}
+
+// BGPPrefixes streams the prefixes the transit speaker originates.
+func (s *Server) BGPPrefixes(_ *ipcv1.BGPPrefixesRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPrefixesResponse]) error {
+	send := func(part []byte, refusal *ipcv1.ServiceRefusal) error {
+		return stream.Send(&ipcv1.BGPPrefixesResponse{PathsJson: part, Refusal: refusal})
+	}
+	speaker := s.loadServices().BGP
+	if speaker == nil {
+		return send(nil, notHosted(gateway.ServiceTransit))
+	}
+	body, refusal := encodeResult(speaker.BGPPrefixes(stream.Context()))
+	return sendList(body, refusal, send)
 }
 
 // BGPAnnounce originates a prefix from the transit speaker.
@@ -94,22 +122,58 @@ func (c *Client) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
 	return decodeResult[bgp.SpeakerStatus](resp.GetStatusJson(), resp.GetRefusal(), "BGP status")
 }
 
+// receiveList joins the parts of a list stream up to its end, or returns the
+// refusal it carries.
+func receiveList[M any](stream grpc.ServerStreamingClient[M], part func(*M) ([]byte, *ipcv1.ServiceRefusal)) ([]byte, *ipcv1.ServiceRefusal, error) {
+	var body []byte
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return body, nil, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		next, refusal := part(msg)
+		if refusal != nil {
+			return nil, refusal, nil
+		}
+		body = append(body, next...)
+	}
+}
+
 // BGPPeers returns the transit speaker's peers.
 func (c *Client) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
-	resp, err := c.services.BGPPeers(ctx, &ipcv1.BGPPeersRequest{})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := c.services.BGPPeers(ctx, &ipcv1.BGPPeersRequest{})
 	if err != nil {
 		return nil, c.unreachable(gateway.ServiceTransit, err)
 	}
-	return decodeResult[[]bgp.PeerInfo](resp.GetPeersJson(), resp.GetRefusal(), "BGP peers")
+	body, refusal, err := receiveList(stream, func(m *ipcv1.BGPPeersResponse) ([]byte, *ipcv1.ServiceRefusal) {
+		return m.GetPeersJson(), m.GetRefusal()
+	})
+	if err != nil {
+		return nil, c.unreachable(gateway.ServiceTransit, err)
+	}
+	return decodeResult[[]bgp.PeerInfo](body, refusal, "BGP peers")
 }
 
 // BGPPrefixes returns the prefixes the transit speaker originates.
 func (c *Client) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
-	resp, err := c.services.BGPPrefixes(ctx, &ipcv1.BGPPrefixesRequest{})
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := c.services.BGPPrefixes(ctx, &ipcv1.BGPPrefixesRequest{})
 	if err != nil {
 		return nil, c.unreachable(gateway.ServiceTransit, err)
 	}
-	return decodeResult[[]bgp.Path](resp.GetPathsJson(), resp.GetRefusal(), "BGP prefixes")
+	body, refusal, err := receiveList(stream, func(m *ipcv1.BGPPrefixesResponse) ([]byte, *ipcv1.ServiceRefusal) {
+		return m.GetPathsJson(), m.GetRefusal()
+	})
+	if err != nil {
+		return nil, c.unreachable(gateway.ServiceTransit, err)
+	}
+	return decodeResult[[]bgp.Path](body, refusal, "BGP prefixes")
 }
 
 // BGPAnnounce originates prefix from the transit speaker; an invalid next hop
@@ -135,59 +199,93 @@ func (c *Client) BGPWithdraw(ctx context.Context, prefix netip.Prefix) error {
 	return errorForRefusal(resp.GetRefusal())
 }
 
+// The longest platformd waits for gatewayd on one BGP call. A caller's
+// earlier deadline ends the wait sooner.
+const (
+	routingCallTimeout   = 10 * time.Second
+	configurationTimeout = 2 * time.Second
+)
+
 // RoutingClient is platformd's BGP backend: every call goes to the routing
 // child. A gateway without a bgp: section launches no routing child, so its
-// socket does not answer; the datapath child holds the same configuration
-// and is asked then, which tells "not configured" from "unreachable".
+// socket does not answer; the supervisor, which runs whatever sections are
+// enabled, is asked then, which tells "not configured" from "unreachable".
 type RoutingClient struct {
-	routing  BGP
-	datapath BGP
+	routing       BGP
+	configuration BGP
+	callTimeout   time.Duration
+	configTimeout time.Duration
 }
 
-// NewRoutingClient returns the BGP backend over the two children's clients.
-func NewRoutingClient(routing, datapath *Client) *RoutingClient {
-	return &RoutingClient{routing: routing, datapath: datapath}
+// NewRoutingClient returns the BGP backend over the clients of the routing
+// child and the supervisor.
+func NewRoutingClient(routing, supervisor *Client) *RoutingClient {
+	return &RoutingClient{
+		routing:       routing,
+		configuration: supervisor,
+		callTimeout:   routingCallTimeout,
+		configTimeout: configurationTimeout,
+	}
 }
 
-// explain replaces the error of an unreachable routing child with
-// *gateway.ErrBGPNotConfigured when the datapath child says so.
-func (r *RoutingClient) explain(ctx context.Context, err error) error {
+// ask runs one call on the routing child within the call timeout. The error
+// of a child that is unreachable, or does not answer in time, is replaced
+// with *gateway.ErrBGPNotConfigured when the supervisor says so.
+func (r *RoutingClient) ask(ctx context.Context, call func(ctx context.Context) error) error {
+	callCtx, cancel := context.WithTimeout(ctx, r.callTimeout)
+	defer cancel()
+	err := call(callCtx)
 	var unreachable *ErrServiceUnreachable
 	if !errors.As(err, &unreachable) {
 		return err
 	}
-	_, datapathErr := r.datapath.BGPStatus(ctx)
+	configCtx, cancelConfig := context.WithTimeout(ctx, r.configTimeout)
+	defer cancelConfig()
+	_, configErr := r.configuration.BGPStatus(configCtx)
 	var notConfigured *gateway.ErrBGPNotConfigured
-	if errors.As(datapathErr, &notConfigured) {
+	if errors.As(configErr, &notConfigured) {
 		return notConfigured
 	}
 	return err
 }
 
 // BGPStatus implements BGP.
-func (r *RoutingClient) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
-	out, err := r.routing.BGPStatus(ctx)
-	return out, r.explain(ctx, err)
+func (r *RoutingClient) BGPStatus(ctx context.Context) (out bgp.SpeakerStatus, err error) {
+	err = r.ask(ctx, func(ctx context.Context) (err error) {
+		out, err = r.routing.BGPStatus(ctx)
+		return err
+	})
+	return out, err
 }
 
 // BGPPeers implements BGP.
-func (r *RoutingClient) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
-	out, err := r.routing.BGPPeers(ctx)
-	return out, r.explain(ctx, err)
+func (r *RoutingClient) BGPPeers(ctx context.Context) (out []bgp.PeerInfo, err error) {
+	err = r.ask(ctx, func(ctx context.Context) (err error) {
+		out, err = r.routing.BGPPeers(ctx)
+		return err
+	})
+	return out, err
 }
 
 // BGPPrefixes implements BGP.
-func (r *RoutingClient) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
-	out, err := r.routing.BGPPrefixes(ctx)
-	return out, r.explain(ctx, err)
+func (r *RoutingClient) BGPPrefixes(ctx context.Context) (out []bgp.Path, err error) {
+	err = r.ask(ctx, func(ctx context.Context) (err error) {
+		out, err = r.routing.BGPPrefixes(ctx)
+		return err
+	})
+	return out, err
 }
 
 // BGPAnnounce implements BGP.
 func (r *RoutingClient) BGPAnnounce(ctx context.Context, prefix netip.Prefix, nextHop netip.Addr) error {
-	return r.explain(ctx, r.routing.BGPAnnounce(ctx, prefix, nextHop))
+	return r.ask(ctx, func(ctx context.Context) error {
+		return r.routing.BGPAnnounce(ctx, prefix, nextHop)
+	})
 }
 
 // BGPWithdraw implements BGP.
 func (r *RoutingClient) BGPWithdraw(ctx context.Context, prefix netip.Prefix) error {
-	return r.explain(ctx, r.routing.BGPWithdraw(ctx, prefix))
+	return r.ask(ctx, func(ctx context.Context) error {
+		return r.routing.BGPWithdraw(ctx, prefix)
+	})
 }

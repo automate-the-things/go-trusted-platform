@@ -16,10 +16,16 @@ package ipc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
+	"net"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 
@@ -39,6 +45,10 @@ type Client struct {
 	services ipcv1.GatewayServicesServiceClient
 }
 
+// SupervisorSocket is the name of the supervisor's own socket, which it puts
+// beside its children's.
+const SupervisorSocket = "supervisor.sock"
+
 // Reconnect backoff for the child's socket. gRPC's default backoff starts at
 // one second and grows by 1.6x, so a supervisor that dials a freshly
 // launched child before it listens stays shut out for 1s, 2.6s, 5.2s, 9.3s
@@ -57,10 +67,63 @@ const (
 // first RPC fails with the transport error when nothing listens yet, and the
 // channel retries within reconnectMaxDelay once something does.
 func Dial(path string) (*Client, error) {
+	return dial(path)
+}
+
+// DialSupervised is Dial for a socket that belongs to gatewayd's supervisor:
+// one it bound, or a child's that it took over once it had verified the child.
+// Every connection is refused unless the socket's owner is the owner of its
+// directory, so no other process of a child's account can stand in for it.
+func DialSupervised(path string) (*Client, error) {
+	return dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return dialOwned(ctx, path)
+	}))
+}
+
+// dialOwned connects to the socket at path if the owner of its directory owns
+// it. The connection is made through the file that was checked, not its name.
+func dialOwned(ctx context.Context, path string) (conn net.Conn, err error) {
+	dir, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &ErrSocketPath{Path: filepath.Dir(path), Op: "open", Cause: err}
+	}
+	defer func() { _ = unix.Close(dir) }()
+	socket, err := unix.Openat(dir, filepath.Base(path), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &ErrSocketPath{Path: path, Op: "open", Cause: err}
+	}
+	defer func() { _ = unix.Close(socket) }()
+
+	var dirStat, socketStat unix.Stat_t
+	if err := errors.Join(unix.Fstat(dir, &dirStat), unix.Fstat(socket, &socketStat)); err != nil {
+		return nil, &ErrSocketPath{Path: path, Op: "stat", Cause: err}
+	}
+	if err := ownedSocket(path, dirStat, socketStat); err != nil {
+		return nil, err
+	}
+	return (&net.Dialer{}).DialContext(ctx, "unix", "/proc/self/fd/"+strconv.Itoa(socket))
+}
+
+// ownedSocket refuses a file that is not a socket of the directory's owner,
+// and a directory in which another account could replace that socket.
+func ownedSocket(path string, dir, socket unix.Stat_t) error {
+	if socket.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return &ErrSocketUntrusted{Path: path, Reason: "it is not a socket"}
+	}
+	if socket.Uid != dir.Uid {
+		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("uid %d owns it, not uid %d, which owns its directory", socket.Uid, dir.Uid)}
+	}
+	if dir.Mode&0o022 != 0 && dir.Mode&unix.S_ISVTX == 0 {
+		return &ErrSocketUntrusted{Path: path, Reason: "its directory lets other accounts replace it"}
+	}
+	return nil
+}
+
+func dial(path string, opts ...grpc.DialOption) (*Client, error) {
 	if path == "" {
 		return nil, &ErrSocketPath{Path: path, Op: "dial", Cause: ErrEmptySocketPath}
 	}
-	conn, err := grpc.NewClient("unix:"+path,
+	conn, err := grpc.NewClient("unix:"+path, append(opts,
 		grpc.WithTransportCredentials(peercred.NewUnixTransportCredentials()),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff: backoff.Config{
@@ -73,7 +136,7 @@ func Dial(path string) (*Client, error) {
 			// delay to finish its handshake.
 			MinConnectTimeout: minConnectTimeout,
 		}),
-	)
+	)...)
 	if err != nil {
 		return nil, &ErrSocketPath{Path: path, Op: "dial", Cause: err}
 	}

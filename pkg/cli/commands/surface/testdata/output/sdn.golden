@@ -457,6 +457,7 @@ type sdk/go/gen.SnapshotBGP
   announced_prefixes array of string omitempty
   received_prefixes number omitempty
   peers array of sdk/go/gen.SnapshotBGPPeer omitempty
+  error string omitempty
 
 type sdk/go/gen.SnapshotBGPPeer
   address string omitempty

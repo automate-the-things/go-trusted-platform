@@ -86,8 +86,17 @@ the text tell them apart:
 
 The mapping is `bgpErrToGRPC` for gRPC and `gatewayBGPRESTError` for the
 daemon's REST listener. When the routing process does not answer, `platformd`
-asks the `datapath` process whether the gateway has BGP at all, so a gateway
-without it is not reported as unreachable.
+asks gatewayd's supervisor, on `supervisor.sock` in the same directory, whether
+the gateway has BGP at all, so a gateway without it is not reported as
+unreachable. A process that accepts the call and does not answer within ten
+seconds counts as unreachable.
+
+`platformd` uses either socket only while the owner of its directory, the
+supervisor, owns it too.
+
+A write for a prefix that overlaps the `anycast:` prefix is refused with gRPC
+FailedPrecondition and REST 409: only the anycast controller announces and
+withdraws it.
 
 The two write methods validate their arguments first:
 

@@ -120,6 +120,16 @@ var typedRefusalEncoders = []func(err error, r *ipcv1.ServiceRefusal) bool{
 		r.Cause = stopped.Reason
 		return true
 	},
+	func(err error, r *ipcv1.ServiceRefusal) bool {
+		var reserved *gateway.ErrBGPPrefixReserved
+		if !errors.As(err, &reserved) {
+			return false
+		}
+		r.Class = ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED
+		r.Prefix = reserved.Prefix
+		r.AnycastPrefix = reserved.Anycast
+		return true
+	},
 }
 
 // typedRefusalDecoders rebuild the struct service errors from their
@@ -142,6 +152,9 @@ var typedRefusalDecoders = map[ipcv1.ServiceRefusalClass]func(r *ipcv1.ServiceRe
 	},
 	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED: func(r *ipcv1.ServiceRefusal) error {
 		return &gateway.ErrBGPSpeakerStopped{Reason: r.GetCause()}
+	},
+	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED: func(r *ipcv1.ServiceRefusal) error {
+		return &gateway.ErrBGPPrefixReserved{Prefix: r.GetPrefix(), Anycast: r.GetAnycastPrefix()}
 	},
 }
 

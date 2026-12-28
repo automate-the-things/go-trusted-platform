@@ -68,6 +68,17 @@ func (e *ErrSocketPath) Unwrap() error {
 	return e.Cause
 }
 
+// ErrSocketUntrusted reports a socket the client did not connect to because
+// the supervisor does not own it.
+type ErrSocketUntrusted struct {
+	Path   string
+	Reason string
+}
+
+func (e *ErrSocketUntrusted) Error() string {
+	return fmt.Sprintf("gatewayd ipc: socket %q is not the supervisor's: %s", e.Path, e.Reason)
+}
+
 // ErrSocketGroup reports a control socket that did not get the group its
 // peers reach it through. The supervisor's setgid control-socket directory
 // gives every socket bound in it that group; a socket bound elsewhere needs a

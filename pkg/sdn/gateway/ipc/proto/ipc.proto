@@ -96,15 +96,16 @@ service GatewayServicesService {
   rpc PerfDatapath(PerfDatapathRequest) returns (PerfDatapathResponse);
   // PerfConntrack reads the conntrack entry counts.
   rpc PerfConntrack(PerfConntrackRequest) returns (PerfConntrackResponse);
-  // BGPStatus returns the transit speaker's bgp.SpeakerStatus. Every child
-  // holds the gateway's configuration, so any of them answers whether BGP is
-  // configured; only the routing child runs the speaker.
+  // BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+  // child runs the speaker; the supervisor answers it on its own socket with
+  // the refusal that says whether the gateway has BGP configured.
   rpc BGPStatus(BGPStatusRequest) returns (BGPStatusResponse);
-  // BGPPeers returns the speaker's peers, a list of bgp.PeerInfo.
-  rpc BGPPeers(BGPPeersRequest) returns (BGPPeersResponse);
-  // BGPPrefixes returns the prefixes the speaker originates, a list of
-  // bgp.Path.
-  rpc BGPPrefixes(BGPPrefixesRequest) returns (BGPPrefixesResponse);
+  // BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+  // parts that each fit a message.
+  rpc BGPPeers(BGPPeersRequest) returns (stream BGPPeersResponse);
+  // BGPPrefixes streams the prefixes the speaker originates, one list of
+  // bgp.Path cut into parts that each fit a message.
+  rpc BGPPrefixes(BGPPrefixesRequest) returns (stream BGPPrefixesResponse);
   // BGPAnnounce originates a prefix from the speaker.
   rpc BGPAnnounce(BGPAnnounceRequest) returns (BGPAnnounceResponse);
   // BGPWithdraw withdraws a prefix the speaker originates.
@@ -122,7 +123,9 @@ message BGPStatusResponse {
 message BGPPeersRequest {}
 
 message BGPPeersResponse {
-  // peers_json is a list of bgp.PeerInfo.
+  // peers_json is the next part of the JSON list of bgp.PeerInfo; the parts
+  // of the stream joined in order are the document. A refusal is the
+  // stream's only message.
   bytes peers_json = 1;
   ServiceRefusal refusal = 2;
 }
@@ -130,7 +133,9 @@ message BGPPeersResponse {
 message BGPPrefixesRequest {}
 
 message BGPPrefixesResponse {
-  // paths_json is a list of bgp.Path.
+  // paths_json is the next part of the JSON list of bgp.Path; the parts of
+  // the stream joined in order are the document. A refusal is the stream's
+  // only message.
   bytes paths_json = 1;
   ServiceRefusal refusal = 2;
 }
@@ -469,6 +474,8 @@ enum ServiceRefusalClass {
   SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED = 21;
   // bgp.ErrInvalidPrefix.
   SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX = 22;
+  // gateway.ErrBGPPrefixReserved: prefix and anycast_prefix.
+  SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED = 23;
 }
 
 message ServiceRefusal {
@@ -489,4 +496,8 @@ message ServiceRefusal {
   // not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
   // have the service at all, as opposed to a service that is not running.
   bool not_configured = 9;
+  // prefix is the refused prefix and anycast_prefix the gateway's anycast
+  // prefix it conflicts with, for BGP_PREFIX_RESERVED.
+  string prefix = 10;
+  string anycast_prefix = 11;
 }
