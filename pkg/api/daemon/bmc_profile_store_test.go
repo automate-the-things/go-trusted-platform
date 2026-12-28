@@ -160,6 +160,36 @@ func TestDeviceProfileStore_Get_StoreErrorFails(t *testing.T) {
 	assertStoreFailure(t, err, 3, fault)
 }
 
+// fixedCredStore is a CredentialStore whose Get always answers creds.
+type fixedCredStore struct {
+	bmc.MemoryStore
+	creds *bmc.Credentials
+}
+
+func (f *fixedCredStore) Get(context.Context, string) (*bmc.Credentials, error) {
+	return f.creds, nil
+}
+
+// A record that lacks a part of the account fails the lookup: neither an
+// empty value nor the profile's own password is used in its place.
+func TestDeviceProfileStore_Get_IncompleteRecordFails(t *testing.T) {
+	for name, creds := range map[string]*bmc.Credentials{
+		"no record":      nil,
+		"no password":    {Username: credFixtureStoredUser},
+		"empty password": bmc.NewCredentialsFromStrings(credFixtureStoredUser, ""),
+		"no user name":   bmc.NewCredentialsFromStrings("", credFixtureStoredPassword),
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newDeviceProfileStore(profileSvcWithBMCAccount(3), nil, &fixedCredStore{creds: creds})
+			cfg, err := store.Get(context.Background(), 3)
+			if cfg != nil {
+				t.Error("config returned for an incomplete record, want nil")
+			}
+			assertStoreFailure(t, err, 3, errStoredAccountIncomplete{})
+		})
+	}
+}
+
 // Two controllers behind one host on different ports: the account stored for
 // one is never used for the other.
 func TestDeviceProfileStore_Get_AccountPerPort(t *testing.T) {

@@ -775,6 +775,73 @@ func TestRunEnrollCore_CredentialsNoPasswordSkips(t *testing.T) {
 	}
 }
 
+// A profile with a password but no user name stores nothing: such a record
+// would fail every later lookup.
+func TestRunEnrollCore_CredentialsNoUserNameSkips(t *testing.T) {
+	ctx := context.Background()
+	core := minimalCore(t)
+	cs := newFakeCredStore()
+	core.credStore = cs
+	core.initialCreds = func() *bmc.Credentials {
+		return bmc.NewCredentialsFromStrings("", enrollTestPassword)
+	}
+
+	result, err := runDefault(ctx, core)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	st := findStep(t, result, "credentials", true, "")
+	if want := "skipped (no user name on the profile)"; st.Detail != want {
+		t.Errorf("credentials detail = %q, want %q", st.Detail, want)
+	}
+	names, err := cs.inner.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(names) != 0 {
+		t.Errorf("store holds %v, want nothing stored", names)
+	}
+}
+
+// fixedCredStore is a CredentialStore whose Get always answers creds.
+type fixedCredStore struct {
+	bmc.MemoryStore
+	creds *bmc.Credentials
+}
+
+func (f *fixedCredStore) Get(context.Context, string) (*bmc.Credentials, error) {
+	return f.creds, nil
+}
+
+// A stored record that lacks a part of the account is reported as a failed
+// step, not as an account that is already stored.
+func TestRunEnrollCore_CredentialsIncompleteRecordFails(t *testing.T) {
+	for name, creds := range map[string]*bmc.Credentials{
+		"no record":      nil,
+		"no password":    {Username: enrollTestUser},
+		"empty password": bmc.NewCredentialsFromStrings(enrollTestUser, ""),
+		"no user name":   bmc.NewCredentialsFromStrings("", enrollTestPassword),
+	} {
+		t.Run(name, func(t *testing.T) {
+			core := minimalCore(t)
+			core.credStore = &fixedCredStore{creds: creds}
+			core.initialCreds = profileCreds()
+
+			result, err := runDefault(context.Background(), core)
+			var credErr ErrBMCEnrollCredStore
+			if !errors.As(err, &credErr) {
+				t.Fatalf("err = %v (%T), want ErrBMCEnrollCredStore", err, err)
+			}
+			if !errors.Is(err, errStoredAccountIncomplete{}) {
+				t.Errorf("err = %v, want it to wrap errStoredAccountIncomplete", err)
+			}
+			findStep(t, result, "credentials", false, "")
+			assertLaterStepsNotRun(t, result)
+			assertNoPassword(t, result, err, enrollTestPassword)
+		})
+	}
+}
+
 func TestRunEnrollCore_CredentialsStoreGetErrorFails(t *testing.T) {
 	ctx := context.Background()
 	core := minimalCore(t)

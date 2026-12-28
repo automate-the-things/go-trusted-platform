@@ -828,17 +828,33 @@ func effectiveEnrollmentOpts(cfg *bmc.Config, opts *BMCEnrollOptions) enrollment
 	return flags
 }
 
+// errStoredAccountIncomplete indicates that the credential store answered
+// with a record that lacks a user name or a password.
+type errStoredAccountIncomplete struct{}
+
+// Error returns the error message.
+func (errStoredAccountIncomplete) Error() string {
+	return "stored BMC account record is incomplete"
+}
+
 // enrollCredentials stores the profile's account under name when the
 // credential store holds none, and returns the step detail. A record that is
-// already stored is left as it is. A store that cannot be read (other than
-// not-found) or written is an error. Neither the detail nor the error carries
-// the password. Rotation is not done here.
+// already stored is left as it is; one without a user name or a password is
+// an error. So is a store that cannot be read (other than not-found) or
+// written. A profile account that lacks a part is not stored. Neither the
+// detail nor the error carries the password. Rotation is not done here.
 func enrollCredentials(ctx context.Context, name string, core *enrollCore) (string, error) {
 	existing, err := core.credStore.Get(ctx, name)
 	if err == nil {
 		// A stored account is the record of truth: never replace it with
-		// the profile's.
-		existing.Destroy()
+		// the profile's, not even when it cannot be used.
+		if existing == nil || existing.Password == nil {
+			return "", errStoredAccountIncomplete{}
+		}
+		defer existing.Destroy()
+		if existing.Username == "" || existing.Password.Size() == 0 {
+			return "", errStoredAccountIncomplete{}
+		}
 		return "already stored", nil
 	}
 	var notFound bmc.ErrCredentialsNotFound
@@ -851,6 +867,11 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 	}
 	if creds == nil {
 		return "skipped (no password on the profile)", nil
+	}
+	if creds.Username == "" {
+		// A record without a user name fails every later lookup.
+		creds.Destroy()
+		return "skipped (no user name on the profile)", nil
 	}
 	// Create writes only when the name has no account, so a concurrent
 	// enrollment that stored first is never replaced. It takes ownership
