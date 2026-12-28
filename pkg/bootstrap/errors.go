@@ -740,6 +740,17 @@ func (e ErrInvalidStateVolume) Error() string {
 	return fmt.Sprintf("bootstrap: node %s: storage.state_volume.%s %q: %s", e.Hostname, e.Field, e.Value, e.Reason)
 }
 
+// ErrUnknownStorageKey is a key of a node's storage object that means nothing.
+// Ignored, it would leave the node without the volume or class it asks for.
+type ErrUnknownStorageKey struct {
+	Hostname string
+	Key      string
+}
+
+func (e ErrUnknownStorageKey) Error() string {
+	return "bootstrap: node " + e.Hostname + ": unknown key " + e.Key
+}
+
 // ErrStateVolumeBootModel is a state volume on a node that is not
 // boot_model: diskless. The root of any other node keeps its state.
 type ErrStateVolumeBootModel struct {

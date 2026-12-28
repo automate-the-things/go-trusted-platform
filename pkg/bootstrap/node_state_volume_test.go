@@ -116,6 +116,44 @@ func TestNodeStateVolume_ReadFromYAML(t *testing.T) {
 	require.Error(t, yaml.Unmarshal([]byte("hostname: d4\nstorage: {state_volume: 512}\n"), &malformed))
 }
 
+// TestNodeStateVolume_IncompleteOrMistypedRefused: a node whose file asks for a
+// state volume never loads as a node without one, or on another class.
+func TestNodeStateVolume_IncompleteOrMistypedRefused(t *testing.T) {
+	for _, storage := range []string{"{state_volume: }", "{state_volume: null}", "{state_volume: ~}"} {
+		var node NodeConfig
+		err := yaml.Unmarshal([]byte("hostname: d1\nstorage: "+storage+"\n"), &node)
+		var invalid ErrInvalidStateVolume
+		require.ErrorAs(t, err, &invalid, storage)
+		assert.Equal(t, "d1", invalid.Hostname, storage)
+		assert.Equal(t, "size", invalid.Field, storage)
+	}
+
+	for storage, key := range map[string]string{
+		"{state_volme: {size: 512}}":              "storage.state_volme",
+		"{state_volume: {size: 512, clas: fast}}": "storage.state_volume.clas",
+	} {
+		var node NodeConfig
+		err := yaml.Unmarshal([]byte("hostname: d1\nstorage: "+storage+"\n"), &node)
+		var unknown ErrUnknownStorageKey
+		require.ErrorAs(t, err, &unknown, storage)
+		assert.Equal(t, ErrUnknownStorageKey{Hostname: "d1", Key: key}, unknown)
+		assert.Contains(t, err.Error(), "d1")
+		assert.Contains(t, err.Error(), key)
+	}
+
+	// Anchors, aliases and merge keys still read.
+	var nodes []NodeConfig
+	require.NoError(t, yaml.Unmarshal([]byte(`- hostname: d1
+  storage: {state_volume: &volume {size: 512, class: fast}}
+- hostname: d2
+  storage: {state_volume: *volume}
+- hostname: d3
+  storage: {state_volume: {<<: *volume, size: 1024}}
+`), &nodes))
+	assert.Equal(t, &StateVolumeConfig{Size: 512, Class: "fast"}, nodes[1].StateVolume())
+	assert.Equal(t, &StateVolumeConfig{Size: 1024, Class: "fast"}, nodes[2].StateVolume())
+}
+
 func TestNodeStateVolume_WithoutTheNBDTagRefused(t *testing.T) {
 	node := stateVolumeNode(1 << 30)
 	err := node.checkStateVolume(false)

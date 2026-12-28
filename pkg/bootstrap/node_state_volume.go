@@ -15,6 +15,8 @@ package bootstrap
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
@@ -51,6 +53,9 @@ func (v *StateVolumeConfig) UnmarshalYAML(value *yaml.Node) error {
 		Size  yaml.Node `yaml:"size"`
 		Class string    `yaml:"class"`
 	}
+	if _, err := decodeStorageKeys(value, "storage.state_volume", "size", "class"); err != nil {
+		return err
+	}
 	if err := value.Decode(&shadow); err != nil {
 		return err
 	}
@@ -86,9 +91,50 @@ func decodeNodeStorage(hostname string, value *yaml.Node) (*NodeStorageConfig, e
 			invalid.Hostname = hostname
 			return nil, invalid
 		}
+		var unknown ErrUnknownStorageKey
+		if errors.As(err, &unknown) {
+			unknown.Hostname = hostname
+			return nil, unknown
+		}
 		return nil, err
 	}
 	return storage, nil
+}
+
+// UnmarshalYAML refuses a key it does not know, and a state_volume with
+// nothing under it: YAML alone reads both as a node without a state volume.
+func (s *NodeStorageConfig) UnmarshalYAML(value *yaml.Node) error {
+	keys, err := decodeStorageKeys(value, "storage", "state_volume")
+	if err != nil {
+		return err
+	}
+	s.StateVolume = nil
+	volume, set := keys["state_volume"]
+	if !set {
+		return nil
+	}
+	if err := volume.Decode(&s.StateVolume); err != nil {
+		return err
+	}
+	if s.StateVolume == nil {
+		return ErrInvalidStateVolume{Field: "size", Reason: "required, in bytes"}
+	}
+	return nil
+}
+
+// decodeStorageKeys reads the object at path, and refuses a key that is not
+// one of known.
+func decodeStorageKeys(value *yaml.Node, path string, known ...string) (map[string]yaml.Node, error) {
+	var keys map[string]yaml.Node
+	if err := value.Decode(&keys); err != nil {
+		return nil, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if !slices.Contains(known, key) {
+			return nil, ErrUnknownStorageKey{Key: path + "." + key}
+		}
+	}
+	return keys, nil
 }
 
 // StateVolume is the node's state volume, or nil when it has none.
