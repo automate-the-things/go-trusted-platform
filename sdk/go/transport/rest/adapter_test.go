@@ -87,12 +87,12 @@ func TestCreateTenant_CarriesIsolationClass(t *testing.T) {
 // from a name that is taken: both are a 409.
 func TestCreateTenant_ConflictCodes(t *testing.T) {
 	for message, want := range map[string]codes.Code{
-		"tenant isolation class not available in this deployment: shared-network": codes.FailedPrecondition,
+		"tenant isolation class not available in this deployment: shared-network":                                             codes.FailedPrecondition,
 		"tenant operation create_tenant failed: tenant isolation class not available in this deployment: shared-network":      codes.FailedPrecondition,
 		"rpc error: code = FailedPrecondition desc = tenant isolation class not available in this deployment: shared-network": codes.FailedPrecondition,
-		"tenant already exists: acme":                                                                  codes.AlreadyExists,
-		"tenant already exists: tenant isolation class not available":                                  codes.AlreadyExists,
-		"tenant operation create_tenant failed: tenant already exists: tenant isolation class not available":      codes.AlreadyExists,
+		"tenant already exists: acme":                                                                        codes.AlreadyExists,
+		"tenant already exists: tenant isolation class not available":                                        codes.AlreadyExists,
+		"tenant operation create_tenant failed: tenant already exists: tenant isolation class not available": codes.AlreadyExists,
 		"rpc error: code = AlreadyExists desc = tenant already exists: tenant isolation class not available": codes.AlreadyExists,
 	} {
 		a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {

@@ -79,6 +79,25 @@ function toCreateBody(request: CreateTenantRequest): RequestBody {
   };
 }
 
+/** Starts the message of every refusal of a class that names none. */
+const INVALID_ISOLATION_CLASS = 'invalid tenant isolation class';
+
+/**
+ * A creation no server can do: it has no name, and a class that names none. A
+ * server that reads the class refuses the class; an older one ignores it and
+ * refuses the missing name.
+ */
+const ISOLATION_CLASS_QUESTION: RequestBody = { name: '', isolation_class: '-1' };
+
+/** The failure of a creation whose class the server would have ignored. */
+const ISOLATION_CLASS_UNSUPPORTED: ApiResponse<never> = {
+  success: false,
+  error: {
+    code: 'FAILED_PRECONDITION',
+    message: 'the server does not support tenant isolation classes, so the tenant was not created',
+  },
+};
+
 const QUOTA_FIELDS = ['computeQuota', 'networkQuota', 'storageQuota'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -172,17 +191,43 @@ export class TenantService extends BaseService {
   // =========================================================================
 
   /**
-   * Create a tenant
+   * Create a tenant. A request that names an isolation class is sent only to a
+   * server that reads the class: an older one would ignore it and create the
+   * tenant without one.
    *
    * @param request - Tenant creation request
    * @returns Created tenant
    */
   async createTenant(request: CreateTenantRequest): Promise<ApiResponse<CreateTenantResponse>> {
+    if (request.isolationClass !== undefined) {
+      const refusal = await this.isolationClassRefusal();
+      if (refusal !== undefined) {
+        return refusal;
+      }
+    }
     const response = await this.client.post<CreateTenantResponse>(
       this.buildUrl(''),
       toCreateBody(request)
     );
     return withTenant(response);
+  }
+
+  /**
+   * Returns why a creation with an isolation class must not be sent, or
+   * undefined when the server reads the class.
+   */
+  private async isolationClassRefusal(): Promise<ApiResponse<never> | undefined> {
+    const { success, error } = await this.client.post<never>(
+      this.buildUrl(''),
+      ISOLATION_CLASS_QUESTION
+    );
+    if (error?.message.includes(INVALID_ISOLATION_CLASS) === true) {
+      return undefined;
+    }
+    if (success || error === undefined || error.status === 400) {
+      return ISOLATION_CLASS_UNSUPPORTED;
+    }
+    return { success, error };
   }
 
   /**

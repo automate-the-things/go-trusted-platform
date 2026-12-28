@@ -56,7 +56,8 @@ yet, so both print `none`.
 `create --isolation-class` asks for a class. A word that is neither class is
 refused, and so is a class your deployment does not give. No deployment gives
 one yet, so leave the flag out: with either class the command fails and creates
-no tenant.
+no tenant. It also fails, and creates none, against a server too old to know
+isolation classes.
 
 CLI verbs take the tenant **name**. The API is keyed by **ID**, with a separate
 `by-name` lookup. That difference will bite when you script against both.

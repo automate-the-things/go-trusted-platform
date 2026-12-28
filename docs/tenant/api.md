@@ -78,8 +78,8 @@ names none makes a tenant with no class. No update takes a class.
 | Transport | Field | Values |
 |---|---|---|
 | gRPC / Unix, QUIC | `CreateTenantRequest.isolation_class` (field 10) | the enum values above |
-| REST, daemon server | `isolation_class` | `shared-network`, `dedicated-cluster`, or the enum names |
-| REST, web service | `isolation_class` or `isolationClass` | the enum names |
+| REST, daemon server | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names |
+| REST, web service | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names and numbers |
 | MCP | `isolation_class` of `tenant_create` | `shared-network`, `dedicated-cluster` |
 
 A request that asks for a class is refused before anything is written, in one of
@@ -88,6 +88,21 @@ two ways (§8):
 - **The value names no class.** The request is invalid.
 - **The deployment does not give the class.** No deployment gives one yet, so
   both classes are refused this way today.
+
+No server drops a value it does not know: it is refused, never read as no class.
+A REST body that gives different values under the two spellings of the field is
+invalid; the web service refuses every body that gives the field twice.
+
+**The order of the refusals.** A value that names no class is refused first, then
+a missing name, then a class the deployment does not give, then a name that is
+taken. The first two tell a client whether the server reads the field at all: a
+server that does not know the field ignores it, and would create the tenant with
+no class. So the Go SDK, `platformctl`, the desktop app and the JavaScript SDK
+first send a creation that has no name and a value that names no class. A server
+that reads the field refuses the value; an older one refuses the missing name,
+and the client then fails and sends no creation. Nothing is asked when the
+request names no class. A client that calls an endpoint directly does the same
+when it cannot be sure of the server's version.
 
 ---
 

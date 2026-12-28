@@ -5867,9 +5867,6 @@ sdk/go/services/tenant.ErrUnexpectedStatus.Error method (*ErrUnexpectedStatus) f
 sdk/go/services/tenant.ErrUnexpectedStatus.Message field string
 sdk/go/services/tenant.ErrUnexpectedStatus.Operation field string
 sdk/go/services/tenant.ErrUnexpectedStatus.StatusCode field int
-sdk/go/services/tenant.ErrUnknownIsolationClass type struct
-sdk/go/services/tenant.ErrUnknownIsolationClass.Class field IsolationClass
-sdk/go/services/tenant.ErrUnknownIsolationClass.Error method (ErrUnknownIsolationClass) func() string
 sdk/go/services/tenant.ErrUnsealTenantBarrierFailed type struct
 sdk/go/services/tenant.ErrUnsealTenantBarrierFailed.Cause field error
 sdk/go/services/tenant.ErrUnsealTenantBarrierFailed.Error method (*ErrUnsealTenantBarrierFailed) func() string
@@ -5894,7 +5891,6 @@ sdk/go/services/tenant.ErrUserNotInTenant.Error method (*ErrUserNotInTenant) fun
 sdk/go/services/tenant.IsolationClass type string
 sdk/go/services/tenant.IsolationClassDedicatedCluster const IsolationClass = "dedicated-cluster"
 sdk/go/services/tenant.IsolationClassSharedNetwork const IsolationClass = "shared-network"
-sdk/go/services/tenant.IsolationClassToProto func(IsolationClass) (platformv1.TenantIsolationClass, error)
 sdk/go/services/tenant.NetworkQuota type struct
 sdk/go/services/tenant.NetworkQuota.MaxBandwidthMbps field int64
 sdk/go/services/tenant.NetworkQuota.MaxBridges field int64

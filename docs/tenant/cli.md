@@ -87,8 +87,10 @@ daemon's MCP tools ([api.md](api.md) §7).
 **`--isolation-class` can be refused, and then no tenant is created.** Any other
 word is refused before the call. A class the deployment does not give is refused
 by the server with `FailedPrecondition`; no deployment gives one yet, so both
-words are refused today ([api.md](api.md) §2). Without the flag the tenant has no
-class.
+words are refused today ([api.md](api.md) §2). A server too old to know isolation
+classes would ignore the word, so the command asks first and fails with `the
+server does not support tenant isolation classes`. Without the flag the tenant
+has no class.
 
 **The quota flags work in three sections**: compute (VMs, containers, vCPUs,
 memory), network (bridges, ports, bandwidth) and storage (volumes, snapshots).
