@@ -3548,6 +3548,7 @@ command platformctl tenant barrier unseal
 command platformctl tenant create
   flag --display-name string default=""
   flag --help -h bool default="false"
+  flag --isolation-class string default=""
   flag --max-bandwidth-mbps int64 default="0"
   flag --max-bridges int64 default="0"
   flag --max-containers int64 default="0"
