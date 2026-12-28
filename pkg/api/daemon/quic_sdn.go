@@ -208,6 +208,10 @@ func (h *QUICServiceHandler) handleSDNOperation(ctx context.Context, req *quicwi
 	case quicwire.OpSDNListBridges:
 		return h.handleSDNListBridges(ctx, req)
 
+	// Topology of every host
+	case quicwire.OpSDNGetTopology:
+		return h.handleSDNGetTopology(ctx, req)
+
 	// Port operations
 	case quicwire.OpSDNCreatePort:
 		return h.handleSDNCreatePort(ctx, req)
@@ -255,6 +259,25 @@ func (h *QUICServiceHandler) handleSDNOperation(ctx context.Context, req *quicwi
 	default:
 		return h.errorResponse(quicwire.StatusNotImplemented, ErrQUICUnknownOpcode{Opcode: req.Opcode})
 	}
+}
+
+// handleSDNGetTopology answers the network topology of every host the caller
+// may see. The service decides from the caller in ctx what that is; its gRPC
+// status codes become the matching QUIC statuses.
+func (h *QUICServiceHandler) handleSDNGetTopology(ctx context.Context, req *quicwire.Request) *quicwire.Response {
+	var topologyReq platformv1.GetNetworkTopologyRequest
+	if len(req.Payload) > 0 {
+		if err := quicwire.DecodePayload(req.Payload, &topologyReq); err != nil {
+			return h.errorResponse(quicwire.StatusInvalidRequest, ErrQUICDecodingFailed{Cause: err})
+		}
+	}
+
+	resp, err := h.sdnService.GetNetworkTopology(ctx, &topologyReq)
+	if err != nil {
+		h.logger.Error(err, "failed to get the network topology")
+		return h.grpcDelegateErrorToQUIC("get the network topology", err)
+	}
+	return h.encodeSDNResponse(resp)
 }
 
 // =============================================================================
