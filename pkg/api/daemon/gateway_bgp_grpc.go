@@ -28,15 +28,6 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-const (
-	// reasonBGPSpeakerStopped is the ErrorInfo reason of a BGP verb refused
-	// because the gateway's speaker is configured and not running.
-	reasonBGPSpeakerStopped = "BGP_SPEAKER_STOPPED"
-	// reasonBGPRoutingUnreachable is the ErrorInfo reason of a BGP verb the
-	// gateway's routing process did not answer.
-	reasonBGPRoutingUnreachable = "BGP_ROUTING_UNREACHABLE"
-)
-
 // GatewayBGPInterface is the gateway's routing service as the BGP verbs use
 // it. In production it is *ipc.RoutingClient, which reaches gatewayd's
 // routing process over live IPC; platformd runs no speaker of its own.
@@ -82,10 +73,18 @@ func bgpErrToGRPC(operation string, err error) error {
 	case errors.As(err, &notConfigured):
 		return errBGPNotConfigured()
 	case errors.As(err, &stopped):
-		return bgpUnavailable(reasonBGPSpeakerStopped, stopped.Error())
+		return bgpUnavailable(stopped.Error(), &errdetails.ErrorInfo{
+			Reason:   response.ReasonBGPSpeakerStopped,
+			Domain:   response.ErrorInfoDomain,
+			Metadata: map[string]string{"service": "gateway"},
+		})
 	case errors.As(err, &notActive):
 		// *ipc.ErrServiceUnreachable reads as the transit service not active.
-		return bgpUnavailable(reasonBGPRoutingUnreachable, "the gateway's routing process did not answer: "+err.Error())
+		return bgpUnavailable("the gateway's routing process did not answer: "+err.Error(), &errdetails.ErrorInfo{
+			Reason:   response.ReasonBGPRoutingUnreachable,
+			Domain:   response.ErrorInfoDomain,
+			Metadata: map[string]string{"service": "gateway"},
+		})
 	case errors.As(err, &reserved):
 		return status.Error(codes.FailedPrecondition, reserved.Error())
 	case errors.Is(err, bgp.ErrInvalidPrefix):
@@ -95,14 +94,10 @@ func bgpErrToGRPC(operation string, err error) error {
 	}
 }
 
-// bgpUnavailable is codes.Unavailable carrying reason as its ErrorInfo.
-func bgpUnavailable(reason, message string) error {
+// bgpUnavailable is codes.Unavailable carrying info as its detail.
+func bgpUnavailable(message string, info *errdetails.ErrorInfo) error {
 	st := status.New(codes.Unavailable, message)
-	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
-		Reason:   reason,
-		Domain:   response.ErrorInfoDomain,
-		Metadata: map[string]string{"service": "gateway"},
-	})
+	detailed, err := st.WithDetails(info)
 	if err != nil {
 		return st.Err()
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -267,7 +268,7 @@ func gatewayBGPRESTError(prefix, nextHop string, err error) error {
 		st := grpcstatus.Convert(err)
 		for _, detail := range st.Details() {
 			info, ok := detail.(*errdetails.ErrorInfo)
-			if ok && (info.GetReason() == reasonBGPSpeakerStopped || info.GetReason() == reasonBGPRoutingUnreachable) {
+			if ok && (info.GetReason() == response.ReasonBGPSpeakerStopped || info.GetReason() == response.ReasonBGPRoutingUnreachable) {
 				return rest.ErrBGPUnavailable{Reason: st.Message()}
 			}
 		}

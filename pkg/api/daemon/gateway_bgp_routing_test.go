@@ -291,7 +291,7 @@ func TestGatewayBGP_ConfiguredAndStopped(t *testing.T) {
 	assertBGPRefusal(t, bgpRefusal{
 		supervisor: &fakeRouting{},
 		routing:    &fakeRouting{err: &gateway.ErrBGPSpeakerStopped{Reason: "port in use"}},
-		reason:     reasonBGPSpeakerStopped,
+		reason:     response.ReasonBGPSpeakerStopped,
 		text:       "the configured BGP speaker is not running: port in use",
 	})
 }
@@ -302,7 +302,7 @@ func TestGatewayBGP_RoutingProcessUnreachable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			assertBGPRefusal(t, bgpRefusal{
 				supervisor: supervisor,
-				reason:     reasonBGPRoutingUnreachable,
+				reason:     response.ReasonBGPRoutingUnreachable,
 				text:       "routing process did not answer",
 			})
 		})
