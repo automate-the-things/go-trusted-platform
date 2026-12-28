@@ -1446,17 +1446,24 @@ test-sdk-go:
 	@echo "Running Go SDK unit tests..."
 	cd sdk/go && go test -tags "$(BUILD_TAGS)" ./...
 
+# The packages that own public names (publicNamesOwners in
+# pkg/arch/publicnames_test.go).
+PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
+
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
 #
 # The golden files of docs/public-surface/surfaces.yaml's guards that are
-# written from the code: today the exported API of sdk/go
+# written from the code: the exported API of sdk/go
 # (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
-# sdk-api-diff). A second run leaves the tree unchanged. After the freeze a
+# sdk-api-diff) and the public names (pkg/arch/testdata/names, guard
+# public-names), each written by the test of the package that owns them.
+# A second run leaves the tree unchanged. After the freeze a
 # removed or changed name of a stable surface still fails its guard: the
 # rewrite accepts a change, it does not make a break compatible.
 update-public-surface:
 	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestPublicNames_MatchTheFile$$' $(PUBLIC_NAMES_PKGS) -args -update
 
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
@@ -3006,11 +3013,12 @@ coverage-vtpm:
 # - pkg/cli/commands/*: CLI commands require running platformd daemon
 #   Includes: iso, kms, iam, vtpm, registry, container, bootstrap, ca, tenant, tpm, sdn,
 #   barrier, db, device, fido2, cluster, install, firstboot, profile, acme, authenticode
-# - pkg/boot/commands$$, pkg/daemon/commands$$, pkg/sdn/gateway/commands$$: Require running daemon
+# - pkg/boot/commands$$, pkg/daemon/commands$$: Require running daemon
 # - pkg/iso$$: Requires cpio, zstd, grub-mkstandalone, apk tools
 # - pkg/storage/luks$$: Requires LUKS/cryptsetup
 # - pkg/compute/podman$$: Requires OCI runtime
-# - pkg/cli$$: Config loading depends on system state
+# - pkg/cli$$, pkg/sdn/gateway/commands$$: STALE as of 2026-12-27 (#2993);
+#   their tests run through TEST_UNIT_PKGS
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
 # - pkg/webservice$$: STALE as of 2026-12-08 (#2880) — "webserver startup
 #   requires TLS, CA" does not hold for this package's own tests, which need no
@@ -3137,7 +3145,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/
+# pkg/cli and pkg/sdn/gateway/commands added 2026-12-27 (#2993): their tests
+# use temporary directories and loopback listeners, with no daemon and no
+# platformctl configuration on the host; about 5 s together.
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
