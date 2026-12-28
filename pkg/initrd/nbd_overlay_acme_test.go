@@ -249,7 +249,7 @@ func newACMETestServer(t *testing.T, serverTPM xkmssdk.TrustedPlatformModule) *a
 		s.requests.Add(1)
 		routes.ServeHTTP(w, r)
 	}))
-	s.Server.Config.ErrorLog = slog.NewLogLogger(acmeTestLogger().Handler(), slog.LevelError)
+	s.Config.ErrorLog = slog.NewLogLogger(acmeTestLogger().Handler(), slog.LevelError)
 	s.StartTLS()
 	t.Cleanup(s.Close)
 
