@@ -1623,6 +1623,20 @@ command platformctl iam group update
   flag --name -n string default=""
   flag --tenant -t string default="" required
 
+command platformctl iam permission
+  flag --help -h bool default="false"
+
+command platformctl iam permission check
+  flag --action string default=""
+  flag --attributes string default=""
+  flag --groups string default=""
+  flag --help -h bool default="false"
+  flag --request-context string default=""
+  flag --resource string default=""
+  flag --roles string default=""
+  flag --subject string default=""
+  flag --tenant string default=""
+
 command platformctl iam policy
   flag --help -h bool default="false"
 
@@ -1727,6 +1741,13 @@ command platformctl iam tenant update
   flag --max-users int32 default="0"
   flag --mfa-required bool default="false"
   flag --name string default=""
+
+command platformctl iam token
+  flag --help -h bool default="false"
+
+command platformctl iam token verify
+  flag --help -h bool default="false"
+  flag --token-file string default=""
 
 command platformctl iam user
   flag --help -h bool default="false"
