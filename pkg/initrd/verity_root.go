@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
@@ -109,5 +110,193 @@ func (v verityRoot) mount(ctx context.Context) error {
 		return err
 	}
 	mounted = true
+	return nil
+}
+
+const (
+	defaultBlockSysDir = "/sys/block"
+	defaultDevDir      = "/dev"
+	// rootDiskWait bounds the wait for the kernel to probe the two disks, and
+	// rootDiskPoll is the time between two looks.
+	rootDiskWait = 30 * time.Second
+	rootDiskPoll = 200 * time.Millisecond
+	// sysfsSectorSize is the unit of /sys/block/<disk>/size on every disk.
+	sysfsSectorSize = 512
+)
+
+// ConfidentialRootConfig describes the root of a confidential guest: the
+// diskless image and its hash tree on two read-only disks. Params come from
+// the kernel command line; the rest are local defaults.
+type ConfidentialRootConfig struct {
+	Params      disklessroot.ConfidentialParams
+	WorkDir     string
+	RootMount   string
+	Mapper      string
+	OverlaySize string
+	Runner      DisklessRunner
+	// SysDir lists the block devices, DevDir holds their nodes, and DiskWait
+	// is how long the disks may take to appear.
+	SysDir   string
+	DevDir   string
+	DiskWait time.Duration
+}
+
+// ConfidentialRootMount describes the mounted root of a confidential guest.
+type ConfidentialRootMount struct {
+	DataDisk   string
+	HashDisk   string
+	MapperPath string
+	LowerDir   string
+	RootMount  string
+}
+
+func (c *ConfidentialRootConfig) withDefaults() {
+	if c.WorkDir == "" {
+		c.WorkDir = defaultDisklessWorkDir
+	}
+	if c.RootMount == "" {
+		c.RootMount = defaultDisklessRootMount
+	}
+	if c.Mapper == "" {
+		c.Mapper = defaultDisklessMapper
+	}
+	if c.OverlaySize == "" {
+		c.OverlaySize = defaultDisklessOverlaySize
+	}
+	if c.Runner == nil {
+		c.Runner = runDisklessCommand
+	}
+	if c.SysDir == "" {
+		c.SysDir = defaultBlockSysDir
+	}
+	if c.DevDir == "" {
+		c.DevDir = defaultDevDir
+	}
+	if c.DiskWait == 0 {
+		c.DiskWait = rootDiskWait
+	}
+}
+
+// MountConfidentialRoot finds the two root disks by serial number, opens them
+// through dm-verity under the root hash and mounts them like the diskless
+// root. The serial numbers and sizes only find the disks and catch a wrong
+// one early: whether the bytes are the right ones is decided by the root hash.
+// It uses no network.
+func MountConfidentialRoot(ctx context.Context, cfg ConfidentialRootConfig) (*ConfidentialRootMount, error) {
+	cfg.withDefaults()
+	params := cfg.Params
+	if err := params.Validate(); err != nil {
+		return nil, err
+	}
+	disks, err := waitRootDisks(ctx, cfg.SysDir, cfg.DiskWait)
+	if err != nil {
+		return nil, err
+	}
+	for serial, want := range map[string]int64{
+		disklessroot.RootDiskSerial:   params.RootFSSize,
+		disklessroot.VerityDiskSerial: params.VeritySize,
+	} {
+		if err := checkRootDiskSize(cfg.SysDir, disks[serial], serial, want); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
+		return nil, &WrappedError{Msg: "create confidential root work directory", Err: err}
+	}
+	root := verityRoot{
+		run:         cfg.Runner,
+		workDir:     cfg.WorkDir,
+		rootMount:   cfg.RootMount,
+		mapper:      cfg.Mapper,
+		overlaySize: cfg.OverlaySize,
+		dataDev:     filepath.Join(cfg.DevDir, disks[disklessroot.RootDiskSerial]),
+		hashDev:     filepath.Join(cfg.DevDir, disks[disklessroot.VerityDiskSerial]),
+		hash:        params.Hash,
+		rootHash:    params.RootHash,
+		salt:        params.Salt,
+		dataBlocks:  params.DataBlocks(),
+	}
+	if err := root.mount(ctx); err != nil {
+		return nil, err
+	}
+	return &ConfidentialRootMount{
+		DataDisk:   root.dataDev,
+		HashDisk:   root.hashDev,
+		MapperPath: root.mapperPath(),
+		LowerDir:   root.lowerDir(),
+		RootMount:  cfg.RootMount,
+	}, nil
+}
+
+// waitRootDisks looks for the two root disks until both are there or wait is
+// over. It returns the kernel name of each by serial number.
+func waitRootDisks(ctx context.Context, sysDir string, wait time.Duration) (map[string]string, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		disks, err := findRootDisks(sysDir)
+		if err != nil {
+			return nil, err
+		}
+		missing := ""
+		for _, serial := range []string{disklessroot.RootDiskSerial, disklessroot.VerityDiskSerial} {
+			if disks[serial] == "" {
+				missing = serial
+				break
+			}
+		}
+		if missing == "" {
+			return disks, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, &RootDiskMissingError{Serial: missing}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, &WrappedError{Msg: "wait for the disk with serial number " + missing, Err: ctx.Err()}
+		case <-time.After(rootDiskPoll):
+		}
+	}
+}
+
+// findRootDisks reads the serial number of every block device once. Two disks
+// with the serial number of one part are refused: nothing says which is meant.
+func findRootDisks(sysDir string) (map[string]string, error) {
+	entries, err := os.ReadDir(sysDir)
+	if err != nil {
+		return nil, &WrappedError{Msg: "list the block devices", Err: err}
+	}
+	disks := make(map[string]string, 2)
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(sysDir, entry.Name(), "serial"))
+		if err != nil {
+			// Loop, device-mapper and many other devices have no serial
+			// number, so they are not a root disk.
+			continue
+		}
+		serial := strings.TrimSpace(string(raw))
+		if serial != disklessroot.RootDiskSerial && serial != disklessroot.VerityDiskSerial {
+			continue
+		}
+		if other, ok := disks[serial]; ok {
+			return nil, &RootDiskAmbiguousError{Serial: serial, Disks: [2]string{other, entry.Name()}}
+		}
+		disks[serial] = entry.Name()
+	}
+	return disks, nil
+}
+
+// checkRootDiskSize refuses a disk whose size is not the stated one.
+func checkRootDiskSize(sysDir, disk, serial string, want int64) error {
+	raw, err := os.ReadFile(filepath.Join(sysDir, disk, "size"))
+	if err != nil {
+		return &WrappedError{Msg: "read the size of disk " + disk, Err: err}
+	}
+	sectors, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil {
+		return &WrappedError{Msg: "parse the size of disk " + disk, Err: err}
+	}
+	if want%sysfsSectorSize != 0 || sectors != want/sysfsSectorSize {
+		return &RootDiskSizeError{Serial: serial, Disk: disk, Want: want, Got: sectors * sysfsSectorSize}
+	}
 	return nil
 }
