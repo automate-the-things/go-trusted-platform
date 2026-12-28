@@ -61,3 +61,22 @@ func TestNewGUIBindings_ExposesTheRegistryBinding(t *testing.T) {
 		t.Fatalf("registry binding conn = %p, want the window's connection %p", registry.conn, conn)
 	}
 }
+
+// The Proxy binding shares the window's connection. On a connection of its
+// own the proxy views would stay disconnected after the window connects.
+func TestNewGUIBindings_ExposesTheProxyBinding(t *testing.T) {
+	conn, bindings := newGUIBindings(slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var proxy *ProxyBinding
+	for _, b := range bindings {
+		if found, ok := b.(*ProxyBinding); ok {
+			proxy = found
+		}
+	}
+	if proxy == nil {
+		t.Fatalf("bindings = %T, want a *ProxyBinding among them", bindings)
+	}
+	if proxy.conn != conn {
+		t.Fatalf("proxy binding conn = %p, want the window's connection %p", proxy.conn, conn)
+	}
+}

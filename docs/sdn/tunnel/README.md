@@ -1,6 +1,6 @@
 # Tunnel Management
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The gateway's transit-relay tunnels in `pkg/sdn/tunnel`.
 
 The `pkg/sdn/tunnel` package manages the gateway's point-to-point tunnels to
@@ -17,8 +17,9 @@ Two managers, both idempotent and safe for concurrent use:
   that steer traffic into it.
 
 The `Manager` is built with options: `WithKeyProvider` (required by the `ipsec`
-and `wireguard` transports; gatewayd resolves references through its `secret-store:`)
-and `WithUplinks` (required when a tunnel names an uplink). A configuration whose
+and `wireguard` transports; gatewayd resolves references through its `secret-store:`),
+`WithUplinks` (required when a tunnel names an uplink) and `WithIPsecInventory`
+(the file that records the installed ESP pairs, see below). A configuration whose
 prerequisites are missing is refused before any netlink call
 (`ErrKeyProviderRequired`, `ErrUplinkUnknown`).
 
@@ -27,7 +28,7 @@ prerequisites are missing is refused before any netlink call
 | `transport` | Carrier | Protection | Builds |
 |---|---|---|---|
 | `gre` (default) | `gre` / `gre6` / `ipip` link | none | all |
-| `ipsec` | the same carrier | ESP, transport mode, `rfc4106(gcm(aes))` 256-bit with 128-bit ICV, ESN, anti-replay window — programmed as XFRM states and policies selecting only the carrier protocol between the two endpoints | all (FIPS-approved primitives) |
+| `ipsec` | the same carrier | ESP, transport mode, `rfc4106(gcm(aes))` 256-bit with 128-bit ICV, ESN, anti-replay window — programmed as XFRM states and policies selecting only the carrier protocol between the two endpoints | all |
 | `wireguard` | its own kernel interface | WireGuard (Curve25519 / ChaCha20-Poly1305 / BLAKE2s) | `!fips` only — refused with `ErrTransportUnavailable` under the `fips` build tag |
 
 Keys never appear in configuration: `ipsec.key-ref`, `ipsec.peer-key-ref` and
@@ -86,7 +87,7 @@ An `UplinkConfig` names a WAN interface, a routing table id (100–252), the ISP
 IPv4/IPv6 next hops and the uplink's own addresses. `EnsureUplink` installs a
 default route in that table and a source rule per address. `BindTunnel` adds a
 higher-priority rule for the tunnel's outer endpoint pair
-(`from <local>/32 to <remote>/32 lookup <table>`), so a tunnel sourced on uplink A
+(`from <local>/32 to <remote>/32 lookup <table>`, `/128` for IPv6 endpoints), so a tunnel sourced on uplink A
 never egresses through uplink B when the main table's default moves — the
 platform's equivalent of an upstream router's `tunnel route-via … mandatory` plus its
 return-path PBR. Rules already present in the kernel are adopted, not

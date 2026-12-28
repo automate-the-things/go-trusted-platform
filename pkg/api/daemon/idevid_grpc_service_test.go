@@ -130,6 +130,7 @@ func newIDevIDTestTPM() *idevIDTestTPM {
 			FwMajor:      1,
 			FwMinor:      0,
 		},
+		ekCertResult:       &x509.Certificate{},
 		activateCredResult: []byte("decrypted-secret"),
 		configResult:       &xkmssdk.TPMConfig{IDevID: &xkmssdk.IDevIDConfig{}},
 	}
@@ -159,6 +160,10 @@ func (m *idevIDTestTPM) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyingData
 }
 
 func (m *idevIDTestTPM) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekCert *x509.Certificate, qualifyingData []byte) (*xkmssdk.KeyAttributes, *xkmssdk.TCG_CSR_IDEVID, error) {
+	// The SDK embeds the EK certificate in the TCG CSR and fails without it.
+	if ekCert == nil || ekCert != m.ekCertResult {
+		return nil, nil, errors.New("CreateIDevID was not given the TPM's EK certificate")
+	}
 	return m.createIDevIDResult, nil, m.createIDevIDErr
 }
 
@@ -238,7 +243,6 @@ func createIDevIDTestServiceWithTPM(t *testing.T) (*IDevIDGRPCService, *idevIDTe
 	logger := logging.DefaultLogger()
 	svc := NewIDevIDGRPCService(logger)
 	tpm := newIDevIDTestTPM()
-	tpm.ekCertResult = &x509.Certificate{}
 	svc.SetTPM2Service(tpm)
 	return svc, tpm
 }

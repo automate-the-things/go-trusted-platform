@@ -1222,8 +1222,8 @@ func TestService_Register_InvalidPrivateIP(t *testing.T) {
 // address rule: Register refuses a private address in the public zone and
 // requires one in the internal zone (util.IsPrivateSubnet). The rule is about
 // block membership, so no documentation-range address can stand in; the
-// address names no deployment's plan, and it is built from its octets so the
-// pkg/arch address-plan guard still refuses plan literals in this package.
+// address names no deployment's plan. The pkg/arch address-plan guard exempts
+// this declaration alone and refuses every other private address here.
 var rfc1918TestAddr = net.IPv4(10, 0, 0, 1).String()
 
 func TestService_Register_InvalidPublicIP(t *testing.T) {

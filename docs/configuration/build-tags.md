@@ -1,6 +1,6 @@
 # Build Tags Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-25
 > The `WITH_*` Makefile variables and the Go build tags each one adds to `BUILD_TAGS`.
 
 This document describes all build tags used in go-trusted-platform for conditional compilation and feature selection.
@@ -128,9 +128,13 @@ their cloud:
 | `WITH_VAULT` | 0 | HashiCorp Vault (`vault`) |
 
 Each per-service variable defaults to 0 and can be set on its own.
-`WITH_OBJSTORE_MINIO` (`minio`) is the one storage backend outside the groups.
 `WITH_OBJSTORE_LOCAL` defaults to 1 (`local`), and `objstore` is added whenever
 any storage backend is on.
+
+An S3-compatible server has no tag of its own. Build with `WITH_OBJSTORE_S3=1`
+and configure go-objstore's `s3` backend with its `endpoint` setting, the
+server's URL. Set `forcePathStyle` to `"true"` if the server needs path-style
+bucket addresses.
 
 ## Security/Crypto Tags
 
@@ -143,7 +147,7 @@ Security tags enable advanced cryptographic features.
 | `WITH_PKCS11` | 0 | PKCS#11 HSM support (`pkcs11`, requires CGO) |
 | `WITH_QUANTUM` | 0 | Post-quantum cryptography algorithms (`quantum`) |
 | `WITH_FROST` | 1 | FROST threshold signatures, RFC 9591 (`frost`) |
-| `WITH_FIPS` | 0 | FIPS 140-3 crypto implementations (`fips`; pair with `GODEBUG=fips140=only`). See [FIPS mode](../fips/engineering.md) |
+| `WITH_FIPS` | 0 | FIPS 140-3 crypto implementations (`fips`), linked with the Go Cryptographic Module `FIPS_MODULE` pins (default `v1.26.0`, exported as `GOFIPS140`; pair with `GODEBUG=fips140=only`). See [FIPS mode](../fips/engineering.md) |
 
 ## Messaging Protocol Tags
 
