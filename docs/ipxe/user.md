@@ -1,6 +1,6 @@
 # iPXE Network Boot — Using It
 
-> **Status: REFERENCE** · Scope: booting a bare machine over the network · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: booting a bare machine over the network · Last verified: 2026-12-27
 > Task-oriented, in the order you do things. Internals are in
 > [engineering.md](engineering.md); the design is in
 > [architecture.md](architecture.md).
@@ -33,8 +33,7 @@ Two things to internalise before you plug anything in:
   segment, not only PXE clients. On a segment that already has a DHCP server,
   run it with `--dhcp-proxy`: it then offers boot options to PXE clients and
   leases no address.
-- Privilege to bind UDP 67 and UDP 69 — root, or `CAP_NET_BIND_SERVICE` (plus
-  `CAP_NET_RAW` if you use the raw-socket DHCP path).
+- Privilege to bind UDP 67 and UDP 69 — root, or `CAP_NET_BIND_SERVICE`.
 - Outbound HTTPS to `boot.ipxe.org` **the first time**, so the iPXE firmware can
   be downloaded. After that it is cached (see `--firmware-dir` below) and the
   server works offline.
@@ -80,7 +79,14 @@ CD-ROM, so it cannot fall back to packages on the media. Point it at a mirror
 it can reach, or leave it empty to use the public Alpine mirror — which only
 works if the provisioning network has outbound internet.
 
-`Ctrl-C` or `SIGTERM` shuts it down cleanly. Logs are JSON on stdout.
+`Ctrl-C` or `SIGTERM` shuts it down cleanly. Logs are JSON: `pxeboot`'s own lines
+go to stdout, and the DHCP, TFTP and HTTP request lines go to stderr. Capture
+both.
+
+**A second listener carries the per-machine scripts.** `--device-script-port`
+(default: `--http-port` plus one, so 8081) serves `/boot/device/{mac}.ipxe` and
+`/boot/uki/{mac}.efi` on the `--dhcp-server-ip` address. It opens last, after
+HTTP, TFTP and DHCP are up, so an answer there means that the server is ready.
 
 **`--firmware-dir` is where the iPXE firmware is loaded from and cached into.**
 Unset, it is the user cache directory (`$XDG_CACHE_HOME/go-trusted-platform/firmware/`,
@@ -159,9 +165,13 @@ environment has already rebooted.
 
 ```
 http://192.0.2.1:8080/installs/
-http://192.0.2.1:8080/installs/node-01.example.com/
+http://192.0.2.1:8080/installs/mac/aa-bb-cc-dd-ee-ff/install.log
 http://192.0.2.1:8080/installs/node-01.example.com/install.log
 ```
+
+The script uploads the same log twice: under the MAC of the node's first
+Ethernet interface, and under its hostname. A node that never learned its
+hostname is under `unknown`, so look for the MAC first.
 
 Browse the index in a browser or `curl` the file. On disk it is
 `installs/{hostname}/{filename}` under `--data-dir`, so
@@ -381,8 +391,10 @@ SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) make netboot-media NETBOOT_MEDIA_FL
 platformctl bootstrap run --config ./bootstrap.yaml
 ```
 
-Without it, `pxeboot` refuses the node: `… boots diskless and media set … has no diskless root (rebuild the netboot
-media with --diskless)`.
+Without it, `bootstrap run` refuses the node before it boots. A `pxeboot` run by
+hand starts, and answers 500 when the node asks for its device script. The
+server log then says `… boots diskless and media set … has no diskless root
+(rebuild the netboot media with --diskless)`.
 
 In order:
 
@@ -468,8 +480,10 @@ one. Delete the files in the cache directory and let it download them again. A b
 **The proxy returns 502.**
 The upstream HTTPS fetch failed. TLS verification is mandatory and the floor is
 TLS 1.3 — a host with an untrusted certificate or an older TLS version will not
-work. Supply the right CA pool, or serve the file from `/files/` or `/data/`
-instead.
+work. `pxeboot` trusts the system's CA certificates and has no flag for others.
+The proxy also refuses a host with a loopback, private or link-local address,
+unless a boot entry names that exact URL. In both cases serve the file from
+`/files/` or `/data/` instead.
 
 **Permission denied binding a port.**
 UDP 67 and 69 are privileged. Run as root, grant `CAP_NET_BIND_SERVICE`, or

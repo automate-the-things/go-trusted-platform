@@ -30,7 +30,7 @@ func TestHandleGetDeviceState_OmitsUnsetTimes(t *testing.T) {
 	_, router := setupDeviceTestHandler(deviceSvc, newMockProfileService())
 
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/devices/12345/state", nil))
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/12345/state", nil))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.NotContains(t, w.Body.String(), "last_attested")

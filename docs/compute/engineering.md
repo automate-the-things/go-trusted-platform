@@ -15,6 +15,7 @@
 | Placement (library; nothing calls it) | `placement.go` |
 | Port authentication | `port_auth.go` |
 | QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| VM command line and QMP monitor | `pkg/qemu/`: `config.go`, `arch.go`, `qemu.go`, `monitor.go`, `monitor_blockdev.go`, `monitor_netdev.go` |
 | GPU assignment and measurement | `gpu.go`, `gpu_spdm.go`, `launch_register.go` |
 | VM operations | `vm_create.go`, `vm_stop.go`, `reboot.go`, `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
 | Containers | `container/`, `podman/` |
@@ -250,6 +251,36 @@ different concepts, one key name.
    takes the scheme from the IAK's key attributes (`vm.QuoteSignatureAlgorithm`),
    because the evidence type is the SDK's `orchestration.ContainerAttestation`
    and the verifier owns the IAK that signed it.
+11. **Every VM starts with eight PCIe root ports.** A PCIe root bus takes no
+   hot-plugged device, and a port cannot be added to a running VM, so
+   `buildQEMUCommand` gives both architectures `rp1` to `rp8`
+   (`qemu.RootPortCount`).
+   - **One device per port.** Each hot-plugged disk and each entry of
+     `qemu.Config.Interfaces` takes one. The first network interface, the
+     boot disk and the other devices of the VM stay on the root bus. The ports
+     follow them on the command line, so their PCI addresses do not move.
+   - **A ninth device is refused** with `qemu.ErrNoRootPort`, which gives the
+     number of ports. `AttachDisk` returns it under `ErrInvalidState`
+     (`FAILED_PRECONDITION`) before it creates an image or a block node.
+   - **QEMU says which ports are taken** (`Monitor.RootPortsInUse`). The
+     orchestrator's disk list is not enough: a detached disk leaves the list
+     when QEMU accepts the removal, but holds its port until the guest lets go.
+   - **Cost on the host**, measured with QEMU 10.0 without KVM and with 512 MiB
+     of guest memory: about 1.4 MiB of QEMU memory and 25 ms of start time on
+     x86_64, and about 0.7 MiB and 10 ms on aarch64.
+12. **A hot-plugged interface has no link until it is given one.**
+   `Monitor.AddInterface` (`pkg/qemu/monitor_netdev.go`) adds the back end and
+   the device with the link down; `SetLink` raises it. If QEMU refuses the
+   device, the back end is removed again. The orchestrator does not call these
+   operations: a VM is created with one interface.
+   - **Removal waits for the guest.** `Monitor.RemoveInterface` asks for the
+     device back and removes the back end only when QEMU reports the device
+     gone. If the caller's context ends first it returns
+     `qemu.ErrInterfaceHeldByGuest`, the back end stays, and the call can be
+     repeated.
+   - **A monitor connection has one event reader.** The log stream and every
+     removal share it. It runs until the connection closes, because the QMP
+     library stops answering commands when an event finds no reader.
 
 ## 6. Streaming operations are transport-limited
 

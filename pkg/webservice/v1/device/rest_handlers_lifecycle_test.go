@@ -43,7 +43,7 @@ import (
 // reminder to re-enable the WebUI control and drop
 // DEVICE_TOGGLE_UNAVAILABLE from web/src/lib/device-lifecycle.ts.
 
-// TestUpdateDevice_DropsCallerSuppliedState proves PUT /api/v1/devices/{id}
+// TestUpdateDevice_DropsCallerSuppliedState proves PUT /api/v1/platform/devices/{id}
 // cannot suspend a device: a caller-supplied state never reaches the
 // entity handed to the device service.
 func TestUpdateDevice_DropsCallerSuppliedState(t *testing.T) {
@@ -62,7 +62,7 @@ func TestUpdateDevice_DropsCallerSuppliedState(t *testing.T) {
 				State:  entities.DeviceStateAttested,
 			}
 
-			req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+			req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 			req = mux.SetURLVars(req, map[string]string{"id": "1"})
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
@@ -99,7 +99,7 @@ func TestUpdateDevice_ResponseDoesNotEchoRequestedState(t *testing.T) {
 	}
 
 	body := `{"serial": "SN001", "state": "suspended"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -135,7 +135,7 @@ func TestUpdateDevice_HandlerCannotPreserveIdentityFields(t *testing.T) {
 	// A dashboard-shaped partial edit: it renames the model and says nothing
 	// about identity.
 	body := `{"serial": "SN001", "model": "NewModel"}`
-	req := httptest.NewRequest(http.MethodPut, "/devices/1", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/1", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

@@ -55,7 +55,7 @@ network:
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			templateUploaded = true
 			resp := templateResponse{ID: "tmpl-w1"}
 			w.Header().Set("Content-Type", "application/json")
@@ -198,7 +198,7 @@ os:
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			resp := templateResponse{ID: "tmpl-cp"}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -281,7 +281,7 @@ func TestSeeder_MergedConfig_MissingTemplate(t *testing.T) {
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			resp := templateResponse{ID: "tmpl-cp"}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
