@@ -1,6 +1,6 @@
 # iPXE Network Boot — API
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/` capabilities on every transport, plus the boot-time wire surface · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/` capabilities on every transport, plus the boot-time wire surface · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -48,7 +48,7 @@ repeat any of it.
 | Start / stop all services | `(*Server).Start(ctx)`, `.Stop()`, `.RunWithSignals(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Wait for readiness | `(*Server).Ready()`, `.WaitForReady(timeout)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Query server state | `(*Server).IsRunning()`, `.ServerIP()`, `.HTTPServer()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Default and validate configuration | `ipxe.DefaultServerConfig()`, `ipxe.DefaultConfig()`, `(*ServerConfig).Validate()`, `(*BootEntry).Validate()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Default and validate configuration | `ipxe.DefaultServerConfig()`, `ipxe.DefaultConfig()`, `(*ServerConfig).Validate()`, `(*BootEntry).Validate()`, `ipxe.ParseDHCPv4(option, value)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Resolve the server IP | `(*ServerConfig).GetServerIP()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Run DHCP standalone | `ipxe.NewDHCPServer(*DHCPConfig, logger, opts...)` → `Start(ctx, bound)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Choose a boot file by client architecture | `ipxe.DefaultBootFilenameByArch()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
@@ -63,8 +63,9 @@ repeat any of it.
 | Resolve a MAC to boot info | `(*HTTPServer).SetDeviceLookup(DeviceLookup, *ScriptGenerator)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Generate a per-device iPXE script | `ipxe.NewScriptGenerator(addr, logger)` → `GenerateScript(*DeviceBootInfo)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Generate the fallback menu | `(*ScriptGenerator).GenerateDefaultMenu([]BootEntry)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Choose boot entries by architecture | `ipxe.EntriesForArchitecture(entries, arch)`, `ipxe.ClientArchitectures(architecture)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Extract boot files from an ISO | `ipxe.ExtractBootFiles(isoPath)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Build an isolated test network | `ipxe.NewTestEnv(*TestEnvConfig, logger)`; `Setup`, `Start`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network`; `ipxe.DefaultTestEnvConfig()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Build an isolated test network | `ipxe.NewTestEnv(*TestEnvConfig, logger)`; `Setup`, `Start`, `Ready`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network`; `ipxe.DefaultTestEnvConfig()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 
 `IPAllocator.GetLease` returns the exported `*Lease` (`IP`, `MAC`,
 `ExpiresAt`), so a type outside the package can implement `IPAllocator` and be
@@ -389,7 +390,8 @@ Nothing here is versioned by the platform. The compatibility contracts are:
   offers clients a file the server does not have.
 - **The HTTP path shapes** in §3.3 — `autoinstall.sh` and the bootstrap
   orchestrator both hard-code them.
-- **The kernel-argument names** `platform_config=`, `platform_role=`,
-  `platform_hostname=`, `bootstrap_strategy=`, `platform_apk_mirror=`,
-  `platform_debug=`, `platform_debug_sink=` — emitted by `GenerateScript` or
-  by `pkg/iso`.
+- **The kernel-argument names.** `GenerateScript` emits `platform_config=`,
+  `platform_role=`, `platform_hostname=` and `bootstrap_strategy=`. The bootstrap
+  container's media sets (`pkg/bootstrap/container`) add `alpine_repo=`,
+  `platform_apk_mirror=`, `platform_bin_url=`, `platform_debug=` and
+  `platform_debug_sink=`, and give `platform_config=` themselves.

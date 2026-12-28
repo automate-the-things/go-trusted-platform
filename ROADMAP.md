@@ -55,14 +55,16 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **attestation** — the SDK peer verifier replaces the VM verifier and the DevID validator — [SPEC Features](docs/SPEC.md#features) — open
 - **auth** — `platformctl auth` signs in with mTLS, FIDO2 and PIV and signs out on the stack's one login; a certificate names its principal and tenant by the stack's rule; the first administrator's enrolment is proven on hardware. Sign-in, sessions and the user store are **unified-login** — [#646](../../issues/646) — open
 - **daemon** — the platform's API served as a module of the unified node, so one front door authenticates, authorizes and audits platform and plugin surfaces — [#3329](../../issues/3329) — open
-- **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record — [#1695](../../issues/1695) — blocked: waits on the go-quicbaas tag that carries go-xkms#1443 step 3
+- **installer** — root seal on `luks-root` and offline unseal from the `.tpmpolicy` binding record, then the open wiring of the `diskless-nbd` attach — [#1695](../../issues/1695), [docs/plans/1695.md](docs/plans/1695.md) — open; the seal waits on the go-quicbaas release with the binding-record re-exports
 - **registry** — an attestation-gated OCI registry with no registry key on the daemon's disk; the copy is removed when go-quicbaas `oci-registry` lands — [#3188](../../issues/3188) — open
 - **luks** — the LUKS service on a real backend — [#1692](../../issues/1692) — open
 - **tenant** — tenant VRFs and the platform-services VRF — [#301](../../issues/301) — open
 - **device-enrollment** — enrollment from pre-defined device configurations through enroll-01 and endorse-01, continuously attested — [#1095](../../issues/1095) — open
+- **device-endpoint-tcp** — the TCP endpoint that trusted-firmware devices on Ethernet dial to enrol and attest, through the go-quicbaas SDK — [#4253](../../issues/4253) — blocked: waits on go-quicbaas `device-sdk-seam`, its listener included
 - **authfactor-enroll-grant** — a user enrolls its own client-auth certificate, an administrator one for any user of its tenant — [#3333](../../issues/3333) — open
 - **iam-app-lifecycle** — OAuth2 application registration, update and secret rotation through the go-quicbaas SDK — [#3336](../../issues/3336) — open
-- **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring — [#92](../../issues/92) — open
+- **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
+- **volume** — go-blockstore volumes on go-qrdb's volume pools, with the trust and workload wiring and a state volume for a diskless node — [#92](../../issues/92) — open
 - **pi-node-roles** — control-plane, compute and gateway templates for raspberrypi — [#2614](../../issues/2614) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 release-candidate freeze; every extension contract of the platform stable at version 1 — [#2993](../../issues/2993) — open
 - **vtpm** — each attestable VM's vTPM run by the go-xkms supervisor through the go-quicbaas SDK, encrypted state, a 0700 bundle root, no plaintext private key; gtp's own swtpm package removed — [#3073](../../issues/3073) — blocked: waits on the go-xkms `vtpm-instances` and `vtpm-state-package` tags re-exported by go-quicbaas `vtpm-reexport`
@@ -127,6 +129,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **manifest-call-enforcement** — connections refused when the peer's manifest fails the caller's policy — DC: [#3869](../../issues/3869) — blocked: see issue
 - **manifest-console** — the manifest, its history and a filter over the deployment's own services in the web console — DC: [#3870](../../issues/3870) — blocked: see issue
 - **manifest-commands** — `platformctl manifest` get, verify, history, diff, watch, list and policy test — DC: [#3871](../../issues/3871) — blocked: see issue
+- **kubernetes-credential-plugin** — `kubectl` against a tenant's cluster with the platform's own sign-in: a credential plugin in `platformctl`, a short-lived certificate per cluster — [#4200](../../issues/4200) — blocked: waits on `kubernetes-cluster` and on go-xkms `kubernetes-pki`
 - **kubernetes-manifest** — a Pod's manifest and manifest policy — DC: [#3872](../../issues/3872) — blocked: see issue
 - **declared-claim-schemas** — the first declared-claim schemas; a tenant registers its own under a trusted domain — DC: [#3873](../../issues/3873) — blocked: see issue
 - **platform-manifest-removal** — the platform's own host manifest, its operations, verbs and stored records removed; the VPN admits on go-xkms's result — DC: [#3932](../../issues/3932) — blocked: see issue
@@ -158,6 +161,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-commands** — plugin command tables rendered in `platformctl` — DC: [docs/plugin-commands/](docs/plugin-commands/README.md) — open
 - **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
 - **in-guest-vtpm** — SEV-SNP guests from one measured IGVM image with the SVSM vTPM, ephemeral state; recorded evidence first, then an SNP host — [#3076](../../issues/3076) — blocked: waits on go-xkms `confidential-vm-appraisal`, KVM planes upstream, and SNP hardware for live acceptance
+- **diskless-node** — a node with no local disk: one signed boot image per media set, served by the boot server and checked by the firmware, a verified root in memory, one set of signed register values — [#4254](../../issues/4254), [docs/plans/4254.md](docs/plans/4254.md) — open
 - **measured-direct-boot** — a confidential guest boots a signed unified kernel image whose kernel, initrd and command line are covered by hardware-rooted evidence; no host-written variable store; a read-only root under dm-verity — [#4053](../../issues/4053) — blocked: waits on sev-snp (the class marker and the SNP launch options), and on a confidential VM of the class for live acceptance
 - **confidential-device-model** — a confidential guest gets virtio block and virtio net only: no host entropy device, console, guest agent, USB, pass-through, balloon or hot-plug; logs leave over the attested channel — [#4054](../../issues/4054) — blocked: waits on sev-snp (the class marker), and on a confidential VM of the class for live acceptance
 - **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — [#3441](../../issues/3441) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`, on go-quicbaas `single-descriptor-services`, and on row `daemon`
@@ -166,11 +170,14 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **plugin-unit-isolation** — isolation classes `vm` and `confidential-vm` for a plugin unit, supplied to the go-quicbaas plugin manager — [#3452](../../issues/3452) — blocked: waits on `confidential-node` and `platform-extension-points`, on go-quicbaas `plugin-host` and `plugin-admission`
 - **platform-configuration** — one configuration system: the platform's keys declared once on its struct, node keys from the file, cluster keys seeded once and then held in the store with their history and rollback; no loader or snapshot store here — [#3455](../../issues/3455) — blocked: waits on go-quicbaas `product-configuration` and go-qrdb `stored-configuration`
 - **load-balancer-ipv6** — gatewayd's load balancer balances an IPv6 virtual address over IPv6 backends as it does IPv4 — [#4113](../../issues/4113) — open
+- **vip-icmp-errors** — ICMP errors reach the right end of a connection to a balanced address, so path MTU discovery works through it — [#4199](../../issues/4199) — open
 - **host-access-inventory** — what root on a host the platform runs can reach, recorded in the node's launch register — [#4114](../../issues/4114) — open
 - **sdk-trust-roots** — the go-xkms trust-root store verbs through `sdk/go` — [#3012](../../issues/3012) — open
 - **sdk-verifiable-log** — go-qrdb's per-tenant verifiable log through `sdk/go` — [#3013](../../issues/3013) — open
 - **sdk-manifest-policy** — the go-xkms manifest, claim registry and policy evaluator through `sdk/go` — [#3014](../../issues/3014) — open
 - **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
+- **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**
+- **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259) — blocked: **shared-files**, **kubernetes-csi**
 - **sdk-secure-storage** — the go-quicbaas secure storage service through `sdk/go` and `platformctl secure-storage` — [#3018](../../issues/3018) — open
 - **plugin-listener-rate-limit** — the stack's pre-authentication rate limit on a plugin unit's granted port, in the go-quicbaas host's listener — [#3017](../../issues/3017) — open
 - **sdk-replication** — go-objstore replication and go-blockstore's replicated provider through `sdk/go` — [#3020](../../issues/3020) — open
@@ -184,7 +191,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdn-topology** — one read call for hosts, bridges, ports, links and counts, on every transport; the console's topology view draws from it — [#4116](../../issues/4116) — open
 - **compute-logs-rest** — the logs of a machine and of a container as a paged REST read; the console stays a gRPC stream — [#4117](../../issues/4117) — open
 - **relay-tunnel-ikev2** — the gateway's IPsec tunnels to its transit relays keyed by IKEv2, through the service the overlay has — [#4118](../../issues/4118) — open
-- **kms-generate-metadata** — a generated key records its description, tags and owner in the one generate call — [#3337](../../issues/3337) — open
 - **tenant-quota-store** — a tenant's platform quotas stored once for the cluster and checked in every create path — [#4112](../../issues/4112) — open
 - **reference-standards** — every pinned standard at its publisher's current version, and the implementing packages on that text — [#4104](../../issues/4104) — open
 
@@ -207,6 +213,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - Upstream go-qrdb: an arm64 release, reached through go-quicbaas, for Pi control-plane nodes.
 - Upstream go-luks2: pinned v0.2.0-alpha; needed v1.0.0-rc.4 (#746).
 - Standards watch: draft-ietf-rats-corim-11, pinned at revision -11, implemented in `pkg/attestation/`; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.
-- Standards watch: draft-ietf-lamps-csr-attestation-30, pinned at revision -30, implemented in `pkg/attestation/` and the enrollment paths (`pkg/device/`, `pkg/webservice/v1/device/`, `pkg/api/daemon/`, `pkg/installer/`, `pkg/firstboot/`); a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/) and the code.
+- Standards watch: draft-ietf-lamps-csr-attestation-30, pinned at revision -30, not implemented: enrollment brings the evidence beside the request; a new revision or its RFC updates [docs/reference/rats/](docs/reference/rats/).
 - Standards watch: draft-ietf-acme-device-attest-10, pinned at revision -10, implemented in `pkg/firmware/avr/attestation/`, `pkg/webservice/v1/`, `pkg/bootstrap/`, `pkg/daemon/commands/` and `pkg/cli/commands/acme/`; a new revision or its RFC updates [docs/reference/acme/](docs/reference/acme/) and the code.
 - Downstream: the go-recountly deployment, the automatethethings.com launch and the P1 staging run wait on Dev complete.

@@ -87,9 +87,12 @@ name before comparison (`recordOwnerFQDN`, `pkg/dns/owner.go`):
 | `@` or empty | `example.com.` | `example.com.` |
 | `www.example.com.` | `example.com.` | `www.example.com.` |
 
-Comparison is case-insensitive and trailing-dot insensitive (RFC 4343 §3), so a
-0x20-case-randomised query matches, and the answer echoes the query's own
-spelling.
+Comparison is case-insensitive and trailing-dot insensitive (RFC 4343 §3), and
+the answer echoes the query's own spelling. The zone lookup before it is
+case-sensitive: `findZoneForQuery` tries the query name's suffixes as they are
+written. A query matches in any case only below the zone name; when the zone part
+is not in the case the zone is stored in, no zone is found and the query goes to
+the next plugin.
 
 The SOA is owned by the zone apex and answers nowhere else: a zone has exactly
 one SOA and it sits at the apex (RFC 1034 §4.2). The SOA entity's `name` field
@@ -132,7 +135,8 @@ never NXDOMAIN.
 
 Both kinds of negative answer carry the zone SOA in the authority section so a
 resolver can cache the denial. Its TTL is the lesser of the SOA record's own TTL
-and its MINIMUM field (RFC 2308 §3, §5). A zone with no SOA configured sends an
+and its MINIMUM field (RFC 2308 §3, §5). An SOA record with no TTL of its own
+takes the zone's `ttl`, and a MINIMUM of 0 is ignored. A zone with no SOA configured sends an
 empty authority section: there is nothing authoritative to cite.
 
 ### Aliases
@@ -230,14 +234,18 @@ Every transport calls one function, `dns.ResolveName` (`pkg/dns/resolve.go`):
 The API answer is the zone's stored data. It does not chase CNAMEs, refer at
 delegations or synthesise SOA authority the way the wire plugin does.
 
-`Service.Resolve`, the value-list form that the MCP `dns_resolve` tool calls, returns the record values and serves A, AAAA,
-CNAME, MX, NS, TXT, SRV, CAA and TLSA. SRV, CAA and TLSA values are their RDATA in zone-file form, the form
+`Service.Resolve` is the value-list form that the MCP `dns_resolve` tool calls. It
+returns the record values and serves A, AAAA, CNAME, MX, NS, TXT, SRV, CAA and
+TLSA. SRV, CAA and TLSA values are their RDATA in zone-file form, the form
 `Service.AddRecord` takes. An empty answer is an error there (`ErrRecordNotFound`).
 
 ## Internal vs Public Resolution
 
 The platform runs one CoreDNS instance with two listeners, told apart by port. A
-listener starts only when its section, `dns.internal` or `dns.public`, is configured:
+listener starts only when its section, `dns.internal` or `dns.public`, is
+configured. The public listener also needs a `port` above 0. Each configured
+section needs a zone name; without one the zones do not load
+(`ErrServerZoneUndefined`).
 
 | Server | Default Port | Purpose |
 |--------|--------------|---------|
