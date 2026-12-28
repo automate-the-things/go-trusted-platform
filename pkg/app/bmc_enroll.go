@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,7 +54,7 @@ type BMCEnrollOptions struct {
 	DANEPublish *bool
 
 	// DeviceID names the device the enrollment is stamped on. Zero means
-	// the device already enrolled at the profile's BMC host (a
+	// the device already enrolled at the profile's controller (a
 	// re-enrollment); with none the enrollment is refused.
 	DeviceID uint64
 }
@@ -73,15 +75,16 @@ func (e ErrBMCEnrollNoDevice) Error() string {
 func (e ErrBMCEnrollNoDevice) BMCCallerPrecondition() bool { return true }
 
 // resolveEnrollDevice returns the device a BMC enrollment is stamped on:
-// the one deviceID names, or with zero the device whose BMC enrollment
-// names host. The enroll routes carry a BMC profile ID, which never
-// selects a device.
+// the one deviceID names, or with zero the device enrolled at the
+// controller at host and port. The enroll routes carry a BMC profile ID,
+// which never selects a device.
 func resolveEnrollDevice(
 	ctx context.Context,
 	load func(ctx context.Context, id uint64) (*entities.Device, error),
-	list func(ctx context.Context) ([]*entities.Device, error),
+	controllers bmcControllers,
 	deviceID uint64,
 	host string,
+	port int,
 ) (*entities.Device, error) {
 	if deviceID != 0 {
 		dev, err := load(ctx, deviceID)
@@ -91,23 +94,31 @@ func resolveEnrollDevice(
 		if dev == nil {
 			return nil, ErrBMCEnrollDeviceLoad{DeviceID: deviceID, Cause: fmt.Errorf("device not found: %w", datastore.ErrRecordNotFound)}
 		}
-		// A device already enrolled at another BMC host is refused: the
-		// stamp would silently move its enrollment to this host.
-		if dev.BMCEnrollment != nil && dev.BMCEnrollment.Host != "" && dev.BMCEnrollment.Host != host {
-			return nil, bmc.ErrEnrollDeviceHostMismatch{DeviceID: deviceID, EnrolledHost: dev.BMCEnrollment.Host, Host: host}
+		// A device already enrolled at another controller is refused: the
+		// stamp would silently move its enrollment to this one. An
+		// enrollment with no port is taken for the named controller's.
+		if e := dev.BMCEnrollment; e != nil && e.Host != "" {
+			if e.Host != host {
+				return nil, bmc.ErrEnrollDeviceHostMismatch{DeviceID: deviceID, EnrolledHost: e.Host, Host: host}
+			}
+			if e.Port != 0 && e.Port != port {
+				return nil, bmc.ErrEnrollDeviceHostMismatch{
+					DeviceID:     deviceID,
+					EnrolledHost: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)),
+					Host:         net.JoinHostPort(host, strconv.Itoa(port)),
+				}
+			}
 		}
 		return dev, nil
 	}
-	devs, err := list(ctx)
+	dev, err := controllers.enrolledDevice(ctx, host, port)
 	if err != nil {
 		return nil, err
 	}
-	for _, dev := range devs {
-		if dev != nil && dev.BMCEnrollment != nil && host != "" && dev.BMCEnrollment.Host == host {
-			return dev, nil
-		}
+	if dev == nil {
+		return nil, ErrBMCEnrollNoDevice{Host: host}
 	}
-	return nil, ErrBMCEnrollNoDevice{Host: host}
+	return dev, nil
 }
 
 // BMCEnrollStep records the outcome of a single ceremony step.
@@ -340,7 +351,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	if opts != nil {
 		optDeviceID = opts.DeviceID
 	}
-	dev, err := resolveEnrollDevice(ctx, app.loadDeviceForEnroll, app.listDevicesForBMCTrust, optDeviceID, bmcCfg.Address)
+	dev, err := resolveEnrollDevice(ctx, app.loadDeviceForEnroll, app.bmcControllers(), optDeviceID, bmcCfg.Address, bmcControllerPort(bmcCfg))
 	if err != nil {
 		return nil, err
 	}
@@ -466,8 +477,10 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 
 // BMCCredentialStore returns the store of BMC accounts kept in the
 // platform's secrets service, the store enrollment writes and the daemon's
-// profile operations read. It returns an untyped nil when the App has no
-// secrets service, so a caller's nil check holds.
+// profile operations read. An account that can belong to another controller
+// at the same address is refused (see ownedCredentialStore). It returns an
+// untyped nil when the App has no secrets service, so a caller's nil check
+// holds.
 func (app *App) BMCCredentialStore() bmc.CredentialStore {
 	svc := app.Secrets()
 	if svc == nil {
@@ -477,7 +490,7 @@ func (app *App) BMCCredentialStore() bmc.CredentialStore {
 	if err != nil {
 		return nil
 	}
-	return cs
+	return &ownedCredentialStore{CredentialStore: cs, controllers: app.bmcControllers()}
 }
 
 // bmcIssuerCAPEM returns the PEM of the platform CA certificate that issues
@@ -862,6 +875,20 @@ func storedAccountAccessError(ctx context.Context, name string, err error) error
 	return errStoredAccountAccess{cause: err}
 }
 
+// checkStoredAccount returns the step detail for an account that is already
+// stored, or an error when it lacks a user name or a password. It destroys
+// creds.
+func checkStoredAccount(creds *bmc.Credentials) (string, error) {
+	if creds == nil || creds.Password == nil {
+		return "", errStoredAccountIncomplete{}
+	}
+	defer creds.Destroy()
+	if creds.Username == "" || creds.Password.Size() == 0 {
+		return "", errStoredAccountIncomplete{}
+	}
+	return "already stored", nil
+}
+
 // enrollCredentials stores the profile's account under name when the
 // credential store holds none, and returns the step detail. A record that is
 // already stored is left as it is; one without a user name or a password is
@@ -874,14 +901,7 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 	if err == nil {
 		// A stored account is the record of truth: never replace it with
 		// the profile's, not even when it cannot be used.
-		if existing == nil || existing.Password == nil {
-			return "", errStoredAccountIncomplete{}
-		}
-		defer existing.Destroy()
-		if existing.Username == "" || existing.Password.Size() == 0 {
-			return "", errStoredAccountIncomplete{}
-		}
-		return "already stored", nil
+		return checkStoredAccount(existing)
 	}
 	var notFound bmc.ErrCredentialsNotFound
 	if !errors.As(err, &notFound) {
@@ -906,7 +926,13 @@ func enrollCredentials(ctx context.Context, name string, core *enrollCore) (stri
 		creds.Destroy()
 		var exists bmc.ErrCredentialsExist
 		if errors.As(err, &exists) {
-			return "already stored", nil
+			// Another writer stored an account first: it is held to the
+			// same check as one that was there from the start.
+			winner, err := core.credStore.Get(ctx, name)
+			if err != nil {
+				return "", storedAccountAccessError(ctx, name, err)
+			}
+			return checkStoredAccount(winner)
 		}
 		return "", storedAccountAccessError(ctx, name, err)
 	}

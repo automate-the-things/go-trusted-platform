@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 )
 
 // --- fakes for hook tests ---
@@ -533,40 +532,5 @@ func TestInitBMCCert_HooksPropagateThroughOptions(t *testing.T) {
 	}
 	if !deployedCalled {
 		t.Error("OnCertDeployed was not called")
-	}
-}
-
-// TestEnrolledDNSNameForHost_MatchesCorrectDevice verifies that on a
-// control plane holding several enrolled devices, the renewal hooks
-// resolve the DNS name of the device whose BMCEnrollment.Host matches
-// the platform's BMC address — never another device's name.
-func TestEnrolledDNSNameForHost_MatchesCorrectDevice(t *testing.T) {
-	devices := []*entities.Device{
-		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.102", DNSName: "node-01-bmc.internal."}},
-		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.103", DNSName: "node-02-bmc.internal."}},
-		{ID: 3, BMCEnrollment: nil},
-	}
-	if got := enrolledDNSNameForHost(devices, "198.18.6.103"); got != "node-02-bmc.internal" {
-		t.Errorf("enrolledDNSNameForHost = %q, want %q", got, "node-02-bmc.internal")
-	}
-}
-
-// TestEnrolledDNSNameForHost_NoMatch verifies that an unmatched host, a
-// matched enrollment without a DNS name, nil devices, and an empty host
-// all yield an empty string.
-func TestEnrolledDNSNameForHost_NoMatch(t *testing.T) {
-	devices := []*entities.Device{
-		nil,
-		{ID: 1, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.102", DNSName: "node-01-bmc.internal."}},
-		{ID: 2, BMCEnrollment: &entities.BMCEnrollment{Host: "198.18.6.104"}},
-	}
-	if got := enrolledDNSNameForHost(devices, "192.0.2.1"); got != "" {
-		t.Errorf("unmatched host: got %q, want empty", got)
-	}
-	if got := enrolledDNSNameForHost(devices, "198.18.6.104"); got != "" {
-		t.Errorf("enrollment without DNS name: got %q, want empty", got)
-	}
-	if got := enrolledDNSNameForHost(nil, "198.18.6.102"); got != "" {
-		t.Errorf("nil devices: got %q, want empty", got)
 	}
 }

@@ -22,9 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
 
@@ -408,15 +406,16 @@ func (app *App) buildBMCRenewalHooks() (
 	pinUpdater := app.bmcPinUpdater()
 
 	// BMC host address for pin keying (host only, no port in BMC address field).
-	bmcHost := ""
+	bmcHost, bmcPort := "", 0
 	if app.BMCConfig != nil {
 		bmcHost = app.BMCConfig.Address
+		bmcPort = bmcControllerPort(app.BMCConfig)
 	}
 
 	// dnsNameLoader loads the enrolled DNS name fresh at each hook
 	// call so enrollments that happen after boot are reflected. It is
-	// keyed by the BMC host so the right device record is matched.
-	dnsNameLoader := app.buildBMCDNSNameLoader(bmcHost)
+	// keyed by the BMC host and port so the right device record is matched.
+	dnsNameLoader := app.buildBMCDNSNameLoader(bmcHost, bmcPort)
 
 	// OnCertIssued: pre-publish the new DANE-EE record before deploy.
 	onIssued = func(issuedCtx context.Context, leaf *x509.Certificate) error {
@@ -477,55 +476,35 @@ type daneRenewalPublisher interface {
 }
 
 // buildBMCDNSNameLoader returns a closure that loads the enrolled DNS
-// name for the BMC at the given host from the Device entities at call
-// time. The device is matched by BMCEnrollment.Host — the join key the
-// enrollment ceremony stamps — so on a control plane holding many
-// enrolled devices the renewal hooks never publish under another
-// device's name. An empty string is returned when the device service
-// is unavailable, no device matches the host, or the matched
-// enrollment has no DNS name.
+// name for the BMC at the given host and port from the Device entities at
+// call time. The device is matched by the host and port the enrollment
+// ceremony stamps, so on a control plane holding many enrolled devices the
+// renewal hooks never publish under another device's name. An empty string
+// is returned when the lookup fails or cannot tell which device it is, no
+// device matches, or the matched enrollment has no DNS name.
 //
-// The lookup is best-effort — failures are silently swallowed
+// The lookup is best-effort — failures are only logged
 // because the hooks are non-fatal and the DNS name is only needed for
 // DANE publication. The trailing dot is stripped before returning.
-func (app *App) buildBMCDNSNameLoader(bmcHost string) func(ctx context.Context) string {
+func (app *App) buildBMCDNSNameLoader(bmcHost string, bmcPort int) func(ctx context.Context) string {
 	return func(ctx context.Context) string {
 		if bmcHost == "" {
 			return ""
 		}
 		// This closure returns a DNS name and has nowhere to send an error;
 		// an empty result is its documented "unknown" answer. Logged so a
-		// registry failure is not indistinguishable from "no name found".
-		sr, err := app.ServiceRegistry()
+		// failure is not indistinguishable from "no name found".
+		dev, err := app.bmcControllers().enrolledDevice(ctx, bmcHost, bmcPort)
 		if err != nil {
-			app.Logger.Warn("service registry unavailable resolving BMC DNS name",
+			app.Logger.Warn("enrolled device unavailable resolving BMC DNS name",
 				"error", err)
 			return ""
 		}
-		svc := sr.DeviceService()
-		if svc == nil {
+		if dev == nil {
 			return ""
-		}
-		page, err := svc.Page(ctx, datastore.NewPageQuery())
-		if err != nil {
-			return ""
-		}
-		return enrolledDNSNameForHost(page.Entities, bmcHost)
-	}
-}
-
-// enrolledDNSNameForHost returns the enrolled DNS name (trailing dot
-// stripped) of the device whose BMCEnrollment.Host matches bmcHost, or
-// an empty string when no device matches or the matched enrollment has
-// no DNS name. Pure function — testable without a device service.
-func enrolledDNSNameForHost(devices []*entities.Device, bmcHost string) string {
-	for _, dev := range devices {
-		if dev == nil || dev.BMCEnrollment == nil || dev.BMCEnrollment.Host != bmcHost {
-			continue
 		}
 		return strings.TrimSuffix(dev.BMCEnrollment.DNSName, ".")
 	}
-	return ""
 }
 
 // bmcPinUpdater returns a closure that persists an updated TOFU pin

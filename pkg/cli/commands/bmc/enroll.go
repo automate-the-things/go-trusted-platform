@@ -153,7 +153,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&flags.profileID, "profile-id", "", "BMC profile ID (required)")
-	cmd.Flags().StringVar(&flags.deviceID, "device-id", "", "device ID to stamp the enrollment on (default: the device already enrolled at the profile's BMC host)")
+	cmd.Flags().StringVar(&flags.deviceID, "device-id", "", "device ID to stamp the enrollment on (default: the device already enrolled at the profile's BMC host and port)")
 	cmd.Flags().StringVar(&flags.backupsDir, "backups-dir", "", "directory to persist factory cert and enrollment result (overrides PLATFORMCTL_BACKUPS_DIR)")
 	cmd.Flags().BoolVar(&flags.replaceCertificate, "replace-certificate", false, "override profile: replace the factory TLS certificate")
 	cmd.Flags().BoolVar(&flags.rotatePassword, "rotate-password", false, "override profile: rotate BMC credentials")

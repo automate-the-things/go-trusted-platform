@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -26,6 +27,13 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
+
+// refusedPrecondition is a refusal the caller resolves, as the platform
+// answers for a controller it cannot tell apart from another one.
+type refusedPrecondition struct{}
+
+func (refusedPrecondition) Error() string               { return "enroll each controller again" }
+func (refusedPrecondition) BMCCallerPrecondition() bool { return true }
 
 // TestBMCToGRPCError_DeviceRefusals checks that an enroll or restore for a
 // BMC host with no enrolled device answers FailedPrecondition and an ID
@@ -43,12 +51,18 @@ func TestBMCToGRPCError_DeviceRefusals(t *testing.T) {
 		{"DeviceLoad", app.ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: datastore.ErrRecordNotFound}, codes.NotFound},
 		// A datastore fault is not a missing device.
 		{"DeviceLoadStoreFault", app.ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: errors.New("datastore unavailable")}, codes.Internal},
+		{"CallerPrecondition", app.ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: refusedPrecondition{}}, codes.FailedPrecondition},
+		{"CallerPreconditionFromProfileStore", bmc.ErrProfileLookup{ProfileID: 9, Cause: refusedPrecondition{}}, codes.FailedPrecondition},
 		{"DeviceLoadWrappingNoEnrolled", app.ErrBMCEnrollDeviceLoad{DeviceID: 3, Cause: app.ErrBMCRestoreNoEnrolledDevice{Host: "198.18.0.5"}}, codes.FailedPrecondition},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := statusCode(svc.toGRPCError("op", tc.err)); got != tc.want {
+			err := svc.toGRPCError("op", tc.err)
+			if got := statusCode(err); got != tc.want {
 				t.Errorf("code = %v, want %v", got, tc.want)
+			}
+			if text := (refusedPrecondition{}).Error(); errors.As(tc.err, new(refusedPrecondition)) && !strings.Contains(err.Error(), text) {
+				t.Errorf("err = %v, want it to carry %q", err, text)
 			}
 		})
 	}
