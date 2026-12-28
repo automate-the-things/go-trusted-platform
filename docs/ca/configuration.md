@@ -558,7 +558,9 @@ still carries it is refused by name. platformd's `--intermediate` flag
 overrides `selected-ca` only when it is above 0 (its default 0 uses the
 file). The CA is built from identity 0, the root, and identity 1, its
 intermediate, so an index above 1, or one outside the configured identities,
-is refused at startup before the datastores open.
+is refused at startup before the datastores open. A `certificate-authority`
+section with no identities has no usable index and is refused the same way;
+only a file without the section starts without this check.
 
 ### Production TPM Configuration
 

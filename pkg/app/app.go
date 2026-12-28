@@ -4202,10 +4202,10 @@ func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 // preflightSelectedCA settles the issuing CA index before the datastores
 // start: it writes the effective index (see resolveSelectedCA) to
 // CAConfig.SelectedCA, so the stores and the CA constructors use the same
-// identity. A configuration without CA identities is left to the CA
-// constructors, which report it.
+// identity. An absent CA configuration selects nothing; one without
+// identities has no usable index and is refused like any other.
 func (app *App) preflightSelectedCA(initParams *AppInitParams) error {
-	if app.CAConfig == nil || len(app.CAConfig.Identity) == 0 {
+	if app.CAConfig == nil {
 		return nil
 	}
 	flag := 0
