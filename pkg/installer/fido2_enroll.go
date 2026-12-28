@@ -148,18 +148,16 @@ func IsFIDO2Available() bool {
 // CheckRequiredTools verifies that all required tools are available
 func (f *FIDO2Enrollment) CheckRequiredTools() error {
 	// Note: cryptsetup is no longer required - LUKS operations use pure Go luks2 library
-	// Token import/export also uses pure Go luks2 library now
+	// Token import/export also uses pure Go luks2 library now, and the SDK
+	// derives the key. The tools find the device and create the credential.
 	tools := []string{
 		"fido2-token",
 		"fido2-cred",
-		"fido2-assert",
-		"base64",
-		"xxd",
 	}
 
 	for _, tool := range tools {
 		if _, err := exec.LookPath(tool); err != nil {
-			return &MessageError{Msg: fmt.Sprintf("%s command not found. Install required packages: apk add libfido2 fido2 coreutils", tool)}
+			return &MessageError{Msg: fmt.Sprintf("%s command not found. Install required packages: apk add libfido2 fido2", tool)}
 		}
 	}
 
