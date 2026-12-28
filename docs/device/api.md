@@ -191,8 +191,10 @@ device out of service is **Disable** (`suspended`, §4.7). The opcodes `0x3C` an
 device under the same `Device` field. `OpDeviceList` serves both `ListDevices`
 and `CountDevices`: the list reply's pagination carries the total.
 
-**REST device ids are numerically constrained.** `/devices/{id:[0-9]+}` — a
-non-numeric id 404s before reaching a handler. The attest and attest-challenge
+**REST device ids are numerically constrained.** On the webservice the route is
+`/devices/{id:[0-9]+}`, so a non-numeric id gets `404` before it reaches a
+handler. On the daemon's REST listener the same request falls through to the
+daemon's own `/devices/{id}` route, which answers `400`. The attest and attest-challenge
 routes take any `{id}` and answer `400` for a malformed one. `/devices/count` and
 `/devices/serial/{serial}` are registered before `/devices/{id}` so they are
 not swallowed.
@@ -440,8 +442,9 @@ restores it from the stored record, on every transport.
 
 Two consequences worth knowing before writing a client:
 
-- **Omitting a field does not clear it.** Lifecycle state, the switch port
-  (`SwitchName`, `SwitchPort`, `NetworkPortID`) and the identity/enrollment set
+- **Omitting a field does not clear it.** Lifecycle state (`State` with its
+  reason, `PriorState`, `PriorZone`), `Hostname`, the BMC enrollment, the
+  switch port (`SwitchName`, `SwitchPort`, `NetworkPortID`) and the identity/enrollment set
   (`TenantID`, `EKCert`, `AttestPub`,
   `AttestCert`, `SigningPub`, `EventLog`, `HashAlgoId`, `Model`, `Serial`,
   `LastHeartbeatAddr`, `PriorPortClass`, `IDevIDCert`) are restored, so
@@ -494,7 +497,9 @@ profile's networks as:
 - **`networks` is open-keyed.** `provisioning`, `admitted` and `quarantine` are
   the keys the selectors fall back to when unset (`entities.Default*Network`),
   not an enumeration; `lab` above (an owner-defined zone) is as valid as any of
-  them.
+  them. One name is refused: `trusted`, as a key of `networks`, a selector, the
+  profile's `zone` or a network's `zone`, fails with `ErrRetiredNetworkKey`. Use
+  `admitted`.
 - **The three selectors are strings naming a key**, and each is `omitempty`.
   Absent on the wire means the default applies — it never means "no network".
   Resolve before reading (the JavaScript SDK's `networkPhaseSelectors`).
@@ -1215,6 +1220,11 @@ only so an operator reading firewall or proxy rules recognises them:
 | GET | `/api/v1/provisioning/sessions/{sessionID}/poll` |
 | POST | `/api/v1/provisioning/sessions/{sessionID}/fulfill` |
 
+A configuration with a `diskless_nbd` object is delivered only to the node's
+recorded IDevID over mutual TLS: any other caller of
+`/api/v1/provisioning/config` gets 403 (`PermissionDenied` on gRPC). It is never
+delivered through a provisioning session.
+
 They are registered **without mTLS**, with the source comment *"These routes
 are UNPROTECTED (no mTLS) since devices at boot have no client cert"* — they
 authenticate at the application layer via EAB and EK binding instead.
@@ -1451,7 +1461,7 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 
 | gRPC code | QUIC | REST | Device cause |
 |---|---|---|---|
-| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
+| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
 | `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
@@ -1472,7 +1482,7 @@ unassigned opcode in the device range. An operation with no scope entry is
 | Handler set | Function | Differences from the table |
 |---|---|---|
 | Webservice device and profile routes (`pkg/webservice/v1/device/rest_handlers.go`) | `handleServiceError` | the device classification below; a nil service is `500`, not `503` |
-| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | adds `ErrTemplateNameRequired` → 400 and `ErrNoMatchingConfig` → 404 |
+| Webservice template, find-config, assign and unassign routes (`pkg/webservice/v1/device/helpers.go`) | `handleServiceErr` | `ErrTemplateNameRequired`, `ErrProfileVLANsNotDistinct` and the three `entities` errors → 400, `ErrNoMatchingConfig` → 404; the rest by message text: an invalid device, profile or template id → 400, `not found` or `failed to get` → 404, anything else → 500 (`ErrRetiredNetworkKey` included) |
 | Daemon-only device routes (`pkg/api/rest/device_handlers.go`) | `writeDeviceError` | the device classification below; a missing service is `503` |
 | Daemon-only profile routes (`pkg/api/rest/device_handlers.go`) | `writeProfileError` | the device classification below; a missing service is `503` |
 
