@@ -1522,14 +1522,15 @@ func TestRunSystemInstall_ConfigValidationFailed(t *testing.T) {
 func TestRunSystemInstall_UnknownFlagChoiceRefused(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "absent.yaml")
 	tests := []struct {
-		flag  string
-		value string
+		flag    string
+		value   string
+		allowed string
 	}{
-		{"os", "debain"},
-		{"os", ""},
-		{"partition-table", "msdos"},
-		{"filesystem", "btrfs"},
-		{"lockdown-mode", "integrty"},
+		{"os", "debain", "alpine, debian, fedora, ubuntu"},
+		{"os", "", "alpine, debian, fedora, ubuntu"},
+		{"partition-table", "msdos", "gpt, mbr"},
+		{"filesystem", "btrfs", "lvm, ext4"},
+		{"lockdown-mode", "integrty", "integrity, confidentiality"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.flag+"="+tt.value, func(t *testing.T) {
@@ -1543,8 +1544,26 @@ func TestRunSystemInstall_UnknownFlagChoiceRefused(t *testing.T) {
 			assert.Equal(t, tt.flag, choiceErr.flag)
 			assert.Equal(t, tt.value, choiceErr.value)
 			assert.Contains(t, err.Error(), "--"+tt.flag)
+			assert.Contains(t, err.Error(), "must be one of "+tt.allowed)
 		})
 	}
+}
+
+// The refusal comes before the config file is read: with a file that does not
+// parse, the error is still the flag's.
+func TestRunSystemInstall_UnknownFlagChoiceRefusedBeforeConfigRead(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "broken.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("os: ["), 0o600))
+	run := func(osName string) error {
+		cmd := newSystemCommand(getTestFlagsWithFormat(cli.OutputFormatJSON))
+		cmd.SetArgs([]string{"--config", cfgPath, "--os=" + osName})
+		return cmd.Execute()
+	}
+
+	var loadErr ErrConfigLoadFailed
+	require.ErrorAs(t, run("debian"), &loadErr, "the file does not load")
+	var choiceErr flagChoiceError
+	require.ErrorAs(t, run("debain"), &choiceErr)
 }
 
 // Every documented choice still passes the check and reaches the
