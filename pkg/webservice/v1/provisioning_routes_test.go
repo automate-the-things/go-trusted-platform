@@ -25,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
-const configRoute = "GET /api/v1/devices/config"
+const configRoute = "GET /api/v1/platform/devices/config"
 
 // TestRegisterRoutes_ConfigRouteIsNotMounted: the full route table — every
 // general listener's API — does not carry the unauthenticated boot-time
@@ -37,8 +37,8 @@ func TestRegisterRoutes_ConfigRouteIsNotMounted(t *testing.T) {
 	assert.NotContains(t, testutil.WalkRoutes(t, router), configRoute)
 
 	var match mux.RouteMatch
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/config?mac=52:54:00:aa:bb:cc", nil)
-	assert.False(t, router.Match(req, &match), "a general listener must not route GET /api/v1/devices/config")
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/config?mac=52:54:00:aa:bb:cc", nil)
+	assert.False(t, router.Match(req, &match), "a general listener must not route GET /api/v1/platform/devices/config")
 }
 
 // TestRegisterProvisioningRoutes_MountsOnlyTheConfigRoute: the provisioning
@@ -57,7 +57,7 @@ func TestRegisterProvisioningRoutes_MountsOnlyTheConfigRoute(t *testing.T) {
 	assert.Contains(t, testutil.WalkRoutes(t, root), configRoute)
 
 	var match mux.RouteMatch
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/templates", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/templates", nil)
 	assert.False(t, root.Match(req, &match), "the seeder's template routes stay off the provisioning listener")
 }
 
