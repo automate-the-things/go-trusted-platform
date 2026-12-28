@@ -195,9 +195,18 @@ func appTime(ms int64) time.Time {
 	return time.UnixMilli(ms)
 }
 
-// appDuration converts milliseconds to a duration.
+// appDuration converts milliseconds to a duration, saturating rather than
+// wrapping.
 func appDuration(ms int64) time.Duration {
-	return time.Duration(ms) * time.Millisecond
+	const maxMs = math.MaxInt64 / int64(time.Millisecond)
+	switch {
+	case ms > maxMs:
+		return math.MaxInt64
+	case ms < -maxMs:
+		return math.MinInt64
+	default:
+		return time.Duration(ms) * time.Millisecond
+	}
 }
 
 // appInt32 narrows a count for the wire, saturating rather than wrapping.

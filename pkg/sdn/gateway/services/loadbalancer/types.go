@@ -319,8 +319,7 @@ type VIPStatus struct {
 	// VIP is the definition.
 	VIP VIP
 
-	// CTZone is the conntrack zone carrying the VIP's connection state. Every
-	// VIP of the bridge shares it.
+	// CTZone is the conntrack zone carrying the VIP's connection state.
 	CTZone uint16
 
 	// GroupID is the OpenFlow select group distributing the VIP.

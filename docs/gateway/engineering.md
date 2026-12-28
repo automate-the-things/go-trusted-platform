@@ -2105,9 +2105,9 @@ group G (select)     one bucket per healthy backend, weight = backend weight
                        ct(commit,zone=Zconn,nat(dst=B:P),table=28)
 
 table 28 (hairpin)   priority 200 per VIP per hairpin prefix H:
-                       ct_state=+new+trk,reg1=MARK/0xffff0000,ip,nw_src=H
+                       ct_state=+new+trk,reg1=MARK<<16/0xffff0000,ip,nw_src=H
                          -> ct(commit,zone=Zhairpin,nat(src=VIP),table=30)
-                       ct_state=+est+trk,reg1=MARK/0xffff0000,ip,nw_src=H
+                       ct_state=+est+trk,reg1=MARK<<16/0xffff0000,ip,nw_src=H
                          -> ct(zone=Zhairpin,nat,table=30)
                      priority 0 miss:                          -> goto_table:30
 
@@ -2117,10 +2117,6 @@ table 29 (reply)     priority 200 per backend B:P (back from the hairpin zone):
                      priority 100: ct_state=+est+rpl+trk       -> goto_table:30
                      priority 0 miss:                          -> resubmit(,20)
 ```
-
-`Zconn` is the one connection zone of the bridge and `Zhairpin` the one
-hairpin zone; every VIP shares both. `MARK` is the VIP's mark, the low 16 bits
-of its group ID, in the upper half of register 1.
 
 The load balancer's table-20 diverts (250, 260) outrank every NAT divert
 (SNAT 90, SNAT select 95, DNAT 200, static 210, hairpin 220 —
@@ -2152,7 +2148,9 @@ connected to the backend directly. Table 29 lets only `+est+rpl` (a reply of a
 committed VIP connection) continue. Everything else is resubmitted to table 20
 with register 1 bit 0 set. The reply divert matches only packets with that bit
 clear, so the packet then meets the firewall and NAT gates exactly as if the
-load balancer were not installed. The NAT service owns register 0.
+load balancer were not installed. The upper half of register 1 holds the VIP's
+mark (see [Conntrack zones and group IDs](#conntrack-zones-and-group-ids)). The
+NAT service owns register 0.
 
 The one exception is a direct connection that has the same 4-tuple at the
 backend as a VIP connection. That happens when one address is both a VIP
@@ -2186,21 +2184,14 @@ cannot take a second translation. So the source NAT lives in a **second
 conntrack zone**, `Zhairpin`, which every VIP shares:
 
 - **The first packet** of a hairpin connection is committed there with
-  `nat(src=VIP)` after the bucket has committed the DNAT in `Zconn`.
+  `nat(src=VIP)` after the bucket has committed the DNAT in `Zconn`. The packet
+  no longer names its VIP then, so the flow finds it by the mark in register 1.
 - **Later packets** have the same translation applied by
   `ct(zone=Zhairpin,nat)`. That is why table 26 sends established and related
   packets through table 28 rather than straight to table 30.
 - **On a reply**, the hairpin zone is consulted first (un-SNAT: the
   destination returns to the client), then the connection zone (un-DNAT: the source
   becomes the VIP).
-
-The source NAT has to be to the VIP the client dialled, and after the DNAT
-nothing in the packet names it: the destination is the backend, and the
-connection zone is the same for every VIP. The request divert in table 20 sees
-the packet while it still names its VIP, so it writes the VIP's mark into the
-upper half of register 1. Registers survive recirculation, and the flows of
-table 28 match the mark. No two VIPs have the same mark, because no two have
-the same group ID. Bit 0 of the register is the reply mark and is not touched.
 
 Entries in `Zhairpin` are keyed by the backend address:port, which belongs to
 one VIP only, so sharing the zone between VIPs cannot collide.
@@ -2226,16 +2217,21 @@ pins the bare `nat` argument of the table-20 divert.
 
 #### Conntrack zones and group IDs
 
-- The load balancer takes two conntrack zones from the shared
-  `ct.ZoneAllocator` (owner `lb`), whatever the number of VIPs: key
-  `connections` for the connections of every VIP and their destination NAT, and
-  key `hairpin` for the hairpin source NAT. Both are allocated at `Start` and
-  released at `Stop`. Connections of two VIPs cannot collide in one zone: an
-  entry is keyed by the VIP's address:port one way and by the backend's the
-  other, and each belongs to one VIP only.
-- `Start` also releases any other zone the allocator holds for owner `lb`,
-  once the flows of the previous run are swept: earlier versions kept one zone
-  per VIP. Zones of other owners are not touched.
+- The load balancer holds two conntrack zones from the shared
+  `ct.ZoneAllocator` (owner `lb`), for any number of VIPs: `Zconn` (key
+  `connections`) holds the connections of every VIP and `Zhairpin` (key
+  `hairpin`) their hairpin source NAT. Both are allocated at `Start` and
+  released at `Stop`. One zone for all connections means that a packet which
+  does not name its VIP can still be looked up. The connections stay apart in
+  it: a request names the protocol, the VIP and the port, and a reply the
+  backend endpoint, which serves one VIP of a protocol.
+- The **mark** of a VIP is the low half of its group ID. The request divert
+  puts it into the upper half of register 1, and the hairpin flows of table 28
+  match it. Every group ID has the same high half and no two VIPs have the same
+  ID, so no two VIPs have the same mark.
+- Earlier versions held a zone for each VIP. `Start` releases every zone of
+  owner `lb` other than the two above, once no flow of an earlier version is
+  left. A connection that was open in such a zone is not carried over.
 - OpenFlow group IDs carry no cookie, so the load balancer owns the dedicated
   range `0x4C420000–0x4C42FFFF` ("LB"). The ID is derived deterministically
   from the VIP key (xxhash low 16 bits, linear probing on collision). On
@@ -2245,15 +2241,16 @@ pins the bare `nat` argument of the table-20 divert.
 
 #### Lifecycle ordering
 
-- **Start** allocates the two zones first (every VIP's flows name them; if
-  either is refused the bridge is not touched), then the groups (flows referencing `group:G` need the group to exist),
-  then scaffolding and VIP flows in one batch, then the table-10 gate last, so
+- **Start** allocates the two conntrack zones first (every VIP's flows and
+  group name them), then the groups (flows referencing `group:G` need the
+  group to exist), then scaffolding and VIP flows in one batch, then the table-10 gate last, so
   packets never enter an incomplete pipeline. Health probing starts after the
   datapath is programmed. **Start is transactional**: the gateway registers
   the service only after `Start` succeeds, so a failed `Start` has no `Stop`
-  to clean up after it. Any failure after the zones are allocated rolls back
-  every load-balancer flow (one cookie-masked delete), the installed VIPs'
-  groups and the two zones, continuing past a failed step.
+  to clean up after it. A zone that cannot be allocated gives back the other.
+  Any later failure rolls back every load-balancer flow (one cookie-masked
+  delete), the installed VIPs' groups, and both zones, continuing past a failed
+  step.
   The configuration is validated as a whole first: `ValidateVIPSet` refuses a
   duplicate VIP (`ErrVIPExists`) and a backend shared between VIPs
   (`ErrBackendInUse`).
@@ -2265,7 +2262,7 @@ pins the bare `nat` argument of the table-20 divert.
   connections stop being translated, as a removed VIP's do.
 - **Stop** cancels probing, strict-deletes the gate first (traffic falls back
   to the base pipeline), removes all LB flows in one cookie-masked delete,
-  removes the groups and releases the two conntrack zones.
+  removes the groups and releases both conntrack zones.
 - **Reconcile** re-installs all flows (`OFPFC_ADD` replaces identical
   match+priority entries) and rebuilds every group from its current healthy
   set.
@@ -2327,10 +2324,10 @@ DNATed packet to its backend's port (and a hairpinned packet back out its
 ingress port). It deliberately supplies **no reply flow**, so a load balancer
 that failed to reverse-translate replies would fail the test. It asserts a TCP
 exchange through a VIP, that a backend stays reachable directly on its service
-port, a hairpin handshake in which the backend sees the VIP as its peer,
-two services on one VIP address whose open connections each keep to their own
-backends, two hairpin VIPs whose backends each see the VIP the client dialled,
-and distribution, stickiness, prober-driven failover and fail-closed behaviour.
+port, a hairpin handshake in which the backend sees the VIP as its peer, two
+services on one address reached from one source port, hairpin connections to
+two VIPs at once, each backend seeing its own VIP, and distribution,
+stickiness, prober-driven failover and fail-closed behaviour.
 The test dials the VIP from a second address on the root namespace's port, not
 from the address the prober dials from, so that no probe shares a 4-tuple with
 a VIP connection (see the exception above). The test backends count a
