@@ -16,6 +16,7 @@ package qemu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"path/filepath"
 	"sync"
@@ -141,7 +142,7 @@ func newTAPHost(t *testing.T) *tapHost {
 
 func (h *tapHost) LinkByName(name string) (vnl.Link, error) {
 	if !h.links[name] {
-		return nil, vnl.LinkNotFoundError{}
+		return nil, errors.New("Link not found")
 	}
 	return &vnl.Tuntap{LinkAttrs: vnl.LinkAttrs{Name: name}, Mode: vnl.TUNTAP_MODE_TAP}, nil
 }
