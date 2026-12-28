@@ -42,11 +42,11 @@ func newInteractiveCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Long: `Start interactive provisioning by displaying a QR code on the console.
 
 This command is used when fetch-config returns exit code 2 (pending).
-It displays a QR code that an operator scans to approve the device,
-then polls the server until the config is available or timeout expires.
+It displays the address of the device's session as a QR code, with the URL
+below it, and polls the server until an operator fulfils the session or the
+timeout expires. A terminal too narrow for the code shows the URL alone.
 
-The QR code encodes a URL that the operator opens in a browser to
-approve the device provisioning.
+The QR code holds the session's URL and no credential.
 
 Examples:
   # Interactive provisioning with default 10-minute timeout
@@ -76,6 +76,7 @@ Examples:
 	cmd.Flags().StringVar(&flags.serverURL, "server-url", "", "provisioning server URL (required)")
 	cmd.Flags().StringVar(&flags.ekSerial, "ek-serial", "", "device EK serial number (required)")
 	cmd.Flags().StringVar(&flags.mac, "mac", "", "device MAC address (required)")
+	cmd.Flags().StringVar(&flags.ekCert, "ek-cert", "", "path to the device's TPM EK certificate (PEM or DER), for a profile bound to one")
 	cmd.Flags().StringVar(&flags.eabKID, "eab-kid", "", "EAB key ID (required)")
 	cmd.Flags().StringVar(&flags.eabHMAC, "eab-hmac", "", "EAB HMAC (required)")
 	cmd.Flags().StringVar(&flags.output, "output", "", "output path for config YAML (required)")
@@ -95,6 +96,11 @@ func runInteractive(flags *provisionFlags) error {
 		return ErrInvalidTimeout{Value: flags.timeout}
 	}
 
+	ekCert, err := readEKCert(flags.ekCert)
+	if err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(flags.timeout)*time.Second)
 	defer cancel()
 
@@ -107,40 +113,40 @@ func runInteractive(flags *provisionFlags) error {
 	}
 
 	// Build and send config request
-	cfgReq := buildConfigRequest(flags, nonce)
-	cfgResp, err := sendConfigRequest(ctx, client, flags.serverURL, cfgReq)
+	cfgReq := buildConfigRequest(flags, nonce, ekCert)
+	config, pending, err := sendConfigRequest(ctx, client, flags.serverURL, cfgReq)
 	if err != nil {
 		return err
 	}
 
 	// If config is already available, write it and return
-	if cfgResp.Status == statusOK {
-		if err := writeConfigToFile(cfgResp.Config, flags.output); err != nil {
+	if pending == nil {
+		if config.Status != statusOK {
+			return ErrUnexpectedStatus{
+				StatusCode: http.StatusOK,
+				Body:       "unexpected status: " + config.Status,
+			}
+		}
+		if err := writeConfig(config, flags.output); err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stdout, "Config written to %s\n", flags.output)
 		return nil
 	}
 
-	// Status must be pending with a provision URL
-	if cfgResp.Status != statusPending {
-		return ErrUnexpectedStatus{
-			StatusCode: http.StatusOK,
-			Body:       "unexpected status: " + cfgResp.Status,
-		}
-	}
-
 	// Display provisioning information on console
-	qrText := generateQRText(cfgResp.ProvisionURL)
-	fmt.Fprint(os.Stdout, qrText)
+	address, err := sessionURL(flags.serverURL, pending.ProvisionURL)
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(os.Stdout, generateQRText(address, terminalWidth(os.Stdout)))
 	fmt.Fprintf(os.Stdout, "\nDevice Info:\n")
 	fmt.Fprintf(os.Stdout, "  EK Serial: %s\n", flags.ekSerial)
 	fmt.Fprintf(os.Stdout, "  MAC:       %s\n", flags.mac)
-	fmt.Fprintf(os.Stdout, "\nScan QR code to provision this device\n")
-	fmt.Fprintf(os.Stdout, "Waiting for approval (timeout: %ds)...\n\n", flags.timeout)
+	fmt.Fprintf(os.Stdout, "\nWaiting for approval (timeout: %ds)...\n\n", flags.timeout)
 
 	// Poll for fulfillment using a ticker and select
-	return pollForConfig(ctx, client, flags.serverURL, cfgResp.SessionID, flags.output, flags.timeout)
+	return pollForConfig(ctx, client, flags.serverURL, pending.SessionID, flags.output, flags.timeout)
 }
 
 // pollForConfig polls the provisioning server at regular intervals until the
@@ -155,7 +161,7 @@ func pollForConfig(ctx context.Context, client *http.Client, serverURL, sessionI
 			return ErrPollTimeout{SessionID: sessionID, Timeout: timeout}
 
 		case <-ticker.C:
-			pollResp, err := pollSession(ctx, client, serverURL, sessionID)
+			answer, err := pollSession(ctx, client, serverURL, sessionID)
 			if err != nil {
 				// Log the error but keep polling; transient failures
 				// should not abort the provisioning flow.
@@ -163,8 +169,8 @@ func pollForConfig(ctx context.Context, client *http.Client, serverURL, sessionI
 				continue
 			}
 
-			if pollResp.Status == statusOK {
-				if err := writeConfigToFile(pollResp.Config, outputPath); err != nil {
+			if answer.Status == statusOK {
+				if err := writeConfig(answer, outputPath); err != nil {
 					return err
 				}
 				fmt.Fprintf(os.Stdout, "\nDevice approved. Config written to %s\n", outputPath)
