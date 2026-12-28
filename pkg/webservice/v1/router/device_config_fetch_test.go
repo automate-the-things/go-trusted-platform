@@ -14,6 +14,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
@@ -33,11 +35,13 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
@@ -45,30 +49,43 @@ import (
 
 const servedDeviceConfig = `{"diskless_nbd":{"overlay":{"size_bytes":1024}}}`
 
-// servingConfigHandler answers the two routes the diskless client calls.
-type servingConfigHandler struct {
-	MockConfigDeliveryHandler
-	nonces  atomic.Int32
+// servingConfigurationHandler answers the one route the diskless client calls.
+type servingConfigurationHandler struct {
+	MockDeviceRestHandler
 	configs atomic.Int32
 }
 
-func (h *servingConfigHandler) GetNonce(w http.ResponseWriter, _ *http.Request) {
-	h.nonces.Add(1)
-	writeDevicePayload(w, configdelivery.NonceResponse{Nonce: "nonce-1"})
-}
-
-func (h *servingConfigHandler) FetchConfig(w http.ResponseWriter, r *http.Request) {
+func (h *servingConfigurationHandler) GetConfiguration(w http.ResponseWriter, _ *http.Request) {
 	h.configs.Add(1)
-	var req configdelivery.ConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Nonce != "nonce-1" {
-		http.Error(w, "the request does not carry the issued nonce", http.StatusBadRequest)
-		return
-	}
-	writeDevicePayload(w, configdelivery.ConfigResponse{Config: json.RawMessage(servedDeviceConfig), Status: "ok"})
+	_ = json.NewEncoder(w).Encode(provisioning.ConfigurationResponse{
+		SerialNumber: "node-7", Config: json.RawMessage(servedDeviceConfig),
+	})
 }
 
-func writeDevicePayload(w http.ResponseWriter, payload any) {
-	_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusOK, Success: true, Payload: payload})
+// requestDeliveredConfig asks the config-delivery routes for a configuration
+// as a node without an IDevID does: a nonce, then a request that carries it.
+// It returns the status and the configuration, nil when there is none.
+func requestDeliveredConfig(t *testing.T, client *http.Client, baseURL string, req configdelivery.ConfigRequest) (int, []byte) {
+	t.Helper()
+	call := func(method, path string, body []byte, payload any) int {
+		httpReq, err := http.NewRequestWithContext(context.Background(), method, baseURL+path, bytes.NewReader(body))
+		require.NoError(t, err)
+		res, err := client.Do(httpReq)
+		require.NoError(t, err)
+		defer func() { _ = res.Body.Close() }()
+		require.NoError(t, json.NewDecoder(res.Body).Decode(&restwire.WebServiceResponse{Payload: payload}))
+		return res.StatusCode
+	}
+	var nonce configdelivery.NonceResponse
+	require.Equal(t, http.StatusOK, call(http.MethodGet, "/api/v1/provisioning/config/nonce", nil, &nonce))
+	req.Nonce = nonce.Nonce
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	var delivered struct {
+		Config json.RawMessage `json:"config"`
+	}
+	status := call(http.MethodPost, "/api/v1/provisioning/config", body, &delivered)
+	return status, delivered.Config
 }
 
 // selfSignedClientCert returns a client certificate, its key and the pool
@@ -98,9 +115,11 @@ func selfSignedClientCert(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, *
 // configuration client against the real machine-facing routes, so the paths
 // it asks for cannot drift from the paths the server registers.
 func TestDeviceRouter_ServesTheDisklessConfigurationClient(t *testing.T) {
-	handler := &servingConfigHandler{}
-	deviceRouter, err := NewDeviceRouter(&MockMTLSMiddleware{}, &MockDeviceRestHandler{},
-		&MockDeviceCRUDHandler{}, &MockTemplateCRUDHandler{}, handler, nil)
+	handler := &servingConfigurationHandler{}
+	mtls := &MockMTLSMiddleware{}
+	mtls.On("Verify", mock.Anything, mock.Anything, mock.Anything).Return()
+	deviceRouter, err := NewDeviceRouter(mtls, handler,
+		&MockDeviceCRUDHandler{}, &MockTemplateCRUDHandler{}, &MockConfigDeliveryHandler{}, nil)
 	require.NoError(t, err)
 	root := mux.NewRouter()
 	deviceRouter.RegisterMachineFacingRoutes(root.PathPrefix("/api/v1").Subrouter())
@@ -118,16 +137,15 @@ func TestDeviceRouter_ServesTheDisklessConfigurationClient(t *testing.T) {
 	rootCAs.AddCert(srv.Certificate())
 
 	fetcher := &initrd.HTTPDeviceConfigFetcher{
-		BaseURL:    srv.URL,
-		Key:        key,
-		RootCAs:    rootCAs,
-		MACAddress: "52:54:00:12:34:56",
+		BaseURL: srv.URL,
+		Key:     key,
+		RootCAs: rootCAs,
 	}
 	got, err := fetcher.FetchDeviceConfig(context.Background(), idevid)
 	require.NoError(t, err)
 	assert.Equal(t, servedDeviceConfig, string(got))
-	assert.Equal(t, int32(1), handler.nonces.Load(), "nonce handler calls")
-	assert.Equal(t, int32(1), handler.configs.Load(), "config handler calls")
+	assert.Equal(t, int32(1), handler.configs.Load(), "configuration handler calls")
+	mtls.AssertNumberOfCalls(t, "Verify", 1)
 }
 
 // oneProfile resolves every device to the same profile.
@@ -141,7 +159,7 @@ func (o oneProfile) Get(context.Context, uint64) (*entities.DeviceProfile, error
 	return o.profile, nil
 }
 
-// TestDeviceRouter_DisklessClientPresentsItsEK runs the initrd's client
+// TestDeviceRouter_DisklessClientPresentsItsEK runs a config-delivery client
 // against the real configuration service, whose default releases a profile
 // only to the node that presents the prestaged EK certificate.
 func TestDeviceRouter_DisklessClientPresentsItsEK(t *testing.T) {
@@ -181,24 +199,28 @@ func TestDeviceRouter_DisklessClientPresentsItsEK(t *testing.T) {
 	rootCAs := x509.NewCertPool()
 	rootCAs.AddCert(srv.Certificate())
 
-	fetch := func(ek *x509.Certificate) ([]byte, error) {
-		return (&initrd.HTTPDeviceConfigFetcher{
-			BaseURL:    srv.URL,
-			Key:        key,
-			RootCAs:    rootCAs,
-			MACAddress: "52:54:00:12:34:56",
-			EKCert:     ek,
-			EABKeyID:   "eab-1",
-			EABHMAC:    "aG1hYw",
-		}).FetchDeviceConfig(context.Background(), idevid)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		RootCAs:      rootCAs,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{idevid.Raw}, PrivateKey: key}},
+	}}}
+	defer client.CloseIdleConnections()
+	fetch := func(ek *x509.Certificate) (int, []byte) {
+		req := configdelivery.ConfigRequest{MACAddress: "52:54:00:12:34:56", EABKeyID: "eab-1", EABHMAC: "aG1hYw"}
+		if ek != nil {
+			req.EKCert = base64.StdEncoding.EncodeToString(ek.Raw)
+		}
+		return requestDeliveredConfig(t, client, srv.URL, req)
 	}
 
-	got, err := fetch(ekCert)
-	require.NoError(t, err)
+	status, got := fetch(ekCert)
+	require.Equal(t, http.StatusOK, status)
 	assert.JSONEq(t, servedDeviceConfig, string(got))
 
-	_, err = fetch(nil)
-	assert.ErrorContains(t, err, "HTTP 403", "a node that presents no EK certificate")
-	_, err = fetch(otherEK)
-	assert.ErrorContains(t, err, "HTTP 403", "a node that presents another EK certificate")
+	status, got = fetch(nil)
+	assert.Equal(t, http.StatusForbidden, status, "a node that presents no EK certificate")
+	assert.Nil(t, got)
+	status, got = fetch(otherEK)
+	assert.Equal(t, http.StatusForbidden, status, "a node that presents another EK certificate")
+	assert.Nil(t, got)
 }
