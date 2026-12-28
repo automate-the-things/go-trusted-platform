@@ -70,6 +70,10 @@ type Snapshot struct {
 	VPN          *VPNState          `json:"vpn,omitempty"`
 	Interfaces   []Interface        `json:"interfaces,omitempty"`
 	Annotations  map[string]string  `json:"annotations,omitempty"`
+	// Traffic carries the per-tenant traffic counters of a gateway's report.
+	// The control plane takes it out before it stores the snapshot, so a
+	// stored or served snapshot never has it.
+	Traffic *TrafficReport `json:"traffic,omitempty"`
 }
 
 // OverlayState reports the gatewayd overlay datapath and admission state.

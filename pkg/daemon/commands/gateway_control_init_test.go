@@ -16,6 +16,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -72,6 +73,49 @@ func TestViperDesiredConfigSource_AbsentBlockIsEmpty(t *testing.T) {
 	cfg, err := sourceFor(t, "sdn:\n  enabled: true\n").DesiredConfig("gw-1")
 	require.NoError(t, err)
 	assert.Equal(t, &gwstate.DesiredConfig{GatewayID: "gw-1"}, cfg)
+}
+
+// TestViperDesiredConfigSource_ProxyListenersOfTheAskingGateway: a gateway
+// gets its own listeners, and its version follows them only.
+func TestViperDesiredConfigSource_ProxyListenersOfTheAskingGateway(t *testing.T) {
+	const doc = `
+gateway:
+  desired:
+    version: rev-4
+    proxy:
+      link-rate-mbps: 25000
+      listeners:
+        - {gateway: gw-1, id: edge-a, tenant: tenant-a}
+        - {gateway: gw-2, id: edge-b, tenant: %s}
+`
+	src := sourceFor(t, fmt.Sprintf(doc, "tenant-b"))
+	one, err := src.DesiredConfig("gw-1")
+	require.NoError(t, err)
+	assert.Equal(t, &gwstate.DesiredProxy{LinkRateMbps: 25000, Listeners: []gwstate.DesiredListener{{Gateway: "gw-1", ID: "edge-a", Tenant: "tenant-a"}}}, one.Proxy)
+	assert.True(t, strings.HasPrefix(one.Version, "rev-4+proxy.sha256:"), "version = %q", one.Version)
+
+	two, err := src.DesiredConfig("gw-2")
+	require.NoError(t, err)
+	assert.Equal(t, []gwstate.DesiredListener{{Gateway: "gw-2", ID: "edge-b", Tenant: "tenant-b"}}, two.Proxy.Listeners)
+
+	none, err := src.DesiredConfig("gw-3")
+	require.NoError(t, err)
+	assert.Equal(t, &gwstate.DesiredConfig{GatewayID: "gw-3", Version: "rev-4"}, none)
+
+	changed := sourceFor(t, fmt.Sprintf(doc, "tenant-c"))
+	oneAfter, err := changed.DesiredConfig("gw-1")
+	require.NoError(t, err)
+	assert.Equal(t, one.Version, oneAfter.Version)
+	twoAfter, err := changed.DesiredConfig("gw-2")
+	require.NoError(t, err)
+	assert.NotEqual(t, two.Version, twoAfter.Version)
+}
+
+// TestViperDesiredConfigSource_ProxySectionCheckedWhole: an entry of another
+// gateway that is not valid refuses the document of every gateway.
+func TestViperDesiredConfigSource_ProxySectionCheckedWhole(t *testing.T) {
+	_, err := sourceFor(t, "gateway:\n  desired:\n    proxy:\n      listeners:\n        - {gateway: gw-2, id: edge-b}\n").DesiredConfig("gw-1")
+	require.True(t, gwstate.IsDesiredConfigRejection(err), "got %v", err)
 }
 
 func TestViperDesiredConfigSource_RefusesAnInvalidBlock(t *testing.T) {

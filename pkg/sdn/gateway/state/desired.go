@@ -41,6 +41,89 @@ type DesiredConfig struct {
 	LoadBalancer *DesiredLoadBalancer `json:"load_balancer,omitempty" yaml:"load-balancer,omitempty" mapstructure:"load-balancer"`
 	NAT          *DesiredNAT          `json:"nat,omitempty" yaml:"nat,omitempty" mapstructure:"nat"`
 	VPN          *DesiredVPN          `json:"vpn,omitempty" yaml:"vpn,omitempty" mapstructure:"vpn"`
+	Proxy        *DesiredProxy        `json:"proxy,omitempty" yaml:"proxy,omitempty" mapstructure:"proxy"`
+}
+
+// DefaultLinkRateMbps is the rate of a gateway's link when the desired
+// configuration names none: 100 Gbit/s.
+const DefaultLinkRateMbps uint64 = 100_000
+
+// maxLinkRateMbps is the highest link rate a document may name, 1 Pbit/s.
+// The bytes such a link carries in one second fit a uint64 many times over.
+const maxLinkRateMbps uint64 = 1_000_000_000
+
+// DesiredProxy is the placement of tenants on a gateway's proxy listeners.
+// The gateway compares it with its own listeners and changes none of them;
+// the control plane counts a gateway's traffic only for the pairs of
+// listener and tenant listed here.
+type DesiredProxy struct {
+	// LinkRateMbps is the rate of the gateway's link in Mbit/s; 0 means
+	// DefaultLinkRateMbps.
+	LinkRateMbps uint64            `json:"link_rate_mbps,omitempty" yaml:"link-rate-mbps,omitempty" mapstructure:"link-rate-mbps"`
+	Listeners    []DesiredListener `json:"listeners,omitempty" yaml:"listeners,omitempty" mapstructure:"listeners"`
+}
+
+// DesiredListener names the one tenant whose traffic a listener carries.
+type DesiredListener struct {
+	Gateway string `json:"gateway" yaml:"gateway" mapstructure:"gateway"`
+	ID      string `json:"id" yaml:"id" mapstructure:"id"`
+	Tenant  string `json:"tenant" yaml:"tenant" mapstructure:"tenant"`
+}
+
+// EffectiveLinkRateMbps is LinkRateMbps, or DefaultLinkRateMbps when the
+// document names none.
+func (p *DesiredProxy) EffectiveLinkRateMbps() uint64 {
+	if p.LinkRateMbps == 0 {
+		return DefaultLinkRateMbps
+	}
+	return p.LinkRateMbps
+}
+
+// ForGateway returns the section with only the listeners of gatewayID,
+// compared exactly, or nil when it has none.
+func (p *DesiredProxy) ForGateway(gatewayID string) *DesiredProxy {
+	if p == nil {
+		return nil
+	}
+	var own []DesiredListener
+	for _, l := range p.Listeners {
+		if l.Gateway == gatewayID {
+			own = append(own, l)
+		}
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	return &DesiredProxy{LinkRateMbps: p.LinkRateMbps, Listeners: own}
+}
+
+// validate checks the link rate, and that each listener is complete and
+// listed once per gateway.
+func (p *DesiredProxy) validate() error {
+	if p.LinkRateMbps > maxLinkRateMbps {
+		return &ErrDesiredConfigInvalid{Field: SectionProxy + ".link_rate_mbps", Reason: "above the limit of " + strconv.FormatUint(maxLinkRateMbps, 10)}
+	}
+	seen := map[[2]string]bool{}
+	for i, l := range p.Listeners {
+		field := SectionProxy + ".listeners[" + itoa(i) + "]"
+		for _, f := range []struct{ name, value string }{
+			{"gateway", l.Gateway}, {"id", l.ID}, {"tenant", l.Tenant},
+		} {
+			switch strings.TrimSpace(f.value) {
+			case "":
+				return &ErrDesiredConfigInvalid{Field: field + "." + f.name, Reason: "required"}
+			case f.value:
+			default:
+				return &ErrDesiredConfigInvalid{Field: field + "." + f.name, Reason: "leading or trailing space"}
+			}
+		}
+		key := [2]string{l.Gateway, l.ID}
+		if seen[key] {
+			return &ErrDesiredConfigInvalid{Field: field, Reason: "duplicate listener " + strconv.Quote(l.ID) + " of gateway " + strconv.Quote(l.Gateway)}
+		}
+		seen[key] = true
+	}
+	return nil
 }
 
 // DesiredVPN is the control plane's remote-access VPN state for one gateway:
@@ -228,6 +311,7 @@ const (
 	SectionLoadBalancer = "load_balancer"
 	SectionNAT          = "nat"
 	SectionVPN          = "vpn"
+	SectionProxy        = "proxy"
 )
 
 // DecodeDesiredConfig parses the JSON document the control plane served.
@@ -262,6 +346,7 @@ var knownDesiredSections = map[string]bool{
 	"load_balancer": true,
 	"nat":           true,
 	"vpn":           true,
+	"proxy":         true,
 }
 
 // Validate checks every address and identity the document carries, so a
@@ -303,6 +388,11 @@ func (d *DesiredConfig) Validate() error {
 	}
 	if d.VPN != nil {
 		if err := d.VPN.validate(); err != nil {
+			return err
+		}
+	}
+	if d.Proxy != nil {
+		if err := d.Proxy.validate(); err != nil {
 			return err
 		}
 	}

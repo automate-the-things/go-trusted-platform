@@ -15,7 +15,10 @@ package commands
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	"github.com/spf13/viper"
 
@@ -23,9 +26,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restgateway "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/gateway"
+	sdkmetering "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/metering"
 )
 
 // gatewayControlPlane bundles the two halves of the CP-side gateway
@@ -35,6 +40,10 @@ import (
 type gatewayControlPlane struct {
 	Store      *gwstate.FileStore
 	DesiredCfg *viperDesiredConfigSource
+	// Traffic keeps the per-tenant traffic totals; nil when they cannot be
+	// kept. Every router that takes telemetry shares it, so that one lock
+	// guards the totals.
+	Traffic *gatewayTrafficSink
 }
 
 // initGatewayControlPlane stands up the telemetry store under
@@ -56,6 +65,152 @@ func initGatewayControlPlane(logger *logging.Logger, a *app.App) *gatewayControl
 		Store:      store,
 		DesiredCfg: &viperDesiredConfigSource{v: viper.GetViper()},
 	}
+}
+
+// initGatewayTraffic opens the per-tenant traffic totals under
+// <PlatformDir>/gateway/traffic, beside the telemetry store and never inside
+// it, and makes them part of gw. Totals are kept only for tenants the tenant
+// manager knows, so without one the gateways' counters are dropped.
+func initGatewayTraffic(logger *logging.Logger, a *app.App, gw *gatewayControlPlane, tenants *tenant.Manager) {
+	if a == nil || gw == nil {
+		return
+	}
+	if gw.DesiredCfg == nil {
+		logger.Warn("gateway traffic totals not kept: desired configuration unavailable")
+		return
+	}
+	if tenants == nil {
+		logger.Warn("gateway traffic totals not kept: tenant manager unavailable")
+		return
+	}
+	store, err := gwstate.NewTrafficFileStore(filepath.Join(a.PlatformDir, "gateway", "traffic"))
+	if err != nil {
+		logger.Warnf("gateway traffic totals not kept: store unavailable: %v", err)
+		return
+	}
+	gw.Traffic = &gatewayTrafficSink{logger: logger, store: store, tenants: tenants, desired: gw.DesiredCfg}
+}
+
+const (
+	// maxTrafficEntries bounds the entries of one gateway's traffic report.
+	maxTrafficEntries = 4096
+	// maxLoggedTenants bounds the tenant names one log line takes from a
+	// report.
+	maxLoggedTenants = 8
+)
+
+// gatewayTenants is the part of the tenant manager the traffic sink uses.
+type gatewayTenants interface {
+	GetTenant(ctx context.Context, id string) (*tenant.TenantEntity, error)
+}
+
+// gatewayTrafficSink satisfies restgateway.TrafficSink: it checks a
+// gateway's report against the desired configuration of that gateway and
+// counts it into the stored totals.
+type gatewayTrafficSink struct {
+	logger  *logging.Logger
+	store   gwstate.TrafficStore
+	tenants gatewayTenants
+	desired restgateway.DesiredConfigSource
+
+	mu      sync.Mutex
+	refused map[string]uint64
+}
+
+// RefusedReports is the number of reports of gatewayID, since the daemon
+// started, of which at least one entry was not counted.
+func (s *gatewayTrafficSink) RefusedReports(gatewayID string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused[gatewayID]
+}
+
+func (s *gatewayTrafficSink) refuse(gatewayID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused == nil {
+		s.refused = make(map[string]uint64)
+	}
+	s.refused[gatewayID]++
+}
+
+// RecordGatewayTraffic counts the entries of report whose listener and tenant
+// the proxy section of gatewayID's desired configuration lists together, and
+// whose tenant exists. One entry that fails drops every entry of its tenant.
+// A report over maxTrafficEntries is dropped whole, and without a readable
+// proxy section nothing counts. A report that is not counted in full is
+// logged, and counted once in RefusedReports.
+func (s *gatewayTrafficSink) RecordGatewayTraffic(ctx context.Context, gatewayID string, report *gwstate.TrafficReport) {
+	if report == nil {
+		return
+	}
+	if len(report.Counters) > maxTrafficEntries {
+		s.refuse(gatewayID)
+		s.logger.Warn("gateway traffic report dropped: too many entries",
+			"gateway_id", gatewayID, "entries", len(report.Counters), "limit", maxTrafficEntries)
+		return
+	}
+	desired, err := s.desired.DesiredConfig(gatewayID)
+	if err != nil || desired == nil || desired.Proxy == nil {
+		if len(report.Counters) > 0 {
+			s.refuse(gatewayID)
+			s.logger.Warn("gateway traffic report dropped: no proxy section in the desired configuration",
+				"gateway_id", gatewayID, "entries", len(report.Counters), "error", err)
+		}
+		return
+	}
+
+	dropped := s.unplacedTenants(ctx, desired.Proxy, report.Counters)
+	accepted := &gwstate.TrafficReport{StartID: report.StartID}
+	for _, entry := range report.Counters {
+		if !dropped[entry.TenantID] {
+			accepted.Counters = append(accepted.Counters, entry)
+		}
+	}
+	if len(dropped) > 0 {
+		s.refuse(gatewayID)
+		names := slices.Sorted(maps.Keys(dropped))
+		s.logger.Warn("gateway traffic entries dropped",
+			"gateway_id", gatewayID, "tenants", names[:min(len(names), maxLoggedTenants)],
+			"tenant_count", len(names), "entries", len(report.Counters)-len(accepted.Counters))
+		if len(accepted.Counters) == 0 {
+			return
+		}
+	}
+	if err := s.store.Add(gatewayID, desired.Proxy.EffectiveLinkRateMbps(), accepted); err != nil {
+		if len(dropped) == 0 {
+			s.refuse(gatewayID)
+		}
+		s.logger.Warn("gateway traffic report not fully counted", "gateway_id", gatewayID, "error", err)
+	}
+}
+
+// unplacedTenants returns the tenants with an entry that placement does not
+// list at that point, and those the tenant manager does not know.
+func (s *gatewayTrafficSink) unplacedTenants(ctx context.Context, placement *gwstate.DesiredProxy, entries []sdkmetering.TrafficCounters) map[string]bool {
+	placed := make(map[sdkmetering.Point]string, len(placement.Listeners))
+	for _, l := range placement.Listeners {
+		placed[sdkmetering.Point{Kind: sdkmetering.PointGateway, ID: l.ID}] = l.Tenant
+	}
+	dropped := make(map[string]bool)
+	for i := range entries {
+		if tenantID, ok := placed[entries[i].Point]; !ok || tenantID != entries[i].TenantID {
+			dropped[entries[i].TenantID] = true
+		}
+	}
+	known := make(map[string]bool)
+	for i := range entries {
+		id := entries[i].TenantID
+		if dropped[id] || known[id] {
+			continue
+		}
+		if _, err := s.tenants.GetTenant(ctx, id); err != nil {
+			dropped[id] = true
+			continue
+		}
+		known[id] = true
+	}
+	return dropped
 }
 
 // gatewayControlDaemon is the part of the daemon the gateway control plane
@@ -103,6 +258,9 @@ func wireGatewayControlPlane(logger *logging.Logger, d gatewayControlDaemon, gw 
 	if vpnControl != nil {
 		cp.SetVPNLeaseSink(vpnControl)
 	}
+	if gw.Traffic != nil {
+		cp.SetTrafficSink(gw.Traffic)
+	}
 	// The control-plane group takes no scope guard.
 	if err := daemon.MountRESTRoutes(rest, daemon.RESTRoutes{GatewayControlPlane: cp}, nil); err != nil {
 		logger.Error(err, "component", "gateway_control_plane")
@@ -115,13 +273,14 @@ func wireGatewayControlPlane(logger *logging.Logger, d gatewayControlDaemon, gw 
 // (gwstate.DesiredConfig): only sections a gateway can apply through a
 // live service exist in it, and each is decoded from the
 // `gateway.desired:` block of the control plane's configuration —
-// `gateway.desired.load-balancer.vips` and `gateway.desired.nat` — with
-// `gateway.desired.version` as the operator's revision when set,
-// otherwise the gateway derives one from the content.
+// `gateway.desired.load-balancer.vips`, `gateway.desired.nat` and
+// `gateway.desired.proxy` — with `gateway.desired.version` as the
+// operator's revision when set, otherwise the gateway derives one from the
+// content.
 //
-// gatewayID is advisory: the same intent is served to every gatewayd
-// until the deployment grows a second gateway and per-gateway overrides
-// with it.
+// The same load-balancer and nat sections are served to every gatewayd. The
+// proxy section lists the listeners of all gateways, and each gatewayd gets
+// only its own.
 //
 // The vpn section is not configuration: it is the enrolment set and the
 // posture policies operators manage through VPNService, so once a VPN
@@ -162,6 +321,9 @@ func (v *viperDesiredConfigSource) DesiredConfig(gatewayID string) (*gwstate.Des
 		}
 		desired.GatewayID = gatewayID
 	}
+	if err := selectProxy(desired); err != nil {
+		return nil, err
+	}
 	if err := v.overlayVPN(desired); err != nil {
 		return nil, err
 	}
@@ -169,6 +331,27 @@ func (v *viperDesiredConfigSource) DesiredConfig(gatewayID string) (*gwstate.Des
 		return nil, err
 	}
 	return desired, nil
+}
+
+// selectProxy checks the proxy section, which lists the listeners of every
+// gateway, and leaves in the document only those of its own gateway, or no
+// section when it has none. An operator version is suffixed with the
+// section's content version, because the gateway re-applies only when the
+// version changes.
+func selectProxy(desired *gwstate.DesiredConfig) error {
+	if desired.Proxy == nil {
+		return nil
+	}
+	section := &gwstate.DesiredConfig{GatewayID: desired.GatewayID, Proxy: desired.Proxy}
+	if err := section.Validate(); err != nil {
+		return err
+	}
+	section.Proxy = desired.Proxy.ForGateway(desired.GatewayID)
+	desired.Proxy = section.Proxy
+	if desired.Proxy != nil && desired.Version != "" {
+		desired.Version += "+proxy." + section.ContentVersion()
+	}
+	return nil
 }
 
 // desiredVPNKey is the Viper key a vpn section would be configured under,

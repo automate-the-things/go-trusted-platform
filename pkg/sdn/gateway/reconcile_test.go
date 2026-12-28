@@ -114,6 +114,81 @@ func TestApply_SameVersionIsANoOp(t *testing.T) {
 	assert.Len(t, vipAddrs(gw), 2, "the same version must not be re-applied")
 }
 
+func TestApply_ComparesProxyListeners(t *testing.T) {
+	configured := map[string]string{"edge-a": "tenant-a", "edge-b": "tenant-b", "plain": ""}
+	for name, tc := range map[string]struct {
+		listeners []gwstate.DesiredListener
+		want      []ErrProxyListenerMismatch
+	}{
+		"matching": {listeners: []gwstate.DesiredListener{{ID: "edge-a", Tenant: "tenant-a"}, {ID: "edge-b", Tenant: "tenant-b"}}},
+		"missing": {
+			listeners: []gwstate.DesiredListener{{ID: "edge-c", Tenant: "tenant-a"}},
+			want:      []ErrProxyListenerMismatch{{Listener: "edge-c", Missing: true, Desired: "tenant-a"}},
+		},
+		"another tenant": {
+			listeners: []gwstate.DesiredListener{{ID: "edge-a", Tenant: "tenant-b"}},
+			want:      []ErrProxyListenerMismatch{{Listener: "edge-a", Desired: "tenant-b", Configured: "tenant-a"}},
+		},
+		"without a tenant": {
+			listeners: []gwstate.DesiredListener{{ID: "plain", Tenant: "tenant-a"}},
+			want:      []ErrProxyListenerMismatch{{Listener: "plain", Desired: "tenant-a"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := reconcileGatewayConfig()
+			cfg.ProxyListeners = configured
+			gw := startGateway(t, cfg)
+			defer gw.Stop(context.Background())
+			for i := range tc.listeners {
+				tc.listeners[i].Gateway = "reconcile-gw"
+			}
+			doc := desiredDoc("rev-1")
+			doc.Proxy = &gwstate.DesiredProxy{Listeners: tc.listeners}
+
+			err := gw.Apply(context.Background(), doc)
+			assert.Equal(t, map[string]string{"edge-a": "tenant-a", "edge-b": "tenant-b", "plain": ""}, gw.config.ProxyListeners)
+			if len(tc.want) == 0 {
+				require.NoError(t, err)
+				assert.Equal(t, "rev-1", gw.DesiredConfigState().Version)
+				return
+			}
+			var failed *ErrDesiredApplyFailed
+			require.ErrorAs(t, err, &failed)
+			assert.Equal(t, gwstate.SectionProxy, failed.Section)
+			var mismatch *ErrProxyListenerMismatch
+			require.ErrorAs(t, err, &mismatch)
+			assert.Equal(t, tc.want[0], *mismatch)
+			assert.Empty(t, gw.DesiredConfigState().Version)
+			assert.Contains(t, gw.DesiredConfigState().LastError, tc.want[0].Listener)
+		})
+	}
+}
+
+// TestApply_ProxyListenersComparedByTheParent: a child gets the whole
+// document and leaves the listeners to the gateway that supervises it.
+func TestApply_ProxyListenersComparedByTheParent(t *testing.T) {
+	proxy := &gwstate.DesiredProxy{Listeners: []gwstate.DesiredListener{{Gateway: "supervised-gw", ID: "edge-a", Tenant: "tenant-a"}}}
+
+	cfg := reconcileGatewayConfig()
+	cfg.HostedServices = []string{ServiceNAT, ServiceLoadBalancer}
+	child := startGateway(t, cfg)
+	defer child.Stop(context.Background())
+	doc := desiredDoc("rev-1")
+	doc.Proxy = proxy
+	require.NoError(t, child.Apply(context.Background(), doc))
+
+	sup := newFakeSupervisor()
+	sup.applyState = gwstate.DesiredConfigState{Version: "rev-1"}
+	parent := newSupervisedGateway(t, sup)
+	parentDoc := &gwstate.DesiredConfig{GatewayID: "supervised-gw", Version: "rev-1", Proxy: proxy}
+	var mismatch *ErrProxyListenerMismatch
+	require.ErrorAs(t, parent.Apply(context.Background(), parentDoc), &mismatch)
+
+	parent.config.ProxyListeners = map[string]string{"edge-a": "tenant-a"}
+	require.NoError(t, parent.Apply(context.Background(), parentDoc))
+	assert.Equal(t, "rev-1", parent.DesiredConfigState().Version)
+}
+
 func TestApply_ContentVersionDrivesReapplyWhenUnset(t *testing.T) {
 	gw := startGateway(t, reconcileGatewayConfig())
 	defer gw.Stop(context.Background())

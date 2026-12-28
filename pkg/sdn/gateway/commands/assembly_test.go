@@ -307,6 +307,44 @@ func TestBuildGatewayRelaysASupervisedProxy(t *testing.T) {
 	}
 }
 
+// TestBuildGatewayKeepsTheListenerTenants: the gateway knows the tenant of
+// each proxy listener, also when a child runs the proxy.
+func TestBuildGatewayKeepsTheListenerTenants(t *testing.T) {
+	for name, supervised := range map[string]bool{"in process": false, "supervised": true} {
+		t.Run(name, func(t *testing.T) {
+			proxyCfg := publicProxyConfig()
+			proxyCfg.Listeners = []proxysvc.ListenerConfig{
+				{ID: "edge-a", Address: "127.0.0.1:0", Tenant: "tenant-a"},
+				{ID: "plain", Address: "127.0.0.1:0"},
+			}
+			cfg := &ServeConfig{Gateway: &gateway.GatewayConfig{Enabled: true, ID: "edge-01"}, Proxy: proxyCfg, DataDir: t.TempDir()}
+			if supervised {
+				cfg.Process = supervisorSettings(t)
+				if _, err := BuildSupervisor(cfg, process.Inherited{ConfigFile: "/etc/gatewayd/config.yaml"}, testLogger()); err != nil {
+					t.Fatalf("BuildSupervisor: %v", err)
+				}
+			}
+			gw, err := BuildGateway(context.Background(), cfg, testLogger())
+			if err != nil {
+				t.Fatalf("BuildGateway: %v", err)
+			}
+			got := gw.GetConfig().ProxyListeners
+			if len(got) != 2 || got["edge-a"] != "tenant-a" || got["plain"] != "" {
+				t.Fatalf("listeners = %v, want edge-a of tenant-a and plain without a tenant", got)
+			}
+		})
+	}
+
+	proxyCfg := publicProxyConfig()
+	proxyCfg.Enabled = false
+	if got := proxyListenerTenants(proxyCfg); got != nil {
+		t.Fatalf("listeners of a disabled proxy = %v, want none", got)
+	}
+	if got := proxyListenerTenants(nil); got != nil {
+		t.Fatalf("listeners without a proxy = %v, want none", got)
+	}
+}
+
 func TestBuildGatewaySupervisorDoesNotRelayADisabledProxy(t *testing.T) {
 	proxyCfg := publicProxyConfig()
 	proxyCfg.Enabled = false

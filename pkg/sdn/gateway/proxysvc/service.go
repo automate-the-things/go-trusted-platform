@@ -87,6 +87,17 @@ func (h *Handler) TrafficCounters(tenantID string) ([]sdkmetering.TrafficCounter
 	return sets, nil
 }
 
+// AllTrafficCounters returns the meter's start ID and every tenant's
+// counters, for the gateway's report to the control plane. ok is false when
+// the handler has no meter.
+func (h *Handler) AllTrafficCounters() (startID string, all []sdkmetering.TrafficCounters, ok bool) {
+	if h.meter == nil {
+		return "", nil, false
+	}
+	startID, all = h.meter.AllCounters()
+	return startID, all, true
+}
+
 // Name implements the gateway ServiceHandler interface.
 func (h *Handler) Name() string { return ServiceName }
 

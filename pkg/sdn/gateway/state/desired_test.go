@@ -191,6 +191,50 @@ func TestDesiredConfig_ContentVersionLeavesOutLeases(t *testing.T) {
 	assert.NotEqual(t, content, cfg.ContentVersion(), "the rest of the VPN section still versions the config")
 }
 
+func TestDesiredProxy_Validate(t *testing.T) {
+	good := DesiredListener{Gateway: "gw-1", ID: "edge-a", Tenant: "tenant-a"}
+	for name, tc := range map[string]struct {
+		proxy DesiredProxy
+		field string
+	}{
+		"complete":               {DesiredProxy{Listeners: []DesiredListener{good}}, ""},
+		"tenant on two":          {DesiredProxy{Listeners: []DesiredListener{good, {"gw-1", "edge-b", "tenant-a"}}}, ""},
+		"id on two gateways":     {DesiredProxy{Listeners: []DesiredListener{good, {"gw-2", "edge-a", "tenant-b"}}}, ""},
+		"highest rate":           {DesiredProxy{LinkRateMbps: maxLinkRateMbps}, ""},
+		"rate too high":          {DesiredProxy{LinkRateMbps: maxLinkRateMbps + 1}, "proxy.link_rate_mbps"},
+		"no gateway":             {DesiredProxy{Listeners: []DesiredListener{{"", "edge-a", "tenant-a"}}}, "proxy.listeners[0].gateway"},
+		"no id":                  {DesiredProxy{Listeners: []DesiredListener{{"gw-1", " ", "tenant-a"}}}, "proxy.listeners[0].id"},
+		"no tenant":              {DesiredProxy{Listeners: []DesiredListener{good, {"gw-1", "edge-b", ""}}}, "proxy.listeners[1].tenant"},
+		"space around a gateway": {DesiredProxy{Listeners: []DesiredListener{{"gw-1 ", "edge-a", "tenant-a"}}}, "proxy.listeners[0].gateway"},
+		"space around an id":     {DesiredProxy{Listeners: []DesiredListener{{"gw-1", " edge-a", "tenant-a"}}}, "proxy.listeners[0].id"},
+		"space around a tenant":  {DesiredProxy{Listeners: []DesiredListener{{"gw-1", "edge-a", "tenant-a\t"}}}, "proxy.listeners[0].tenant"},
+		"listed twice":           {DesiredProxy{Listeners: []DesiredListener{good, {"gw-1", "edge-a", "tenant-b"}}}, "proxy.listeners[1]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := (&DesiredConfig{GatewayID: "gw-1", Proxy: &tc.proxy}).Validate()
+			if tc.field == "" {
+				require.NoError(t, err)
+				return
+			}
+			var invalid *ErrDesiredConfigInvalid
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, tc.field, invalid.Field)
+		})
+	}
+}
+
+func TestDesiredProxy_DecodeAndSelect(t *testing.T) {
+	cfg, err := DecodeDesiredConfig([]byte(`{"gateway_id":"gw-1","proxy":{"link_rate_mbps":1000,"listeners":[
+		{"gateway":"gw-1","id":"edge-a","tenant":"tenant-a"},{"gateway":"gw-10","id":"edge-a","tenant":"tenant-b"}]}}`))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1000), cfg.Proxy.EffectiveLinkRateMbps())
+	assert.Equal(t, DefaultLinkRateMbps, (&DesiredProxy{}).EffectiveLinkRateMbps())
+
+	assert.Equal(t, &DesiredProxy{LinkRateMbps: 1000, Listeners: []DesiredListener{{"gw-1", "edge-a", "tenant-a"}}}, cfg.Proxy.ForGateway("gw-1"))
+	assert.Nil(t, cfg.Proxy.ForGateway("GW-1"))
+	assert.Nil(t, (*DesiredProxy)(nil).ForGateway("gw-1"))
+}
+
 func TestDesiredConfigErrors_Messages(t *testing.T) {
 	assert.Contains(t, (&ErrDesiredSectionUnsupported{Section: "bgp"}).Error(), "bgp")
 	assert.Contains(t, (&ErrDesiredConfigInvalid{Field: "nat", Reason: "x"}).Error(), "nat: x")

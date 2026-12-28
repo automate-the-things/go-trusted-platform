@@ -77,6 +77,7 @@ func (g *Gateway) Snapshot() *gwstate.Snapshot {
 	snap.Pipeline = g.collectPipeline()
 	snap.Overlay = g.collectOverlay(ctx)
 	g.collectSupervisedDatapath(ctx, snap)
+	snap.Traffic = g.collectTraffic(ctx)
 	snap.VPN = g.collectVPN(ctx)
 	snap.PXE.Status = serviceStatus(g.hasActiveService(ServicePXE))
 	snap.DHCP.Status = serviceStatus(g.hasActiveService(ServiceDHCP))
