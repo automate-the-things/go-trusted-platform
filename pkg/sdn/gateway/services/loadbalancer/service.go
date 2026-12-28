@@ -20,11 +20,11 @@
 // client is on a hairpin prefix. A backend's replies are steered by their
 // source address:port back through ct(nat) in the hairpin zone and then in
 // the connection zone (table 29), which reverses both translations, so the
-// client hears from the VIP it addressed. The two zones serve every VIP.
-// Selection is hash-based (OVS
-// dp_hash) and per-connection sticky through conntrack. See
-// docs/gateway/engineering.md ("The load balancer datapath") for the
-// table design.
+// client hears from the VIP it addressed. An ICMP error about a connection
+// takes the same zones and is translated with it (icmp.go). The two zones
+// serve every VIP. Selection is hash-based (OVS dp_hash) and per-connection
+// sticky through conntrack. See docs/gateway/engineering.md ("The load
+// balancer datapath") for the table design.
 package loadbalancer
 
 import (
@@ -300,13 +300,13 @@ func (s *Service) gateRule() zoneflows.FlowRule {
 	}
 }
 
-// baseRules returns the table 26 conntrack verdicts, the table 28 miss and
-// the table 29 reply verdicts. Non-VIP traffic that the gate admitted to
-// table 20 continues to table 30 through the pipeline's own table-20 miss,
-// which no service installs (#614).
+// baseRules returns the table 26 conntrack verdicts, the table 28 miss, the
+// table 29 reply verdicts and the ICMP error flows. Non-VIP traffic that the
+// gate admitted to table 20 continues to table 30 through the pipeline's own
+// table-20 miss, which no service installs (#614).
 func (s *Service) baseRules() []zoneflows.FlowRule {
 	resubmitToGate := fmt.Sprintf("resubmit(,%d)", modes.TableCTGate)
-	return s.stamp([]zoneflows.FlowRule{
+	rules := []zoneflows.FlowRule{
 		{
 			Table:    int(modes.TableLoadBalancer),
 			Priority: prioLBInvalid,
@@ -354,7 +354,8 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 			Priority: prioLBReplyMiss,
 			Actions:  resubmitToGate,
 		},
-	})
+	}
+	return s.stamp(append(rules, s.icmpErrorRules()...))
 }
 
 // vipFlowRules builds every flow one VIP owns:
@@ -369,7 +370,9 @@ func (s *Service) baseRules() []zoneflows.FlowRule {
 //     reverses a hairpin connection's source NAT;
 //   - table 29: per backend, for a packet back from the hairpin zone,
 //     ct(nat) in the connection zone, which reverses the DNAT so the
-//     reply's source is the VIP.
+//     reply's source is the VIP;
+//   - table 29: the drop of an ICMP error sent to the VIP's address about
+//     no known connection, which VIPs on one address share.
 //
 // The hairpin flows match the mark: after the DNAT the packet's destination
 // is the backend, so the mark is what still says which VIP it is for. Both
@@ -431,7 +434,7 @@ func (s *Service) vipFlowRules(vip VIP, groupID uint32) []zoneflows.FlowRule {
 			},
 		)
 	}
-	return s.stamp(rules)
+	return s.stamp(append(rules, s.icmpErrorDropRule(vip.Address)))
 }
 
 // groupMod builds the select group for a VIP from its healthy backends.
@@ -558,7 +561,7 @@ func (s *Service) installVIPLocked(ctx context.Context, vip VIP, existingGroups 
 	flows := s.vipFlowRules(vip, groupID)
 	if err := s.deps.Controller.InstallFlows(s.cfg.Bridge, flows); err != nil {
 		// A batch that failed may still have installed some of its flows.
-		undo = append(undo, func() error { return s.deleteFlowsLocked(ctx, flows) })
+		undo = append(undo, func() error { return s.deleteFlowsLocked(ctx, s.withoutSharedDropLocked(key, flows)) })
 		return &OpError{Op: "install", Err: err}
 	}
 	state.flows = flows
@@ -579,7 +582,7 @@ func (s *Service) removeVIPLocked(ctx context.Context, key vipKey) error {
 		return ErrVIPNotFound
 	}
 
-	if err := s.deleteFlowsLocked(ctx, state.flows); err != nil {
+	if err := s.deleteFlowsLocked(ctx, s.withoutSharedDropLocked(key, state.flows)); err != nil {
 		return err
 	}
 
