@@ -109,6 +109,15 @@ func TestBuild_X86_64IPXEIsSigned(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(cfg.OutputDir, filepath.FromSlash(X86_64IPXEFile)))
 		})
 	}
+	t.Run("a named file that is absent fails the build", func(t *testing.T) {
+		cfg := x86BuildConfig(t)
+		cfg.X86IPXEFile = filepath.Join(t.TempDir(), "ipxe.efi")
+		_, err := Build(context.Background(), cfg)
+		var buildErr *BuildError
+		require.ErrorAs(t, err, &buildErr)
+		assert.Equal(t, X86_64Set.Name, buildErr.Set)
+		assert.Equal(t, "verifying the x86-64 iPXE", buildErr.Step)
+	})
 	t.Run("a file that does not match its SHA256SUMS is refused", func(t *testing.T) {
 		cfg := &Config{OutputDir: t.TempDir(), X86IPXEFile: writeIPXE(t, pe)}
 		require.NoError(t, os.WriteFile(cfg.X86IPXEFile, authenticodetest.MinimalPE(authenticodetest.MachineARM64), 0o644))
