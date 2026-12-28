@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"time"
 )
 
@@ -54,6 +55,19 @@ type ACLConfig struct {
 type RateLimitConfig struct {
 	IngressMbps int `json:"ingressMbps"`
 	EgressMbps  int `json:"egressMbps"`
+}
+
+// ConfigurationPath is the route an enrolled device fetches its platform
+// configuration from, with its IDevID as the client certificate.
+const ConfigurationPath = "/api/v1/device/configuration"
+
+// ConfigurationResponse answers GET /api/v1/device/configuration: the platform
+// configuration of the profile bound to the calling device. Server and client
+// share it.
+type ConfigurationResponse struct {
+	SerialNumber string `json:"serialNumber"`
+	// Config carries the device's private keys, so no log records it.
+	Config json.RawMessage `json:"config" secret:"true"`
 }
 
 // ActivateResponse mirrors the server's response for POST /device/activate

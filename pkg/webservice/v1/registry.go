@@ -1975,6 +1975,10 @@ func (registry *HandlerRegistry) DeviceRestHandler() device.RestHandler {
 		if devSvc := registry.params.ServiceRegistry.DeviceService(); devSvc != nil {
 			opts = append(opts, device.WithHeartbeatRecorder(devSvc))
 			heartbeatWired = true
+			if profiles := registry.params.ServiceRegistry.ProfileService(); profiles != nil && registry.params.CA != nil {
+				opts = append(opts, device.WithConfigurationService(
+					device.NewConfigurationService(devSvc, profiles, registry.params.CA)))
+			}
 		}
 	}
 	// The mTLS device routes are registered when EITHER surface has a
