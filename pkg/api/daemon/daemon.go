@@ -1697,6 +1697,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
