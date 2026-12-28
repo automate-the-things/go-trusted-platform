@@ -1680,22 +1680,12 @@ func (p *MCPServiceProvider) CAGet(ctx context.Context, serial string, includePE
 	})
 }
 
-// CAList lists certificates.
-func (p *MCPServiceProvider) CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+// CAList lists the page of certificates req names.
+func (p *MCPServiceProvider) CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 	if p.caService == nil {
 		return nil, ErrServiceNotAvailable{Service: "ca"}
 	}
-
-	pageSize := uint32(limit)
-	if pageSize == 0 {
-		pageSize = 50
-	}
-
-	return p.caService.ListCertificates(ctx, &platformv1.ListCertificatesRequest{
-		Pagination: &platformv1.PaginationRequest{
-			PageSize: pageSize,
-		},
-	})
+	return p.caService.ListCertificates(ctx, req)
 }
 
 // CARevoke revokes a certificate.

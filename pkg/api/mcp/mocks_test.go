@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // ErrMockServiceError is a standard mock service error for testing.
@@ -142,7 +143,7 @@ type mockServiceProvider struct {
 	caIssueFunc   func(ctx context.Context, req *CAIssueRequest) (interface{}, error)
 	caSignCSRFunc func(ctx context.Context, req *CASignCSRRequest) (interface{}, error)
 	caGetFunc     func(ctx context.Context, serial string, includePEM, includeDER bool) (interface{}, error)
-	caListFunc    func(ctx context.Context, limit int, cursor string, status string) (interface{}, error)
+	caListFunc    func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error)
 	caRevokeFunc  func(ctx context.Context, serial string, reason int, deleteKeys bool) (interface{}, error)
 	caRenewFunc   func(ctx context.Context, serial string, extendDays int, preserveAttrs bool) (interface{}, error)
 	caVerifyFunc  func(ctx context.Context, certificatePEM string, certificateDER []byte, checkRevoked bool) (interface{}, error)
@@ -552,7 +553,7 @@ func newMockServiceProvider() *mockServiceProvider {
 			}
 			return result, nil
 		},
-		caListFunc: func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+		caListFunc: func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return map[string]interface{}{
 				"certificates": []map[string]interface{}{
 					{"serial": "abc123", "common_name": "test1.example.com", "status": "VALID"},
@@ -1435,9 +1436,9 @@ func (m *mockServiceProvider) CAGet(ctx context.Context, serial string, includeP
 	return nil, nil
 }
 
-func (m *mockServiceProvider) CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+func (m *mockServiceProvider) CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 	if m.caListFunc != nil {
-		return m.caListFunc(ctx, limit, cursor, status)
+		return m.caListFunc(ctx, req)
 	}
 	return nil, nil
 }
