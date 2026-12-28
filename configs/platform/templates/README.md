@@ -23,9 +23,12 @@ on environment 18 over the `198.0.0.0/8` base. That gives the environment
 `sdn.environment` numbers every
 zone, `network.role` decides which zones a host holds addresses on, the
 physical trunk rides `br-fabric` and workloads attach to `br-int`. The
-templates carry no site values; a site sets its own environment and ULA,
-and overrides single zones under `sdn.environment.overrides` only where it
-cannot follow the reference.
+addresses in the templates are examples; a site sets its own environment and
+ULA. The templates also override two zones under `sdn.environment.overrides`:
+management is `198.51.100.0/24` and provisioning is `192.0.2.0/24`, both
+documentation ranges. Replace them, or remove them to use the subnets the
+environment number gives. `standalone-cp.example.yaml` has no `sdn.environment`,
+because it builds no network.
 
 ## Directory Structure
 
@@ -127,5 +130,7 @@ All `dedicated/` templates assume:
   value, regardless of `store:`. A `len=32&enc=base64` value is 43 characters
   and the TPM rejects it with `TPM_RC_SIZE`. Non-TPM secrets keep `enc=base64`:
   `certificate-authority.identity[*].keys[*].password` (PKCS#8 encryption) and
-  `bmc.password` (IPMI/Redfish account credential, must stay printable ASCII).
+  `bmc.password` (IPMI/Redfish account credential, must stay printable ASCII;
+  `len=16`). The TPM PINs `platform.so-pin` and `platform.user-pin` use
+  `enc=numeric`.
   See [docs/secrets/config-secret-schemes.md](../../../docs/secrets/config-secret-schemes.md).

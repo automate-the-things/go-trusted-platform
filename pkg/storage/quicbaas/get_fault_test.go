@@ -99,7 +99,7 @@ func TestGet_OnlyATypedMissIsAMiss(t *testing.T) {
 				router := mux.NewRouter()
 				rest.NewDeviceHandlers(devices, profiles, slog.Default()).RegisterRoutes(router)
 				rec := httptest.NewRecorder()
-				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles/7", nil))
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles/7", nil))
 				assert.Equal(t, tc.want, rec.Code, rec.Body.String())
 			})
 		}

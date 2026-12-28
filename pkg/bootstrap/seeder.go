@@ -247,7 +247,7 @@ func (s *Seeder) uploadTemplates(ctx context.Context) (map[string]string, error)
 			return nil, ErrTemplateUploadFailed{Role: role, Cause: err}
 		}
 
-		url := "https://" + s.controlPlaneAddr + "/api/v1/devices/templates"
+		url := "https://" + s.controlPlaneAddr + "/api/v1/platform/devices/templates"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 		if err != nil {
 			return nil, ErrTemplateUploadFailed{Role: role, Cause: err}
@@ -361,7 +361,7 @@ func (s *Seeder) createProfiles(ctx context.Context, templateIDs map[string]stri
 
 		// The admin-gated route: the seeder presents the admin client
 		// certificate (SeederParams.ClientCertificate). The ungated
-		// /api/v1/devices/templates/{id}/create-profile refuses an EK and
+		// /api/v1/platform/devices/templates/{id}/create-profile refuses an EK and
 		// takes no first-use flag, as any caller can reach it.
 		url := "https://" + s.controlPlaneAddr + "/api/v1/device/templates/" + templateID + "/create-profile"
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
