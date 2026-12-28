@@ -72,6 +72,10 @@ type MediaSet struct {
 	// a node whose boot_model is diskless boots it diskless; the root hash is
 	// in the signed manifest alone, never here.
 	Diskless bool `yaml:"diskless,omitempty"`
+	// UKI is the file name of a diskless set's boot image: signed with the
+	// Secure Boot DB key, its command line states this set's root and where
+	// it is served.
+	UKI string `yaml:"uki,omitempty"`
 
 	// dir is the set's directory in the container; urlPath its path on
 	// the HTTP server (under /data); payload its payload list, verified

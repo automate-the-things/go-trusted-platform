@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/iso/isotest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot/secureboottest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/uki"
 )
 
 // pinFakeNetboot writes an aarch64 netboot tarball carrying flavour's kernel
@@ -188,6 +189,7 @@ func TestBuild_DisklessSet(t *testing.T) {
 	cfg := buildConfig(t, "")
 	db := kmsSecureBootConfig(t, cfg)
 	cfg.Diskless, cfg.SourceDateEpoch, cfg.Version = true, 1700000000, "1.0.0-test"
+	cfg.BootServerURL = testBootServerURL
 
 	res, err := Build(context.Background(), cfg)
 	require.NoError(t, err)
@@ -228,6 +230,8 @@ func TestResolve_DisklessDefaultSetsSkipUnsupported(t *testing.T) {
 	cfg.IPXEFile = filepath.Join(t.TempDir(), "snponly.efi")
 	cfg.Build.ISO.SecureBoot = true
 	cfg.Version = "1.0.0-test"
+	kmsSecureBootConfig(t, cfg)
+	cfg.BootServerURL = testBootServerURL
 
 	resolved, err := cfg.resolve()
 	require.NoError(t, err)
@@ -252,6 +256,115 @@ func TestSetsToBuild(t *testing.T) {
 		"a default diskless build leaves out the x86_64 set")
 	assert.Equal(t, []Set{X86_64Set}, (&Config{Diskless: true, Sets: []Set{X86_64Set}}).SetsToBuild(),
 		"a named set is kept, so resolve refuses it")
+}
+
+// testBootServerURL is where the diskless sets of these tests are served.
+const testBootServerURL = "http://192.0.2.10:8080"
+
+// disklessBuildConfig is a diskless build of the virt set signed in a KMS, with
+// its runner and the DB certificate.
+func disklessBuildConfig(t *testing.T) (*Config, *diskimagetest.Runner, *x509.Certificate) {
+	t.Helper()
+	cfg := buildConfig(t, "")
+	db := kmsSecureBootConfig(t, cfg)
+	runner := &diskimagetest.Runner{}
+	cfg.Build.Runner = runner.Run
+	cfg.Diskless, cfg.SourceDateEpoch, cfg.Version = true, 1700000000, "1.0.0-test"
+	cfg.BootServerURL = testBootServerURL
+	return cfg, runner, db
+}
+
+// assertNothingBuilt fails if a refused build ran a container or wrote output.
+func assertNothingBuilt(t *testing.T, cfg *Config, runner *diskimagetest.Runner) {
+	t.Helper()
+	assert.Empty(t, runner.Calls, "the build is refused before a container runs")
+	assert.NoDirExists(t, cfg.OutputDir)
+}
+
+func TestBuild_DisklessSetHoldsItsImage(t *testing.T) {
+	cfg, _, db := disklessBuildConfig(t)
+	cfg.BootServerURL += "/"
+	res, err := Build(context.Background(), cfg)
+	require.NoError(t, err)
+	media := filepath.Join(res.Dir, container.NetbootMediaSetsDir)
+	set := filepath.Join(media, container.MediaSetARM64Virt)
+	sets, err := container.LoadMediaSets(media, "/data/media")
+	require.NoError(t, err)
+	require.Len(t, sets, 1)
+	assert.Equal(t, diskimage.DisklessUKIFile, sets[0].UKI)
+
+	imagePath := filepath.Join(set, sets[0].UKI)
+	verifier := authenticode.NewVerifier(context.Background(), nil)
+	require.NoError(t, verifier.VerifyFile(imagePath))
+	signer, err := verifier.ExtractCertificateFile(imagePath)
+	require.NoError(t, err)
+	assert.True(t, signer.Equal(db), "the DB key signs the image")
+
+	image, err := uki.NewParser(nil).ParseFile(imagePath)
+	require.NoError(t, err)
+	manifest, err := disklessroot.ReadSigned(filepath.Join(set, CDROMDir, disklessroot.Dir), db)
+	require.NoError(t, err)
+	want, err := disklessroot.NewBootParams(*manifest, testBootServerURL+"/data/media/"+container.MediaSetARM64Virt)
+	require.NoError(t, err)
+	want.BootImage = disklessroot.BootImageNetwork
+	params, diskless, err := disklessroot.ParamsFromCmdline(image.Cmdline)
+	require.NoError(t, err)
+	assert.True(t, diskless)
+	assert.Equal(t, want, params, "the image boots the root of the signed manifest, from where the set is served")
+	assert.Contains(t, strings.Fields(image.Cmdline), "console=ttyAMA0,115200")
+	assert.NotContains(t, image.Cmdline, "modules=", "the installer initramfs's arguments stay out")
+
+	// A build without the option has no image and does not mention one.
+	cfg = buildConfig(t, "")
+	kmsSecureBootConfig(t, cfg)
+	res, err = Build(context.Background(), cfg)
+	require.NoError(t, err)
+	set = filepath.Join(res.Dir, container.NetbootMediaSetsDir, container.MediaSetARM64Virt)
+	assert.NoFileExists(t, filepath.Join(set, diskimage.DisklessUKIFile))
+	descriptor, err := os.ReadFile(filepath.Join(set, container.MediaSetDescriptor))
+	require.NoError(t, err)
+	assert.NotContains(t, string(descriptor), "uki")
+}
+
+func TestBuild_DisklessNeedsTheBootServerURL(t *testing.T) {
+	for name, address := range map[string]string{
+		"none":            "",
+		"no scheme":       "192.0.2.10:8080",
+		"another scheme":  "tftp://192.0.2.10",
+		"no host":         "http://:8080",
+		"a path":          testBootServerURL + "/data",
+		"a query":         testBootServerURL + "?a=b",
+		"a fragment":      testBootServerURL + "#a",
+		"a user":          "http://user@192.0.2.10:8080",
+		"a kernel option": testBootServerURL + " init=/bin/sh",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, runner, _ := disklessBuildConfig(t)
+			cfg.BootServerURL = address
+			_, err := Build(context.Background(), cfg)
+			var refused *BootServerURLError
+			require.ErrorAs(t, err, &refused)
+			assertNothingBuilt(t, cfg, runner)
+		})
+	}
+}
+
+func TestBuild_DisklessSetRefusesAKeyFile(t *testing.T) {
+	for name, tc := range map[string]struct{ section, ref string }{
+		"no reference":     {section: "secure-boot:\n  enabled: true\n"},
+		"no section":       {section: "seal-pcrs: [0, 7, 9]\n"},
+		"a file reference": {section: "secure-boot:\n  db: {key-uri: \"file:///keys/DB.key\"}\n", ref: "file:///keys/DB.key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, runner, _ := disklessBuildConfig(t)
+			require.NoError(t, os.WriteFile(cfg.Build.ISO.PlatformConfigFile, []byte("os:\n  hostname: node\n"+tc.section), 0o644))
+			_, err := Build(context.Background(), cfg)
+			var refused *DisklessKeyFileError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tc.ref, refused.Ref)
+			assertNothingBuilt(t, cfg, runner)
+		})
+	}
 }
 
 func TestBuild_DisklessNeedsSecureBootAndAVersion(t *testing.T) {
@@ -545,6 +658,7 @@ func TestBuild_X86SetRejectsDiskless(t *testing.T) {
 	cfg.X86BinariesDir = diskimagetest.Binaries(t, elf.EM_X86_64)
 	cfg.Sets = []Set{X86_64Set}
 	cfg.Diskless, cfg.SourceDateEpoch, cfg.Version = true, 1700000000, "1.0.0-test"
+	cfg.BootServerURL = testBootServerURL
 	kmsSecureBootConfig(t, cfg)
 
 	_, err := Build(context.Background(), cfg)
