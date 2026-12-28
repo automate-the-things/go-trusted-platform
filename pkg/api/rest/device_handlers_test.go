@@ -443,19 +443,19 @@ func TestRegisterDeviceRoutes(t *testing.T) {
 			method string
 			path   string
 		}{
-			{http.MethodPost, "/api/v1/devices"},
-			{http.MethodGet, "/api/v1/devices"},
-			{http.MethodGet, "/api/v1/devices/123"},
-			{http.MethodPut, "/api/v1/devices/123"},
-			{http.MethodDelete, "/api/v1/devices/123"},
-			{http.MethodPost, "/api/v1/devices/123/activate"},
-			{http.MethodGet, "/api/v1/devices/123/state"},
-			{http.MethodGet, "/api/v1/devices/serial/SN123"},
-			{http.MethodPost, "/api/v1/devices/profiles"},
-			{http.MethodGet, "/api/v1/devices/profiles"},
-			{http.MethodGet, "/api/v1/devices/profiles/123"},
-			{http.MethodPut, "/api/v1/devices/profiles/123"},
-			{http.MethodDelete, "/api/v1/devices/profiles/123"},
+			{http.MethodPost, "/api/v1/platform/devices"},
+			{http.MethodGet, "/api/v1/platform/devices"},
+			{http.MethodGet, "/api/v1/platform/devices/123"},
+			{http.MethodPut, "/api/v1/platform/devices/123"},
+			{http.MethodDelete, "/api/v1/platform/devices/123"},
+			{http.MethodPost, "/api/v1/platform/devices/123/activate"},
+			{http.MethodGet, "/api/v1/platform/devices/123/state"},
+			{http.MethodGet, "/api/v1/platform/devices/serial/SN123"},
+			{http.MethodPost, "/api/v1/platform/devices/profiles"},
+			{http.MethodGet, "/api/v1/platform/devices/profiles"},
+			{http.MethodGet, "/api/v1/platform/devices/profiles/123"},
+			{http.MethodPut, "/api/v1/platform/devices/profiles/123"},
+			{http.MethodDelete, "/api/v1/platform/devices/profiles/123"},
 		}
 
 		for _, route := range routes {
@@ -472,7 +472,7 @@ func TestRegisterDeviceRoutes(t *testing.T) {
 		router := mux.NewRouter()
 		handlers.RegisterRoutes(router)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/123/attest", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/123/attest", nil)
 		assert.True(t, router.Match(req, &mux.RouteMatch{}),
 			"the attest route must be registered when the verifier is present")
 	})
@@ -494,7 +494,7 @@ func TestHandleRegisterDevice(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -528,7 +528,7 @@ func TestHandleRegisterDevice(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -560,7 +560,7 @@ func TestHandleRegisterDevice(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -577,7 +577,7 @@ func TestHandleRegisterDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader([]byte("invalid-json")))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader([]byte("invalid-json")))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -596,7 +596,7 @@ func TestHandleRegisterDevice(t *testing.T) {
 		reqBody := device.RequestFields{Serial: "SN-12345"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -617,7 +617,7 @@ func TestHandleRegisterDevice(t *testing.T) {
 		reqBody := device.RequestFields{Serial: "SN-12345"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -642,7 +642,7 @@ func TestHandleListDevices(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -663,7 +663,7 @@ func TestHandleListDevices(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -683,7 +683,7 @@ func TestHandleListDevices(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices?page=2&page_size=10&sort_order=desc", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices?page=2&page_size=10&sort_order=desc", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -698,7 +698,7 @@ func TestHandleListDevices(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(nil, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -715,7 +715,7 @@ func TestHandleListDevices(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -739,7 +739,7 @@ func TestHandleGetDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -760,7 +760,7 @@ func TestHandleGetDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/invalid-id", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/invalid-id", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -776,7 +776,7 @@ func TestHandleGetDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/99999", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/99999", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -791,7 +791,7 @@ func TestHandleGetDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(nil, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -820,7 +820,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -854,7 +854,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -884,7 +884,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		reqBody := device.RequestFields{Model: "Model-B"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/invalid-id", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/invalid-id", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -903,7 +903,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/12345", bytes.NewReader([]byte("invalid-json")))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/12345", bytes.NewReader([]byte("invalid-json")))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -923,7 +923,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		reqBody := device.RequestFields{Model: "Model-B"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/99999", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/99999", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -946,7 +946,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		reqBody := device.RequestFields{Model: "Model-B"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -965,7 +965,7 @@ func TestHandleUpdateDevice(t *testing.T) {
 		reqBody := device.RequestFields{Model: "Model-B"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -990,7 +990,7 @@ func TestHandleDeleteDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/12345", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1012,7 +1012,7 @@ func TestHandleDeleteDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/invalid-id", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/invalid-id", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1028,7 +1028,7 @@ func TestHandleDeleteDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/99999", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/99999", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1047,7 +1047,7 @@ func TestHandleDeleteDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/12345", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1062,7 +1062,7 @@ func TestHandleDeleteDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(nil, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/12345", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1086,7 +1086,7 @@ func TestHandleActivateDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/activate", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/activate", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1112,7 +1112,7 @@ func TestHandleActivateDevice(t *testing.T) {
 		reqBody := DeviceActivateRequest{Nonce: []byte{0x01, 0x02, 0x03}}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/activate", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/activate", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1131,7 +1131,7 @@ func TestHandleActivateDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/activate", bytes.NewReader([]byte("invalid-json")))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/activate", bytes.NewReader([]byte("invalid-json")))
 		req.Header.Set("Content-Type", "application/json")
 		req.ContentLength = 12
 		w := httptest.NewRecorder()
@@ -1149,7 +1149,7 @@ func TestHandleActivateDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/invalid-id/activate", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/invalid-id/activate", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1165,7 +1165,7 @@ func TestHandleActivateDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/99999/activate", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/99999/activate", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1180,7 +1180,7 @@ func TestHandleActivateDevice(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(nil, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/activate", nil)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/activate", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1202,7 +1202,7 @@ func TestHandleActivateDeviceChunkedBody(t *testing.T) {
 		return deviceSvc, router
 	}
 	activate := func(router http.Handler, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/activate", bytes.NewReader([]byte(body)))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/activate", bytes.NewReader([]byte(body)))
 		req.Header.Set("Content-Type", "application/json")
 		req.ContentLength = -1
 		w := httptest.NewRecorder()
@@ -1311,7 +1311,7 @@ func TestHandleAttestDevice(t *testing.T) {
 		}}
 		router := setupAttestRouter(svc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/attest",
 			attestRequestBody(t, []byte(`{"quote":"AAAA"}`)))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -1334,7 +1334,7 @@ func TestHandleAttestDevice(t *testing.T) {
 		svc := &stubAttestService{resp: &platformv1.AttestDeviceResponse{DeviceId: 7, Verified: true}}
 		router := setupAttestRouter(svc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/7/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/7/attest",
 			attestRequestBody(t, evidence))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -1362,7 +1362,7 @@ func TestHandleAttestDevice(t *testing.T) {
 		}}
 		router := setupAttestRouter(svc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/9/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/9/attest",
 			attestRequestBody(t, []byte(`{}`)))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -1383,7 +1383,7 @@ func TestHandleAttestDevice(t *testing.T) {
 		svc := &stubAttestService{resp: &platformv1.AttestDeviceResponse{}}
 		router := setupAttestRouter(svc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/attest",
 			attestRequestBody(t, nil))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -1396,7 +1396,7 @@ func TestHandleAttestDevice(t *testing.T) {
 	t.Run("rejects an unparseable body", func(t *testing.T) {
 		router := setupAttestRouter(&stubAttestService{resp: &platformv1.AttestDeviceResponse{}})
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/attest",
 			bytes.NewReader([]byte("not-json")))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -1421,7 +1421,7 @@ func TestHandleAttestDevice(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				router := setupAttestRouter(&stubAttestService{err: tc.err})
 
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/attest",
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/attest",
 					attestRequestBody(t, []byte(`{}`)))
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, req)
@@ -1436,7 +1436,7 @@ func TestHandleAttestDevice(t *testing.T) {
 		router := mux.NewRouter()
 		handlers.RegisterRoutes(router)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/12345/attest",
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/12345/attest",
 			attestRequestBody(t, []byte(`{}`)))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -1458,7 +1458,7 @@ func TestHandleGetDeviceState(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/12345/state", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/12345/state", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1480,7 +1480,7 @@ func TestHandleGetDeviceState(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/invalid-id/state", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/invalid-id/state", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1496,7 +1496,7 @@ func TestHandleGetDeviceState(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/99999/state", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/99999/state", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1511,7 +1511,7 @@ func TestHandleGetDeviceState(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(nil, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/12345/state", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/12345/state", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1535,7 +1535,7 @@ func TestHandleGetDeviceBySerial(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/serial/SN-12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/serial/SN-12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1555,7 +1555,7 @@ func TestHandleGetDeviceBySerial(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/serial/NONEXISTENT", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/serial/NONEXISTENT", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1570,7 +1570,7 @@ func TestHandleGetDeviceBySerial(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(nil, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/serial/SN-12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/serial/SN-12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1599,7 +1599,7 @@ func TestHandleCreateProfile(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1657,7 +1657,7 @@ func TestHandleCreateProfile(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1692,7 +1692,7 @@ func TestHandleCreateProfile(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1709,7 +1709,7 @@ func TestHandleCreateProfile(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader([]byte("invalid-json")))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader([]byte("invalid-json")))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1728,7 +1728,7 @@ func TestHandleCreateProfile(t *testing.T) {
 		reqBody := ProfileCreateRequest{Name: "test-profile"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1749,7 +1749,7 @@ func TestHandleCreateProfile(t *testing.T) {
 		reqBody := ProfileCreateRequest{Name: "test-profile"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -1774,7 +1774,7 @@ func TestHandleListProfiles(t *testing.T) {
 		profileSvc.addProfile(&entities.DeviceProfile{ID: 2, Name: "profile-2"})
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1807,7 +1807,7 @@ func TestHandleListProfiles(t *testing.T) {
 		})
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1828,7 +1828,7 @@ func TestHandleListProfiles(t *testing.T) {
 		deviceSvc := newMockDeviceService()
 		_, router := setupDeviceTestHandler(deviceSvc, nil)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1845,7 +1845,7 @@ func TestHandleListProfiles(t *testing.T) {
 		profileSvc.pageErr = errors.New("database error")
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1869,7 +1869,7 @@ func TestHandleGetProfile(t *testing.T) {
 		profileSvc.addProfile(profile)
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles/12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1890,7 +1890,7 @@ func TestHandleGetProfile(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles/invalid-id", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles/invalid-id", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1906,7 +1906,7 @@ func TestHandleGetProfile(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles/99999", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles/99999", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1921,7 +1921,7 @@ func TestHandleGetProfile(t *testing.T) {
 		deviceSvc := newMockDeviceService()
 		_, router := setupDeviceTestHandler(deviceSvc, nil)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles/12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -1951,7 +1951,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2000,7 +2000,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2029,7 +2029,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		reqBody := ProfileUpdateRequest{Name: "updated"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/invalid-id", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/invalid-id", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2048,7 +2048,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		profileSvc.addProfile(profile)
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader([]byte("invalid-json")))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader([]byte("invalid-json")))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2068,7 +2068,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		reqBody := ProfileUpdateRequest{Name: "updated"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/99999", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/99999", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2091,7 +2091,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		reqBody := ProfileUpdateRequest{Name: "updated"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2110,7 +2110,7 @@ func TestHandleUpdateProfile(t *testing.T) {
 		reqBody := ProfileUpdateRequest{Name: "updated"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2135,7 +2135,7 @@ func TestHandleDeleteProfile(t *testing.T) {
 		profileSvc.addProfile(profile)
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/profiles/12345", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/profiles/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2151,7 +2151,7 @@ func TestHandleDeleteProfile(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/profiles/invalid-id", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/profiles/invalid-id", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2167,7 +2167,7 @@ func TestHandleDeleteProfile(t *testing.T) {
 		profileSvc := newMockProfileService()
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/profiles/99999", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/profiles/99999", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2186,7 +2186,7 @@ func TestHandleDeleteProfile(t *testing.T) {
 		profileSvc.deleteErr = errors.New("delete error")
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/profiles/12345", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/profiles/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2201,7 +2201,7 @@ func TestHandleDeleteProfile(t *testing.T) {
 		deviceSvc := newMockDeviceService()
 		_, router := setupDeviceTestHandler(deviceSvc, nil)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/devices/profiles/12345", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform/devices/profiles/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2346,7 +2346,7 @@ func TestResponseTimestamps(t *testing.T) {
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
 		before := time.Now().UTC()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		after := time.Now().UTC()
@@ -2364,7 +2364,7 @@ func TestResponseTimestamps(t *testing.T) {
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
 		before := time.Now().UTC()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		after := time.Now().UTC()
@@ -2391,7 +2391,7 @@ func TestWriteDeviceError(t *testing.T) {
 		reqBody := device.RequestFields{Serial: "SN-12345"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2414,7 +2414,7 @@ func TestWriteDeviceError(t *testing.T) {
 		reqBody := device.RequestFields{Model: "Model-B"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2440,7 +2440,7 @@ func TestWriteProfileError(t *testing.T) {
 		reqBody := ProfileCreateRequest{Name: "test-profile"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2463,7 +2463,7 @@ func TestWriteProfileError(t *testing.T) {
 		reqBody := ProfileUpdateRequest{Name: "updated"}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2560,7 +2560,7 @@ func TestProfileWithNilNetworkConfigs(t *testing.T) {
 		})
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2587,7 +2587,7 @@ func TestProfileWithNilNetworkConfigs(t *testing.T) {
 		})
 		_, router := setupDeviceTestHandler(deviceSvc, profileSvc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/devices/profiles/12345", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices/profiles/12345", nil)
 		w := httptest.NewRecorder()
 
 		router.ServeHTTP(w, req)
@@ -2617,7 +2617,7 @@ func TestProfileWithNilNetworkConfigs(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/profiles", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/profiles", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -2648,7 +2648,7 @@ func TestProfileWithNilNetworkConfigs(t *testing.T) {
 		}
 		body, _ := json.Marshal(reqBody)
 
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/profiles/12345", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/platform/devices/profiles/12345", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
