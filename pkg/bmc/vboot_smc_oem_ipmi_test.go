@@ -252,15 +252,15 @@ func TestSendSmcOEMBootOverride(t *testing.T) {
 	})
 }
 
-// --- manufacturerName / hardwareIdentity (IANA + FRU -> identity) -------
+// --- hardwareIdentity (IANA + FRU -> identity) -------
 
 func TestIPMIClient_ManufacturerName(t *testing.T) {
 	t.Run("Supermicro IANA maps to supermicro", func(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(ianaSupermicro)
 		c := oemTestClient(fake)
-		if got := c.manufacturerName(context.Background()); got != "supermicro" {
-			t.Errorf("manufacturerName = %q, want %q", got, "supermicro")
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "supermicro" {
+			t.Errorf("manufacturer = %q, want %q", got, "supermicro")
 		}
 	})
 
@@ -268,8 +268,8 @@ func TestIPMIClient_ManufacturerName(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(999)
 		c := oemTestClient(fake)
-		if got := c.manufacturerName(context.Background()); got != "" {
-			t.Errorf("manufacturerName = %q, want empty", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "" {
+			t.Errorf("manufacturer = %q, want empty", got)
 		}
 	})
 
@@ -277,8 +277,8 @@ func TestIPMIClient_ManufacturerName(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = []byte{0x01, 0x02}
 		c := oemTestClient(fake)
-		if got := c.manufacturerName(context.Background()); got != "" {
-			t.Errorf("manufacturerName = %q, want empty", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "" {
+			t.Errorf("manufacturer = %q, want empty", got)
 		}
 	})
 
@@ -286,8 +286,8 @@ func TestIPMIClient_ManufacturerName(t *testing.T) {
 		fake := newFakeIPMISession()
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(ianaSupermicro)
 		c := oemTestClient(fake)
-		_ = c.manufacturerName(context.Background())
-		_ = c.manufacturerName(context.Background())
+		_ = c.hardwareIdentity(context.Background()).Manufacturer
+		_ = c.hardwareIdentity(context.Background()).Manufacturer
 		if n := fake.countSends(netFnApp, cmdGetDeviceID); n != 1 {
 			t.Errorf("expected Get Device ID issued once (cached), got %d", n)
 		}
@@ -392,8 +392,8 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		fake.errs[ipmiKey(netFnApp, cmdGetDeviceID)] = wire
 		c := oemTestClient(fake)
 
-		if got := c.manufacturerName(context.Background()); got != "" {
-			t.Fatalf("manufacturerName during outage = %q, want empty", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "" {
+			t.Fatalf("manufacturer during outage = %q, want empty", got)
 		}
 		if c.identity.Load() != nil {
 			t.Fatal("transport failure must not be cached")
@@ -402,8 +402,8 @@ func TestIPMIClient_HardwareIdentity(t *testing.T) {
 		// The BMC comes back: the next call resolves the real vendor.
 		delete(fake.errs, ipmiKey(netFnApp, cmdGetDeviceID))
 		fake.responses[ipmiKey(netFnApp, cmdGetDeviceID)] = deviceIDResponse(ianaSupermicro)
-		if got := c.manufacturerName(context.Background()); got != "supermicro" {
-			t.Errorf("manufacturerName after recovery = %q, want supermicro", got)
+		if got := c.hardwareIdentity(context.Background()).Manufacturer; got != "supermicro" {
+			t.Errorf("manufacturer after recovery = %q, want supermicro", got)
 		}
 		if n := fake.countSends(netFnApp, cmdGetDeviceID); n != 2 {
 			t.Errorf("expected Get Device ID retried after the failure, got %d sends", n)
