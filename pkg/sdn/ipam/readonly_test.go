@@ -43,6 +43,12 @@ func TestWithReadOnlyPools(t *testing.T) {
 	var refused *ipam.ErrPoolOperationFailed
 	require.ErrorAs(t, err, &refused)
 	assert.Equal(t, "plan", refused.PoolID)
+	_, err = alloc.ModifyPool(ctx, "plan", func(p *ipam.Pool) error {
+		t.Error("change ran on a read-only pool")
+		p.Description = "changed"
+		return nil
+	})
+	require.ErrorIs(t, err, ipam.ErrPoolReadOnly)
 	require.ErrorIs(t, alloc.DeletePool(ctx, "plan"), ipam.ErrPoolReadOnly)
 
 	stored, err := backend.GetPool(ctx, "plan")
@@ -55,6 +61,12 @@ func TestWithReadOnlyPools(t *testing.T) {
 	require.NoError(t, err)
 	lab.Description = "changed"
 	require.NoError(t, alloc.UpdatePool(ctx, lab))
+	lab, err = alloc.ModifyPool(ctx, "lab", func(p *ipam.Pool) error {
+		p.Description = "modified"
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "modified", lab.Description)
 	require.NoError(t, alloc.DeletePool(ctx, "lab"))
 	require.ErrorIs(t, alloc.DeletePool(ctx, "lab"), ipam.ErrPoolNotFound)
 }

@@ -24,8 +24,9 @@ type readOnlyPools struct {
 }
 
 // WithReadOnlyPools returns next with the pools of the given IDs read-only:
-// UpdatePool and DeletePool refuse them with ErrPoolReadOnly. The network
-// plan's pools are defined by the code, so no transport may change them.
+// UpdatePool, ModifyPool and DeletePool refuse them with ErrPoolReadOnly. The
+// network plan's pools are defined by the code, so no transport may change
+// them.
 func WithReadOnlyPools(next Allocator, poolIDs []string) Allocator {
 	ids := make(map[string]struct{}, len(poolIDs))
 	for _, id := range poolIDs {
@@ -42,6 +43,15 @@ func (r *readOnlyPools) UpdatePool(ctx context.Context, pool *Pool) error {
 		}
 	}
 	return r.Allocator.UpdatePool(ctx, pool)
+}
+
+// ModifyPool changes a pool that is not read-only. A read-only pool is
+// refused before change runs.
+func (r *readOnlyPools) ModifyPool(ctx context.Context, poolID string, change func(*Pool) error) (*Pool, error) {
+	if err := r.refuse("update", poolID); err != nil {
+		return nil, err
+	}
+	return r.Allocator.ModifyPool(ctx, poolID, change)
 }
 
 // DeletePool deletes a pool that is not read-only.
