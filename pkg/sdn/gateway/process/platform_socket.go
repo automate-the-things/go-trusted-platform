@@ -97,7 +97,7 @@ func claimSocket(path string, pid int) (err error) {
 		return err
 	}
 	creds, err := peercred.ExtractUnixCredentials(conn)
-	if err = errors.Join(err, conn.Close()); err != nil {
+	if err := errors.Join(err, conn.Close()); err != nil {
 		return err
 	}
 	if int(creds.PID) != pid {
