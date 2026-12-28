@@ -44,8 +44,9 @@
 [BuildOptions]
   GCC:RELEASE_*_*_CC_FLAGS             = -DMDEPKG_NDEBUG
   GCC:*_*_*_CC_FLAGS                   = -mno-mmx -mno-sse
-  # No build path and no timestamp in the images: the measured file is the same
-  # wherever it is built.
+  # No timestamp in the images: the measured file is the same whenever it is
+  # built. The build path does change it (assertions name their source file), so
+  # the build script always uses one path.
   GCC:*_*_*_GENFW_FLAGS                = --zero
 
   #

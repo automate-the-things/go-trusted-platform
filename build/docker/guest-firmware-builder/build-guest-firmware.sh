@@ -14,8 +14,8 @@
 #   /platform   the platform description, baked into the image
 #   /output     GUEST_SEV.fd, SHA256SUMS, manifest.json
 #   /build/src  source archive cache, a named docker volume
-#   /build/work scratch tree; its path is in the debug records of the firmware,
-#               so two builds are the same file only if both use the same one
+#   /build/work scratch tree; the firmware's assertions name their source file
+#               by this path, so another path gives another file
 # Test overrides (the container uses the defaults above):
 # GUEST_FIRMWARE_OUT_DIR, _PLATFORM_DIR, _SRC_DIR and _WORK_DIR.
 set -euo pipefail

@@ -22,8 +22,11 @@ it.
 
 The sources are edk2-stable202511 and the two submodules this platform compiles,
 OpenSSL and Brotli. Each archive is checked against its pinned SHA-256 before it
-is unpacked. No source is patched. The same inputs give the same file, on any
-path and at any time; the nightly job builds it twice and compares.
+is unpacked. No source is patched. The same inputs give the same file at any
+time; `make guest-firmware-compare` builds it twice and compares. That holds for one builder
+image and one build path (`/build/work`, which the container always uses):
+another compiler package or another path gives another file, with another launch
+measurement. A release uses one file, the one its values were computed from.
 
 ## Why no upstream build serves
 
