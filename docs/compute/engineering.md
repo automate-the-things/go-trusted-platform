@@ -1521,6 +1521,16 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first
+}
+
+message VMMigrationInterface {
+  string id                    = 1;
+  string network               = 2;
+  string mac_address           = 3;
+  repeated string ip_addresses = 4;
+  string root_port             = 5;
+  bool   management            = 6;
 }
 
 message PrepareMigrationRequest {
