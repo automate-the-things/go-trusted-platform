@@ -80,8 +80,8 @@ Which attributes are valid in which direction is checked at load.
 
 ## 4. Announce a prefix
 
-A gateway originates one prefix: the one in its `anycast:` section, beside
-`bgp:`. It announces the prefix while its attestation verdict, announce permit
+A gateway originates one prefix by itself: the one in its `anycast:` section,
+beside `bgp:`. It announces the prefix while its attestation verdict, announce permit
 and health checks pass. The section, its keys and when the prefix is withdrawn
 are in
 [Originating an anycast prefix](../gateway/user.md#originating-an-anycast-prefix-anycast).
@@ -91,8 +91,11 @@ are in
 - `announce:` does not announce anything. It is the default export allowlist
   for any peer without an `export-allow`. An `announce:` prefix that overlaps
   the anycast prefix is refused (`ErrAnycastConfigInvalid`).
-- `platformctl sdn gateway bgp announce` answers "not configured", because
-  `platformd` holds no speaker ([api.md §2](api.md#2-behaviour-on-main)).
+- `platformctl sdn gateway bgp announce` originates any other prefix from the
+  running speaker, and `withdraw` removes it. The speaker holds it in memory
+  only: announce it again after the `routing` process restarts. A prefix that
+  overlaps the anycast prefix is refused. The errors are in
+  [cli.md §1](cli.md#1-platformctl-sdn-gateway-bgp).
 
 ## 5. Join the overlay's EVPN control plane
 

@@ -41,7 +41,10 @@ Where each column is defined:
 - **MCP:** the tools are in `pkg/api/mcp/gateway_tools.go`, permissions in
   `pkg/api/mcp/tool_permissions.go`.
 - **REST authorization:** the webservice's `/gateway/bgp/**` routes are gated to
-  `admin` ([auth architecture](../auth/architecture.md)). On the daemon
+  `admin` ([auth architecture](../auth/architecture.md)). They also need a
+  caller of the system tenant and the scope of the gRPC method: `sdn:read` for
+  the reads, `sdn:write` to announce or withdraw. A caller whose session carries
+  no scopes gets 403 (`guardBGPRoutes`, `pkg/webservice/v1/router.go`). On the daemon
   listener, each route needs the permission of its gRPC method
   (`pkg/api/daemon/rest_scope.go`).
 
@@ -94,9 +97,9 @@ seconds counts as unreachable.
 `platformd` uses either socket only while the owner of its directory, the
 supervisor, owns it too.
 
-A write for a prefix that overlaps the `anycast:` prefix is refused with gRPC
-FailedPrecondition and REST 409: only the anycast controller announces and
-withdraws it.
+Only the anycast controller announces and withdraws the `anycast:` prefix. An
+announcement that overlaps it, and a withdrawal of exactly that prefix, are
+refused with gRPC FailedPrecondition, REST 409 and QUIC `StatusInvalidRequest`.
 
 The two write methods validate their arguments first:
 
