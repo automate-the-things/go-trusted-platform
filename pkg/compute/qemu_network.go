@@ -76,14 +76,21 @@ type ovsInterfacePort struct {
 	tap     string
 }
 
-// defaultOpenPort puts a new, closed port on the orchestrator's bridge.
-func (o *QEMUOrchestrator) defaultOpenPort(ctx context.Context, instanceID string, nic InstanceInterface) (interfacePort, error) {
-	network, err := qemu.NewOVSNetwork(&qemu.Config{OVS: &qemu.OVSConfig{
+// portConfig describes the port of an interface on the orchestrator's bridge.
+// Its TAP device is held down.
+func (o *QEMUOrchestrator) portConfig(instanceID string, nic InstanceInterface) *qemu.OVSConfig {
+	return &qemu.OVSConfig{
 		Enable:      true,
 		BridgeName:  o.config.bridgeName(),
 		SocketPath:  o.config.OVSSocketPath,
 		ExternalIDs: map[string]string{"vm-id": instanceID, "interface-id": nic.ID},
-	}}, o.logger)
+		HoldDown:    true,
+	}
+}
+
+// defaultOpenPort puts a new, closed port on the orchestrator's bridge.
+func (o *QEMUOrchestrator) defaultOpenPort(ctx context.Context, instanceID string, nic InstanceInterface) (interfacePort, error) {
+	network, err := qemu.NewOVSNetwork(&qemu.Config{OVS: o.portConfig(instanceID, nic)}, o.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -157,8 +164,8 @@ func (o *QEMUOrchestrator) openPorts(ctx context.Context, instanceID string, lis
 	return nics, ports, nil
 }
 
-// closePorts closes every port in ports. Starting QEMU brings the TAP devices
-// it is given up.
+// closePorts closes every port in ports. Starting QEMU leaves their TAP
+// devices down; a port that cannot be confirmed closed fails the start.
 func closePorts(ctx context.Context, ports interfacePorts) error {
 	for id, port := range ports {
 		if err := port.Close(ctx); err != nil {
@@ -170,7 +177,7 @@ func closePorts(ctx context.Context, ports interfacePorts) error {
 
 // device is the interface as QEMU has it, on the given TAP device.
 func (n InstanceInterface) device(tap string) qemu.NetworkInterface {
-	return qemu.NetworkInterface{ID: n.ID, TapDevice: tap, MACAddress: n.MACAddress, RootPort: n.RootPort}
+	return qemu.NetworkInterface{ID: n.ID, TapDevice: tap, MACAddress: n.MACAddress, RootPort: n.RootPort, HoldDown: true}
 }
 
 // takeLinksDown takes down the link of every interface QEMU was started with,

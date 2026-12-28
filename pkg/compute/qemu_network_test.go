@@ -90,7 +90,13 @@ func (h *fakeNetHost) SetLink(_ context.Context, id string, up bool) error {
 	return nil
 }
 
+// install puts the host in place of the monitor, of the ports and of the
+// command that raises a link, so no test reaches a link of this computer.
 func (h *fakeNetHost) install(orch *QEMUOrchestrator) {
+	orch.config.raiseLink = func(link string) error {
+		h.log = append(h.log, "raise "+link)
+		return nil
+	}
 	orch.netMonitorFor = func(context.Context, *qemuInstance) (netMonitorOps, error) { return h, nil }
 	orch.openPort = func(context.Context, string, InstanceInterface) (interfacePort, error) {
 		if h.openErr != nil {
@@ -131,7 +137,7 @@ func TestAttachInterface_RunningMachine(t *testing.T) {
 	assert.NotEmpty(t, nic.MACAddress)
 
 	require.Len(t, host.added, 1)
-	assert.Equal(t, qemu.NetworkInterface{ID: nic.ID, TapDevice: "tap0", MACAddress: nic.MACAddress, RootPort: "rp2"}, host.added[0])
+	assert.Equal(t, qemu.NetworkInterface{ID: nic.ID, TapDevice: "tap0", MACAddress: nic.MACAddress, RootPort: "rp2", HoldDown: true}, host.added[0])
 
 	list := listInterfaces(t, orch, "vm1")
 	require.Len(t, list, 2)
@@ -388,7 +394,7 @@ func TestAttachInterface_StoppedMachineStartsWithIt(t *testing.T) {
 	assert.Contains(t, args(), "mac="+nic.MACAddress)
 	assert.NotContains(t, args(), gone.MACAddress)
 	assert.Equal(t, []string{"open tap0", "close tap0", "link " + nic.ID + " false"}, host.log,
-		"starting QEMU brings its TAP devices up, so the port is closed again")
+		"no step of the start raises the TAP, and the port is closed again after it")
 	require.NoError(t, orch.Stop(ctx, id))
 	assert.True(t, host.ports[0].released)
 }
@@ -413,6 +419,59 @@ func TestStart_AfterStopHasEveryInterface(t *testing.T) {
 	for _, p := range host.ports {
 		assert.True(t, p.released, p.tap)
 	}
+}
+
+// Nothing in this package gives a secondary interface its verdict, so its TAP
+// stays down: at a start and a restart, after a hot-plug and in a receiver.
+func TestSecondaryTAP_IsNeverRaisedWithoutAVerdict(t *testing.T) {
+	ctx := context.Background()
+	raised := func(host *fakeNetHost) (links []string) {
+		for _, step := range host.log {
+			if link, ok := strings.CutPrefix(step, "raise "); ok {
+				links = append(links, link)
+			}
+		}
+		return links
+	}
+
+	orch, host, id, _ := newStartableMachine(t, VMSpec{Interfaces: []InterfaceRequest{{}, {Network: "blue"}}})
+	assert.True(t, orch.portConfig(id, InstanceInterface{ID: "a"}).HoldDown, "the port is made with its TAP down")
+	startMachine(t, orch, id)
+	hot, err := orch.AttachInterface(ctx, id, InterfaceRequest{Network: "red"})
+	require.NoError(t, err)
+	require.Len(t, host.added, 1)
+	assert.True(t, host.added[0].HoldDown)
+	require.NoError(t, orch.Stop(ctx, id))
+	startMachine(t, orch, id)
+	require.Len(t, host.ports, 4, "two ports for each start")
+	assert.Empty(t, raised(host))
+	for _, nic := range orch.instances[id].vm.GetConfig().Interfaces {
+		assert.True(t, nic.HoldDown, nic.ID)
+	}
+
+	// A verdict that is not given, or refuses, leaves the port as it was.
+	for _, p := range host.ports[2:] {
+		assert.True(t, p.closed, p.tap)
+	}
+	require.NoError(t, orch.DetachInterface(ctx, id, hot.ID))
+	require.NoError(t, orch.Stop(ctx, id))
+	assert.Empty(t, raised(host))
+
+	// A receiver starts by another way than Start.
+	orch.config.MigrationTLS = &fakeServerTLS{dir: t.TempDir()}
+	orch.config.MigrationListenAddress = "127.0.0.1:0"
+	tools := t.TempDir()
+	writeTestFile(t, tools, "qemu-img", "#!/bin/sh\nfor a; do case $a in *.qcow2) f=$a;; esac; done\n: > \"$f\"\n", 0o755)
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	handle, err := orch.ReceiveIncoming(ctx, MigrationSpec{InstanceID: "vm-moved", Config: &InstanceConfig{
+		Memory: 512, CPUs: 1, DiskSize: "1G", Interfaces: listInterfaces(t, orch, id),
+	}})
+	require.NoError(t, err)
+	require.NoError(t, orch.FinalizeIncoming(ctx, handle.ReceiverID, true))
+	require.Len(t, host.ports, 5)
+	assert.False(t, host.ports[4].released)
+	assert.Empty(t, raised(host))
+	require.NoError(t, orch.Stop(ctx, "vm-moved"))
 }
 
 // attachDuringPrepare is a destination that tries to change the machine while

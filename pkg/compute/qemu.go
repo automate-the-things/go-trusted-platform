@@ -225,6 +225,7 @@ func (c *OrchestratorConfig) qemuBase() *qemu.Config {
 		NoGraphic:      true,
 		BootOrder:      "c",
 		BridgeName:     c.NetworkBridge,
+		RaiseLink:      c.raiseLink,
 	}
 }
 
@@ -660,7 +661,7 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 		o.recordExit(instanceID, qemuInst)
 	}()
 
-	// The instance is running only once its ports are closed again and its
+	// The instance is running only once its ports are confirmed closed and its
 	// QMP monitor answers, so suspend, resume and reboot work as soon as
 	// Start returns.
 	err = closePorts(ctx, qemuInst.ports)
