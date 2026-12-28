@@ -12,18 +12,18 @@ with the scope listed for each path ([`docs/daemon/api.md`](../daemon/api.md) §
 
 | Method | Path | Scope | Description |
 |--------|------|-------|-------------|
-| POST | `/devices` | `device:write` | Register a new device |
-| GET | `/devices/{id}` | `device:read` | Get device by ID |
-| PUT | `/devices/{id}` | `device:write` | Update device |
-| DELETE | `/devices/{id}` | `device:delete` | Delete device |
-| GET | `/devices` | `device:read` | List devices |
-| GET | `/devices/count` | `device:read` | Count devices |
-| GET | `/devices/serial/{serial}` | `device:read` | Find by serial |
-| POST | `/devices/{id}/attest` | `device:write` | Verify submitted quote evidence (see below) |
-| POST | `/devices/{id}/attest/challenge` | `device:write` | Issue a single-use nonce for one attestation (see below) |
-| POST | `/devices/{id}/attest-cert/record` | `device:write` | Record the device's attestation certificate without re-enrolling (admin; fail-closed on `tcg-cap-verifiedTPMRestricted`; body `{"reissue": bool, "clear_on_refusal": bool}` optional; `409` when a clear loses its compare-and-clear) — [api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling) |
-| POST | `/devices/{id}/disable` | `device:write` | Block the device's switch port and record it `suspended` (admin; body `{"reason": "<text>"}` optional, at most 256 bytes; `409` when nothing can enforce it) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
-| POST | `/devices/{id}/enable` | `device:write` | Re-admit a `suspended` device to the quarantine zone and request re-attestation (admin; no body; `409` when the device is not suspended) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
+| POST | `/platform/devices` | `device:write` | Register a new device |
+| GET | `/platform/devices/{id}` | `device:read` | Get device by ID |
+| PUT | `/platform/devices/{id}` | `device:write` | Update device |
+| DELETE | `/platform/devices/{id}` | `device:delete` | Delete device |
+| GET | `/platform/devices` | `device:read` | List devices |
+| GET | `/platform/devices/count` | `device:read` | Count devices |
+| GET | `/platform/devices/serial/{serial}` | `device:read` | Find by serial |
+| POST | `/platform/devices/{id}/attest` | `device:write` | Verify submitted quote evidence (see below) |
+| POST | `/platform/devices/{id}/attest/challenge` | `device:write` | Issue a single-use nonce for one attestation (see below) |
+| POST | `/platform/devices/{id}/attest-cert/record` | `device:write` | Record the device's attestation certificate without re-enrolling (admin; fail-closed on `tcg-cap-verifiedTPMRestricted`; body `{"reissue": bool, "clear_on_refusal": bool}` optional; `409` when a clear loses its compare-and-clear) — [api.md §4.5](api.md#45-recording-the-attestation-certificate-without-re-enrolling) |
+| POST | `/platform/devices/{id}/disable` | `device:write` | Block the device's switch port and record it `suspended` (admin; body `{"reason": "<text>"}` optional, at most 256 bytes; `409` when nothing can enforce it) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
+| POST | `/platform/devices/{id}/enable` | `device:write` | Re-admit a `suspended` device to the quarantine zone and request re-attestation (admin; no body; `409` when the device is not suspended) — [api.md §4.7](api.md#47-operator-disable-and-enable) |
 
 Every operator route on this page takes the scope in its table, which is the
 scope its gRPC twin takes: behind the platform-token middleware it is required
@@ -31,13 +31,13 @@ on top of the admin role gate, and a token without it gets `403`. The legacy JWT
 handler carries no scopes, so there the role gate alone applies
 ([api.md §7](api.md#7-authorization)).
 
-### POST `/devices/{id}/attest/challenge`
+### POST `/platform/devices/{id}/attest/challenge`
 
 No body. The payload is `{"challenge_id": "<id>", "nonce": "<base64>",
 "expires_at": "<time>"}`: a 32-byte nonce for this device, valid for five
 minutes and for one use.
 
-### POST `/devices/{id}/attest`
+### POST `/platform/devices/{id}/attest`
 
 Request:
 
@@ -105,7 +105,7 @@ plain JSON without the envelope.
 | POST | `/device/activate` | mTLS (IDevID) | Apply the admission policy to the device's port. Answers `{"status", "vlan", "transitionedAt"}` with `status` `activated` or `quarantined`; failures are in [architecture.md §4.4](architecture.md#44-activation-identity-becomes-network-access) |
 | POST | `/device/heartbeat` | mTLS (IDevID) | Record liveness; the body is ignored. Answers `{"device_id", "serial", "received_at"}`, with `device_id` a JSON number; `404` for an unregistered device |
 
-`GET /api/v1/devices/config` hands a booting machine its configuration as YAML,
+`GET /api/v1/platform/devices/config` hands a booting machine its configuration as YAML,
 by `mac` or `serial`. It has no authentication and is served only by a listener
 whose `surface` is `provisioning`; every other listener answers `404`
 ([architecture.md §4.2](architecture.md#42-boot-the-machine-asks-who-it-is)).
@@ -113,7 +113,7 @@ whose `surface` is `provisioning`; every other listener answers `404`
 ## Profile Endpoints
 
 Profiles live under the singular `/device/` prefix and device records under
-the plural `/devices/`; no path is served under both
+the plural `/platform/devices/`; no path is served under both
 ([api.md §3.1](api.md#31-one-name-per-resource)).
 
 | Method | Path | Scope | Description |
@@ -198,7 +198,7 @@ send an id as a string or a number ([api.md §3.4](api.md#34-uint64-ids-on-the-w
 ### Register Device
 
 ```http
-POST /api/v1/devices
+POST /api/v1/platform/devices
 Content-Type: application/json
 
 {
@@ -220,7 +220,7 @@ does not parse.
 `attest_cert` is the PEM IAK/AK certificate the platform CA issued at
 enrollment; enrollment records it automatically
 ([api.md §4.4](api.md)), and it is the only trust anchor
-`POST /devices/{id}/attest` accepts.
+`POST /platform/devices/{id}/attest` accepts.
 
 Response `201 Created`, the stored device:
 ```json
@@ -242,7 +242,7 @@ A device carries these fields; an empty one is left out: `id`, `serial`,
 ### Get Device
 
 ```http
-GET /api/v1/devices/1234567890
+GET /api/v1/platform/devices/1234567890
 ```
 
 Response `200 OK`: the device, with the fields listed above.
@@ -250,7 +250,7 @@ Response `200 OK`: the device, with the fields listed above.
 ### Update Device
 
 ```http
-PUT /api/v1/devices/1234567890
+PUT /api/v1/platform/devices/1234567890
 Content-Type: application/json
 
 {
@@ -265,7 +265,7 @@ updated device.
 ### Delete Device
 
 ```http
-DELETE /api/v1/devices/1234567890
+DELETE /api/v1/platform/devices/1234567890
 ```
 
 Response `204 No Content`
@@ -273,7 +273,7 @@ Response `204 No Content`
 ### List Devices
 
 ```http
-GET /api/v1/devices?page=1&page_size=10&sort_order=asc
+GET /api/v1/platform/devices?page=1&page_size=10&sort_order=asc
 ```
 
 Query Parameters:
@@ -300,12 +300,12 @@ Response `200 OK`:
 }
 ```
 
-`GET /api/v1/devices/count` answers `{"count": 50}`.
+`GET /api/v1/platform/devices/count` answers `{"count": 50}`.
 
 ### Find by Serial
 
 ```http
-GET /api/v1/devices/serial/SRV-2024-001
+GET /api/v1/platform/devices/serial/SRV-2024-001
 ```
 
 Response `200 OK`: the device with exactly that serial, or `404`.
