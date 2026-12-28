@@ -113,6 +113,14 @@ func (m *MockComputeClient) GetVMLogs(ctx context.Context, in *platformv1.GetVML
 	return nil, errNotImplemented
 }
 
+func (m *MockComputeClient) ReadVMLogs(context.Context, *platformv1.ReadVMLogsRequest, ...grpc.CallOption) (*platformv1.ReadLogsResponse, error) {
+	return nil, errNotImplemented
+}
+
+func (m *MockComputeClient) ReadContainerLogs(context.Context, *platformv1.ReadContainerLogsRequest, ...grpc.CallOption) (*platformv1.ReadLogsResponse, error) {
+	return nil, errNotImplemented
+}
+
 func (m *MockComputeClient) GetVMMetrics(ctx context.Context, in *platformv1.GetVMMetricsRequest, opts ...grpc.CallOption) (*platformv1.VMMetricsResponse, error) {
 	if m.GetVMMetricsFunc != nil {
 		return m.GetVMMetricsFunc(ctx, in, opts...)
