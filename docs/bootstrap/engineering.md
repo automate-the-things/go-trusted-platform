@@ -37,6 +37,7 @@
 | `config.go` | `Config`, `NoiseServerConfig`, `DefaultConfig` |
 | `network_plan.go` | `BootstrapConfig.NetworkPlan`, the switch config, the retired-key check (`ErrRetiredKey`, `ErrSwitchPortClass`) |
 | `node_platform.go` | Node platform, architecture and Pi boot model (`PlatformRaspberryPi`, `BootModelDiskless`, `BootModelDisklessNBD`), netboot-media validation |
+| `node_state_volume.go` | `nodes[].storage.state_volume` (`NodeStorageConfig`, `StateVolumeConfig`) and its checks |
 | `node_resolve_rules.go` | Per-node config checks: merged addresses and IDevID, the diskless install-target refusal |
 | `control_plane_identity.go` | `ControlPlaneTLSName`, `ControlPlaneAddresses`, the control-plane port and per-node TLS names |
 | `bmc_trust.go` | `NewBootstrapBMCTLSProvider`, the per-node BMC trust config |
@@ -887,6 +888,11 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrDuplicateIDevIDSerial{Model, Serial, Hostname, OtherHostname}` | Two nodes that keep their config's serial (not `diskless`) carry the same `tpm.idevid` model and serial |
 | `ErrEKCertConflict{Hostname}`, `ErrInvalidEKCert{Hostname, Cause}` | A node sets both `ek_cert` and `ek_cert_file`; its EK certificate cannot be read or parsed |
 | `ErrDisklessImageTarget{Hostname, BootModel}` | A diskless node's merged config keeps `install-target: image` |
+| `ErrInvalidStateVolume{Hostname, Field, Value, Reason}` | A `storage.state_volume` size that is missing, negative, out of range, not a whole number or no multiple of 512 |
+| `ErrUnknownStorageKey{Hostname, Key}` | A key under `nodes[].storage` or its `state_volume` that means nothing, such as a mistyped one |
+| `ErrStateVolumeBootModel{Hostname, BootModel}` | `storage.state_volume` on a node that is not `boot_model: diskless` |
+| `ErrStateVolumeNBDNotBuilt{Hostname}` | `storage.state_volume` in a binary built without the `nbd` tag; wraps `disklessroot.ErrNBDNotBuilt` |
+| `ErrStateVolumeNotServed{Hostname}` | A valid `storage.state_volume`: nothing serves it yet. Checked last |
 | `ErrInvalidControlPlaneCount{Count}` | Count is 0, 2, or even |
 | `ErrInvalidBootMethod{Hostname, Value}` | `boot_method` is neither `pxe` nor `virtual-media` |
 | `ErrVirtualMediaRequiresBMC{Hostname}` | `virtual-media` without `bmc_address` |
@@ -1109,6 +1115,7 @@ rather than silently ignored.
 | `nodes[].architecture` | string | `aarch64` for a Pi, else `x86_64` | `x86_64` or `aarch64`; a Pi must be `aarch64` (`EffectiveArchitecture`) |
 | `nodes[].serial` | string | — | Pi only: up to eight hex digits, the bootloader's serial; names the node's per-device TFTP directory |
 | `nodes[].boot_model` | string | `sd` for a Pi, empty for a generic server | `sd` for Pi SD-card install, or `diskless` for a stateless node whose root comes from the media set's squashfs+verity artifacts; carried per MAC in the container manifest, and its device script adds `platform_boot_model=diskless` (`ErrDisklessUnavailable` when the set has no diskless root); or, on a Pi only, `diskless-nbd` for a root exported by the boot server over NBD-over-TLS, whose device script adds `platform_boot_model=diskless-nbd` and `platform_nbd_server` (the export server's address; `ErrNBDServerAddress` when none is dialable) to the set's installer arguments |
+| `nodes[].storage.state_volume` | object | — (no state volume) | Only with `boot_model: diskless`: the volume that keeps the node's state over a restart. `size` is **required**, in bytes, a multiple of 512; `class` is the storage class, empty for the default one. Carried per MAC in the container manifest. **Refused until volumes are served**: a valid setting is `ErrStateVolumeNotServed` |
 | `nodes[].interfaces` | list | — | Authoritative for `network.interfaces` |
 | `nodes[].overrides`, `nodes[].overrides_file` | map / path | — | File merged first, inline wins; the per-node place for addresses (`network.platform-vrf.address`, `network.vlans`, `network.bonds`), which no two nodes may share |
 | `nodes[].ek_cert`, `nodes[].ek_cert_file` | string | — | The PEM endorsement-key certificate of the node's TPM, inline or as a file path relative to `bootstrap.yaml`. Both on one node is `ErrEKCertConflict`; an inline value that does not parse is `ErrInvalidEKCert`. The seeder pins it on the node's profile (§7 item 8) |
@@ -1169,9 +1176,9 @@ entrypoint consumes `BOOTSTRAP_INTERFACE`, `BOOTSTRAP_SERVER_IP`,
 `BOOTSTRAP_DHCP_START`, `BOOTSTRAP_DHCP_END`, `BOOTSTRAP_GATEWAY`,
 `BOOTSTRAP_NO_ROUTER`, `BOOTSTRAP_DNS`, `BOOTSTRAP_APK_MIRROR`, the optional
 `BOOTSTRAP_BIND_HOST`, and — for a netboot media build — `BOOTSTRAP_TFTP_DIR`,
-`BOOTSTRAP_ARM64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
+`BOOTSTRAP_ARM64_IPXE`, `BOOTSTRAP_X86_64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
 block. `BOOTSTRAP_ALPINE_VERSION` (default `3.22.2`) has no `bootstrap.yaml` key. The image's `pxeboot-env.sh`, sourced by the entrypoint, applies the
-defaults and assembles the gateway and the optional four into one
+defaults and assembles the gateway and the optional five into one
 `BOOTSTRAP_PXEBOOT_ARGS`, since an unset supervisord `%(ENV_*)s` would leave a
 bare flag; under `BOOTSTRAP_NO_ROUTER=true` it passes no `--dhcp-gateway`, and
 pxeboot then sends no router option. The NBD export server's `BOOTSTRAP_NBD_*` variables join
@@ -1325,7 +1332,7 @@ Recorded because a reader will otherwise assume they are covered.
    discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
    `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
    none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
-   The provisioning client's `/api/v1/devices/templates/{id}/create-profile`
+   The provisioning client's `/api/v1/platform/devices/templates/{id}/create-profile`
    refuses `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
    therefore needs the admin client certificate
    (`SeederParams.ClientCertificate`) to carry the `device:write` scope. The

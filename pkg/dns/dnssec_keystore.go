@@ -361,11 +361,14 @@ func (s *xkmsSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 		}
 	}
 
+	// The caller has hashed the data already, except for Ed25519, which signs
+	// the message itself (RFC 8080 §4), so the service must never hash it.
 	req := &xkmssdk.SignRequest{
-		Backend: s.backend,
-		KeyID:   s.keyID,
-		Data:    digest,
-		Hash:    hashAlg,
+		Backend:      s.backend,
+		KeyID:        s.keyID,
+		Data:         digest,
+		Hash:         hashAlg,
+		DataIsDigest: true,
 	}
 
 	resp, err := s.adapter.Sign(ctx, req)
