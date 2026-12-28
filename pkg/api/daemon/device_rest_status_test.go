@@ -58,7 +58,7 @@ func TestDaemonREST_DeviceStorageFaultIsInternal(t *testing.T) {
 			s := deviceStatusServer(t, storage)
 			storage.ListError = errors.New(text)
 			storage.GetError = errors.New(text)
-			for _, path := range []string{"/api/v1/devices", "/api/v1/devices/7", "/api/v1/devices/profiles", "/api/v1/devices/profiles/7"} {
+			for _, path := range []string{"/api/v1/platform/devices", "/api/v1/platform/devices/7", "/api/v1/platform/devices/profiles", "/api/v1/platform/devices/profiles/7"} {
 				rec := serveIAM(s, http.MethodGet, path, "device-reader")
 				assert.Equal(t, http.StatusInternalServerError, rec.Code, "%s: %s", path, rec.Body.String())
 			}
@@ -67,7 +67,7 @@ func TestDaemonREST_DeviceStorageFaultIsInternal(t *testing.T) {
 
 	t.Run("missing record", func(t *testing.T) {
 		s := deviceStatusServer(t, quicbaas.NewMockStorage())
-		for _, path := range []string{"/api/v1/devices/7", "/api/v1/devices/profiles/7"} {
+		for _, path := range []string{"/api/v1/platform/devices/7", "/api/v1/platform/devices/profiles/7"} {
 			rec := serveIAM(s, http.MethodGet, path, "device-reader")
 			assert.Equal(t, http.StatusNotFound, rec.Code, "%s: %s", path, rec.Body.String())
 		}
