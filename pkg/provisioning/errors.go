@@ -27,6 +27,10 @@ var (
 	// request cannot be made
 	ErrConfigurationFetchFailed = errors.New("provisioning: failed to fetch device configuration")
 
+	// ErrConfigurationOrigin is returned when the device configuration would
+	// come from anywhere but the configured https origin
+	ErrConfigurationOrigin = errors.New("provisioning: device configuration is fetched only from the configured https origin")
+
 	// ErrConfigurationNotBound is returned when the server holds no platform
 	// configuration for this device
 	ErrConfigurationNotBound = errors.New("provisioning: no configuration is bound to this device")

@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -220,6 +221,31 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 		_, err := base().FetchDeviceConfig(context.Background(), idevid)
 		if err == nil || !strings.Contains(err.Error(), "no configuration") {
 			t.Fatalf("err = %v, want it to say nothing was delivered", err)
+		}
+	})
+	t.Run("redirect to another origin", func(t *testing.T) {
+		moved := httptest.NewUnstartedServer(http.RedirectHandler(cs.srv.URL, http.StatusFound))
+		moved.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, MinVersion: tls.VersionTLS12}
+		moved.StartTLS()
+		defer moved.Close()
+		// The target is trusted and would deliver: the origin alone refuses it.
+		pool := cs.rootCAs()
+		pool.AddCert(moved.Certificate())
+		cs.response, cs.peer = map[string]any{"config": json.RawMessage(deliveredConfigJSON(nil))}, nil
+		f := &HTTPDeviceConfigFetcher{BaseURL: moved.URL, Key: key, RootCAs: pool}
+		_, err := f.FetchDeviceConfig(context.Background(), idevid)
+		if !errors.Is(err, provisioning.ErrConfigurationOrigin) {
+			t.Fatalf("err = %v, want ErrConfigurationOrigin", err)
+		}
+		if cs.peer != nil {
+			t.Fatal("the IDevID was presented to another origin")
+		}
+	})
+	t.Run("oversized response", func(t *testing.T) {
+		cs.response = map[string]any{"config": strings.Repeat("x", provisioning.MaxConfigurationResponse)}
+		_, err := base().FetchDeviceConfig(context.Background(), idevid)
+		if !errors.Is(err, provisioning.ErrInvalidResponse) {
+			t.Fatalf("err = %v, want ErrInvalidResponse", err)
 		}
 	})
 	t.Run("server error", func(t *testing.T) {

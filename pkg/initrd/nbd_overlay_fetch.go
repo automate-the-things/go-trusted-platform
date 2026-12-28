@@ -7,10 +7,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
@@ -19,8 +17,6 @@ import (
 const (
 	// DefaultDeviceConfigTimeout bounds one device configuration fetch.
 	DefaultDeviceConfigTimeout = 30 * time.Second
-
-	maxDeviceConfigResponse = 1 << 20
 )
 
 // HTTPDeviceConfigFetcher is the DeviceConfigFetcher the initrd uses: it
@@ -45,7 +41,7 @@ type HTTPDeviceConfigFetcher struct {
 // FetchDeviceConfig fetches the configuration document with idevid as the
 // mTLS client certificate and returns its config object.
 func (f *HTTPDeviceConfigFetcher) FetchDeviceConfig(ctx context.Context, idevid *x509.Certificate) ([]byte, error) {
-	client, base, err := f.client(idevid)
+	client, err := f.client(idevid)
 	if err != nil {
 		return nil, err
 	}
@@ -57,22 +53,11 @@ func (f *HTTPDeviceConfigFetcher) FetchDeviceConfig(ctx context.Context, idevid 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+provisioning.ConfigurationPath, nil)
+	status, raw, err := provisioning.GetConfiguration(ctx, client, f.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	req.Header.Set("Accept", "application/json")
-	res, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxDeviceConfigResponse))
-	if err != nil {
-		clear(raw)
-		return nil, fmt.Errorf("config: %w", err)
-	}
-	config, err := decodeDeviceConfigResponse(res.StatusCode, raw)
+	config, err := decodeDeviceConfigResponse(status, raw)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -81,26 +66,26 @@ func (f *HTTPDeviceConfigFetcher) FetchDeviceConfig(ctx context.Context, idevid 
 
 // client builds the mTLS client after checking every input, so nothing
 // is sent unless the session can present the IDevID and verify the server.
-func (f *HTTPDeviceConfigFetcher) client(idevid *x509.Certificate) (*http.Client, string, error) {
+func (f *HTTPDeviceConfigFetcher) client(idevid *x509.Certificate) (*http.Client, error) {
 	if idevid == nil {
-		return nil, "", &MessageError{Msg: "no IDevID to present"}
+		return nil, &MessageError{Msg: "no IDevID to present"}
 	}
 	if f.Key == nil {
-		return nil, "", &MessageError{Msg: "no IDevID private key is configured"}
+		return nil, &MessageError{Msg: "no IDevID private key is configured"}
 	}
 	pub, ok := f.Key.Public().(interface{ Equal(crypto.PublicKey) bool })
 	if !ok || !pub.Equal(idevid.PublicKey) {
-		return nil, "", &MessageError{Msg: "the configured key does not match the IDevID"}
+		return nil, &MessageError{Msg: "the configured key does not match the IDevID"}
 	}
 	if f.BaseURL == "" {
-		return nil, "", &MessageError{Msg: "no configuration server is configured"}
+		return nil, &MessageError{Msg: "no configuration server is configured"}
 	}
 	u, err := url.Parse(f.BaseURL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, "", &MessageError{Msg: fmt.Sprintf("configuration server %q is not an https URL", f.BaseURL)}
+		return nil, &MessageError{Msg: fmt.Sprintf("configuration server %q is not an https URL", f.BaseURL)}
 	}
 	if f.RootCAs == nil {
-		return nil, "", &MessageError{Msg: "no trust roots for the configuration server"}
+		return nil, &MessageError{Msg: "no trust roots for the configuration server"}
 	}
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
@@ -112,7 +97,7 @@ func (f *HTTPDeviceConfigFetcher) client(idevid *x509.Certificate) (*http.Client
 		}},
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg, ForceAttemptHTTP2: true}}
-	return client, strings.TrimRight(f.BaseURL, "/"), nil
+	return client, nil
 }
 
 // decodeDeviceConfigResponse decodes one device-configuration response and

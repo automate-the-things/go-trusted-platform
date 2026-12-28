@@ -28,6 +28,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -593,6 +596,7 @@ func TestClient_FetchConfiguration(t *testing.T) {
 		{"refused", http.StatusForbidden, `{"error":"body-not-for-the-log"}`, ErrServerError},
 		{"not JSON", http.StatusOK, `body-not-for-the-log`, ErrInvalidResponse},
 		{"null configuration", http.StatusOK, `{"serialNumber":"CFG-1","config":null}`, ErrInvalidResponse},
+		{"oversized", http.StatusOK, delivered + strings.Repeat(" ", MaxConfigurationResponse), ErrInvalidResponse},
 		{"no configuration", http.StatusOK, `{"serialNumber":"CFG-1"}`, ErrInvalidResponse},
 	}
 	for _, tc := range cases {
@@ -628,6 +632,119 @@ func TestClient_FetchConfiguration(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "CFG-1", got.SerialNumber)
 			assert.JSONEq(t, `{"hostname":"only-for-cfg-1"}`, string(got.Config))
+		})
+	}
+}
+
+// TestGetConfiguration_HTTPSOriginOnly proves that nothing is sent to, or
+// accepted from, a peer that is not the configured https origin.
+func TestGetConfiguration_HTTPSOriginOnly(t *testing.T) {
+	const delivered = `{"serialNumber":"CFG-1","config":{}}`
+	var strayCalls atomic.Int32
+	stray := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		strayCalls.Add(1)
+		_, _ = w.Write([]byte(delivered))
+	})
+	plain := httptest.NewServer(stray)
+	defer plain.Close()
+	// The client trusts this server's certificate: the origin alone refuses it.
+	other := httptest.NewTLSServer(stray)
+	defer other.Close()
+
+	for name, serverURL := range map[string]string{
+		"plaintext URL": plain.URL,
+		"no scheme":     strings.TrimPrefix(plain.URL, "http:"),
+		"no host":       "https://",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := GetConfiguration(context.Background(), other.Client(), serverURL)
+			require.ErrorIs(t, err, ErrConfigurationOrigin)
+		})
+	}
+
+	redirecting := func(target string) *httptest.Server {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/moved" {
+				_, _ = w.Write([]byte(delivered))
+				return
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	for name, target := range map[string]string{
+		"redirect to plaintext":          plain.URL,
+		"redirect to another https port": other.URL,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := redirecting(target)
+			_, _, err := GetConfiguration(context.Background(), server.Client(), server.URL)
+			require.ErrorIs(t, err, ErrConfigurationOrigin)
+		})
+	}
+	assert.Zero(t, strayCalls.Load(), "no request reaches another origin")
+
+	t.Run("redirect within the origin", func(t *testing.T) {
+		server := redirecting("/moved")
+		status, body, err := GetConfiguration(context.Background(), server.Client(), server.URL+"/")
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, delivered, string(body))
+	})
+	t.Run("redirect loop", func(t *testing.T) {
+		server := redirecting(ConfigurationPath)
+		_, _, err := GetConfiguration(context.Background(), server.Client(), server.URL)
+		require.ErrorIs(t, err, ErrConnectionFailed)
+	})
+}
+
+func TestSameHTTPSOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://cp.example", "https://CP.example:443/x", true},
+		{"https://cp.example:8443", "https://cp.example:8443", true},
+		{"https://cp.example", "https://cp.example:8443", false},
+		{"https://cp.example", "https://cp.example.evil", false},
+		{"https://cp.example", "http://cp.example:443", false},
+	} {
+		a, err := url.Parse(tc.a)
+		require.NoError(t, err)
+		b, err := url.Parse(tc.b)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, sameHTTPSOrigin(a, b), "%s and %s", tc.a, tc.b)
+	}
+}
+
+// TestGetConfiguration_Bounded proves the response limit at its edge. The
+// padding is valid JSON, so only the bound can refuse it.
+func TestGetConfiguration_Bounded(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status, size int
+		want         error
+	}{
+		{"at the limit", http.StatusOK, MaxConfigurationResponse, nil},
+		{"above the limit", http.StatusOK, MaxConfigurationResponse + 1, ErrInvalidResponse},
+		{"a refusal is cut", http.StatusForbidden, MaxConfigurationResponse + 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write(append([]byte("{}"), bytes.Repeat([]byte(" "), tc.size-2)...))
+			}))
+			defer server.Close()
+			status, body, err := GetConfiguration(context.Background(), server.Client(), server.URL)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
+				assert.Nil(t, body)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.status, status)
+			assert.Len(t, body, MaxConfigurationResponse)
 		})
 	}
 }
