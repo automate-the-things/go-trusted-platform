@@ -982,10 +982,14 @@ func TestGatewayService_AllocateIP(t *testing.T) {
 		errorContains string
 	}{
 		{
-			name:        "success",
-			poolID:      "pool-1",
-			deviceID:    "device-1",
-			setupMock:   newMockIPAMAllocator,
+			name:     "success",
+			poolID:   "pool-1",
+			deviceID: "device-1",
+			setupMock: func() *mockIPAMAllocator {
+				mock := newMockIPAMAllocator()
+				mock.pools["pool-1"] = &ipam.Pool{ID: "pool-1"}
+				return mock
+			},
 			expectError: false,
 		},
 		{
@@ -1020,6 +1024,7 @@ func TestGatewayService_AllocateIP(t *testing.T) {
 			deviceID: "device-1",
 			setupMock: func() *mockIPAMAllocator {
 				mock := newMockIPAMAllocator()
+				mock.pools["pool-1"] = &ipam.Pool{ID: "pool-1"}
 				mock.allocateErr = errors.New("pool exhausted")
 				return mock
 			},

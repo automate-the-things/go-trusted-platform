@@ -669,6 +669,9 @@ func (s *GatewayService) AllocateIP(ctx context.Context, req *platformv1.Allocat
 		Hostname: req.GetHostname(),
 	}
 
+	if err := checkGatewayPool(ctx, s.ipam, allocReq.PoolID); err != nil {
+		return nil, ipamErrToGRPC(err)
+	}
 	allocation, err := s.ipam.Allocate(ctx, allocReq)
 	if err != nil {
 		return nil, ipamErrToGRPC(err)
