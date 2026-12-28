@@ -2724,6 +2724,7 @@ command platformctl provision
 command platformctl provision fetch-config
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
@@ -2733,6 +2734,7 @@ command platformctl provision fetch-config
 command platformctl provision interactive
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
