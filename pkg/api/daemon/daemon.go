@@ -375,10 +375,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		iamPEP = iamService.PEP()
 	}
 	// certPEP decides for certificate callers: the certificate principal's
-	// scopes and the auth-factor certificate issuance route. The pinned
-	// embedded transport answers every IAM.PEP check "not configured", so it
-	// is the app's policy engine when the app has one, else the SDK PEP,
-	// which fails closed.
+	// scopes, the auth-factor certificate issuance route and the read of the
+	// whole network topology. The pinned embedded transport answers every
+	// IAM.PEP check "not configured", so it is the app's policy engine when
+	// the app has one, else the SDK PEP, which fails closed.
 	var certPEP iamsdk.PEPClient
 	if iamService != nil {
 		var usesEngine bool
@@ -1055,7 +1055,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// overlay's tunnels, and reads the other hosts from their records in the
 	// system tenant's store.
 	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
-	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
+	topologySrc.peers = &iamTokenAuthorizer{pep: certPEP, iam: iamService.Client()}
 	if storage := platformStorage(config); storage != nil {
 		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
 	}
