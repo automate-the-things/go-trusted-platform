@@ -153,6 +153,7 @@ func TestToolPermissionCatalog(t *testing.T) {
 		{"sdn_get_port_state", "sdn:read"},
 		{"sdn_set_port_state", "sdn:write"},
 		{"sdn_list_bridges", "sdn:read"},
+		{"sdn_get_topology", "sdn:read"},
 		{"sdn_create_bridge", "sdn:write"},
 		{"sdn_delete_bridge", "sdn:delete"},
 		{"sdn_add_port", "sdn:write"},

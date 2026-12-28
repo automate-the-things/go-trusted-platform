@@ -78,6 +78,13 @@ func init() {
 		mcpArgBuilders[method] = build
 	}
 
+	// sdn_get_topology takes the gRPC request and answers the gRPC response,
+	// both in protojson form.
+	const topology = platformv1.SDNService_GetNetworkTopology_FullMethodName
+	grpcMethodToMCPToolMap[topology] = "sdn_get_topology"
+	mcpArgBuilders[topology] = protoJSONArgs(topology)
+	mcpReplyDecoders[topology] = protoJSONReply(topology)
+
 	mcpReplyDecoders[platformv1.SDNService_GetPort_FullMethodName] = decodeSDNGetPortResult
 	mcpReplyDecoders[platformv1.SDNService_GetPortStats_FullMethodName] = decodeSDNGetPortStatsResult
 	mcpRequestReplyDecoders[platformv1.SDNService_GetBridge_FullMethodName] = decodeSDNGetBridgeResult

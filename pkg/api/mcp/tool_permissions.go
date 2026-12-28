@@ -318,6 +318,7 @@ func platformToolTable() map[string]string {
 	permissions["sdn_get_port_state"] = "sdn:read"
 	permissions["sdn_set_port_state"] = "sdn:write"
 	permissions["sdn_list_bridges"] = "sdn:read"
+	permissions[sdnTopologyTool] = "sdn:read"
 	permissions["sdn_create_bridge"] = "sdn:write"
 	permissions["sdn_delete_bridge"] = "sdn:delete"
 	permissions["sdn_add_port"] = "sdn:write"
