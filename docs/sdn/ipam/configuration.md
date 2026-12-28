@@ -160,10 +160,13 @@ stored pool that has no `vrf`. No configuration key or API field sets it.
   answer for the platform's scope. Reach an allocation of another VRF by pool
   or by device (`GetAllocationsByPool`, `GetAllocationsByDevice`,
   `ReleaseByDeviceID`), and remove a reservation there with `UnreserveInPool`.
+- The gateway APIs (gRPC, REST, MCP and QUIC) release by address, so they
+  allocate from pools of the platform's scope only; for a pool of another VRF
+  they answer that the pool does not exist.
 - `UpdatePool` may move a pool to another VRF where nothing overlaps it, and
   only while none of its addresses is allocated or reserved
-  (`ipam.ErrPoolHasAllocations` otherwise). The move drops the records of its
-  released addresses.
+  (`ipam.ErrPoolHasAllocations` otherwise). The stored move drops the
+  records of its released addresses; a refused or failed one keeps them.
 
 Pool names and IDs stay unique across all VRFs.
 

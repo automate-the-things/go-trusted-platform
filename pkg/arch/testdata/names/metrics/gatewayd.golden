@@ -1,0 +1,26 @@
+# Public names: metrics. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+gatewayd_bfd_failure_transitions_total counter {gateway,peer}
+gatewayd_bfd_session_up gauge {gateway,peer}
+gatewayd_bgp_peer_established gauge {asn,gateway,peer}
+gatewayd_bgp_peer_prefixes gauge {direction,gateway,peer}
+gatewayd_bgp_peer_uptime_seconds gauge {gateway,peer}
+gatewayd_firewall_flows gauge {gateway}
+gatewayd_hostfw_installed gauge {fingerprint,gateway}
+gatewayd_hostfw_rules gauge {gateway}
+gatewayd_nat_dnat_rules gauge {gateway}
+gatewayd_nat_pool_addresses gauge {gateway,uplink}
+gatewayd_pipeline_installed gauge {bridge,gateway,terminal}
+gatewayd_service_active gauge {gateway,service}
+gatewayd_service_healthy gauge {gateway,service}
+gatewayd_tunnel_bytes_total counter {direction,gateway,tunnel}
+gatewayd_tunnel_last_rekey_timestamp_seconds gauge {gateway,tunnel}
+gatewayd_tunnel_packets_total counter {direction,gateway,tunnel}
+gatewayd_tunnel_up gauge {gateway,transport,tunnel,uplink}
+gatewayd_uplink_bound_tunnels gauge {gateway,uplink}
+gatewayd_uplink_policy_rules gauge {gateway,table,uplink}
+gatewayd_vpn_admissions_total counter {gateway,outcome}
+gatewayd_vpn_leases_active gauge {data_plane,gateway}
+gatewayd_vpn_posture_violations_total counter {gateway,rule}
+gatewayd_vpn_reattest_duration_seconds histogram {gateway}
+gatewayd_vpn_revocations_total counter {gateway,reason}
