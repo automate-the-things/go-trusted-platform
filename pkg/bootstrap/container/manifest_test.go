@@ -14,10 +14,16 @@
 package container
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestBuildManifest(t *testing.T) {
@@ -61,6 +67,65 @@ func TestBuildManifest_BootModel(t *testing.T) {
 		if manifest.Nodes[i].BootModel != want {
 			t.Errorf("entry %d (%s) boot model = %q, want %q", i, manifest.Nodes[i].MAC, manifest.Nodes[i].BootModel, want)
 		}
+	}
+}
+
+// TestBuildManifest_NBDPeerIsPublicOnly: every MAC of a diskless-nbd node
+// carries its public key and overlay address through the manifest file, a
+// disk node carries no peer, and the file has no other key.
+func TestBuildManifest_NBDPeerIsPublicOnly(t *testing.T) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate the node's key: %v", err)
+	}
+	peer := NBDPeer{
+		PublicKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()),
+		Address:   "198.51.100.7",
+	}
+	path := filepath.Join(t.TempDir(), "manifest.yaml")
+	err = BuildManifest([]DiscoveredNodeInfo{
+		{MACs: []string{"aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"}, Role: "worker", Hostname: "nbd-01", BootModel: "diskless-nbd", NBDPeer: &peer},
+		{MACs: []string{"aa:bb:cc:dd:ee:03"}, Role: "worker", Hostname: "disk-01"},
+	}).SaveToFile(path)
+	if err != nil {
+		t.Fatalf("save the manifest: %v", err)
+	}
+
+	loaded, err := LoadManifest(path)
+	if err != nil {
+		t.Fatalf("load the manifest: %v", err)
+	}
+	if len(loaded.Nodes) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(loaded.Nodes))
+	}
+	for _, entry := range loaded.Nodes[:2] {
+		if entry.NBDPeer == nil || *entry.NBDPeer != peer {
+			t.Errorf("entry %s has peer %v, want %v", entry.MAC, entry.NBDPeer, peer)
+		}
+	}
+	if loaded.Nodes[2].NBDPeer != nil {
+		t.Errorf("the disk node has peer %v", loaded.Nodes[2].NBDPeer)
+	}
+
+	var raw struct {
+		Nodes []struct {
+			Peer map[string]string `yaml:"nbd_peer"`
+		} `yaml:"nodes"`
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the manifest: %v", err)
+	}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("parse the manifest: %v", err)
+	}
+	for field := range raw.Nodes[0].Peer {
+		if field != "public_key" && field != "address" {
+			t.Errorf("the manifest's peer has the field %q", field)
+		}
+	}
+	if strings.Contains(string(data), base64.StdEncoding.EncodeToString(key.Bytes())) {
+		t.Error("the manifest holds the node's private key")
 	}
 }
 
