@@ -1,0 +1,425 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package compute
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
+)
+
+// fakeNetHost is the monitor and the host ports of a machine, in memory. log
+// has every step in order.
+type fakeNetHost struct {
+	log       []string
+	used      []string
+	added     []qemu.NetworkInterface
+	addErr    error
+	removeErr error
+	openErr   error
+	ports     []*fakePort
+}
+
+type fakePort struct {
+	host     *fakeNetHost
+	tap      string
+	closed   bool
+	released bool
+}
+
+func (p *fakePort) TAP() string { return p.tap }
+
+func (p *fakePort) Close(context.Context) error {
+	p.closed = true
+	p.host.log = append(p.host.log, "close "+p.tap)
+	return nil
+}
+
+func (p *fakePort) Release(context.Context) error {
+	p.closed, p.released = true, true
+	p.host.log = append(p.host.log, "release "+p.tap)
+	return nil
+}
+
+func (h *fakeNetHost) RootPortsInUse(context.Context) ([]string, error) { return h.used, nil }
+
+func (h *fakeNetHost) AddInterface(_ context.Context, nic qemu.NetworkInterface) error {
+	h.log = append(h.log, "add "+nic.TapDevice)
+	if h.addErr != nil {
+		return h.addErr
+	}
+	h.added = append(h.added, nic)
+	return nil
+}
+
+func (h *fakeNetHost) RemoveInterface(ctx context.Context, _ string) error {
+	h.log = append(h.log, "remove")
+	if _, bounded := ctx.Deadline(); !bounded {
+		return errors.New("the wait for the guest has no end")
+	}
+	return h.removeErr
+}
+
+func (h *fakeNetHost) SetLink(_ context.Context, id string, up bool) error {
+	h.log = append(h.log, fmt.Sprintf("link %s %t", id, up))
+	return nil
+}
+
+func (h *fakeNetHost) install(orch *QEMUOrchestrator) {
+	orch.netMonitorFor = func(context.Context, *qemuInstance) (netMonitorOps, error) { return h, nil }
+	orch.openPort = func(context.Context, string, InstanceInterface) (interfacePort, error) {
+		if h.openErr != nil {
+			return nil, h.openErr
+		}
+		p := &fakePort{host: h, tap: fmt.Sprintf("tap%d", len(h.ports))}
+		h.ports = append(h.ports, p)
+		h.log = append(h.log, "open "+p.tap)
+		return p, nil
+	}
+}
+
+func newNetMachine(t *testing.T, running bool) (*QEMUOrchestrator, *fakeNetHost) {
+	t.Helper()
+	orch := newOpsOrchestrator(t)
+	host := &fakeNetHost{}
+	host.install(orch)
+	insertVMInstance(t, orch, "vm1", running, &InstanceConfig{NetworkMode: "bridge", MACAddress: "52:54:00:00:00:01"})
+	return orch, host
+}
+
+func listInterfaces(t *testing.T, orch *QEMUOrchestrator, id string) []InstanceInterface {
+	t.Helper()
+	list, err := orch.ListInterfaces(context.Background(), id)
+	require.NoError(t, err)
+	return list
+}
+
+func TestAttachInterface_RunningMachine(t *testing.T) {
+	orch, host := newNetMachine(t, true)
+	host.used = []string{"rp1"}
+
+	nic, err := orch.AttachInterface(context.Background(), "vm1", InterfaceRequest{Network: "blue"})
+	require.NoError(t, err)
+	assert.Equal(t, "blue", nic.Network)
+	assert.Equal(t, InterfaceAttached, nic.State)
+	assert.Equal(t, "rp2", nic.RootPort, "a disk holds the first root port")
+	assert.NotEmpty(t, nic.MACAddress)
+
+	require.Len(t, host.added, 1)
+	assert.Equal(t, qemu.NetworkInterface{ID: nic.ID, TapDevice: "tap0", MACAddress: nic.MACAddress, RootPort: "rp2"}, host.added[0])
+
+	list := listInterfaces(t, orch, "vm1")
+	require.Len(t, list, 2)
+	assert.True(t, list[0].Management)
+	assert.Equal(t, "52:54:00:00:00:01", list[0].MACAddress)
+	assert.Equal(t, *nic, list[1])
+
+	require.NoError(t, orch.DetachInterface(context.Background(), "vm1", nic.ID))
+	assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+	assert.Equal(t, []string{"open tap0", "add tap0", "close tap0", "remove", "release tap0"}, host.log)
+}
+
+func TestAttachInterface_Refusals(t *testing.T) {
+	orch, host := newNetMachine(t, false)
+	ctx := context.Background()
+
+	_, err := orch.AttachInterface(ctx, "", InterfaceRequest{})
+	require.ErrorIs(t, err, ErrInvalidInstanceID)
+	_, err = orch.AttachInterface(ctx, "ghost", InterfaceRequest{})
+	require.ErrorIs(t, err, ErrInstanceNotFound)
+	for _, mac := range []string{"nonsense", "01:00:5e:00:00:01", "02:00:5e:10:00:00:00:01", "52:54:00:00:00:01"} {
+		_, err = orch.AttachInterface(ctx, "vm1", InterfaceRequest{MACAddress: mac})
+		require.ErrorIs(t, err, ErrInvalidInterface, mac)
+	}
+	for range qemu.RootPortCount {
+		_, err = orch.AttachInterface(ctx, "vm1", InterfaceRequest{})
+		require.NoError(t, err)
+	}
+	_, err = orch.AttachInterface(ctx, "vm1", InterfaceRequest{})
+	require.ErrorIs(t, err, ErrInvalidState)
+	var full qemu.ErrNoRootPort
+	require.ErrorAs(t, err, &full)
+	assert.Empty(t, host.log, "a stopped machine has no port")
+}
+
+func TestAttachInterface_FailureLeavesNoPort(t *testing.T) {
+	orch, host := newNetMachine(t, true)
+	host.addErr = errors.New("device_add refused")
+
+	_, err := orch.AttachInterface(context.Background(), "vm1", InterfaceRequest{Network: "blue"})
+	require.ErrorIs(t, err, ErrNetworkAttachmentFailed)
+	require.ErrorIs(t, err, host.addErr)
+	require.Len(t, host.ports, 1)
+	assert.True(t, host.ports[0].released)
+	assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+
+	host.openErr = errors.New("no bridge")
+	_, err = orch.AttachInterface(context.Background(), "vm1", InterfaceRequest{Network: "blue"})
+	require.ErrorIs(t, err, ErrNetworkAttachmentFailed)
+	assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+}
+
+func TestDetachInterface_ManagementRefused(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		orch, host := newNetMachine(t, running)
+		id := listInterfaces(t, orch, "vm1")[0].ID
+		require.ErrorIs(t, orch.DetachInterface(context.Background(), "vm1", id), ErrManagementInterface)
+		require.ErrorIs(t, orch.DetachInterface(context.Background(), "vm1", "ghost"), ErrInterfaceNotFound)
+		assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+		assert.Empty(t, host.log)
+	}
+}
+
+func TestDetachInterface_HeldByGuestKeepsThePortClosed(t *testing.T) {
+	orch, host := newNetMachine(t, true)
+	ctx := context.Background()
+	nic, err := orch.AttachInterface(ctx, "vm1", InterfaceRequest{Network: "blue"})
+	require.NoError(t, err)
+
+	host.removeErr = qemu.ErrInterfaceHeldByGuest
+	require.ErrorIs(t, orch.DetachInterface(ctx, "vm1", nic.ID), ErrInterfaceHeldByGuest)
+	assert.True(t, host.ports[0].closed)
+	assert.False(t, host.ports[0].released, "the device still has its TAP")
+	list := listInterfaces(t, orch, "vm1")
+	require.Len(t, list, 2)
+	assert.Equal(t, InterfaceDetaching, list[1].State)
+
+	host.removeErr = nil
+	require.NoError(t, orch.DetachInterface(ctx, "vm1", nic.ID))
+	assert.True(t, host.ports[0].released)
+	assert.Len(t, listInterfaces(t, orch, "vm1"), 1)
+}
+
+func TestInterfaces_MachineExitClosesThePorts(t *testing.T) {
+	orch, host := newNetMachine(t, true)
+	ctx := context.Background()
+	kept, err := orch.AttachInterface(ctx, "vm1", InterfaceRequest{Network: "blue"})
+	require.NoError(t, err)
+	held, err := orch.AttachInterface(ctx, "vm1", InterfaceRequest{Network: "red"})
+	require.NoError(t, err)
+	host.removeErr = qemu.ErrInterfaceHeldByGuest
+	require.ErrorIs(t, orch.DetachInterface(ctx, "vm1", held.ID), ErrInterfaceHeldByGuest)
+
+	orch.recordExit("vm1", orch.instances["vm1"])
+	for _, p := range host.ports {
+		assert.True(t, p.released, p.tap)
+	}
+	list := listInterfaces(t, orch, "vm1")
+	require.Len(t, list, 2, "the guest that held the second one is gone")
+	assert.Equal(t, kept.ID, list[1].ID)
+}
+
+func TestCreateWithSpec_TwoInterfaces(t *testing.T) {
+	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	ctx := context.Background()
+	profile := &entities.DeviceProfile{ID: 1, Name: "gateway"}
+
+	inst, err := orch.CreateWithSpec(ctx, profile, VMSpec{Interfaces: []InterfaceRequest{
+		{Network: "mgmt", MACAddress: "52:54:00:00:00:01"},
+		{Network: "blue", MACAddress: "52:54:00:00:00:02", IPAddresses: []string{"192.0.2.7"}},
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, "52:54:00:00:00:01", inst.Config.MACAddress)
+	assert.Equal(t, "52:54:00:00:00:01", orch.instances[inst.ID].vm.GetConfig().MACAddress)
+	list := listInterfaces(t, orch, inst.ID)
+	require.Len(t, list, 2)
+	assert.True(t, list[0].Management)
+	assert.Equal(t, "mgmt", list[0].Network)
+	assert.False(t, list[1].Management)
+	assert.Equal(t, "rp1", list[1].RootPort)
+	assert.Equal(t, []string{"192.0.2.7"}, list[1].IPAddresses)
+
+	inst.Config.Interfaces[1].IPAddresses[0] = "changed"
+	assert.Equal(t, []string{"192.0.2.7"}, listInterfaces(t, orch, inst.ID)[1].IPAddresses, "the caller has a copy")
+
+	for name, spec := range map[string]VMSpec{
+		"address given twice": {MACAddress: "52:54:00:00:00:01", Interfaces: []InterfaceRequest{{}}},
+		"same address":        {Interfaces: []InterfaceRequest{{MACAddress: "52:54:00:00:00:02"}, {MACAddress: "52:54:00:00:00:02"}}},
+		"malformed address":   {Interfaces: []InterfaceRequest{{MACAddress: "x"}}},
+		"too many":            {Interfaces: make([]InterfaceRequest, qemu.RootPortCount+2)},
+	} {
+		_, err := orch.CreateWithSpec(ctx, profile, spec)
+		require.ErrorIs(t, err, ErrInvalidVMSpec, name)
+		assert.False(t, spec.IsDefault(), name)
+	}
+}
+
+func TestInstanceConfig_InterfacesRoundTrip(t *testing.T) {
+	want := InstanceConfig{NetworkMode: "bridge", Interfaces: []InstanceInterface{
+		{ID: ManagementInterfaceID, State: InterfaceAttached, Management: true},
+		{ID: "a", Network: "blue", MACAddress: "52:54:00:00:00:02", IPAddresses: []string{"192.0.2.7"}, RootPort: "rp3", State: InterfaceAttached},
+	}}
+	raw, err := json.Marshal(want)
+	require.NoError(t, err)
+	var got InstanceConfig
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, want, got)
+
+	var stored InstanceConfig
+	require.NoError(t, json.Unmarshal([]byte(`{"network_mode":"bridge","mac_address":"52:54:00:00:00:01"}`), &stored))
+	assert.Equal(t, []InstanceInterface{{
+		ID: ManagementInterfaceID, MACAddress: "52:54:00:00:00:01", State: InterfaceAttached, Management: true,
+	}}, stored.NetworkInterfaces())
+	assert.Empty(t, (&InstanceConfig{NetworkMode: "none"}).NetworkInterfaces())
+}
+
+// fakeQEMUEnv makes the test binary act as QEMU (see TestFakeQEMUProcess).
+const fakeQEMUEnv = "GTP_TEST_FAKE_QEMU_ARGS"
+
+// TestFakeQEMUProcess is not a test: started by newStartableMachine's script
+// it is a QEMU that records its command line, answers its monitor and ends
+// when it is told to.
+func TestFakeQEMUProcess(t *testing.T) {
+	argsFile := os.Getenv(fakeQEMUEnv)
+	if argsFile == "" {
+		t.Skip("runs only as the fake QEMU of another test")
+	}
+	line := strings.Join(os.Args, " ")
+	if err := os.WriteFile(argsFile, []byte(line), 0o600); err != nil {
+		os.Exit(3)
+	}
+	_, rest, _ := strings.Cut(line, "-qmp unix:")
+	socket, _, _ := strings.Cut(rest, ",")
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		os.Exit(4)
+	}
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			os.Exit(5)
+		}
+		go func() {
+			fmt.Fprintln(conn, `{"QMP":{"version":{"qemu":{"micro":0,"minor":2,"major":8},"package":""},"capabilities":[]}}`)
+			// The client ends no command with a newline, so read values, not lines.
+			for in := json.NewDecoder(conn); ; {
+				var cmd struct {
+					Execute string `json:"execute"`
+				}
+				if in.Decode(&cmd) != nil {
+					return
+				}
+				fmt.Fprintln(conn, `{"return":{}}`)
+				if cmd.Execute == "system_powerdown" || cmd.Execute == "quit" {
+					os.Exit(0)
+				}
+			}
+		}()
+	}
+}
+
+// newStartableMachine creates a machine whose QEMU is this test binary. The
+// result reads the command line of the last start.
+func newStartableMachine(t *testing.T, spec VMSpec) (*QEMUOrchestrator, *fakeNetHost, string, func() string) {
+	t.Helper()
+	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
+	host := &fakeNetHost{}
+	host.install(orch)
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "args")
+	orch.config.QEMUBinary = writeTestFile(t, dir, "qemu-system-x86_64",
+		"#!/bin/sh\n"+fakeQEMUEnv+"='"+argsFile+"' exec '"+os.Args[0]+"' -test.run='^TestFakeQEMUProcess$' -- \"$@\"\n", 0o755)
+	inst, err := orch.CreateWithSpec(context.Background(), &entities.DeviceProfile{ID: 1, Name: "gateway"}, spec)
+	require.NoError(t, err)
+	nvram := (&qemu.Config{WorkDir: inst.Config.WorkDir, NVRAMFormat: qemu.DiskFormatQCOW2}).GetNVRAMPath()
+	require.NoError(t, os.MkdirAll(filepath.Dir(nvram), 0o755))
+	require.NoError(t, os.WriteFile(nvram, []byte("vars"), 0o600))
+	return orch, host, inst.ID, func() string {
+		raw, err := os.ReadFile(argsFile)
+		require.NoError(t, err)
+		return string(raw)
+	}
+}
+
+// startMachine starts the machine and returns once its exit is waited for. A
+// stop before that holds the lock the wait needs until its own timeout ends.
+func startMachine(t *testing.T, orch *QEMUOrchestrator, id string) {
+	t.Helper()
+	require.NoError(t, orch.Start(context.Background(), id))
+	require.Eventually(t, func() bool {
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		for _, stack := range strings.Split(string(stacks), "\n\n") {
+			if strings.Contains(stack, "exec.(*Cmd).Wait(") && strings.Contains(stack, "qemu.(*VM).Wait(") {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, time.Millisecond)
+}
+
+func TestAttachInterface_StoppedMachineStartsWithIt(t *testing.T) {
+	orch, host, id, args := newStartableMachine(t, VMSpec{})
+	ctx := context.Background()
+	nic, err := orch.AttachInterface(ctx, id, InterfaceRequest{Network: "blue"})
+	require.NoError(t, err)
+	gone, err := orch.AttachInterface(ctx, id, InterfaceRequest{Network: "red"})
+	require.NoError(t, err)
+	require.NoError(t, orch.DetachInterface(ctx, id, gone.ID))
+	assert.Empty(t, host.log, "a stopped machine has no port")
+
+	startMachine(t, orch, id)
+	assert.Contains(t, args(), "ifname=tap0,")
+	assert.Contains(t, args(), "mac="+nic.MACAddress)
+	assert.NotContains(t, args(), gone.MACAddress)
+	assert.Equal(t, []string{"open tap0", "close tap0", "link " + nic.ID + " false"}, host.log,
+		"starting QEMU brings its TAP devices up, so the port is closed again")
+	require.NoError(t, orch.Stop(ctx, id))
+	assert.True(t, host.ports[0].released)
+}
+
+func TestStart_AfterStopHasEveryInterface(t *testing.T) {
+	orch, host, id, args := newStartableMachine(t, VMSpec{Interfaces: []InterfaceRequest{{}, {Network: "blue"}}})
+	ctx := context.Background()
+	startMachine(t, orch, id)
+	_, err := orch.AttachInterface(ctx, id, InterfaceRequest{Network: "red"})
+	require.NoError(t, err)
+	before := listInterfaces(t, orch, id)
+	require.Len(t, before, 3)
+
+	require.NoError(t, orch.Stop(ctx, id))
+	assert.Equal(t, before, listInterfaces(t, orch, id))
+	startMachine(t, orch, id)
+	assert.Equal(t, before, listInterfaces(t, orch, id))
+	for _, nic := range before[1:] {
+		assert.Contains(t, args(), "bus="+nic.RootPort+",mac="+nic.MACAddress)
+	}
+	require.NoError(t, orch.Stop(ctx, id))
+	for _, p := range host.ports {
+		assert.True(t, p.released, p.tap)
+	}
+}
+
+func TestStart_PortRefusedLeavesTheMachineStopped(t *testing.T) {
+	orch, host, id, _ := newStartableMachine(t, VMSpec{Interfaces: []InterfaceRequest{{}, {}}})
+	host.openErr = errors.New("no bridge")
+	require.ErrorIs(t, orch.Start(context.Background(), id), ErrNetworkAttachmentFailed)
+	host.openErr = nil
+	startMachine(t, orch, id) // the start can be repeated
+	require.NoError(t, orch.Stop(context.Background(), id))
+}
