@@ -14,6 +14,7 @@ print pkg/cli/commands/bmc.mediaStatusResponse
 print pkg/cli/commands/bmc.powerActionResponse
 print pkg/cli/commands/bmc.powerStatusResponse
 print pkg/cli/commands/bmc.provisionResponse
+print pkg/cli/commands/bmc.provisionStatusResponse
 print pkg/cli/commands/bmc.sensorsResponse
 print pkg/cli/commands/bmc.standaloneBootDeviceResponse
 print pkg/cli/commands/bmc.systemInfoResponse
@@ -32,6 +33,7 @@ result pkg/cli/commands/bmc.mediaStatusResponse: pkg/cli/commands/bmc.mediaStatu
 result pkg/cli/commands/bmc.powerActionResponse: pkg/cli/commands/bmc.powerActionResponse
 result pkg/cli/commands/bmc.powerStatusResponse: pkg/cli/commands/bmc.powerStatusResponse
 result pkg/cli/commands/bmc.provisionResponse: pkg/cli/commands/bmc.provisionResponse
+result pkg/cli/commands/bmc.provisionStatusResponse: pkg/cli/commands/bmc.provisionStatusResponse
 result pkg/cli/commands/bmc.sensorsResponse: pkg/cli/commands/bmc.sensorsResponse
 result pkg/cli/commands/bmc.standaloneBootDeviceResponse: pkg/cli/commands/bmc.standaloneBootDeviceResponse
 result pkg/cli/commands/bmc.systemInfoResponse: pkg/cli/commands/bmc.systemInfoResponse
@@ -90,6 +92,14 @@ type pkg/cli/commands/bmc.provisionResponse
   profile_id string
   status string
   message string omitempty
+
+type pkg/cli/commands/bmc.provisionStatusResponse
+  profile_id string
+  provision_id string
+  status string
+  message string omitempty
+  started_at string(time)
+  updated_at string(time)
 
 type pkg/cli/commands/bmc.sensorReading
   name string
