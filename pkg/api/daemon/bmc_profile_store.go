@@ -39,6 +39,15 @@ func (e ErrBMCProfileNilConfig) Error() string {
 	return fmt.Sprintf("device profile %d has no BMC configuration", e.ProfileID)
 }
 
+// errStoredAccountIncomplete indicates that the credential store answered
+// with a record that lacks a user name or a password.
+type errStoredAccountIncomplete struct{}
+
+// Error returns the error message.
+func (errStoredAccountIncomplete) Error() string {
+	return "stored BMC account record is incomplete"
+}
+
 // deviceProfileStore adapts a device.DeviceProfileService and an optional
 // app.App into the bmc.ProfileStore interface. It translates DeviceProfile.BMC
 // (entities.BMCConfig) into the *bmc.Config that the bmc.Service requires,
@@ -94,10 +103,11 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 // a BMC operation or an enrollment uses. It maps the profile with
 // profileBMCToConfig and, when credStore is non-nil, replaces the account
 // with the one stored under bmc.CredentialName of the profile's BMC address
-// and port: the name enrollment stores it under. With no record (bmc.ErrCredentialsNotFound) the profile's
-// own account stays. Any other store failure is bmc.ErrProfileLookup and
-// never falls back to the profile's password, which can be an old one. The
-// error carries the store's error, never a password.
+// and port: the name enrollment stores it under. With no record
+// (bmc.ErrCredentialsNotFound) the profile's own account stays. Any other
+// store failure, and a record without a user name or a password, is
+// bmc.ErrProfileLookup and never falls back to the profile's password, which
+// can be an old one. The error never carries a password.
 func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	cfg := profileBMCToConfig(profile, tlsProvider)
 	if credStore == nil || cfg.Address == "" {
@@ -111,20 +121,19 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		}
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
 	}
-	if creds == nil {
-		return cfg, nil
+	if creds == nil || creds.Password == nil {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
 	}
 	defer creds.Destroy()
 	cfg.Username = creds.Username
-	if creds.Password == nil {
-		cfg.Password = ""
-		return cfg, nil
-	}
 	if err := creds.Password.Open(func(pw []byte) error {
 		cfg.Password = string(pw)
 		return nil
 	}); err != nil {
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+	}
+	if cfg.Username == "" || cfg.Password == "" {
+		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
 	}
 	return cfg, nil
 }
