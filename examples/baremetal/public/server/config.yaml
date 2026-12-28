@@ -29,7 +29,6 @@ acme:
     - http-8081
     - enroll-8080
     - enroll-8081
-    terms-of-service: /tos.html
 argon2:
   memory: 65536
   iterations: 3
