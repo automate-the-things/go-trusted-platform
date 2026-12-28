@@ -29,8 +29,7 @@
     }
   },
   "files": [
-    "dist",
-    "README.md"
+    "dist"
   ],
   "scripts": {
     "build": "npm run build:esm && npm run build:cjs && npm run build:types",
@@ -57,10 +56,10 @@
     "typescript"
   ],
   "author": "",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only OR LicenseRef-Commercial",
   "repository": {
     "type": "git",
-    "url": "https://github.com/go-trusted-platform/go-trusted-platform"
+    "url": "https://github.com/jeremyhahn/go-trusted-platform"
   },
   "engines": {
     "node": ">=18.0.0"
