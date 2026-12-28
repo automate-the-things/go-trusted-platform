@@ -227,8 +227,9 @@ func GenerateDisklessRoot(ctx context.Context, opts DisklessRootOptions) (*Diskl
 // root is never a disk and holds no secret to seal. Secure Boot is off: the
 // install signs nothing the root carries (the UKI is on the ESP, which is not
 // packed), and with it on the installer would generate a DB key onto the root
-// it is about to publish. A diskless node's UKI is signed when the node is
-// installed, never from this image.
+// it is about to publish. A diskless node's UKI is signed on the
+// host: DisklessUKIFile when the set is built, or the node's own when it is
+// installed.
 func disklessInstallConfig(base *installer.Config) *installer.Config {
 	cfg := *base
 	disk := installer.DiskConfig{}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/iso/isotest"
 )
 
@@ -158,8 +159,14 @@ func (r *Runner) start(name string) error {
 		if err := os.MkdirAll(parts, 0o755); err != nil {
 			return err
 		}
-		for _, part := range []string{"vmlinuz", "initramfs", "stub.efi", "os-release"} {
-			if err := os.WriteFile(filepath.Join(parts, part), []byte(part), 0o644); err != nil {
+		// The kernel and the stub are arm64 images: the build signs them.
+		for part, content := range map[string][]byte{
+			"vmlinuz":    authenticodetest.MinimalPE(authenticodetest.MachineARM64),
+			"initramfs":  []byte("initramfs"),
+			"stub.efi":   authenticodetest.StubPE(authenticodetest.MachineARM64),
+			"os-release": []byte("os-release"),
+		} {
+			if err := os.WriteFile(filepath.Join(parts, part), content, 0o644); err != nil {
 				return err
 			}
 		}

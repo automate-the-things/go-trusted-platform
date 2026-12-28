@@ -18,6 +18,7 @@ import (
 	"debug/pe"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/artifacts"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/iso"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -157,6 +159,10 @@ type Config struct {
 	// verity salt, so the same release builds the same root hash.
 	SourceDateEpoch int64
 	Version         string
+	// BootServerURL is the boot server's address as nodes reach it
+	// (http://<host>:<port>). A diskless set needs it: its signed image
+	// states where the root is.
+	BootServerURL string
 	// HTTPBoot, when set, also builds the signed boot.img and boot.sig the
 	// Raspberry Pi bootloader EEPROM fetches over HTTP, from the Pi set's
 	// boot partition; nil builds none.
@@ -285,6 +291,9 @@ func (cfg *Config) resolve() (*Config, error) {
 		if c.Version == "" {
 			return nil, &BuildError{Step: "configuration", Err: &MissingFileError{File: "a version for the diskless root"}}
 		}
+		if err := c.resolveDisklessImage(); err != nil {
+			return nil, &BuildError{Step: "configuration", Err: err}
+		}
 	}
 	for _, set := range c.Sets {
 		if c.binariesDir(set) == "" {
@@ -303,6 +312,84 @@ func (cfg *Config) resolve() (*Config, error) {
 		}
 	}
 	return &c, nil
+}
+
+// resolveDisklessImage checks what a diskless set's signed image needs before
+// anything is built: the boot server's address and a DB key in the KMS.
+func (cfg *Config) resolveDisklessImage() error {
+	address, err := bootServerAddress(cfg.BootServerURL)
+	if err != nil {
+		return err
+	}
+	cfg.BootServerURL = address
+	return refuseKeyFile(cfg.Build.ISO.PlatformConfigFile)
+}
+
+// bootServerAddress is raw as scheme and host alone. Anything more would be
+// signed into the image and then not be where the container serves the set.
+func bootServerAddress(raw string) (string, error) {
+	if raw == "" {
+		return "", &BootServerURLError{}
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return "", &BootServerURLError{URL: raw, Reason: "is not a URL"}
+	case u.Scheme != "http" && u.Scheme != "https":
+		return "", &BootServerURLError{URL: raw, Reason: "is not an http or https URL"}
+	case u.Hostname() == "":
+		return "", &BootServerURLError{URL: raw, Reason: "names no host"}
+	case u.User != nil:
+		return "", &BootServerURLError{URL: u.Redacted(), Reason: "carries a user, and the image is served to every node"}
+	case strings.TrimRight(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "":
+		return "", &BootServerURLError{URL: raw, Reason: "holds more than a host and a port"}
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// refuseKeyFile refuses a platform config whose Secure Boot DB key is not a
+// kms:// reference: the key would be a file on the machine that builds.
+func refuseKeyFile(platformConfig string) error {
+	if platformConfig == "" {
+		return &DisklessKeyFileError{}
+	}
+	data, err := os.ReadFile(platformConfig)
+	if err != nil {
+		return err
+	}
+	var config struct {
+		SecureBoot installer.SecureBootConfig `yaml:"secure-boot"`
+	}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return err
+	}
+	ref := strings.TrimSpace(config.SecureBoot.DB.KeyURI)
+	if !strings.HasPrefix(strings.ToLower(ref), "kms://") {
+		return &DisklessKeyFileError{Ref: ref}
+	}
+	return nil
+}
+
+// disklessImage makes the set's signed boot image, which names the root where
+// the container serves the set, and returns its file name.
+func (c *Config) disklessImage(set Set, media *setMedia, root *diskimage.DisklessRoot, setDir string) (string, error) {
+	baseURL := c.BootServerURL + "/data/" + container.NetbootMediaSetsDir + "/" + set.Name
+	if err := media.image.BuildDisklessUKI(root, baseURL, consoleArgs(set.KernelArgs), filepath.Join(setDir, diskimage.DisklessUKIFile)); err != nil {
+		return "", err
+	}
+	return diskimage.DisklessUKIFile, nil
+}
+
+// consoleArgs are the console= arguments of kernelArgs. The others are for the
+// installer's initramfs, which a diskless node does not boot.
+func consoleArgs(kernelArgs string) string {
+	var consoles []string
+	for _, arg := range strings.Fields(kernelArgs) {
+		if strings.HasPrefix(arg, "console=") {
+			consoles = append(consoles, arg)
+		}
+	}
+	return strings.Join(consoles, " ")
 }
 
 // disklessDefaultSets is DefaultSets without the sets that have no diskless
@@ -420,9 +507,14 @@ func (c *Config) buildSet(ctx context.Context, set Set, work string) (*stagedSet
 	// The diskless root is built before the payload list, so the signed
 	// manifest under cdrom/ reaches the installer with the rest of the media.
 	diskless := c.Diskless
+	var disklessUKI string
 	if diskless {
-		if _, err := media.image.BuildDisklessRoot(ctx, setDir, filepath.Join(cdrom, disklessroot.Dir), c.SourceDateEpoch, c.Version); err != nil {
+		root, err := media.image.BuildDisklessRoot(ctx, setDir, filepath.Join(cdrom, disklessroot.Dir), c.SourceDateEpoch, c.Version)
+		if err != nil {
 			return nil, fail("building the diskless root", err)
+		}
+		if disklessUKI, err = c.disklessImage(set, media, root, setDir); err != nil {
+			return nil, fail("making the diskless boot image", err)
 		}
 	}
 	if err := writePayloadList(setDir); err != nil {
@@ -437,6 +529,7 @@ func (c *Config) buildSet(ctx context.Context, set Set, work string) (*stagedSet
 		KernelArgs:   set.KernelArgs,
 		Default:      set.Default,
 		Diskless:     diskless,
+		UKI:          disklessUKI,
 	}
 	if err := writeDescriptor(setDir, descriptor); err != nil {
 		return nil, fail("writing the descriptor", err)

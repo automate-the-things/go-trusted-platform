@@ -199,4 +199,10 @@ func TestDisklessUKI_NoSignerRefused(t *testing.T) {
 	if _, err := os.Stat(opts.Output); !os.IsNotExist(err) {
 		t.Errorf("an unsigned image was written: %v", err)
 	}
+
+	// Media staged without Secure Boot has no signer to give.
+	unsigned = nil
+	if err := (&StagedMedia{}).BuildDisklessUKI(&DisklessRoot{Boot: opts.Boot, Manifest: opts.Manifest}, testSetURL, testConsole, opts.Output); !errors.As(err, &unsigned) {
+		t.Fatalf("err = %v, want a DisklessUKISignerError", err)
+	}
 }
