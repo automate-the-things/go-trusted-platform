@@ -407,6 +407,11 @@ func TestGetNetworkTopology_StoreNotRead(t *testing.T) {
 	refused("the members")
 	c.nodes.nodes, c.nodes.nodesErr = nil, nil
 	refused("no list of members")
+	c.nodes.nodes = &ClusterNodesInfo{}
+	refused("an empty list of members")
+	c.nodes.nodes = &ClusterNodesInfo{Nodes: []ClusterNodeInfo{{ID: 8}}}
+	refused("a list without this host")
+	c.nodes.nodes.Nodes = append(c.nodes.nodes.Nodes, ClusterNodeInfo{ID: 7})
 	src := svc.topologySource
 	src.records = nil
 	svc.setTopologySource(src)
@@ -447,6 +452,12 @@ func TestClusterTopologyMembers(t *testing.T) {
 	assert.Error(t, err)
 	_, clustered := clusterNodeID(backend)
 	assert.False(t, clustered)
+
+	for _, none := range []*ClusterNodesInfo{nil, {}} {
+		backend.set(&fakeClusterServicer{nodeID: 7, nodes: none})
+		_, err = clusterTopologyMembers(context.Background(), backend)
+		assert.ErrorIs(t, err, errNoClusterMembers)
+	}
 
 	backend.set(&fakeClusterServicer{nodeID: 7, nodes: &ClusterNodesInfo{Nodes: []ClusterNodeInfo{{ID: 7}, {ID: 8}}}})
 	members, err := clusterTopologyMembers(context.Background(), backend)

@@ -96,11 +96,19 @@ func (src topologySource) everyHost(ctx context.Context, self topology.Host) ([]
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "failed to read the members of the cluster: %v", err)
 	}
+	// A cluster lists the host that asks among its members, so a list
+	// without it is not the whole cluster.
+	listed := false
 	var others []string
 	for _, m := range members {
-		if m.ID != self.ID {
-			others = append(others, m.ID)
+		if m.ID == self.ID {
+			listed = true
+			continue
 		}
+		others = append(others, m.ID)
+	}
+	if !listed {
+		return nil, status.Errorf(codes.Unavailable, "the members of the cluster do not include this host %q", self.ID)
 	}
 	records, err := src.records.ListByHost(ctx, others)
 	if err != nil {
@@ -232,7 +240,7 @@ func clusterTopologyMembers(ctx context.Context, backend *clusterGRPCBackend) ([
 	if err != nil {
 		return nil, err
 	}
-	if nodes == nil {
+	if nodes == nil || len(nodes.Nodes) == 0 {
 		return nil, errNoClusterMembers
 	}
 	members := make([]topology.Identity, 0, len(nodes.Nodes))
