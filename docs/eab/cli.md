@@ -1,6 +1,6 @@
 # ACME External Account Binding — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -83,7 +83,8 @@ platformctl provision interactive \
     --timeout 300
 ```
 
-Polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
+Prints the approval address as text for the operator to open; it draws no QR
+code. Then polls every 5 seconds (`pollIntervalSeconds`) until the operator approves the
 device or the timeout expires (`ErrPollTimeout`). `--timeout 0` or negative is
 rejected with `ErrInvalidTimeout`.
 
@@ -102,7 +103,8 @@ configuration file, and `--provision-server-url`.
 | `--eab-kid` | string | `""` | for remote signing | EAB key ID |
 | `--eab-hmac` | string | `""` | for remote signing | EAB HMAC key, `base64url` without padding |
 
-The other flags of this verb are in [`docs/installer/cli.md`](../installer/cli.md).
+Remote signing also needs `--ek-serial` or `--mac`, to name the device. The
+other flags of this verb are in [`docs/installer/cli.md`](../installer/cli.md).
 
 ```bash
 platformctl install system \

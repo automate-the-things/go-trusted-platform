@@ -1,6 +1,6 @@
 # Security Primitives and Policy Engine — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -112,7 +112,7 @@ logging in this package.
 ### Engine (`engine.go`)
 
 ```go
-type OPAEngine struct { /* config, policies, compiler, store, atomics, mu */ }
+type OPAEngine struct { /* config, policies, compiler, module source, mutex, statistics, clock */ }
 func NewOPAEngine() *OPAEngine
 func (e *OPAEngine) Stats() EngineStats
 ```
