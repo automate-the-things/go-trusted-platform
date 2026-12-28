@@ -3,25 +3,11 @@
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
 # build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
-print pkg/cli/commands/cluster.BootstrapResult
 print pkg/cli/commands/cluster.ClusterStatusSummary
-print pkg/cli/commands/cluster.JoinResult
-print pkg/cli/commands/cluster.LeaveResult
 print pkg/cli/commands/cluster.NodeListResponse
 
-result pkg/cli/commands/cluster.BootstrapResult: pkg/cli/commands/cluster.BootstrapResult
 result pkg/cli/commands/cluster.ClusterStatusSummary: pkg/cli/commands/cluster.ClusterStatusSummary
-result pkg/cli/commands/cluster.JoinResult: pkg/cli/commands/cluster.JoinResult
-result pkg/cli/commands/cluster.LeaveResult: pkg/cli/commands/cluster.LeaveResult
 result pkg/cli/commands/cluster.NodeListResponse: pkg/cli/commands/cluster.NodeListResponse
-
-type pkg/cli/commands/cluster.BootstrapResult
-  cluster_id string
-  node_id string
-  listen_addr string
-  data_dir string
-  success bool
-  message string
 
 type pkg/cli/commands/cluster.ClusterStatusSummary
   cluster_id string
@@ -37,21 +23,6 @@ type pkg/cli/commands/cluster.ClusterStatusSummary
   voter_count number
   healthy bool
   timestamp string
-
-type pkg/cli/commands/cluster.JoinResult
-  node_id string
-  cluster_id string
-  leader_id string
-  leader_addr string
-  joined_from array of string
-  success bool
-  message string
-
-type pkg/cli/commands/cluster.LeaveResult
-  node_id string
-  force bool
-  success bool
-  message string
 
 type pkg/cli/commands/cluster.NodeInfo
   node_id string
