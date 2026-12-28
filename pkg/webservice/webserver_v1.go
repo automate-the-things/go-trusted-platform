@@ -1437,7 +1437,7 @@ func (server *WebServerV1) buildRoutes() {
 		muxRouter.PathPrefix("/").HandlerFunc(server.misdirectedUnlessServed())
 	case v1.SurfaceProvisioning:
 		// The provisioning listener carries the unauthenticated boot-time
-		// GET /api/v1/devices/config and nothing else (#177). Every other
+		// GET /api/v1/platform/devices/config and nothing else (#177). Every other
 		// path is the same 404 an unknown route gets on any listener, and
 		// no other surface mounts the route, so a general listener answers
 		// it with that 404 too.
