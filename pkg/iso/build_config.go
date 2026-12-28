@@ -2,10 +2,12 @@ package iso
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot"
 )
@@ -139,13 +141,47 @@ func EnsureSecureBootKeys(ctx context.Context, logger *logging.Logger, build *IS
 	defer km.Close()
 
 	build.KeysDir = keysDir
+	sb, err := platformSecureBoot(build.PlatformConfigFile)
+	if err != nil {
+		return "", err
+	}
 	if km.KeysExist() {
+		if err := ensureInstallerKey(ctx, km, keysDir, sb.InstallDB, true, logger); err != nil {
+			return "", err
+		}
 		return SecureBootKeysExisting, nil
 	}
 	if err := km.GenerateAll(ctx); err != nil {
 		return "", &WrappedError{Msg: "failed to generate keys", Err: err}
 	}
+	if err := ensureInstallerKey(ctx, km, keysDir, sb.InstallDB, false, logger); err != nil {
+		return "", err
+	}
 	return SecureBootKeysGenerated, nil
+}
+
+// ensureInstallerKey generates the installer's key and certificate in keysDir
+// when the platform config names none and the directory has neither file. One
+// file without the other is left for the build to refuse, so that a key kept
+// somewhere else is not replaced. added says the other keys were there before:
+// machines that already trust them do not trust the new certificate yet.
+func ensureInstallerKey(ctx context.Context, km *secureboot.XKMSManager, keysDir string, ref installer.SecureBootKeyRef, added bool, logger *logging.Logger) error {
+	if ref != (installer.SecureBootKeyRef{}) {
+		return nil
+	}
+	for _, name := range []string{installer.SecureBootInstallKeyFile, installer.SecureBootInstallCertFile} {
+		if _, err := os.Lstat(filepath.Join(keysDir, name)); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := km.GenerateInstallerKey(ctx); err != nil {
+		return &WrappedError{Msg: "failed to generate the installer's key", Err: err}
+	}
+	if added {
+		logger.Warn("Generated the key that signs the installer beside the existing keys: a machine set up before now must enroll its certificate before it boots this installer",
+			"cert", filepath.Join(keysDir, installer.SecureBootInstallCertFile))
+	}
+	return nil
 }
 
 // VersionFileName is the repository file that carries the platform release.

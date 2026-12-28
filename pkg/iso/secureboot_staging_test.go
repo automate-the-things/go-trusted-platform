@@ -14,9 +14,19 @@
 package iso
 
 import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
 // The Secure Boot key staging contract: CopySecureBootKeys stages the DB
@@ -25,6 +35,129 @@ import (
 // MUST reference exactly that location — a URI pointing anywhere else (the
 // historical /tmp/secureboot-keys bug) silently degrades every ISO install to
 // on-node key generation, orphaning the certificates staged on the media.
+
+// TestCopySecureBootKeys_InstallersPrivateKeyStaysOffTheMedia: the medium
+// carries the certificate of the installer, whatever names its key, and never
+// the key.
+func TestCopySecureBootKeys_InstallersPrivateKeyStaysOffTheMedia(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// rename moves the installer's pair in the keys directory.
+		keyFile, certFile string
+		section           string
+	}{
+		"by the names in the keys directory": {installer.SecureBootInstallKeyFile, installer.SecureBootInstallCertFile, ""},
+		"by the platform config": {"medium.key", "medium.crt",
+			"  install-db: {key-uri: \"file://" + SecureBootKeysMediaDir + "/medium.key\", cert-uri: \"file://" + SecureBootKeysMediaDir + "/medium.crt\"}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys, isoDir := t.TempDir(), t.TempDir()
+			writeRunKeys(t, keys)
+			install := writeInstallerPair(t, keys)
+			require.NoError(t, os.Rename(filepath.Join(keys, installer.SecureBootInstallKeyFile), filepath.Join(keys, tc.keyFile)))
+			require.NoError(t, os.Rename(filepath.Join(keys, installer.SecureBootInstallCertFile), filepath.Join(keys, tc.certFile)))
+			key, err := os.ReadFile(filepath.Join(keys, tc.keyFile))
+			require.NoError(t, err)
+			c := NewCustomizer(&PlatformISOConfig{
+				Security:    SecurityConfig{SecureBoot: true},
+				Directories: DirectoryConfig{ISO: isoDir, Keys: keys},
+			}, logging.DefaultLogger())
+
+			baked, err := c.applySecurityOverrides([]byte("secure-boot:\n  enabled: true\n" + tc.section))
+			require.NoError(t, err)
+			require.NoError(t, c.CopySecureBootKeys(context.Background()))
+
+			staged := filepath.Join(isoDir, SecureBootKeysISODirName)
+			assert.True(t, readCert(t, filepath.Join(staged, installer.SecureBootInstallCertFile)).Equal(install))
+			require.NoError(t, filepath.WalkDir(isoDir, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return err
+				}
+				data, err := os.ReadFile(path)
+				assert.NotContains(t, string(data), string(key), path)
+				return err
+			}))
+
+			var config struct {
+				SecureBoot installer.SecureBootConfig `yaml:"secure-boot"`
+			}
+			require.NoError(t, yaml.Unmarshal(baked, &config))
+			require.NoError(t, config.SecureBoot.Validate())
+			assert.Empty(t, config.SecureBoot.InstallDB.KeyURI, "the baked config names no private key of the installer")
+			if tc.section != "" {
+				assert.Equal(t, "file://"+SecureBootKeysMediaDir+"/"+installer.SecureBootInstallCertFile, config.SecureBoot.InstallDB.CertURI)
+			}
+		})
+	}
+}
+
+// TestBuilder_InstallersPrivateKeyStaysOffTheMedia: the builder's own copy of
+// the keys directory leaves it out too, with the key store below it.
+func TestBuilder_InstallersPrivateKeyStaysOffTheMedia(t *testing.T) {
+	keys, isoDir := t.TempDir(), t.TempDir()
+	build := &ISOBuildConfig{SecureBoot: true, GenerateKeys: true, KeysDir: keys, WorkDir: t.TempDir()}
+	decision, err := EnsureSecureBootKeys(context.Background(), logging.DefaultLogger(), build)
+	require.NoError(t, err)
+	require.Equal(t, SecureBootKeysGenerated, decision)
+	require.FileExists(t, filepath.Join(keys, installer.SecureBootInstallKeyFile))
+
+	require.NoError(t, NewBuilder(logging.DefaultLogger()).copySecureBootKeys(&ISOConfig{ISODir: isoDir, KeysDir: keys}))
+
+	staged := filepath.Join(isoDir, stagedKeysDirName(keys))
+	assert.FileExists(t, filepath.Join(staged, "DB.key"))
+	assert.FileExists(t, filepath.Join(staged, installer.SecureBootInstallCertFile))
+	require.NoError(t, filepath.WalkDir(staged, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !isInstallerKeyName(d.Name()) {
+			return err
+		}
+		private, err := isPrivateArtifact(path)
+		assert.False(t, private, path)
+		return err
+	}))
+}
+
+// TestEnsureSecureBootKeys_InstallerKey: generation adds the installer's pair
+// to a set that has none, and replaces nothing.
+func TestEnsureSecureBootKeys_InstallerKey(t *testing.T) {
+	ensure := func(t *testing.T, keys, config string) {
+		t.Helper()
+		decision, err := EnsureSecureBootKeys(context.Background(), logging.DefaultLogger(),
+			&ISOBuildConfig{SecureBoot: true, GenerateKeys: true, KeysDir: keys, WorkDir: t.TempDir(), PlatformConfigFile: config})
+		require.NoError(t, err)
+		require.Equal(t, SecureBootKeysExisting, decision)
+	}
+	existing := func(t *testing.T) string {
+		keys := t.TempDir()
+		writeRunKeys(t, keys)
+		return keys
+	}
+
+	t.Run("added once to an existing set", func(t *testing.T) {
+		keys := existing(t)
+		run := readCert(t, filepath.Join(keys, "DB.crt"))
+		ensure(t, keys, "")
+		install := readCert(t, filepath.Join(keys, installer.SecureBootInstallCertFile))
+		assert.True(t, readCert(t, filepath.Join(keys, "DB.crt")).Equal(run))
+		assert.NotEqual(t, run.RawSubjectPublicKeyInfo, install.RawSubjectPublicKeyInfo)
+		ensure(t, keys, "")
+		assert.True(t, readCert(t, filepath.Join(keys, installer.SecureBootInstallCertFile)).Equal(install))
+	})
+
+	t.Run("a certificate whose key is elsewhere is kept", func(t *testing.T) {
+		keys := existing(t)
+		install := writeInstallerPair(t, keys)
+		require.NoError(t, os.Remove(filepath.Join(keys, installer.SecureBootInstallKeyFile)))
+		ensure(t, keys, "")
+		assert.True(t, readCert(t, filepath.Join(keys, installer.SecureBootInstallCertFile)).Equal(install))
+		assert.NoFileExists(t, filepath.Join(keys, installer.SecureBootInstallKeyFile))
+	})
+
+	t.Run("a key the platform config names", func(t *testing.T) {
+		keys := existing(t)
+		keyPath, _ := authenticodetest.WriteKeyPair(t, t.TempDir())
+		ensure(t, keys, writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: true\n  install-db: {key-uri: \"file://"+keyPath+"\"}\n"))
+		assert.NoFileExists(t, filepath.Join(keys, installer.SecureBootInstallKeyFile))
+	})
+}
 
 func TestSecureBootKeysMediaDirMatchesISOStaging(t *testing.T) {
 	want := "/media/cdrom/" + SecureBootKeysISODirName

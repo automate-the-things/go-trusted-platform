@@ -29,6 +29,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/authenticode/authenticodetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
 
@@ -65,12 +67,21 @@ func TestMediaSigningEnabled(t *testing.T) {
 	}
 }
 
-// writeSigningPair writes a usable DB key/cert pair into dir, or a deliberately
-// mismatched one when mismatch is set.
+// signingKeysDir is the build host's keys directory of the media at isoDir. It
+// lies beside the media: the installer's private key is never on it.
+func signingKeysDir(isoDir string) string { return isoDir + "-keys" }
+
+// writeSigningPair writes a usable DB pair and a usable installer pair into
+// dir. The installer's certificate is of another key when mismatch is set.
 func writeSigningPair(t *testing.T, dir string, mismatch bool) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(dir, 0o755))
+	writeNamedPair(t, dir, "DB", false)
+	writeNamedPair(t, dir, "INSTALL-DB", mismatch)
+}
 
+func writeNamedPair(t *testing.T, dir, name string, mismatch bool) {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
@@ -82,16 +93,16 @@ func writeSigningPair(t *testing.T, dir string, mismatch bool) {
 
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "test db"},
+		Subject:      pkix.Name{CommonName: "test " + name},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &certKey.PublicKey, certKey)
 	require.NoError(t, err)
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "DB.key"),
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name+".key"),
 		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "DB.crt"),
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name+".crt"),
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644))
 }
 
@@ -101,7 +112,7 @@ func newSigningCustomizer(t *testing.T, isoDir string, secureBoot bool) *Customi
 		logger: logging.DefaultLogger(),
 		config: &PlatformISOConfig{
 			Security:    SecurityConfig{SecureBoot: secureBoot},
-			Directories: DirectoryConfig{ISO: isoDir},
+			Directories: DirectoryConfig{ISO: isoDir, Keys: signingKeysDir(isoDir)},
 		},
 		sbMediaSigningKnown: true,
 		sbMediaSigning:      secureBoot,
@@ -144,25 +155,46 @@ func TestSignISOBootloader_FailsClosed(t *testing.T) {
 		err := c.signISOBootloader(context.Background(), efiPath)
 		require.Error(t, err, "media signing with no staged DB pair must fail the build, not warn")
 		assert.Contains(t, err.Error(), "signer could not be built")
+		var missing *InstallerKeyMissingError
+		require.ErrorAs(t, err, &missing)
+	})
+
+	t.Run("only the DB pair is there", func(t *testing.T) {
+		isoDir := t.TempDir()
+		efiPath := filepath.Join(isoDir, "bootx64.efi")
+		image := authenticodetest.MinimalPE(authenticodetest.MachineARM64)
+		require.NoError(t, os.WriteFile(efiPath, image, 0o644))
+		require.NoError(t, os.MkdirAll(signingKeysDir(isoDir), 0o755))
+		writeNamedPair(t, signingKeysDir(isoDir), "DB", false)
+
+		c := newSigningCustomizer(t, isoDir, true)
+
+		var missing *InstallerKeyMissingError
+		require.ErrorAs(t, c.signISOBootloader(context.Background(), efiPath), &missing,
+			"the DB key never stands in for the installer's")
+		data, err := os.ReadFile(efiPath)
+		require.NoError(t, err)
+		assert.Equal(t, image, data)
 	})
 
 	t.Run("staged pair is mismatched", func(t *testing.T) {
 		isoDir := t.TempDir()
 		efiPath := filepath.Join(isoDir, "bootx64.efi")
 		require.NoError(t, os.WriteFile(efiPath, []byte("pe"), 0o644))
-		writeSigningPair(t, filepath.Join(isoDir, SecureBootKeysISODirName), true)
+		writeSigningPair(t, signingKeysDir(isoDir), true)
 
 		c := newSigningCustomizer(t, isoDir, true)
 
 		err := c.signISOBootloader(context.Background(), efiPath)
 		require.Error(t, err, "a cert that does not match the key must fail the build")
+		assert.Contains(t, err.Error(), "signer could not be built")
 	})
 
 	t.Run("bootloader is not a valid PE", func(t *testing.T) {
 		isoDir := t.TempDir()
 		efiPath := filepath.Join(isoDir, "bootx64.efi")
 		require.NoError(t, os.WriteFile(efiPath, []byte("definitely not a PE binary"), 0o644))
-		writeSigningPair(t, filepath.Join(isoDir, SecureBootKeysISODirName), false)
+		writeSigningPair(t, signingKeysDir(isoDir), false)
 
 		c := newSigningCustomizer(t, isoDir, true)
 
@@ -182,7 +214,7 @@ func TestSignISOBootloader_UsesTheBakedFilenames(t *testing.T) {
 	require.NoError(t, os.WriteFile(efiPath, []byte("pe"), 0o644))
 
 	// Stage the DEFAULT pair, then ask for a custom one that is not there.
-	writeSigningPair(t, filepath.Join(isoDir, SecureBootKeysISODirName), false)
+	writeSigningPair(t, signingKeysDir(isoDir), false)
 
 	c := newSigningCustomizer(t, isoDir, true)
 	c.sbMediaKeyFile, c.sbMediaCertFile = "custom.key", "custom.crt"
@@ -190,4 +222,58 @@ func TestSignISOBootloader_UsesTheBakedFilenames(t *testing.T) {
 	err := c.signISOBootloader(context.Background(), efiPath)
 	require.Error(t, err,
 		"the configured filenames must be used; falling back to DB.key would sign with the wrong key")
+
+	c = newSigningCustomizer(t, isoDir, true)
+	c.sbInstallDBRef.KeyURI = "file://" + SecureBootKeysMediaDir + "/custom.key"
+	var missing *InstallerKeyMissingError
+	require.ErrorAs(t, c.signISOBootloader(context.Background(), efiPath), &missing)
+	assert.Equal(t, filepath.Join(signingKeysDir(isoDir), "custom.key"), missing.Path,
+		"the installer's configured filename is used, not INSTALL-DB.key")
+}
+
+// TestISOUKI_SignedWithTheInstallersKey: the boot image of the medium verifies
+// against the certificate of the installer and not against the one for the
+// images that run, whichever place the DB key has.
+func TestISOUKI_SignedWithTheInstallersKey(t *testing.T) {
+	verifies := func(t *testing.T, isoDir string) {
+		t.Helper()
+		boot := filepath.Join(isoDir, "efi", "boot", "bootx64.efi")
+		// The signature is valid for the certificate it carries, and firmware
+		// boots the image when that certificate is in db.
+		verifier := authenticode.NewVerifier(context.Background(), nil)
+		require.NoError(t, verifier.VerifyFile(boot))
+		signedBy, err := verifier.ExtractCertificateFile(boot)
+		require.NoError(t, err)
+		assert.True(t, signedBy.Equal(readCert(t, filepath.Join(signingKeysDir(isoDir), "INSTALL-DB.crt"))))
+		assert.False(t, signedBy.Equal(readCert(t, filepath.Join(signingKeysDir(isoDir), "DB.crt"))),
+			"a node that trusts only what runs refuses the installer")
+	}
+
+	t.Run("the DB key is on the media", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		isoDir, _, _ := stageUKIMedia(t)
+		require.NoError(t, newUKICustomizer(t, isoDir).UpdateEFIBootloader(context.Background()))
+		verifies(t, isoDir)
+	})
+
+	t.Run("the DB key is in the KMS and the installer's key is named", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		isoDir, _, _ := stageUKIMedia(t)
+		c := newUKICustomizer(t, isoDir)
+		c.sbMediaSigning = false
+		c.sbDBRef.KeyURI = "kms://platform/db"
+		c.sbInstallDBRef.KeyURI = "file://" + filepath.Join(signingKeysDir(isoDir), "INSTALL-DB.key")
+		require.NoError(t, c.UpdateEFIBootloader(context.Background()))
+		verifies(t, isoDir)
+	})
+
+	t.Run("one key for both uses is refused", func(t *testing.T) {
+		fakeEFIImageTools(t)
+		isoDir, _, _ := stageUKIMedia(t)
+		c := newUKICustomizer(t, isoDir)
+		c.sbInstallDBRef.KeyURI = "file://" + SecureBootKeysMediaDir + "/DB.key"
+		c.sbInstallDBRef.CertURI = "file://" + SecureBootKeysMediaDir + "/DB.crt"
+		var oneKey *OneKeyForBothUsesError
+		require.ErrorAs(t, c.UpdateEFIBootloader(context.Background()), &oneKey)
+	})
 }

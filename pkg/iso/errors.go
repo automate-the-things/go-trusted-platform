@@ -16,7 +16,10 @@ package iso
 import (
 	"debug/elf"
 	"fmt"
+	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 )
 
 // ErrorType categorizes ISO builder errors
@@ -251,6 +254,38 @@ func (e *MessageError) Error() string {
 type WrappedError struct {
 	Msg string
 	Err error
+}
+
+// InstallerKeyMissingError is returned when a build signs the installer and the
+// key for it is not at Path. The key for the images that run never stands in
+// for it.
+type InstallerKeyMissingError struct {
+	Path string
+}
+
+// Error implements the error interface.
+func (e *InstallerKeyMissingError) Error() string {
+	return "no key signs the installer: " + e.Path + " does not exist; name the key in secure-boot.install-db, or put " +
+		installer.SecureBootInstallKeyFile + " and " + installer.SecureBootInstallCertFile + " in the keys directory (platformctl iso create generates them)"
+}
+
+// OneKeyForBothUsesError is returned when the installer and the images that run
+// would be signed with one key.
+type OneKeyForBothUsesError struct{}
+
+// Error implements the error interface.
+func (e *OneKeyForBothUsesError) Error() string {
+	return "secure-boot.db and secure-boot.install-db hold the same key: the installer and the images that run are signed with two different keys"
+}
+
+// UnknownSecureBootUseError is returned for a use no Secure Boot key signs.
+type UnknownSecureBootUseError struct {
+	Use SecureBootUse
+}
+
+// Error implements the error interface.
+func (e *UnknownSecureBootUseError) Error() string {
+	return "no Secure Boot key signs " + strconv.Quote(string(e.Use))
 }
 
 // ErrDownloadStalled is returned when an ISO transfer receives no bytes for
