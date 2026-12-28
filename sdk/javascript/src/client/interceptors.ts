@@ -128,16 +128,45 @@ export class InterceptorManager<T> {
   }
 }
 
+/** Paths whose request body is an unseal key, or carries one. */
+const UNSEAL_PATH = /\/unseal\/?(?:[?#]|$)/;
+
+/** Headers whose value is a credential, in any letter case. */
+const CREDENTIAL_HEADER = /^(?:proxy-)?authorization$|^cookie$|^x-auth-token$|api[-_]?key/i;
+
+/** The forms fetch takes headers in. */
+type HeaderInput = Headers | [string, string][] | Record<string, string>;
+
 /**
- * Creates a logging request interceptor
+ * Copies headers for the log with every credential replaced by '[REDACTED]'.
+ * The headers passed in are not changed.
+ */
+function redactHeaders(headers: HeaderInput): [string, string][] | Record<string, string> {
+  const redact = ([name, value]: [string, string]): [string, string] => [
+    name,
+    CREDENTIAL_HEADER.test(name) ? '[REDACTED]' : value,
+  ];
+  if (Array.isArray(headers)) {
+    return headers.map(redact);
+  }
+  const entries = headers instanceof Headers ? Array.from(headers) : Object.entries(headers);
+  return Object.fromEntries(entries.map(redact));
+}
+
+/**
+ * Creates a logging request interceptor.
+ *
+ * The body of an unseal request is logged as '[REDACTED]': it holds the key
+ * that opens the barrier. So are the values of the headers that carry a
+ * credential.
  */
 export function createLoggingRequestInterceptor(
   logger: (message: string, data?: unknown) => void = console.log
 ): RequestInterceptor {
   return (config, context) => {
     logger(`[API Request] ${context.method} ${context.url}`, {
-      headers: context.headers,
-      body: context.body,
+      headers: redactHeaders(context.headers),
+      body: context.body !== undefined && UNSEAL_PATH.test(context.url) ? '[REDACTED]' : context.body,
       attempt: context.attempt,
     });
     return config;
