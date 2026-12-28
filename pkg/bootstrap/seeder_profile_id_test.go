@@ -117,7 +117,7 @@ func TestSeeder_ProfileIDs_PopulatedAfterSeed(t *testing.T) {
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			resp := templateResponse{ID: "tmpl-001"}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -183,7 +183,7 @@ func TestSeeder_ProfileIDs_MalformedResponseIsError(t *testing.T) {
 
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/api/v1/devices/templates" && r.Method == http.MethodPost:
+		case r.URL.Path == "/api/v1/platform/devices/templates" && r.Method == http.MethodPost:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(map[string]interface{}{
