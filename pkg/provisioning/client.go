@@ -155,34 +155,29 @@ func (c *Client) FetchProfile(ctx context.Context) (*ProfileResponse, error) {
 // so the request carries no identifier and no binding credential.
 //
 // ErrConfigurationNotBound reports a server that holds no configuration for
-// this device. The configuration carries the device's secrets: neither it nor
-// a refused response's body is logged.
+// this device, ErrConfigurationOrigin a server URL or a redirect that is not
+// on the configured https origin, and ErrInvalidResponse an answer above
+// MaxConfigurationResponse. The configuration carries the device's secrets:
+// neither it nor a refused response's body is logged.
 func (c *Client) FetchConfiguration(ctx context.Context) (*ConfigurationResponse, error) {
-	url := c.config.ServerURL + ConfigurationPath
-	c.logger.Info("Fetching device configuration via mTLS", "url", url)
+	c.logger.Info("Fetching device configuration via mTLS", "server", c.config.ServerURL)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	status, body, err := GetConfiguration(ctx, c.httpClient, c.config.ServerURL)
 	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrConfigurationFetchFailed, Cause: err}
+		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
+	defer clear(body)
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: err}
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, ErrConfigurationNotBound
 	default:
-		return nil, &SentinelCauseError{Sentinel: ErrServerError, Cause: &MessageError{Msg: fmt.Sprintf("server returned status %d", resp.StatusCode)}}
+		return nil, &SentinelCauseError{Sentinel: ErrServerError, Cause: &MessageError{Msg: fmt.Sprintf("server returned status %d", status)}}
 	}
 
 	var configuration ConfigurationResponse
-	if err := json.NewDecoder(resp.Body).Decode(&configuration); err != nil {
+	if err := json.Unmarshal(body, &configuration); err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrInvalidResponse, Cause: &MessageError{Msg: "the configuration response does not decode"}}
 	}
 	if len(configuration.Config) == 0 || string(configuration.Config) == "null" {
