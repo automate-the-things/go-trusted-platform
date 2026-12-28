@@ -434,6 +434,11 @@ func (o *QEMUOrchestrator) AttachInterface(ctx context.Context, instanceID strin
 	}
 	defer inst.mu.Unlock()
 
+	attached := inst.instance.Config.NetworkInterfaces()
+	if len(attached) == 0 {
+		return nil, &InterfaceModeError{Mode: inst.instance.Config.NetworkMode}
+	}
+
 	// A disk is on a root port too, and a device keeps its port until the
 	// guest lets go, so a running machine is asked.
 	var mon netMonitorOps
@@ -446,7 +451,7 @@ func (o *QEMUOrchestrator) AttachInterface(ctx context.Context, instanceID strin
 			return nil, &WrappedError{Msg: "reading the root ports failed", Err: err}
 		}
 	}
-	list, err := addInterface(inst.instance.Config.NetworkInterfaces(), req, used)
+	list, err := addInterface(attached, req, used)
 	if err != nil {
 		return nil, err
 	}

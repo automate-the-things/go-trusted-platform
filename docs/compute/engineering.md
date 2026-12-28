@@ -282,6 +282,10 @@ different concepts, one key name.
      the verdict raises the TAP; until it exists, a secondary interface
      carries no frame. After a start the orchestrator takes each held TAP down
      once more and fails the start if it cannot, then takes the links down.
+   - **The first interface is the management interface.** A VM with network
+     mode `none` has no interface, so `AttachInterface` refuses it with
+     `InterfaceModeError`, which names the mode and matches `ErrInvalidState`
+     (`FAILED_PRECONDITION`).
    - **`qemu.Config.RaiseLink` is the one place that raises a link** for
      `VM.Start`. Tests replace it, so none of them changes a link of the host
      they run on.
