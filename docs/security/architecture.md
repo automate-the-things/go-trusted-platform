@@ -1,6 +1,6 @@
 # Security Primitives and Policy Engine — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/security/`, `pkg/policy/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -76,7 +76,7 @@ Eleven embedded policies:
 | `container.rego` | `attestation.container` | Container admission |
 | `image.rego` | `attestation.image` | Image admission |
 | `quote.rego` | `attestation.quote` | TPM quote acceptance |
-| `proxy_authz.rego` | `proxy.authz` | Edge-proxy request evidence (zone, attestation, method) — not access |
+| `proxy_authz.rego` | `proxy.authz` | Edge-proxy request evidence: a client zone that is not `quarantine`, and a route — not access |
 | `vpn_posture.rego` | `vpn.posture` | Remote-access VPN client posture (Secure Boot, IMA, FDE, attestation verdict); a tenant may replace it through the posture-policy API ([`docs/vpn/engineering.md`](../vpn/engineering.md) §4) |
 | `container_image_signature.rego` | `container.builtin.image_signature` | Container image signature evidence |
 | `container_privileged.rego` | `container.builtin.privileged` | Privileged-container settings |
@@ -274,7 +274,7 @@ store of its own, and the engine's statistics are in-process atomics.
    component calls `EvaluateWithData`.
 
 7. **The engine is not an access decision point.** It decides whether evidence is
-   acceptable: a proxied request's zone, attestation and method, a VPN client's
+   acceptable: a proxied request's client zone, a VPN client's
    posture, a port's certificate zone. Access is the IAM decision.
    `scp` claim enforcement is the interceptors' job
    ([`docs/daemon/api.md`](../daemon/api.md) §5).

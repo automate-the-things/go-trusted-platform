@@ -1,7 +1,7 @@
 package arch
 
 // Behavioural tests of ci.yml's runner selection (ci-template v1.60 to
-// v1.88.0, the step `Balanced runner pool (ruling 1137)`). The run: script of
+// v1.89.0, the step `Balanced runner pool (ruling 1137)`). The run: script of
 // the preflight step `id: runner` is taken from ci.yml as is and run with
 // bash against fixture Actions API replies. A stub curl first on PATH serves
 // the replies from files and logs every URL it is asked for, so the test
@@ -355,7 +355,8 @@ func TestRunnerSelectionStepEnv(t *testing.T) {
 // fails the step), hosted first; one pool full, the other; both full, fewer
 // queued, a tie to the self-hosted pool; a self-hosted backlog sends the run
 // hosted, a hosted backlog at the share with the pools under their caps
-// self-hosted.
+// self-hosted. v1.89.0: a merge_group run with a valid queue label takes the
+// queue units first and hosted only as their overflow.
 func TestRunnerSelectionScript(t *testing.T) {
 	script := readSelStep(t, readCI(t)).run
 	const (
@@ -379,6 +380,8 @@ func TestRunnerSelectionScript(t *testing.T) {
 		pNote    = "every self-hosted job of this run runs only on a runner with its pool label and the label pr-tier from CI_PR_RUNNER_LABEL, which no merge queue runner carries (ci-template v1.88.0)"
 		prPool   = `["self-hosted","linux","x64","bigdisk","pr-tier"]`
 		prDock   = `["self-hosted","linux","x64","bigdisk-docker","pr-tier"]`
+		mfNote   = "merge queue units first (v1.89.0)"
+		moNote   = "merge queue overflow (v1.89.0)"
 	)
 	gh := func(event, ref, headRepo string) selEnv {
 		return selEnv{server: "https://github.com", event: event, ref: ref, headRepo: headRepo}
@@ -407,6 +410,11 @@ func TestRunnerSelectionScript(t *testing.T) {
 	s2 := func(n int, st string) []selJob { return selJobs(n, 8, st, selDocker, time.Minute) }
 	self := selJobs(1, selRunID, "in_progress", selSelfHosted, 5*time.Second) // this preflight job
 	hostedFull := slices.Concat(self, h(12, "in_progress"))
+	// v1.89.0: a merge_group run with the queue label, and the labels of the
+	// jobs of another such run.
+	queue := with(gh("merge_group", queueRef, ""), "QL", "merge-queue")
+	queueSelf := append(slices.Clone(selSelfHosted), "merge-queue")
+	queueDocker := append(slices.Clone(selDocker), "merge-queue")
 	// 150 jobs of one run: the 12 in progress on the second page, so only a
 	// complete read sees the hosted pool full.
 	paged := slices.Concat(self, s1(1, "in_progress"), selJobs(138, 9, "completed", selUbuntu, time.Hour), selJobs(12, 9, "in_progress", selUbuntu, time.Minute))
@@ -470,7 +478,7 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "a push to main with an invalid main label", env: with(mainLabels, "MLD", "Main_Pool"), jobs: hostedFull, want: selfPool, warning: true, notice: "the hosted pool is full (12 of 12)"},
 		{name: "a same-repository pull request ignores the main labels", env: with(gh("pull_request", prRef, selRepo), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: selfPool},
 		{name: "a push to another branch ignores the main labels", env: with(gh("push", "refs/heads/topic", ""), "ML", "main-pool", "MLD", "main-pool-docker"), jobs: hostedFull, want: hosted, notice: refused, noCalls: true},
-		// v1.82 to v1.88.0 (part Q): on a merge_group run CI_QUEUE_RUNNER_LABEL is
+		// v1.82 to v1.89.0 (part Q): on a merge_group run CI_QUEUE_RUNNER_LABEL is
 		// appended to every self-hosted list, beside the pool label (v1.68
 		// replaced the pool label); a push to main, a pull request, a hosted
 		// pick, an unset or an invalid value change nothing.
@@ -496,6 +504,22 @@ func TestRunnerSelectionScript(t *testing.T) {
 		{name: "P8 a fork's pull request: hosted, no call", env: with(gh("pull_request", prRef, "someone/repo"), "PL", "pr-tier"), jobs: hostedFull, want: hosted, notice: forkNote, noCalls: true},
 		{name: "P9 a pull request with a hosted pick ignores the label", env: with(gh("pull_request", prRef, selRepo), "PL", "pr-tier"), jobs: self, want: hosted},
 		{name: "P10 self-hosted, a same-repository pull request: the labelled lists, no call", env: with(gh("pull_request", prRef, selRepo), "POOL", "self-hosted", "PL", "pr-tier"), jobs: self, labels: [2]string{prPool, prDock}, notice: "a pull_request run; " + pNote, noCalls: true},
+		// v1.89.0 (part M): a merge_group run with the queue label takes the
+		// queue units first, whatever the jobs of other events do. Hosted is
+		// the overflow: a job that asks for the queue label waited past OW
+		// (90s) and longer than the oldest queued hosted job.
+		{name: "M1 nothing runs anywhere: the queue lists", env: queue, jobs: self, labels: [2]string{qPool, qDock}, notice: mfNote},
+		{name: "M2 both self-hosted limits reached by other events: the queue lists", env: queue, jobs: slices.Concat(self, s1(4, "in_progress"), s2(4, "in_progress"), s1(3, "queued"), s2(3, "queued")), labels: [2]string{qPool, qDock}, notice: mfNote},
+		{name: "M3 a pool job without the queue label queued 900s: the queue lists", env: queue, jobs: slices.Concat(self, selJobs(1, 8, "queued", selSelfHosted, 900*time.Second)), labels: [2]string{qPool, qDock}, notice: mfNote},
+		{name: "M4 a bigdisk-docker job with the queue label queued 900s: hosted", env: queue, jobs: slices.Concat(self, selJobs(1, 8, "queued", queueDocker, 900*time.Second)), want: hosted, notice: moNote},
+		{name: "M4b a bigdisk job with the queue label queued 900s: hosted", env: queue, jobs: slices.Concat(self, selJobs(1, 8, "queued", queueSelf, 900*time.Second)), want: hosted, notice: moNote},
+		{name: "M5 a job with the queue label queued 30s: the queue lists", env: queue, jobs: slices.Concat(self, selJobs(1, 8, "queued", queueSelf, 30*time.Second)), labels: [2]string{qPool, qDock}, notice: mfNote},
+		{name: "M6 a hosted job queued longer than the queue label's: the queue lists", env: queue, jobs: slices.Concat(self, selJobs(1, 8, "queued", queueSelf, 900*time.Second), selJobs(1, 7, "queued", selUbuntu, 7200*time.Second)), labels: [2]string{qPool, qDock}, notice: mfNote},
+		{name: "M7 a job with the queue label in progress for 9000s: the queue lists", env: queue, jobs: slices.Concat(self, selJobs(1, 8, "in_progress", queueSelf, 9000*time.Second)), labels: [2]string{qPool, qDock}, notice: mfNote},
+		{name: "M8 the queue label unset, hosted below its share: hosted", env: gh("merge_group", queueRef, ""), jobs: self, want: hosted, notice: hfNote},
+		{name: "M9 a same-repository pull request, hosted below its share: hosted", env: with(gh("pull_request", prRef, selRepo), "QL", "merge-queue"), jobs: self, want: hosted, notice: hfNote},
+		{name: "M10 CI_RUNNER_POOL=hosted: hosted, no call", env: with(queue, "POOL", "hosted"), jobs: self, want: hosted, notice: hostNote, noCalls: true},
+		{name: "M11 an invalid queue label, hosted below its share: hosted, with a warning", env: with(queue, "QL", "Merge_Queue"), jobs: self, want: hosted, warning: true, notice: hfNote},
 		// Both pools below their limit: hosted first (v1.85.2, ruling 1914;
 		// the v1.54 use ratio picked the less-used pool, a tie self-hosted).
 		{name: "an idle repository: hosted first", env: push, jobs: self, want: hosted, notice: hfNote + ": hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4"},

@@ -1,6 +1,6 @@
 # Cluster — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/cluster/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/app/backends/cluster.go`, `pkg/api/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -68,6 +68,7 @@ nothing in the platform parses one.
 quicbaas:
   transport: embedded
   storage-backend: pebble
+  spiffe-trust-domain: example.internal   # required with transport embedded
   data-dir: /var/lib/trusted-platform/quicbaas
   wal-dir: /var/lib/trusted-platform/quicbaas/wal
   node-id: 1                              # unique per node, never reused
@@ -120,6 +121,13 @@ Clustered nodes use `pebble` for storage.
 
 **`node-id` must be unique and must never be reused.** If you replace a node,
 give the replacement a new id.
+
+**`spiffe-trust-domain` is required with `transport: embedded`.** Give every
+member the same value. Startup fails without it.
+
+**`raft-address` is what the other members dial.** The node binds the same
+address. When the two differ (NAT, a container port mapping), set the local bind
+address in `raft-listen-address`.
 
 **`data-dir` is required for the `file` and `pebble` backends**, and startup
 fails without it. `wal-dir` defaults to `<data-dir>/wal`.

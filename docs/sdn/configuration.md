@@ -1,6 +1,6 @@
 # SDN Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `sdn:` configuration section.
 
 ## Overview
@@ -227,7 +227,7 @@ err = client.SetPortTrunks(ctx, "eth0", []int64{100, 200, 300})
 | name | string | Unique port name |
 | tag | int64 | Access VLAN tag (1-4094) |
 | trunks | []int64 | Trunk VLAN list |
-| vlan_mode | string | VLAN mode ("access", "trunk", "native-tagged") |
+| vlan_mode | string | VLAN mode ("access", "trunk", "native-tagged", "native-untagged") |
 
 ### Port State Management
 
@@ -342,10 +342,20 @@ Architecture](../architecture/reference-network.md) for the design.
 | `environment.id` | int | required | Environment number _E_ (2–40). Its VLAN block is _E_·100–_E_·100+99 |
 | `environment.base` | IPv4 prefix | `10.0.0.0/8` | The `/8` the environment's `/16` (`<base>.E.0.0/16`) is taken from |
 | `environment.ula` | IPv6 prefix | none | The deployment's RFC 4193 `/48`. Without it no IPv6 subnets are derived |
-| `environment.overrides[]` | list | none | Explicit numbering for single zones: `zone`, and any of `vlan`, `subnet` (IPv4 `/16`–`/26`), `subnet6` (`/64`) |
+| `environment.overrides[]` | list | none | Explicit numbering for single zones: `zone`, and any of `vlan`, `subnet` (IPv4 `/16`–`/26`), `subnet6` (`/64`). An entry that names a zone twice or overrides nothing is refused (`ErrOverride`) |
 
 `sdn.enabled: true` without `environment:` fails validation
 (`ErrEnvironmentRequired`): nothing can be numbered.
+
+What a failed validation of the `sdn:` section does depends on the rest of the
+configuration:
+
+- An unknown `ipam.backend` always stops platformd.
+- With a `network:` section, or a webservice on the provisioning surface, any
+  SDN validation error stops platformd, because both are checked against the
+  network plan.
+- Otherwise platformd logs `SDN initialization deferred` with the error and
+  runs without the SDN.
 
 Derived for the zone at offset _n_:
 
@@ -378,6 +388,24 @@ An entry whose `name` matches a built-in **replaces its policy**
 it (`ErrBuiltinIdentity`). `omit: true` drops an optional built-in; `fabric`,
 `provisioning`, `quarantine` and `control-plane` cannot be omitted
 (`ErrOmitRequired`).
+
+The entry replaces every policy field at once: a policy field it leaves out
+becomes empty, it does not keep the built-in value.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `zones[].name` | string | required | Zone name, a lowercase DNS label. A name used twice returns `ErrDuplicateZone` |
+| `zones[].offset` | int | built-in: fixed | Position in the environment's VLAN block. Required (9–99) for an owner-defined zone |
+| `zones[].port_classes` | []string | built-in: fixed | Switch port classes that carry the zone's VLAN |
+| `zones[].internet_ingress` | bool | `false` | The zone accepts traffic from the internet. Not allowed together with `oob` |
+| `zones[].isolate_from` | []string | none | Zones this zone may never reach, even when `allow_to` names them |
+| `zones[].allow_to[]` | list | none | Paths to other zones: `zone`, and `services` (empty = all services) |
+| `zones[].services` | []string | none | Services permitted inside the zone |
+| `zones[].isolate` | bool | `false` | Denies all traffic from the zone, also inside it, except the `allow_to` paths |
+| `zones[].oob` | bool | built-in: fixed | Marks the out-of-band zone. Only `management` has it |
+| `zones[].lifecycle_role` | string | built-in: fixed | Lifecycle role. Only `provisioning` and `quarantine` have one |
+| `zones[].privileged_access` | object | none | `reason` and `approved_by`, both strings; see below |
+| `zones[].omit` | bool | `false` | Drops an optional built-in. On any other name it returns `ErrOmitUnknown` |
 
 Any other entry is an **owner-defined zone**. It must take a unique `offset`
 from 9 to 99 and join the `gateway` and/or `hypervisor` port class; it
@@ -565,29 +593,42 @@ sdn:
 
 ### Other keys
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `enabled` | `false` | Turns the SDN on |
-| `controller` | `false` | This node seeds the IPAM pools. A node with an `ipam:` block seeds them too |
-| `ipam.backend` | `memory` | `memory` or `quicbaas`; any other value returns `ErrIPAMBackendUnknown` |
-| `ipam.asn` | none | Accepted; nothing reads it |
-| `ipam.pools[]` | none | Explicit pools, see [below](#ipampools--explicit-pools) |
-| `dhcp.enabled`, `dhcp.interface` | `false`, none | platformd logs the zones this node would serve DHCP on, or a warning when there is none. See [dhcp/](dhcp/) |
-| `overlay.enabled` | `false` | Turns on the VXLAN/EVPN overlay |
-| `overlay.vxlan-port` | `4789` | UDP port of the VXLAN tunnels |
-| `overlay.underlay-interface` | none | Interface that carries the tunnels; required without IPsec |
-| `overlay.vtep-address` | the platform's public IPv4 address | Local tunnel endpoint address |
-| `overlay.ipsec` | none | See [overlay/configuration.md](overlay/configuration.md) |
-| `gateway.enabled` | `false` | Accepted; nothing reads it |
-| `gateway.datapath-socket` | none | gatewayd's datapath socket, normally `/run/gatewayd/datapath.sock`. When empty, the load-balancer and NAT64 operations are unavailable |
-| `fabric` | none | Physical switches, see [fabric/configuration.md](fabric/configuration.md) |
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | `false` | Turns the SDN on |
+| `controller` | bool | `false` | This node seeds the IPAM pools. A node with an `ipam:` block seeds them too |
+| `ipam.backend` | string | `memory` | `memory` or `quicbaas`; any other value returns `ErrIPAMBackendUnknown` |
+| `ipam.asn` | int | none | Accepted; nothing reads it |
+| `ipam.pools[]` | list | none | Explicit pools, see [below](#ipampools--explicit-pools) |
+| `dhcp.enabled`, `dhcp.interface` | bool, string | `false`, none | platformd logs the zones this node would serve DHCP on, or a warning when there is none. See [dhcp/](dhcp/) |
+| `overlay.enabled` | bool | `false` | Turns on the VXLAN/EVPN overlay |
+| `overlay.vxlan-port` | int | `4789` | UDP port of the VXLAN tunnels |
+| `overlay.underlay-interface` | string | none | Interface that carries the tunnels; required without IPsec |
+| `overlay.vtep-address` | string | the platform's public IPv4 address | Local tunnel endpoint address. Ignored with `overlay.ipsec` enabled: the endpoint is then the IPsec local address. Without this key and a public IPv4 address, an enabled overlay does not start |
+| `overlay.ipsec` | object | none | See [overlay/configuration.md](overlay/configuration.md) |
+| `gateway.enabled` | bool | `false` | Accepted; nothing reads it |
+| `gateway.datapath-socket` | string | none | gatewayd's datapath socket, normally `/run/gatewayd/datapath.sock`. When empty, the load-balancer and NAT64 operations are unavailable |
+| `fabric` | object | none | Physical switches, see [fabric/configuration.md](fabric/configuration.md) |
 
 ### `ipam.pools:` — explicit pools
 
-A pool takes `name`, `cidr`, `gateway`, `zone`, `dns`, `range-start`,
-`range-end`, `lease-duration` and `dhcp`. Startup fails on an empty name
-(`ErrInvalidPoolName`), a missing or invalid CIDR (`ErrInvalidPoolCIDR`) and a
-name used twice (`ErrDuplicatePoolName`).
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `ipam.pools[].name` | string | required | Pool name |
+| `ipam.pools[].cidr` | prefix | required | The pool's addresses |
+| `ipam.pools[].gateway` | address | none | Gateway address. It is reserved in the pool |
+| `ipam.pools[].zone` | string | none | Zone the pool belongs to |
+| `ipam.pools[].range-start`, `ipam.pools[].range-end` | address | none | First and last address of the dynamic range |
+| `ipam.pools[].lease-duration` | duration | none | Default lease duration of the pool |
+| `ipam.pools[].dns` | []address | none | Accepted; the pool is seeded without it |
+| `ipam.pools[].dhcp` | bool | `false` | Accepted; the pool is seeded without it |
+
+Validation fails on an empty name (`ErrInvalidPoolName`), a missing or invalid
+CIDR (`ErrInvalidPoolCIDR`) and a name used twice (`ErrDuplicatePoolName`).
+
+The configuration only creates pools. A stored pool is never changed: when its
+CIDR, gateway, dynamic range or reserved addresses differ from the
+configuration, seeding stops with `ErrSDNIPAMPoolDrift`.
 
 The plan's pools are derived: one per zone (named after it) and one per IPAM
 range except the tenant default range (`tunnel-p2p`, `loopbacks`,
@@ -601,6 +642,9 @@ allowed. A pool's `zone`, when set, must be a declared zone
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
+| `ovs.socket` | string | required | Path of the OVSDB socket. |
+| `ovs.bridge` | string | required | Name of the bridge platformd creates and manages. |
+| `ovs.protocols` | []string | none | OpenFlow protocols set on the bridge, e.g. `OpenFlow13`. |
 | `ovs.datapath` | string | `""` | Bridge `datapath_type`. Empty and `system` both select the default kernel datapath; `netdev` selects the userspace/DPDK datapath. Applied when the bridge is created and reconciled on startup when an existing bridge differs. |
 | `ovs.hw-offload` | bool | `false` | Sets `other_config:hw-offload=true` on the global Open_vSwitch row, enabling tc-flower hardware flow offload. |
 | `ovs.tc-policy` | string | `""` | Sets `other_config:tc-policy`. One of `none`, `skip_sw`, `skip_hw`. Requires `hw-offload: true`. |
@@ -625,7 +669,7 @@ Semantics:
 - Changing `ovs.datapath` for an existing bridge updates the bridge's
   `datapath_type` and logs a warning — ovs-vswitchd destroys and recreates
   the datapath, briefly interrupting forwarding on that bridge.
-- Validation fails startup on an empty `socket` (`ErrInvalidOVSSocket`) or
+- Validation fails on an empty `socket` (`ErrInvalidOVSSocket`) or
   `bridge` (`ErrInvalidBridge`), an unknown `tc-policy`
   (`ErrInvalidTCPolicy`), `tc-policy` without `hw-offload: true`
   (`ErrTCPolicyWithoutHWOffload`), and a `dpdk:` block without

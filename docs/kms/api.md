@@ -23,7 +23,7 @@ REST: base path `/api/v1/kms`. The webservice router
 (`pkg/webservice/v1/rest/kms/router.go`) serves the routes keyed by name; the
 daemon REST server (`RESTServer.SetKMSHandlers`, `pkg/api/daemon/rest_service.go`,
 mounting the handlers in `pkg/api/rest/kms_handlers.go`) serves export and the batch operations. Both serve rewrap.
-QUIC: key management `0xC0`–`0xCF`, crypto `0xD0`–`0xDA`, plus a **KMS
+QUIC: key management `0xC0`–`0xCB`, crypto `0xD0`–`0xDA`, plus a **KMS
 extended category opcode `0xCD`** whose subs `0x08`–`0x10` are the DEK calls.
 The `OpDEK*` bytes `0xF0`–`0xF5` are reserved and unserved.
 MCP: 29 `kms_*` tools, 12 `secret_*` tools and 6 `dek_*` tools.

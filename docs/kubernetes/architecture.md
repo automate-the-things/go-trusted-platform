@@ -198,7 +198,7 @@ A node without confidential hardware is attested, not confidential, and is never
 | Property | What provides it | Limit |
 |---|---|---|
 | Confidentiality | In use: the confidential VM (SEV-SNP, TDX). At rest: the go-qrdb tenant barrier and DEK, LUKS2 volumes opened in the guest. In transit: go-quicraft QUIC with mutual TLS, encrypted node tunnels, SVID mutual TLS | Only on confidential hardware |
-| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume is confidential, not integrity-protected ([§5.2](#52-storage)) |
+| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume whose integrity mode is set to none is confidential only ([§5.2](#52-storage)) |
 | Availability | Raft groups over three or more nodes on different hosts, replicas with anti-affinity, a second gateway | A host can always stop a guest: availability is a service level backed by replication, never a cryptographic claim |
 | Attestability | Node evidence to the tenant's Verifier, per-unit launch measurements, the auditor bundle | A unit is attested through its node unless it has its own guest |
 | Recoverability | [§4.8](#48-recovery) | |
@@ -235,18 +235,19 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 
 ### 5.2 Storage
 
-- A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with no integrity mode): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
-- With the default a volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity comes only with an integrity mode (go-luks2 `integrity`). No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
+- A volume is a go-blockstore volume through go-quicbaas's volume service, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with HMAC-SHA-256): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
+- With the default a volume on a confidential node is confidential and integrity-protected (go-luks2 `integrity`): whoever holds the storage cannot read it, and a changed block fails to read. The tenant may set the mode to none for a volume; its record and the node's attestation manifest state it, and a tenant's policy may refuse it. No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
 - Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). On the API front a PersistentVolumeClaim becomes a volume claim in a native document (plugin `quicbaas.kube`), served by the same volume row.
-- Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
+- A claim for many writers is served by a share of go-quicbaas's file service, through the same driver with a StorageClass of type `share` (`kubernetes-shared-files`): the files are sealed by the node that mounts them, inside the guest on a confidential node, and the service and the storage hold ciphertext. An old copy of a file or of a share put back is refused, which no volume can promise.
+- A volume has one writer. Out of scope: many writers on a volume, and snapshots through the Kubernetes API.
 
 ### 5.3 Identity and authorization
 
 - **One workload identity**: an x509-SVID `spiffe://<tenant>/svc/<name>.<namespace>`, the tenant CA as trust bundle, issued to an instance only on evidence, valid for one hour by default and 24 hours at most, renewal re-appraised. Native units and Pods get the same certificate at the same path in the unit. The contract is workload identity (go-xkms `docs/attested-workload-identity/engineering.md`). On full Kubernetes, on minors that serve the stable pod certificate API, the same identity also reaches a Pod as a pod certificate issued by go-xkms as an outside signer (go-xkms `kubernetes-pod-certificates`).
 - **Pods also get** the Kubernetes projected token for API-server access, signed in go-xkms through the API server's external service-account signer. The token's subject and the SVID name the same service, so a relying party may accept either.
 - **Authorization.** Platform APIs: go-qrdb's RBAC and ABAC decision point, one decision point. Network level: the selector policy by identity. HTTP level, for workloads without their own authorization: the trusted reverse proxy. Kubernetes RBAC governs only the tenant's Kubernetes API and cannot widen launch, key-release or network policy set outside it.
-- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`.
+- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`. (`kubernetes-credential-plugin`)
 
 ## 6. The entry paths
 
