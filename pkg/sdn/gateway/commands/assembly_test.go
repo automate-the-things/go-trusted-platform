@@ -21,8 +21,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -34,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/proxysvc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/secrets"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/hostfw"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/tunnel"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
@@ -1034,6 +1037,62 @@ func TestBuildHostRuntimeWithoutProxy(t *testing.T) {
 			}
 			if host.SecretResolver != nil {
 				t.Fatal("no secret-store section must leave every reference failing closed")
+			}
+		})
+	}
+}
+
+func TestBuildHostRuntime_IKEFromTheRelaysOnly(t *testing.T) {
+	tun := func(transport, remote string) gateway.TunnelConfig {
+		return gateway.TunnelConfig{Name: "relay", Type: "gre", Transport: transport, Remote: remote}
+	}
+	ike := func(relays ...string) []hostfw.Listener {
+		sources := make([]netip.Prefix, len(relays))
+		for i, relay := range relays {
+			sources[i] = netip.MustParsePrefix(relay)
+		}
+		return []hostfw.Listener{
+			{Protocol: hostfw.ProtocolUDP, Port: 500, Sources: sources, Comment: "ike from the ipsec relays"},
+			{Protocol: hostfw.ProtocolUDP, Port: 4500, Sources: sources, Comment: "ike from the ipsec relays"},
+		}
+	}
+	for name, tt := range map[string]struct {
+		tunnels []gateway.TunnelConfig
+		want    []hostfw.Listener
+	}{
+		"no tunnels": {},
+		"no ipsec tunnel": {tunnels: []gateway.TunnelConfig{
+			tun("", "203.0.113.100"), tun(tunnel.TransportGRE, "203.0.113.101"), tun(tunnel.TransportWireGuard, "203.0.113.102"),
+		}},
+		"only the ipsec relays, each once": {
+			tunnels: []gateway.TunnelConfig{
+				tun(tunnel.TransportIPsec, "203.0.113.101"),
+				tun(tunnel.TransportGRE, "203.0.113.102"),
+				tun(tunnel.TransportIPsec, "203.0.113.100"),
+				tun(tunnel.TransportIPsec, "::ffff:203.0.113.100"),
+				tun(tunnel.TransportIPsec, "2001:db8::100"),
+			},
+			want: ike("203.0.113.100/32", "203.0.113.101/32", "2001:db8::100/128"),
+		},
+		// Without a source a listener is open to every address.
+		"an address that does not parse opens nothing": {tunnels: []gateway.TunnelConfig{
+			tun(tunnel.TransportIPsec, "relay.example.com"),
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host, err := buildHostRuntime(&ServeConfig{Gateway: &gateway.GatewayConfig{Tunnels: tt.tunnels}}, nil, testLogger())
+			if err != nil {
+				t.Fatalf("buildHostRuntime: %v", err)
+			}
+			var got []hostfw.Listener
+			if host.Listeners != nil {
+				got = host.Listeners.Listeners()
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("listeners = %+v, want %+v", got, tt.want)
+			}
+			if err := (hostfw.Ruleset{Listeners: got}).Validate(); err != nil {
+				t.Fatalf("the host filter refuses the inventory: %v", err)
 			}
 		})
 	}
