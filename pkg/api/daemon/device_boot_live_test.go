@@ -69,7 +69,7 @@ var errBindingCaptured = errors.New("binding captured")
 // verifier does once its quote verifies.
 type liveBootAttestor struct{}
 
-func (liveBootAttestor) AttestDevice(context.Context, *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+func (liveBootAttestor) AttestBootDevice(context.Context, *platformv1.AttestDeviceRequest, []byte) (*platformv1.AttestDeviceResponse, error) {
 	return &platformv1.AttestDeviceResponse{DeviceId: liveBootDeviceID, Verified: true}, nil
 }
 

@@ -116,20 +116,23 @@ func (m *Monitor) BlockdevDel(ctx context.Context, nodeName string) error {
 
 // AddVirtioBlkDevice attaches a virtio-blk-pci device to the guest, backed by
 // a block node previously registered with BlockdevAddQcow2, via the QMP
-// device_add command. The guest sees a hot-plugged virtio disk. This is the
-// second half of an online disk hotplug.
-func (m *Monitor) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName string) error {
+// device_add command. The guest sees a hot-plugged virtio disk. rootPort is a
+// free root port (see RootPortsInUse and FreeRootPort): the root bus takes no
+// device while the machine runs. This is the second half of an online disk
+// hotplug.
+func (m *Monitor) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName, rootPort string) error {
 	if !m.connected.Load() {
 		return ErrMonitorNotConnected{}
 	}
-	if deviceID == "" || nodeName == "" {
-		return ErrMonitorCommandFailed{Command: "device_add", Cause: &MessageError{Msg: "device id and node name are required"}}
+	if deviceID == "" || nodeName == "" || rootPort == "" {
+		return ErrMonitorCommandFailed{Command: "device_add", Cause: &MessageError{Msg: "device id, node name and root port are required"}}
 	}
 
 	args := map[string]interface{}{
 		"driver": "virtio-blk-pci",
 		"drive":  nodeName,
 		"id":     deviceID,
+		"bus":    rootPort,
 	}
 	_, err := m.runCommand(qmp.Command{Execute: "device_add", Args: args})
 	return err

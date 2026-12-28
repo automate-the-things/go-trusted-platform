@@ -1697,6 +1697,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
@@ -3682,8 +3688,8 @@ func (d *Daemon) MCPServiceProvider() *MCPServiceProvider {
 // serve (and every embedded host) sets it through appbackends.WireSDKBackends
 // with a servicer over the embedded go-quicbaas service, which reads the Raft
 // cluster that service already runs (status, nodes, leader). Leave and Join
-// answer Unavailable because the pinned go-quicbaas has no leave or join seam. The
-// build-tagged *ClusterService is not what is injected here. See #334.
+// answer Unavailable because the pinned go-quicbaas has no leave or join seam.
+// See #334.
 func (d *Daemon) SetClusterService(svc ClusterServicer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

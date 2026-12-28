@@ -118,7 +118,7 @@ routes set it (`ek_first_use` on `POST /api/v1/device/profiles`, on
 `PUT /api/v1/device/profiles/{id}` and on the admin `create-profile` route). The bootstrap seeder sets it, through the
 admin `create-profile` route, on each node it found no EK for (see
 [bootstrap architecture](../bootstrap/architecture.md#phase-4--seed)); the
-unauthenticated `/api/v1/devices/templates/{id}/create-profile` route never
+unauthenticated `/api/v1/platform/devices/templates/{id}/create-profile` route never
 does. A reseed overwrites a profile with the same ID (the ID is derived from
 the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
 and no EK again, and pins whichever EK next presents itself: saving a profile
@@ -134,8 +134,8 @@ verifies against. It can be set through every transport surface:
   `DeviceProfile.ek_cert` (PEM). A non-empty value that does not parse as a
   PEM X.509 certificate is rejected with `INVALID_ARGUMENT`.
 - **REST**: `POST /api/v1/device/profiles` / `PUT /api/v1/device/profiles/{id}`
-  (webservice) and `POST /api/v1/devices/profiles` /
-  `PUT /api/v1/devices/profiles/{id}` (daemon REST) accept `ek_cert` in the
+  (webservice) and `POST /api/v1/platform/devices/profiles` /
+  `PUT /api/v1/platform/devices/profiles/{id}` (daemon REST) accept `ek_cert` in the
   profile JSON body; malformed certificates are rejected with 400.
 - **QUIC**: `OpDeviceCreateProfile` (0x38) / `OpDeviceSetProfile` (0x36) carry
   `ek_cert` on the profile wire structs.
