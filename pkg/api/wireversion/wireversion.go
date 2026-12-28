@@ -13,4 +13,4 @@ package wireversion
 //
 // It is not the release version: a release that breaks nothing keeps it, and
 // GetVersion answers both.
-const WireVersion = 1
+const WireVersion = 2
