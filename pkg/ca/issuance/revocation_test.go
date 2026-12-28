@@ -95,6 +95,7 @@ func TestIsRevoked(t *testing.T) {
 	lostBlob := api.NewStorageOperationError("objectstorage.GetObject", "read from backend", errors.New("key not found: revocations/255.json"))
 	remoteClosed, remoteUnreadable, remoteRefused := remoteErr(closed), remoteErr(unreadable), remoteErr(refused)
 	missing := serviceErr(noEntry)
+	bareText := errors.New("object not found")
 	// adapterErr is what the store the CA writes its records to answers.
 	adapterErr := func(cause error) error {
 		return &object.ObjectNotFoundError{Key: "revocations/255.json", Cause: cause}
@@ -122,6 +123,7 @@ func TestIsRevoked(t *testing.T) {
 		{name: "remote catalog has no entry", objects: fakeRevocationObjects{err: remoteErr(noEntry)}},
 		{name: "remote not found without a cause", objects: fakeRevocationObjects{err: baaserrors.NewNotFound("objectstorage.GetObject", "no such object")}},
 		{name: "adapter names the missing key", objects: fakeRevocationObjects{err: adapterErr(missing)}},
+		{name: "bare not-found text is an outage", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: bareText}, wantErr: bareText},
 		{name: "catalog is closed", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(closed)}, wantErr: closed},
 		{name: "catalog read fails", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(unreadable)}, wantErr: outage},
 		{name: "remote catalog is closed", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteClosed}, wantErr: remoteClosed},

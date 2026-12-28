@@ -141,14 +141,12 @@ func hasRecord(ctx context.Context, records xkmssdk.ObjectStorage, key string) (
 // not-found error of a remote transport, or a database not-found error. The
 // object storage service answers "object not found" for every catalog
 // failure, an outage included, so the catalog's own code decides when err
-// carries one. Without a code the service's wording
-// is enough.
+// carries one. Text alone never does.
 func isMissingObject(err error) bool {
 	if code := catalogCode(err); code != "" {
 		return code == catalog.ErrCodeEntryNotFound
 	}
-	return baaserrors.IsNotFound(err) || quicbaas.IsDatabaseErrorCode(err, quicbaas.ErrNotFound) ||
-		strings.Contains(strings.ToLower(err.Error()), objectNotFound)
+	return baaserrors.IsNotFound(err) || quicbaas.IsDatabaseErrorCode(err, quicbaas.ErrNotFound)
 }
 
 // objectNotFound is the object storage service's wording of a failed catalog
