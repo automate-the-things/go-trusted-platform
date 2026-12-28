@@ -410,19 +410,22 @@ func runGroupDelete(flags *cli.CommonFlags, tenantID, groupID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Group deleted successfully: %s", groupID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete group: %s", groupID))
+			printer.PrintError(fmt.Sprintf("Failed to delete group: %s: %s", groupID, refusalReason(status)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus(flags.OutputFormat, "failed to delete group", status)
 }
 
 // printGroupDetails prints detailed information about a group

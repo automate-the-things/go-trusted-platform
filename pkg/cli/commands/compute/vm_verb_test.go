@@ -142,19 +142,47 @@ func TestVMVerb_JSONPrintsTheStatus(t *testing.T) {
 	}
 }
 
+// assertRefused checks err is the typed error for a verb the server refused
+// for vm-1 with the message "busy".
+func assertRefused(t *testing.T, err error, operation string) {
+	t.Helper()
+	var opErr ErrVMOperationFailed
+	if !errors.As(err, &opErr) || opErr.Operation != operation || opErr.ID != "vm-1" {
+		t.Fatalf("err = %T %v, want ErrVMOperationFailed for %s vm-1", err, err, operation)
+	}
+	if opErr.Err == nil || opErr.Err.Error() != "busy" {
+		t.Errorf("cause = %v, want busy", opErr.Err)
+	}
+}
+
 // A status the server marks unsuccessful is printed as an error, not a
-// success.
+// success, and makes the verb fail.
 func TestVMVerb_UnsuccessfulStatusPrintsTheMessage(t *testing.T) {
 	var force bool
 	for _, tc := range vmVerbCases(&rebootOptions{}, &force) {
 		t.Run(tc.name, func(t *testing.T) {
 			mock, _ := tc.mock(&platformv1.Status{Success: false, Message: "busy"}, nil)
 			out, err := runCase(t, tc.verb, mock, cli.OutputFormatTable)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
+			assertRefused(t, err, tc.name)
 			if want := "[ERROR] Failed to " + tc.name + " VM: busy\n"; out != want {
 				t.Errorf("output = %q, want %q", out, want)
+			}
+
+			mock, _ = tc.mock(&platformv1.Status{}, nil)
+			out, err = runCase(t, tc.verb, mock, cli.OutputFormatTable)
+			var refused ErrVMOperationFailed
+			if !errors.As(err, &refused) || refused.Operation != tc.name {
+				t.Errorf("error = %v, want ErrVMOperationFailed for %s", err, tc.name)
+			}
+			if want := "[ERROR] Failed to " + tc.name + " VM: the server did not report success\n"; out != want {
+				t.Errorf("output without a message = %q, want %q", out, want)
+			}
+
+			mock, _ = tc.mock(&platformv1.Status{Success: false, Message: "busy"}, nil)
+			out, err = runCase(t, tc.verb, mock, cli.OutputFormatJSON)
+			assertRefused(t, err, tc.name)
+			if want := "{\n  \"success\": false,\n  \"message\": \"busy\"\n}\n"; out != want {
+				t.Errorf("json output = %q, want %q", out, want)
 			}
 		})
 	}

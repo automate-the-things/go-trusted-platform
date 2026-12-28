@@ -200,6 +200,25 @@ func TestPrepareMigration_UnsupportedReceiverIsAPrecondition(t *testing.T) {
 	}
 }
 
+// TestMigrateVMErrToStatus_VTPMDestination checks that each refusal of a vTPM
+// guest's destination is a precondition the caller cannot fix by retrying.
+func TestMigrateVMErrToStatus_VTPMDestination(t *testing.T) {
+	for _, sentinel := range []error{
+		compute.ErrMigrationDestinationNotAppraised,
+		compute.ErrMigrationDestinationClassLower,
+		compute.ErrMigrationVTPMUnsupported,
+	} {
+		t.Run(sentinel.Error(), func(t *testing.T) {
+			err := migrateVMErrToStatus(&compute.SentinelCauseError{
+				Sentinel: sentinel,
+				Cause:    &compute.MessageError{Msg: "dest.example:10443"},
+			})
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Contains(t, status.Convert(err).Message(), sentinel.Error())
+		})
+	}
+}
+
 func TestPrepareMigration_UndeterminedListenAddress(t *testing.T) {
 	recv := &migrationReceiverOrchestrator{
 		grpcMockOrchestrator: newGRPCMockOrchestrator(),

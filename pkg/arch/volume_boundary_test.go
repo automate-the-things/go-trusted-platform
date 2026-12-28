@@ -64,16 +64,23 @@ func TestVolume_NoDirectStorageImports(t *testing.T) {
 func TestVolume_DetectsSyntheticViolation(t *testing.T) {
 	t.Parallel()
 
-	for _, module := range volumeStorageModules {
-		for _, importPath := range []string{module, module + "/pkg/sub"} {
-			got, ok := volumeStorageModule(importPath)
-			if !ok {
-				t.Errorf("import %q not caught", importPath)
-				continue
-			}
-			if got != module {
-				t.Errorf("import %q matched %q, want %q", importPath, got, module)
-			}
+	// Spelled out, never derived from volumeStorageModules: dropping a module
+	// from the guard must fail here.
+	for _, tc := range []struct{ importPath, module string }{
+		{"github.com/jeremyhahn/go-blockstore", "github.com/jeremyhahn/go-blockstore"},
+		{"github.com/jeremyhahn/go-blockstore/pkg/sub", "github.com/jeremyhahn/go-blockstore"},
+		{"github.com/jeremyhahn/go-objstore", "github.com/jeremyhahn/go-objstore"},
+		{"github.com/jeremyhahn/go-objstore/pkg/sub", "github.com/jeremyhahn/go-objstore"},
+		{"github.com/jeremyhahn/go-qrdb", "github.com/jeremyhahn/go-qrdb"},
+		{"github.com/jeremyhahn/go-qrdb/pkg/sub", "github.com/jeremyhahn/go-qrdb"},
+	} {
+		got, ok := volumeStorageModule(tc.importPath)
+		if !ok {
+			t.Errorf("import %q not caught", tc.importPath)
+			continue
+		}
+		if got != tc.module {
+			t.Errorf("import %q matched %q, want %q", tc.importPath, got, tc.module)
 		}
 	}
 

@@ -238,6 +238,13 @@ type ServerConfig struct {
 	// link-local and shared-address destinations. Unexported: an internal
 	// test seam, never a configuration surface (#1896).
 	proxyAllowPrivateDestinations bool
+
+	// listen and listenPacket bind the HTTP and TFTP sockets of every
+	// Server built from this config; nil means net.Listen and
+	// net.ListenPacket. Unexported: a test seam, reached from other
+	// packages only through internal/ipxehook.
+	listen       func(network, address string) (net.Listener, error)
+	listenPacket func(network, address string) (net.PacketConn, error)
 }
 
 // Config is an alias for ServerConfig for backward compatibility.
