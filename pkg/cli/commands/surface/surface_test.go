@@ -236,9 +236,6 @@ func TestJSONOutput_EveryPrintedTypeIsListed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Build tags.
-
 // TestOutput_EveryPrintingCommandTakesJSONAndYAML fails on a command that
 // prints no data through the printer of pkg/cli, on a function that encodes
 // JSON or YAML itself, and on a branch or a printer for one format, unless
@@ -371,6 +368,9 @@ var oneFormatBranches = map[string]string{
 	"switch.runListPorts":                "prints the table, after the branch for JSON and YAML",
 	"switch.runPortStatus":               "prints the table, after the branch for JSON and YAML",
 }
+
+// ---------------------------------------------------------------------------
+// Build tags.
 
 // surfaceTagGate returns the build tags of this test binary. It fails when
 // the Makefile's default tag set differs from the one the golden recorded,
@@ -3384,8 +3384,8 @@ func fixtureRender(a *jsonSurface, pkg string) string {
 	return shapeSection(a.render(file, sortedKeys(a.byFile[file]), nil))
 }
 
-// TestCollectPrints_BaseCommandOutput: a value passed to
-// (*cli.BaseCommand).Output is printed.
+// TestCollectOutputFacts: a command that never reaches a printer, a function
+// that encodes data itself and a branch for one format are each found.
 func TestCollectOutputFacts(t *testing.T) {
 	facts := fixtureSurface(t, fixtureSource{"fx", `package fx
 import (
@@ -3439,6 +3439,8 @@ func chosen(f cli.OutputFormat) error { return cli.NewPrinter(f, false).Print(re
 	}
 }
 
+// TestCollectPrints_BaseCommandOutput: a value passed to
+// (*cli.BaseCommand).Output is printed.
 func TestCollectPrints_BaseCommandOutput(t *testing.T) {
 	a := fixtureSurface(t, fixtureSource{"fx", `package fx
 import "` + surfaceModulePath + `/pkg/cli"
