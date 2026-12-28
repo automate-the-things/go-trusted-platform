@@ -59,6 +59,25 @@ func (e *ErrListBridgesFailed) Error() string {
 
 func (e *ErrListBridgesFailed) Unwrap() error { return e.Cause }
 
+// Topology Errors
+
+// ErrGetNetworkTopologyFailed is a topology read that was refused or failed.
+type ErrGetNetworkTopologyFailed struct {
+	Cause error
+}
+
+func (e *ErrGetNetworkTopologyFailed) Error() string {
+	return fmt.Sprintf("failed to get the network topology: %v", e.Cause)
+}
+
+func (e *ErrGetNetworkTopologyFailed) Unwrap() error { return e.Cause }
+
+// ErrNoNetworkTopology is an answer that carries no topology. A network with
+// nothing in it is an empty topology, not this.
+type ErrNoNetworkTopology struct{}
+
+func (e *ErrNoNetworkTopology) Error() string { return "the answer has no topology" }
+
 // Port Errors
 
 type ErrAddPortFailed struct {
