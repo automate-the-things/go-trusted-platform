@@ -229,9 +229,10 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	if err == nil {
 		h.out.written += int64(n)
 	}
+	path := h.out.filePath // openActive writes it under the lock
 	h.out.mu.Unlock()
 	if err != nil {
-		return ErrIO{Op: "write", Path: h.out.filePath, Err: err}
+		return ErrIO{Op: "write", Path: path, Err: err}
 	}
 
 	// Fan-out without holding the file mutex.
