@@ -123,14 +123,24 @@ func TestProvisionConfigurationWithIDevID(t *testing.T) {
 	ca := newConfigurationCA(t)
 	serial := uniqueID("cfg-node")
 	idevid, idevidKey := ca.issue(t, 2, serial, x509.ExtKeyUsageClientAuth)
+	ek, _ := ca.issue(t, 6, "EK of "+serial, x509.ExtKeyUsageClientAuth)
 	want := map[string]any{"platform": map[string]any{"hostname": serial}}
+	// The record the bootstrap seeder writes: a MAC rule and the node's EK
+	// certificate, with no EK serial.
 	require.NoError(t, profiles.Save(ctx, &entities.DeviceProfile{
 		ID:         device.NewID(),
 		Name:       serial,
-		MatchRules: &entities.ProfileMatchRules{SerialPrefix: serial},
+		Role:       entities.DeviceRoleWorker,
+		MatchRules: &entities.ProfileMatchRules{MACPrefix: "52:54:00:12:34:56"},
 		Config:     want,
+		EKCert:     string(certificatePEM(ek)),
 	}))
-	enrolled := &entities.Device{Serial: serial, IDevIDCert: string(certificatePEM(idevid))}
+	enrolled := &entities.Device{
+		Serial:     serial,
+		Model:      "X10",
+		IDevIDCert: string(certificatePEM(idevid)),
+		EKCert:     string(certificatePEM(ek)),
+	}
 	require.NoError(t, devices.Create(ctx, enrolled))
 
 	server := serveDeviceRoutes(t, logger, ca, devices, profiles)
@@ -175,12 +185,51 @@ func TestProvisionConfigurationWithIDevID(t *testing.T) {
 		require.ErrorContains(t, err, "server returned status 403")
 	})
 
-	t.Run("a device no profile matches gets a typed answer", func(t *testing.T) {
+	t.Run("a device of the same model does not get the bound profile", func(t *testing.T) {
 		name := uniqueID("no-profile-node")
 		cert, key := ca.issue(t, 4, name, x509.ExtKeyUsageClientAuth)
-		require.NoError(t, devices.Create(ctx, &entities.Device{Serial: name, IDevIDCert: string(certificatePEM(cert))}))
+		otherEK, _ := ca.issue(t, 7, "EK of "+name, x509.ExtKeyUsageClientAuth)
+		modelProfile := &entities.DeviceProfile{
+			ID:         device.NewID(),
+			Name:       uniqueID("x10"),
+			Role:       entities.DeviceRoleWorker,
+			MatchRules: &entities.ProfileMatchRules{Model: "X10"},
+			Config:     map[string]any{"platform": map[string]any{"hostname": "of another device"}},
+		}
+		require.NoError(t, profiles.Save(ctx, modelProfile))
+		require.NoError(t, devices.Create(ctx, &entities.Device{
+			Serial:     name,
+			Model:      "X10",
+			IDevIDCert: string(certificatePEM(cert)),
+			EKCert:     string(certificatePEM(otherEK)),
+		}))
 		_, err := fetch(t, cert, key)
 		require.ErrorIs(t, err, provisioning.ErrConfigurationNotBound)
+	})
+
+	t.Run("a device whose hostname is another device's serial gets its own configuration", func(t *testing.T) {
+		name := uniqueID("same-name-node")
+		// The certificate names the hostname, which is the first device's serial.
+		cert, key := ca.issue(t, 8, serial, x509.ExtKeyUsageClientAuth)
+		ownEK, _ := ca.issue(t, 9, "EK of "+name, x509.ExtKeyUsageClientAuth)
+		own := map[string]any{"platform": map[string]any{"hostname": name}}
+		require.NoError(t, profiles.Save(ctx, &entities.DeviceProfile{
+			ID:     device.NewID(),
+			Name:   name,
+			Role:   entities.DeviceRoleWorker,
+			Config: own,
+			EKCert: string(certificatePEM(ownEK)),
+		}))
+		require.NoError(t, devices.Create(ctx, &entities.Device{
+			Serial:     name,
+			Hostname:   serial,
+			IDevIDCert: string(certificatePEM(cert)),
+			EKCert:     string(certificatePEM(ownEK)),
+		}))
+		got, err := fetch(t, cert, key)
+		require.NoError(t, err)
+		require.Equal(t, name, got.SerialNumber)
+		require.NoError(t, assertConfigJSONEqual(got.Config, own))
 	})
 }
 

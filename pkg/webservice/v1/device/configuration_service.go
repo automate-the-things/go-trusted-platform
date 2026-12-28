@@ -24,18 +24,30 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 )
 
+// IDevIDResolver finds the device whose recorded IDevID is leaf; identity is
+// the name in the certificate. No such device is a *device.IdentityNotFoundError.
+type IDevIDResolver interface {
+	ResolveIDevID(ctx context.Context, identity string, leaf *x509.Certificate) (*entities.Device, error)
+}
+
+// BoundProfileFinder finds the profile bound to a device by its EK, never one
+// that only matches it. No such profile is a device.ErrNoProfileForDevice.
+type BoundProfileFinder interface {
+	FindBoundProfile(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error)
+}
+
 // ConfigurationService answers an enrolled device's request for the platform
 // configuration of the profile bound to it. The device is the one whose
 // recorded IDevID the caller presents, never a value in the request, so a
 // device reads only its own configuration.
 type ConfigurationService struct {
-	devices  BootIdentityResolver
-	profiles BootProfileFinder
+	devices  IDevIDResolver
+	profiles BoundProfileFinder
 	ca       BootCABundle
 }
 
 // NewConfigurationService returns nil when any dependency is missing.
-func NewConfigurationService(devices BootIdentityResolver, profiles BootProfileFinder, ca BootCABundle) *ConfigurationService {
+func NewConfigurationService(devices IDevIDResolver, profiles BoundProfileFinder, ca BootCABundle) *ConfigurationService {
 	if devices == nil || profiles == nil || ca == nil {
 		return nil
 	}
@@ -50,11 +62,11 @@ func (s *ConfigurationService) Configuration(ctx context.Context, identity strin
 	if identity == "" || presented == nil {
 		return nil, ErrConfigurationRefused{Identity: identity, Reason: "no client certificate presented"}
 	}
-	dev, err := s.devices.ResolveIdentity(ctx, identity)
+	dev, err := s.devices.ResolveIDevID(ctx, identity, presented)
 	if err != nil {
 		var unknown *device.IdentityNotFoundError
 		if errors.As(err, &unknown) {
-			return nil, ErrConfigurationRefused{Identity: identity, Reason: "no device is enrolled under this name", Cause: err}
+			return nil, ErrConfigurationRefused{Identity: identity, Reason: "no device records the presented certificate", Cause: err}
 		}
 		return nil, ErrConfigurationUnavailable{Reason: "device lookup failed", Cause: err}
 	}
@@ -73,7 +85,7 @@ func (s *ConfigurationService) Configuration(ctx context.Context, identity strin
 		return nil, ErrConfigurationRefused{Identity: identity, Reason: "device is " + string(dev.State)}
 	}
 
-	profile, err := s.profiles.FindProfileForDevice(ctx, dev)
+	profile, err := s.profiles.FindBoundProfile(ctx, dev)
 	if err != nil {
 		var unbound device.ErrNoProfileForDevice
 		if errors.As(err, &unbound) {

@@ -242,12 +242,30 @@ Response:
 
 An enrolled device needs no EAB credential and no nonce: it presents the IDevID
 certificate that `enroll-01` issued, and the request carries no parameter. The
-webservice serves the route; the body is bare JSON, without the envelope, and is
-sent with `Cache-Control: no-store`. The machine fetches it after enrollment and
-before it activates, and the network-boot initrd fetches with the same request.
+webservice serves the route; the body is bare JSON, without the envelope. Every
+answer of the route, refusals included, is sent with `Cache-Control: no-store`.
+The machine fetches it after enrollment and before it activates, and the
+network-boot initrd fetches with the same request.
+
+The device is the one whose record holds the presented certificate
+(`Service.ResolveIDevID`). A name in the certificate that another device also
+has, as serial or hostname, changes nothing.
+
+The profile is the one whose EK certificate has the public key of the EK
+certificate on the device record (`ProfileService.FindBoundProfile`). Assigning
+a profile to a device, the bootstrap seeder and the first-use pin all record
+it. Match rules (serial, MAC, model) bind nothing here, and neither does an EK
+serial without its certificate, so these answer `404`: a device record with no
+EK certificate, a profile assigned by EK serial or MAC alone, and an
+`ek_first_use` profile whose EK is not pinned yet.
+
+Both clients (`provisioning.GetConfiguration`) refuse a server URL that is not
+`https` before they send anything, follow a redirect only within the scheme,
+host and port of that URL (`ErrConfigurationOrigin`), and refuse a response
+above 1 MiB (`ErrInvalidResponse`).
 
 Status codes: `401` no client certificate, or one the platform CA did not issue;
-`403` the certificate is not the IDevID recorded for the device, or the device
+`403` no device records the certificate as its IDevID, or the device
 is `revoked` or `suspended` (the body does not say which); `404` no profile is
 bound to the device, or its profile holds no configuration; `500` server fault
 (`ConfigurationService`, `pkg/webservice/v1/device/configuration_service.go`).
