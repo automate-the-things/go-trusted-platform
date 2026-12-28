@@ -211,7 +211,7 @@ it serves from disk like a build without the tag.
    unknown `surface` value refuses to start (`ErrUnknownSurface`).
 
    **`surface: provisioning`** mounts only the unauthenticated
-   boot-time `GET /api/v1/devices/config` and the plaintext redirect. Every
+   boot-time `GET /api/v1/platform/devices/config` and the plaintext redirect. Every
    other path gets the unknown-route `404`, and no other surface mounts that
    route. Its address is its trust boundary. Startup refuses the listener
    unless `bind-host` is an IP literal inside the provisioning zone that

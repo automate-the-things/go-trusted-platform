@@ -48,7 +48,7 @@ func TestCRUDHandler_handleServiceError_VLANsNotDistinct(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			handler, _, _ := newTestHandler()
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodPost, "/devices/profiles", nil)
+			req := httptest.NewRequest(http.MethodPost, "/platform/devices/profiles", nil)
 
 			handler.handleServiceError(rec, req, tc.err)
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -61,7 +61,7 @@ func TestCRUDHandler_handleServiceError_VLANsNotDistinct(t *testing.T) {
 func TestCRUDHandler_handleServiceError_UnrelatedStaysInternal(t *testing.T) {
 	handler, _, _ := newTestHandler()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/devices/profiles", nil)
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/profiles", nil)
 
 	handler.handleServiceError(rec, req, &platformdevice.WrappedError{Msg: "failed to save profile", Err: assert.AnError})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
@@ -74,7 +74,7 @@ func TestHandleServiceErr_VLANsNotDistinct(t *testing.T) {
 	for _, tc := range wsVLANErrorCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodPost, "/devices/templates/1/create-profile", nil)
+			req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/1/create-profile", nil)
 
 			handleServiceErr(&mockResponseWriter{}, rec, req, tc.err)
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -87,7 +87,7 @@ func TestHandleServiceErr_VLANsNotDistinct(t *testing.T) {
 // from POST /device/templates as a 500.
 func TestHandleServiceErr_TemplateNameRequired(t *testing.T) {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", nil)
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", nil)
 
 	handleServiceErr(&mockResponseWriter{}, rec, req, platformdevice.ErrTemplateNameRequired{})
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -97,7 +97,7 @@ func TestHandleServiceErr_TemplateNameRequired(t *testing.T) {
 // counterpart.
 func TestHandleServiceErr_UnrelatedStaysInternal(t *testing.T) {
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/1/create-profile", nil)
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/1/create-profile", nil)
 
 	handleServiceErr(&mockResponseWriter{}, rec, req, &platformdevice.WrappedError{Msg: "failed to save profile", Err: assert.AnError})
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)

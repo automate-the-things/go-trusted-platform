@@ -2411,7 +2411,7 @@ func (registry *HandlerRegistry) AttestationServiceServer() platformv1.Attestati
 
 // DeviceServiceServer returns the in-process DeviceService gRPC
 // implementation, or nil. The REST device router delegates
-// POST /devices/{id}/attest to it so device attestation has exactly one
+// POST /platform/devices/{id}/attest to it so device attestation has exactly one
 // verifier behind every transport (#226).
 func (registry *HandlerRegistry) DeviceServiceServer() platformv1.DeviceServiceServer {
 	return registry.params.DeviceServiceServer
