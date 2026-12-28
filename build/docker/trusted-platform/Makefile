@@ -2,6 +2,15 @@ APPNAME   ?= trusted-platform
 PLATFORMD ?= platformd
 VOLUME    ?= ./trusted-data
 
+# The host-built static binaries the images carry: `make build` and
+# `make build-arm64` in the repository root write them.
+BINARY_AMD64 ?= ../../../bin/platformd
+BINARY_ARM64 ?= ../../../bin/aarch64/platformd
+
+# default's prerequisites run in order (clean, copy, build), also under the
+# -j the top-level docker-platform-load passes.
+.NOTPARALLEL:
+
 # APT_PROXY: the apt cache the image's apt-get goes through, passed only when
 # set (the top-level Makefile's APT_PROXY, #2859), and only as the BuildKit
 # secret aptproxy read from the exported variable: a build argument would be
@@ -19,26 +28,20 @@ volume:
 
 .PHONY: binaries
 binaries:
-	# x86_64
-	CONTAINER=$$(docker create $(APPNAME)-builder-alpine:amd64); \
-		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD)-static $(PLATFORMD); \
-		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD)-debug-static $(PLATFORMD)-debug
-	# ARM64
-	CONTAINER=$$(docker create $(APPNAME)-builder-alpine:arm64); \
-		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD)-static $(PLATFORMD); \
-		docker cp $$CONTAINER:/builder/go-trusted-platform/$(PLATFORMD)-debug-static $(PLATFORMD)-debug
+	cp $(BINARY_AMD64) $(PLATFORMD)-amd64
+	cp $(BINARY_ARM64) $(PLATFORMD)-arm64
 
 .PHONY: build-debian
 build-debian:
 	DOCKER_BUILDKIT=1 docker build --load \
 		--platform=linux/amd64 \
-		--build-arg PLATFORMD=$(PLATFORMD) \
+		--build-arg PLATFORMD=$(PLATFORMD)-amd64 \
 		$(APT_PROXY_SECRET) \
 		-t $(APPNAME)-debian:amd64 \
 		-f Dockerfile-debian .
 	DOCKER_BUILDKIT=1 docker build --load \
 		--platform=linux/arm64 \
-		--build-arg PLATFORMD=$(PLATFORMD) \
+		--build-arg PLATFORMD=$(PLATFORMD)-arm64 \
 		$(APT_PROXY_SECRET) \
 		-t $(APPNAME)-debian:arm64 \
 		-f Dockerfile-debian .
@@ -47,15 +50,15 @@ build-debian:
 build-alpine:
 	docker build --load \
 		--platform=linux/amd64 \
-		--build-arg PLATFORMD=$(PLATFORMD) \
+		--build-arg PLATFORMD=$(PLATFORMD)-amd64 \
 		-t $(APPNAME)-alpine:amd64 \
 		-f Dockerfile-alpine .
 	docker build --load \
 		--platform=linux/arm64 \
-		--build-arg PLATFORMD=$(PLATFORMD) \
+		--build-arg PLATFORMD=$(PLATFORMD)-arm64 \
 		-t $(APPNAME)-alpine:arm64 \
 		-f Dockerfile-alpine .
 
 .PHONY: clean
 clean:
-	rm -rf $(VOLUME) $(PLATFORMD) $(PLATFORMD)-debug
+	rm -rf $(VOLUME) $(PLATFORMD)-amd64 $(PLATFORMD)-arm64

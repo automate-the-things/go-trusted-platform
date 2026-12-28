@@ -1,6 +1,6 @@
 # Component Health — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/health/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -117,6 +117,10 @@ measurement taken at `Timestamp`, valid for that instant only.
 The one long-lived state is the checker map itself, which lives in process
 memory for the daemon's lifetime and is cleared by `Close`.
 
+The registry exists only once the daemon is built. A node that waits to be
+initialised or unsealed serves none of these probes; it answers `GET /healthz`
+instead ([`docs/daemon/api.md`](../daemon/api.md)).
+
 Nothing crosses a process or host boundary from inside this package. A
 *checker* may — `NTPServiceHealthChecker` polls chronyd's control socket, and
 `CAServiceHealthChecker` reads certificates — but that is the checker's
@@ -140,7 +144,8 @@ certificate, for the probes too; the webservice listener does not.
 The breakdown is gated — gRPC `GetHealth` needs the permission `platform:read`,
 `/api/v1/platform/health` needs the role `admin` — with one exception:
 `/api/v1/health` on the daemon's own listener has no permission check and lists
-every component with its status and message. `Details` crosses no transport, but
+every component with its status and message, always with HTTP 200, so read the
+`status` field and not the code. `Details` crosses no transport, but
 it is written as public all the same, so a projection that adds it leaks nothing:
 
 - the CA checker publishes the root subject common name and validity window,
@@ -201,7 +206,7 @@ enumerate the daemon's services.
 | Vocabulary | healthy / degraded / unhealthy / unknown | SERVING / NOT_SERVING / SERVICE_UNKNOWN / UNKNOWN |
 | Granularity | per component, with `Details` | one overall verdict (empty service name), boolean |
 | Interface | `health.HealthChecker` (`Name`, `Check`) | `daemon.HealthChecker` (`HealthCheck(ctx) error`) |
-| Streaming | no | yes (`Watch`, 1 s poll) |
+| Streaming | no | yes (`Watch`, 1 s poll); unlike `Check` it needs the permission `platform:read` |
 
 **The two `HealthChecker` interfaces are different types with the same name.**
 `health.HealthChecker` returns a `ComponentHealth`; `daemon.HealthChecker`

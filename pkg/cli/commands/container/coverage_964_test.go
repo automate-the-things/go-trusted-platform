@@ -408,13 +408,22 @@ func TestRunLifecycle_ReportsDaemonStatus(t *testing.T) {
 			assert.Equal(t, "c-964", srv.requestedID())
 
 			srv.status = &platformv1.Status{Success: false, Message: "busy"}
+			var refused ErrContainerOperationFailed
 			out, err = runCaptured(t, func() error { return tc.run(computeFlags(sock, cli.OutputFormatTable), "c-964") })
-			require.NoError(t, err)
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tc.operation, refused.Operation)
+			assert.Equal(t, "c-964", refused.ID)
+			assert.EqualError(t, refused.Err, "busy")
 			assert.Contains(t, out, "[ERROR] Failed to "+tc.operation+" container: busy")
 
 			out, err = runCaptured(t, func() error { return tc.run(computeFlags(sock, cli.OutputFormatJSON), "c-964") })
-			require.NoError(t, err)
+			require.ErrorAs(t, err, &refused)
 			assert.Contains(t, out, "busy")
+
+			srv.status = &platformv1.Status{}
+			out, err = runCaptured(t, func() error { return tc.run(computeFlags(sock, cli.OutputFormatTable), "c-964") })
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, "[ERROR] Failed to "+tc.operation+" container: the server did not report success\n", out)
 
 			_, err = runCaptured(t, func() error { return tc.run(computeFlags(sock, cli.OutputFormat("xml")), "c-964") })
 			assert.ErrorAs(t, err, &cli.ErrInvalidOutputFormat{})

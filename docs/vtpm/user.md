@@ -1,6 +1,6 @@
 # Virtual TPM — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Working with virtual TPMs, in the order you do it. Internals are in
 > [engineering.md](engineering.md).
 
@@ -194,8 +194,14 @@ platformctl vtpm export web-01-tpm --output ./web-01-tpm.tar.gz
 platformctl vtpm import ./web-01-tpm.tar.gz
 ```
 
-Stop the vTPM before you export it. The import keeps the bundle id and is refused
-if that id already exists on the target. The archive may be at most 256 MiB.
+Stop the vTPM before you export it. An export of a running vTPM succeeds, but
+the archive can hold an older TPM state than the one in use. The import keeps the
+bundle id and is refused if that id already exists on the target. The archive may
+be at most 256 MiB, both as a file and unpacked.
+
+`vtpm export` refuses to replace an existing file. With `--overwrite` it replaces
+the file and keeps its owner, group and mode. An export that
+the daemon refuses leaves the existing file as it was.
 
 The archive carries the vTPM's identity, its NVRAM, its sealed data and its
 Secure Boot private keys, and it is **not encrypted**. **Treat it as key
@@ -212,21 +218,21 @@ does not fit in a single message.
 **A runtime operation says the vTPM is not running.**
 The swtpm daemon is not running for that bundle. `vtpm start --bundle-id ...`.
 
-**Unavailable, naming the swtpm socket.**
+**"swtpm socket ... unavailable".**
 The platform's own `tpm:` setting names a swtpm socket that is not there. This
 is the node's TPM, not a bundle's.
 
-**"not a character device" or "not a Unix socket".**
+**"is not a TPM character device" or "is not a unix domain socket".**
 The configured TPM path is the wrong kind of thing — a hardware device path
 pointing at a socket, or the reverse. The platform type-checks the path before
 opening it so this reports as a configuration error rather than an unreadable
 open.
 
-**"no TPM detected" or "hardware TPM unavailable".**
+**"no TPM detected" or "hardware TPM device ... unavailable".**
 The node itself has no TPM to talk to; this is not about a bundle. Check that
 the device or the swtpm socket in the `tpm:` setting exists and is readable.
 
-**"TPM device open failed".**
+**"failed to open TPM device".**
 Found it, could not open it. Permissions, or something else holds it.
 
 **A bundle exists but attestation fails.**

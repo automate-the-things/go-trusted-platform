@@ -96,6 +96,11 @@ Field names per transport:
 The service does not range-check `slot`. For RemoveKey and ChangePassphrase
 go-luks2 refuses a slot that is out of range or does not exist, which answers
 as *any other error* (§4). On REST and QUIC an omitted `slot` decodes as `0`.
+The MCP tools refuse a `slot` that is missing, not a whole number, negative or
+larger than an int32 with `ErrLUKSSlotRequired` (`InvalidArgument`): the MCP
+server hands them the number as the caller wrote it, so a fraction is never
+rounded to a keyslot, and a number written with an exponent is refused. The SDK
+always sends `slot`, keyslot `0` included.
 
 `key_size` is the volume key size in bits in the Info response and the keyslot
 key size in bytes in `slots[]`. `metadata_json` is the parsed header metadata
@@ -118,6 +123,9 @@ alone. `require_uv` is honoured, and the token's `fido2-up-required` records it.
 | Service error | REST | gRPC | QUIC |
 |---|---|---|---|
 | `ErrLUKSNotConfigured` | 503 | `Unavailable` | `StatusUnavailable` |
+| `ErrLUKSFIDO2NotWired` (EnrollFIDO2, no FIDO2 handler) | 503 | `Unavailable` | `StatusUnavailable`, message as payload |
+| `ErrLUKSTPMNotWired` (EnrollTPM, no TPM handler) | 503 | `Unavailable` | `StatusUnavailable`, message as payload |
+| `ErrLUKSHardwareUnavailable` (handler present, hardware not reached) | 503 | `Unavailable` | `StatusUnavailable`, message as payload |
 | `ErrLUKSRootRequired` | 403 | `PermissionDenied` | `StatusPermissionDenied` |
 | `ErrLUKS{Device,Passphrase,NewPassphrase,CredentialID,Slot}Required` | 400 | `InvalidArgument` | `StatusInvalidArgument` |
 | `ErrLUKSConfirmRequired` (RemoveKey without `confirm`) | 400 | `InvalidArgument` | `StatusInvalidArgument` |

@@ -1102,6 +1102,7 @@ func deviceStatusError(err error) error {
 	// Typed validation failures from the service layer are client errors.
 	var (
 		vlans            device.ErrProfileVLANsNotDistinct
+		retiredNetwork   device.ErrRetiredNetworkKey
 		tlsClear         device.ErrTLSServerNameClearConflict
 		identityRequired device.ErrDeviceIdentityRequired
 		templateID       device.ErrInvalidTemplateID
@@ -1112,7 +1113,8 @@ func deviceStatusError(err error) error {
 		goldenFWHash     entities.ErrInvalidGoldenFWHash
 		deviceClass      entities.ErrInvalidDeviceClass
 	)
-	if errors.As(err, &vlans) || errors.As(err, &tlsClear) ||
+	if errors.As(err, &vlans) || errors.As(err, &retiredNetwork) ||
+		errors.As(err, &tlsClear) ||
 		errors.As(err, &identityRequired) || errors.As(err, &templateID) ||
 		errors.As(err, &templateName) || errors.As(err, &templateAbsent) ||
 		errors.As(err, &badEvidence) || errors.As(err, &diceDeviceID) ||

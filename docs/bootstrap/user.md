@@ -158,7 +158,7 @@ and compute templates, and `raspberrypi/cm4` has a control-plane template only.
 **A node's EK can be named in the file.** Give a node its TPM's EK
 certificate as inline PEM in `ek_cert`, or as a path in `ek_cert_file`
 (relative to `bootstrap.yaml`), not both. Read it on the node with
-`platformctl tpm ek`. An inline certificate that does not parse is refused
+`platformctl tpm ek certificate`. An inline certificate that does not parse is refused
 when the file loads; a file that does not parse is logged at discovery and
 the node has no EK. Without either, discovery asks the node's BMC, and no
 supported BMC returns it yet. `bootstrap discover` shows what it found. The
@@ -305,6 +305,11 @@ probe over an unverified connection and report a green result it could not stand
 behind. Fix the trust path first; a green result obtained by ignoring
 certificates is worth nothing.
 
+**`unreachable` on a gateway or worker can be a name problem.** Those nodes are
+dialed by the `hostname` in the file, and the certificate they serve must carry
+that same name. A short hostname against a certificate that names only the full
+domain name reads as `unreachable`.
+
 ---
 
 ## Establishing trust on a machine by hand
@@ -321,6 +326,9 @@ platformctl bootstrap trust \
 `auto` tries DNS-based verification, then the Noise channel, then certificate
 pinning, and stops at the first success. Naming a single strategy makes it the
 only one — which is what you want when you need to know that *that* path works.
+The Noise channel needs `--noise-key` and `--noise-addr`, and certificate pinning
+needs `--spki-pin`; without them those steps fail. `--strategy embedded` relies on
+the machine's own system trust store, and `auto` never tries it.
 
 Three practical notes:
 
@@ -404,6 +412,10 @@ Controllers almost always present self-signed, frequently expired certificates.
 | `ca-file` | Your controllers were issued certificates by a CA whose bundle you have |
 | `dane` | You publish TLSA records for your controllers |
 | `tofu` | Neither of the above: the controller's own certificate is pinned on first contact |
+
+A `bmc_spki_pin` with no `bmc_trust` means `spki` alone. If no node in the file
+sets `bmc_trust`, a node with no pin is checked against the workstation's system
+roots, which a self-signed certificate fails.
 
 **Captured pins do not survive the run.** They live in memory for one
 `bootstrap run` and are gone afterwards. That means a controller certificate that

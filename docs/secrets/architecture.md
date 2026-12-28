@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/config/secrets/`, `pkg/bootstrap/`, `pkg/app/secrets*.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -148,13 +148,16 @@ resolver means its URIs are **not replaced and do not abort startup** (§5.3).
 `platformctl bootstrap secrets migrate` is a **separate, text-level** pipeline
 that does not use the registry at all:
 
-1. Read the YAML file as bytes; regex- and indentation-scan for URIs.
+1. Read the YAML file as bytes; regex- and indentation-scan for `kms://`,
+   `remote-kms://`, `env://`, `idevid://` and `file://` URIs. Other schemes are
+   not seen.
 2. Resolve `env://` and `file://` **only** ([cli.md](cli.md) §6).
 3. Encrypt each value with `kmsClient.EncryptDomain`. The ciphertext is not
    kept and **nothing is written to the secret store**.
 4. `ConfigWriter.Backup()`, then `UpdateSecretReferences` rewrites the YAML
    nodes to `kms://config/<path/with/slashes>` atomically (temp file → sync →
-   rename), restoring from backup if the update fails.
+   rename), restoring from backup if the update fails. The scan records no list
+   indexes, so a reference inside a YAML list stays as it was.
 5. Verify that the key encrypts, then print a summary.
 
 The new references resolve only once a secret has been stored under each path,
@@ -230,8 +233,9 @@ as raw bytes ([cli.md](cli.md) §5).
    place and does not store the values it replaces (§4). It backs up first unless `--no-backup`, and restores on failure. Run
    `--dry-run` before the real thing.
 
-11. **`--raw` and `--show-secrets` print plaintext.** Both CLI flags exist for
-    debugging and both defeat the masking that is otherwise on by default.
+11. **`--raw` and `--show-secrets` print plaintext.** `resolve --raw` does so in
+    every output format, `verify --show-secrets` in JSON and YAML output. Both
+    exist for debugging; without them no verb prints a full value.
 
 12. **`ProcessSecrets` logs field *paths*, never values.** Do not add value
     logging to that path.
@@ -263,7 +267,7 @@ as raw bytes ([cli.md](cli.md) §5).
 | `idevid://` on an ordinary start | The resolver is not registered, because the TPM opens after the walk (§5.3). |
 | `platformctl bootstrap secrets resolve kms://...` | Returns `ErrSecretsNotImplemented` — *"secrets service is not yet implemented in the platform KMS"*. Only `env://` resolves. |
 | `platformctl bootstrap secrets resolve idevid://...` / `remote-kms://...` | `ErrResolverNotAvailable` — the CLI has no TPM decrypter and no remote client. |
-| `platformctl bootstrap secrets` scheme detection | `detectScheme` knows `kms://`, `remote-kms://`, `env://`, `idevid://` only. `file://` is handled by an extra `detectSchemeWithFile` in the migrate path; `dynamic://` and `xkms://` are unknown to the CLI entirely and report `unknown or missing scheme`. |
+| `platformctl bootstrap secrets` scheme detection | `detectScheme` knows `kms://`, `remote-kms://`, `env://`, `idevid://` only. `file://` is handled by an extra `detectSchemeWithFile` in the migrate path; `dynamic://` and `xkms://` are unknown to the CLI entirely. `resolve` reports `unknown or missing scheme` for all three; `status` and `verify` pass over them without a message. |
 | `isResolverAvailable` | Hard-codes `true` for `kms`, `env`, `autogen`, `remote-kms`, `encrypted` and `false` otherwise. `detectScheme` names the IDevID scheme `idevid`, so `idevid://` references are reported as unavailable. `secrets status` availability output is advisory, not measured. |
 
 ## 8. Related

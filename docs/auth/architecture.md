@@ -1,6 +1,6 @@
 # Platform Authentication — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -124,7 +124,9 @@ is this" so downstream authorization has one input.
 4. `auth.MTLSAdapter.Authenticate(ctx, leaf)`:
    dates → chain verify against `TrustedRoots` with `ExtKeyUsageClientAuth` →
    optional revocation check via the CA → optional IDevID check (advisory) →
-   `ExtractIdentity` → `ExtractTenant` (the first subject OU).
+   `ExtractIdentity` → `ExtractTenant` (the first subject OU). `Authenticate`
+   gets the leaf alone, so a CA that issues client certificates through an
+   intermediate needs that intermediate in `TrustedRoots`.
 5. The `*auth.Identity` is stored on the context under `ContextKeyIdentity`;
    handlers read it with `daemon.IdentityFromContext`.
 
@@ -134,7 +136,8 @@ itself and, when revocation checking is on, the call to the CA.
 ### A human authenticating and receiving a token
 
 1. `platformctl auth login [--method mtls|fido2|piv]` resolves a go-quicbaas
-   address from `PLATFORMCTL_QUICBAAS_ADDR`, else the active CLI context.
+   address from `PLATFORMCTL_QUICBAAS_ADDR`, else the active CLI context. A
+   `fido2` login also needs `--tenant`, the tenant the login runs in.
 2. `Client.Login` (`sdk/go/services/auth/client.go`) performs the factor exchange against
    go-quicbaas.
 3. A session token comes back; `--save-token` writes it `0600` under
@@ -236,7 +239,6 @@ refuses a backbone-issued session:
 | Session creation — `jwt.RestHandler.CreateSession` | `400 ErrInvalidUserClaim`, no session. Test: `TestCreateSession_RefusesABackboneSession` |
 | `POST /api/v1/invitations` — `rest/invitation` `resolveUserID` | Resolves no inviter (0) when the body names none; `InvitationService.Create` refuses it (`ErrInvalidInvitation`, "inviter ID is required") rather than recording an invitation from nobody. The tenant is the session's, which is the workspace |
 | Tenant middleware — `middleware/tenant` `ExtractTenantContext` | `401 ErrMissingUserClaim`. Only tests construct it (`NewMiddleware`) |
-| Legacy invitation handler — `webservice/v1/invitation` | `401` "missing user context". Only tests import the package |
 | `InvitationService.Accept`, MCP `platform_invitation_accept` | Not session-derived: the redeemer's platform user id comes from registration (`RegisterInvitedUser`) or the tool's `user_id` argument, and 0 is refused |
 
 No renewal credential reaches the client. The backbone mints one alongside its
@@ -280,8 +282,15 @@ in no tenant, a deleted workspace, an invitation whose redemption never
 finished, or a workspace that resolves to the operating tenant itself — is
 refused `403` with `login.NoWorkspaceError`. A workspace account that is
 suspended, locked, disabled or being deleted is refused `403` with
-`login.InactiveAccountError`. There is no
-fallback to the operating tenant: the proof was good, but there is nowhere of
+`login.InactiveAccountError`.
+
+An unfinished invitation can still complete at login. When the passkey was
+registered but the acceptance failed after it, a login with that same passkey
+accepts the invitation first (`TenantUserService.ResumeRedemption`), provided
+the invitation is still pending, has not expired, and names the user's email
+and workspace. In every other case the login is refused as above.
+
+There is no fallback to the operating tenant: the proof was good, but there is nowhere of
 the principal's own to land. An operator whose only tenant is the operating one
 signs in to that tenant through the admin claim, not the browser login.
 
@@ -313,15 +322,17 @@ would otherwise be an admin there. Before minting, the driver asks its
 carries those, and only those. On the daemon the resolver is
 `restiam.WorkspaceRoleResolver`, which reads the workspace's go-quicbaas IAM user
 by the backbone subject's email through the SDK
-(`IAM().User().GetByEmail(ctx, workspace, email)`) and takes its `Roles`, the
-names the user mirror and IAM role assignments store and the session guards
-check.
+(`IAM().User().GetByEmail(ctx, workspace, email)`). That user holds role IDs or
+names, so the resolver looks each one up and puts the role's name in the
+session, which is what the session guards check. A reference it cannot find
+stays as it is.
 
 | Lookup | Session roles |
 |--------|---------------|
 | The workspace holds the user | That user's roles in the workspace |
-| The workspace does not hold the user (`NotFound`: an invited member is mirrored only by the startup reconcile) | None |
+| The workspace does not hold the user (`NotFound`: registration found no IAM client to mirror the user with, and the startup reconcile has not run since) | None |
 | No IAM client wired, so no resolver | None |
+| The user's account in the workspace is suspended, locked, disabled or being deleted | No session: `403` with `login.InactiveAccountError` |
 | Any other failure | No session: `500` with `login.WorkspaceRolesError`, nothing is minted |
 
 A session that stays in the ceremony's tenant keeps the backbone's roles.
@@ -365,13 +376,15 @@ GID}` land on the context. `RequireRoot` / `RequireUID` / `RequireGID` /
    tenants.**
 
 5. **The tenant is always the first subject OU.** `ExtractTenant` reads nothing
-   else. A certificate with no OU is refused with `ErrTenantNotFound`.
+   else. A certificate with no OU, or with an empty first OU, is refused with
+   `ErrTenantNotFound`.
    `MTLSConfig.TenantField` and `MTLSConfig.DefaultTenant` do not change that:
    no code reads them to choose or to fill in the tenant.
 
-6. **`SkipMethods` is an authentication bypass by design.** Health and
-   reflection endpoints are the intended contents. Anything else added there is
-   unauthenticated.
+6. **`SkipMethods` is an authentication bypass by design.** The daemon's list,
+   `grpcTCPSkipMethods`, holds the health, liveness and readiness probes and the
+   two diskless boot calls, which authenticate the node themselves. Anything
+   else added there is unauthenticated.
 
 7. **Token validation is per transport, and the scope catalogs default to
    deny.** The gRPC catalog maps every registered RPC, and the OIDC
@@ -406,9 +419,9 @@ GID}` land on the context. `RequireRoot` / `RequireUID` / `RequireGID` /
    resulting resource/action pair. An unclassified operation is
    `StatusPermissionDenied`. With `requireAuth` set and no validator the
    middleware answers `StatusUnavailable`. Under mTLS the verified peer
-   certificate authenticates a tokenless frame. `SkipIAMValidation` disables
-   authentication only, and the catalog still refuses unclassified
-   operations. MCP likewise refuses permissioned tools when no authorization
+   certificate authenticates a tokenless frame. Without mTLS,
+   `SkipIAMValidation` disables authentication and the permission check
+   together; the catalog still refuses unclassified operations. MCP likewise refuses permissioned tools when no authorization
    backend exists.
 
 9. **Unix socket credentials are kernel-verified and unforgeable** — the
@@ -450,9 +463,18 @@ implements the paths.
 | **B. sign a CSR** | `bootstrap-admin-csr-path` | certificate only; the key stays with whoever made the CSR |
 | **C. adopt a held certificate** | `bootstrap-admin-piv-cert-path` | certificate only; the key stays on the PIV token |
 
-`admin-factors` is a separate setting: the login factors enrolled for that
-administrator. Empty means the mTLS factor alone. `passkey-device` picks one
-FIDO2 authenticator when several are attached. The platform does not validate
+Both path keys are strings and empty by default. The same section holds the
+settings for the factors themselves:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `self-service-registration.enabled` | boolean | `false` | Whether a person may register without an invitation. When it is off, a registration without an invitation token is refused `403`. |
+| `admin-factors` | list of strings | empty: the mTLS factor alone | The login factors enrolled for that administrator: `mtls`, `fido2`, `piv` |
+| `passkey-device` | string | empty: the only one attached | The FIDO2 authenticator to use when several are attached |
+| `webauthn-attestation-roots-file` | string | empty | PEM bundle of the manufacturers' FIDO attestation roots. Without it the embedded server refuses every administrative WebAuthn enrollment. |
+| `webauthn-aaguid-allowlist-file` | string | empty | JSON list of the authenticator models (AAGUIDs) the embedded server accepts for an attested enrollment. Without it the list is empty and every such enrollment is refused. |
+
+The platform does not validate
 the factor names; the embedded server does, during enrollment, so an unknown
 name fails at first boot and not when the configuration is loaded.
 
@@ -507,7 +529,8 @@ validity window, the TLS-client extended key usage, `CN == admin`, and a URI
 SAN of exactly the shape
 `spiffe://<trust-domain>/tenant/<operating tenant>/user/admin`.
 
-The SPIFFE identity is mandatory. `quicbaas.spiffe-trust-domain` is a required
+The SPIFFE identity is mandatory. `quicbaas.spiffe-trust-domain` (a string,
+`example.internal` in the built-in defaults) is a required
 setting of the embedded server, so every first-boot admin certificate carries
 the identity. The path is matched segment by segment, so a trust domain,
 tenant or user name crafted to end in `user/admin` does not satisfy it. The
@@ -548,8 +571,10 @@ calls the SDK.
 - **Status fails closed.** An SDK error is a 500, never "unclaimed".
 - **Secrets are single-use, short-lived, limited in number and not kept.** The
   store holds the SHA-256 digest of each challenge and token and hashes what a
-  caller presents. A restart invalidates all of them. The limit reserves its
-  slot atomically, so concurrent callers cannot exceed it.
+  caller presents. A restart invalidates all of them. At most 64 unspent
+  challenges and 64 unspent claim tokens exist at a time; the next request gets
+  429 (`ErrTooManyOutstanding`). The limit reserves its slot atomically, so
+  concurrent callers cannot exceed it.
 - **Every rejected proof is the same 403**, so a caller cannot probe the
   anchor, the identity rule and the challenge store one by one.
 - **`passkey/finish` spends the claim token whatever the outcome**, so a failed
@@ -597,15 +622,15 @@ request.
 ### The minimum gated set
 
 **`/api/v1/iam/**` requires an authenticated caller with the `admin` role**,
-reads included. Three routers take an `Authorization` value or a tenant guard
-and leave their routes unregistered when a guard is missing: IAM, tenants and
-PXE.
+reads included. The IAM, tenants, proxy and BMC routers and the PXE operator
+and gateway routes also need a tenant guard, and stay unregistered when it
+cannot be built. The KMS routes are registered but then refuse every request.
 
 | Routes | Tenant guard | Rule |
 |---|---|---|
 | IAM routes that name a tenant, in the path or the `tenant_id` query | `RequireOwnTenant` | The named tenant is the caller's own. The system tenant gets no exception. A request that names no tenant uses the session's. |
 | `/api/v1/iam/tenants` and `/api/v1/iam/tenants/{tenant}` | `RequireTenant` with the operating tenant | Tenant records belong to the control plane, so only the system tenant reaches them. A tenant admin reads their own tenant through `/api/v1/tenants`. |
-| `/api/v1/kms/**`, `/api/v1/proxy/**`, the PXE operator and gateway routes | `RequireTenant` with the operating tenant | These act on one platform-wide store or key namespace. |
+| `/api/v1/kms/**`, `/api/v1/proxy/**`, `/api/v1/bmc/**`, the PXE operator and gateway routes | `RequireTenant` with the operating tenant | These act on one platform-wide store or key namespace. |
 
 `TestRegisterRoutes_EveryTenantScopedRouteIsGuarded` walks the registered IAM
 routes, so a new route cannot skip the guard of its neighbours.
@@ -641,7 +666,7 @@ would lock them out.
 | `/device` | `/device/profile`, `/device/activate`, `/device/heartbeat`, `/device/boot/certificate` | A verified mTLS client certificate; for the boot certificate, a signature by the node's TPM-resident key over the connection |
 | `/invitations` | `/invitations/accept`, `/invitations/token/{token}` | The invitation token |
 | `/pxe` | `/pxe/webhook/complete`, mounted only when enabled | An HMAC-SHA256 of the body **and** a verified device client certificate ([`docs/ipxe/api.md`](../ipxe/api.md) §4) |
-| `/attestation` | the quote and clock routes | An operator session, or a machine admitted by the node's caller policy ([`docs/attestation/api.md`](../attestation/api.md)) |
+| `/attestation` | `/attestation/quote`, `/attestation/host`, `/attestation/clock` | An operator session, or a machine admitted by the node's caller policy ([`docs/attestation/api.md`](../attestation/api.md)) |
 
 Three rules follow:
 
@@ -668,18 +693,21 @@ workloads is what an attacker reads first.
 | `/sdn`, `/switches`, `/overlay`, `/dns`, `/eab`, `/ntp`, `/vpn`, `/proxy` | Network policy, tenant isolation, issuance credentials, the clock |
 | `/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`, `/gateway/ipam/**`, `/gateway/state/**` | Routing, addressing and the view of all gateways |
 | `/bmc/**` | Out-of-band control of a machine |
-| `/invitations`, `/devices`, `/pxe`, `/provisioning/sessions/**`, `/provisioning/devices/**`: the operator routes | Who joins a tenant, and what a machine boots with |
-| `/cache`, `/messaging`, `/object-storage`, `/scheduler`, `/events`, `/quicbaas` | The data services and their event stream |
+| `/invitations`, `/platform/devices`, `/pxe`, `/provisioning/sessions/**`, `/provisioning/devices/**`, `/attestation`: the operator routes | Who joins a tenant, and what a machine boots with |
+| `/cache`, `/messaging`, `/object-storage`, `/scheduler`, `/quicbaas` | The data services |
 
 Several of these also check a scope for each route
 (`middleware.ScopeAuthorizer`), so a platform token needs both the role and
 the scope.
 
-`/v2`, the OCI Distribution API at the host root, takes no role gate. It
-authenticates by TPM attestation
-([`docs/registry/engineering.md`](../registry/engineering.md) §2), and its
-client has a quote and no bearer token. `/compute/images` is the management
+`/v2`, the OCI Distribution API at the host root, is gated for reads and
+writes. A caller with a client certificate is judged by the node's caller
+policy, as on the attestation quote route. Every other caller needs an
+operator session with the `admin` role. `/compute/images` is the management
 view of the same images.
+
+`GET /api/v1/capabilities`, `/api/v1/config` and `/api/v1/events/{page}` need
+an authenticated caller and no role.
 
 #### `/api/v1/tenants` carries a within-tenant boundary the role cannot express
 
@@ -709,7 +737,7 @@ These answer a caller with no credential, and each must:
 | `/api/v1/login`, `/api/v1/login/refresh` | They issue the credential |
 | `/api/v1/webauthn/**` | Registration and login run before a session exists |
 | `/api/v1/admin/claim/**` | The ceremony of §6b, protected by the certificate proof |
-| `GET /api/v1/ca/{bootstrap,crl,bundle,root,intermediate,info}` | The CA's own chain, identity and CRL. No list of issued certificates and no key material. |
+| `GET /api/v1/ca/{bootstrap,crl,bundle,root,intermediate,info}`, `GET /v1/ca/bootstrap` at the host root | The CA's own chain, identity and CRL. No list of issued certificates and no key material. |
 | `GET /api/v1/platform/service-registry` | Which REST surfaces are configured, so the console can show a dark one before login |
 | `/api/v1/acme/**` | ACME authenticates by its own mechanisms: account keys and EAB. The directory, the nonce and the CA bundle are open by protocol. |
 
@@ -727,9 +755,9 @@ transport takes the caller's tenant from a header or from a request field.
 | A2 | `AuthMiddleware.AuthorizeRequest` (`pkg/api/quic/auth.go`) | The scope of a QUIC operation. An operation with no permission, or a request with no decision point, is refused. |
 | A3 | `buildGRPCMethodPermissions` and `preAuthMethods` (`pkg/api/grpc/method_permissions.go`) | The permission of each gRPC method. A method in neither is refused. |
 | A4 | `opcodePermissions` and `categoryPermissions` (`pkg/api/quic/opcode_permissions.go`) | The permission of each QUIC operation |
-| A5 | `declaredToolPermissions` (`pkg/api/mcp/authz.go`), with the table in `pkg/api/mcp/tool_permissions.go` | The permission of each MCP tool. A tool in neither is refused. |
+| A5 | `declaredToolPermissions` (`pkg/api/mcp/authz.go`), with the table in `pkg/api/mcp/tool_permissions.go` | The permission of each MCP tool. A tool that is not in the table is refused. |
 | A6 | `AuthFactorHandlers.callerAuthorized` (`pkg/api/rest/auth_factor_handlers.go`) | Who may issue an mTLS factor certificate: `IAMPEPClient.Check` decides. The names in the client certificate grant nothing. |
-| A7 | `UnixRootOnlyUnaryInterceptor` (`pkg/api/daemon/unix_root_methods.go`), `AuthorizeSignCSR` (`pkg/api/grpc/ca_service.go`) | On the Unix socket the socket permissions admit the caller. The CA lifecycle methods and CSR signing also need a root peer. |
+| A7 | `UnixRootOnlyUnaryInterceptor` (`pkg/api/daemon/unix_root_methods.go`), `AuthorizeSignCSR` (`pkg/api/grpc/ca_service.go`) | On the Unix socket the socket permissions admit the caller. The CA lifecycle methods, CSR signing and `Shutdown` also need a root peer. |
 | A8 | `Router.gated` and `SessionGuard` (§6c) | The role and tenant rules of the web API |
 | A9 | `ScopeGuard` (`pkg/api/rest/route_scope.go`) | The scope of each daemon REST route |
 | A10 | `CheckPermission` (`pkg/api/mcp/dragondb_auth.go`) | An MCP permission through the IAM policy enforcement point. A token that names no tenant is refused. |
@@ -768,6 +796,7 @@ transport takes the caller's tenant from a header or from a request field.
 ## 8. Related
 
 - [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md)
+- [`docs/web/engineering.md`](../web/engineering.md) — the `jwt` and `webauthn` configuration keys
 - [`docs/iam/`](../iam/architecture.md) — identity, roles, policies
 - [`docs/daemon/api.md`](../daemon/api.md) — transports and the authorization catalogs
 - [`docs/ca/`](../ca/architecture.md) — certificate issuance and revocation

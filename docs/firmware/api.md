@@ -1,6 +1,6 @@
 # Firmware Trust — API
 
-> **Status: NORMATIVE** · Scope: firmware-trust capabilities on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: firmware-trust capabilities on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -61,7 +61,7 @@ tools `provision_fetch_config`, `provision_poll_session`,
 | `eab_key_id` | in | External Account Binding key id — **required** |
 | `eab_hmac` | in | EAB HMAC over the request — **required** |
 | `nonce` | in | Single-use anti-replay nonce — **required** |
-| `ek_cert` | in | Base64 EK certificate; required when the matched profile is EK-bound |
+| `ek_cert` | in | Base64 DER EK certificate; optional only when the matched profile holds none, is not marked to pin the first EK, and `provisioning.require-ek` is `false` |
 | `digest` | in | The pre-computed Authenticode (or module) digest — **required, non-empty** |
 | `key_ref` | in | Key selector; empty defaults to `db`. Only `db` is accepted |
 | `signature` | out | Detached signature over the digest |
@@ -72,13 +72,16 @@ tools `provision_fetch_config`, `provision_poll_session`,
 This endpoint runs **before** the node has an IDevID, so it cannot use the
 platform's normal `scp`-claim path. It authenticates instead with, in order:
 
-1. a single-use nonce, consumed before anything else;
+1. a single-use nonce, consumed as soon as the request is known to carry every
+   required field and a DB signer is wired;
 2. an EAB credential (`eab_key_id` + `eab_hmac`);
 3. a device-profile match on `ek_serial` / `mac_address`;
 4. EAB binding: the credential must be issued for the matched profile (and its
    tenant, when the profile names one), or the request fails with
    `ErrEABProfileMismatch` (`verifyEABBinding`);
-5. cryptographic EK-certificate binding against the matched profile.
+5. cryptographic EK-certificate binding against the matched profile. A profile
+   that holds no EK certificate is refused, unless it is marked to pin the first
+   EK it sees or `provisioning.require-ek` is `false`.
 
 All five are enforced **before the digest is signed**. There is no `scp`
 permission on the REST route, and gRPC `SignDigest` is pre-auth. On MCP
@@ -103,10 +106,10 @@ certificate through `CAService.GetCertificate`.
 | No device profile matched | `ErrRemoteSignNotConfigured{"no device profile matched the request identity"}` |
 | EAB credential issued for another profile or tenant | `ErrEABProfileMismatch` |
 | EK certificate absent or mismatched | EK-binding error |
-| Secure Boot disabled / resign-mode not `remote` / no `db.key-uri` / selector other than `db` | `ErrRemoteSignNotConfigured{Reason}` |
+| Profile without a readable `secure-boot` section / Secure Boot disabled / `resign-mode` set to anything but `remote` (empty counts as `remote`) / no `db.key-uri` / selector other than `db` | `ErrRemoteSignNotConfigured{Reason}` |
 | KMS reports the DB key not found (typed SDK not-found, `sdkerrors.IsNotFound`) | `ErrRemoteSignNotConfigured{Reason}` (wrapped in `ErrSignFailed`) |
-| KMS refused the signature | `ErrSignFailed{Cause}` |
-| DB certificate unavailable | `ErrCertUnavailable{Cause}` |
+| KMS refused the signature, or the digest is not the size of a SHA-256, SHA-384 or SHA-512 digest | `ErrSignFailed{Cause}` |
+| The platform CA has no certificate under the profile's `db.cn` | `ErrCertUnavailable{Cause}` |
 | Profile service missing | `ErrMissingProfileService` |
 
 Status mapping of a sign request. The status bytes are those of
@@ -130,6 +133,7 @@ Pagination does not apply — the result set is a single signature.
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|
 | Read firmware Secure Boot state (efivarfs) | none | none | none | none | `uefi.ReadSecureBootStatus()` / `ReadSecureBootStatusFromDir(dir)` |
+| Read the db certificates the firmware trusts | none | none | none | none | `uefi.ReadDBCertificates()` / `ReadDBCertificatesFromDir(dir)` |
 | Report Setup Mode | none | none | none | none | `uefi.IsSetupMode()` |
 | Report Secure Boot enforced | none | none | none | none | `uefi.SecureBootEnabled()` |
 | Report efivarfs availability | none | none | none | none | `uefi.EfivarsAvailable()` / `firmware.IsAvailable()` |
@@ -164,14 +168,17 @@ the other.
 | Report whether Secure Boot keys already exist | none | none | none | none | `(*secureboot.XKMSManager).KeysExist()` |
 | Resolve the on-disk key/certificate paths | none | none | none | none | `(*secureboot.XKMSManager).GetKeyPaths()` |
 | Obtain a `crypto.Signer` for PK / KEK / DB | none | none | none | none | `(*secureboot.XKMSManager).GetSigner(ctx, keyType)` |
-| Construct a KMS-resident DB signer (hash-signing) | see §2 | see §2 | see §2 | see §2 | `secureboot.NewKMSSigner(ctx, kms, ca, keyURI, certURI)` |
+| Construct a KMS-resident DB signer (hash-signing) | see §2 | see §2 | see §2 | see §2 | `secureboot.NewKMSSigner(ctx, kms, ca, keyURI, certURI)`; `secureboot.NewKMSKeySigner(kms, keyURI, public)` when the caller already holds the public key |
+| Fetch the certificate that belongs to a KMS key | none | none | none | none | `secureboot.FetchKMSCertificate(ctx, ca, ref)`, over the CA service |
 | Generate the stable kernel module-signing key | none | none | none | none | `secureboot.GenerateModuleSigningKey(ctx, cfg)` |
 | Load the module-signing key back | none | none | none | none | `secureboot.LoadModuleSigningKey(path)` |
 
 The generic key-management surface (`KeyManagementService.Sign`, key create,
 list, rotate) **is** on the transports and is documented in
 [`docs/kms/`](../kms/). There is no Secure Boot wrapper over it: "generate this
-platform's PK/KEK/DB set" is not an RPC.
+platform's PK/KEK/DB set" is not an RPC. The one exception is a virtual
+machine: creating a vTPM bundle or template with `secure_boot_enabled` makes a
+PK/KEK/DB set for that guest; see [`docs/vtpm/`](../vtpm/).
 
 ---
 
@@ -187,7 +194,8 @@ platform's PK/KEK/DB set" is not an RPC.
 | List UKI sections | none | none | none | none | `(UKIParser).ListSections(r)` |
 | Extract one UKI section | none | none | none | none | `(UKIParser).ExtractSection(r, name)` |
 | Authenticode-sign a PE/COFF file | none | none | none | none | `authenticode.NewSigner(ctx, opts).SignFile(in, out)` / `.Sign(r, w)` |
-| Verify an Authenticode signature | none | none | none | none | `(Authenticode).VerifyFile(path)` / `.Verify(r)` |
+| Load a PEM key and certificate for signing | none | none | none | none | `authenticode.LoadSigningPair(...)`; `authenticode.NewFileSigner(...)` and `NewCryptoSigner(...)` build a signer from files or from a `crypto.Signer` |
+| Verify an Authenticode signature | none | none | none | none | `authenticode.NewVerifier(ctx, logger)`, which needs no key, or any signer: `(Authenticode).VerifyFile(path)` / `.Verify(r)` |
 | Extract the embedded signing certificate | none | none | none | none | `(Authenticode).ExtractCertificateFile(path)` / `.ExtractCertificate(r)` |
 | Read the signing time from a signed PE | none | none | none | none | `authenticode.SigningTime(r)` |
 | RFC 3161 timestamping | none | none | none | none | `SignerOptions.TimestampURL` — the token is embedded as the SPC RFC 3161 unauthenticated attribute and checked by `Verify`; a TSA that cannot stamp fails signing with `*TimestampError` |
