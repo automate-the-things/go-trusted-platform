@@ -354,6 +354,8 @@ func TestDeviceRouter_ConfigurationNeedsTheRecordedIDevID(t *testing.T) {
 	require.NoError(t, err)
 	idevid, key := issuedClientCert(t, ca, caKey, "node-7")
 	otherIDevID, otherKey := issuedClientCert(t, ca, caKey, "node-8")
+	// The listener and the middleware accept this one: only the record tells
+	// it from the device's own.
 	unrecorded, unrecordedKey := issuedClientCert(t, ca, caKey, "node-7")
 
 	fleet := newEnrolledFleet(idevid, otherIDevID)
