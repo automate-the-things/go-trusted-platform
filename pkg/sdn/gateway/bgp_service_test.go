@@ -185,7 +185,7 @@ func TestBGPLists_HaveAStableOrder(t *testing.T) {
 	}
 	assert.Equal(t, []string{"203.0.113.9", "203.0.113.10", "2001:db8::2"}, addresses)
 
-	want := []string{"10.9.0.0/16", "10.10.0.0/16", "10.10.0.0/24", "198.51.100.0/24", "2001:db8:1::/48", "2001:db8:a::/48"}
+	want := []string{"198.18.9.0/24", "198.18.10.0/24", "198.18.10.0/25", "198.51.100.0/24", "2001:db8:1::/48", "2001:db8:a::/48"}
 	for _, i := range []int{5, 2, 0, 4, 3, 1} {
 		require.NoError(t, gw.BGPAnnounce(ctx, netip.MustParsePrefix(want[i]), netip.Addr{}))
 	}
