@@ -2242,8 +2242,8 @@ pins the bare `nat` argument of the table-20 divert.
 #### Lifecycle ordering
 
 - **Start** allocates the two conntrack zones first (every VIP's flows and
-  group name them), then the groups (flows referencing `group:G` need the group to exist),
-  then scaffolding and VIP flows in one batch, then the table-10 gate last, so
+  group name them), then the groups (flows referencing `group:G` need the
+  group to exist), then scaffolding and VIP flows in one batch, then the table-10 gate last, so
   packets never enter an incomplete pipeline. Health probing starts after the
   datapath is programmed. **Start is transactional**: the gateway registers
   the service only after `Start` succeeds, so a failed `Start` has no `Stop`
@@ -2326,7 +2326,8 @@ that failed to reverse-translate replies would fail the test. It asserts a TCP
 exchange through a VIP, that a backend stays reachable directly on its service
 port, a hairpin handshake in which the backend sees the VIP as its peer, two
 services on one address reached from one source port, hairpin connections to
-two VIPs at once, each backend seeing its own VIP, and distribution, stickiness, prober-driven failover and fail-closed behaviour.
+two VIPs at once, each backend seeing its own VIP, and distribution,
+stickiness, prober-driven failover and fail-closed behaviour.
 The test dials the VIP from a second address on the root namespace's port, not
 from the address the prober dials from, so that no probe shares a 4-tuple with
 a VIP connection (see the exception above). The test backends count a
