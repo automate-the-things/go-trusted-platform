@@ -717,13 +717,14 @@ func TestAddAndRemoveVIP(t *testing.T) {
 		t.Fatalf("second RemoveVIP = %v, want ErrVIPNotFound", err)
 	}
 
-	// Removal strict-deletes every VIP flow — the divert and dispatch, and
-	// both reply flows of each of the two backends — and the group.
+	// Removal strict-deletes every VIP flow — the divert and dispatch, both
+	// reply flows of each of the two backends and the ICMP error drop — and
+	// the group.
 	ovsClient.mu.Lock()
 	strictCount := len(ovsClient.strictDeletes)
 	ovsClient.mu.Unlock()
-	if strictCount != 6 {
-		t.Errorf("strict deletes = %d, want 6", strictCount)
+	if strictCount != 7 {
+		t.Errorf("strict deletes = %d, want 7", strictCount)
 	}
 	groups.mu.Lock()
 	deletions := len(groups.deleted)
