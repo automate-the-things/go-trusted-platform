@@ -36,7 +36,12 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 )
 
-// QEMUOrchestrator implements the Orchestrator interface for QEMU virtual machines
+// QEMUOrchestrator implements the Orchestrator interface for QEMU virtual machines.
+//
+// Lock order: an instance's lock (qemuInstance.mu) comes before mu. A caller
+// that holds an instance's lock can take mu; no caller takes an instance's
+// lock while it holds mu. To work on several instances, copy the list under
+// mu, release it, then lock each instance.
 type QEMUOrchestrator struct {
 	config         *OrchestratorConfig
 	logger         *logging.Logger
@@ -863,10 +868,9 @@ func (o *QEMUOrchestrator) StopWithOptions(ctx context.Context, instanceID strin
 	run := qemuInst.run
 
 	// A graceful stop waits up to the guest's power-down window, so it runs
-	// without the instance lock: holding it would block every get, list and
-	// create behind this one VM's guest (List holds the orchestrator's read
-	// lock while it takes each instance lock). StateStopping refuses every
-	// other verb meanwhile, and the wait goroutine records the exit.
+	// without the instance lock: holding it would block every get and list
+	// behind this one VM's guest. StateStopping refuses every other verb
+	// meanwhile, and the wait goroutine records the exit.
 	qemuInst.mu.Unlock()
 	stopErr := stopVMProcess(qemuInst, opts)
 	qemuInst.mu.Lock()
@@ -905,10 +909,9 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 		return ErrInvalidInstanceID
 	}
 
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
+	o.mu.RLock()
 	qemuInst, exists := o.instances[instanceID]
+	o.mu.RUnlock()
 	if !exists {
 		return ErrInstanceNotFound
 	}
@@ -925,14 +928,15 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	// Stop if running or suspended
 	if currentState == StateRunning || currentState == StateSuspended {
 		qemuInst.mu.Unlock()
-		o.mu.Unlock()
-		if err := o.Stop(ctx, instanceID); err != nil {
-			o.mu.Lock()
-			qemuInst.mu.Lock()
+		err := o.Stop(ctx, instanceID)
+		qemuInst.mu.Lock()
+		if err != nil {
 			return err
 		}
-		o.mu.Lock()
-		qemuInst.mu.Lock()
+		// Another delete can have finished while the lock was released.
+		if _, err := o.lifecycle.GetState(instanceID); err != nil {
+			return err
+		}
 	}
 
 	// Update state to deleting
@@ -981,18 +985,19 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {
 		o.logger.Warnf("Failed to remove instance from lifecycle manager: %v", err)
 	}
-	if err := o.launchRegister.Release(ctx, instanceID); err != nil {
-		o.logger.Warnf("Failed to release the launch record of instance %s: %v", instanceID, err)
-	}
-
-	// Remove from instance-to-port mapping
-	delete(o.instanceToPort, instanceID)
 
 	// Tear down any console broker fanning out this instance's serial socket.
 	o.closeConsole(instanceID)
 
-	// Remove from instances map
+	// The launch record goes with the instance: LaunchRecord reads both
+	// under this lock.
+	o.mu.Lock()
+	if err := o.launchRegister.Release(ctx, instanceID); err != nil {
+		o.logger.Warnf("Failed to release the launch record of instance %s: %v", instanceID, err)
+	}
+	delete(o.instanceToPort, instanceID)
 	delete(o.instances, instanceID)
+	o.mu.Unlock()
 
 	o.logger.Infof("Deleted VM instance: %s", instanceID)
 
@@ -1002,11 +1007,12 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 // List returns all VM instances, optionally filtered
 func (o *QEMUOrchestrator) List(ctx context.Context, filter *InstanceFilter) ([]*Instance, error) {
 	o.mu.RLock()
-	defer o.mu.RUnlock()
+	instances := slices.Collect(maps.Values(o.instances))
+	o.mu.RUnlock()
 
-	result := make([]*Instance, 0, len(o.instances))
+	result := make([]*Instance, 0, len(instances))
 
-	for _, qemuInst := range o.instances {
+	for _, qemuInst := range instances {
 		// Copy under the instance lock: disk and network operations change
 		// the record once the lock is released.
 		qemuInst.mu.Lock()
@@ -1355,14 +1361,15 @@ func (o *QEMUOrchestrator) Close() error {
 	// pending receivers and cancel that context.
 	defer reapReceivers(o)
 
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
 	// Reap migration receivers that were never finalized.
 	o.closeReceivers()
 
+	o.mu.RLock()
+	instances := maps.Clone(o.instances)
+	o.mu.RUnlock()
+
 	// Stop all running instances
-	for instanceID, qemuInst := range o.instances {
+	for instanceID, qemuInst := range instances {
 		o.closeConsole(instanceID)
 		// An adopted migrated guest may carry no VM handle; it counts as not
 		// running (closeStopGuest treats a nil VM as stopped).
@@ -1373,7 +1380,6 @@ func (o *QEMUOrchestrator) Close() error {
 		}
 		qemuInst.mu.Lock()
 		_ = o.releasePorts(context.Background(), qemuInst.ports) // logged
-		qemuInst.mu.Unlock()
 		// Stop swtpm if running
 		if qemuInst.swtpm != nil && qemuInst.swtpm.IsRunning() {
 			o.logger.Infof("Stopping swtpm for instance %s during shutdown", instanceID)
@@ -1381,6 +1387,7 @@ func (o *QEMUOrchestrator) Close() error {
 				o.logger.Errorf("Failed to stop swtpm for instance %s: %v", instanceID, err)
 			}
 		}
+		qemuInst.mu.Unlock()
 	}
 
 	// Close cached vTPM connections
