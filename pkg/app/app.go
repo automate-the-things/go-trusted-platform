@@ -3381,9 +3381,13 @@ func (app *App) CompletePlatformIdentity(
 	}
 	// The builder takes no digest since go-xkms #355: platform policy is
 	// conveyed by IDevIDConfig.PlatformPolicy, not a passed-in value.
-	idevidAttrs, err := xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
-	if err != nil {
-		return nil, err
+	// A platform without an IDevID section has no attributes to report.
+	var idevidAttrs *xkmssdk.KeyAttributes
+	if app.TPMConfig.IDevID != nil {
+		idevidAttrs, err = xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Create IAK & IDevID keys and certificates
@@ -4527,10 +4531,15 @@ func (app *App) issueWebServiceCertificate(
 			"acme_directory", wsConfig.ACME.DirectoryURL)
 	}
 
-	// Build SANS from webservice config
+	// Build SANS from a copy of the webservice config: a renewal runs with the
+	// same config again, so the localhost names added below must not stay in it.
 	var sans *quicbaasca.CASubjectAlternativeNames
 	if wsConfig.Certificate.SANS != nil {
-		sans = wsConfig.Certificate.SANS
+		configured := *wsConfig.Certificate.SANS
+		configured.DNS = append([]string(nil), configured.DNS...)
+		configured.IPs = append([]string(nil), configured.IPs...)
+		configured.Email = append([]string(nil), configured.Email...)
+		sans = &configured
 	} else {
 		sans = &quicbaasca.CASubjectAlternativeNames{
 			DNS:   []string{keyAttrs.CN},
