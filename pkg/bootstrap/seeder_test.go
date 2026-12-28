@@ -238,10 +238,10 @@ func TestSeeder_DisklessNBDProfileHoldsTheOverlayObject(t *testing.T) {
 		if want := netip.PrefixFrom(overlay.nodes[hostname].address, 32); tunnel.Address != want {
 			t.Errorf("address of %s = %s, want %s", hostname, tunnel.Address, want)
 		}
-		if !bytes.Equal(tunnel.PrivateKey[:], overlay.nodes[hostname].key.Bytes()) {
+		if !bytes.Equal(tunnel.PrivateKey, overlay.nodes[hostname].key.Bytes()) {
 			t.Errorf("the profile of %s holds another key than the bootstrap keeps", hostname)
 		}
-		if !bytes.Equal(tunnel.PeerPublicKey[:], overlay.hubKey.Bytes()) {
+		if !bytes.Equal(tunnel.PeerPublicKey, overlay.hubKey.Bytes()) {
 			t.Errorf("the peer of %s is not the boot server", hostname)
 		}
 		if want := netip.MustParseAddrPort("192.0.2.1:51820"); tunnel.PeerEndpoint != want {
