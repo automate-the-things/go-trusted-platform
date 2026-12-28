@@ -36,6 +36,9 @@ fi
 if [ -n "${BOOTSTRAP_ARM64_IPXE:-}" ]; then
     BOOTSTRAP_PXEBOOT_ARGS="$BOOTSTRAP_PXEBOOT_ARGS --firmware-override snponly-aarch64.efi=$BOOTSTRAP_ARM64_IPXE"
 fi
+if [ -n "${BOOTSTRAP_X86_64_IPXE:-}" ]; then
+    BOOTSTRAP_PXEBOOT_ARGS="$BOOTSTRAP_PXEBOOT_ARGS --firmware-override ipxe.efi=$BOOTSTRAP_X86_64_IPXE"
+fi
 # BOOTSTRAP_NO_ROUTER=true advertises no gateway: DHCP sends no router
 # option, for an isolated VLAN whose boot server does not route. Off, an
 # unset gateway takes the default as it always has.
