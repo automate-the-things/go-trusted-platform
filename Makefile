@@ -83,8 +83,7 @@ WITH_AZURE_COMPUTE      ?= 0    # Azure Trusted Launch VM orchestrator
 # Object storage backend selection
 # -----------------------------------------------------------------------------
 WITH_OBJSTORE_LOCAL     ?= 1    # Local filesystem storage (always enabled)
-WITH_OBJSTORE_S3        ?= 0    # AWS S3 storage
-WITH_OBJSTORE_MINIO     ?= 0    # MinIO storage
+WITH_OBJSTORE_S3        ?= 0    # AWS S3 storage, and any S3-compatible server through the endpoint setting
 WITH_OBJSTORE_GCS       ?= 0    # Google Cloud Storage
 WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 
@@ -95,6 +94,7 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
+FIPS_MODULE             ?= v1.26.0 # Go Cryptographic Module version a WITH_FIPS=1 build links in (exported as GOFIPS140): an exact version, never a moving alias
 
 # -----------------------------------------------------------------------------
 # Codec Build Variables
@@ -292,9 +292,6 @@ endif
 ifeq ($(strip $(WITH_OBJSTORE_S3)),1)
     BUILD_TAGS += awss3
 endif
-ifeq ($(strip $(WITH_OBJSTORE_MINIO)),1)
-    BUILD_TAGS += minio
-endif
 ifeq ($(strip $(WITH_OBJSTORE_GCS)),1)
     BUILD_TAGS += gcpstorage
 endif
@@ -302,7 +299,7 @@ ifeq ($(strip $(WITH_OBJSTORE_AZURE)),1)
     BUILD_TAGS += azureblob
 endif
 # Always include objstore base tag when any backend is enabled
-ifneq ($(strip $(WITH_OBJSTORE_LOCAL)$(WITH_OBJSTORE_S3)$(WITH_OBJSTORE_MINIO)$(WITH_OBJSTORE_GCS)$(WITH_OBJSTORE_AZURE)),00000)
+ifneq ($(filter 1,$(WITH_OBJSTORE_LOCAL) $(WITH_OBJSTORE_S3) $(WITH_OBJSTORE_GCS) $(WITH_OBJSTORE_AZURE)),)
     BUILD_TAGS += objstore
 endif
 
@@ -332,8 +329,14 @@ endif
 # assignments — and silently test a build with no codecs, no raft and no
 # frost. That is exactly how the nightly FIPS job spent weeks reporting
 # `no codec available for encoding` as if it were a FIPS finding.
+#
+# The build also names the exact Go Cryptographic Module it links in, so that
+# `go version -m` of the binary records it. go resolves the version through
+# its lib/fips140/<version>.txt and records v1.26.0-<hash of the snapshot>.
+# strip: the variable's line carries a comment, so its value ends in spaces.
 ifeq ($(strip $(WITH_FIPS)),1)
     BUILD_TAGS += fips
+    export GOFIPS140 := $(strip $(FIPS_MODULE))
 endif
 
 # Codec tags
@@ -601,6 +604,11 @@ GOLANGCI_LINT_VERSION       := $(call tools-module-version,$(GOLANGCI_LINT_SRC),
 ACTIONLINT_SRC              := build/tools-src/actionlint
 ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),github.com/rhysd/actionlint)
 
+# buf compares the gRPC API's .proto files with the base commit's
+# (`make check-proto-breaking`) and is pinned and built the same way.
+BUF_SRC                     := build/tools-src/buf
+BUF_VERSION                 := $(call tools-module-version,$(BUF_SRC),github.com/bufbuild/buf)
+
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
@@ -619,7 +627,7 @@ GOSEC_VERSION               := $(call tools-module-version,$(GOSEC_SRC),github.c
 
 # An empty version would build into an unstamped directory and print a blank
 # pin; stop at parse time instead, naming the variable.
-$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
+$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION BUF_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
 GOSEC_DIR                   := $(BUILD_DIR)/tools/gosec-$(GOSEC_VERSION)
 GOSEC                       := $(GOSEC_DIR)/gosec
 
@@ -658,6 +666,8 @@ GOLANGCI_LINT_DIR           := $(BUILD_DIR)/tools/golangci-lint-$(GOLANGCI_LINT_
 GOLANGCI_LINT               := $(GOLANGCI_LINT_DIR)/golangci-lint
 ACTIONLINT_DIR              := $(BUILD_DIR)/tools/actionlint-$(ACTIONLINT_VERSION)
 ACTIONLINT                  := $(ACTIONLINT_DIR)/actionlint
+# Bounds the actionlint run of `make lint`; reaching it fails the target.
+ACTIONLINT_TIMEOUT          ?= 10m
 # Per-checkout analysis cache. golangci-lint's default is one shared
 # ~/.cache/golangci-lint for every checkout on the machine, and cached issues
 # carry the ABSOLUTE path of the tree that produced them. Two checkouts with
@@ -672,6 +682,12 @@ ACTIONLINT                  := $(ACTIONLINT_DIR)/actionlint
 # must not have to remember. Prefixing the invocation would leave the next one
 # silently back on the shared cache.
 export GOLANGCI_LINT_CACHE  := $(abspath $(BUILD_DIR)/tools/golangci-lint-cache)
+# The toolchain image bakes buf at BUF_BAKED (the Dockerfile's buf stage). The
+# path carries the version, so a binary of another version is never taken for
+# this pin; without the baked one, buf is built into BUF_DIR like actionlint.
+BUF_BAKED                   := /usr/local/lib/buf-$(BUF_VERSION)/buf
+BUF_DIR                     := $(BUILD_DIR)/tools/buf-$(BUF_VERSION)
+BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
 
 COVERAGE_FILE               := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML               := $(COVERAGE_DIR)/coverage.html
@@ -734,6 +750,11 @@ help:
 #   go vet -tags "$(shell make -s print-build-tags)" ./pkg/...
 print-build-tags:
 	@echo '$(strip $(BUILD_TAGS))'
+
+## print-fips-module: Print the Go Cryptographic Module version a WITH_FIPS=1 build pins (scripts/release-assets.sh reads it)
+.PHONY: print-fips-module
+print-fips-module:
+	@echo '$(strip $(FIPS_MODULE))'
 
 ## print-golangci-lint-version: Print the pinned golangci-lint version
 .PHONY: print-golangci-lint-version
@@ -1260,6 +1281,9 @@ test: check-insecure-tls check-go-build-tags
 # STRICT mode, not `fips140=on` (ratified 2026-08-17): `on` loads the Go
 # Cryptographic Module but still PERMITS non-approved algorithms, so the suite
 # would report green while a regulated path used prohibited cryptography.
+# GOFIPS140 is $(FIPS_MODULE), the module version a WITH_FIPS=1 build pins;
+# `make test-fips FIPS_MODULE=latest` runs the suite on the module in the Go
+# release's own source tree instead.
 # WITH_FIPS=1, never BUILD_TAGS="...": a command-line BUILD_TAGS replaces the
 # Makefile's tag list instead of appending to it.
 # CUSTOMIZE (ruling 125): the unit tests' output also goes to $(FIPS_LOG) and,
@@ -1273,14 +1297,14 @@ test: check-insecure-tls check-go-build-tags
 # (docs/test/integration.md "The FIPS baseline").
 test-fips: SHELL := /bin/bash
 test-fips:
-	GOFIPS140=latest GODEBUG=fips140=only go build -tags "$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)" ./...
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only go build -tags "$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)" ./...
 	@set -o pipefail; status=0; \
 	tags="$$($(MAKE) -s --no-print-directory print-build-tags WITH_FIPS=1)"; \
-	GOFIPS140=latest GODEBUG=fips140=only $(MAKE) --no-print-directory test WITH_FIPS=1 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(MAKE) --no-print-directory test WITH_FIPS=1 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "FIPS unit tests failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
-		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+		GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
@@ -1304,11 +1328,11 @@ test-fips-touched:
 	pkgs="$$(go list -e -tags "$$tags" -f '{{if or .GoFiles .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' $$dirs | grep -v -E "$(TEST_EXCLUDE)" || true)"; \
 	if [ -z "$$pkgs" ]; then echo "$@: no unit-test package among the touched directories under the fips tags"; exit 0; fi; \
 	status=0; \
-	GOFIPS140=latest GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
+	GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only go test -tags "$$tags" -v -skip "$(TEST_SKIP)" $$pkgs 2>&1 | tee "$(FIPS_LOG)" || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "FIPS unit tests of the touched packages failed (status $$status); checking the failures against $(FIPS_FOREIGN_BASELINE) (ruling 125)"; \
 		status=0; \
-		GOFIPS140=latest GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
+		GOFIPS140="$(strip $(FIPS_MODULE))" GODEBUG=fips140=only $(GO) run ./scripts/foreignfailures -job fips \
 			-baseline $(FIPS_FOREIGN_BASELINE) -tags "$$tags" -skip-tests "$(TEST_SKIP)" "$(FIPS_LOG)" || status=$$?; \
 	fi; \
 	exit $$status
@@ -1342,7 +1366,7 @@ test-noopa:
 # platformd in either tag state). `make test` runs it once (shard 0), like
 # test-noopa.
 NOKUBERNETES_TAGS := $(filter-out kubernetes,$(BUILD_TAGS))
-NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/nodeimage/...
+NOKUBERNETES_PKGS := ./pkg/cli/commands/kube/ ./pkg/kubedns/ ./pkg/kubenet/ ./pkg/nodeimage/...
 test-nokubernetes:
 	go test -count=1 -tags "$(NOKUBERNETES_TAGS)" -skip "$(TEST_SKIP)" $(NOKUBERNETES_PKGS)
 
@@ -1544,14 +1568,12 @@ integration-test-dns-local:
 .PHONY: test-compute
 test-compute:
 	@echo "Running compute orchestration unit tests..."
-	# tag-independent
-	go test -v -count=1 ./pkg/compute/...
+	go test -tags "$(BUILD_TAGS)" -v -count=1 ./pkg/compute/...
 
 .PHONY: test-compute-coverage
 test-compute-coverage:
 	@echo "Running compute orchestration tests with coverage..."
-	# tag-independent
-	go test -count=1 -coverprofile=/tmp/compute.cover ./pkg/compute/...
+	go test -tags "$(BUILD_TAGS)" -count=1 -coverprofile=/tmp/compute.cover ./pkg/compute/...
 	go tool cover -func=/tmp/compute.cover | tail -1
 
 .PHONY: coverage-compute
@@ -1567,14 +1589,18 @@ bench-compute:
 	go test -bench=. -benchmem -run=^$$ ./pkg/compute/...
 
 # BMC Tests
-## test-bmc: Run BMC package unit tests
+## test-bmc: Run BMC package unit tests and the BMC certificate tests of pkg/app
+# Two commands: go test takes packages or .go files, never both. The second
+# names the tests of pkg/app/bmc_cert_test.go by prefix. The simulator tests of
+# pkg/bmc wait on RMCP+ timeouts for more than two minutes in all.
 .PHONY: test-bmc
 test-bmc:
-	# tag-independent
-	go test -count=1 -timeout 120s \
+	go test -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -count=1 -timeout 10m \
 		./pkg/bmc/... \
-		./pkg/app/bmc_cert_test.go \
 		./pkg/cli/commands/bmc/...
+	go test -tags "$(BUILD_TAGS)" -count=1 -timeout 120s \
+		-run '^(TestGenerateBMCKeyPair|TestNamedCurve|TestBuildBMC|TestCASDKSubjectToPKIXName|TestIssueBMCCertificateCore|TestBMCCertErrors)' \
+		./pkg/app/
 
 ## coverage-bmc: BMC package coverage report
 .PHONY: coverage-bmc
@@ -2123,7 +2149,7 @@ integration-test-webservice: docker-builder-load-amd64
 		$(DOCKER_MODULE_MOUNTS) \
 		-w /workspace \
 		$(APPNAME)-builder-$(DOCKER_BUILDER_BASE):amd64 \
-		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 objstore integration' -v ./pkg/webservice/v1/test/..."
+		/bin/sh -c "CGO_ENABLED=1 go test -tags 'pkcs11 tpm_simulator $(strip $(TEST_BUILD_TAGS))' -v ./pkg/webservice/v1/test/..."
 
 # SDN Integration Tests (using devcontainer)
 .PHONY: integration-test-sdn
@@ -3368,6 +3394,11 @@ fmt-check:
 	fi
 	@echo "$(GREEN)✓ All files are properly formatted$(RESET)"
 
+.PHONY: check-proto-breaking
+## check-proto-breaking: Fail on a breaking change of the gRPC API since HEAD^1 (or PROTO_BREAKING_BASE) that does not raise WireVersion by one
+check-proto-breaking: $(BUF)
+	@BUF=$(abspath $(BUF)) bash scripts/check-proto-breaking.sh
+
 .PHONY: check-go-build-tags
 ## check-go-build-tags: Fail if a target ci-template calls drops GO_BUILD_TAGS (#960)
 #
@@ -3405,47 +3436,7 @@ check-devcontainer-goproxy:
 .PHONY: check-insecure-tls
 ## check-insecure-tls: Enforce InsecureSkipVerify allowlist (fails on unapproved use)
 check-insecure-tls:
-	@# Every allowlisted file below is a CAPTURE-ONLY dial: it exchanges no
-	@# application data, and a real trust decision is made afterwards from
-	@# the captured certificate. pkg/app/nts_provision.go is the NTS-KE
-	@# inspection dial to 127.0.0.1 — the renewal sweep must read the
-	@# certificate chronyd actually serves even while it is still the
-	@# self-signed bootstrap one, then verifies it against the platform CA
-	@# roots in ntsServedCertInvalid. See docs/ntp/architecture.md §3.
-	@echo "$(CYAN)$(BOLD)→ Checking InsecureSkipVerify allowlist...$(RESET)"
-	@violations=$$(grep -rPn 'InsecureSkipVerify[[:space:]]*:[[:space:]]*true' --include="*.go" . \
-		| grep -Pv '^[^:]+:[0-9]+:[[:space:]]*//' \
-		| grep -v 'pkg/bootstrap/virtual_media.go' \
-		| grep -v 'pkg/bmc/discovery.go' \
-		| grep -v 'pkg/cli/commands/bmc/standalone.go' \
-		| grep -v 'test/integration/bmc/harness.go' \
-		| grep -v 'pkg/app/nts_provision.go' \
-		|| true); \
-	if [ -n "$$violations" ]; then \
-		echo "$(RED)$(BOLD)✗ FORBIDDEN InsecureSkipVerify outside allowlist:$(RESET)"; \
-		printf '%s\n' "$$violations"; \
-		exit 1; \
-	fi
-	@echo "$(GREEN)✓ InsecureSkipVerify allowlist check passed$(RESET)"
-	@echo "$(CYAN)$(BOLD)→ Checking insecure.NewCredentials allowlist...$(RESET)"
-	@# Fail-closed transports (#32): plaintext gRPC credentials are allowed
-	@# ONLY for the Unix-domain-socket client transport — filesystem-
-	@# permission-scoped, not network-exposed. Every other use is a
-	@# plaintext network dial and a fail-open regression.
-	@# Allowlist: sdk/go/transport/unix/adapter.go (UDS SDK client). The
-	@# integration UDS dial (test/integration/helpers/mtls.go
-	@# GRPCUnixCredentials) uses credentials/local, which refuses a non-local
-	@# dial, and needs no entry.
-	@violations=$$(grep -rn 'insecure\.NewCredentials' --include="*.go" . \
-		| grep -Pv '^[^:]+:[0-9]+:[[:space:]]*//' \
-		| grep -v 'sdk/go/transport/unix/adapter.go' \
-		|| true); \
-	if [ -n "$$violations" ]; then \
-		echo "$(RED)$(BOLD)✗ FORBIDDEN insecure.NewCredentials outside the UDS allowlist:$(RESET)"; \
-		printf '%s\n' "$$violations"; \
-		exit 1; \
-	fi
-	@echo "$(GREEN)✓ insecure.NewCredentials allowlist check passed$(RESET)"
+	@bash scripts/check-insecure-tls.sh
 
 
 # Scoped lint and vet (#3295) for lane-verify's touched gates: with
@@ -3492,14 +3483,14 @@ lint-cli:
 	@echo "CLI lint passed — no direct protocol imports found."
 
 .PHONY: lint
-## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT bounds the run; see its comment; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
+## lint: Run golangci-lint on all packages (GOLANGCI_LINT_TIMEOUT and ACTIONLINT_TIMEOUT bound the runs; see their comments; LINT_BASE=<sha> [LINT_TIP=<sha>]: only the touched ones)
 # GO_LINT_PKGS: the packages golangci-lint reads (ci-template v1.86.0); CI's
 # affected-package selection (scripts/ci-affected.py) narrows it on a scoped
 # pull request, every other run lints ./... . LINT_BASE overrides it with the
 # touched packages ($${pkgs:-...}: empty pkgs = GO_LINT_PKGS).
 lint: $(GOLANGCI_LINT) $(ACTIONLINT)
 	@echo "$(CYAN)$(BOLD)→ Running actionlint ($(ACTIONLINT_VERSION))...$(RESET)"
-	@$(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed$(RESET)"; exit 1; }
+	@timeout $(ACTIONLINT_TIMEOUT) $(ACTIONLINT) || { echo "$(RED)$(BOLD)✗ actionlint failed or ran longer than $(ACTIONLINT_TIMEOUT)$(RESET)"; exit 1; }
 	@echo "$(CYAN)$(BOLD)→ Running linters ($(GOLANGCI_LINT_VERSION))...$(RESET)"
 	@mkdir -p $(GOLANGCI_LINT_CACHE)
 	@pkgs=; \
@@ -3605,6 +3596,11 @@ GOVULN_ALLOW := GO-2026-4736
 # verdict is already known and it is not run. Only an imported ID outside the
 # allowlist runs the symbol scan, which decides as before whether the code calls
 # it; if that scan cannot complete, the target fails.
+#
+# A module that only pins a tool (build/tools-src/*) has no package for ./... to
+# match, which govulncheck refuses, so there both steps scan the pattern `tool`,
+# the packages its go.mod names. When go list fails, ./... stays and
+# govulncheck reports the error.
 .PHONY: vuln
 ## vuln: Run vulnerability scan with govulncheck (allowlist: GOVULN_ALLOW)
 vuln:
@@ -3620,7 +3616,13 @@ vuln:
 			echo "$(RED)✗ GOVULN_MODULES entry $$1 is not a module dir (no $$1/go.mod): nothing of it would be scanned$(RESET)"; \
 			exit 1; \
 		fi; \
-		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>&1); STATUS=$$?; \
+		PATTERN=./...; \
+		if PKGS=$$(cd "$$1" && go list $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) ./... 2>/dev/null) && [ -z "$$PKGS" ] && \
+			TOOLS=$$(cd "$$1" && go list tool 2>/dev/null) && [ -n "$$TOOLS" ]; then \
+			PATTERN=tool; \
+			echo "$(CYAN)  $$1 has no package of its own; scanning the pattern tool: $$(echo $$TOOLS)$(RESET)"; \
+		fi; \
+		OUT=$$(cd $$1 && $$GOVULNCHECK_BIN -scan $$2 $(if $(GO_BUILD_TAGS_CSV),-tags=$(GO_BUILD_TAGS_CSV)) $$PATTERN 2>&1); STATUS=$$?; \
 		echo "$$OUT"; \
 		if [ $$STATUS -ne 0 ] && [ $$STATUS -ne 3 ]; then \
 			echo "$(RED)✗ govulncheck -scan $$2 could not complete in $$1 (exit $$STATUS)$(RESET)"; \
@@ -3806,6 +3808,16 @@ $(ACTIONLINT):
 	@mkdir -p $(ACTIONLINT_DIR)
 	@go build -C $(ACTIONLINT_SRC) -mod=readonly -o $(abspath $(ACTIONLINT)) github.com/rhysd/actionlint/cmd/actionlint
 
+.PHONY: install-buf
+## install-buf: Build the pinned buf (nothing to do where the toolchain image bakes it)
+install-buf: $(BUF)
+	@echo "$(GREEN)  ✓ buf $(BUF_VERSION) at $(BUF)$(RESET)"
+
+$(BUF_DIR)/buf:
+	@echo "$(CYAN)$(BOLD)→ Installing buf $(BUF_VERSION) (built with this module's toolchain)...$(RESET)"
+	@mkdir -p $(BUF_DIR)
+	@go build -C $(BUF_SRC) -mod=readonly -o $(abspath $(BUF_DIR)/buf) github.com/bufbuild/buf/cmd/buf
+
 .PHONY: install-gocovmerge
 ## install-gocovmerge: Install gocovmerge for merging coverage files
 install-gocovmerge:
@@ -3843,7 +3855,9 @@ ci: docker-builder-load-ci
 	@echo "$(GREEN)$(BOLD)✓ CI pipeline complete!$(RESET)"
 
 .PHONY: race
-## race: Run tests with race detector
+## race: Run the tests of test-race with the race detector and keep the log in build/race.log
+# The package list, build tags and skips are those of test-race (the CI gate).
+# The subshell makes a failed package discovery a stashed status too.
 # The exit status is the RESULT, so it has to survive both the pipe and the
 # recipe. `$$?` after a pipeline is tee's status, not go test's, and /bin/sh
 # here is dash, which has no `pipefail` — so the status is stashed inside the
@@ -3853,8 +3867,9 @@ ci: docker-builder-load-ci
 race:
 	@echo "$(CYAN)$(BOLD)→ Running tests with race detector...$(RESET)"
 	@mkdir -p $(BUILD_DIR)
-	@{ $(GOTEST) -tags "pkcs11 objstore integration" -race -timeout 10m \
-		$$(go list ./pkg/... | grep -v -E "(test/integration|storage/quicbaas)"); \
+	@{ ( set -e; \
+		$(RACE_PKGS_DISCOVER); \
+		$(GOTEST) -race -tags "$(BUILD_TAGS)" -skip "$(TEST_SKIP)" -timeout 20m $$pkgs ); \
 		echo $$? > $(BUILD_DIR)/race.status; } 2>&1 | tee $(BUILD_DIR)/race.log
 	@status=$$(cat $(BUILD_DIR)/race.status); rm -f $(BUILD_DIR)/race.status; \
 	if [ "$$status" -ne 0 ]; then \

@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/provisioning/`, `pkg/compute/pxe/`, `pkg/ipxe/`, `pkg/installer/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -30,7 +30,10 @@ machine whose credential was issued for it.
    endorsement key serial, its MAC address and the EAB credential.
 3. The platform checks the credential, finds the profile, and requires that the
    credential belongs to it. An endorsement key recorded on the profile must
-   match.
+   match. By default a profile with no endorsement key recorded is refused too.
+   The one exception is a profile marked for first use, which bootstrap creates:
+   the first key presented is recorded on it
+   ([config-delivery.md](config-delivery.md#first-use-of-a-bootstrapped-nodes-ek)).
 4. When every check passes, the configuration is returned at once. A valid
    credential with no matching profile is refused.
 5. The installer runs. With `resign-mode: remote`, the platform signs the
@@ -121,6 +124,11 @@ machine boots (provisioning zone: enrollment traffic only)
    └─ port authenticates → production zone
                                             → attestation
 ```
+
+The install-complete webhook is off until `pxe.webhook-enabled` is set. A report
+must also carry a signature made with the configured webhook secret. An operator
+of the system tenant can report the same outcome with the `WebhookComplete` RPC,
+which checks no device certificate.
 
 The IDevID fingerprint can be replaced until the install completes: a new
 enrolment while the device is `discovered`, `booting` or `installing` records

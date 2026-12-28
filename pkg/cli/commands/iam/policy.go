@@ -498,14 +498,14 @@ func runPolicyDelete(flags *cli.CommonFlags, tenantID, policyName string) error 
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Policy %s deleted successfully from tenant %s", policyName, tenantID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete policy %s from tenant %s", policyName, tenantID))
+			printer.PrintError(fmt.Sprintf("Failed to delete policy %s from tenant %s: %s", policyName, tenantID, refusalReason(status)))
 		}
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
 
-	return checkStatus("failed to delete policy", status)
+	return checkStatus(flags.OutputFormat, "failed to delete policy", status)
 }
 
 func runPolicyValidate(flags *cli.CommonFlags, tenantID, file string) error {

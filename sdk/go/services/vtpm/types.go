@@ -261,6 +261,9 @@ type StartResponse struct {
 	Running bool `json:"running"`
 	// SocketPath is the TPM socket path.
 	SocketPath string `json:"socket_path,omitempty"`
+	// Status is set only when the daemon refused the start. Running can still
+	// be true then: it is the instance's state, not the start's result.
+	Status *Status `json:"status,omitempty" yaml:"status,omitempty"`
 }
 
 // StopResponse holds the result of stopping a vTPM.
@@ -269,6 +272,9 @@ type StopResponse struct {
 	BundleID string `json:"bundle_id"`
 	// Stopped indicates if the vTPM was stopped.
 	Stopped bool `json:"stopped"`
+	// Status is set only when the daemon refused the stop. Stopped is the
+	// instance's state, not the stop's result.
+	Status *Status `json:"status,omitempty" yaml:"status,omitempty"`
 }
 
 // IsRunningResponse holds the running status of a vTPM.

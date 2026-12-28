@@ -36,6 +36,9 @@ import (
 
 type fakeStateProvider struct {
 	state atomic.Value // PlatformState
+	// readsBeforeErr is how many State calls succeed before err is returned.
+	readsBeforeErr atomic.Int32
+	err            error
 }
 
 func newFakeStateProvider(s PlatformState) *fakeStateProvider {
@@ -44,9 +47,12 @@ func newFakeStateProvider(s PlatformState) *fakeStateProvider {
 	return p
 }
 
-func (p *fakeStateProvider) State(_ context.Context) PlatformState {
+func (p *fakeStateProvider) State(_ context.Context) (PlatformState, error) {
+	if p.err != nil && p.readsBeforeErr.Add(-1) < 0 {
+		return "", p.err
+	}
 	v, _ := p.state.Load().(PlatformState)
-	return v
+	return v, nil
 }
 
 type fakeInitService struct {
@@ -170,6 +176,80 @@ func TestHealthz_NilState(t *testing.T) {
 // =============================================================================
 // /init
 // =============================================================================
+
+// TestGate_UnreadableState_Answers503WithoutAState checks that no route turns
+// an unreadable barrier state into a state, shows the read error or calls the
+// service behind it.
+func TestGate_UnreadableState_Answers503WithoutAState(t *testing.T) {
+	cases := []struct{ method, path, body string }{
+		{http.MethodGet, "/healthz", ""},
+		{http.MethodPost, "/init", `{"so_pin":"sopin","user_pin":"userpin"}`},
+		{http.MethodPost, "/unseal", `{"secret":"s"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			state := newFakeStateProvider(PlatformStateUninitialized)
+			state.err = errors.New("dial 192.0.2.3: refused")
+			init := &fakeInitService{resp: &BarrierInitResponse{}}
+			unseal := &fakeUnsealService{resp: &BarrierUnsealResponse{}}
+			ts := newTestServer(state, init, unseal)
+			t.Cleanup(ts.Close)
+
+			req, err := http.NewRequest(tc.method, ts.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("status = %d, want 503", resp.StatusCode)
+			}
+			var body map[string]any
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(body) != 1 || body["error"] != "barrier state cannot be read" {
+				t.Errorf("body = %v, want only the fixed error text", body)
+			}
+			if init.called.Load() != 0 || unseal.called.Load() != 0 {
+				t.Errorf("services called: init %d, unseal %d, want none", init.called.Load(), unseal.called.Load())
+			}
+		})
+	}
+}
+
+// TestGate_StateUnreadableAfterSuccess_KeepsSuccess checks that an init or an
+// unseal that succeeded answers 200 when the state cannot be read afterwards.
+func TestGate_StateUnreadableAfterSuccess_KeepsSuccess(t *testing.T) {
+	cases := []struct {
+		path, body string
+		before     PlatformState
+	}{
+		{"/init", `{"so_pin":"sopin","user_pin":"userpin"}`, PlatformStateUninitialized},
+		{"/unseal", `{"secret":"s"}`, PlatformStateSealed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			state := newFakeStateProvider(tc.before)
+			state.err = errors.New("status unavailable")
+			state.readsBeforeErr.Store(1)
+			ts := newTestServer(state, &fakeInitService{resp: &BarrierInitResponse{CeremonyID: "c1"}},
+				&fakeUnsealService{resp: &BarrierUnsealResponse{}})
+			t.Cleanup(ts.Close)
+			resp, err := http.Post(ts.URL+tc.path, "application/json", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatalf("POST %s: %v", tc.path, err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status = %d, want 200", resp.StatusCode)
+			}
+		})
+	}
+}
 
 func TestInit_Success(t *testing.T) {
 	state := newFakeStateProvider(PlatformStateUninitialized)
