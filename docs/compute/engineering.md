@@ -300,6 +300,13 @@ different concepts, one key name.
    - **A monitor connection has one event reader.** The log stream and every
      removal share it. It runs until the connection closes, because the QMP
      library stops answering commands when an event finds no reader.
+13. **An instance's lock comes before the orchestrator's.** Code that holds
+   `qemuInstance.mu` can take `QEMUOrchestrator.mu`, as `DetachNetwork` does.
+   No code takes an instance's lock while it holds the orchestrator's. `List`
+   and `Close` copy the instances under the orchestrator's lock, release it and
+   then lock one instance after the other. `Delete` takes the orchestrator's
+   lock only to remove the entries of the instance. So a slow guest or a slow
+   port holds up its own instance and no other one.
 
 ## 6. Streaming operations are transport-limited
 

@@ -280,6 +280,41 @@ func TestFinalizeIncoming_FailedReleaseIsRepeated(t *testing.T) {
 	require.ErrorIs(t, orch.FinalizeIncoming(ctx, "r1", false), ErrReceiverNotFound)
 }
 
+// Close, List and Delete overlap with a detach that has the instance's lock and
+// wants the orchestrator's. All of them end.
+func TestLockOrder_InstanceBeforeOrchestrator(t *testing.T) {
+	ctx := context.Background()
+	for name, verb := range map[string]func(*QEMUOrchestrator) error{
+		"close":  func(o *QEMUOrchestrator) error { return o.Close() },
+		"delete": func(o *QEMUOrchestrator) error { return o.Delete(ctx, "vm1") },
+		"list":   func(o *QEMUOrchestrator) error { _, err := o.List(ctx, nil); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			orch := newOpsOrchestrator(t)
+			inst := insertVMInstance(t, orch, "vm1", false, &InstanceConfig{WorkDir: t.TempDir()})
+			inst.networkAttached = true
+
+			// Both calls wait for the instance; the lock goes to the detach,
+			// which came first. The pauses only make the overlap certain.
+			ended := make(chan error, 2)
+			inst.mu.Lock()
+			go func() { ended <- orch.DetachNetwork(ctx, "vm1", "port1") }()
+			time.Sleep(100 * time.Millisecond)
+			go func() { ended <- verb(orch) }()
+			time.Sleep(100 * time.Millisecond)
+			inst.mu.Unlock()
+
+			// The panic comes from a goroutine of its own: one in the test
+			// runs the cleanup, which waits for the same locks.
+			watchdog := time.AfterFunc(20*time.Second, func() { panic("the two calls wait for each other") })
+			defer watchdog.Stop()
+			for range 2 {
+				require.NoError(t, <-ended)
+			}
+		})
+	}
+}
+
 func TestInterfaces_MachineExitClosesThePorts(t *testing.T) {
 	orch, host := newNetMachine(t, true)
 	ctx := context.Background()
