@@ -440,7 +440,8 @@ served by the bootstrap container instead of written to a card.
   `iso.InstallerKeyMissingError`.
 - `Build` works in a directory beside `Config.OutputDir` and puts the result in
   its place when it is complete, so a build that fails leaves the published one
-  as it was.
+  as it was. When the new build cannot be moved there and the old one cannot be
+  moved back, the old one is kept and `PreviousBuildKeptError` names its path.
 - Every set's `initramfs-<flavour>` is rewritten as the installer's
   (`iso.InstallMedia.InstallerInitramfs` → `Customizer.InstallerInitramfs`):
   the autoinstall overlay generated from the set's own media configuration,

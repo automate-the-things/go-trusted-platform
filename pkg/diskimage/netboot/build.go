@@ -167,6 +167,8 @@ type Config struct {
 	// Raspberry Pi bootloader EEPROM fetches over HTTP, from the Pi set's
 	// boot partition; nil builds none.
 	HTTPBoot *HTTPBoot
+	// rename moves a build directory; nil is os.Rename. Tests replace it.
+	rename func(from, to string) error
 }
 
 // Result is a finished netboot media build.
@@ -190,7 +192,9 @@ type Result struct {
 // would refuse is a build error.
 //
 // The build is made beside OutputDir and takes its place when it is complete:
-// a build that is refused or fails leaves the published one as it was.
+// a build that is refused or fails leaves the published one as it was. When the
+// file system lets neither the new build nor the old one be put there, the error
+// is a PreviousBuildKeptError.
 func Build(ctx context.Context, cfg *Config) (*Result, error) {
 	c, err := cfg.resolve()
 	if err != nil {
@@ -219,28 +223,46 @@ func Build(ctx context.Context, cfg *Config) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := publish(c.OutputDir, published, filepath.Join(staging, "previous")); err != nil {
+	if err := c.publish(c.OutputDir, published); err != nil {
 		return nil, &BuildError{Step: "publishing " + published, Err: err}
 	}
 	result.Dir = published
 	return result, nil
 }
 
-// publish puts the build at dir in place of the one at published, which is
-// moved to previous, and moves that one back when the new one cannot follow.
-func publish(dir, published, previous string) error {
-	err := os.Rename(published, previous)
-	if err != nil && !os.IsNotExist(err) {
+// publish puts the build at dir in place of the one at published, and puts that
+// one back when the new one cannot follow. The old build waits in a directory of
+// its own, which is removed only when a build is at published again: when neither
+// can be put there, the old one stays where it is and the
+// PreviousBuildKeptError names that path.
+func (cfg *Config) publish(dir, published string) error {
+	kept, err := os.MkdirTemp(filepath.Dir(published), "."+filepath.Base(published)+".previous-*")
+	if err != nil {
 		return err
 	}
+	previous := filepath.Join(kept, filepath.Base(published))
+	err = cfg.renameDir(published, previous)
 	replaces := err == nil
-	if err := os.Rename(dir, published); err != nil {
-		if replaces {
-			return errors.Join(err, os.Rename(previous, published))
-		}
-		return err
+	if replaces || os.IsNotExist(err) {
+		err = cfg.renameDir(dir, published)
 	}
-	return nil
+	if err != nil && replaces {
+		if backErr := cfg.renameDir(previous, published); backErr != nil {
+			return &PreviousBuildKeptError{Path: previous, Err: errors.Join(err, backErr)}
+		}
+	}
+	if rmErr := os.RemoveAll(kept); rmErr != nil {
+		cfg.logger().Warnf("[NETBOOT] cannot remove the directory of the previous build %s: %v", kept, rmErr)
+	}
+	return err
+}
+
+// renameDir is os.Rename unless a test replaced it.
+func (cfg *Config) renameDir(from, to string) error {
+	if cfg.rename != nil {
+		return cfg.rename(from, to)
+	}
+	return os.Rename(from, to)
 }
 
 // logger is the build's logger, or the default one.

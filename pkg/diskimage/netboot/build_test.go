@@ -386,9 +386,64 @@ func TestPublish_PutsThePublishedBuildBack(t *testing.T) {
 	require.NoError(t, os.MkdirAll(published, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(published, "kept"), nil, 0o644))
 
-	err := publish(filepath.Join(root, "absent"), published, filepath.Join(root, "previous"))
+	err := (&Config{}).publish(filepath.Join(root, "absent"), published)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	assert.FileExists(t, filepath.Join(published, "kept"))
+}
+
+// The published build survives every rename that fails, and nothing but a build
+// that could not be put back is left beside it.
+func TestBuild_ARenameThatFailsKeepsThePublishedBuild(t *testing.T) {
+	cfg := buildConfig(t, "")
+	kmsSecureBootConfig(t, cfg)
+	res, err := Build(context.Background(), cfg)
+	require.NoError(t, err)
+	parent := filepath.Dir(res.Dir)
+	require.NoError(t, os.WriteFile(filepath.Join(res.Dir, "first-build"), nil, 0o644))
+	first := tree(t, res.Dir)
+	alone := func(t *testing.T) {
+		t.Helper()
+		entries, err := os.ReadDir(parent)
+		require.NoError(t, err)
+		require.Len(t, entries, 1, "nothing is left beside the build")
+		assert.Equal(t, filepath.Base(res.Dir), entries[0].Name())
+	}
+	errRename := errors.New("rename refused")
+	// refuse fails the first n renames that put a build at the published path.
+	refuse := func(n int) func(from, to string) error {
+		return func(from, to string) error {
+			if to == res.Dir && n > 0 {
+				n--
+				return errRename
+			}
+			return os.Rename(from, to)
+		}
+	}
+
+	cfg.rename = refuse(1)
+	_, err = Build(context.Background(), cfg)
+	require.ErrorIs(t, err, errRename)
+	var kept *PreviousBuildKeptError
+	assert.False(t, errors.As(err, &kept), "the old build is back")
+	assert.Equal(t, first, tree(t, res.Dir))
+	alone(t)
+
+	cfg.rename = refuse(2)
+	_, err = Build(context.Background(), cfg)
+	require.ErrorIs(t, err, errRename)
+	require.ErrorAs(t, err, &kept)
+	assert.Contains(t, err.Error(), kept.Path)
+	assert.NoDirExists(t, res.Dir)
+	require.NoError(t, os.Rename(kept.Path, res.Dir))
+	assert.Equal(t, first, tree(t, res.Dir), "the only copy of the old build is complete at the path the error names")
+	require.NoError(t, os.Remove(filepath.Dir(kept.Path)))
+	alone(t)
+
+	cfg.rename = nil
+	_, err = Build(context.Background(), cfg)
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(res.Dir, "first-build"), "the new build is published")
+	alone(t)
 }
 
 func TestBuild_RefusesToServeASigningKey(t *testing.T) {

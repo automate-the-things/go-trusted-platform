@@ -177,7 +177,7 @@ at install. It also takes:
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `<work-dir>/netboot-media` | output directory; replaced when the build is complete, so its parent directory needs room for both builds |
+| `--output` | string | `<work-dir>/netboot-media` | output directory; replaced when the build is complete, so its parent directory needs room for both builds. If the new build cannot be moved there and the old one cannot be moved back, the old one stays on the disk and the error names its path |
 | `--cache-dir` | string | `<output>.cache/alpine` | pinned Alpine netboot releases |
 | `--x86-binaries-dir` | string | next to this binary | x86_64 `platformd`, `platformctl`, `platformctl-static`, `platform-initrd`, `gatewayd` |
 | `--arm64-binaries-dir` | string | `aarch64/` next to this binary | the arm64 set |
