@@ -263,7 +263,7 @@ The schema is `pkg/webservice/v1.Config`. It is bound to **two** platform keys
 | `boot-deliver-window` | duration | `60s` | Time allowed from the TLS handshake to the quote verification of a boot delivery |
 | `cors.allowed-origins` / `.allowed-methods` / `.allowed-headers` / `.allow-credentials` | lists / bool | — | Global CORS |
 | `rewrite[].pattern` / `.target` | regexp / path | — | First match wins |
-| `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts. `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning`: `GET /api/v1/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
+| `surface` | `full` \| `edge` \| `provisioning` | `full` | What the listener mounts. `edge`: virtual hosts, ACME when an ACME server exists, the TLS redirect; nothing else; unknown Host is 421. `provisioning`: `GET /api/v1/platform/devices/config` and the TLS redirect; nothing else, and no other surface mounts that route. Startup (`webservice.ValidateProvisioningSurface`, wrapped in `app.ErrWebServiceValidation`) refuses it unless `bind-host` is an IP literal inside the provisioning zone of the node's network plan, `tls-port` is set and `virtual-hosts` is empty. Any other value refuses to start |
 | `max-header-bytes` | int | Go default (1 MiB); `65536` on `edge` and `provisioning` | Request header cap on both listeners |
 | `read-timeout` / `write-timeout` / `idle-timeout` | duration | `5s` / `30s` / `120s` | Per-listener `http.Server` timeouts |
 | `max-connections` | int | unlimited; `4096` on `edge` and `provisioning` | Concurrent TCP connections per listener (`netutil.LimitListener`; HTTP/3 over UDP is not counted) |
@@ -441,7 +441,7 @@ The full list of method and path pairs is generated from the built router:
 | CA | `/api/v1/ca` | `trustedca.CACertificateAuthority` | split — see below |
 | Cache, scheduler, messaging, object storage | `/api/v1/{cache,scheduler,messaging,object-storage}` | the daemon's application service servers | `admin`, then each route's scope |
 | Compute | `/api/v1/compute` | `platformv1.ComputeServiceServer` | `admin` |
-| Devices | `/api/v1/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
+| Devices | `/api/v1/platform/devices`, `/api/v1/device/*` | `device.DeviceService` + `DeviceProfileService` | `admin` for device management and the provisioning session views; `/device/{profile,activate,heartbeat}` verify mTLS instead, and `/provisioning/{config,config/nonce,sign}` authenticate by EAB (+EK) |
 | DNS | `/api/v1/dns` | `dns.DNSService` | `admin` |
 | EAB | `/api/v1/eab` | `platformv1.EABServiceServer` | `admin` |
 | Gateway | `/api/v1/gateway` | `platformv1.GatewayServiceServer` | `admin` for the operator half; `/gateway/{telemetry,desired-config/{id},vpn-leases/**}` authenticate by verified mTLS client certificate instead |
