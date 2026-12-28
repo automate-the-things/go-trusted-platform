@@ -115,6 +115,12 @@ type revocationCheckingCA struct {
 
 func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.err }
 
+// noRevocationCA hides the mock's IsRevoked so the CA cannot tell whether a
+// certificate is revoked.
+type noRevocationCA struct {
+	CAServiceInterface
+}
+
 // noCRLCA hides the mock's GenerateCRL so the CA lacks CRL support.
 type noCRLCA struct {
 	CAServiceInterface
@@ -335,6 +341,15 @@ func TestCAAPIRest_RenewPreservesIPAndURISANs(t *testing.T) {
 	assert.Equal(t, []string{"spiffe://platform/node"}, resp.OldCertificate.URIs)
 }
 
+// A list whose revocation statuses cannot be read is refused, not served
+// with a guess.
+func TestCAAPIRest_ListCertificates_NoRevocationSource(t *testing.T) {
+	_, router := setupCAHandlers(noRevocationCA{newMockCAService()})
+	rec := caServe(router, http.MethodGet, "/api/v1/ca/certificates", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), `"certificates"`)
+}
+
 func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 	root := newCATestCert(t, &x509.Certificate{Subject: pkix.Name{CommonName: "verify root"}, IsCA: true, KeyUsage: x509.KeyUsageCertSign}, nil)
 	leaf := newCATestCert(t, &x509.Certificate{Subject: pkix.Name{CommonName: "verify leaf"}}, &root)
@@ -415,7 +430,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 
 	t.Run("an unestablished revocation status is no verdict", func(t *testing.T) {
 		failing := &revocationCheckingCA{mockCAService: newCA(), err: errors.New("revocation list unreachable")}
-		for name, ca := range map[string]CAServiceInterface{"no source": newCA(), "failed lookup": failing} {
+		for name, ca := range map[string]CAServiceInterface{"no source": noRevocationCA{newCA()}, "failed lookup": failing} {
 			router := mux.NewRouter()
 			NewCAHandlers(ca, nil, nil).RegisterRoutes(router)
 			body, err := json.Marshal(CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
