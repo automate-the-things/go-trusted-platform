@@ -1,16 +1,18 @@
 # iPXE builder
 
-Builds the arm64 EFI iPXE the PXE server serves to an AArch64 client —
-a Raspberry Pi after its U-Boot stage, or the QEMU virt stand-in — from
-one pinned upstream release, inside an Alpine container:
+Builds the EFI iPXE programs the PXE server serves — the arm64 one to a
+Raspberry Pi after its U-Boot stage or to the QEMU virt stand-in, the x86-64
+one to a UEFI PC — from one pinned upstream release with one set of
+overrides, inside an Alpine container:
 
 | Target | Served as | Used for |
 |---|---|---|
 | `bin-arm64-efi/snponly.efi` | `snponly-aarch64.efi` (DHCP client architecture `0x000b` / `0x0016`) | every network-booting AArch64 node |
+| `bin-x86_64-efi/ipxe.efi` | `ipxe.efi` (`0x0007` / `0x0009`) | x86-64 UEFI nodes, once `make netboot-media` has signed it |
 
 ```
-make build          # output/bin-arm64-efi/snponly.efi + SHA256SUMS, manifest.json
-make verify         # check the binary against SHA256SUMS
+make build          # output/<target> + SHA256SUMS beside each, manifest.json
+make verify         # check the binaries against their SHA256SUMS
 ```
 
 or, from the repository root, `make ipxe-build`. The build is skipped when
@@ -21,7 +23,7 @@ passes. A header you add to `configs/` is applied to the build, but it is
 part of the cache key only when you also add it to `CONFIG_INPUTS` in the
 Makefile.
 
-## Why not upstream's binary
+## Why not upstream's arm64 binary
 
 `boot.ipxe.org` serves the same `arm64-efi/snponly.efi`, and the PXE
 server would fetch it — but it cannot run under U-Boot. iPXE's EFI nap
@@ -45,7 +47,18 @@ EFI binary the server hands to a Secure Boot client.
 
 ## x86
 
-The x86 binaries (`ipxe.efi`, `ipxe32.efi`, `undionly.kpxe`) stay
-upstream's: OVMF and vendor UEFI deliver timer interrupts, and those
-builds have been in production on the platform's boot servers. Add a
-target here only when an x86 build needs a platform-specific option.
+Upstream's `ipxe.efi` runs on vendor UEFI, but nobody the platform's
+firmware trusts has signed it, so an x86-64 node with Secure Boot on refuses
+it. `make netboot-media` signs this build's `ipxe.efi` with the platform's db
+key, the key that signs the kernels, and puts it in the build as
+`firmware/ipxe.efi` (`x86_64_ipxe` in its index). The bootstrap container
+gets it as `BOOTSTRAP_X86_64_IPXE` and serves it as `ipxe.efi`; upstream's is
+then not downloaded. The node's firmware must have the platform's db
+certificate enrolled.
+
+The container's own compiler builds it, because Alpine packages no x86-64
+cross compiler. On a host that is not x86-64 it is left out of the default
+targets, and asking for it is an error. A netboot build without the file
+says so in its log, and the container serves upstream's.
+
+`ipxe32.efi` and `undionly.kpxe` stay upstream's.
