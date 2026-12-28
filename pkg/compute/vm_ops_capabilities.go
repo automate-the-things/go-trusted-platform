@@ -243,7 +243,8 @@ type InterfaceRequest struct {
 // stop, a start and a migration.
 type VMNetworkManager interface {
 	// AttachInterface adds an interface: at once to a running VM, at the next
-	// start to a stopped one.
+	// start to a stopped one. A VM without a management interface (network
+	// mode "none") is refused with InterfaceModeError.
 	AttachInterface(ctx context.Context, instanceID string, req InterfaceRequest) (*InstanceInterface, error)
 
 	// DetachInterface removes an interface. The management interface is

@@ -179,6 +179,27 @@ func TestAttachInterface_Refusals(t *testing.T) {
 	assert.Empty(t, host.log, "a stopped machine has no port")
 }
 
+// The first interface of a machine is its management interface, so a machine
+// without one gets no other.
+func TestAttachInterface_NetworkModeNone(t *testing.T) {
+	ctx := context.Background()
+	for name, running := range map[string]bool{"running": true, "stopped": false} {
+		t.Run(name, func(t *testing.T) {
+			orch, host := newNetMachine(t, running)
+			insertVMInstance(t, orch, "vm2", running, &InstanceConfig{NetworkMode: "none"})
+
+			_, err := orch.AttachInterface(ctx, "vm2", InterfaceRequest{})
+			var mode *InterfaceModeError
+			require.ErrorAs(t, err, &mode)
+			assert.Equal(t, "none", mode.Mode)
+			require.ErrorIs(t, err, ErrInvalidState)
+			assert.Contains(t, err.Error(), `"none"`)
+			assert.Empty(t, host.log, "no port was opened")
+			assert.Empty(t, listInterfaces(t, orch, "vm2"))
+		})
+	}
+}
+
 func TestAttachInterface_FailureLeavesNoPort(t *testing.T) {
 	orch, host := newNetMachine(t, true)
 	host.addErr = errors.New("device_add refused")

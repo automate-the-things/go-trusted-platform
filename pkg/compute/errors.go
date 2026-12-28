@@ -128,6 +128,24 @@ var (
 	ErrLogPositionGone = errors.New("log position is gone")
 )
 
+// InterfaceModeError is returned when an interface is attached to a machine
+// whose network mode gives it no management interface. The first interface of
+// the list is always the management interface.
+type InterfaceModeError struct {
+	// Mode is the network mode of the machine.
+	Mode string
+}
+
+// Error implements the error interface.
+func (e *InterfaceModeError) Error() string {
+	return `a machine with network mode "` + e.Mode + `" takes no network interface`
+}
+
+// Unwrap returns ErrInvalidState.
+func (e *InterfaceModeError) Unwrap() error {
+	return ErrInvalidState
+}
+
 // LogPositionGoneError is ErrLogPositionGone with the oldest position left.
 type LogPositionGoneError struct {
 	// Oldest is the cursor of the first line the log still holds.
