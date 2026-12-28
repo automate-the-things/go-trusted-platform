@@ -1443,6 +1443,7 @@ func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, e
 	var invalidPCR vtpm.ErrInvalidPCRIndex
 	var checksumMismatch vtpm.ErrChecksumMismatch
 	var caUnavailable vtpm.ErrCAUnavailable
+	var unsupportedVersion vtpm.ErrUnsupportedManifestVersion
 
 	switch {
 	case errors.As(err, &bundleNotFound):
@@ -1458,6 +1459,8 @@ func (h *VTPMHandlers) writeVTPMError(w http.ResponseWriter, operation string, e
 	case errors.As(err, &invalidEKAlgorithm):
 		status = http.StatusBadRequest
 	case errors.As(err, &invalidManifest):
+		status = http.StatusBadRequest
+	case errors.As(err, &unsupportedVersion):
 		status = http.StatusBadRequest
 	case errors.As(err, &vtpmNotRunning):
 		status = http.StatusConflict

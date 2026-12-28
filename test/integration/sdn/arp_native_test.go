@@ -236,8 +236,8 @@ func TestNativeARP_InvalidIP(t *testing.T) {
 	}{
 		{"Empty string", ""},
 		{"Invalid format", "not.an.ip.address"},
-		{"Too many octets", "192.168.1.1.1"},
-		{"Invalid characters", "192.168.1.abc"},
+		{"Too many octets", "192.0.2.1.1"},
+		{"Invalid characters", "192.0.2.abc"},
 		{"Out of range", "256.256.256.256"},
 	}
 

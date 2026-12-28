@@ -213,6 +213,68 @@ func TestService_SetShutdownHandler(t *testing.T) {
 	}
 }
 
+// With a shutdown policy set, the Shutdown RPC refuses what the policy
+// refuses with InvalidArgument and changes nothing, and hands an accepted
+// request to the policy's start instead of stopping in place. The
+// in-service stop that Daemon.Stop and ForceStop use is not validated.
+func TestService_ShutdownPolicy(t *testing.T) {
+	svc, err := NewService(DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewService() error: %v", err)
+	}
+	handlerCalls := 0
+	svc.SetShutdownHandler(func() error {
+		handlerCalls++
+		return nil
+	})
+	startCalls := 0
+	svc.SetShutdownPolicy(
+		func(req *platformv1.ShutdownRequest) error {
+			if !req.GetGraceful() {
+				return fmt.Errorf("graceful=false is not supported")
+			}
+			return nil
+		},
+		func(context.Context, *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error) {
+			startCalls++
+			return &platformv1.ShutdownResponse{Status: &platformv1.Status{Success: true, Message: "shutdown started"}}, nil
+		},
+	)
+	ctx := context.Background()
+	before := svc.systemStatus.Load()
+
+	_, err = svc.Shutdown(ctx, &platformv1.ShutdownRequest{Graceful: false})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("Shutdown(graceful=false) code = %v (%v), want InvalidArgument", status.Code(err), err)
+	}
+	if got := svc.systemStatus.Load(); got != before {
+		t.Fatalf("system status = %v after a refused Shutdown, want it unchanged (%v)", got, before)
+	}
+	select {
+	case <-svc.shutdownCh:
+		t.Fatal("a refused Shutdown closed the shutdown channel")
+	default:
+	}
+	if startCalls != 0 || handlerCalls != 0 {
+		t.Fatalf("a refused Shutdown ran start %d / handler %d times, want 0", startCalls, handlerCalls)
+	}
+
+	resp, err := svc.Shutdown(ctx, &platformv1.ShutdownRequest{Graceful: true})
+	if err != nil || !resp.GetStatus().GetSuccess() {
+		t.Fatalf("Shutdown(graceful=true) = %v, %v; want success", resp, err)
+	}
+	if startCalls != 1 || handlerCalls != 0 {
+		t.Fatalf("an accepted Shutdown ran start %d / handler %d times, want start once and no in-service stop", startCalls, handlerCalls)
+	}
+
+	if _, err := svc.shutdown(ctx, &platformv1.ShutdownRequest{Graceful: false, TimeoutSeconds: 1}); err != nil {
+		t.Fatalf("shutdown (the Stop/ForceStop path) error: %v", err)
+	}
+	if handlerCalls != 1 {
+		t.Fatalf("the Stop/ForceStop path ran the handler %d times, want 1 (not subject to the policy)", handlerCalls)
+	}
+}
+
 func TestService_MarkReady(t *testing.T) {
 	svc, err := NewService(DefaultConfig())
 	if err != nil {
