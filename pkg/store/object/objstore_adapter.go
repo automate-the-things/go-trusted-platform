@@ -24,10 +24,6 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
-// ObjStoreAdapter wraps a QuicBaaS ObjectStorage client to implement
-// go-objstore's common.Storage interface. This reverse adapter enables
-// go-trusted-ca's CertificateAuthority interface (which requires
-// ObjectStore() common.Storage) to work with QuicBaaS ObjectStorage.
 // ObjectNotFoundError is a read the client answered in "not found" wording.
 // That wording also covers a missing host or service, so a caller for which
 // absence is a verdict decides on Cause, the client's own error.
@@ -40,6 +36,10 @@ func (e *ObjectNotFoundError) Error() string { return "object not found: " + e.K
 
 func (e *ObjectNotFoundError) Unwrap() error { return e.Cause }
 
+// ObjStoreAdapter wraps a QuicBaaS ObjectStorage client to implement
+// go-objstore's common.Storage interface. This reverse adapter enables
+// go-trusted-ca's CertificateAuthority interface (which requires
+// ObjectStore() common.Storage) to work with QuicBaaS ObjectStorage.
 type ObjStoreAdapter struct {
 	client    objectstorage.Client
 	tenantID  string
