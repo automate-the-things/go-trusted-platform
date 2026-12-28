@@ -115,6 +115,63 @@ func TestBuilder_InstallersPrivateKeyStaysOffTheMedia(t *testing.T) {
 	}))
 }
 
+// TestPackedTree_InstallersConfiguredKeyStaysOffTheMedia builds the tree that
+// is packed, customizer and builder both, for an installer key only the
+// platform config tells from the other files of the keys directory.
+func TestPackedTree_InstallersConfiguredKeyStaysOffTheMedia(t *testing.T) {
+	for name, secureBoot := range map[string]bool{"Secure Boot on": true, "Secure Boot off": false} {
+		t.Run(name, func(t *testing.T) { packConfiguredInstallerKey(t, secureBoot) })
+	}
+}
+
+func packConfiguredInstallerKey(t *testing.T, secureBoot bool) {
+	t.Helper()
+	keys, isoDir := t.TempDir(), t.TempDir()
+	writeRunKeys(t, keys)
+	install := writeInstallerPair(t, keys)
+	require.NoError(t, os.Rename(filepath.Join(keys, installer.SecureBootInstallKeyFile), filepath.Join(keys, "medium.key")))
+	require.NoError(t, os.Rename(filepath.Join(keys, installer.SecureBootInstallCertFile), filepath.Join(keys, "medium.crt")))
+	key, err := os.ReadFile(filepath.Join(keys, "medium.key"))
+	require.NoError(t, err)
+	config := writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: true\n  install-db:\n    key-uri: file:///media/cdrom/secure-boot-keys/medium.key\n    cert-uri: file:///media/cdrom/secure-boot-keys/medium.crt\n")
+
+	c := NewCustomizer(&PlatformISOConfig{
+		Security:    SecurityConfig{SecureBoot: secureBoot},
+		Directories: DirectoryConfig{ISO: isoDir, Keys: keys},
+	}, logging.DefaultLogger())
+	data, err := os.ReadFile(config)
+	require.NoError(t, err)
+	_, err = c.applySecurityOverrides(data)
+	require.NoError(t, err)
+	require.NoError(t, c.CopySecureBootKeys(context.Background()))
+
+	// A keys directory given by a link holds the same key.
+	link := filepath.Join(t.TempDir(), SecureBootKeysISODirName)
+	require.NoError(t, os.Symlink(keys, link))
+	for _, dir := range []string{link, keys} {
+		require.NoError(t, NewBuilder(logging.DefaultLogger()).copySecureBootKeys(
+			&ISOConfig{ISODir: isoDir, KeysDir: dir, PlatformConfigFile: config}))
+		staged := filepath.Join(isoDir, stagedKeysDirName(dir))
+		assert.NoFileExists(t, filepath.Join(staged, "medium.key"))
+		assert.True(t, readCert(t, filepath.Join(staged, "medium.crt")).Equal(install))
+		for _, name := range []string{"DB.key", "DB.crt"} {
+			want, err := os.ReadFile(filepath.Join(keys, name))
+			require.NoError(t, err)
+			got, err := os.ReadFile(filepath.Join(staged, name))
+			require.NoError(t, err)
+			assert.Equal(t, want, got, name)
+		}
+	}
+	require.NoError(t, filepath.WalkDir(isoDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		packed, err := os.ReadFile(path)
+		assert.NotContains(t, string(packed), string(key), path)
+		return err
+	}))
+}
+
 // TestEnsureSecureBootKeys_InstallerKey: generation adds the installer's pair
 // to a set that has none, and replaces nothing.
 func TestEnsureSecureBootKeys_InstallerKey(t *testing.T) {

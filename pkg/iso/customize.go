@@ -937,12 +937,26 @@ func (r *materialResolver) isInstallerPrivateKey(path string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		named = filepath.Clean(path) == filepath.Clean(keyPath)
+		named = sameFile(path, keyPath)
 	}
 	if !named {
 		return false, nil
 	}
 	return isPrivateArtifact(path)
+}
+
+// sameFile reports whether two paths name one file, also when one of them is
+// relative or goes through a link.
+func sameFile(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	return err == nil && os.SameFile(aInfo, bInfo)
 }
 
 // isInstallerKeyName reports whether a filename carries the name the
@@ -1247,15 +1261,18 @@ func (c *Customizer) applySecurityOverrides(data []byte) ([]byte, error) {
 		// config names only its certificate, staged under one name, which the
 		// installer writes to the db of a machine with a disk.
 		if installDB, ok := sbSection["install-db"].(map[interface{}]interface{}); ok {
-			keyURI, _ := installDB["key-uri"].(string)
-			certURI, _ := installDB["cert-uri"].(string)
-			c.sbInstallDBRef = installer.SecureBootKeyRef{KeyURI: strings.TrimSpace(keyURI), CertURI: strings.TrimSpace(certURI)}
+			c.sbInstallDBRef = secureBootKeyRef(installDB)
 			sbSection["install-db"] = map[interface{}]interface{}{
 				"cert-uri": "file://" + SecureBootKeysMediaDir + "/" + installer.SecureBootInstallCertFile,
 			}
 		}
 		c.logger.Debug("Applied secure-boot override", "enabled", true, "media_signing", c.sbMediaSigning)
 	} else if sbSection != nil {
+		// The keys directory is staged without Secure Boot too, and the key
+		// this reference names stays off the medium there as well.
+		if installDB, ok := sbSection["install-db"].(map[interface{}]interface{}); ok {
+			c.sbInstallDBRef = secureBootKeyRef(installDB)
+		}
 		sbSection["enabled"] = false
 		c.logger.Debug("Applied secure-boot override", "enabled", false)
 	}
@@ -1267,6 +1284,13 @@ func (c *Customizer) applySecurityOverrides(data []byte) ([]byte, error) {
 	}
 
 	return modifiedData, nil
+}
+
+// secureBootKeyRef reads the key reference in a section of the platform config.
+func secureBootKeyRef(section map[interface{}]interface{}) installer.SecureBootKeyRef {
+	keyURI, _ := section["key-uri"].(string)
+	certURI, _ := section["cert-uri"].(string)
+	return installer.SecureBootKeyRef{KeyURI: strings.TrimSpace(keyURI), CertURI: strings.TrimSpace(certURI)}
 }
 
 // BuildPreFetchRepository downloads all required packages and creates a local APK repository
@@ -1648,7 +1672,7 @@ func (c *Customizer) CopySecureBootKeys(ctx context.Context) error {
 
 	// The baked install-db reference names one certificate file on the media,
 	// wherever the platform config's own reference points.
-	if keys.sb.InstallDB != (installer.SecureBootKeyRef{}) {
+	if c.config.Security.SecureBoot && keys.sb.InstallDB != (installer.SecureBootKeyRef{}) {
 		cert, err := keys.installerCertificate(ctx)
 		if err != nil {
 			return &WrappedError{Msg: "the installer's certificate could not be staged", Err: err}
