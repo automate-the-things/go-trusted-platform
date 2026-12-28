@@ -210,6 +210,10 @@ type enrollCore struct {
 	// available, in which case the credentials step is skipped.
 	credStore bmc.CredentialStore
 
+	// credName is the name the BMC's account is stored under:
+	// bmc.CredentialName of its address and port. Set with credStore.
+	credName string
+
 	// initialCreds returns a new copy of the profile's account on each call,
 	// or nil when the profile has no password. May be nil. The credentials
 	// step stores it when the credential store holds no record for the BMC.
@@ -374,6 +378,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 			return app.updateTOFUPin(ctx, host, port, spkiPin, certFP)
 		},
 		credStore: credStore,
+		credName:  bmc.CredentialName(host, bmcCfg.Port),
 		initialCreds: func() *bmc.Credentials {
 			if bmcCfg.Password == "" {
 				return nil
@@ -582,7 +587,7 @@ func runEnrollCore(
 			Detail: "skipped (no credential store available)",
 		})
 	} else {
-		credDetail, credErr := enrollCredentials(ctx, host, core)
+		credDetail, credErr := enrollCredentials(ctx, core.credName, core)
 		if credErr != nil {
 			result.Steps = append(result.Steps, BMCEnrollStep{
 				Name:   "credentials",
