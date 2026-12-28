@@ -35,12 +35,12 @@ func TestBMCToGRPCError_DeviceRefusals(t *testing.T) {
 		err  error
 		want codes.Code
 	}{
-		{"EnrollNoDevice", app.ErrBMCEnrollNoDevice{Host: "10.0.0.5"}, codes.FailedPrecondition},
-		{"RestoreNoEnrolledDevice", fmt.Errorf("restore: %w", app.ErrBMCRestoreNoEnrolledDevice{Host: "10.0.0.5"}), codes.FailedPrecondition},
+		{"EnrollNoDevice", app.ErrBMCEnrollNoDevice{Host: "198.18.0.5"}, codes.FailedPrecondition},
+		{"RestoreNoEnrolledDevice", fmt.Errorf("restore: %w", app.ErrBMCRestoreNoEnrolledDevice{Host: "198.18.0.5"}), codes.FailedPrecondition},
 		{"DeviceLoad", app.ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: datastore.ErrRecordNotFound}, codes.NotFound},
 		// A datastore fault is not a missing device.
 		{"DeviceLoadStoreFault", app.ErrBMCEnrollDeviceLoad{DeviceID: 9, Cause: errors.New("datastore unavailable")}, codes.Internal},
-		{"DeviceLoadWrappingNoEnrolled", app.ErrBMCEnrollDeviceLoad{DeviceID: 3, Cause: app.ErrBMCRestoreNoEnrolledDevice{Host: "10.0.0.5"}}, codes.FailedPrecondition},
+		{"DeviceLoadWrappingNoEnrolled", app.ErrBMCEnrollDeviceLoad{DeviceID: 3, Cause: app.ErrBMCRestoreNoEnrolledDevice{Host: "198.18.0.5"}}, codes.FailedPrecondition},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

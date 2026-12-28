@@ -172,7 +172,7 @@ func (r *fixedResolver) Endpoints(context.Context, string) ([]Endpoint, error) {
 
 func dialerWith(pki *testPKI, cert tls.Certificate) TLSDialer {
 	return func(_ context.Context, _ Endpoint) (*tls.Config, error) {
-		return &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: pki.pool, MinVersion: tls.VersionTLS12}, nil
+		return &tls.Config{Certificates: []tls.Certificate{cert}, RootCAs: pki.pool, MinVersion: tls.VersionTLS13}, nil
 	}
 }
 
@@ -481,6 +481,63 @@ func TestNodeQuoteSource_DialerErrorsAndInsecureConfigsAreRefused(t *testing.T) 
 		})
 	}
 	assert.Contains(t, ErrInsecureDialer{Endpoint: "x"}.Error(), "verification disabled")
+}
+
+// Links between the platform's own parts speak TLS 1.3 only: a dialer that
+// asks for less is refused before any connection, and a dialer with no floor
+// is given TLS 1.3, so a node that speaks only TLS 1.2 is refused.
+func TestNodeQuoteSource_BelowTLS13IsRefused(t *testing.T) {
+	pki := newTestPKI(t, "node-01.example.internal")
+	node := newFakeNode(t, pki)
+	ep := Endpoint{Address: node.address(), ServerName: "node-01.example.internal"}
+
+	cases := map[string]*tls.Config{
+		"floor 1.2":   {Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool, MinVersion: tls.VersionTLS12},
+		"ceiling 1.2": {Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool, MaxVersion: tls.VersionTLS12},
+	}
+	for name, cfg := range cases {
+		t.Run(name, func(t *testing.T) {
+			src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
+				Addresses: &fixedResolver{eps: []Endpoint{ep}},
+				TLS:       func(context.Context, Endpoint) (*tls.Config, error) { return cfg, nil },
+			})
+			require.NoError(t, err)
+			_, err = src.Collect(context.Background(), "42", []byte("n"))
+			var weak ErrWeakTLSDialer
+			require.ErrorAs(t, err, &weak)
+			assert.Equal(t, ep.Address, weak.Endpoint)
+			assert.Equal(t, int32(0), node.hits.Load())
+		})
+	}
+	assert.Contains(t, ErrWeakTLSDialer{Endpoint: "x"}.Error(), "below 1.3")
+
+	t.Run("no floor against a TLS 1.2 node", func(t *testing.T) {
+		var hits atomic.Int32
+		old := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		old.TLS = &tls.Config{
+			Certificates: []tls.Certificate{pki.server},
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+			ClientCAs:    pki.pool,
+			MinVersion:   tls.VersionTLS12,
+			MaxVersion:   tls.VersionTLS12,
+		}
+		old.StartTLS()
+		t.Cleanup(old.Close)
+		oldEp := Endpoint{Address: strings.TrimPrefix(old.URL, "https://"), ServerName: "node-01.example.internal"}
+		src, err := NewNodeQuoteSource(NodeQuoteSourceConfig{
+			Addresses: &fixedResolver{eps: []Endpoint{oldEp}},
+			TLS: func(context.Context, Endpoint) (*tls.Config, error) {
+				return &tls.Config{Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool}, nil
+			},
+		})
+		require.NoError(t, err)
+		_, err = src.Collect(context.Background(), "42", []byte("n"))
+		require.Error(t, err)
+		assert.Equal(t, int32(0), hits.Load())
+	})
 }
 
 // A quote relayed from another session must not verify, so every

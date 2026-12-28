@@ -36,8 +36,8 @@ func newIPAMToolsWithPool(t *testing.T) (gatewayIPAMTools, *ipam.Pool) {
 	tools.SetIPAMAllocator(backends.NewMemoryBackend())
 	out, err := tools.GatewayIPAMPoolCreate(context.Background(), &mcp.IPAMPoolCreateRequest{
 		Name:                 "lab",
-		CIDR:                 "10.9.0.7/24",
-		Gateway:              "10.9.0.1",
+		CIDR:                 "198.19.90.7/24",
+		Gateway:              "198.19.90.1",
 		Zone:                 "lab",
 		Description:          "lab pool",
 		LeaseDurationSeconds: 3600,
@@ -52,8 +52,8 @@ func TestGatewayIPAMTools_PoolCreate(t *testing.T) {
 	t.Run("creates the pool with a masked CIDR", func(t *testing.T) {
 		_, pool := newIPAMToolsWithPool(t)
 		assert.NotEmpty(t, pool.ID)
-		assert.Equal(t, netip.MustParsePrefix("10.9.0.0/24"), pool.CIDR)
-		assert.Equal(t, netip.MustParseAddr("10.9.0.1"), pool.Gateway)
+		assert.Equal(t, netip.MustParsePrefix("198.19.90.0/24"), pool.CIDR)
+		assert.Equal(t, netip.MustParseAddr("198.19.90.1"), pool.Gateway)
 		assert.Equal(t, time.Hour, pool.DefaultLeaseDuration)
 	})
 
@@ -65,7 +65,7 @@ func TestGatewayIPAMTools_PoolCreate(t *testing.T) {
 		_, err := tools.GatewayIPAMPoolCreate(ctx, &mcp.IPAMPoolCreateRequest{Name: "x", CIDR: "not-a-cidr"})
 		assert.True(t, errors.As(err, &wrapped), "got %T: %v", err, err)
 
-		_, err = tools.GatewayIPAMPoolCreate(ctx, &mcp.IPAMPoolCreateRequest{Name: "x", CIDR: "10.8.0.0/24", Gateway: "nope"})
+		_, err = tools.GatewayIPAMPoolCreate(ctx, &mcp.IPAMPoolCreateRequest{Name: "x", CIDR: "198.19.8.0/24", Gateway: "nope"})
 		assert.True(t, errors.As(err, &wrapped), "got %T: %v", err, err)
 	})
 }

@@ -42,7 +42,7 @@ func TestRecordAdmission_WritesDistinguishableEvents(t *testing.T) {
 	}))
 	require.NoError(t, svc.RecordAdmission(context.Background(), calleradmission.Decision{
 		Admitted: false, Identity: "node-3.example.internal", Strategy: calleradmission.StrategyAnyAttested,
-		Reason: calleradmission.ReasonNotAttested, Detail: "failed", RemoteAddr: "10.0.0.3:2", At: at,
+		Reason: calleradmission.ReasonNotAttested, Detail: "failed", RemoteAddr: "192.0.2.3:2", At: at,
 	}))
 
 	admitted, err := st.ListEvents(store.EventFilter{Kind: store.EventKindCallerAdmitted})
@@ -77,8 +77,8 @@ func TestRecordAdmission_FailsWithoutStore(t *testing.T) {
 }
 
 func TestClientIP(t *testing.T) {
-	assert.Equal(t, "10.0.0.1", clientIP("10.0.0.1:5"))
-	assert.Equal(t, "10.0.0.1", clientIP("10.0.0.1"))
+	assert.Equal(t, "192.0.2.1", clientIP("192.0.2.1:5"))
+	assert.Equal(t, "192.0.2.1", clientIP("192.0.2.1"))
 	assert.Equal(t, "2001:db8::1", clientIP("[2001:db8::1]:5"))
 	assert.Equal(t, "", clientIP(""))
 }

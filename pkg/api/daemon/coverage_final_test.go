@@ -633,7 +633,7 @@ func TestCoverageFinalConvertInterfaceToQUICRecord(t *testing.T) {
 
 	t.Run("A", func(t *testing.T) {
 		t.Parallel()
-		rec := &dnsentities.ARecord{Name: "host", Value: "10.0.0.1", TTL: 300}
+		rec := &dnsentities.ARecord{Name: "host", Value: "198.18.0.1", TTL: 300}
 		result := convertInterfaceToQUICRecord(rec)
 		if result == nil || result.RecordType != "A" {
 			t.Errorf("unexpected: %+v", result)

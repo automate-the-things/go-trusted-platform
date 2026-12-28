@@ -333,8 +333,8 @@ func TestClient_AddFlow(t *testing.T) {
 				match := NewMatch()
 				match.AddInPort(1)
 				match.AddEthType(0x0800) // IPv4
-				match.AddIPv4Src(net.ParseIP("192.168.1.1"))
-				match.AddIPv4Dst(net.ParseIP("10.0.0.1"))
+				match.AddIPv4Src(net.ParseIP("198.51.100.1"))
+				match.AddIPv4Dst(net.ParseIP("192.0.2.1"))
 				flow.Match = match
 				output := NewActionOutput(OFPPController, 128)
 				inst := NewInstructionApplyActions(output)

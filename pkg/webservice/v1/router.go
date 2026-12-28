@@ -55,6 +55,7 @@ import (
 	restvpn "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vpn"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/vtpm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // Router mounts the versioned API and the host-root surfaces.
@@ -828,6 +829,8 @@ func (v1Router *Router) gatewayRoutes() {
 			server,
 			v1Router.responseWriter)
 		ipamRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+		v1Router.gatewayStatusRoutes(server)
 	} else {
 		v1Router.logger.Debug("Gateway service server is nil - gateway service routes not registered")
 	}
@@ -856,6 +859,38 @@ func (v1Router *Router) gatewayRoutes() {
 		cp.RegisterGatewayFacingRoutes(v1Router.router)
 		cp.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 	}
+}
+
+// gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
+// and the datapath and conntrack counters under /sdn/gateway/{lb,nat64,perf},
+// at the paths and with the JSON the daemon REST stack serves. Like the IPAM
+// routes they register before sdnRoutes, whose unconfigured-SDN 503 stub on
+// /sdn would otherwise hide them.
+//
+// The load balancer and datapath are one shared gateway with no tenant
+// filter: operator work behind the admin gate, then the system tenant, so
+// an admin of another tenant is refused. Without the tenant guard every
+// route answers 403, so a guard that cannot be built mounts none of them.
+func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServer) {
+	_, guard, err := v1Router.authorization()
+	if err != nil {
+		v1Router.logger.Error(err,
+			"Gateway load balancer, NAT64 and perf routes not registered: the RBAC guard could not be built")
+		return
+	}
+	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+
+	lb := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
+	lb.SetSystemTenantGuard(systemTenant)
+	lb.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+	nat64 := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
+	nat64.SetSystemTenantGuard(systemTenant)
+	nat64.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+
+	perf := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
+	perf.SetSystemTenantGuard(systemTenant)
+	perf.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 }
 
 func (v1Router *Router) idevidRoutes() {

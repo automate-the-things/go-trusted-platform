@@ -47,7 +47,7 @@ func TestUplinkConfig_Validate(t *testing.T) {
 		"table high":    {func(c *UplinkConfig) { c.Table = 253 }, "table must be 100-252"},
 		"no gateway":    {func(c *UplinkConfig) { c.GatewayV4, c.GatewayV6 = "", "" }, "gateway-v4 or gateway-v6"},
 		"bad v4":        {func(c *UplinkConfig) { c.GatewayV4 = "2001:db8::1" }, "not an IPv4"},
-		"bad v6":        {func(c *UplinkConfig) { c.GatewayV6 = "10.0.0.1" }, "not an IPv6"},
+		"bad v6":        {func(c *UplinkConfig) { c.GatewayV6 = "203.0.113.1" }, "not an IPv6"},
 		"no addresses":  {func(c *UplinkConfig) { c.Addresses = nil }, "at least one address"},
 		"bad address":   {func(c *UplinkConfig) { c.Addresses = []string{"nope"} }, "not valid CIDR"},
 		"negative prio": {func(c *UplinkConfig) { c.Priority = -1 }, "priority"},

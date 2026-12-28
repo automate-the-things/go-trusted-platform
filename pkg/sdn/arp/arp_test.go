@@ -22,10 +22,10 @@ import (
 
 // Sample /proc/net/arp content for testing
 const sampleARPTable = `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
-192.168.1.100    0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
-10.0.0.1         0x1         0x2         00:11:22:33:44:55     *        br0
-192.168.1.50     0x1         0x0         00:00:00:00:00:00     *        eth0
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
+192.0.2.100      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+198.51.100.1     0x1         0x2         00:11:22:33:44:55     *        br0
+192.0.2.50       0x1         0x0         00:00:00:00:00:00     *        eth0
 `
 
 func createTestARPFile(t *testing.T, content string) string {
@@ -69,8 +69,8 @@ func TestTable_Entries(t *testing.T) {
 	}
 
 	// Verify first entry
-	if entries[0].IPAddress.String() != "192.168.1.1" {
-		t.Errorf("expected IP 192.168.1.1, got %s", entries[0].IPAddress.String())
+	if entries[0].IPAddress.String() != "192.0.2.1" {
+		t.Errorf("expected IP 192.0.2.1, got %s", entries[0].IPAddress.String())
 	}
 	if entries[0].MACAddress.String() != "52:54:00:12:34:56" {
 		t.Errorf("expected MAC 52:54:00:12:34:56, got %s", entries[0].MACAddress.String())
@@ -103,7 +103,7 @@ func TestTable_LookupMAC(t *testing.T) {
 	table := NewTable(WithPath(path))
 
 	t.Run("found", func(t *testing.T) {
-		mac, err := table.LookupMAC("192.168.1.1")
+		mac, err := table.LookupMAC("192.0.2.1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -113,7 +113,7 @@ func TestTable_LookupMAC(t *testing.T) {
 	})
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := table.LookupMAC("192.168.1.99")
+		_, err := table.LookupMAC("192.0.2.99")
 		if err != ErrNotFound {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
@@ -127,7 +127,7 @@ func TestTable_LookupMAC(t *testing.T) {
 	})
 
 	t.Run("incomplete entry (all zeros MAC)", func(t *testing.T) {
-		_, err := table.LookupMAC("192.168.1.50")
+		_, err := table.LookupMAC("192.0.2.50")
 		if err != ErrNotFound {
 			t.Errorf("expected ErrNotFound for incomplete entry, got %v", err)
 		}
@@ -143,8 +143,8 @@ func TestTable_LookupIP(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if ip.String() != "192.168.1.1" {
-			t.Errorf("expected IP 192.168.1.1, got %s", ip.String())
+		if ip.String() != "192.0.2.1" {
+			t.Errorf("expected IP 192.0.2.1, got %s", ip.String())
 		}
 	})
 
@@ -165,14 +165,14 @@ func TestTable_LookupIP(t *testing.T) {
 
 func TestParseLine(t *testing.T) {
 	t.Run("valid line", func(t *testing.T) {
-		line := "192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0"
+		line := "192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0"
 		entry, err := parseLine(line)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if entry.IPAddress.String() != "192.168.1.1" {
-			t.Errorf("expected IP 192.168.1.1, got %s", entry.IPAddress.String())
+		if entry.IPAddress.String() != "192.0.2.1" {
+			t.Errorf("expected IP 192.0.2.1, got %s", entry.IPAddress.String())
 		}
 		if entry.HWType != "0x1" {
 			t.Errorf("expected HWType 0x1, got %s", entry.HWType)
@@ -192,7 +192,7 @@ func TestParseLine(t *testing.T) {
 	})
 
 	t.Run("malformed line - too few fields", func(t *testing.T) {
-		line := "192.168.1.1 0x1 0x2"
+		line := "192.0.2.1 0x1 0x2"
 		_, err := parseLine(line)
 		if err != ErrMalformedEntry {
 			t.Errorf("expected ErrMalformedEntry, got %v", err)
@@ -278,15 +278,15 @@ func TestGetMACForIP(t *testing.T) {
 	t.Run("success_with_mock_arp_table", func(t *testing.T) {
 		// Create a mock ARP file in a temp directory
 		arpContent := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
-192.168.1.100    0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
-10.0.0.1         0x1         0x2         00:11:22:33:44:55     *        br0
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
+192.0.2.100      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
+198.51.100.1     0x1         0x2         00:11:22:33:44:55     *        br0
 `
 		path := createTestARPFile(t, arpContent)
 
 		// Use the Table directly with custom path to verify the lookup logic
 		table := NewTable(WithPath(path))
-		mac, err := table.LookupMAC("192.168.1.1")
+		mac, err := table.LookupMAC("192.0.2.1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -297,12 +297,12 @@ func TestGetMACForIP(t *testing.T) {
 
 	t.Run("not_found_with_mock_arp_table", func(t *testing.T) {
 		arpContent := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
 `
 		path := createTestARPFile(t, arpContent)
 
 		table := NewTable(WithPath(path))
-		_, err := table.LookupMAC("192.168.1.99")
+		_, err := table.LookupMAC("192.0.2.99")
 		if err != ErrNotFound {
 			t.Errorf("expected ErrNotFound, got %v", err)
 		}
@@ -322,7 +322,7 @@ func TestGetMACForIP(t *testing.T) {
 		path := createTestARPFile(t, "")
 		table := NewTable(WithPath(path))
 
-		_, err := table.LookupMAC("192.168.1.1")
+		_, err := table.LookupMAC("192.0.2.1")
 		if err != ErrEmptyARPTable {
 			t.Errorf("expected ErrEmptyARPTable, got %v", err)
 		}
@@ -330,12 +330,12 @@ func TestGetMACForIP(t *testing.T) {
 
 	t.Run("incomplete_entry_with_zero_mac", func(t *testing.T) {
 		arpContent := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.50     0x1         0x0         00:00:00:00:00:00     *        eth0
+192.0.2.50       0x1         0x0         00:00:00:00:00:00     *        eth0
 `
 		path := createTestARPFile(t, arpContent)
 
 		table := NewTable(WithPath(path))
-		_, err := table.LookupMAC("192.168.1.50")
+		_, err := table.LookupMAC("192.0.2.50")
 		if err != ErrNotFound {
 			t.Errorf("expected ErrNotFound for incomplete entry, got %v", err)
 		}
@@ -343,16 +343,16 @@ func TestGetMACForIP(t *testing.T) {
 
 	t.Run("multiple_devices", func(t *testing.T) {
 		arpContent := `IP address       HW type     Flags       HW address            Mask     Device
-192.168.1.1      0x1         0x2         52:54:00:12:34:56     *        eth0
-10.0.0.1         0x1         0x2         00:11:22:33:44:55     *        br0
-172.16.0.1       0x1         0x2         66:77:88:99:aa:bb     *        wlan0
+192.0.2.1        0x1         0x2         52:54:00:12:34:56     *        eth0
+198.51.100.1     0x1         0x2         00:11:22:33:44:55     *        br0
+203.0.113.1      0x1         0x2         66:77:88:99:aa:bb     *        wlan0
 `
 		path := createTestARPFile(t, arpContent)
 
 		table := NewTable(WithPath(path))
 
 		// Verify all entries can be found
-		mac1, err := table.LookupMAC("192.168.1.1")
+		mac1, err := table.LookupMAC("192.0.2.1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -360,7 +360,7 @@ func TestGetMACForIP(t *testing.T) {
 			t.Errorf("expected MAC 52:54:00:12:34:56, got %s", mac1.String())
 		}
 
-		mac2, err := table.LookupMAC("10.0.0.1")
+		mac2, err := table.LookupMAC("198.51.100.1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -368,7 +368,7 @@ func TestGetMACForIP(t *testing.T) {
 			t.Errorf("expected MAC 00:11:22:33:44:55, got %s", mac2.String())
 		}
 
-		mac3, err := table.LookupMAC("172.16.0.1")
+		mac3, err := table.LookupMAC("203.0.113.1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

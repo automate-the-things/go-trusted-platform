@@ -367,7 +367,7 @@ func TestBuildBMCCSR_IncludesIPs(t *testing.T) {
 			Subject: quicbaasca.CASubject{CommonName: "bmc01.internal"},
 			SANS: &quicbaasca.CASubjectAlternativeNames{
 				DNS: []string{"bmc01.internal"},
-				IPs: []string{"10.0.0.1", "not-an-ip", "192.168.1.1"},
+				IPs: []string{"192.0.2.1", "not-an-ip", "198.51.100.1"},
 			},
 		},
 	}

@@ -227,6 +227,48 @@ platformd serves Cache, Scheduler, Messaging and ObjectStorage itself (§3.5).
 Every other accessor in the table is reached only through the side-client
 (§3), and `platformctl` has no command group for it.
 
+### 3.4.1 ACME client types
+
+`sdk/go/services/ca/acme.go` re-exports the ACME **client** types of the
+go-quicbaas SDK root package (`go-quicbaas/sdk/go`, `services_security.go`),
+so a program that wants a certificate by device attestation imports only the
+SDK. Every type is an alias and every constant is bound to the upstream value.
+They sit beside the platform CA service's own types in `types.go`, which are
+not aliases.
+
+| Kind | Names in `sdk/go/services/ca` | Upstream source |
+|---|---|---|
+| Types | `ACMEClient`, `ACMEClientConfig`, `ACMEClientParams`, `ACMECertificateRequest`, `ACMEEnrollmentConfig`, `ACMEOrder`, `ACMEOrderIdentifier`, `ACMEOrderStatus` | the same names in `go-quicbaas/sdk/go` |
+| Constructor and error | `NewACMEClient`, `ACMEErrInvalidConfiguration` | the same names in `go-quicbaas/sdk/go` |
+| Challenge types | `ACMEChallengeTypeHTTP01`, `ACMEChallengeTypeDNS01`, `ACMEChallengeTypeDeviceAttest01` (`device-attest-01`), `ACMEChallengeTypeEnroll01`, `ACMEChallengeTypeEndorse01` | the same names in `go-quicbaas/sdk/go` |
+| Statuses | `ACMEStatusValid`, `ACMEStatusPending`, `ACMEStatusProcessing`, `ACMEStatusReady`, `ACMEStatusInvalid`, `ACMEStatusDeactivated`, `ACMEStatusExpired`, `ACMEStatusRevoked` | the same names in `go-quicbaas/sdk/go` |
+
+```go
+import "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/ca"
+
+enrol := ca.ACMEEnrollmentConfig{
+    Challenge:    ca.ACMEChallengeTypeDeviceAttest01,
+    CommonName:   "device-01",
+    PCRSelection: []int{0, 7},
+}
+params := &ca.ACMEClientParams{
+    AccountSigner: accountKey, // a crypto.Signer
+    Config:        &ca.ACMEClientConfig{DirectoryURL: directoryURL},
+    Storage:       accountStorage,
+}
+client, err := ca.NewACMEClient(params)
+```
+
+`NewACMEClient` refuses nil params with `ACMEErrInvalidConfiguration`, and
+params without an account signer or account storage with an error of its own.
+The account storage is a go-qrdb DAO of an upstream ACME account entity that
+the go-quicbaas SDK does not re-export, so this package does not name it yet.
+
+These are the client's types only. The pinned upstream server does not serve
+a complete `device-attest-01` flow, and no test here runs an enrolment end to
+end. The platform's own ACME server, its challenge types and its
+configuration are described in [../ca/acme.md](../ca/acme.md).
+
 ### 3.5 Application services on platformd
 
 ObjectStorage (objects group: put, get, delete, head, list, copy, list by tag,

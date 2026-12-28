@@ -23,8 +23,9 @@ The SDK owns three things:
 
 It also carries connection credentials (`sdk/go/auth`) and a typed frontage
 over the go-quicbaas SDK, bounded by the re-export manifest (§5.1) (`sdk/go/services/quicbaas`, `sdk/go/services/auth`,
-`sdk/go/services/orchestration`, `sdk/go/services/{orchestrator,project,account,sdlc}`
-and `sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging}`).
+`sdk/go/services/orchestration`, `sdk/go/services/{orchestrator,project,account,sdlc}`,
+`sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging}`
+and the ACME client types in `sdk/go/services/ca`).
 
 ## 2. Layering
 
@@ -146,7 +147,12 @@ types of the agentic surface as aliases, and
 `sdk/go/services/{orchestrator,project,account,sdlc}` re-export the request
 and response types of the matching agentic client.
 `sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging}`
-do the same for the application and search clients. [api.md §3](api.md#3-go-quicbaas-re-export-surface) lists
+do the same for the application and search clients.
+`sdk/go/services/ca` re-exports the go-quicbaas ACME client types (the client,
+its configuration, the order and the `device-attest-01` challenge type) beside
+the platform CA service's own types; the pinned upstream server does not serve a
+complete `device-attest-01` flow, and the platform's own ACME server is in
+[../ca/acme.md](../ca/acme.md). [api.md §3](api.md#3-go-quicbaas-re-export-surface) lists
 which go-quicbaas groups are re-exported.
 
 A re-exported accessor is a route, not a platform service: its calls travel on

@@ -824,12 +824,19 @@ func forgedQuoteEvidence(t *testing.T, testID string) []byte {
 // the quote itself stays forged.
 func forgedQuoteEvidenceWithNonce(t *testing.T, testID string, nonce []byte) []byte {
 	t.Helper()
-	evidence := map[string][]byte{
-		"quote":     []byte("not-a-tpms-attest-structure-" + testID),
-		"signature": []byte("not-a-signature-" + testID),
-		"nonce":     nonce,
-	}
-	raw, err := json.Marshal(evidence)
+	// The evidence also reports one PCR value, so it passes the verifier's
+	// shape checks and the refusal is a verdict on the forged quote itself.
+	raw, err := json.Marshal(struct {
+		Quote     []byte         `json:"quote"`
+		Signature []byte         `json:"signature"`
+		Nonce     []byte         `json:"nonce"`
+		PCRs      map[int][]byte `json:"pcrs"`
+	}{
+		Quote:     []byte("not-a-tpms-attest-structure-" + testID),
+		Signature: []byte("not-a-signature-" + testID),
+		Nonce:     nonce,
+		PCRs:      map[int][]byte{0: make([]byte, 32)},
+	})
 	if err != nil {
 		t.Fatalf("marshal forged evidence: %v", err)
 	}
@@ -891,10 +898,19 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 		}
 
 		deviceID := fmt.Sprintf("%d", registerResult.Device.ID)
-		attestResult, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+		// The evidence carries the nonce of a challenge issued for this
+		// device, so the request passes the challenge checks and reaches
+		// the verifier: the refusal below is for the forged quote, not
+		// for a missing or mismatched nonce.
+		challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
 			TenantID: tenantID,
 			DeviceID: deviceID,
-			Evidence: forgedQuoteEvidence(t, testID),
+		})
+		attestResult, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+			TenantID:    tenantID,
+			DeviceID:    deviceID,
+			Evidence:    forgedQuoteEvidenceWithNonce(t, testID, challenge.Nonce),
+			ChallengeID: challenge.ChallengeID,
 		})
 
 		// An adapter with no attestation surface says so. That is a
@@ -940,9 +956,15 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 			t.Fatalf("RegisterDevice failed: %v", err)
 		}
 
-		attestResult, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+		deviceID := fmt.Sprintf("%d", registerResult.Device.ID)
+		challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
 			TenantID: tenantID,
-			DeviceID: fmt.Sprintf("%d", registerResult.Device.ID),
+			DeviceID: deviceID,
+		})
+		attestResult, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+			TenantID:    tenantID,
+			DeviceID:    deviceID,
+			ChallengeID: challenge.ChallengeID,
 		})
 
 		var unavailable ErrAttestationTransportUnavailable
@@ -960,10 +982,28 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 	})
 
 	t.Run("UnknownDeviceIsNotAVerdict", func(t *testing.T) {
-		attestResult, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+		// No challenge can be issued for a device that does not exist
+		// (UnknownDeviceIsNotFound), so the attest names a live challenge
+		// of another, registered device with that challenge's nonce. The
+		// refusal is now for a challenge of another device; either way the
+		// answer must never be a verdict of verified.
+		registerResult, err := adapter.RegisterDevice(ctx, RegisterDeviceOptions{
 			TenantID: tenantID,
-			DeviceID: "999999999",
-			Evidence: forgedQuoteEvidence(t, testID),
+			Serial:   GenerateTestSerial(testID + "-attest-other"),
+			Model:    "test-model-attest",
+		})
+		if err != nil {
+			t.Fatalf("RegisterDevice failed: %v", err)
+		}
+		challenge := issueChallengeForAttest(t, ctx, adapter, IssueAttestationChallengeOptions{
+			TenantID: tenantID,
+			DeviceID: fmt.Sprintf("%d", registerResult.Device.ID),
+		})
+		attestResult, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+			TenantID:    tenantID,
+			DeviceID:    "999999999",
+			Evidence:    forgedQuoteEvidenceWithNonce(t, testID, challenge.Nonce),
+			ChallengeID: challenge.ChallengeID,
 		})
 
 		var unavailable ErrAttestationTransportUnavailable

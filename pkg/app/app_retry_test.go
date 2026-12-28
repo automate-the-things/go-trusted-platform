@@ -23,9 +23,13 @@ import (
 	"testing"
 
 	gotpm2 "github.com/google/go-tpm/tpm2"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
@@ -753,59 +757,195 @@ func TestInit_AfterCloseReleasesFactoryHeldByFailedStart(t *testing.T) {
 	}
 }
 
+// fakeStoresFactory makes initStores build its factories with newFactory
+// and obtain each factory's object storage client as a new
+// objectStorageStub, so a test drives initStores' own acquisition and
+// ownership tracking with no QuicBaaS server. built runs on each factory
+// built. It returns the factories built and the clients obtained.
+func fakeStoresFactory(t *testing.T, newFactory func() datastore.LifecycleFactory, built func(a *App)) (*[]datastore.LifecycleFactory, *[]*objectStorageStub) {
+	t.Helper()
+	var factories []datastore.LifecycleFactory
+	var storages []*objectStorageStub
+	origFactory, origStorage := newStoresFactoryFn, factoryObjectStorageFn
+	newStoresFactoryFn = func(a *App) (datastore.LifecycleFactory, error) {
+		factory := newFactory()
+		factories = append(factories, factory)
+		if built != nil {
+			built(a)
+		}
+		return factory, nil
+	}
+	factoryObjectStorageFn = func(a *App) (objectstorage.Client, error) {
+		if a.daoFactory != factories[len(factories)-1] {
+			t.Fatalf("the object storage client was not obtained from the factory just started (%T)", a.daoFactory)
+		}
+		storage := &objectStorageStub{}
+		storages = append(storages, storage)
+		return storage, nil
+	}
+	t.Cleanup(func() { newStoresFactoryFn, factoryObjectStorageFn = origFactory, origStorage })
+	return &factories, &storages
+}
+
+// storesApp is a secretsFileBackendApp whose datastores initStores opens
+// itself, on fakeStoresFactory's factories: the first is first, the rest
+// lifecycleFactoryStubs. Each factory built points the hostname at a
+// missing secret, so an Init stops at secret resolution, after the stores.
+func storesApp(t *testing.T, first datastore.LifecycleFactory) (*App, *[]datastore.LifecycleFactory, *[]*objectStorageStub) {
+	t.Helper()
+	a := secretsFileBackendApp(t, "memory")
+	a.Logger = logging.NewLoggerWithFormat(slog.LevelDebug, logging.FormatJSON, io.Discard)
+	a.QuicBaaSConfig = quicbaas.MemoryTestConfig(t)
+	missing := "file://" + t.TempDir() + "/missing"
+	firstBuilt := false
+	factories, storages := fakeStoresFactory(t, func() datastore.LifecycleFactory {
+		if !firstBuilt {
+			firstBuilt = true
+			return first
+		}
+		return &lifecycleFactoryStub{}
+	}, func(a *App) { a.Hostname = missing })
+	return a, factories, storages
+}
+
 // TestInit_AfterFailedCloseObtainsNewStorageClient checks the sequence
 // failed Close, then Init: the object storage client came from the factory
 // whose shutdown failed, so it is held with it, and when the next Init
 // releases that factory it drops the client too and obtains a new one from
 // the replacement factory, instead of building the object and certificate
-// stores over the stopped factory's client (#3466).
+// stores over the stopped factory's client (#3466). A client supplied
+// independently of the factory is not the factory's: it stays attached and
+// serves the replacement. Both run initStores' own acquisition (#3481).
 func TestInit_AfterFailedCloseObtainsNewStorageClient(t *testing.T) {
-	a := secretsFileBackendApp(t, "memory")
-	missing := "file://" + t.TempDir() + "/missing"
+	t.Run("storage from the factory", func(t *testing.T) {
+		first := &stopFailingFactory{failStops: 1}
+		a, factories, storages := storesApp(t, first)
+		if err := a.initStores(); err != nil {
+			t.Fatal(err)
+		}
+		if a.daoFactory != datastore.Factory(first) || len(*storages) != 1 || a.Storage != objectstorage.Client((*storages)[0]) {
+			t.Fatal("initStores did not attach the factory's object storage client")
+		}
+		stale := (*storages)[0]
+		*factories, *storages = nil, nil
+		opened := factories
+
+		if err := a.Close(context.Background()); !errors.Is(err, errStopFailed) {
+			t.Fatalf("want the shutdown error, got %v", err)
+		}
+		if !a.heldStores.factory || !a.heldStores.storage {
+			t.Fatalf("a failed Close did not hold the factory with its storage client (held %+v)", a.heldStores)
+		}
+
+		a.Hostname = "node-1"
+		_, err := a.Init(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "bootstrap secret resolution") {
+			t.Fatalf("want the attempt past the datastores, got %v", err)
+		}
+		if first.stops != 2 || len(*opened) != 1 {
+			t.Fatalf("the attempt did not release the held factory and start its own (stops %d, %d opened)", first.stops, len(*opened))
+		}
+		if len(*storages) != 1 || (*storages)[0] == stale {
+			t.Fatal("the replacement factory was served by the stopped factory's storage client")
+		}
+	})
+
+	t.Run("storage supplied independently", func(t *testing.T) {
+		first := &stopFailingFactory{failStops: 1}
+		a, factories, storages := storesApp(t, first)
+		supplied := &objectStorageStub{}
+		a.Storage = supplied
+		if err := a.initStores(); err != nil {
+			t.Fatal(err)
+		}
+		if a.storageFromFactory || len(*storages) != 0 {
+			t.Fatal("a supplied storage client was recorded as the factory's")
+		}
+
+		if err := a.Close(context.Background()); !errors.Is(err, errStopFailed) {
+			t.Fatalf("want the shutdown error, got %v", err)
+		}
+		if !a.heldStores.factory || a.heldStores.storage {
+			t.Fatalf("a failed Close held a supplied storage client with the factory (held %+v)", a.heldStores)
+		}
+
+		a.Hostname = "node-1"
+		_, err := a.Init(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "bootstrap secret resolution") {
+			t.Fatalf("want the attempt past the datastores, got %v", err)
+		}
+		if first.stops != 2 || len(*factories) != 2 {
+			t.Fatalf("the attempt did not release the held factory and start its own (stops %d, %d built)", first.stops, len(*factories))
+		}
+		if a.Storage != objectstorage.Client(supplied) || len(*storages) != 0 {
+			t.Fatal("the supplied storage client was dropped with the factory")
+		}
+	})
+}
+
+// TestInit_AfterRecoveredCloseNothingReachesStoppedFactory checks the
+// sequence failed Close, successful Close, new datastores: everything built
+// from the stopped factory or its storage client is detached with it, so the
+// service registry, the operating tenant adoption, the object store and the
+// TPM's blob and certificate stores are built again on the replacement
+// factory and its client instead of serving the stopped one (#3481).
+func TestInit_AfterRecoveredCloseNothingReachesStoppedFactory(t *testing.T) {
 	first := &stopFailingFactory{failStops: 1}
-	first.started = true
-	stale := &objectStorageStub{}
-	a.daoFactory, a.Storage, a.storageFromFactory = first, stale, true
-	var opened []datastore.LifecycleFactory
-	var storages []*objectStorageStub
-	original := initStoresFn
-	initStoresFn = func(a *App) error {
-		if a.daoFactory == nil {
-			factory := &lifecycleFactoryStub{}
-			opened = append(opened, factory)
-			if err := factory.Start(context.Background()); err != nil {
-				return err
-			}
-			a.daoFactory = factory
-		}
-		// As initStores does: the object storage client is obtained
-		// from the factory when none is attached.
-		if a.Storage == nil {
-			storage := &objectStorageStub{}
-			storages = append(storages, storage)
-			a.Storage, a.storageFromFactory = storage, true
-		}
-		a.Hostname = missing
-		return nil
+	a, factories, storages := storesApp(t, first)
+	if err := a.initStores(); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { initStoresFn = original })
+	staleRegistry := &service.Registry{}
+	staleObjects := a.ObjectStore
+	a.serviceRegistry, a.tenantAdopted, a.DNSService = staleRegistry, true, &dns.Service{}
+	// As OpenTPM does: the TPM's blob and certificate stores sit on the
+	// factory's storage client.
+	staleTPM := &closeCountingTPM{}
+	a.TPM, a.Random, a.TPMCertStore = staleTPM, staleTPM, struct{ xkmssdk.TPMCertificateStorer }{}
+	a.tpmOnStorage = true
 
 	if err := a.Close(context.Background()); !errors.Is(err, errStopFailed) {
 		t.Fatalf("want the shutdown error, got %v", err)
 	}
-	if !a.heldStores.factory || !a.heldStores.storage {
-		t.Fatalf("a failed Close did not hold the factory with its storage client (held %+v)", a.heldStores)
+	if a.serviceRegistry != staleRegistry || a.TPM == nil {
+		t.Fatal("a factory whose shutdown failed lost the handles built on it")
+	}
+	if err := a.Close(context.Background()); err != nil {
+		t.Fatalf("the recovering Close failed: %v", err)
+	}
+	if a.serviceRegistry != nil || a.DNSService != nil || a.tenantAdopted || a.ObjectStore != nil || a.ManagedCertStore != nil {
+		t.Fatal("the recovered factory was detached, but handles built from it stayed attached")
+	}
+	if staleTPM.closes != 1 || a.TPM != nil || a.TPMCertStore != nil || a.Random != nil || !a.reopenTPM {
+		t.Fatalf("the TPM on the stopped factory's storage client stayed attached (closes %d)", staleTPM.closes)
 	}
 
-	a.Hostname = "node-1"
-	_, err := a.Init(context.Background(), nil)
-	if err == nil || !strings.Contains(err.Error(), "bootstrap secret resolution") {
-		t.Fatalf("want the attempt past the datastores, got %v", err)
+	if err := a.initStores(); err != nil {
+		t.Fatal(err)
 	}
-	if first.stops != 2 || len(opened) != 1 {
-		t.Fatalf("the attempt did not release the held factory and start its own (stops %d, %d opened)", first.stops, len(opened))
+	if len(*factories) != 2 || a.daoFactory != datastore.Factory((*factories)[1]) || a.Storage != objectstorage.Client((*storages)[1]) {
+		t.Fatal("the new datastores did not attach the replacement factory and its client")
 	}
-	if len(storages) != 1 {
-		t.Fatal("the replacement factory was served by the stopped factory's storage client")
+	if a.ObjectStore == nil || a.ObjectStore == staleObjects {
+		t.Fatal("the object store was not rebuilt on the replacement factory's client")
+	}
+	_, err := a.ServiceRegistry()
+	if err == nil || !strings.Contains(err.Error(), "lifecycleFactoryStub") {
+		t.Fatalf("ServiceRegistry did not build on the replacement factory: %v", err)
+	}
+
+	var openedOn objectstorage.Client
+	original := openTPMFn
+	openTPMFn = func(a *App, _ bool) error {
+		openedOn = a.Storage
+		a.TPM = &closeCountingTPM{}
+		return nil
+	}
+	t.Cleanup(func() { openTPMFn = original })
+	if err := a.reopenRefusedAttemptTPM(); err != nil {
+		t.Fatal(err)
+	}
+	if openedOn != objectstorage.Client((*storages)[1]) {
+		t.Fatal("the TPM was not opened again on the replacement factory's storage client")
 	}
 }

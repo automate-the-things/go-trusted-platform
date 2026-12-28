@@ -82,8 +82,9 @@ POST /api/v1/dns/zones
 ```
 
 Only `name` is required. The response is `CreateZoneResponse`,
-`{"status": {"success": true, "message": "..."}, "zone": { ... }}`. There is
-no conflict check: creating a name that already exists saves over it.
+`{"status": {"success": true, "message": "..."}, "zone": { ... }}`. A name
+that is already a zone, with or without its trailing dot and whichever tenant
+holds it, answers 409 and the stored zone is unchanged.
 
 A `Zone` is `id`, `name`, `ttl`, `description`, `internal` and `records`, a
 `RecordSet`: `soa` plus one list per type (`aRecords`, `aaaaRecords`,

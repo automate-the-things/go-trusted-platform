@@ -11,10 +11,14 @@ import (
 )
 
 // exampleAddressDirs are the trees of runnable examples and container builds
-// (compose networks, proxy upstreams, DNS forwarders and records) whose
-// addresses must come from the RFC 5737 documentation ranges or the RFC 2544
-// benchmark range, never from RFC 1918 (#2350 row 2). A deployment's own
-// addresses are inputs (environment, PLATFORM_CONFIG_DIR), not example text.
+// (compose networks, proxy upstreams) whose literal addresses must come from
+// the RFC 5737 documentation ranges or the RFC 2544 benchmark range, never
+// from RFC 1918 (#2350 row 2). The server examples' DNS forwarders and
+// records are the exception: a documentation address never answers, so they
+// carry no literal address at all (pkg/app
+// TestExampleConfigsServeNoDocumentationDNSAddresses, #3250). A deployment's
+// own addresses are inputs (environment, PLATFORM_CONFIG_DIR), not example
+// text.
 var exampleAddressDirs = []string{"examples/", "build/docker/"}
 
 // exampleAddressFiles returns the files of the repository under the
@@ -70,8 +74,8 @@ func TestExamplesAndDockerBuildsCarryNoPrivateAddresses(t *testing.T) {
 }
 
 // TestExampleAddressFilesCoverTheComposeExamples pins the guard's reach: the
-// compose example, the devcontainer network and the server examples' DNS
-// forwarders are among the files it scans.
+// compose example, the devcontainer network, the proxy config and the dev
+// server example are among the files it scans.
 func TestExampleAddressFilesCoverTheComposeExamples(t *testing.T) {
 	files := exampleAddressFiles(t, repoRoot(t))
 	for _, want := range []string{

@@ -3,19 +3,20 @@ FROM debian:bookworm
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Etc/UTC
 
-# APT_PROXY: the apt cache (an apt-cacher-ng URL) the apt-get RUNs below go
-# through when it is set: each RUN writes it to an apt.conf.d file and removes
-# it again, so the image keeps no proxy (#2859).
-ARG APT_PROXY
+# The apt cache (an apt-cacher-ng URL) the apt-get RUNs below go through when
+# the build passes it: each RUN reads it from the BuildKit secret aptproxy,
+# never a build argument, which image history and build metadata would record
+# (#2953), writes it to an apt.conf.d file and removes it again, so the image
+# keeps no proxy (#2859). With no secret, apt-get downloads directly.
 # Fix for libc-bin on ARM 32-bit architecture
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     rm /var/lib/dpkg/info/libc-bin.* && \
     apt-get clean && \
     apt-get update && \
     apt-get install -y libc-bin \
     && rm -f /etc/apt/apt.conf.d/00apt-proxy
 
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get install -y \
     isc-dhcp-server \
     tftpd-hpa \
@@ -62,7 +63,7 @@ RUN mkdir -p /srv/tftp/pxelinux.cfg /var/www/html/isos
 # /usr/lib/syslinux/modules/efi32/libutil.c32
 
 # Copy syslinux files and copy them to TFTP directory
-RUN if [ -n "${APT_PROXY:-}" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
+RUN --mount=type=secret,id=aptproxy APT_PROXY="$(cat /run/secrets/aptproxy 2>/dev/null || :)"; if [ -n "$APT_PROXY" ]; then printf 'Acquire::http::Proxy "%s";\n' "$APT_PROXY" > /etc/apt/apt.conf.d/00apt-proxy; fi; \
     apt-get update && apt-get install -y syslinux-common && \
     cp /usr/lib/PXELINUX/pxelinux.0 /srv/tftp/ && \
     cp /usr/lib/syslinux/modules/bios/ldlinux.c32 /srv/tftp/ && \

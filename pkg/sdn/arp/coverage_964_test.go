@@ -18,7 +18,7 @@ import (
 func TestEntriesReadErrorOnOverlongLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "arp")
 	header := "IP address       HW type     Flags       HW address            Mask     Device\n"
-	valid := "192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0\n"
+	valid := "192.0.2.1        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0\n"
 	overlong := strings.Repeat("x", bufio.MaxScanTokenSize+1) + "\n"
 	if err := os.WriteFile(path, []byte(header+valid+overlong), 0o600); err != nil {
 		t.Fatalf("write table: %v", err)

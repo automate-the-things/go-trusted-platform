@@ -142,12 +142,15 @@ func (s *Server) checkDeployer(certs []*x509.Certificate) error {
 
 // hardenServerConfig forces the agent's TLS policy on conf: TLS 1.3 only,
 // a client certificate verified against clientCAs, the agent ALPN and the
-// FIPS curves. A per-client configuration gets the same policy.
+// FIPS curves, and no session tickets, so every connection proves its
+// certificate in a full handshake. A per-client configuration gets the same
+// policy.
 func hardenServerConfig(conf *tls.Config, clientCAs *x509.CertPool) {
 	conf.MinVersion = tls.VersionTLS13
 	conf.MaxVersion = tls.VersionTLS13
 	conf.ClientAuth = tls.RequireAndVerifyClientCert
 	conf.ClientCAs = clientCAs
+	conf.SessionTicketsDisabled = true
 	conf.NextProtos = []string{ALPN}
 	conf.CurvePreferences = fipsCurves
 }

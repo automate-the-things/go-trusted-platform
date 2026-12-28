@@ -206,7 +206,7 @@ positions described above are unchanged. See
 | `0x02` | `StatusNotFound` | 404 | Unknown zone or record |
 | `0x03` | `StatusUnauthorized` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | 500 | Resolver or key-store failure |
-| `0x06` | `StatusAlreadyExists` | — | Not answered by any DNS call: create zone saves over an existing zone on every transport (`dns_grpc_service.go:60`, `service.go:1145`), and `Register` maps `ErrZoneAlreadyExists` to gRPC `INTERNAL` / REST 500 (`dns_grpc_service.go:521`) |
+| `0x06` | `StatusAlreadyExists` | 409 | `ErrZoneAlreadyExists`: create zone of a name that is already a zone, whichever tenant holds it (gRPC `ALREADY_EXISTS`, REST 409 on `POST /api/v1/dns/zones`; the stored zone is unchanged), and `Register` of a taken name |
 | `0x07` | `StatusPermissionDenied` | 403 | Missing `dns:*` scope |
 | `0x09` | `StatusInvalidArgument` | 400 | `ErrRecordTypeNotSupported`, `ErrInvalidResolverAddress`, `ErrInvalidResolverPort` |
 | `0x0A` | `StatusUnavailable` | 503 | No DNS backend: the daemon has no `dns:` section |

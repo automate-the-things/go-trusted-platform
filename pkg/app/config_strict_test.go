@@ -129,3 +129,28 @@ func TestCheckPlatformConfigViper(t *testing.T) {
 	err = CheckPlatformConfigViper(platformViper(t, strictRolesProxy))
 	assert.Equal(t, []string{"proxy.routes[0].auth.required-roles"}, unknownPaths(t, err))
 }
+
+// TestCheckPlatformConfig_RetiredCAKey: certificate-authority.platform-ca
+// was never read (the issuing CA is selected-ca), so both loader paths
+// refuse it by name, the YAML path with its line, and leave the section's
+// other keys alone.
+func TestCheckPlatformConfig_RetiredCAKey(t *testing.T) {
+	const retired = "hostname: cp-01\ncertificate-authority:\n  require-password: false\n  platform-ca: 1\n"
+	const current = "hostname: cp-01\ncertificate-authority:\n  require-password: false\n  selected-ca: 1\n"
+
+	t.Run("yaml", func(t *testing.T) {
+		require.NoError(t, CheckPlatformConfigYAML([]byte(current)))
+		err := CheckPlatformConfigYAML([]byte(retired))
+		assert.Equal(t, []string{"certificate-authority.platform-ca"}, unknownPaths(t, err))
+		var target *config.ErrUnknownConfigKeys
+		require.True(t, errors.As(err, &target))
+		assert.Equal(t, "certificate-authority", target.Section)
+		assert.Equal(t, 4, target.Keys[0].Line)
+	})
+
+	t.Run("viper", func(t *testing.T) {
+		require.NoError(t, CheckPlatformConfigViper(platformViper(t, current)))
+		err := CheckPlatformConfigViper(platformViper(t, retired))
+		assert.Equal(t, []string{"certificate-authority.platform-ca"}, unknownPaths(t, err))
+	})
+}

@@ -635,7 +635,7 @@ func definitiveIPMIError(err error) bool {
 // Uses the same BMC address and credentials but connects via HTTPS (port 443).
 // The TLSProvider from the parent IPMI config is carried over so all Redfish
 // connections use the same class-BMC trust resolver as the IPMI client itself.
-// When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.2+)
+// When no provider is set, BuildTLSConfig falls back to system roots (TLS 1.3 only)
 // which is the secure default.
 func (c *ipmiClient) ensureRedfishClient() error {
 	c.openMu.Lock()

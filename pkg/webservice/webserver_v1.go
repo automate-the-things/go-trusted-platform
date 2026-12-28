@@ -1176,6 +1176,8 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 	if tlsConfig.ClientAuth == tls.NoClientCert {
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
 	}
+	// A listener that checks client certificates resumes no session.
+	tlsConfig.SessionTicketsDisabled = true
 	return tlsConfig
 }
 
@@ -1200,6 +1202,9 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 // verification, never from PeerCertificates. This mirrors gatewayd's own
 // front door (buildServerTLS, pkg/sdn/gateway/commands/assembly.go).
 //
+// Session tickets are turned off, so every connection that offers a
+// certificate proves it in a full handshake.
+//
 // With no ClientCAs there is nothing to verify against, so the config is
 // left alone and the cert-bound handlers fail closed on their own.
 func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
@@ -1209,6 +1214,10 @@ func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
 	if tlsConfig.ClientAuth == tls.NoClientCert {
 		tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
 	}
+	// A listener that checks client certificates resumes no session: a
+	// resumed session would carry an earlier certificate without a new
+	// proof of its key.
+	tlsConfig.SessionTicketsDisabled = true
 	return tlsConfig
 }
 

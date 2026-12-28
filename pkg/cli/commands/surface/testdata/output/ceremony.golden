@@ -1,0 +1,47 @@
+# Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
+# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands/ceremony.
+# Written by the tests of pkg/cli/commands/surface with -update; review the diff.
+# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+
+print sdk/go/services/ceremony.ClaimCertBeginResponse
+print sdk/go/services/ceremony.ClaimCertCompleteResponse
+print sdk/go/services/ceremony.ClaimShareBeginResponse
+print sdk/go/services/ceremony.ClaimShareCompleteResponse
+print sdk/go/services/ceremony.SignCSRResponse
+print sdk/go/services/ceremony.StatusResponse
+
+result sdk/go/services/ceremony.ClaimCertBeginResponse: sdk/go/services/ceremony.ClaimCertBeginResponse
+result sdk/go/services/ceremony.ClaimCertCompleteResponse: sdk/go/services/ceremony.ClaimCertCompleteResponse
+result sdk/go/services/ceremony.ClaimShareBeginResponse: sdk/go/services/ceremony.ClaimShareBeginResponse
+result sdk/go/services/ceremony.ClaimShareCompleteResponse: sdk/go/services/ceremony.ClaimShareCompleteResponse
+result sdk/go/services/ceremony.SignCSRResponse: sdk/go/services/ceremony.SignCSRResponse
+result sdk/go/services/ceremony.StatusResponse: sdk/go/services/ceremony.StatusResponse
+
+type sdk/go/services/ceremony.ClaimCertBeginResponse
+  nonce string omitempty
+  challenge_id string omitempty
+  expires_at string(time) omitempty
+
+type sdk/go/services/ceremony.ClaimCertCompleteResponse
+  certificate string omitempty
+  chain string omitempty
+
+type sdk/go/services/ceremony.ClaimShareBeginResponse
+  nonce string omitempty
+  expires_at string(time) omitempty
+
+type sdk/go/services/ceremony.ClaimShareCompleteResponse
+  share string omitempty
+  index number omitempty
+
+type sdk/go/services/ceremony.SignCSRResponse
+  certificate string omitempty
+  chain string omitempty
+
+type sdk/go/services/ceremony.StatusResponse
+  ceremony_id string omitempty
+  state string omitempty
+  threshold string omitempty
+  officers_enrolled number omitempty
+  officers_required number omitempty
+  initialized_at string(time) omitempty

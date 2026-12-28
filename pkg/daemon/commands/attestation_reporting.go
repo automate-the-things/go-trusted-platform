@@ -251,7 +251,7 @@ func collectorTLSDialer(a *app.App, c *config.CollectorConfig, logger *slog.Logg
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      pool,
 			ServerName:   ep.ServerName,
-			MinVersion:   tls.VersionTLS12,
+			MinVersion:   tls.VersionTLS13,
 		}, nil
 	}, nil
 }

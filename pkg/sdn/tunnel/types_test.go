@@ -27,7 +27,7 @@ func validGREConfig() TunnelConfig {
 		Type:     TunnelTypeGRE,
 		Local:    "198.51.100.4",
 		Remote:   "198.51.100.100",
-		TunnelIP: "10.255.0.1/30",
+		TunnelIP: "198.19.0.1/30",
 		MTU:      1400,
 		TTL:      64,
 	}
@@ -49,8 +49,8 @@ func TestTunnelConfig_Validate_Valid(t *testing.T) {
 				Type:       TunnelTypeGRE6,
 				Local:      "2001:db8::1",
 				Remote:     "2001:db8::2",
-				TunnelIP:   "10.255.0.1/30",
-				TunnelIPv6: "fd00::1/126",
+				TunnelIP:   "198.19.0.1/30",
+				TunnelIPv6: "2001:db8::1/126",
 			},
 		},
 		{
@@ -58,9 +58,9 @@ func TestTunnelConfig_Validate_Valid(t *testing.T) {
 			config: TunnelConfig{
 				Name:     "ipip1",
 				Type:     TunnelTypeIPIP,
-				Local:    "192.168.1.1",
-				Remote:   "192.168.2.1",
-				TunnelIP: "10.0.0.1/30",
+				Local:    "192.0.2.1",
+				Remote:   "198.51.100.1",
+				TunnelIP: "203.0.113.1/30",
 			},
 		},
 		{
@@ -68,9 +68,9 @@ func TestTunnelConfig_Validate_Valid(t *testing.T) {
 			config: TunnelConfig{
 				Name:     "gre-keyed",
 				Type:     TunnelTypeGRE,
-				Local:    "10.0.0.1",
-				Remote:   "10.0.0.2",
-				TunnelIP: "10.255.0.1/30",
+				Local:    "203.0.113.1",
+				Remote:   "203.0.113.2",
+				TunnelIP: "198.19.0.1/30",
 				Key:      42,
 			},
 		},
@@ -79,9 +79,9 @@ func TestTunnelConfig_Validate_Valid(t *testing.T) {
 			config: TunnelConfig{
 				Name:     "gre-defaults",
 				Type:     TunnelTypeGRE,
-				Local:    "10.0.0.1",
-				Remote:   "10.0.0.2",
-				TunnelIP: "10.255.0.1/30",
+				Local:    "203.0.113.1",
+				Remote:   "203.0.113.2",
+				TunnelIP: "198.19.0.1/30",
 			},
 		},
 		{
@@ -89,9 +89,9 @@ func TestTunnelConfig_Validate_Valid(t *testing.T) {
 			config: TunnelConfig{
 				Name:     "gre-ttl0",
 				Type:     TunnelTypeGRE,
-				Local:    "10.0.0.1",
-				Remote:   "10.0.0.2",
-				TunnelIP: "10.255.0.1/30",
+				Local:    "203.0.113.1",
+				Remote:   "203.0.113.2",
+				TunnelIP: "198.19.0.1/30",
 				TTL:      0,
 			},
 		},
@@ -113,42 +113,42 @@ func TestTunnelConfig_Validate_Invalid(t *testing.T) {
 	}{
 		{
 			name:   "empty name",
-			config: TunnelConfig{Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30"},
 			reason: "name is required",
 		},
 		{
 			name:   "name too long",
-			config: TunnelConfig{Name: "0123456789abcdef", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "0123456789abcdef", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30"},
 			reason: "name exceeds 15 characters",
 		},
 		{
 			name:   "empty type",
-			config: TunnelConfig{Name: "gre1", Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "gre1", Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30"},
 			reason: "type is required",
 		},
 		{
 			name:   "invalid type",
-			config: TunnelConfig{Name: "gre1", Type: "vxlan", Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "gre1", Type: "vxlan", Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30"},
 			reason: "type must be gre, gre6, or ipip",
 		},
 		{
 			name:   "empty local",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30"},
 			reason: "local endpoint is required",
 		},
 		{
 			name:   "invalid local IP",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "not-an-ip", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "not-an-ip", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30"},
 			reason: "local is not a valid IP address",
 		},
 		{
 			name:   "empty remote",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", TunnelIP: "203.0.113.1/30"},
 			reason: "remote endpoint is required",
 		},
 		{
 			name:   "invalid remote IP",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "bad", TunnelIP: "10.0.0.1/30"},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "bad", TunnelIP: "203.0.113.1/30"},
 			reason: "remote is not a valid IP address",
 		},
 		{
@@ -158,27 +158,27 @@ func TestTunnelConfig_Validate_Invalid(t *testing.T) {
 		},
 		{
 			name:   "invalid tunnel IP CIDR",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1"},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1"},
 			reason: "tunnel-ip is not valid CIDR",
 		},
 		{
 			name:   "invalid tunnel IPv6 CIDR",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30", TunnelIPv6: "bad"},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30", TunnelIPv6: "bad"},
 			reason: "tunnel-ipv6 is not valid CIDR",
 		},
 		{
 			name:   "MTU too low",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30", MTU: 10},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30", MTU: 10},
 			reason: "MTU out of range",
 		},
 		{
 			name:   "MTU too high",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30", MTU: 100000},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30", MTU: 100000},
 			reason: "MTU out of range",
 		},
 		{
 			name:   "TTL too high",
-			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "10.0.0.1/30", TTL: 256},
+			config: TunnelConfig{Name: "gre1", Type: TunnelTypeGRE, Local: "1.2.3.4", Remote: "5.6.7.8", TunnelIP: "203.0.113.1/30", TTL: 256},
 			reason: "TTL out of range",
 		},
 	}

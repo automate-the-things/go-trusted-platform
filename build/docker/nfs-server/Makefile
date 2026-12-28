@@ -1,7 +1,12 @@
 
 # APT_PROXY: the apt cache the image's apt-get goes through, passed only when
-# set (the top-level Makefile's APT_PROXY, #2859).
-APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+# set (the top-level Makefile's APT_PROXY, #2859), and only as the BuildKit
+# secret aptproxy read from the exported variable: a build argument would be
+# recorded in image history and build metadata (#2953). This Makefile also
+# runs alone, so it defines its own comma and exports APT_PROXY itself.
+comma := ,
+export APT_PROXY
+APT_PROXY_SECRET = $(if $(APT_PROXY),--secret id=aptproxy$(comma)env=APT_PROXY)
 
 default: clean init build run mount
 
@@ -12,11 +17,11 @@ init:
 
 .PHONY: build
 build:
-	docker buildx build --load $(APT_PROXY_BUILD_ARG) -t nfs-server .
+	DOCKER_BUILDKIT=1 docker buildx build --load $(APT_PROXY_SECRET) -t nfs-server .
 
 .PHONY: push
 push:
-	docker buildx build --push $(APT_PROXY_BUILD_ARG) -t jeremyhahn/nfs-server .
+	DOCKER_BUILDKIT=1 docker buildx build --push $(APT_PROXY_SECRET) -t jeremyhahn/nfs-server .
 
 .PHONY: run
 run: clean

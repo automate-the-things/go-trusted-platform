@@ -413,7 +413,7 @@ func TestNewDNSRegistrationHook_RegistersDevice(t *testing.T) {
 
 	ctx := &trustedca.ACMEOrderFinalizeHookContext{
 		IsTCGCSR: true,
-		ClientIP: "192.168.1.100",
+		ClientIP: "192.0.2.100",
 		TCGData: &trustedca.ACMETCGEnrollmentData{
 			ProductModel:  "RaspberryPi",
 			ProductSerial: "SN12345",
@@ -424,7 +424,7 @@ func TestNewDNSRegistrationHook_RegistersDevice(t *testing.T) {
 	assert.NoError(t, err)
 	assert.True(t, dns.registerCalled)
 	assert.Equal(t, "RaspberryPi-SN12345.internal.example.com", dns.lastFQDN)
-	assert.Equal(t, "192.168.1.100", dns.lastIP)
+	assert.Equal(t, "192.0.2.100", dns.lastIP)
 }
 
 func TestNewDNSRegistrationHook_RegisterError(t *testing.T) {
@@ -437,7 +437,7 @@ func TestNewDNSRegistrationHook_RegisterError(t *testing.T) {
 
 	ctx := &trustedca.ACMEOrderFinalizeHookContext{
 		IsTCGCSR: true,
-		ClientIP: "192.168.1.100",
+		ClientIP: "192.0.2.100",
 		TCGData: &trustedca.ACMETCGEnrollmentData{
 			ProductModel:  "Device",
 			ProductSerial: "001",
@@ -466,7 +466,7 @@ func TestNewDNSRegistrationHook_ZoneQualifiedRegistration(t *testing.T) {
 
 	ctx := &trustedca.ACMEOrderFinalizeHookContext{
 		IsTCGCSR:    true,
-		ClientIP:    "192.168.1.10",
+		ClientIP:    "192.0.2.10",
 		Certificate: cert,
 		TCGData: &trustedca.ACMETCGEnrollmentData{
 			ProductModel:  "SuperMicro",
@@ -479,7 +479,7 @@ func TestNewDNSRegistrationHook_ZoneQualifiedRegistration(t *testing.T) {
 	assert.True(t, registrar.registerCalled, "the standard record is still registered alongside the zone one")
 	assert.True(t, registrar.withZoneCalled, "RegisterWithNetworkZone must be called")
 	assert.Equal(t, "control-plane", registrar.lastNetworkZone)
-	assert.Equal(t, "192.168.1.10", registrar.lastZoneIP)
+	assert.Equal(t, "192.0.2.10", registrar.lastZoneIP)
 }
 
 // TestNewDNSRegistrationHook_BMCNameNotZoneQualified verifies that BMC names
@@ -494,7 +494,7 @@ func TestNewDNSRegistrationHook_BMCNameNotZoneQualified(t *testing.T) {
 
 	ctx := &trustedca.ACMEOrderFinalizeHookContext{
 		IsTCGCSR:    true,
-		ClientIP:    "10.0.0.1",
+		ClientIP:    "198.51.100.1",
 		Certificate: cert,
 		TCGData: &trustedca.ACMETCGEnrollmentData{
 			ProductModel:  "SuperMicro",

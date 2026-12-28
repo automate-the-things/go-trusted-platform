@@ -130,7 +130,7 @@ func TestControlPlaneAsDevice_EndToEnd(t *testing.T) {
 		Certificates: []tls.Certificate{pki.server},
 		ClientAuth:   tls.VerifyClientCertIfGiven,
 		ClientCAs:    pki.pool,
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}
 	cp.StartTLS()
 	t.Cleanup(cp.Close)
@@ -164,7 +164,7 @@ func TestControlPlaneAsDevice_EndToEnd(t *testing.T) {
 			return &tls.Config{
 				Certificates: []tls.Certificate{pki.client},
 				RootCAs:      pki.pool,
-				MinVersion:   tls.VersionTLS12,
+				MinVersion:   tls.VersionTLS13,
 			}, nil
 		},
 	})
@@ -242,7 +242,7 @@ func TestControlPlaneAsDevice_RefusedCallerIsACollectionFailureNotAVerdict(t *te
 		Certificates: []tls.Certificate{pki.server},
 		ClientAuth:   tls.VerifyClientCertIfGiven,
 		ClientCAs:    pki.pool,
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}
 	cp.StartTLS()
 	t.Cleanup(cp.Close)
@@ -263,7 +263,7 @@ func TestControlPlaneAsDevice_RefusedCallerIsACollectionFailureNotAVerdict(t *te
 			return &tls.Config{
 				Certificates: []tls.Certificate{pki.client},
 				RootCAs:      pki.pool,
-				MinVersion:   tls.VersionTLS12,
+				MinVersion:   tls.VersionTLS13,
 			}, nil
 		},
 	})
@@ -345,7 +345,7 @@ func TestControlPlaneAsDevice_LegacyIAKCertificateDoesNotQuarantineTheControlPla
 		Certificates: []tls.Certificate{pki.server},
 		ClientAuth:   tls.VerifyClientCertIfGiven,
 		ClientCAs:    pki.pool,
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}
 	cp.StartTLS()
 	t.Cleanup(cp.Close)
@@ -366,7 +366,7 @@ func TestControlPlaneAsDevice_LegacyIAKCertificateDoesNotQuarantineTheControlPla
 			return &tls.Config{
 				Certificates: []tls.Certificate{pki.client},
 				RootCAs:      pki.pool,
-				MinVersion:   tls.VersionTLS12,
+				MinVersion:   tls.VersionTLS13,
 			}, nil
 		},
 	})
