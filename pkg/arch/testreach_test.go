@@ -41,7 +41,6 @@ import (
 // review; a package that becomes reachable — a stage runs it, or TEST_UNIT_PKGS
 // re-adds it — comes off it, and the ratchet fails until it does.
 var deliberatelyUnreached = map[string]string{
-	"pkg/cli":                         "needs a running platformd",
 	"pkg/cli/commands":                "needs a running platformd; the SUBpackages are reached (#319)",
 	"pkg/compute":                     "needs an OCI runtime",
 	"pkg/compute/podman":              "needs an OCI runtime",
@@ -52,7 +51,6 @@ var deliberatelyUnreached = map[string]string{
 	"pkg/iso":                         "needs cpio/zstd/grub",
 	"pkg/platform/system":             "needs root",
 	"pkg/qemu":                        "needs QEMU",
-	"pkg/sdn/gateway/commands":        "needs a running gatewayd",
 	"pkg/sdn/netlink":                 "needs CAP_NET_ADMIN",
 	"pkg/store/datastore":             "datastore harness; unrouted, see #34",
 	"pkg/storage/luks":                "needs cryptsetup",

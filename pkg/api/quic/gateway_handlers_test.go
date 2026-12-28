@@ -2754,6 +2754,15 @@ func TestGatewayHandlerErrorResponse(t *testing.T) {
 		assert.Equal(t, quicwire.StatusInvalidArgument, resp.Status)
 	})
 
+	t.Run("maps invalid pool ID to InvalidArgument status", func(t *testing.T) {
+		t.Parallel()
+		handler, _ := createTestGatewayHandler()
+
+		resp := handler.gatewayErrorResponse(ErrGatewayInvalidPoolID)
+
+		assert.Equal(t, quicwire.StatusInvalidArgument, resp.Status)
+	})
+
 	t.Run("maps missing pool name to InvalidArgument status", func(t *testing.T) {
 		t.Parallel()
 		handler, _ := createTestGatewayHandler()

@@ -54,10 +54,16 @@ Each entry under `internal:` names a format version constant (`<dir>.<Name>`) wh
 - `TestPublicSurface_EveryGuardIsListed`: a test carrying a guard line whose id is not listed, is listed as `planned`, or is listed with another test; a guard listed as `built` that no test carries; a guard line outside a test function's doc comment, or on a function `go test` does not run; a guard test CI does not run.
 - `TestPublicSurface_VersionedFormatsAreListed`: a format version constant in `pkg/` or `sdk/go/` (a package-level constant whose name has a format word, such as manifest, envelope, store, config, record, seed, image or layer, before `Version`) that is neither a surface's `version_source` nor an internal entry, or whose value the scan cannot resolve (it resolves a literal, a conversion of one and the name of another constant of the package; iota or an expression is refused). A new stored or exchanged format cannot be added unseen.
 
+## The public names
+
+The files `pkg/arch/testdata/names/<kind>/<owner>.golden` list the names a user of a release writes down elsewhere: configuration keys, permission names, error codes, audit record names and metric names. Each line is a name and what depends on it: a setting's type, an operation's permission, an error's domain, an audit record's resource and event type, or a metric's type and labels. The test `TestPublicNames_MatchTheFile` of the package that owns the names compares the file with the code and names each one that was removed, changed or added; `pkg/arch/publicnames_test.go` fails when a kind has no file, a file no such test, or a test no file. `make update-public-surface` rewrites the files.
+
+A setting is listed under the key its decoder accepts: `[]` stands for the elements of a list and `<key>` for a name the operator chooses. Its default is shown when the program sets one before it reads the file; a value the code fills in later is not. A default that depends on the machine or the build is written as such, and a secret setting's default never appears. A removed name or a changed type breaks its users. An added name does not, and neither does a changed default, which is listed and goes in the release notes.
+
 ## Accepting a change
 
 1. Run the failing guard and read what it reports: each line names what was added, removed or changed.
-2. Before the freeze, update the golden file or fixture in the same change; `make update-public-surface` rewrites the Go SDK's, and the command that a failing `platformctl` guard prints rewrites the command and JSON golden files. The route golden files are edited by hand. A removal needs a sentence in the PR saying who used it and why they no longer do.
+2. Before the freeze, update the golden file or fixture in the same change; `make update-public-surface` rewrites the Go SDK's and the files of the public names, and the command that a failing `platformctl` guard prints rewrites the command and JSON golden files. The route golden files are edited by hand. A removal needs a sentence in the PR saying who used it and why they no longer do.
 3. After the freeze, a removal or incompatible change of a `stable` surface waits for the next major version. Deprecate it instead and state the period in the release notes.
 4. A `preview` change goes in the release notes, with the text the guard prints.
 
