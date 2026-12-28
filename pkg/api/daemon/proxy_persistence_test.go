@@ -379,7 +379,7 @@ func TestQuicBaaSProxyPersistence_FailedOwnershipLookupRefused(t *testing.T) {
 	assert.ErrorIs(t, p.SaveRoute(ctx, changed), lookupErr)
 	assert.ErrorIs(t, p.DeleteRoute(ctx, "r"), lookupErr)
 	changedPool := testPool("p")
-	changedPool.Backends = []proxy.BackendConfig{{URL: "https://10.0.0.99:8443", Weight: 2}}
+	changedPool.Backends = []proxy.BackendConfig{{URL: "https://198.18.0.99:8443", Weight: 2}}
 	assert.ErrorIs(t, p.SavePool(ctx, changedPool), lookupErr)
 	assert.ErrorIs(t, p.DeletePool(ctx, "p"), lookupErr)
 	storage.GetError = nil
@@ -597,7 +597,7 @@ func TestQuicBaaSProxyPersistence_LegacySaveSurvivesCleanupFailureAndRestart(t *
 	require.NoError(t, err)
 
 	storage.DeleteError = errors.New("delete refused")
-	pool.Backends = append(pool.Backends, proxy.BackendConfig{URL: "https://10.0.0.9:8443", Weight: 1})
+	pool.Backends = append(pool.Backends, proxy.BackendConfig{URL: "https://198.18.0.9:8443", Weight: 1})
 	route.Hosts = []string{"changed.example"}
 	assert.NoError(t, p.SavePool(ctx, pool))
 	assert.NoError(t, p.SaveRoute(ctx, route))
@@ -772,7 +772,7 @@ func TestNewProxyGRPCServiceWithStore_WritesThrough(t *testing.T) {
 	svc := NewProxyGRPCServiceWithStore(logging.DefaultLogger(), store, nil)
 
 	_, err = svc.CreatePool(ctx, &platformv1.CreateProxyPoolRequest{Pool: &platformv1.ProxyPool{
-		Id: "web-pool", Backends: []*platformv1.ProxyBackend{{Url: "https://10.0.0.10:8443", Weight: 1}},
+		Id: "web-pool", Backends: []*platformv1.ProxyBackend{{Url: "https://198.18.0.10:8443", Weight: 1}},
 	}})
 	require.NoError(t, err)
 	_, err = svc.CreateRoute(ctx, &platformv1.CreateProxyRouteRequest{Route: &platformv1.ProxyRoute{

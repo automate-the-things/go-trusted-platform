@@ -134,8 +134,8 @@ func testPoolProto(id string) *platformv1.IPAMPool {
 	return &platformv1.IPAMPool{
 		Id:        id,
 		Name:      id,
-		Cidr:      "10.0.0.0/24",
-		Gateway:   "10.0.0.1",
+		Cidr:      "198.51.100.0/24",
+		Gateway:   "198.51.100.1",
 		Zone:      "control-plane",
 		Total:     254,
 		Allocated: 3,
@@ -174,7 +174,7 @@ func TestIPAMRoutes_ListPools(t *testing.T) {
 		t.Fatalf("pools = %+v, want one pool", payload)
 	}
 	p := payload.Pools[0]
-	if p.ID != "prod-v4" || p.CIDR != "10.0.0.0/24" || p.Total != 254 || p.Available != 251 {
+	if p.ID != "prod-v4" || p.CIDR != "198.51.100.0/24" || p.Total != 254 || p.Available != 251 {
 		t.Fatalf("pool fields wrong: %+v", p)
 	}
 }
@@ -188,7 +188,7 @@ func TestIPAMRoutes_CreatePool(t *testing.T) {
 		},
 	})
 
-	body := bytes.NewBufferString(`{"name":"prod-v4","cidr":"10.0.0.0/24","gateway":"10.0.0.1","zone":"control-plane"}`)
+	body := bytes.NewBufferString(`{"name":"prod-v4","cidr":"198.51.100.0/24","gateway":"198.51.100.1","zone":"control-plane"}`)
 	req := httptest.NewRequest(http.MethodPost, "/sdn/gateway/ipam/pools", body)
 	rec := httptest.NewRecorder()
 	mr.ServeHTTP(rec, req)
@@ -196,7 +196,7 @@ func TestIPAMRoutes_CreatePool(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
 	}
-	if gotReq.GetName() != "prod-v4" || gotReq.GetCidr() != "10.0.0.0/24" || gotReq.GetZone() != "control-plane" {
+	if gotReq.GetName() != "prod-v4" || gotReq.GetCidr() != "198.51.100.0/24" || gotReq.GetZone() != "control-plane" {
 		t.Fatalf("request not converted: %+v", gotReq)
 	}
 }
@@ -266,7 +266,7 @@ func TestIPAMRoutes_UpdatePoolPreservesOmittedFields(t *testing.T) {
 	}
 	if gotUpdate.GetZone() != "control-plane" ||
 		gotUpdate.GetDescription() != "production IPv4" ||
-		gotUpdate.GetGateway() != "10.0.0.1" ||
+		gotUpdate.GetGateway() != "198.51.100.1" ||
 		gotUpdate.GetDefaultLeaseDurationNanos() != 86400e9 ||
 		gotUpdate.GetInactivityTimeoutNanos() != 3600e9 {
 		t.Fatalf("omitted fields were not preserved: %+v", gotUpdate)
@@ -280,13 +280,13 @@ func TestIPAMRoutes_Allocations(t *testing.T) {
 			gotPoolID = req.GetPoolId()
 			return &platformv1.ListAllocationsResponse{
 				Allocations: []*platformv1.IPAllocation{
-					{Ip: "10.0.0.10", PoolId: req.GetPoolId(), Hostname: "node-03", Status: "active", AllocatedAt: timestamppb.Now()},
+					{Ip: "198.51.100.10", PoolId: req.GetPoolId(), Hostname: "node-03", Status: "active", AllocatedAt: timestamppb.Now()},
 				},
 			}, nil
 		},
 		allocateFunc: func(_ context.Context, req *platformv1.AllocateIPRequest) (*platformv1.AllocateIPResponse, error) {
 			return &platformv1.AllocateIPResponse{
-				Allocation: &platformv1.IPAllocation{Ip: "10.0.0.11", PoolId: req.GetPoolId()},
+				Allocation: &platformv1.IPAllocation{Ip: "198.51.100.11", PoolId: req.GetPoolId()},
 			}, nil
 		},
 		releaseFunc: func(_ context.Context, req *platformv1.ReleaseIPRequest) (*platformv1.ReleaseIPResponse, error) {
@@ -308,7 +308,7 @@ func TestIPAMRoutes_Allocations(t *testing.T) {
 	if err := json.Unmarshal(env.Payload, &payload); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	if payload.Count != 1 || payload.Allocations[0].IP != "10.0.0.10" || payload.Allocations[0].Status != "active" {
+	if payload.Count != 1 || payload.Allocations[0].IP != "198.51.100.10" || payload.Allocations[0].Status != "active" {
 		t.Fatalf("allocations wrong: %+v", payload)
 	}
 
@@ -319,12 +319,12 @@ func TestIPAMRoutes_Allocations(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	mr.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/sdn/gateway/ipam/allocations/10.0.0.11", nil))
+	mr.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/sdn/gateway/ipam/allocations/198.51.100.11", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("release status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
-	if releasedIP != "10.0.0.11" {
-		t.Fatalf("released ip = %q, want 10.0.0.11", releasedIP)
+	if releasedIP != "198.51.100.11" {
+		t.Fatalf("released ip = %q, want 198.51.100.11", releasedIP)
 	}
 }
 
@@ -366,7 +366,7 @@ func TestIPAMRoutes_NilServerAnswers503(t *testing.T) {
 		{http.MethodDelete, "/sdn/gateway/ipam/pools/prod-v4"},
 		{http.MethodPost, "/sdn/gateway/ipam/allocations"},
 		{http.MethodGet, "/sdn/gateway/ipam/allocations"},
-		{http.MethodDelete, "/sdn/gateway/ipam/allocations/10.0.0.11"},
+		{http.MethodDelete, "/sdn/gateway/ipam/allocations/198.51.100.11"},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -427,7 +427,7 @@ func TestIPAMRoutes_ActionResponsesMatchDaemonShape(t *testing.T) {
 		action       string
 	}{
 		{"delete pool", "/sdn/gateway/ipam/pools/prod-v4", "prod-v4", "ipam_pool", "delete"},
-		{"release ip", "/sdn/gateway/ipam/allocations/10.0.0.11", "10.0.0.11", "ip_allocation", "release"},
+		{"release ip", "/sdn/gateway/ipam/allocations/198.51.100.11", "198.51.100.11", "ip_allocation", "release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -493,9 +493,9 @@ func TestIPAMRoutes_CreatePoolCarriesWindow(t *testing.T) {
 
 func TestIPAMRoutes_UpdatePoolWindow(t *testing.T) {
 	existing := testPoolProto("provisioning")
-	existing.Reserved = []string{"10.0.0.1/32"}
-	existing.RangeStart = "10.0.0.50"
-	existing.RangeEnd = "10.0.0.254"
+	existing.Reserved = []string{"198.51.100.1/32"}
+	existing.RangeStart = "198.51.100.50"
+	existing.RangeEnd = "198.51.100.254"
 
 	var gotUpdate *platformv1.UpdateIPAMPoolRequest
 	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
@@ -523,9 +523,9 @@ func TestIPAMRoutes_UpdatePoolWindow(t *testing.T) {
 	}
 
 	// One window field: the others keep the pool's values.
-	put(`{"range_start":"10.0.0.100"}`)
-	if !gotUpdate.GetUpdateWindow() || gotUpdate.GetRangeStart() != "10.0.0.100" ||
-		gotUpdate.GetRangeEnd() != "10.0.0.254" || len(gotUpdate.GetReserved()) != 1 {
+	put(`{"range_start":"198.51.100.100"}`)
+	if !gotUpdate.GetUpdateWindow() || gotUpdate.GetRangeStart() != "198.51.100.100" ||
+		gotUpdate.GetRangeEnd() != "198.51.100.254" || len(gotUpdate.GetReserved()) != 1 {
 		t.Fatalf("window not merged: %+v", gotUpdate)
 	}
 
@@ -568,7 +568,7 @@ func TestIPAMRoutes_GetPool(t *testing.T) {
 	if err := json.Unmarshal(decodeIPAMEnvelope(t, rec).Payload, &pool); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	if pool.ID != "prod-v4" || pool.CIDR != "10.0.0.0/24" || pool.Available != 251 {
+	if pool.ID != "prod-v4" || pool.CIDR != "198.51.100.0/24" || pool.Available != 251 {
 		t.Fatalf("pool wrong: %+v", pool)
 	}
 
@@ -615,12 +615,12 @@ func TestIPAMRoutes_ServiceErrorsReachTheCaller(t *testing.T) {
 		code   codes.Code
 		want   int
 	}{
-		{"create pool conflict", http.MethodPost, "/sdn/gateway/ipam/pools", `{"id":"prod-v4","cidr":"10.0.0.0/24"}`, codes.AlreadyExists, http.StatusConflict},
+		{"create pool conflict", http.MethodPost, "/sdn/gateway/ipam/pools", `{"id":"prod-v4","cidr":"198.51.100.0/24"}`, codes.AlreadyExists, http.StatusConflict},
 		{"update unknown pool", http.MethodPut, "/sdn/gateway/ipam/pools/missing", `{"name":"renamed"}`, codes.NotFound, http.StatusNotFound},
 		{"delete unknown pool", http.MethodDelete, "/sdn/gateway/ipam/pools/missing", "", codes.NotFound, http.StatusNotFound},
 		{"allocate from exhausted pool", http.MethodPost, "/sdn/gateway/ipam/allocations", `{"pool_id":"prod-v4"}`, codes.ResourceExhausted, http.StatusTooManyRequests},
 		{"list allocations unavailable", http.MethodGet, "/sdn/gateway/ipam/allocations", "", codes.Unavailable, http.StatusServiceUnavailable},
-		{"release unknown ip", http.MethodDelete, "/sdn/gateway/ipam/allocations/10.0.0.99", "", codes.NotFound, http.StatusNotFound},
+		{"release unknown ip", http.MethodDelete, "/sdn/gateway/ipam/allocations/198.51.100.99", "", codes.NotFound, http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -668,7 +668,7 @@ func TestIPAMRoutes_UpdatePoolAppliesEveryProvidedField(t *testing.T) {
 		},
 	})
 
-	body := `{"gateway":"10.0.0.254","zone":"edge","description":"edge IPv4",` +
+	body := `{"gateway":"198.51.100.254","zone":"edge","description":"edge IPv4",` +
 		`"default_lease_duration_nanos":7200000000000,"inactivity_timeout_nanos":600000000000}`
 	rec := httptest.NewRecorder()
 	mr.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sdn/gateway/ipam/pools/prod-v4", bytes.NewBufferString(body)))
@@ -678,7 +678,7 @@ func TestIPAMRoutes_UpdatePoolAppliesEveryProvidedField(t *testing.T) {
 	if gotUpdate.GetName() != "prod-v4" {
 		t.Fatalf("omitted name was not preserved: %q", gotUpdate.GetName())
 	}
-	if gotUpdate.GetGateway() != "10.0.0.254" ||
+	if gotUpdate.GetGateway() != "198.51.100.254" ||
 		gotUpdate.GetZone() != "edge" ||
 		gotUpdate.GetDescription() != "edge IPv4" ||
 		gotUpdate.GetDefaultLeaseDurationNanos() != 7200e9 ||
@@ -696,7 +696,7 @@ func TestIPAMRoutes_AllocateReportsLeaseTimes(t *testing.T) {
 	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
 		allocateFunc: func(_ context.Context, req *platformv1.AllocateIPRequest) (*platformv1.AllocateIPResponse, error) {
 			return &platformv1.AllocateIPResponse{Allocation: &platformv1.IPAllocation{
-				Ip: "10.0.0.12", PoolId: req.GetPoolId(), DeviceId: req.GetDeviceId(), Status: "active",
+				Ip: "198.51.100.12", PoolId: req.GetPoolId(), DeviceId: req.GetDeviceId(), Status: "active",
 				AllocatedAt: allocatedAt, ExpiresAt: expiresAt,
 			}}, nil
 		},
@@ -711,7 +711,7 @@ func TestIPAMRoutes_AllocateReportsLeaseTimes(t *testing.T) {
 	if err := json.Unmarshal(decodeIPAMEnvelope(t, rec).Payload, &alloc); err != nil {
 		t.Fatalf("decode payload: %v", err)
 	}
-	if alloc.IP != "10.0.0.12" || alloc.PoolID != "prod-v4" || alloc.DeviceID != "dev-7" {
+	if alloc.IP != "198.51.100.12" || alloc.PoolID != "prod-v4" || alloc.DeviceID != "dev-7" {
 		t.Fatalf("allocation wrong: %+v", alloc)
 	}
 	if alloc.AllocatedAt == nil || !alloc.AllocatedAt.Equal(allocatedAt.AsTime()) {

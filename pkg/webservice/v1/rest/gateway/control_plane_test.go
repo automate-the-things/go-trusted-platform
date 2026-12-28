@@ -360,10 +360,10 @@ func sampleDesiredConfig() *gwstate.DesiredConfig {
 	return &gwstate.DesiredConfig{
 		Version: "rev-7",
 		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{{
-			Address: "10.0.200.10", Port: 443, Protocol: "tcp",
-			Backends: []gwstate.DesiredBackend{{Address: "10.0.100.11", Port: 8443}},
+			Address: "198.51.100.10", Port: 443, Protocol: "tcp",
+			Backends: []gwstate.DesiredBackend{{Address: "192.0.2.11", Port: 8443}},
 		}}},
-		NAT: &gwstate.DesiredNAT{SNATInternalCIDR: "10.0.100.0/24"},
+		NAT: &gwstate.DesiredNAT{SNATInternalCIDR: "192.0.2.0/24"},
 	}
 }
 

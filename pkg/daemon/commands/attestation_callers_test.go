@@ -187,7 +187,7 @@ func TestACMEDirectoryHost(t *testing.T) {
 	assert.Equal(t, "cp.example.internal", acmeDirectoryHost("https://CP.example.internal:9443/api/v1/acme/directory"))
 	assert.Equal(t, "", acmeDirectoryHost(""))
 	assert.Equal(t, "", acmeDirectoryHost("://bad"))
-	assert.Equal(t, "192.168.1.1", acmeDirectoryHost("https://192.168.1.1:9443/dir"))
+	assert.Equal(t, "192.0.2.1", acmeDirectoryHost("https://192.0.2.1:9443/dir"))
 }
 
 func TestInitCallerPolicy_NilAppIsNil(t *testing.T) {

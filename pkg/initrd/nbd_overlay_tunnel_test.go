@@ -28,10 +28,10 @@ func overlayTunnelConfig() NBDOverlayTunnelConfig {
 	return NBDOverlayTunnelConfig{
 		Name:          "wg-nbd0",
 		PrivateKey:    bytes.Repeat([]byte{0x11}, 32),
-		Address:       netip.MustParsePrefix("10.200.0.5/32"),
+		Address:       netip.MustParsePrefix("203.0.113.5/32"),
 		PeerPublicKey: bytes.Repeat([]byte{0x22}, 32),
 		PeerEndpoint:  netip.MustParseAddrPort("192.0.2.1:51820"),
-		Routes:        []netip.Prefix{netip.MustParsePrefix("10.200.0.0/24")},
+		Routes:        []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")},
 	}
 }
 

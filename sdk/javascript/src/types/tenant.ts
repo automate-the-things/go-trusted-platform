@@ -22,6 +22,12 @@ export type TenantState =
   | 'DELETING'
   | 'DELETED';
 
+/**
+ * Tenant isolation class: how a tenant's records are kept apart from those of
+ * the other tenants.
+ */
+export type TenantIsolationClass = 'shared-network' | 'dedicated-cluster';
+
 // =============================================================================
 // Data Types
 // =============================================================================
@@ -74,6 +80,8 @@ export interface Tenant {
   displayName?: string;
   /** Tenant state */
   state: TenantState;
+  /** Isolation class; absent for a tenant that shows none */
+  isolationClass?: TenantIsolationClass;
   /** DEK path */
   dekPath?: string;
   /** Compute quota */
@@ -358,6 +366,27 @@ export interface GetTenantDEKStatusRequest {
   tenantId: string;
 }
 
+/**
+ * Initialise a tenant's barrier (POST /api/v1/tenants/{id}/barrier/init).
+ */
+export interface InitTenantBarrierRequest {
+  /** Number of key shares needed to unseal */
+  threshold: number;
+  /** Number of key shares to create */
+  shares: number;
+}
+
+/**
+ * Unseal a tenant's barrier (POST /api/v1/tenants/{id}/barrier/unseal).
+ */
+export interface UnsealTenantBarrierRequest {
+  /**
+   * Unseal key, base64 encoded (the wire form of the proto bytes field).
+   * The SDK never logs it.
+   */
+  key: string;
+}
+
 // =============================================================================
 // Response Types
 // =============================================================================
@@ -546,4 +575,28 @@ export interface RotateTenantDEKResponse {
 export interface GetTenantDEKStatusResponse {
   /** DEK status */
   dekStatus: TenantDEKStatus;
+}
+
+/**
+ * Answer to initBarrier (201).
+ */
+export interface InitTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
+}
+
+/**
+ * Answer to unsealBarrier.
+ */
+export interface UnsealTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
+}
+
+/**
+ * Answer to sealBarrier.
+ */
+export interface SealTenantBarrierResponse {
+  /** Operation status */
+  status: TenantStatus;
 }

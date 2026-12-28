@@ -256,6 +256,7 @@ type CreateProfileOptions struct {
 	Name         string                      `json:"name"`
 	Model        string                      `json:"model,omitempty"`
 	Role         entities.DeviceRole         `json:"role,omitempty"`
+	DeviceClass  entities.DeviceClass        `json:"device_class,omitempty"`
 	MACPrefix    string                      `json:"mac_prefix,omitempty"`
 	SerialPrefix string                      `json:"serial_prefix,omitempty"`
 	MatchRules   *entities.ProfileMatchRules `json:"match_rules,omitempty"`
@@ -284,6 +285,7 @@ type UpdateProfileOptions struct {
 	Name         string                      `json:"name,omitempty"`
 	Model        string                      `json:"model,omitempty"`
 	Role         entities.DeviceRole         `json:"role,omitempty"`
+	DeviceClass  entities.DeviceClass        `json:"device_class,omitempty"`
 	MACPrefix    string                      `json:"mac_prefix,omitempty"`
 	SerialPrefix string                      `json:"serial_prefix,omitempty"`
 	MatchRules   *entities.ProfileMatchRules `json:"match_rules,omitempty"`

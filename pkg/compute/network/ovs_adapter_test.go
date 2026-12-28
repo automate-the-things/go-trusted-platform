@@ -353,7 +353,7 @@ func TestOVSFlowControllerAdapter_AddFlow(t *testing.T) {
 			Match: &FlowMatch{
 				InPort:  1,
 				EthSrc:  "00:11:22:33:44:55",
-				IPSrc:   "10.0.0.1/32",
+				IPSrc:   "192.0.2.1/32",
 				IPProto: 6,
 				DstPort: 80,
 			},
@@ -605,7 +605,7 @@ func TestOVSFlowControllerAdapter_GetFlows(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		mock := &mockOVSController{
 			listFlowsResult: []string{
-				"priority=100,in_port=1,dl_src=00:11:22:33:44:55,nw_src=10.0.0.1,nw_dst=10.0.0.2",
+				"priority=100,in_port=1,dl_src=00:11:22:33:44:55,nw_src=192.0.2.1,nw_dst=192.0.2.2",
 				"priority=200,dl_vlan=100,nw_proto=6,tp_src=12345,tp_dst=80",
 			},
 		}
@@ -620,8 +620,8 @@ func TestOVSFlowControllerAdapter_GetFlows(t *testing.T) {
 		assert.Equal(t, uint16(100), rules[0].Priority)
 		assert.Equal(t, uint32(1), rules[0].Match.InPort)
 		assert.Equal(t, "00:11:22:33:44:55", rules[0].Match.EthSrc)
-		assert.Equal(t, "10.0.0.1", rules[0].Match.IPSrc)
-		assert.Equal(t, "10.0.0.2", rules[0].Match.IPDst)
+		assert.Equal(t, "192.0.2.1", rules[0].Match.IPSrc)
+		assert.Equal(t, "192.0.2.2", rules[0].Match.IPDst)
 
 		assert.Equal(t, uint16(200), rules[1].Priority)
 		assert.Equal(t, uint16(100), rules[1].Match.VLANID)
@@ -772,13 +772,13 @@ func TestOVSFlowControllerAdapter_buildMatchString(t *testing.T) {
 
 	t.Run("IP match", func(t *testing.T) {
 		rule := &FlowRule{Match: &FlowMatch{
-			IPSrc:   "10.0.0.1/24",
-			IPDst:   "192.168.1.0/24",
+			IPSrc:   "192.0.2.1/24",
+			IPDst:   "198.51.100.0/24",
 			IPProto: 6,
 		}}
 		result := adapter.buildMatchString(rule)
-		assert.Contains(t, result, "nw_src=10.0.0.1/24")
-		assert.Contains(t, result, "nw_dst=192.168.1.0/24")
+		assert.Contains(t, result, "nw_src=192.0.2.1/24")
+		assert.Contains(t, result, "nw_dst=198.51.100.0/24")
 		assert.Contains(t, result, "nw_proto=6")
 	})
 
@@ -799,8 +799,8 @@ func TestOVSFlowControllerAdapter_buildMatchString(t *testing.T) {
 			EthDst:  "66:77:88:99:aa:bb",
 			EthType: 0x0800,
 			VLANID:  100,
-			IPSrc:   "10.0.0.1/32",
-			IPDst:   "10.0.0.2/32",
+			IPSrc:   "192.0.2.1/32",
+			IPDst:   "192.0.2.2/32",
 			IPProto: 6,
 			SrcPort: 12345,
 			DstPort: 443,
@@ -812,8 +812,8 @@ func TestOVSFlowControllerAdapter_buildMatchString(t *testing.T) {
 		assert.Contains(t, result, "dl_dst=66:77:88:99:aa:bb")
 		assert.Contains(t, result, "dl_type=0x0800")
 		assert.Contains(t, result, "dl_vlan=100")
-		assert.Contains(t, result, "nw_src=10.0.0.1/32")
-		assert.Contains(t, result, "nw_dst=10.0.0.2/32")
+		assert.Contains(t, result, "nw_src=192.0.2.1/32")
+		assert.Contains(t, result, "nw_dst=192.0.2.2/32")
 		assert.Contains(t, result, "nw_proto=6")
 		assert.Contains(t, result, "tp_src=12345")
 		assert.Contains(t, result, "tp_dst=443")
@@ -956,10 +956,10 @@ func TestOVSFlowControllerAdapter_parseFlowString(t *testing.T) {
 	})
 
 	t.Run("IP addresses", func(t *testing.T) {
-		rule := adapter.parseFlowString("nw_src=10.0.0.1/24,nw_dst=192.168.1.0/24")
+		rule := adapter.parseFlowString("nw_src=192.0.2.1/24,nw_dst=198.51.100.0/24")
 		require.NotNil(t, rule)
-		assert.Equal(t, "10.0.0.1/24", rule.Match.IPSrc)
-		assert.Equal(t, "192.168.1.0/24", rule.Match.IPDst)
+		assert.Equal(t, "192.0.2.1/24", rule.Match.IPSrc)
+		assert.Equal(t, "198.51.100.0/24", rule.Match.IPDst)
 	})
 
 	t.Run("IP protocol", func(t *testing.T) {
@@ -976,7 +976,7 @@ func TestOVSFlowControllerAdapter_parseFlowString(t *testing.T) {
 	})
 
 	t.Run("full flow string", func(t *testing.T) {
-		flowStr := "priority=200,in_port=1,dl_vlan=100,dl_src=00:11:22:33:44:55,nw_src=10.0.0.1,nw_dst=10.0.0.2,nw_proto=6,tp_src=12345,tp_dst=443"
+		flowStr := "priority=200,in_port=1,dl_vlan=100,dl_src=00:11:22:33:44:55,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_proto=6,tp_src=12345,tp_dst=443"
 		rule := adapter.parseFlowString(flowStr)
 		require.NotNil(t, rule)
 
@@ -984,8 +984,8 @@ func TestOVSFlowControllerAdapter_parseFlowString(t *testing.T) {
 		assert.Equal(t, uint32(1), rule.Match.InPort)
 		assert.Equal(t, uint16(100), rule.Match.VLANID)
 		assert.Equal(t, "00:11:22:33:44:55", rule.Match.EthSrc)
-		assert.Equal(t, "10.0.0.1", rule.Match.IPSrc)
-		assert.Equal(t, "10.0.0.2", rule.Match.IPDst)
+		assert.Equal(t, "192.0.2.1", rule.Match.IPSrc)
+		assert.Equal(t, "192.0.2.2", rule.Match.IPDst)
 		assert.Equal(t, uint8(6), rule.Match.IPProto)
 		assert.Equal(t, uint16(12345), rule.Match.SrcPort)
 		assert.Equal(t, uint16(443), rule.Match.DstPort)
@@ -1067,7 +1067,7 @@ func TestOVSFlowControllerAdapter_AddFlow_MatchBuilding(t *testing.T) {
 		Match: &FlowMatch{
 			InPort:  3,
 			VLANID:  200,
-			IPSrc:   "192.168.1.0/24",
+			IPSrc:   "198.51.100.0/24",
 			DstPort: 8080,
 		},
 		Actions: []FlowAction{
@@ -1083,7 +1083,7 @@ func TestOVSFlowControllerAdapter_AddFlow_MatchBuilding(t *testing.T) {
 	assert.Equal(t, 150, mock.installFlowPriority)
 	assert.Contains(t, mock.installFlowMatch, "in_port=3")
 	assert.Contains(t, mock.installFlowMatch, "dl_vlan=200")
-	assert.Contains(t, mock.installFlowMatch, "nw_src=192.168.1.0/24")
+	assert.Contains(t, mock.installFlowMatch, "nw_src=198.51.100.0/24")
 	assert.Contains(t, mock.installFlowMatch, "tp_dst=8080")
 	assert.Equal(t, "output:4", mock.installFlowActions)
 }

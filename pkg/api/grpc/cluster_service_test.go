@@ -109,7 +109,7 @@ func (m *mockClusterService) GetStatus(ctx context.Context, req *ClusterGetStatu
 		{
 			ID:      "node-1",
 			Name:    "leader-node",
-			Address: "192.168.1.1",
+			Address: "198.51.100.1",
 			Port:    7946,
 			Role:    NodeRoleLeader,
 			State:   NodeStateActive,
@@ -120,7 +120,7 @@ func (m *mockClusterService) GetStatus(ctx context.Context, req *ClusterGetStatu
 		nodes = append(nodes, &ClusterNodeInfo{
 			ID:      "node-2",
 			Name:    "follower-node",
-			Address: "192.168.1.2",
+			Address: "198.51.100.2",
 			Port:    7946,
 			Role:    NodeRoleFollower,
 			State:   NodeStateActive,
@@ -151,7 +151,7 @@ func (m *mockClusterService) ListNodes(ctx context.Context, req *ClusterListNode
 			{
 				ID:      "node-1",
 				Name:    "leader-node",
-				Address: "192.168.1.1",
+				Address: "198.51.100.1",
 				Port:    7946,
 				Role:    NodeRoleLeader,
 				State:   NodeStateActive,
@@ -160,7 +160,7 @@ func (m *mockClusterService) ListNodes(ctx context.Context, req *ClusterListNode
 			{
 				ID:      "node-2",
 				Name:    "follower-node",
-				Address: "192.168.1.2",
+				Address: "198.51.100.2",
 				Port:    7946,
 				Role:    NodeRoleFollower,
 				State:   NodeStateActive,
@@ -241,7 +241,7 @@ func TestClusterGRPCService_Bootstrap(t *testing.T) {
 				NodeName:         "node-1",
 				BindAddress:      "0.0.0.0",
 				BindPort:         7946,
-				AdvertiseAddress: "192.168.1.1",
+				AdvertiseAddress: "198.51.100.1",
 				AdvertisePort:    7946,
 				Labels:           map[string]string{"env": "test"},
 				Metadata:         map[string]string{"region": "us-west"},
@@ -316,7 +316,7 @@ func TestClusterGRPCService_Join(t *testing.T) {
 			service: nil,
 			req: &platformv1.JoinClusterRequest{
 				NodeName:      "node-2",
-				SeedAddresses: []string{"192.168.1.1:7946"},
+				SeedAddresses: []string{"198.51.100.1:7946"},
 			},
 			wantCode: codes.FailedPrecondition,
 			wantErr:  true,
@@ -325,7 +325,7 @@ func TestClusterGRPCService_Join(t *testing.T) {
 			name:    "missing node name returns InvalidArgument",
 			service: &mockClusterService{},
 			req: &platformv1.JoinClusterRequest{
-				SeedAddresses: []string{"192.168.1.1:7946"},
+				SeedAddresses: []string{"198.51.100.1:7946"},
 			},
 			wantCode: codes.InvalidArgument,
 			wantErr:  true,
@@ -356,9 +356,9 @@ func TestClusterGRPCService_Join(t *testing.T) {
 				NodeName:         "node-2",
 				BindAddress:      "0.0.0.0",
 				BindPort:         7946,
-				AdvertiseAddress: "192.168.1.2",
+				AdvertiseAddress: "198.51.100.2",
 				AdvertisePort:    7946,
-				SeedAddresses:    []string{"192.168.1.1:7946"},
+				SeedAddresses:    []string{"198.51.100.1:7946"},
 				Labels:           map[string]string{"env": "test"},
 			},
 			wantCode: codes.OK,
@@ -382,7 +382,7 @@ func TestClusterGRPCService_Join(t *testing.T) {
 			},
 			req: &platformv1.JoinClusterRequest{
 				NodeName:      "node-2",
-				SeedAddresses: []string{"192.168.1.1:7946"},
+				SeedAddresses: []string{"198.51.100.1:7946"},
 			},
 			wantCode: codes.Unavailable,
 			wantErr:  true,
@@ -396,7 +396,7 @@ func TestClusterGRPCService_Join(t *testing.T) {
 			},
 			req: &platformv1.JoinClusterRequest{
 				NodeName:      "node-2",
-				SeedAddresses: []string{"192.168.1.1:7946"},
+				SeedAddresses: []string{"198.51.100.1:7946"},
 			},
 			wantCode: codes.DeadlineExceeded,
 			wantErr:  true,
@@ -774,7 +774,7 @@ func TestClusterInfoToProto(t *testing.T) {
 			Name:          "test-cluster",
 			State:         ClusterStateHealthy,
 			LeaderID:      "node-1",
-			LeaderAddress: "192.168.1.1:7946",
+			LeaderAddress: "198.51.100.1:7946",
 			TotalNodes:    3,
 			HealthyNodes:  3,
 			Term:          5,
@@ -790,7 +790,7 @@ func TestClusterInfoToProto(t *testing.T) {
 		assert.Equal(t, "test-cluster", result.Name)
 		assert.Equal(t, platformv1.ClusterState(ClusterStateHealthy), result.State)
 		assert.Equal(t, "node-1", result.LeaderId)
-		assert.Equal(t, "192.168.1.1:7946", result.LeaderAddress)
+		assert.Equal(t, "198.51.100.1:7946", result.LeaderAddress)
 		assert.Equal(t, uint32(3), result.TotalNodes)
 		assert.Equal(t, uint32(3), result.HealthyNodes)
 		assert.Equal(t, uint64(5), result.Term)
@@ -813,7 +813,7 @@ func TestClusterNodeToProto(t *testing.T) {
 		node := &ClusterNodeInfo{
 			ID:            "node-1",
 			Name:          "leader-node",
-			Address:       "192.168.1.1",
+			Address:       "198.51.100.1",
 			Port:          7946,
 			Role:          NodeRoleLeader,
 			State:         NodeStateActive,
@@ -830,7 +830,7 @@ func TestClusterNodeToProto(t *testing.T) {
 		require.NotNil(t, result)
 		assert.Equal(t, "node-1", result.Id)
 		assert.Equal(t, "leader-node", result.Name)
-		assert.Equal(t, "192.168.1.1", result.Address)
+		assert.Equal(t, "198.51.100.1", result.Address)
 		assert.Equal(t, uint32(7946), result.Port)
 		assert.Equal(t, platformv1.NodeRole(NodeRoleLeader), result.Role)
 		assert.Equal(t, platformv1.NodeState(NodeStateActive), result.State)

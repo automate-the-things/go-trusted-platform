@@ -58,11 +58,11 @@ func restProfileCall(t *testing.T, router *mux.Router, method, path string, body
 func TestDeviceHandlers_TLSServerName_SurvivesUpdateWithoutIt(t *testing.T) {
 	_, router := setupDeviceTestHandler(newMockDeviceService(), newMockProfileService())
 
-	created := restProfileCall(t, router, http.MethodPost, "/api/v1/devices/profiles", ProfileCreateRequest{
+	created := restProfileCall(t, router, http.MethodPost, "/api/v1/platform/devices/profiles", ProfileCreateRequest{
 		Name: "compute", Role: "worker", TLSServerName: testTLSServerName,
 	}, http.StatusCreated)
 	assert.Equal(t, testTLSServerName, created.TLSServerName)
-	path := fmt.Sprintf("/api/v1/devices/profiles/%d", created.ID)
+	path := fmt.Sprintf("/api/v1/platform/devices/profiles/%d", created.ID)
 
 	got := restProfileCall(t, router, http.MethodGet, path, nil, http.StatusOK)
 	assert.Equal(t, testTLSServerName, got.TLSServerName)
@@ -82,7 +82,7 @@ func TestDeviceHandlers_TLSServerName_UpdateReplaces(t *testing.T) {
 	profiles.profiles[9] = &entities.DeviceProfile{ID: 9, Name: "gw", TLSServerName: "old"}
 	_, router := setupDeviceTestHandler(newMockDeviceService(), profiles)
 
-	updated := restProfileCall(t, router, http.MethodPut, "/api/v1/devices/profiles/9", map[string]string{"tls_server_name": testTLSServerName}, http.StatusOK)
+	updated := restProfileCall(t, router, http.MethodPut, "/api/v1/platform/devices/profiles/9", map[string]string{"tls_server_name": testTLSServerName}, http.StatusOK)
 	assert.Equal(t, testTLSServerName, updated.TLSServerName)
 	assert.Equal(t, testTLSServerName, profiles.profiles[9].TLSServerName)
 }
@@ -97,15 +97,15 @@ func TestDeviceHandlers_TLSServerName_ExplicitClear(t *testing.T) {
 	_, router := setupDeviceTestHandler(newMockDeviceService(), profiles)
 
 	for _, body := range []string{`{"model": "X10SDV"}`, `{"tls_server_name": null}`} {
-		restProfileCall(t, router, http.MethodPut, "/api/v1/devices/profiles/11", json.RawMessage(body), http.StatusOK)
+		restProfileCall(t, router, http.MethodPut, "/api/v1/platform/devices/profiles/11", json.RawMessage(body), http.StatusOK)
 		assert.NotContains(t, profiles.updateOpts, device.ClearTLSServerName, body)
 		assert.Equal(t, testTLSServerName, profiles.profiles[11].TLSServerName, body)
 	}
 
-	cleared := restProfileCall(t, router, http.MethodPut, "/api/v1/devices/profiles/11", json.RawMessage(`{"tls_server_name": ""}`), http.StatusOK)
+	cleared := restProfileCall(t, router, http.MethodPut, "/api/v1/platform/devices/profiles/11", json.RawMessage(`{"tls_server_name": ""}`), http.StatusOK)
 	assert.Contains(t, profiles.updateOpts, device.ClearTLSServerName, "the clear must reach the service explicitly")
 	assert.Empty(t, cleared.TLSServerName)
-	got := restProfileCall(t, router, http.MethodGet, "/api/v1/devices/profiles/11", nil, http.StatusOK)
+	got := restProfileCall(t, router, http.MethodGet, "/api/v1/platform/devices/profiles/11", nil, http.StatusOK)
 	assert.Empty(t, got.TLSServerName, "get after clear still reports a name")
 }
 
@@ -141,14 +141,14 @@ func TestDeviceHandlers_PCRBaseline_ReadOnly(t *testing.T) {
 		"pcr_baseline": map[string]interface{}{"values": map[string]string{"0": "ee"}, "source": "signed", "recorded_at": "2026-09-01T12:00:00Z"},
 	}
 
-	created := restProfileCall(t, router, http.MethodPost, "/api/v1/devices/profiles", supplied, http.StatusCreated)
+	created := restProfileCall(t, router, http.MethodPost, "/api/v1/platform/devices/profiles", supplied, http.StatusCreated)
 	assert.Nil(t, created.PCRBaseline, "a caller-supplied baseline must not be stored")
 	assert.Nil(t, profiles.profiles[created.ID].PCRBaseline)
 
 	profiles.profiles[created.ID].PCRBaseline = &entities.PCRBaseline{
 		Values: map[int][]byte{7: {0xbb}}, Source: entities.BaselineSourceTOFU, RecordedAt: time.Now().UTC(),
 	}
-	path := fmt.Sprintf("/api/v1/devices/profiles/%d", created.ID)
+	path := fmt.Sprintf("/api/v1/platform/devices/profiles/%d", created.ID)
 	updated := restProfileCall(t, router, http.MethodPut, path, map[string]interface{}{
 		"model":        "X10SDV",
 		"pcr_baseline": map[string]interface{}{"values": map[string]string{"0": "ee"}, "source": "signed", "recorded_at": "2026-09-01T12:00:00Z"},

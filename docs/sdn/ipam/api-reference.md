@@ -1,6 +1,6 @@
 # IPAM API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of IPAM's transports.
 
 ## Overview
@@ -34,7 +34,7 @@ wire surface is the IPAM subset of `platform.v1.GatewayService`.
 ### Allocation Window
 
 Every pool returns, and create and update accept, its allocation window on
-all six transports:
+every transport:
 
 | Field | Meaning |
 |-------|---------|
@@ -76,8 +76,9 @@ platformctl sdn ipam allocations [--pool-id lab]
 
 ## Authentication
 
-All protocols require mTLS; REST additionally accepts platform JWTs.
-The Unix socket authenticates with peer credentials and socket file
+gRPC, QUIC and the daemon-only REST server authenticate with mTLS. The
+webservice REST surface takes a platform session with the `admin` role
+([REST](api-reference-rest.md)). The Unix socket authenticates with peer credentials and socket file
 permissions.
 
 ## See Also

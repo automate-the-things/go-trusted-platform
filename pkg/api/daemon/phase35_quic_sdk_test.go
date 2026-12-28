@@ -59,7 +59,11 @@ func newPhase35QUICClient(t *testing.T, handler *QUICServiceHandler, bundle *tes
 	serverTLS.NextProtos = []string{quicwire.ALPNProtocol}
 	addr := reserveUDPPort(t)
 
-	server, err := quic.NewServer(&quic.ServerConfig{ListenAddr: addr, TLSConfig: serverTLS}, quic.WithHandler(handler))
+	server, err := quic.NewServer(&quic.ServerConfig{
+		ListenAddr:           addr,
+		TLSConfig:            serverTLS,
+		HandshakeIdleTimeout: liveConnectTimeout,
+	}, quic.WithHandler(handler))
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -76,6 +80,7 @@ func newPhase35QUICClient(t *testing.T, handler *QUICServiceHandler, bundle *tes
 		platform.WithQUICAddr(addr),
 		platform.WithTLSConfig(bundle.ClientTLSConfig()),
 		platform.WithTLSServerName("localhost"),
+		platform.WithTimeout(liveConnectTimeout),
 	}, opts...)...))
 	if err != nil {
 		t.Fatalf("Connect: %v", err)

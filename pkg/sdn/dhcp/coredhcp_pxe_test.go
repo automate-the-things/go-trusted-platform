@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const bootScriptURL = "http://192.168.1.1:8080/boot.ipxe"
+const bootScriptURL = "http://192.0.2.1:8080/boot.ipxe"
 
 // newPXEReplyTestHandler is newReplyTestHandler with the boot options of
 // an interface that carries PXE.
@@ -30,7 +30,7 @@ func newPXEReplyTestHandler(t *testing.T) server4.Handler {
 		WithLeaseStore(srv.leases))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, plugin.Close()) })
-	boot, err := NewPXEPlugin(net.ParseIP("192.168.1.1"), "ipxe.efi",
+	boot, err := NewPXEPlugin(net.ParseIP("192.0.2.1"), "ipxe.efi",
 		WithArchitectureFilters(map[uint16]string{PXEArchIntelX86: "undionly.kpxe"}),
 		WithIPXEScript(bootScriptURL))
 	require.NoError(t, err)
@@ -51,7 +51,7 @@ func TestCoreDHCPServer_PXEClientIsOfferedTheBootServer(t *testing.T) {
 	require.Len(t, offer.sent, 1)
 	reply := offer.sent[0]
 	assert.Equal(t, dhcpv4.MessageTypeOffer, reply.MessageType())
-	assert.Equal(t, "192.168.1.1", reply.ServerIPAddr.String(), "next-server is the boot server")
+	assert.Equal(t, "192.0.2.1", reply.ServerIPAddr.String(), "next-server is the boot server")
 	assert.Equal(t, "ipxe.efi", reply.BootFileName)
 
 	bios := exchange(handle, newReplyTestRequest(t, dhcpv4.MessageTypeDiscover, pxeClient(PXEArchIntelX86)))
@@ -83,10 +83,10 @@ func TestCoreDHCPServer_NonPXEClientGetsNoBootOptions(t *testing.T) {
 }
 
 func TestInterfaceConfig_CloneCopiesPXE(t *testing.T) {
-	iface := &InterfaceConfig{Name: "eth0", PXE: &PXEOptions{NextServer: net.ParseIP("10.0.0.1"), BootFileName: "ipxe.efi", IPXEScript: bootScriptURL}}
+	iface := &InterfaceConfig{Name: "eth0", PXE: &PXEOptions{NextServer: net.ParseIP("198.51.100.1"), BootFileName: "ipxe.efi", IPXEScript: bootScriptURL}}
 	clone := iface.Clone()
 	require.NotNil(t, clone.PXE)
 	assert.Equal(t, bootScriptURL, clone.PXE.IPXEScript)
 	clone.PXE.NextServer[15] = 9
-	assert.Equal(t, "10.0.0.1", iface.PXE.NextServer.String())
+	assert.Equal(t, "198.51.100.1", iface.PXE.NextServer.String())
 }

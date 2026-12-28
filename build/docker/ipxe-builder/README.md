@@ -10,13 +10,16 @@ one pinned upstream release, inside an Alpine container:
 
 ```
 make build          # output/bin-arm64-efi/snponly.efi + SHA256SUMS, manifest.json
-make verify         # recompute SHA256SUMS
+make verify         # check the binary against SHA256SUMS
 ```
 
 or, from the repository root, `make ipxe-build`. The build is skipped when
 `output/manifest.json` already carries the cache key of the current inputs
-(the iPXE version, the targets, `configs/*.h`, this Dockerfile and the
-build script).
+(the iPXE version and the pinned SHA-256 of its tarball, the targets,
+`configs/nap.h`, the Dockerfile and the build script) and `make verify`
+passes. A header you add to `configs/` is applied to the build, but it is
+part of the cache key only when you also add it to `CONFIG_INPUTS` in the
+Makefile.
 
 ## Why not upstream's binary
 
@@ -34,8 +37,9 @@ then keeps calling boot services, which is what dispatches U-Boot's timers.
 Nothing else differs from upstream's snponly build.
 
 The PXE server serves this build through `ServerConfig.FirmwareOverrides`
-(the `platformctl iso test pxe --ipxe` flag; the bootstrap container's
-wiring comes with the Raspberry Pi netboot stage). It is
+(the `platformctl iso test pxe --ipxe` flag, and in the bootstrap container
+`BOOTSTRAP_ARM64_IPXE`, which becomes `pxeboot --firmware-override`).
+`make netboot-media` takes it from `output/` as well. It is
 Authenticode-signed with the platform's db key on the way out, like every
 EFI binary the server hands to a Secure Boot client.
 

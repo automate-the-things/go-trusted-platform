@@ -363,9 +363,10 @@ func (a *QUICAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions
 func (a *QUICAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
 	req := &pb.CreateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 			MatchRules: &pb.ProfileMatchRules{
 				MacPrefix:    opts.MACPrefix,
 				SerialPrefix: opts.SerialPrefix,
@@ -403,10 +404,11 @@ func (a *QUICAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptio
 	}
 	req := &pb.UpdateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Id:    id,
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Id:          id,
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 		},
 	}
 	if opts.MatchRules != nil {

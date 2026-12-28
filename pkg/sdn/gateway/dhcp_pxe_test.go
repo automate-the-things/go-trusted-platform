@@ -58,8 +58,8 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 			config: &DHCPServiceConfig{
 				Enabled:   true,
 				Interface: "bond0.201",
-				PoolStart: "10.0.201.100",
-				PoolEnd:   "10.0.201.200",
+				PoolStart: "192.0.2.100",
+				PoolEnd:   "192.0.2.200",
 			},
 			expectErr: false,
 		},
@@ -69,7 +69,7 @@ func TestDHCPServiceConfig_ValidateWithSegment(t *testing.T) {
 				Enabled:   true,
 				Interface: "bond0.201",
 				Zone:      "provisioning",
-				PoolStart: "10.0.201.100",
+				PoolStart: "192.0.2.100",
 			},
 			expectErr: true,
 		},
@@ -140,7 +140,7 @@ func TestPXEServiceConfig_Validate(t *testing.T) {
 			TFTPPort:        69,
 			KernelPath:      "/srv/boot/vmlinuz",
 			InitrdPath:      "/srv/boot/initrd.img",
-			ConfigServerURL: "https://cp.example.com:8443/api/v1/devices/config",
+			ConfigServerURL: "https://cp.example.com:8443/api/v1/platform/devices/config",
 		}
 	}
 	with := func(change func(*PXEServiceConfig)) *PXEServiceConfig {

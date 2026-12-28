@@ -102,7 +102,7 @@ func TestLeaseToWire_RenewAtOpensTheWindowBeforeExpiry(t *testing.T) {
 		DataPlane: DataPlaneMASQUE, IssuedAt: issued, ExpiresAt: issued.Add(8 * time.Hour),
 		Renewals: 2, Verdict: VerdictSummary{Passed: true, Cryptographic: true, ProfileID: 9},
 	}
-	ep := EndpointWire{MASQUE: &MASQUEEndpointWire{Template: "https://gw/masque", Routes: []string{"10.0.0.0/8"}}}
+	ep := EndpointWire{MASQUE: &MASQUEEndpointWire{Template: "https://gw/masque", Routes: []string{"198.18.0.0/15"}}}
 
 	w := LeaseToWire(lease, time.Hour, ep)
 

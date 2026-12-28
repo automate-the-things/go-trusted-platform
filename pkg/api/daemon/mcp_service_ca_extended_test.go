@@ -413,7 +413,7 @@ func TestMCPServiceProvider_CAIssue_WithSANsExtended(t *testing.T) {
 	_, err := provider.CAIssue(ctx, &mcp.CAIssueRequest{
 		CommonName:     "test.example.com",
 		DNSNames:       []string{"www.example.com", "api.example.com"},
-		IPAddresses:    []string{"192.168.1.1", "10.0.0.1"},
+		IPAddresses:    []string{"192.0.2.1", "198.18.0.1"},
 		EmailAddresses: []string{"admin@example.com", "support@example.com"},
 		URIs:           []string{"spiffe://cluster.local/ns/default/sa/myservice"},
 	})

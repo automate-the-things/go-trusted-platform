@@ -18,6 +18,8 @@ package quic
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -112,19 +114,19 @@ func TestInvoke_SetGatewayMode_SendsTheBitmaskAndReportsTheResult(t *testing.T) 
 func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 	created := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	wirePool := &quicwire.IPAMPoolInfo{
-		ID: "pool-1", Name: "lan", CIDR: "10.0.0.0/24", Gateway: "10.0.0.1", Zone: "lan",
+		ID: "pool-1", Name: "lan", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1", Zone: "lan",
 		Description: "office", TotalIPs: 254, AllocatedIPs: 4, AvailableIPs: 250,
 		LeaseDuration: int64(time.Hour), InactivityTimeout: int64(time.Minute),
-		CreatedAt: created.Unix(), Reserved: []string{"10.0.0.0/28"},
-		RangeStart: "10.0.0.100", RangeEnd: "10.0.0.200",
+		CreatedAt: created.Unix(), Reserved: []string{"192.0.2.0/28"},
+		RangeStart: "192.0.2.100", RangeEnd: "192.0.2.200",
 	}
 	assertPool := func(t *testing.T, p *platformv1.IPAMPool) {
 		t.Helper()
-		if p.GetId() != "pool-1" || p.GetCidr() != "10.0.0.0/24" || p.GetGateway() != "10.0.0.1" ||
+		if p.GetId() != "pool-1" || p.GetCidr() != "192.0.2.0/24" || p.GetGateway() != "192.0.2.1" ||
 			p.GetZone() != "lan" || p.GetDescription() != "office" ||
 			p.GetTotal() != 254 || p.GetAllocated() != 4 || p.GetAvailable() != 250 ||
 			p.GetDefaultLeaseDurationNanos() != int64(time.Hour) || p.GetInactivityTimeoutNanos() != int64(time.Minute) ||
-			p.GetRangeStart() != "10.0.0.100" || p.GetRangeEnd() != "10.0.0.200" || len(p.GetReserved()) != 1 {
+			p.GetRangeStart() != "192.0.2.100" || p.GetRangeEnd() != "192.0.2.200" || len(p.GetReserved()) != 1 {
 			t.Fatalf("pool = %+v, want the served pool", p)
 		}
 		if !p.GetCreatedAt().AsTime().Equal(created) || p.GetUpdatedAt() != nil {
@@ -165,18 +167,18 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 		reply := &platformv1.CreateIPAMPoolResponse{}
 		sender := gatewayCallRecorder(t, platformv1.GatewayService_CreateIPAMPool_FullMethodName,
 			&platformv1.CreateIPAMPoolRequest{
-				Id: "pool-1", Name: "lan", Cidr: "10.0.0.0/24", Gateway: "10.0.0.1", Zone: "lan",
+				Id: "pool-1", Name: "lan", Cidr: "192.0.2.0/24", Gateway: "192.0.2.1", Zone: "lan",
 				Description: "office", DefaultLeaseDurationNanos: int64(time.Hour),
-				InactivityTimeoutNanos: int64(time.Minute), Reserved: []string{"10.0.0.0/28"},
-				RangeStart: "10.0.0.100", RangeEnd: "10.0.0.200",
+				InactivityTimeoutNanos: int64(time.Minute), Reserved: []string{"192.0.2.0/28"},
+				RangeStart: "192.0.2.100", RangeEnd: "192.0.2.200",
 			}, reply,
 			&quicwire.GatewayCreateIPAMPoolResponse{Pool: wirePool})
 		var sent quicwire.GatewayCreateIPAMPoolRequest
 		decodeSent(t, sender, quicwire.OpGatewayCreateIPAMPool, &sent)
-		if sent.ID != "pool-1" || sent.Name != "lan" || sent.CIDR != "10.0.0.0/24" || sent.Gateway != "10.0.0.1" ||
+		if sent.ID != "pool-1" || sent.Name != "lan" || sent.CIDR != "192.0.2.0/24" || sent.Gateway != "192.0.2.1" ||
 			sent.Zone != "lan" || sent.Description != "office" || sent.LeaseDuration != int64(time.Hour) ||
 			sent.InactivityTimeout != int64(time.Minute) || len(sent.Reserved) != 1 ||
-			sent.RangeStart != "10.0.0.100" || sent.RangeEnd != "10.0.0.200" {
+			sent.RangeStart != "192.0.2.100" || sent.RangeEnd != "192.0.2.200" {
 			t.Fatalf("sent = %+v, want every create field", sent)
 		}
 		if !reply.GetStatus().GetSuccess() {
@@ -191,7 +193,7 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 			&platformv1.UpdateIPAMPoolRequest{
 				Id: "pool-1", Zone: "dmz", DefaultLeaseDurationNanos: keepDuration,
 				InactivityTimeoutNanos: int64(time.Minute), UpdateWindow: true,
-				RangeStart: "10.0.0.50", RangeEnd: "10.0.0.60",
+				RangeStart: "192.0.2.50", RangeEnd: "192.0.2.60",
 			}, reply,
 			&quicwire.GatewayUpdateIPAMPoolResponse{Pool: wirePool})
 		var sent quicwire.GatewayUpdateIPAMPoolRequest
@@ -199,7 +201,7 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 		// -1 (keep) becomes the QUIC wire's zero, which the server keeps.
 		if sent.PoolID != "pool-1" || sent.Zone != "dmz" || sent.LeaseDuration != 0 ||
 			sent.InactivityTimeout != int64(time.Minute) || !sent.UpdateWindow ||
-			sent.RangeStart != "10.0.0.50" || sent.RangeEnd != "10.0.0.60" {
+			sent.RangeStart != "192.0.2.50" || sent.RangeEnd != "192.0.2.60" {
 			t.Fatalf("sent = %+v, want the update with the lease kept", sent)
 		}
 		if !reply.GetStatus().GetSuccess() {
@@ -227,16 +229,19 @@ func TestInvoke_IPAMPoolVerbs_ReachTheServerShape(t *testing.T) {
 func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 	allocated := time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC)
 	wireAlloc := &quicwire.IPAllocationInfo{
-		PoolID: "pool-1", IPAddress: "10.0.0.100", Owner: "dev-1", Hostname: "host-1",
-		CreatedAt: allocated.Unix(),
+		PoolID: "pool-1", IPAddress: "192.0.2.100", Owner: "dev-1", Hostname: "host-1",
+		CreatedAt: allocated.Unix(), Status: "expired",
 	}
 	assertAlloc := func(t *testing.T, a *platformv1.IPAllocation) {
 		t.Helper()
-		if a.GetIp() != "10.0.0.100" || a.GetPoolId() != "pool-1" || a.GetDeviceId() != "dev-1" || a.GetHostname() != "host-1" {
+		if a.GetIp() != "192.0.2.100" || a.GetPoolId() != "pool-1" || a.GetDeviceId() != "dev-1" || a.GetHostname() != "host-1" {
 			t.Fatalf("allocation = %+v, want the served allocation", a)
 		}
 		if !a.GetAllocatedAt().AsTime().Equal(allocated) || a.GetExpiresAt() != nil {
 			t.Fatalf("allocated_at = %v expires_at = %v, want %v and unset", a.GetAllocatedAt(), a.GetExpiresAt(), allocated)
+		}
+		if a.GetStatus() != "expired" {
+			t.Fatalf("status = %q, want the served expired", a.GetStatus())
 		}
 	}
 
@@ -259,12 +264,12 @@ func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 	t.Run("Release", func(t *testing.T) {
 		reply := &platformv1.ReleaseIPResponse{}
 		sender := gatewayCallRecorder(t, platformv1.GatewayService_ReleaseIP_FullMethodName,
-			&platformv1.ReleaseIPRequest{Ip: "10.0.0.100"}, reply,
-			&quicwire.GatewayReleaseIPResponse{IPAddress: "10.0.0.100", Success: true})
+			&platformv1.ReleaseIPRequest{Ip: "192.0.2.100"}, reply,
+			&quicwire.GatewayReleaseIPResponse{IPAddress: "192.0.2.100", Success: true})
 		var sent quicwire.GatewayReleaseIPRequest
 		decodeSent(t, sender, quicwire.OpGatewayReleaseIP, &sent)
-		if sent.IPAddress != "10.0.0.100" {
-			t.Fatalf("sent ip_address = %q, want 10.0.0.100", sent.IPAddress)
+		if sent.IPAddress != "192.0.2.100" {
+			t.Fatalf("sent ip_address = %q, want 192.0.2.100", sent.IPAddress)
 		}
 		if !reply.GetStatus().GetSuccess() {
 			t.Fatal("release reply status is not success")
@@ -286,6 +291,107 @@ func TestInvoke_IPAllocationVerbs_ReachTheServerShape(t *testing.T) {
 		}
 		assertAlloc(t, reply.GetAllocations()[0])
 	})
+}
+
+// ipamPagingDaemon serves n pools and n allocations as the daemon's gateway
+// handler pages them: from the requested offset, at most pageCap entries a
+// reply, with the total it holds. It records the pages asked for.
+type ipamPagingDaemon struct {
+	recordingSender
+	n       int32
+	pageCap int32
+	offsets []int32
+	filters []string
+}
+
+func (d *ipamPagingDaemon) SendRequest(_ context.Context, _ byte, payload []byte) (*quicwire.Response, error) {
+	var reply interface{}
+	switch payload[0] {
+	case quicwire.OpGatewayListIPAMPools:
+		var req quicwire.GatewayListIPAMPoolsRequest
+		if err := quicwire.DecodePayload(payload[1:], &req); err != nil {
+			return nil, err
+		}
+		page := &quicwire.GatewayListIPAMPoolsResponse{Total: d.n}
+		for i := range d.page(req.Zone, req.Offset, req.Limit) {
+			page.Pools = append(page.Pools, &quicwire.IPAMPoolInfo{ID: strconv.Itoa(int(req.Offset) + i)})
+		}
+		reply = page
+	default:
+		var req quicwire.GatewayListAllocationsRequest
+		if err := quicwire.DecodePayload(payload[1:], &req); err != nil {
+			return nil, err
+		}
+		page := &quicwire.GatewayListAllocationsResponse{Total: d.n}
+		for i := range d.page(req.PoolID, req.Offset, req.Limit) {
+			page.Allocations = append(page.Allocations, &quicwire.IPAllocationInfo{IPAddress: strconv.Itoa(int(req.Offset) + i)})
+		}
+		reply = page
+	}
+	encoded, err := quicwire.EncodePayload(reply)
+	if err != nil {
+		return nil, err
+	}
+	return &quicwire.Response{Status: quicwire.StatusOK, Payload: encoded}, nil
+}
+
+// page records one request and returns the number of entries it is answered.
+func (d *ipamPagingDaemon) page(filter string, offset, limit int32) int {
+	d.offsets = append(d.offsets, offset)
+	d.filters = append(d.filters, filter)
+	return int(max(0, min(limit, d.pageCap, d.n-offset)))
+}
+
+// TestInvoke_IPAMListsPageThroughEveryEntry proves both lists return every
+// entry, in order, past one page, and that every page carries the filter.
+func TestInvoke_IPAMListsPageThroughEveryEntry(t *testing.T) {
+	const entries = 2500
+	for _, pageCap := range []int32{100, gatewayListPageSize} {
+		for _, method := range []string{
+			platformv1.GatewayService_ListIPAMPools_FullMethodName,
+			platformv1.GatewayService_ListAllocations_FullMethodName,
+		} {
+			t.Run(method+"/cap"+strconv.Itoa(int(pageCap)), func(t *testing.T) {
+				daemon := &ipamPagingDaemon{n: entries, pageCap: pageCap}
+				conn := &quicClientConn{adapter: &Adapter{client: &quicwire.Client{}}, sender: daemon}
+				conn.adapter.connected.Store(true)
+				var ids []string
+				if method == platformv1.GatewayService_ListIPAMPools_FullMethodName {
+					reply := &platformv1.ListIPAMPoolsResponse{}
+					if err := conn.Invoke(context.Background(), method, &platformv1.ListIPAMPoolsRequest{Zone: "lan"}, reply); err != nil {
+						t.Fatalf("Invoke = %v", err)
+					}
+					for _, pool := range reply.GetPools() {
+						ids = append(ids, pool.GetId())
+					}
+				} else {
+					reply := &platformv1.ListAllocationsResponse{}
+					if err := conn.Invoke(context.Background(), method, &platformv1.ListAllocationsRequest{PoolId: "lan"}, reply); err != nil {
+						t.Fatalf("Invoke = %v", err)
+					}
+					for _, alloc := range reply.GetAllocations() {
+						ids = append(ids, alloc.GetIp())
+					}
+				}
+				if len(ids) != entries {
+					t.Fatalf("entries = %d, want all %d", len(ids), entries)
+				}
+				for i, id := range ids {
+					if id != strconv.Itoa(i) {
+						t.Fatalf("entry %d = %q, want the daemon's order", i, id)
+					}
+				}
+				if !slices.Equal(daemon.offsets, wantOffsets(entries, pageCap)) {
+					t.Fatalf("offsets = %v, want %v", daemon.offsets, wantOffsets(entries, pageCap))
+				}
+				for i, filter := range daemon.filters {
+					if filter != "lan" {
+						t.Fatalf("page %d filter = %q, want lan", i, filter)
+					}
+				}
+			})
+		}
+	}
 }
 
 // TestInvoke_UpdateIPAMPool_RefusesAZeroDuration: gRPC clears a duration
@@ -357,15 +463,13 @@ func TestErrDurationClearNotSupported_Error(t *testing.T) {
 // gatewayConvertedMethods is every gateway method this file converts, with a
 // value of its request type.
 var gatewayConvertedMethods = map[string]proto.Message{
-	platformv1.GatewayService_SetGatewayMode_FullMethodName:  &platformv1.SetGatewayModeRequest{},
-	platformv1.GatewayService_ListIPAMPools_FullMethodName:   &platformv1.ListIPAMPoolsRequest{},
-	platformv1.GatewayService_GetIPAMPool_FullMethodName:     &platformv1.GetIPAMPoolRequest{},
-	platformv1.GatewayService_CreateIPAMPool_FullMethodName:  &platformv1.CreateIPAMPoolRequest{},
-	platformv1.GatewayService_UpdateIPAMPool_FullMethodName:  &platformv1.UpdateIPAMPoolRequest{DefaultLeaseDurationNanos: keepDuration, InactivityTimeoutNanos: keepDuration},
-	platformv1.GatewayService_DeleteIPAMPool_FullMethodName:  &platformv1.DeleteIPAMPoolRequest{},
-	platformv1.GatewayService_AllocateIP_FullMethodName:      &platformv1.AllocateIPRequest{},
-	platformv1.GatewayService_ReleaseIP_FullMethodName:       &platformv1.ReleaseIPRequest{},
-	platformv1.GatewayService_ListAllocations_FullMethodName: &platformv1.ListAllocationsRequest{},
+	platformv1.GatewayService_SetGatewayMode_FullMethodName: &platformv1.SetGatewayModeRequest{},
+	platformv1.GatewayService_GetIPAMPool_FullMethodName:    &platformv1.GetIPAMPoolRequest{},
+	platformv1.GatewayService_CreateIPAMPool_FullMethodName: &platformv1.CreateIPAMPoolRequest{},
+	platformv1.GatewayService_UpdateIPAMPool_FullMethodName: &platformv1.UpdateIPAMPoolRequest{DefaultLeaseDurationNanos: keepDuration, InactivityTimeoutNanos: keepDuration},
+	platformv1.GatewayService_DeleteIPAMPool_FullMethodName: &platformv1.DeleteIPAMPoolRequest{},
+	platformv1.GatewayService_AllocateIP_FullMethodName:     &platformv1.AllocateIPRequest{},
+	platformv1.GatewayService_ReleaseIP_FullMethodName:      &platformv1.ReleaseIPRequest{},
 }
 
 func TestGatewayRequestEncoders_AcceptTheirOwnTypeAndRefuseOthers(t *testing.T) {
@@ -388,14 +492,12 @@ func TestGatewayReplyDecoders_Refusals(t *testing.T) {
 	replies := map[string]proto.Message{
 		platformv1.GatewayService_GetGatewayStatus_FullMethodName: &platformv1.GetGatewayStatusResponse{},
 		platformv1.GatewayService_SetGatewayMode_FullMethodName:   &platformv1.SetGatewayModeResponse{},
-		platformv1.GatewayService_ListIPAMPools_FullMethodName:    &platformv1.ListIPAMPoolsResponse{},
 		platformv1.GatewayService_GetIPAMPool_FullMethodName:      &platformv1.GetIPAMPoolResponse{},
 		platformv1.GatewayService_CreateIPAMPool_FullMethodName:   &platformv1.CreateIPAMPoolResponse{},
 		platformv1.GatewayService_UpdateIPAMPool_FullMethodName:   &platformv1.UpdateIPAMPoolResponse{},
 		platformv1.GatewayService_DeleteIPAMPool_FullMethodName:   &platformv1.DeleteIPAMPoolResponse{},
 		platformv1.GatewayService_AllocateIP_FullMethodName:       &platformv1.AllocateIPResponse{},
 		platformv1.GatewayService_ReleaseIP_FullMethodName:        &platformv1.ReleaseIPResponse{},
-		platformv1.GatewayService_ListAllocations_FullMethodName:  &platformv1.ListAllocationsResponse{},
 	}
 	for method, reply := range replies {
 		decode, ok := categoryResponseDecoders[method]

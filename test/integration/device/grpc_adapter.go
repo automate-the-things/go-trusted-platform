@@ -275,9 +275,10 @@ func (a *GRPCAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions
 func (a *GRPCAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
 	req := &pb.CreateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 			MatchRules: &pb.ProfileMatchRules{
 				MacPrefix:    opts.MACPrefix,
 				SerialPrefix: opts.SerialPrefix,
@@ -329,10 +330,11 @@ func (a *GRPCAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptio
 
 	req := &pb.UpdateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Id:    profileID,
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Id:          profileID,
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 		},
 	}
 
@@ -753,11 +755,12 @@ func protoToProfile(p *pb.DeviceProfile) *entities.DeviceProfile {
 		return nil
 	}
 	profile := &entities.DeviceProfile{
-		ID:       p.GetId(),
-		Name:     p.GetName(),
-		Model:    p.GetModel(),
-		Role:     grpcapi.ProtoRoleToEntity(p.GetRole()),
-		EventLog: p.GetEventLog(),
+		ID:          p.GetId(),
+		Name:        p.GetName(),
+		Model:       p.GetModel(),
+		Role:        grpcapi.ProtoRoleToEntity(p.GetRole()),
+		EventLog:    p.GetEventLog(),
+		DeviceClass: entities.DeviceClass(p.GetDeviceClass()),
 
 		// The device binding AssignProfileToDevice records.
 		EKSerial:   p.GetEkSerial(),

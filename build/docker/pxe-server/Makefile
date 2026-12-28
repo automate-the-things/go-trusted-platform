@@ -20,8 +20,13 @@ ARCH           ?= amd64
 DIST           ?= stable
 
 # APT_PROXY: the apt cache the image's apt-get goes through, passed only when
-# set (the top-level Makefile's APT_PROXY, #2859).
-APT_PROXY_BUILD_ARG = $(if $(APT_PROXY),--build-arg "APT_PROXY=$(APT_PROXY)")
+# set (the top-level Makefile's APT_PROXY, #2859), and only as the BuildKit
+# secret aptproxy read from the exported variable: a build argument would be
+# recorded in image history and build metadata (#2953). This Makefile also
+# runs alone, so it defines its own comma and exports APT_PROXY itself.
+comma := ,
+export APT_PROXY
+APT_PROXY_SECRET = $(if $(APT_PROXY),--secret id=aptproxy$(comma)env=APT_PROXY)
 
 default: load pxe-server
 
@@ -70,20 +75,20 @@ require-network:
 
 .PHONY: build
 build:
-	docker buildx build --load \
+	DOCKER_BUILDKIT=1 docker buildx build --load \
 		--platform=linux/amd64 \
-		$(APT_PROXY_BUILD_ARG) \
+		$(APT_PROXY_SECRET) \
 		-t $(IMAGE_NAME) .
-	docker buildx build --load \
+	DOCKER_BUILDKIT=1 docker buildx build --load \
 		--platform=linux/arm64 \
-		$(APT_PROXY_BUILD_ARG) \
+		$(APT_PROXY_SECRET) \
 		-t $(IMAGE_NAME) .
 
 .PHONY: push
 push:
-	docker buildx build --push \
+	DOCKER_BUILDKIT=1 docker buildx build --push \
 		--platform=linux/amd64,linux/arm64 \
-		$(APT_PROXY_BUILD_ARG) \
+		$(APT_PROXY_SECRET) \
 		-t jeremyhahn/$(IMAGE_NAME) .
 
 .PHONY: pxe-server

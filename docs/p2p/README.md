@@ -64,7 +64,7 @@ done. Lower projects hold the design of their own parts and link here.
 5. **Standards first.** No hand-rolled cryptography; a draft is adopted at one
    pinned revision.
 6. **Path to code.** A design page in each owning project, then SPEC rows with
-   the seam on both sides, then lanes in stack order.
+   the seam on both sides, then work in stack order.
 7. **No coin and no payments.** Nothing in the network carries a token, a
    currency, escrow or a reward.
 8. **Public hygiene.** The company's ASN and allocated networks, host names and

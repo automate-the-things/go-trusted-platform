@@ -196,11 +196,11 @@ func TestShippedHATemplates_ComputePair(t *testing.T) {
 func TestShippedHATemplates_ComputePairCheck(t *testing.T) {
 	hostAddrs := func(n int) map[string]any {
 		return map[string]any{
-			"platform-vrf": map[string]any{"address": fmt.Sprintf("10.4.144.%d/32", n)},
+			"platform-vrf": map[string]any{"address": fmt.Sprintf("198.18.144.%d/32", n)},
 			"bonds": []any{map[string]any{"vlans": []any{
-				map[string]any{"ipv4-address": fmt.Sprintf("10.4.1.%d/24", n)},
-				map[string]any{"ipv4-address": fmt.Sprintf("10.4.3.%d/24", n)},
-				map[string]any{"ipv4-address": fmt.Sprintf("10.4.7.%d/24", n)},
+				map[string]any{"ipv4-address": fmt.Sprintf("198.18.1.%d/24", n)},
+				map[string]any{"ipv4-address": fmt.Sprintf("198.18.3.%d/24", n)},
+				map[string]any{"ipv4-address": fmt.Sprintf("198.18.7.%d/24", n)},
 			}}},
 		}
 	}
@@ -221,10 +221,10 @@ func TestShippedHATemplates_ComputePairCheck(t *testing.T) {
 		a, b   map[string]any
 		reject string
 	}{
-		{"identity only", node(1, "10.4.1.1", "10.4.1.2", hostAddrs(20)), node(2, "10.4.1.1", "10.4.1.2", hostAddrs(21)), ""},
-		{"dns resolver differs", node(1, "10.4.1.1", "10.4.1.2", hostAddrs(20)), node(2, "10.4.1.9", "10.4.1.2", hostAddrs(21)), ".dns.resolver.servers[0].address"},
-		{"ntp upstream differs", node(1, "10.4.1.1", "10.4.1.2", hostAddrs(20)), node(2, "10.4.1.1", "10.4.1.9", hostAddrs(21)), ".ntp.upstreams[0].address"},
-		{"shared host address", node(1, "10.4.1.1", "10.4.1.2", hostAddrs(20)), node(2, "10.4.1.1", "10.4.1.2", hostAddrs(20)), ".network.platform-vrf.address"},
+		{"identity only", node(1, "198.18.1.1", "198.18.1.2", hostAddrs(20)), node(2, "198.18.1.1", "198.18.1.2", hostAddrs(21)), ""},
+		{"dns resolver differs", node(1, "198.18.1.1", "198.18.1.2", hostAddrs(20)), node(2, "198.18.1.9", "198.18.1.2", hostAddrs(21)), ".dns.resolver.servers[0].address"},
+		{"ntp upstream differs", node(1, "198.18.1.1", "198.18.1.2", hostAddrs(20)), node(2, "198.18.1.1", "198.18.1.9", hostAddrs(21)), ".ntp.upstreams[0].address"},
+		{"shared host address", node(1, "198.18.1.1", "198.18.1.2", hostAddrs(20)), node(2, "198.18.1.1", "198.18.1.2", hostAddrs(20)), ".network.platform-vrf.address"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

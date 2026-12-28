@@ -32,7 +32,7 @@ describe('DeviceService.attestDevice', () => {
     service = new DeviceService(mockClient);
   });
 
-  it('posts the evidence to /v1/devices/{id}/attest', async () => {
+  it('posts the evidence to /v1/platform/devices/{id}/attest', async () => {
     const verdict: DeviceAttestResponse = {
       device_id: '9007199254740993',
       verified: false,
@@ -52,7 +52,7 @@ describe('DeviceService.attestDevice', () => {
     const result = await service.attestDevice('9007199254740993', { evidence: 'ZXZpZGVuY2U=' });
 
     expect(mockClient.post).toHaveBeenCalledWith(
-      '/v1/devices/9007199254740993/attest',
+      '/v1/platform/devices/9007199254740993/attest',
       { evidence: 'ZXZpZGVuY2U=' },
       { retry: { enabled: false } }
     );

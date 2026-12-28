@@ -67,7 +67,7 @@ func hubRuleComparesAddr(r *nftables.Rule, offset uint32, addr netip.Addr) bool 
 
 func TestVPNHubForward_NoReplyAcceptOutsideALease(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
-	lease := &vpn.Lease{Address: netip.MustParsePrefix("10.99.0.7/32"), Zones: []string{string(zone.ZoneManagement)}}
+	lease := &vpn.Lease{Address: netip.MustParsePrefix("192.0.2.7/32"), Zones: []string{string(zone.ZoneManagement)}}
 	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{lease})
 	require.NoError(t, err)
 	texts := hubForwardTexts(rules)
@@ -79,9 +79,9 @@ func TestVPNHubForward_NoReplyAcceptOutsideALease(t *testing.T) {
 			continue
 		}
 		require.True(t, r.Source.IsValid(), "every accept names a lease's address: %s", r.text())
-		assert.Equal(t, netip.MustParsePrefix("10.99.0.7/32"), r.Source, r.text())
+		assert.Equal(t, netip.MustParsePrefix("192.0.2.7/32"), r.Source, r.text())
 	}
-	assert.Contains(t, texts, `iifname "vpn-hub0" ct direction reply ct state established,related ip saddr 10.99.0.7/32 ip daddr 198.18.10.0/24 accept comment "vpn lease replies from management"`)
+	assert.Contains(t, texts, `iifname "vpn-hub0" ct direction reply ct state established,related ip saddr 192.0.2.7/32 ip daddr 198.18.10.0/24 accept comment "vpn lease replies from management"`)
 }
 
 func TestVPNHubForward_ServiceScopedRepliesCarryNoPort(t *testing.T) {
@@ -91,7 +91,7 @@ func TestVPNHubForward_ServiceScopedRepliesCarryNoPort(t *testing.T) {
 		}},
 		{Name: zone.ZoneControlPlane},
 	}))
-	lease := &vpn.Lease{Address: netip.MustParsePrefix("10.99.0.8/32"), Zones: []string{string(zone.ZoneControlPlane)}}
+	lease := &vpn.Lease{Address: netip.MustParsePrefix("192.0.2.8/32"), Zones: []string{string(zone.ZoneControlPlane)}}
 	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{lease})
 	require.NoError(t, err)
 
@@ -113,7 +113,7 @@ func TestVPNHubForward_ServiceScopedRepliesCarryNoPort(t *testing.T) {
 
 func TestVPNHubNFT_ReplyRuleMatchesReplyDirectionAndTheLease(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
-	lease := &vpn.Lease{Address: netip.MustParsePrefix("10.99.0.7/32"), Zones: []string{string(zone.ZoneManagement)}}
+	lease := &vpn.Lease{Address: netip.MustParsePrefix("192.0.2.7/32"), Zones: []string{string(zone.ZoneManagement)}}
 	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{lease})
 	require.NoError(t, err)
 	conn := &recordingHubConn{}
@@ -140,7 +140,7 @@ func TestVPNHubNFT_ReplyRuleMatchesReplyDirectionAndTheLease(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, expr.CmpOpNeq, stateCmp.Op)
 	assertMetaCmp(t, x[7:], expr.MetaKeyNFPROTO, []byte{unix.NFPROTO_IPV4})
-	assertAddrMatch(t, x[9:], 12, 4, ones(4), "10.99.0.7")
+	assertAddrMatch(t, x[9:], 12, 4, ones(4), "192.0.2.7")
 	assertAddrMatch(t, x[12:], 16, 4, []byte{0xff, 0xff, 0xff, 0}, "198.18.10.0")
 	assertVerdict(t, x[15], expr.VerdictAccept)
 }
@@ -162,7 +162,7 @@ func TestVPNHubForwardFilter_AReusedAddressGetsOnlyTheNewLeasesZones(t *testing.
 
 	require.NoError(t, f.admit(ctx, &vpn.Lease{
 		ID:      "a",
-		Address: netip.MustParsePrefix("10.99.0.7/32"),
+		Address: netip.MustParsePrefix("192.0.2.7/32"),
 		Zones:   []string{string(zone.ZoneManagement), string(zone.ZoneStorage)},
 	}))
 	sawStorageReply := false
@@ -176,7 +176,7 @@ func TestVPNHubForwardFilter_AReusedAddressGetsOnlyTheNewLeasesZones(t *testing.
 	require.NoError(t, f.forget(ctx, "a"))
 	require.NoError(t, f.admit(ctx, &vpn.Lease{
 		ID:      "b",
-		Address: netip.MustParsePrefix("10.99.0.7/32"),
+		Address: netip.MustParsePrefix("192.0.2.7/32"),
 		Zones:   []string{string(zone.ZoneManagement)},
 	}))
 	last := conn.lastBatch()
@@ -187,7 +187,7 @@ func TestVPNHubForwardFilter_AReusedAddressGetsOnlyTheNewLeasesZones(t *testing.
 	ct := hubCtRules(last)
 	require.NotEmpty(t, ct)
 	for _, r := range ct {
-		assert.True(t, hubRuleComparesAddr(r, 12, netip.MustParseAddr("10.99.0.7")), "a conntrack accept is bound to the lease's address")
+		assert.True(t, hubRuleComparesAddr(r, 12, netip.MustParseAddr("192.0.2.7")), "a conntrack accept is bound to the lease's address")
 		assert.True(t, hubRuleComparesAddr(r, 16, netip.MustParseAddr("198.18.10.0")), "a conntrack accept is bound to the lease's opened zone")
 	}
 }

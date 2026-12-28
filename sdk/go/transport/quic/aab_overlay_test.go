@@ -95,7 +95,7 @@ func TestInvoke_GetOverlayStatus_SendsNoBodyAndDecodesTheStatus(t *testing.T) {
 	sender := overlayCallRecorder(t, platformv1.OverlayService_GetOverlayStatus_FullMethodName,
 		&platformv1.GetOverlayStatusRequest{}, reply,
 		&quicwire.OverlayStatusResponse{Status: &quicwire.OverlayStatusInfo{
-			NodeID: "node-1", LocalVTEP: "10.0.0.1", VXLANPort: 4789, MTU: 1500,
+			NodeID: "node-1", LocalVTEP: "192.0.2.1", VXLANPort: 4789, MTU: 1500,
 			VTEPCount: 3, VNICount: 2, TunnelCount: 4, MACCount: 9, HealthStatus: "healthy",
 		}})
 
@@ -103,7 +103,7 @@ func TestInvoke_GetOverlayStatus_SendsNoBodyAndDecodesTheStatus(t *testing.T) {
 		t.Fatalf("payload = %x, want only the status sub-opcode", sender.rawPayload)
 	}
 	s := reply.GetStatus()
-	if s.GetNodeId() != "node-1" || s.GetVtepIp() != "10.0.0.1" || s.GetVxlanPort() != 4789 ||
+	if s.GetNodeId() != "node-1" || s.GetVtepIp() != "192.0.2.1" || s.GetVxlanPort() != 4789 ||
 		s.GetUnderlayMtu() != 1500 || s.GetVtepCount() != 3 || s.GetVniCount() != 2 ||
 		s.GetTunnelCount() != 4 || s.GetRemoteMacCount() != 9 || !s.GetHealthy() {
 		t.Fatalf("status = %+v, want the served values", s)
@@ -116,7 +116,7 @@ func TestInvoke_GetVTEP_SendsTheNodeIDAndDecodesTheVTEP(t *testing.T) {
 	sender := overlayCallRecorder(t, platformv1.OverlayService_GetVTEP_FullMethodName,
 		&platformv1.GetVTEPRequest{NodeId: "node-2"}, reply,
 		&quicwire.OverlayGetVTEPResponse{VTEP: &quicwire.VTEPInfo{
-			ID: "node-2", IPAddress: "10.0.0.2", Status: "healthy",
+			ID: "node-2", IPAddress: "192.0.2.2", Status: "healthy",
 			VNIs: []uint32{100, 200}, LastSeen: lastSeen.UnixNano(),
 		}})
 
@@ -126,7 +126,7 @@ func TestInvoke_GetVTEP_SendsTheNodeIDAndDecodesTheVTEP(t *testing.T) {
 		t.Fatalf("request ID = %q, want node-2", req.ID)
 	}
 	v := reply.GetVtep()
-	if v.GetNodeId() != "node-2" || v.GetIp() != "10.0.0.2" || !v.GetHealthy() ||
+	if v.GetNodeId() != "node-2" || v.GetIp() != "192.0.2.2" || !v.GetHealthy() ||
 		!slices.Equal(v.GetVnis(), []uint32{100, 200}) || !v.GetLastSeen().AsTime().Equal(lastSeen) {
 		t.Fatalf("vtep = %+v, want the served values", v)
 	}
@@ -185,19 +185,19 @@ func TestInvoke_DeleteVNI_SendsTheVNIAndReportsSuccess(t *testing.T) {
 func TestInvoke_GetTunnelStats_SendsTheSelectorAndDecodesTheTunnel(t *testing.T) {
 	reply := &platformv1.GetTunnelStatsResponse{}
 	sender := overlayCallRecorder(t, platformv1.OverlayService_GetTunnelStats_FullMethodName,
-		&platformv1.GetTunnelStatsRequest{RemoteVtep: "10.0.0.3", Vni: 100}, reply,
+		&platformv1.GetTunnelStatsRequest{RemoteVtep: "192.0.2.3", Vni: 100}, reply,
 		&quicwire.OverlayTunnelStatsResponse{Tunnel: &quicwire.TunnelInfo{
-			LocalVTEP: "10.0.0.1", RemoteVTEP: "10.0.0.3", VNI: 100, Status: "up",
+			LocalVTEP: "192.0.2.1", RemoteVTEP: "192.0.2.3", VNI: 100, Status: "up",
 			TxBytes: 1024, RxBytes: -1,
 		}})
 
 	var req quicwire.OverlayTunnelStatsRequest
 	decodeOverlayRequest(t, sender, quicwire.OpOverlayTunnelStats, &req)
-	if req.RemoteVTEP != "10.0.0.3" || req.VNI != 100 {
+	if req.RemoteVTEP != "192.0.2.3" || req.VNI != 100 {
 		t.Fatalf("request = %+v, want the remote VTEP and VNI", req)
 	}
 	tun := reply.GetTunnel()
-	if tun.GetLocalVtep() != "10.0.0.1" || tun.GetRemoteVtep() != "10.0.0.3" || tun.GetVni() != 100 ||
+	if tun.GetLocalVtep() != "192.0.2.1" || tun.GetRemoteVtep() != "192.0.2.3" || tun.GetVni() != 100 ||
 		tun.GetState() != "up" || tun.GetBytesTx() != 1024 || tun.GetBytesRx() != 0 {
 		t.Fatalf("tunnel = %+v, want the served values with a negative counter as zero", tun)
 	}
