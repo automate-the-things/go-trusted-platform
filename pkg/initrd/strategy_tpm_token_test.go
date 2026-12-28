@@ -37,9 +37,22 @@ func (f *fakeTokenUnsealer) Unseal(_ context.Context, token *luks.Token) ([]byte
 	return append([]byte(nil), f.passphrase...), nil
 }
 
-// tpmTokenPlatform gives a test platform a token area holding tokens.
-func tpmTokenPlatform(tokens map[int]*luks.Token) (*Platform, *MockLUKSHandler) {
+// espPlatform is a test platform whose ESP is mounted and holds no seal.
+func espPlatform(t *testing.T) *Platform {
+	t.Helper()
 	platform := createTestPlatform()
+	platform.Config.BootDevice = t.TempDir()
+	if err := os.Mkdir(filepath.Join(platform.Config.BootDevice, "EFI"), 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	return platform
+}
+
+// tpmTokenPlatform gives a test platform a mounted ESP and a token area
+// holding tokens.
+func tpmTokenPlatform(t *testing.T, tokens map[int]*luks.Token) (*Platform, *MockLUKSHandler) {
+	t.Helper()
+	platform := espPlatform(t)
 	m := platform.LUKS.(*MockLUKSHandler)
 	tl := newFIDO2TokenLUKS(m)
 	for id, tok := range tokens {
@@ -54,7 +67,7 @@ func tpmTokenVolume() *luks.VolumeConfig {
 }
 
 func TestTPMTokenStrategy_UnsealsTheTokenSlot(t *testing.T) {
-	platform, m := tpmTokenPlatform(map[int]*luks.Token{
+	platform, m := tpmTokenPlatform(t, map[int]*luks.Token{
 		0: {Type: "fido2-manual", Keyslots: []string{"1"}, FIDO2Credential: "x"},
 		2: {Type: "systemd-tpm2", Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk", TPM2PCRs: []int{7}, TPM2PCRBank: "sha256"},
 	})
@@ -103,7 +116,7 @@ func TestTPMTokenStrategy_TriesEveryTokenOfAKeyslot(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			platform, m := tpmTokenPlatform(map[int]*luks.Token{
+			platform, m := tpmTokenPlatform(t, map[int]*luks.Token{
 				1: {Type: tpmTokenType, Keyslots: []string{"4", "4"}, TPM2Blob: "c3RhbGU="},
 				2: {Type: tpmTokenType, Keyslots: []string{"4"}, TPM2Blob: "Y3VycmVudA=="},
 			})
@@ -159,25 +172,25 @@ func TestTPMTokenStrategy_RefusesWithoutAUsableToken(t *testing.T) {
 		want  error
 	}{
 		{"no unsealer", func() *TPMTokenStrategy {
-			p, _ := tpmTokenPlatform(usable)
+			p, _ := tpmTokenPlatform(t, usable)
 			s := NewTPMTokenStrategy(p, logging.DefaultLogger())
 			s.unsealer = nil
 			return s
 		}, ErrTPMTokenUnsealerUnavailable},
 		{"handler without tokens", func() *TPMTokenStrategy {
-			return NewTPMTokenStrategy(createTestPlatform(), logging.DefaultLogger())
+			return NewTPMTokenStrategy(espPlatform(t), logging.DefaultLogger())
 		}, nil},
 		{"unreadable header", func() *TPMTokenStrategy {
-			p, _ := tpmTokenPlatform(usable)
+			p, _ := tpmTokenPlatform(t, usable)
 			p.LUKS = failingTokenListLUKS{p.LUKS.(*fido2TokenLUKS)}
 			return NewTPMTokenStrategy(p, logging.DefaultLogger())
 		}, nil},
 		{"token without a blob", func() *TPMTokenStrategy {
-			p, _ := tpmTokenPlatform(map[int]*luks.Token{0: {Type: tpmTokenType, Keyslots: []string{"4"}}})
+			p, _ := tpmTokenPlatform(t, map[int]*luks.Token{0: {Type: tpmTokenType, Keyslots: []string{"4"}}})
 			return NewTPMTokenStrategy(p, logging.DefaultLogger())
 		}, nil},
 		{"token naming no valid keyslot", func() *TPMTokenStrategy {
-			p, _ := tpmTokenPlatform(map[int]*luks.Token{
+			p, _ := tpmTokenPlatform(t, map[int]*luks.Token{
 				0: {Type: tpmTokenType, Keyslots: []string{"x", "-1"}, TPM2Blob: "c2VhbGVk"},
 			})
 			return NewTPMTokenStrategy(p, logging.DefaultLogger())
@@ -211,7 +224,7 @@ func TestTPMTokenStrategy_RefusesWithoutAUsableToken(t *testing.T) {
 }
 
 func TestTPMTokenStrategy_InstallIsRefused(t *testing.T) {
-	platform, _ := tpmTokenPlatform(nil)
+	platform, _ := tpmTokenPlatform(t, nil)
 	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
 	if err := s.Install(context.Background(), tpmTokenVolume(), []byte("key")); err == nil {
 		t.Fatal("Install = nil, want a refusal: enrolment writes the token")
@@ -268,7 +281,7 @@ func TestNewTPMTokenStrategy_NoPlatformTransportIsNoTransport(t *testing.T) {
 }
 
 func TestTPMTokenStrategy_CannotUnlockWithoutAToken(t *testing.T) {
-	platform, _ := tpmTokenPlatform(map[int]*luks.Token{
+	platform, _ := tpmTokenPlatform(t, map[int]*luks.Token{
 		0: {Type: "fido2-manual", Keyslots: []string{"1"}, FIDO2Credential: "x"},
 	})
 	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
@@ -278,7 +291,7 @@ func TestTPMTokenStrategy_CannotUnlockWithoutAToken(t *testing.T) {
 	}
 
 	// A handler that cannot list tokens cannot unlock either.
-	plain := createTestPlatform()
+	plain := espPlatform(t)
 	s = NewTPMTokenStrategy(plain, logging.DefaultLogger())
 	s.unsealer = &fakeTokenUnsealer{passphrase: []byte("p")}
 	if s.CanUnlock(context.Background(), tpmTokenVolume()) {
@@ -287,7 +300,7 @@ func TestTPMTokenStrategy_CannotUnlockWithoutAToken(t *testing.T) {
 }
 
 func TestTPMTokenStrategy_UnsealFailureFallsThrough(t *testing.T) {
-	platform, _ := tpmTokenPlatform(map[int]*luks.Token{
+	platform, _ := tpmTokenPlatform(t, map[int]*luks.Token{
 		1: {Type: "systemd-tpm2", Keyslots: []string{"3"}, TPM2Blob: "YQ=="},
 	})
 	errUnseal := errors.New("pcr policy mismatch")
@@ -334,7 +347,7 @@ func (f *tpmPCRStandIn) Priority() int { return 1 }
 // firstboot seal must not let the token win that boot, or installer.luks
 // (the plain key behind a documented password) is never wiped.
 func TestTPMTokenStrategy_StandsAsideWhileFirstbootSealPending(t *testing.T) {
-	platform, _ := tpmTokenPlatform(map[int]*luks.Token{
+	platform, _ := tpmTokenPlatform(t, map[int]*luks.Token{
 		2: {Type: "systemd-tpm2", Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk"},
 	})
 	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
@@ -373,7 +386,7 @@ func TestTPMTokenStrategy_StandsAsideWhileFirstbootSealPending(t *testing.T) {
 // The upgrade seals on the ESP are deleted only by a TPM-PCR unlock, so the
 // token stands aside while they exist and TPM-PCR's cleanup runs (#1692).
 func TestTPMTokenStrategy_StandsAsideWhileUpgradeSealsPresent(t *testing.T) {
-	platform, _ := tpmTokenPlatform(map[int]*luks.Token{
+	platform, _ := tpmTokenPlatform(t, map[int]*luks.Token{
 		2: {Type: "systemd-tpm2", Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk"},
 	})
 	s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
@@ -410,29 +423,78 @@ func TestTPMTokenStrategy_StandsAsideWhileUpgradeSealsPresent(t *testing.T) {
 	}
 }
 
-func TestUpgradeSealsUnder(t *testing.T) {
-	writeSeal := func(t *testing.T, root, name string) {
-		t.Helper()
-		p := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatalf("MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(p, []byte("seal"), 0o600); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
+// With the production checks the token strategy unlocks only when a mounted
+// ESP shows that no seal is pending. An unmounted ESP reads as one without
+// seals, so it leaves the unlock to TPM-PCR.
+func TestTPMTokenStrategy_StandsAsideUnlessTheESPShowsNoSeal(t *testing.T) {
+	tests := []struct {
+		name string
+		esp  func(t *testing.T, root string)
+		want bool
+	}{
+		{"mounted without seals", func(*testing.T, string) {}, true},
+		{"not mounted", func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "EFI")); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+		}, false},
+		{"installer container", func(t *testing.T, root string) {
+			writeESPFile(t, root, "tpm2/installer.luks")
+		}, false},
+		{"upgrade seal", func(t *testing.T, root string) {
+			writeESPFile(t, root, pcrUpgradePublicFile)
+		}, false},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			platform, m := tpmTokenPlatform(t, map[int]*luks.Token{
+				2: {Type: tpmTokenType, Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk"},
+			})
+			m.On("Open", mock.Anything, "/dev/sda2", "cryptroot", mock.Anything, mock.Anything).Return(nil).Maybe()
+			tt.esp(t, platform.Config.BootDevice)
+			s := NewTPMTokenStrategy(platform, logging.DefaultLogger())
+			fake := &fakeTokenUnsealer{passphrase: []byte("sealed-pass")}
+			s.unsealer = fake
 
+			pcr := &tpmPCRStandIn{}
+			chain := NewStrategyChain(logging.DefaultLogger())
+			chain.SetMarkerPath(filepath.Join(t.TempDir(), "unlock-strategy"))
+			chain.Add(s)
+			chain.Add(pcr)
+			if err := chain.Execute(context.Background(), tpmTokenVolume()); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got := fake.calls == 1; got != tt.want || pcr.unlocked == tt.want {
+				t.Fatalf("token unseals = %d, TPM-PCR unlocked = %v; want the token to unlock: %v", fake.calls, pcr.unlocked, tt.want)
+			}
+		})
+	}
+}
+
+// writeESPFile creates the file name under the ESP mounted at root.
+func writeESPFile(t *testing.T, root, name string) {
+	t.Helper()
+	p := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(p, []byte("seal"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+}
+
+func TestUpgradeSealsUnder(t *testing.T) {
 	root := t.TempDir()
 	if upgradeSealsUnder(root) {
 		t.Fatal("upgradeSealsUnder = true on an empty ESP")
 	}
-	writeSeal(t, root, pcrUpgradePublicFile)
+	writeESPFile(t, root, pcrUpgradePublicFile)
 	if !upgradeSealsUnder(root) {
 		t.Fatal("upgradeSealsUnder = false with the upgrade .pub present")
 	}
 
 	privRoot := t.TempDir()
-	writeSeal(t, privRoot, pcrUpgradePrivateFile)
+	writeESPFile(t, privRoot, pcrUpgradePrivateFile)
 	if !upgradeSealsUnder(privRoot) {
 		t.Fatal("upgradeSealsUnder = false with the upgrade .priv present")
 	}
@@ -471,7 +533,7 @@ func (u *pcrGatedUnsealer) Unseal(context.Context, *luks.Token) ([]byte, error) 
 // when the token strategy runs ahead of TPM-PCR; it must extend it before
 // unsealing a token bound to it.
 func TestTPMTokenStrategy_ColdBootExtendsPlatformPCRBeforeUnseal(t *testing.T) {
-	platform, m := tpmTokenPlatform(map[int]*luks.Token{
+	platform, m := tpmTokenPlatform(t, map[int]*luks.Token{
 		2: {Type: "systemd-tpm2", Keyslots: []string{"4"}, TPM2Blob: "c2VhbGVk", TPM2PCRs: []int{7, 23}},
 	})
 	tpm := &cov964bTPM{}

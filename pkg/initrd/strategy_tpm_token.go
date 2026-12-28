@@ -75,29 +75,43 @@ func NewTPMTokenStrategy(platform *Platform, logger *logging.Logger) *TPMTokenSt
 		// 0: ahead of TPM-PCR (1). The token is what SDK enrolment wrote
 		// under the PCR policy, so it is the current enrolment when present;
 		// without a token CanUnlock is false and TPM-PCR (ESP) runs next.
-		priority:            0,
-		sealPending:         firstbootSealPending,
-		upgradeSealsPending: upgradeSealsOnESP,
+		priority: 0,
 	}
+	s.sealPending = func() bool { return firstbootSealPending(s.espRoot()) }
+	s.upgradeSealsPending = func() bool { return upgradeSealsUnder(s.espRoot()) }
 	s.extendPCR = func(ctx context.Context) error {
 		return extendPlatformPCRWith(ctx, s.platform, s.logger)
 	}
 	return s
 }
 
+// espRoot is the ESP's mount point: Config.BootDevice when it is a directory,
+// as `platform-initrd boot --efi-path` sets it, else pcrEfiMountPoint.
+func (s *TPMTokenStrategy) espRoot() string {
+	if s.platform != nil && s.platform.Config != nil {
+		if fi, err := os.Stat(s.platform.Config.BootDevice); err == nil && fi.IsDir() {
+			return s.platform.Config.BootDevice
+		}
+	}
+	return pcrEfiMountPoint
+}
+
+// espMounted reports whether the ESP is mounted, by its EFI directory as
+// TPM-PCR tells it. On an unmounted ESP every seal file reads as absent.
+func (s *TPMTokenStrategy) espMounted() bool {
+	fi, err := os.Stat(filepath.Join(s.espRoot(), "EFI"))
+	return err == nil && fi.IsDir()
+}
+
 // firstbootSealPending is true while the installer container is still on
-// the ESP or mounted: the firstboot seal has not been proven by a TPM-PCR
-// unlock yet.
-func firstbootSealPending() bool {
+// the ESP mounted at root, or open: the firstboot seal has not been proven by
+// a TPM-PCR unlock yet.
+func firstbootSealPending(root string) bool {
 	return anyMayExist(
-		filepath.Join(pcrEfiMountPoint, "tpm2", "installer.luks"),
+		filepath.Join(root, "tpm2", "installer.luks"),
 		"/mnt/installer/luks-key.bin",
 	)
 }
-
-// upgradeSealsOnESP reports whether the insecure upgrade seals are still on
-// the mounted ESP.
-func upgradeSealsOnESP() bool { return upgradeSealsUnder(pcrEfiMountPoint) }
 
 // upgradeSealsUnder reports whether either upgrade seal file may exist under
 // root.
@@ -172,10 +186,15 @@ func (s *TPMTokenStrategy) tokenSlots(ctx context.Context, volume *luks.VolumeCo
 }
 
 // CanUnlock is true when an unsealer exists and the header holds a
-// systemd-tpm2 token naming a keyslot.
+// systemd-tpm2 token naming a keyslot. It is false while a seal only a TPM-PCR
+// unlock confirms or removes is on the ESP, or while the ESP is not mounted.
 func (s *TPMTokenStrategy) CanUnlock(ctx context.Context, volume *luks.VolumeConfig) bool {
 	if s.unsealer == nil {
 		s.logger.Debug("TPM token: no unsealer")
+		return false
+	}
+	if !s.espMounted() {
+		s.logger.Warnf("TPM token: ESP not mounted at %s, so a pending seal cannot be ruled out; leaving the unlock to TPM-PCR", s.espRoot())
 		return false
 	}
 	if s.sealPending != nil && s.sealPending() {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -70,9 +72,6 @@ func (m simModule) Transport() transport.TPM { return m.tpm }
 
 func (simModule) IsPlatformPCRExtended() (bool, error) { return true, nil }
 
-// roundTripLUKS is the initrd's view of the volume: tokens come from the
-// real LUKS2 header and Open checks the passphrase against its keyslot.
-// Methods the boot unlock does not reach panic on the nil embedded Handler.
 // roundTripLentTPM lends the simulator transport to the daemon's sealer;
 // Close leaves it open for the boot unseal that follows.
 type roundTripLentTPM struct{ transport.TPM }
@@ -80,6 +79,9 @@ type roundTripLentTPM struct{ transport.TPM }
 // Close is a no-op: the test's cleanup closes the simulator.
 func (roundTripLentTPM) Close() error { return nil }
 
+// roundTripLUKS is the initrd's view of the volume: tokens come from the
+// real LUKS2 header and Open checks the passphrase against its keyslot.
+// Methods the boot unlock does not reach panic on the nil embedded Handler.
 type roundTripLUKS struct {
 	luks.Handler
 	device   string
@@ -137,11 +139,6 @@ func (l *roundTripLUKS) TokenExists(_ context.Context, _ string, id int) (bool, 
 
 func (l *roundTripLUKS) TokenCount(context.Context, string) (int, error) { return len(l.tokens), nil }
 
-// TestLUKSTPMBootRoundTrip_InitrdUnsealsWhatEnrolmentSealed drives the TPM
-// enrolment and the boot unlock on the TPM simulator through the real SDK
-// sealer: the backend's EnrollTPM seals and writes the token into a LUKS2
-// image, the token is re-read from the header, and the initrd TPM token
-// strategy unseals it with the SDK sealer and opens the enrolled keyslot.
 // roundTripEnrolment is a volume enrolled on the simulator with PCR 7 and
 // the initrd strategy that unseals its header token.
 type roundTripEnrolment struct {
@@ -198,6 +195,12 @@ func enrolRoundTrip(t *testing.T, ctx context.Context) *roundTripEnrolment {
 	}
 
 	header := &roundTripLUKS{device: device, tokens: map[int]*luks.Token{tokenID: &token}}
+	// A mounted ESP without a pending seal: the strategy stands aside otherwise.
+	esp := t.TempDir()
+	if err := os.Mkdir(filepath.Join(esp, "EFI"), 0o700); err != nil {
+		t.Fatalf("make the ESP: %v", err)
+	}
+	platform := &initrd.Platform{Config: &initrd.Config{BootDevice: esp}, LUKS: header, TPM: module}
 	// The strategy keeps its default unsealer, which unseals over the platform's own TPM.
 	return &roundTripEnrolment{
 		module:   module,
@@ -205,11 +208,16 @@ func enrolRoundTrip(t *testing.T, ctx context.Context) *roundTripEnrolment {
 		slot:     res.Slot,
 		raw:      raw,
 		header:   header,
-		strategy: initrd.NewTPMTokenStrategy(&initrd.Platform{LUKS: header, TPM: module}, nil),
+		strategy: initrd.NewTPMTokenStrategy(platform, nil),
 		volume:   &luks.VolumeConfig{DevicePath: device, MappingName: "cryptroot"},
 	}
 }
 
+// TestLUKSTPMBootRoundTrip_InitrdUnsealsWhatEnrolmentSealed drives the TPM
+// enrolment and the boot unlock on the TPM simulator through the real SDK
+// sealer: the backend's EnrollTPM seals and writes the token into a LUKS2
+// image, the token is re-read from the header, and the initrd TPM token
+// strategy unseals it with the SDK sealer and opens the enrolled keyslot.
 func TestLUKSTPMBootRoundTrip_InitrdUnsealsWhatEnrolmentSealed(t *testing.T) {
 	ctx := context.Background()
 	e := enrolRoundTrip(t, ctx)
