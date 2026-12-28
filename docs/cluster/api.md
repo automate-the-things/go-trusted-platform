@@ -1,6 +1,6 @@
 # Cluster — API
 
-> **Status: NORMATIVE** · Scope: cluster capabilities on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: cluster capabilities on every transport · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -11,7 +11,8 @@
 
 ## 1. Read this before the tables
 
-The five operations run on every transport. The gRPC service the daemon
+The two operations, the cluster status and the node list, only read, and run on
+every transport. The gRPC service the daemon
 registers is `pkg/api/grpc.ClusterGRPCService`, backed by the adapter
 `clusterGRPCBackend` (`pkg/api/daemon/cluster_grpc_backend.go`) over the
 daemon's `ClusterServicer`. REST, the QUIC category opcode, the MCP tools and
@@ -23,10 +24,8 @@ embedded host set it through `appbackends.WireSDKBackends`
 (`pkg/app/backends/cluster.go`), over the embedded go-quicbaas service:
 
 - `GetStatus` and `ListNodes` answer from Raft membership.
-- `Bootstrap` answers already initialized or not initialized.
-- `Join` and `Leave` are not available: both answer `Unavailable` (REST 503),
-  because the pinned go-quicbaas has no call to join a cluster and no removal
-  that is routed to the leader.
+- No operation founds, joins or leaves a cluster. A node founds or joins by its
+  configuration at start ([engineering.md](engineering.md) §3).
 
 A daemon without an embedded QuicBaaS service sets no servicer and answers
 `Unavailable` (REST 503) on every call.
@@ -55,8 +54,8 @@ so gRPC and Unix share a column.
 
 For cluster:
 
-- **gRPC**: `platform.v1.ClusterService`, **5 RPCs** — `Bootstrap`, `Join`,
-  `Leave`, `GetStatus`, `ListNodes` (`pkg/api/grpc/proto/cluster.proto`).
+- **gRPC**: `platform.v1.ClusterService`, **2 RPCs** — `GetStatus`,
+  `ListNodes` (`pkg/api/grpc/proto/cluster.proto`).
   `registerClusterGRPCService` registers it on the TCP server and the
   Unix-socket server (`pkg/api/daemon/cluster_grpc_backend.go`).
 - **REST**: `/api/v1/cluster/*`, registered by
@@ -66,8 +65,9 @@ For cluster:
 - **QUIC**: category opcode `OpClusterCategory` (`0x90`), one sub-opcode per
   RPC (`sdk/go/wire/quicwire/cluster_opcodes.go`). `handleClusterCategory`
   (`pkg/api/daemon/quic_cluster.go`) looks the sub-opcode up in
-  `clusterQUICHandlers` and calls the registered gRPC service.
-- **MCP**: five `platform_cluster_*` tools (`pkg/api/mcp/cluster_tools.go`),
+  `clusterQUICHandlers` and calls the registered gRPC service. The sub-opcodes
+  `0x01`, `0x02` and `0x03` are unassigned and are not used again.
+- **MCP**: two `platform_cluster_*` tools (`pkg/api/mcp/cluster_tools.go`),
   each calling the registered gRPC service.
 - **Embedded**: `ServiceRegistry.Cluster`
   (`sdk/go/transport/embedded/adapter.go`). `Daemon.embeddedServices`
@@ -76,13 +76,10 @@ For cluster:
 
 ## 3. Capabilities
 
-### Lifecycle and status — the five RPCs
+### Status and nodes — the two RPCs
 
 | Capability | Embedded (Go) | Unix | REST | gRPC | QUIC | MCP |
 |---|---|---|---|---|---|---|
-| **Bootstrap a cluster** | `ClusterService/Bootstrap` through `ServiceRegistry.Cluster` | `platform.v1.ClusterService/Bootstrap` | `POST /api/v1/cluster/bootstrap` | `platform.v1.ClusterService/Bootstrap` | `0x90` / `ClusterSubBootstrap` `0x01` | `platform_cluster_bootstrap` |
-| **Join a cluster** | `ClusterService/Join` through `ServiceRegistry.Cluster` | `ClusterService/Join` | `POST /api/v1/cluster/join` | `ClusterService/Join` | `0x90` / `ClusterSubJoin` `0x02` | `platform_cluster_join` |
-| **Leave a cluster** | `ClusterService/Leave` through `ServiceRegistry.Cluster` | `ClusterService/Leave` | `POST /api/v1/cluster/leave` | `ClusterService/Leave` | `0x90` / `ClusterSubLeave` `0x03` | `platform_cluster_leave` |
 | **Cluster status** | `ClusterService/GetStatus` through `ServiceRegistry.Cluster` | `ClusterService/GetStatus` | `GET /api/v1/cluster/status` | `ClusterService/GetStatus` | `0x90` / `ClusterSubGetStatus` `0x04` | `platform_cluster_status` |
 | **List nodes** | `ClusterService/ListNodes` through `ServiceRegistry.Cluster` | `ClusterService/ListNodes` | `GET /api/v1/cluster/nodes` | `ClusterService/ListNodes` | `0x90` / `ClusterSubListNodes` `0x05` | `platform_cluster_list_nodes` |
 
@@ -96,22 +93,15 @@ For cluster:
   §5, or the gRPC refusal in its own status form (§6).
 - **`platformd serve` and embedded hosts:** the servicer is the one
   `appbackends.WireSDKBackends` sets.
-  - `GetStatus` and `ListNodes` return Raft membership and the leader. Node
-    health is not known, so every node state is unknown and the healthy count
-    is 0. The cluster state is unknown with a leader, degraded without one and
-    uninitialized with no members. §5 gives the wire values.
-  - `Bootstrap` answers `AlreadyExists` (REST 409) when a leader is known and
-    `FailedPrecondition` (REST 409) otherwise.
-  - Leave answers `Unavailable` (REST 503).
-  - Join answers `Unavailable` (REST 503).
+  `GetStatus` and `ListNodes` return Raft membership and the leader. Node
+  health is not known, so every node state is unknown and the healthy count
+  is 0. The cluster state is unknown with a leader, degraded without one and
+  uninitialized with no members. §5 gives the wire values.
 
 What each RPC does with the servicer:
 
 | RPC | Servicer calls | Notes |
 |---|---|---|
-| `Bootstrap` | `Bootstrap`, then `Status` | `cluster.name` echoes `cluster_name`; `node` is the serving node. Bind/advertise addresses, labels and metadata are not applied — the node's own configuration decides them |
-| `Join` | `Join(seed_addresses)`, then `Status` | `node` is the serving node; the same request fields are not applied |
-| `Leave` | `Leave` | Removes the **serving** node. A non-empty `node_id` naming another node is refused (`ErrLeaveNodeNotLocal`, `InvalidArgument`). `timeout_seconds > 0` bounds the call; running out is `ErrLeaveTimeout`. `force` is not applied |
 | `GetStatus` | `Status` and `Nodes`, for both request forms | `local_node` is the serving node's member record from `Nodes` in both forms, its state as membership reports it; an unknown state, or a node absent from membership, reads unspecified (never a fixed ACTIVE). `nodes` and `leader_address` are filled only when `include_nodes` |
 | `ListNodes` | `Nodes` | Filters by `roles`, `states` and `selector.match_labels` (matched against node metadata), sorts by `id` or `address`, then pages (§5) |
 
@@ -132,64 +122,28 @@ term, so `cluster.term` is 0 there.
 
 ## 4. The REST routes, and what is not served
 
-The REST surface is exactly five routes:
+The REST surface is exactly two routes:
 
 ```
-POST /api/v1/cluster/bootstrap
-POST /api/v1/cluster/join
-POST /api/v1/cluster/leave
-GET  /api/v1/cluster/status
-GET  /api/v1/cluster/nodes
+GET /api/v1/cluster/status
+GET /api/v1/cluster/nodes
 ```
 
-- The two `GET` routes read no query parameters. They pass an empty request, so
+- The routes read no query parameters. They pass an empty request, so
   status returns no `nodes` and no `leader_address`, and nodes returns every
   node.
-- A `POST` body is JSON with the proto field names. An empty body is accepted
-  and unknown fields are ignored.
 - A reply is plain JSON of the gRPC message: enums are numbers and a timestamp
   is an object with `seconds` and `nanos`.
 - The routes have no rate limit.
 
-`ClusterService` has five RPCs. It has no RPC to read one node, to remove
-another node or to transfer leadership, and there is no
+`ClusterService` has two RPCs. It has no RPC to found, join or leave a cluster,
+to read one node, to remove a node or to transfer leadership, and there is no
 `/api/v1/cluster/nodes/{id}` route. This repository has no leadership transfer.
 
 ## 5. Request and response schemas
 
 From `pkg/api/grpc/proto/cluster.proto` and the projections in
 `pkg/api/grpc/cluster_service.go`.
-
-### `BootstrapClusterRequest`
-
-| Field | Type | Validated |
-|---|---|---|
-| `cluster_name` | string | **required** — `ErrMissingClusterName` / `InvalidArgument` |
-| `node_name` | string | **required** — `ErrMissingNodeName` / `InvalidArgument` |
-| `bind_address` | string | |
-| `bind_port` | uint32 | |
-| `advertise_address` | string | |
-| `advertise_port` | uint32 | |
-| `labels` | map<string,string> | |
-| `metadata` | map<string,string> | |
-
-Response: `{status, cluster: ClusterInfo, node: ClusterNode}`.
-
-### `JoinClusterRequest`
-
-Same fields minus `cluster_name`, plus `seed_addresses` (repeated string,
-**required and non-empty** — `ErrMissingSeedAddresses` / `InvalidArgument`).
-Response: `{status, cluster, node}`.
-
-### `LeaveClusterRequest`
-
-| Field | Type | Notes |
-|---|---|---|
-| `node_id` | **string** | May be empty, meaning the local node |
-| `force` | bool | |
-| `timeout_seconds` | uint32 | |
-
-Response: `{status: {success, message}}`.
 
 ### `GetClusterStatusRequest`
 
@@ -266,9 +220,7 @@ RPC's response message, both in protobuf JSON under the proto field names:
 enums by name (`NODE_ROLE_LEADER`), 64-bit integers as strings. An argument the
 request message does not declare is refused as `InvalidArgument` before the
 servicer runs. The tool's input schema lists every request field and marks
-`cluster_name` and `node_name` required on `platform_cluster_bootstrap`, and
-`node_name` and `seed_addresses` on `platform_cluster_join` — the fields gRPC
-validates (§6).
+none required.
 
 ## 6. Status and error mapping
 
@@ -283,33 +235,23 @@ validates (§6).
 | `PermissionDenied` | 403 |
 | `NotFound` | 404 |
 | `AlreadyExists` | 409 |
-| `FailedPrecondition` (`ErrClusterNotInitialized`, `ErrCannotLeaveAsLeader`) | 409 |
+| `FailedPrecondition` (`ErrClusterNotInitialized`) | 409 |
 | anything else, `DeadlineExceeded` included | 500 |
 
-A successful call returns 200. A request body that does not decode returns
-**400**. On `platformd serve` and embedded hosts, status and nodes return 200,
-`Bootstrap` returns 409, and `Leave` returns 503 as `Join` does (§3).
+A successful call returns 200.
 
 A nil service short-circuits before the call with
 `{"error": "cluster service not configured"}` and 503.
 
 ### gRPC and Unix
 
-Request validation in `pkg/api/grpc/cluster_service.go` returns
-`InvalidArgument` for `ErrMissingClusterName`, `ErrMissingNodeName` and
-`ErrMissingSeedAddresses` before the servicer is reached. Every other error
-goes through `mapError`:
+Every error goes through `mapError` (`pkg/api/grpc/cluster_service.go`):
 
 | Error | Code |
 |---|---|
 | `ErrClusterServiceUnavailable` (no servicer set) | `Unavailable` |
-| `ErrLeaveNodeNotLocal`, `ErrUnsupportedNodeSortField` | `InvalidArgument` |
-| `ErrNilClusterService` | `FailedPrecondition` |
-| `ErrClusterNotInitialized`, `ErrCannotLeaveAsLeader` | `FailedPrecondition` |
-| `ErrClusterAlreadyInitialized`, `ErrNodeAlreadyInCluster` | `AlreadyExists` |
-| `ErrNodeNotInCluster` | `NotFound` |
-| `ErrNoSeedReachable` | `Unavailable` |
-| `ErrJoinTimeout`, `ErrLeaveTimeout` | `DeadlineExceeded` |
+| `ErrUnsupportedNodeSortField` | `InvalidArgument` |
+| `ErrNilClusterService`, `ErrClusterNotInitialized` | `FailedPrecondition` |
 | `ErrClusterOperationFailed` | `Internal` |
 | anything else | `Internal` |
 
@@ -342,23 +284,21 @@ Three more refusals come from the QUIC layer:
 
 | Transport | Requirement |
 |---|---|
-| gRPC / Unix | `GetStatus`, `ListNodes`: `cluster:read`. `Bootstrap`, `Join`, `Leave`: `cluster:write` (`pkg/api/grpc/method_permissions.go`). A caller without the scope gets `PermissionDenied` |
-| MCP | The gRPC twin's scope: `platform_cluster_status`, `platform_cluster_list_nodes`: `cluster:read`. `platform_cluster_bootstrap`, `platform_cluster_join`, `platform_cluster_leave`: `cluster:write` (`pkg/api/mcp/tool_permissions.go`). A caller without the scope gets `PermissionDenied` (`-32003`) and the tool never runs |
-| QUIC | Each `0x90` sub-opcode requires its RPC's scope: `ClusterSubGetStatus`, `ClusterSubListNodes`: `cluster:read`; `ClusterSubBootstrap`, `ClusterSubJoin`, `ClusterSubLeave`: `cluster:write` (`pkg/api/quic/opcode_permissions.go`). A caller without the scope gets `StatusPermissionDenied` and the servicer is never called |
-| REST | Each route requires its RPC's scope: `GET` status and nodes: `cluster:read`; `POST` bootstrap, join and leave: `cluster:write`. The scope comes from the gRPC catalog (`catalogRouteScope`, `pkg/api/daemon/rest_scope.go`). A caller without the scope gets 403 |
+| gRPC / Unix | `GetStatus`, `ListNodes`: `cluster:read` (`pkg/api/grpc/method_permissions.go`). A caller without the scope gets `PermissionDenied` |
+| MCP | The gRPC twin's scope: `platform_cluster_status`, `platform_cluster_list_nodes`: `cluster:read` (`pkg/api/mcp/tool_permissions.go`). A caller without the scope gets `PermissionDenied` (`-32003`) and the tool never runs |
+| QUIC | Each `0x90` sub-opcode requires its RPC's scope: `ClusterSubGetStatus`, `ClusterSubListNodes`: `cluster:read` (`pkg/api/quic/opcode_permissions.go`). A caller without the scope gets `StatusPermissionDenied` and the servicer is never called |
+| REST | Each route requires its RPC's scope: `GET` status and nodes: `cluster:read`. The scope comes from the gRPC catalog (`catalogRouteScope`, `pkg/api/daemon/rest_scope.go`). A caller without the scope gets 403 |
 | Embedded | In-process; no token |
 
 The catalogs are **default-deny**
-([`docs/auth/architecture.md`](../auth/architecture.md)). On gRPC, membership
-changes (`Bootstrap`, `Join`, `Leave`) need `cluster:write`, separate from the
-read-only status calls; REST, QUIC and MCP require the same pairs. Cluster nodes are
+([`docs/auth/architecture.md`](../auth/architecture.md)). Cluster nodes are
 platform-level: no transport scopes them to a tenant. The platform-wide catalog totals
 are in [`docs/daemon/api.md`](../daemon/api.md) §5.
 
 ## 8. SDK mapping
 
 The `sdk/go` cluster client (`Cluster()`) issues gRPC method strings; each
-transport adapter maps all five onto its own wire:
+transport adapter maps both onto its own wire:
 
 | Transport | SDK mapping |
 |---|---|

@@ -41,7 +41,7 @@ standalone service's `GetLeader` answers a synthetic leader 1.
 
 ### `ClusterServicer` — what the daemon asks for
 
-`Bootstrap`, `Join(addresses)`, `Leave`, `Status` → `(*ClusterStatusInfo, error)`,
+`Status` → `(*ClusterStatusInfo, error)`,
 `Nodes` → `(*ClusterNodesInfo, error)`, `IsLeader`, `NodeID`.
 
 `clusterBackend` is the only implementation outside tests.
@@ -173,8 +173,6 @@ Errors are typed structs in `pkg/api/grpc/cluster_types.go`. Match with
 | Operation | Errors from `clusterBackend` |
 |---|---|
 | `Status`, `Nodes` | `ErrClusterOperationFailed{Operation, Reason}` when the embedded service returns an error |
-| `Bootstrap` | the same, then `ErrClusterAlreadyInitialized` with a leader or `ErrClusterNotInitialized` without one |
-| `Join`, `Leave` | `ErrClusterServiceUnavailable`, always |
 | `IsLeader` | none: a failed read answers `false` |
 
 §8 gives the gRPC code of each.
@@ -190,8 +188,8 @@ Errors are typed structs in `pkg/api/grpc/cluster_types.go`. Match with
    the healthy count is 0 and every node state is `unknown`.
 3. **A standalone node is never leader.** `IsLeader` needs this node to be a
    listed member and the shard leader.
-4. **No call changes membership.** `Bootstrap` only reads; `Join` and `Leave`
-   make no call to the embedded service.
+4. **No call changes membership.** `ClusterServicer` has no method that founds,
+   joins or leaves a cluster.
 5. **The platform holds no membership code of its own.**
    `TestNoClusterMembershipInThePlatform`
    (`pkg/arch/cluster_membership_test.go`) fails on a declaration outside
@@ -200,13 +198,9 @@ Errors are typed structs in `pkg/api/grpc/cluster_types.go`. Match with
 
 ### Known limitations
 
-1. **Join is refused.** The pinned go-quicbaas has no call to join a running
-   node to a cluster.
-2. **Leave is refused.** The pinned go-quicbaas sends a removal through the
-   local replica, which rejects it unless it leads.
-3. **Bootstrap cannot form a cluster at runtime.** A cluster forms at start from
-   the `quicbaas:` configuration (§3).
-4. **Node health and the Raft term are not reported.**
+1. **A cluster cannot be formed or changed at runtime.** A node founds or joins
+   by its `quicbaas:` configuration at start (§3).
+2. **Node health and the Raft term are not reported.**
 
 ## 8. The daemon and API layers
 
@@ -224,9 +218,6 @@ Its `grpc.ClusterService` is `clusterGRPCBackend`, the daemon adapter over
 - The servicer is late-bound: `Daemon.SetClusterService` stores it in an
   `atomic.Pointer`. Unset, every method returns
   `ErrClusterServiceUnavailable` (`Unavailable`) on every transport.
-- `ClusterServicer` acts on the serving node only, so `Leave` with another
-  node's ID is `ErrLeaveNodeNotLocal`, and the bind/advertise fields of
-  `Bootstrap` and `Join` and `Leave`'s `force` are not applied.
 - `ListNodes` filters, sorts (`id`, `address`; anything else is
   `ErrUnsupportedNodeSortField`) and pages in the adapter, because the
   servicer returns the whole membership.
@@ -234,26 +225,20 @@ Its `grpc.ClusterService` is `clusterGRPCBackend`, the daemon adapter over
   projections.
 
 The service has its own request model —
-`ClusterBootstrapRequest{ClusterName, NodeName, BindAddress, BindPort, AdvertiseAddress, AdvertisePort, Labels, Metadata}`,
 `ClusterListNodesRequest{Roles, States, MatchLabels, Page, PageSize, SortBy,
 Ascending}` — plus its own vocabularies (`ClusterStateType`, `NodeRoleType`,
 `NodeStateType`, `HealthStatusType`) and its own error set
-(`ErrNilClusterService`, `ErrMissingClusterName`, `ErrMissingNodeName`,
-`ErrMissingSeedAddresses`, `ErrNodeAlreadyInCluster`, `ErrNodeNotInCluster`,
-`ErrCannotLeaveAsLeader`, `ErrNoSeedReachable`, `ErrJoinTimeout`,
-`ErrLeaveTimeout`, `ErrClusterOperationFailed`).
+(`ErrNilClusterService`, `ErrClusterServiceUnavailable`,
+`ErrUnsupportedNodeSortField`, `ErrClusterNotInitialized`,
+`ErrClusterOperationFailed`).
 
 Its `mapError`:
 
 | Error | Code |
 |---|---|
 | `ErrClusterServiceUnavailable` | `Unavailable` |
-| `ErrLeaveNodeNotLocal`, `ErrUnsupportedNodeSortField` | `InvalidArgument` |
-| `ErrClusterNotInitialized`, `ErrCannotLeaveAsLeader` | `FailedPrecondition` |
-| `ErrClusterAlreadyInitialized`, `ErrNodeAlreadyInCluster` | `AlreadyExists` |
-| `ErrNodeNotInCluster` | `NotFound` |
-| `ErrNoSeedReachable` | `Unavailable` |
-| `ErrJoinTimeout`, `ErrLeaveTimeout` | `DeadlineExceeded` |
+| `ErrUnsupportedNodeSortField` | `InvalidArgument` |
+| `ErrClusterNotInitialized` | `FailedPrecondition` |
 | `ErrClusterOperationFailed` | `Internal` |
 | anything else | `Internal` |
 
@@ -280,7 +265,7 @@ go-qrdb's.
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/app/backends/cluster_test.go` | Status, nodes, leader, the refusals and SDK errors over a fake `ClusterSurface` |
+| Unit | `pkg/app/backends/cluster_test.go` | Status, nodes, leader and SDK errors over a fake `ClusterSurface` |
 | Unit | `pkg/app/backends/sdk_wiring_test.go` | `WireSDKBackends` sets the servicer, and sets none without one |
 | Unit | `pkg/api/daemon/cluster_grpc_backend_test.go` | The adapter: projections, filters, paging, errors, the unset servicer |
 | Unit | `pkg/api/daemon/cluster_rest_test.go`, `cluster_quic_sdk_test.go`, `cluster_mcp_sdk_test.go`, `mcp_cluster_test.go` | The REST, QUIC and MCP forms of the registered service |
