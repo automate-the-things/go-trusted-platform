@@ -86,3 +86,4 @@ type sdk/go/services/daemon.VersionInfo
   git_commit string
   go_version string
   components object of string omitempty
+  wire_version number

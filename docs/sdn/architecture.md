@@ -1,6 +1,6 @@
 # SDN Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -49,7 +49,13 @@ zones.
 | Network plan (all numbering), VXLAN, tunnels, overlay | `pkg/sdn/netplan`, `vxlan`, `tunnel`, `overlay` | this repo |
 | BGP speaker | `pkg/sdn/bgp` | this repo |
 | Fabric, zones, cluster state | `pkg/sdn/fabric`, `zone`, `cluster` | this repo |
-| Host networking (TAP, links, routes) | `pkg/sdn/netlink` | this repo |
+| Host networking (TAP devices, links) | `pkg/sdn/netlink` | this repo |
+| ARP cache reader, duplicate-address guard | `pkg/sdn/arp` | this repo |
+| First-hop redundancy (VRRPv3) | `pkg/sdn/fhrp` | this repo |
+| Host-to-host IPsec under the overlay | `pkg/sdn/ipsec` | this repo |
+| Connection-tracking zone numbers | `pkg/sdn/ct` | this repo |
+| Tenant VRFs, service addresses in a tenant VRF | `pkg/sdn/vrf`, `pkg/sdn/servicevip` | this repo |
+| Workload network policy at the instance port | `pkg/sdn/workloadpolicy` | this repo |
 | Physical switches | `pkg/switch` | this repo |
 | **Edge gateway and reverse proxy** | `pkg/sdn/gateway`, `pkg/proxy` — [`docs/gateway/`](../gateway/) | this repo, separate feature |
 | **Device certificates (IDevID) and the CA** | consumed through the quicbaas SDK | **not this repo** |
@@ -127,8 +133,10 @@ nothing to open, and refusing the certificate would enforce nothing.
 - **It does not run the edge gateway.** BGP announcement, NAT, DHCP relay at the
   edge, PXE and the reverse proxy are [`docs/gateway/`](../gateway/), even
   though `sdn gateway` is where the CLI puts them.
-- **It does not manage physical switches beyond VLAN assignment and port
-  enable/disable.** Five operations, and that is the whole intended surface.
+- **It does not manage physical switches beyond VLANs and ports.** At run time
+  it lists ports, reads a port's status and access VLAN, sets the access VLAN,
+  and enables or disables a port. Bootstrap can also create the VLANs and set
+  the port modes of a declared switch.
 - **It does not make workload admission decisions.** That is platform OPA.
 - **It does not defend an address it already holds.** The duplicate-address
   guard runs once, before assignment, and refuses a contested address. It is
@@ -242,7 +250,8 @@ type Entry struct {
 
 Key features:
 - Reads real-time ARP cache from kernel
-- Filters incomplete entries (00:00:00:00:00:00)
+- `LookupMAC` skips incomplete entries (00:00:00:00:00:00); `Entries` returns
+  every row
 - Thread-safe lookups
 - No external dependencies
 
@@ -277,7 +286,7 @@ Native OpenFlow 1.3 protocol implementation over Unix socket.
 - GetConfig / SetConfig (the handshake sets `miss_send_len` so packet-in works)
 - FlowMod (add/modify/delete), GroupMod, MeterMod
 - PacketIn / PacketOut
-- MultipartRequest/Reply (flow stats)
+- MultipartRequest/Reply (flow, group and meter statistics)
 - BarrierRequest/Reply
 - EchoRequest/Reply
 
@@ -285,7 +294,8 @@ Native OpenFlow 1.3 protocol implementation over Unix socket.
 - in_port, eth_dst, eth_src, eth_type, vlan_vid
 - ip_dst, ip_src (IPv4, optionally masked), ip_proto
 - tcp_dst, tcp_src, udp_dst, udp_src
-- ct_state, ct_zone, ct_mark, tunnel id and IPv4 destination, registers
+- ct_state, ct_zone, ct_mark, tunnel id and IPv4 source and destination,
+  registers
 
 **Actions:**
 - output, set_field (VLAN and others), push_vlan, pop_vlan, dec_ttl
@@ -341,9 +351,8 @@ type Operation struct {
 
 TAP device management using netlink protocol.
 
-- Create/delete TAP devices
+- Create/delete TAP devices, with an owner and group (UID/GID) set at creation
 - Set link state (up/down)
-- Set device owner (UID/GID)
 - MTU configuration
 
 ### pkg/sdn/policy
@@ -567,7 +576,7 @@ Every platform host has two OVS bridges, with separate jobs:
                 └────────────────────────────────────┘
                 ┌────────────────────────────────────┐
                 │ br-int                              │  compute / qemu bridge
-                │  vnetN (VMs), ctr-* (containers)    │  never carries the trunk
+                │  qemu-* (VMs), ctr-* (containers)   │  never carries the trunk
                 └────────────────────────────────────┘
 ```
 

@@ -1,6 +1,6 @@
 # vTPM Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/vtpm/`, `pkg/swtpm/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -154,6 +154,7 @@ manifest does not record it, so a list filtered on a profile finds no bundle.
 │           └── DB.crt
 └── templates/
     └── {template-id}/
+        ├── manifest.json
         ├── tpm/
         │   └── tpm2-00.permall
         ├── ovmf/
@@ -368,15 +369,22 @@ bundle-{id}.vtpm.tar.gz
         └── DB.crt
 ```
 
-The archive carries the whole bundle directory. The import extracts it to a
+The archive carries the whole bundle directory except the socket of a running
+vTPM. A running vTPM can be exported, but the files can then hold an older TPM
+state than the one in use. The import extracts it to a
 private staging directory, checks the manifest and the checksums there, and
 renames it into place, so a refused archive leaves no bundle. It refuses:
 
 - an archive over 256 MiB compressed or 256 MiB expanded, or with more than
   4096 entries;
-- an entry that is not a regular file or a directory, or appears twice;
-- a missing manifest or an invalid bundle id;
+- a file that appears twice;
+- a missing manifest, or one of a format version this build does not read;
+- a file that does not match its checksum;
+- a bundle id that is not a single path component, or starts with `.import-`;
 - a bundle id that already exists. An import keeps the id of the archive.
+
+An entry that is not a regular file or a directory, or that lies outside
+`vtpm-bundle-{id}/`, is skipped and not extracted.
 
 ### Manifest Schema
 
@@ -438,7 +446,8 @@ qemu-system-x86_64 \
   ...
 ```
 
-The compute service does this for a VM it creates.
+The compute service does this for a VM it creates. On aarch64 the device is
+`tpm-tis-device`.
 
 ## Dependencies
 

@@ -1,6 +1,6 @@
 # Firewall Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How zone policy compiles to OVS conntrack flows.
 
 The stateful firewall is a compiler and lifecycle manager for OVS
@@ -227,6 +227,8 @@ Every flow carries an owner cookie:
 | NAT | `0xF1BE000200000000` | `0xFFFFFFFF00000000` |
 | Load balancer | `0xF1BE000300000000` | `0xFFFFFFFF00000000` |
 | NAT64 | `0xF1BE000400000000` | `0xFFFFFFFF00000000` |
+| Overlay | `0xF1BE000500000000` | `0xFFFFFFFF00000000` |
+| Overlay neighbor discovery | `0xF1BE000600000000` | `0xFFFFFFFF00000000` |
 | Base pipeline | `0xF1BE000000000000` | `0xFFFFFFFF00000000` |
 | Perf flows (table 250, `platformctl sdn gateway perf flows`) | `0xF1BE00FF00000000` | full cookie |
 

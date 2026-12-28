@@ -1,6 +1,6 @@
 # Platform Tenancy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -88,7 +88,8 @@ memory), network (bridges, ports, bandwidth) and storage (volumes, snapshots).
 A section with no flag above `0` gets the server's defaults
 ([engineering.md](engineering.md) §9). A section with one flag above `0`
 replaces the whole default section, so its other limits become `0`, which means
-no capacity. Give every flag of a section, or none.
+no capacity. Give every flag of a section, or none. The CLI has no flag for the
+disk limit, so any compute flag here also sets the disk limit to `0`.
 
 ```bash
 platformctl tenant create --name tenant-a --display-name "Tenant A"
@@ -103,8 +104,8 @@ platformctl tenant create --name tenant-b \
 | `--limit` | `-l` | int32 | `50` | Maximum number of tenants to return |
 | `--offset` | `-O` | int32 | `0` | Number of tenants to skip |
 
-The table shows the name, the first 12 characters of the ID and the creation
-time, then the total count. The JSON/YAML form is `{tenants, total, limit,
+The table shows the name, the first 12 characters of the ID, the isolation class
+and the creation time, then the total count. The JSON/YAML form is `{tenants, total, limit,
 offset}`, each tenant `{id, name, created_at}`.
 
 ```bash
@@ -117,6 +118,10 @@ platformctl tenant list --limit 100 --offset 100 --output json
 ```bash
 platformctl tenant show tenant-a
 ```
+
+The table prints a limit of `0` as `unlimited`, and so do `quotas get`,
+`quotas set` and `usage`. The server admits nothing against such a limit. The
+JSON and YAML output carries the `0`.
 
 ### `update`
 
@@ -144,10 +149,15 @@ platformctl tenant update tenant-a --display-name "Tenant A" --labels env=prod
 **`delete` does not ask for confirmation.** The tenant is deleted at once, with
 or without `--force`.
 
-**Suspension is reversible; deletion is not.** The lifecycle is
-`created → active → suspended ⇄ active → deleting → deleted`, and `deleted` is
-terminal: no transition leaves it, so a deleted tenant is replaced rather than
-restored. `suspend` changes the tenant's state and nothing else.
+**Suspension is reversible; deletion is not.** A tenant moves
+`created → active ⇄ suspended`, and from each of these states to
+`deleting → deleted`. `deleted` is terminal: no transition leaves it, so a
+deleted tenant is replaced rather than restored. `suspend` changes the tenant's
+state and nothing else.
+
+**`created` can be neither suspended nor resumed.** `create` returns an `active`
+tenant, but the daemon keeps the state in memory only, so after a restart every
+tenant is `created` ([engineering.md](engineering.md) §6).
 
 Re-running `suspend` on a suspended tenant succeeds — same-state transitions are
 allowed so retried calls do not fail.
@@ -169,7 +179,7 @@ yet, so every tenant prints `none` ([api.md](api.md) §2).
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--email` | string | required | Address of the user to invite |
-| `--expires-in` | duration | `0` | Lifetime of the invitation; `0` keeps the server's lifetime. A negative value, and one above zero but under a second, are refused before any call |
+| `--expires-in` | duration | `0` | Lifetime of the invitation; `0` keeps the server's lifetime of seven days. A negative value, and one above zero but under a second, are refused before any call |
 
 Creates the invitation that makes the invited user the tenant's first owner
 when accepted. The verb checks the address, resolves the name, then calls
@@ -229,7 +239,8 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 omitted flag leaves the existing limit alone. **`0` is a real value meaning "no
 capacity"**, so `--max-vms 0` stops new VMs from fitting. The CLI sends only the
 sections whose flags were given; the server keeps the limits of every section
-left out, and never changes usage.
+left out, and never changes usage. A `set` with no limit flag is refused before
+any call.
 
 **There is no disk flag.** The disk limit (`MaxDiskGB`) has no field on the
 gRPC wire, so `set` keeps it as it is; `get` does not show it.

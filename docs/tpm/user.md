@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Working with a node's real TPM, in the order you do it. Internals are in
 > [engineering.md](engineering.md); the transport matrix is in [api.md](api.md).
 
@@ -101,8 +101,8 @@ Owner hierarchy
 
 | Algorithm    | Key Sizes/Curves | Use Cases                       |
 |--------------|------------------|---------------------------------|
-| RSA          | 2048, 3072       | EK, SRK, signing, encryption    |
-| ECDSA        | P-256, P-384     | EK, AK, signing                 |
+| RSA          | 2048, 3072       | EK, SRK, IAK and IDevID (2048 as shipped), LDevID |
+| ECDSA        | P-256, P-384     | LDevID (P-256 by default); EK and SRK when their config names ECC |
 | AES          | 128, 256         | Symmetric encryption            |
 | SHA          | 256, 384, 512    | PCR banks, hashing              |
 
@@ -209,8 +209,10 @@ Five things people get wrong here:
 and `iak.cert-handle` are cleared at startup, and the IAK and IDevID
 certificates are kept in the platform certificate store instead of TPM NVRAM.
 A warning at boot names the ignored handle. Setting the field does no harm; it
-has no effect. The EK certificate is different: it goes to TPM NVRAM at
-`ek.cert-handle` when it fits, and to the certificate store when it does not.
+has no effect. The EK certificate is different. When `ek.cert-handle` is set, it
+goes to TPM NVRAM if it fits in one NV write, and to the certificate store if it
+does not. When `ek.cert-handle` is not set, which is how the platform ships, it
+goes to the certificate store.
 
 **`simulator: true` beats `device:` entirely.** The device path is ignored.
 
@@ -271,6 +273,11 @@ platformctl tpm iak generate
 platformctl tpm iak csr
 platformctl tpm iak install --cert-file ./node-01-iak.pem
 ```
+
+`idevid generate` and `idevid csr` need the TPM's EK certificate, because the CSR
+carries it. Without one, `generate` fails before it creates a key. There is no
+CLI verb to import an EK certificate: use `POST /api/v1/tpm/ek/certificate` or
+the `platform_tpm_ek_import_cert` MCP tool.
 
 The key type and the device's name come from the `tpm.idevid` and `tpm.iak`
 configuration. The `--algorithm`, `--overwrite` and subject flags of `generate`
@@ -374,9 +381,14 @@ Both are destructive and neither can be undone.
 ## Recovering the event log and PCRs
 
 ```bash
-platformctl tpm eventlog
-platformctl tpm eventlog --format json
+platformctl tpm eventlog --format binary
 ```
+
+The log is the binary TCG event log. `--format binary` prints it as hex. `json`
+and `text` (the default) print the raw bytes unchanged; the platform does not
+turn the log into JSON or readable text for this command. The gRPC
+`GetEventLog` call and `GET /api/v1/tpm/eventlog` also return the parsed
+entries.
 
 The event log is what the firmware and bootloader measured. It is the first
 thing to read when a quote does not match expectations, because it tells you
@@ -394,16 +406,17 @@ The daemon has no TPM handle. Either it never opened one, or the device went
 away. Check `platformctl tpm status` and the daemon's `TPM target resolved` log
 line.
 
-**Startup fails with "hardware TPM unavailable".**
+**Startup fails with "hardware TPM device … unavailable".**
 `tpm.device` names a hardware device that is missing or unreadable. The platform
 will not fall back to software. Fix the path, fix the permissions, or change the
 configuration deliberately.
 
-**Startup fails with "swtpm socket unavailable".**
+**Startup fails with "swtpm socket … unavailable".**
 `tpm.device` ends in `.sock` and there is nothing there — usually the swtpm
 daemon is not running.
 
-**Startup fails with "not a character device" or "not a unix domain socket".**
+**Startup fails with "exists but is not a TPM character device" or "exists but
+is not a unix domain socket".**
 The path exists and is the wrong kind of thing: a hardware path pointing at a
 socket, or the reverse. The platform type-checks before opening so this reports
 as a configuration error rather than an unreadable open failure.

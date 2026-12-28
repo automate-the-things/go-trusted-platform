@@ -1,6 +1,6 @@
 # DHCP Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The DHCP server's components, message handling and Go interface.
 
 ## Overview
@@ -48,7 +48,8 @@ and refuses a nil allocator (`ErrNilIPAMAllocator`).
 
 `Start` does this for each interface:
 
-1. Fill in the default lease, T1 and T2 times.
+1. Fill in the times the interface leaves empty: a lease of 24 hours, T1 at
+   half of the lease and T2 at seven eighths of it.
 2. Create the `IPAMPlugin`, and the `PXEPlugin` when the interface has `PXE`
    options.
 3. Open a UDP socket on `0.0.0.0:67`, scoped to the interface with
@@ -123,7 +124,9 @@ the same device, and a renewal only while it still does.
 | 58 Renewal time, T1 | `RenewalTime` (not for INFORM) |
 | 59 Rebinding time, T2 | `RebindTime` (not for INFORM) |
 
-An empty field sends no option. A NAK carries none of these.
+An empty field sends no option. A NAK carries none of these. The `NextServer`
+and `BootFileName` fields of `DHCPOptions` are not sent; network boot reads the
+interface's `PXE` options.
 `UpdateInterfaceOptions` replaces an interface's options while the server runs.
 
 ## Network boot
@@ -191,8 +194,10 @@ dhcp.InterfaceConfig{
 A DISCOVER records an active lease; the REQUEST that follows renews it. A
 lease is removed on RELEASE, on DECLINE and by `ReleaseLease`. `ListLeases`
 returns the leases that have not expired. An expired lease stays in the store
-until `ExpireLeases` is called or the client asks again; the server has no
-timer for it.
+until `ExpireLeases` is called or a new lease for the same address replaces
+it; the server has no timer for it. A REQUEST for an expired lease is still
+acknowledged when the allocator renews the address, but the stored lease stays
+expired and `ListLeases` leaves it out.
 
 Leases live in the process's memory. After a restart a client's REQUEST goes
 to the allocator, which decides whether the client may keep the address.
@@ -235,6 +240,7 @@ INFORM), errors and active leases.
 | `ErrInvalidNextServer`, `ErrInvalidBootFile` | The PXE options are not valid |
 | `ErrNoPoolForZone`, `ErrAmbiguousZonePool` | `ResolvePoolForZone` found no pool, or several, for the zone |
 | `ErrLeaseNotFound`, `ErrInvalidMAC` | `ReleaseLease` has no lease, or no MAC, to work on |
+| `ErrInterfaceNotFound` | `UpdateInterfaceOptions` names an interface the server does not run on |
 | `ErrPluginClosed` | The plugin is already closed |
 
 `IsLeaseError`, `IsValidationError`, `IsServerError` and `IsPoolError`
@@ -298,9 +304,9 @@ again with a DISCOVER.
 
 ```
 pkg/sdn/dhcp/
-├── types.go            # ServerConfig, InterfaceConfig, DHCPOptions, PXEOptions, Lease
+├── types.go            # Server interface, ServerStats, configuration, options and Lease types
 ├── errors.go           # Error values and types
-├── server.go           # Server interface and statistics
+├── server.go           # Statistics counters and message type names
 ├── coredhcp.go         # CoreDHCPServer: one server4 socket per interface
 ├── lease_manager.go    # LeaseStore
 ├── plugin_ipam.go      # IPAMPlugin: message handlers and address allocation
@@ -330,6 +336,6 @@ More in [CLI Usage](cli-usage.md).
 
 ## See Also
 
-- [README](#who-runs-the-dhcp-server) — Service overview
+- [Who runs the DHCP server](#who-runs-the-dhcp-server) — Service overview
 - [Configuration](configuration.md) — Configuration reference
 - [CLI Usage](cli-usage.md) — Reading pools and allocations

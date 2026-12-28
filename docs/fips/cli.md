@@ -1,6 +1,6 @@
 # FIPS Mode — CLI
 
-> **Status: NORMATIVE** · Scope: `--fips` flags and the FIPS `make` targets · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `--fips` flags and the FIPS `make` targets · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -34,7 +34,7 @@ Each flag is a boolean, default `false`, never required.
 
 | Command | Effect |
 |---|---|
-| `platformctl iso create --fips` | Builds a FIPS ISO: x86_64 only, FIPS kernel and OpenSSL provider, `fips=1`, `-fips` name suffix, `--fips` passed to the installer. The stock kernel is not prefetched |
+| `platformctl iso create --fips` | Builds a FIPS ISO: x86_64 only, FIPS kernel and OpenSSL provider, `fips=1`, `-fips` name suffix; the installer configuration on the ISO gets `os.fips: true`, and an installer without a configuration file runs with `--fips`. The stock kernel is not prefetched |
 | `platformctl install system --fips` | Sets `os.fips` (overriding the config file only when given). LUKS uses `pbkdf2`, and the FIPS kernel and OpenSSL provider are installed |
 | `platform-initrd boot --fips`, `platform-initrd recovery --fips` | Recorded in the initrd configuration but **not read**. The keyslot KDF follows the kernel's FIPS mode |
 | `platformctl firstboot --fips` | Parsed but **not read** |
