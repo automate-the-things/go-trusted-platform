@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 )
@@ -114,6 +115,29 @@ var leadingVerb = regexp.MustCompile(`^` + formatVerb)
 // privateAddress is one private address of a file: its 1-based line, its byte
 // offset in the file and the address as written, format verbs included, or its
 // net.IPv4 call.
+// goEscape matches one backslash escape of Go source. An escaped backslash is
+// a match of its own, so the letter after it starts no escape.
+var goEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|[0-7]{3}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[^\n])`)
+
+// blankEscapedSpace replaces each escape in Go source that stands for a
+// whitespace with as many tabs as it has bytes, so every line and offset stays
+// the same. The last character of such an escape is a word character, which
+// hides the word boundary in front of an address. A tab, unlike a space, is
+// not a flag of a format verb.
+func blankEscapedSpace(src string) string {
+	return goEscape.ReplaceAllStringFunc(src, func(escape string) string {
+		r, _, _, err := strconv.UnquoteChar(escape, 0)
+		if err != nil || !unicode.IsSpace(r) {
+			return escape
+		}
+		// A hex or octal escape above ASCII is one byte of a longer sequence.
+		if r > unicode.MaxASCII && escape[1] != 'u' && escape[1] != 'U' {
+			return escape
+		}
+		return strings.Repeat("\t", len(escape))
+	})
+}
+
 type privateAddress struct {
 	line   int
 	offset int
@@ -124,8 +148,12 @@ type privateAddress struct {
 // block, the format strings whose fixed octets put every address they write
 // inside one, and the net.IPv4 calls whose leading octets do. In prose, a
 // block's own network address followed by its own prefix length names the
-// block as a concept and is not returned.
+// block as a concept and is not returned. In Go source, an escaped whitespace
+// separates words as the whitespace it stands for.
 func privateAddresses(name, data string) []privateAddress {
+	if strings.HasSuffix(name, ".go") {
+		data = blankEscapedSpace(data)
+	}
 	var found []privateAddress
 	next := 0
 	for i, line := range strings.Split(data, "\n") {
