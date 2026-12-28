@@ -1,13 +1,13 @@
 # Cluster — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/cluster/` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: `pkg/app/backends/cluster.go`, `pkg/api/daemon/cluster_grpc_backend.go`, `pkg/api/grpc/cluster_service.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
-**Ownership first:** consensus, peer discovery and cluster formation are
-**go-qrdb's** (over **go-quicraft**), consumed through `go-quicbaas/sdk/go`.
-This package is the platform's orchestration and projection layer over an
-externally supplied consensus engine. See [architecture.md](architecture.md) §1.
+**Ownership first:** consensus, peer discovery, membership and cluster formation
+are **go-qrdb's** (over **go-quicraft**), consumed through `go-quicbaas/sdk/go`.
+This repository reads the status and the node list from the embedded go-quicbaas
+service and serves them. See [architecture.md](architecture.md) §1.
 
 ---
 
@@ -15,120 +15,48 @@ externally supplied consensus engine. See [architecture.md](architecture.md) §1
 
 | File | Holds |
 |---|---|
-| `pkg/cluster/types.go` | `NodeState`, `Node`, `NodeList`, `MembershipManager` |
-| `pkg/cluster/coordinator.go` | `ClusterState`, `ClusterStatus`, `Coordinator`, `CoordinatorOption`, `NewCoordinator`, unexported `coordinator` |
-| `pkg/cluster/member.go` | `RaftOperator`, `RaftMemberInfo`, `RaftState`, `NewMembershipManager`, unexported `membershipManager` |
-| `pkg/cluster/config.go` | `Config`, defaults, `NewConfig`, `Validate`, `Clone`, the `With*` copiers |
-| `pkg/cluster/state.go` | `RaftClusterState`, the transition table, `RaftClusterStatus`, `RaftStateManager`, `NewRaftStateManager` |
-| `pkg/cluster/node.go` | `ExtendedNodeState`, `ExtendedNode`, `ExtendedNodeList`, `ExtendedNodeRegistry` |
-| `pkg/cluster/errors.go` | 37 typed errors |
+| `pkg/app/backends/cluster.go` | `ClusterSurface`, `NewClusterBackend`, `PlatformClusterBackend`, unexported `clusterBackend` |
+| `pkg/app/backends/sdk_wiring.go` | `WireSDKBackends`, which hands the servicer to the daemon |
+| `pkg/api/daemon/mcp_cluster.go` | `ClusterServicer`, `ClusterStatusInfo`, `ClusterNodeInfo`, `ClusterNodesInfo`, `ErrClusterNotConfigured` |
+| `pkg/api/daemon/cluster_grpc_backend.go` | `clusterGRPCBackend`, `registerClusterGRPCService` |
+| `pkg/api/daemon/cluster_rest.go`, `quic_cluster.go` | The REST and QUIC handlers over the registered service |
+| `pkg/api/grpc/cluster_service.go`, `cluster_types.go` | `ClusterGRPCService`, its request model and its typed errors |
 
-## 2. The three interfaces
+None of these files has a build tag for the cluster feature.
 
-### `RaftOperator` — the seam
+## 2. The interfaces
+
+### `ClusterSurface` — what is read from go-quicbaas
 
 ```go
-type RaftOperator interface {
-	Bootstrap(ctx context.Context) error
-	AddVoter(ctx context.Context, id uint64, address string) error
-	AddNonvoter(ctx context.Context, id uint64, address string) error
-	RemoveServer(ctx context.Context, id uint64) error
-	GetLeader() (id uint64, address string, err error)
-	GetNodes() ([]RaftMemberInfo, error)
-	IsLeader() bool
-	GetState() RaftState
-	GetTerm() uint64
+type ClusterSurface interface {
+	ClusterStatus(ctx context.Context, req *quicbaasservice.ClusterStatusRequest) (*quicbaasservice.ClusterStatusResponse, error)
+	GetLeader(ctx context.Context, req *quicbaasservice.GetLeaderRequest) (*quicbaasservice.GetLeaderResponse, error)
 }
 ```
 
-**No implementation of this interface exists in this repository outside tests.**
-It is the contract the layer below satisfies. `RaftMemberInfo` is
-`{ID uint64, Address string, Voter bool}`. `RaftState` is
-`RaftStateFollower | RaftStateCandidate | RaftStateLeader | RaftStateShutdown`
-(an `int32` enum, iota-ordered).
+The embedded service facade satisfies it. **`GetLeader` is declared and not
+called**: the leader comes from the shard list of `ClusterStatus`, because a
+standalone service's `GetLeader` answers a synthetic leader 1.
 
-Note that `AddNonvoter` and `GetState` are declared and **never called** by
-`membershipManager`.
+### `ClusterServicer` — what the daemon asks for
 
-### `MembershipManager` — 13 methods
+`Bootstrap`, `Join(addresses)`, `Leave`, `Status` → `(*ClusterStatusInfo, error)`,
+`Nodes` → `(*ClusterNodesInfo, error)`, `IsLeader`, `NodeID`.
 
-`Bootstrap`, `Join(addresses)`, `Leave`, `AddNode(nodeID, address)`,
-`RemoveNode(nodeID)`, `GetNodes` → `(NodeList, error)`, `InvalidateCache`,
-`GetLeader`, `IsLeader`, `WaitForLeader`, `LocalNode`, `GetTerm`, `Close`.
-
-`NewMembershipManager(config *Config, raftOp RaftOperator, logger *logging.Logger) (*membershipManager, error)`
-returns the **unexported concrete type** — unusual for this codebase, and it
-means callers outside the package receive a pointer they can only use through
-the interface. The constructor **starts a goroutine** (the 100 ms leader-check
-ticker) before returning, so a manager that is created must be `Close`d.
-
-### `Coordinator` — 15 methods
-
-`Start`, `Stop`, `IsRunning`, `Bootstrap`, `Join(addresses)`, `Leave`,
-`Status` → `(*ClusterStatus, error)`, `Nodes` → `(NodeList, error)`,
-`IsLeader`, `GetLeader`, `WaitForLeader`, `IsHealthy`, `HealthCheck`,
-`Config`, `NodeID`.
-
-```go
-func NewCoordinator(config *Config, membership MembershipManager,
-	logger *logging.Logger, opts ...CoordinatorOption) (Coordinator, error)
-```
-
-| Option | Sets | Default constant | Value |
-|---|---|---|---|
-| `WithCoordinatorHealthCheckInterval(d)` | health ticker period | `DefaultCoordinatorHealthCheckInterval` | `5s` |
-| `WithCoordinatorLeaderWaitTimeout(d)` | leader wait bound | `DefaultCoordinatorLeaderWaitTimeout` | `30s` |
-| `WithCoordinatorShutdownTimeout(d)` | graceful shutdown bound | `DefaultCoordinatorShutdownTimeout` | `10s` |
-
-`NewCoordinator` returns `ErrNilConfig`, `ErrNilMembership` or `ErrNilLogger`
-for nil arguments, then `config.Validate()`'s error. The initial published
-status is `ClusterStateUninitialized`.
-
-**`leaderWaitTimeout` is stored and never read.** `Coordinator.WaitForLeader`
-delegates straight to `MembershipManager.WaitForLeader(ctx)`, which bounds on
-the caller's context. The option exists and has no effect.
+`clusterBackend` is the only implementation outside tests.
+`NewClusterBackend(svc, nodeID, raftAddress)` returns nil for a nil `svc`.
+`PlatformClusterBackend(*app.App)` returns nil when the platform runs no
+embedded go-quicbaas service, and takes the node ID and Raft address from the
+`quicbaas:` configuration.
 
 ## 3. Configuration
 
-`cluster.Config` is a **Go struct constructed programmatically**. It has no
-`yaml`, `json` or `mapstructure` tags on any field, and there is **no
-`cluster:` section in the platform configuration file.** Nothing in this repo
-parses one.
-
-| Field | Type | `NewConfig()` default | Validation |
-|---|---|---|---|
-| `NodeID` | `uint64` | `1` | `> 0` |
-| `ListenAddress` | `string` | `"0.0.0.0:7000"` | non-empty |
-| `AdvertiseAddress` | `string` | `""` | — (falls back to `ListenAddress`) |
-| `JoinAddresses` | `[]string` | `nil` | — (empty ⇒ bootstrap node) |
-| `DataDir` | `string` | `"./data/cluster"` | non-empty — **and then never read** |
-| `HeartbeatInterval` | `time.Duration` | `DefaultHeartbeatInterval` = `100ms` | `> 0` |
-| `ElectionTimeout` | `time.Duration` | `DefaultElectionTimeout` = `1s` | `> 0` **and** `>= 2 × HeartbeatInterval` |
-| `SnapshotInterval` | `time.Duration` | `DefaultSnapshotInterval` = `5m` | `> 0` |
-| `SnapshotThreshold` | `uint64` | `DefaultSnapshotThreshold` = `10000` | `> 0` |
-| `MaxConcurrentStreams` | `int` | `DefaultMaxConcurrentStreams` = `256` | `> 0` |
-
-Every validation failure is `ErrInvalidConfig{Field, Reason}`.
-
-**`HeartbeatInterval`, `ElectionTimeout`, `SnapshotInterval`,
-`SnapshotThreshold`, `MaxConcurrentStreams` and `DataDir` are validated and then
-unused by anything in `pkg/cluster`.** They are the tuning surface the layer
-below needs, carried through this struct. Do not document them as though this
-package acts on them; it does not.
-
-Accessors and copiers:
-
-- `GetAdvertiseAddress()` — `AdvertiseAddress` if set, else `ListenAddress`.
-- `IsBootstrap()` — `len(JoinAddresses) == 0`.
-- `Clone()` — deep copy, including `JoinAddresses`.
-- `WithNodeID`, `WithListenAddress`, `WithAdvertiseAddress`, `WithJoinAddresses`,
-  `WithDataDir`, `WithHeartbeatInterval`, `WithElectionTimeout`,
-  `WithSnapshotInterval`, `WithSnapshotThreshold`, `WithMaxConcurrentStreams` —
-  each clones the config, then sets one field.
+There is **no `cluster:` section in the platform configuration file.**
 
 ### Where the operator-facing configuration actually lives
 
-Cluster deployment is configured under **`quicbaas:`**, not `cluster:`
+Cluster deployment is configured under **`quicbaas:`**
 (`pkg/storage/quicbaas/config.go`):
 
 | Key | Type | Notes |
@@ -204,200 +132,81 @@ the shared server must not call `t.Parallel`.
 must be 'memory', 'file', or 'pebble'"*. Raft is enabled by `join-addresses`,
 not by the storage backend; a clustered node uses `pebble` for storage.
 
-The **`cluster` build tag** compiles `daemon.ClusterService` (§8). It is in the
-default `BUILD_TAGS`; `make -s print-build-tags` prints the derived set. The tag
-does not change what the daemon serves, because nothing constructs that service.
-Without the tag, `daemon.NewClusterService` is the stub in
-`cluster_service_stub.go`, which returns an error.
+## 4. Cluster state
 
-## 4. State machines
+The servicer derives the state on each read. There is no state machine and no
+stored state.
 
-Two, with different vocabularies, both in this package.
+| State | When |
+|---|---|
+| `uninitialized` | The embedded service lists no members. A standalone node reads this |
+| `degraded` | Members are listed and no leader is known |
+| `unknown` | Members are listed and a leader is known. Health is not known, so the state is not reported as running |
 
-### `ClusterState` — the coordinator's published state (a `string`)
+The leader is the leader of shard 1, or of the first shard when there is no
+shard 1. `HasQuorum` is true when a leader is known; no transport carries it.
 
-`uninitialized` → `bootstrapping` | `joining` → `running` ⇄ `degraded` →
-`leaving` → `stopped`.
+The gRPC adapter also maps the states `bootstrapping`, `joining`, `running`,
+`leaving` and `stopped` ([api.md](api.md) §5). `clusterBackend` never returns
+them.
 
-There is **no transition table and no guard** on `ClusterState`. The coordinator
-assigns it directly at each step, and `performHealthCheck` flips between
-`running` and `degraded` purely on quorum.
+## 5. Node fields
 
-### `RaftClusterState` — a guarded state machine (a `string`)
+`ClusterNodeInfo`, as `clusterBackend.Nodes` fills it:
 
-`uninitialized`, `bootstrapping`, `joining`, `follower`, `candidate`, `leader`,
-`leaving`, `shutdown`. `validRaftClusterTransitions` declares the legal edges;
-`CanTransitionTo` allows same-state transitions for idempotency and refuses
-anything else. `shutdown` is terminal.
+| Field | Value |
+|---|---|
+| `ID` | The member's Raft node ID |
+| `Address`, `RaftAddress` | The member's Raft address, the same value in both |
+| `IsLeader` | True for the member that leads (§4) |
+| `State` | Always `unknown` |
+| `LastSeen`, `JoinTime`, `Metadata` | Not supplied |
 
-Predicates: `IsValid`, `IsTerminal`, `IsOperational` (follower/candidate/leader),
-`IsTransitioning` (bootstrapping/joining/leaving), `IsRaftRole`.
-Helpers: `ParseRaftClusterState`, `AllRaftClusterStates`.
-
-`RaftStateManager` (`NewRaftStateManager()`): `GetState`, `SetState`,
-`GetStatus`, `UpdateStatus`, `WaitForState`, `OnStateChange`. `RaftClusterStatus`
-carries `State`, `NodeID`, `LeaderID`, `Term`, `CommitIndex`, `AppliedIndex`,
-`NodeCount`, `HealthyCount`, `LastHeartbeat`, `StartTime`, with `Uptime()` and
-`IsHealthy()` (operational, and — unless leader — a heartbeat within 30 s).
-
-**`RaftStateManager` has no caller outside tests.** `ErrInvalidClusterState`
-and `ErrInvalidStateTransition` both take a `ClusterState`, so
-`RaftClusterState` values are cast into the other type to construct them.
-
-## 5. Node vocabularies
-
-Three node types, deliberately distinct:
-
-| Type | Where | State type | Purpose |
-|---|---|---|---|
-| `Node` | `types.go` | `NodeState` (`int32`) | What `MembershipManager` and `Coordinator` return |
-| `RaftMemberInfo` | `member.go` | — | What `RaftOperator` returns: `{ID, Address, Voter}` |
-| `ExtendedNode` | `node.go` | `ExtendedNodeState` (`string`) | Health-tracking registry entry |
-
-`NodeState`: `NodeStateUnknown`, `NodeStateHealthy`, `NodeStateUnhealthy`,
-`NodeStateSuspect`, `NodeStateLeaving`. `String()` maps unknown-or-out-of-range
-to `"unknown"`.
-
-`ExtendedNodeState`: `unknown`, `healthy`, `unhealthy`, **`unreachable`**,
-`leaving`. `ToNodeState()` converts down; **`unreachable` has no `NodeState`
-equivalent and becomes `NodeStateUnknown`.** That lossiness is the reason the
-two types exist.
-
-`Node.IsHealthy()` is a pure state check. **`ExtendedNode.IsHealthy()` is a
-state check plus a liveness rule**: `LastSeen` must be within a hard-coded
-**30 seconds**. The two methods do not agree, by design.
-
-`NodeList` (`{Nodes []*Node, Leader *Node, Term uint64}`) offers `Count`,
-`HealthyCount`, `FindByID`, `Healthy`.
-`ExtendedNodeList` (`[]ExtendedNode`) offers `Leader`, `Followers`, `Healthy`,
-`Count`, `ByID`, `ByAddress`, `ByRaftAddress`, `SortByID`, `SortByJoinTime`,
-`Filter`.
-
-`ExtendedNodeRegistry` (`NewExtendedNodeRegistry()`) is a mutex-guarded
-`map[uint64]*ExtendedNode` with `Add`, `Remove`, `Get`, `List`, `UpdateState`,
-`SetLeader`, `ClearLeader`, `Count`, `HealthyCount`, `UpdateLastSeen`,
-`GetLeader`. Everything in and out is a `Clone`. **`SetLeader` clears every
-other node's leader flag before setting the target's — and clears them even
-when the target does not exist**, returning `ErrNodeNotFound` with the cluster
-left leaderless in the registry's view.
-
-**`ExtendedNodeRegistry` has no caller outside tests**, the same status as
-`RaftStateManager`.
+Nodes are sorted by ID. `ClusterNodesInfo.Leader` is a copy of the leader's
+entry, or nil when the leader is not a listed member. `Term` is not supplied.
 
 ## 6. Error semantics
 
-37 struct types in `errors.go`, all implementing `error`; those carrying a
-`Cause` implement `Unwrap`. Match with `errors.As`.
+Errors are typed structs in `pkg/api/grpc/cluster_types.go`. Match with
+`errors.As`.
 
-### By operation
-
-| Operation | Errors |
+| Operation | Errors from `clusterBackend` |
 |---|---|
-| `NewCoordinator` | `ErrNilConfig`, `ErrNilMembership`, `ErrNilLogger`, `ErrInvalidConfig` |
-| `Coordinator.Start` | `ErrCoordinatorAlreadyRunning` |
-| `Coordinator.Stop`, `Bootstrap`, `Join`, `Leave`, `Status`, `Nodes`, `GetLeader`, `WaitForLeader`, `HealthCheck` | `ErrCoordinatorNotRunning` when not started |
-| `Coordinator.Bootstrap` | `ErrBootstrapFailed{Reason, Cause}` |
-| `Coordinator.Join` | `ErrNoJoinAddresses`, `ErrJoinFailed{NodeID, Address, Reason, Cause}` |
-| `Coordinator.Leave` | `ErrLeaveFailed{NodeID, Reason, Cause}` |
-| `Coordinator.Status` | `ErrStatusUnavailable` |
-| `Coordinator.HealthCheck` | `ErrHealthCheckFailed{Reason, Cause}`, `ErrQuorumLost{Required, Available}`, `ErrNoLeader` |
-| `NewMembershipManager` | `ErrInvalidConfig` |
-| `membershipManager.*` | `ErrManagerClosed`, `ErrAlreadyJoined`, `ErrNotJoined` |
-| `membershipManager.AddNode` | `ErrNodeNotLeader{NodeID, LeaderID}`, `ErrInvalidConfig`, `ErrInvalidAddress`, `ErrNodeAlreadyExists`, `ErrAddNodeFailed` |
-| `membershipManager.RemoveNode` | `ErrNodeNotLeader`, `ErrInvalidConfig`, `ErrNodeNotFound`, `ErrRemoveNodeFailed` |
-| `membershipManager.GetNodes` / `GetLeader` | `ErrClusterUnavailable{Reason}`, `ErrNoLeader` |
-| `membershipManager.WaitForLeader` | `ErrLeadershipTimeout` |
-| `membershipManager.tryJoin` | `ErrInvalidAddress`, `ErrTimeout{Operation}`, `ErrJoinFailed` |
-| `ExtendedNodeRegistry` | `ErrNilNode`, `ErrInvalidNodeID`, `ErrNodeNotFound`, `ErrInvalidNodeState`, `ErrNoLeader` |
-| `RaftStateManager` | `ErrContextCancelled`, `ErrInvalidClusterState`, `ErrInvalidStateTransition` |
+| `Status`, `Nodes` | `ErrClusterOperationFailed{Operation, Reason}` when the embedded service returns an error |
+| `Bootstrap` | the same, then `ErrClusterAlreadyInitialized` with a leader or `ErrClusterNotInitialized` without one |
+| `Join`, `Leave` | `ErrClusterServiceUnavailable`, always |
+| `IsLeader` | none: a failed read answers `false` |
 
-Declared and never returned by any code path:
-`ErrClusterNotInitialized`, `ErrClusterAlreadyInitialized`,
-`ErrConnectionFailed`, `ErrClusterNotReady`, `ErrLeadershipLost`.
-
-### Fail-closed paths
-
-- **`AddNode` / `RemoveNode` refuse on a non-leader**, before touching
-  `RaftOperator`, returning `ErrNodeNotLeader` with the current leader's id so
-  the caller can redirect.
-- **`Bootstrap` and `Join` refuse when already joined** (`ErrAlreadyJoined`), so
-  a second bootstrap cannot split the cluster from this layer.
-- **`Join` with an empty address list is refused** at both the coordinator and
-  the membership manager (`ErrNoJoinAddresses`).
-- **`AddNode` refuses a duplicate node id** (`ErrNodeAlreadyExists`, checked
-  against the cache) and **`RemoveNode` refreshes the cache before concluding a
-  node does not exist**, so a stale cache cannot cause a spurious
-  `ErrNodeNotFound`.
-- **`HealthCheck` reports quorum loss as an error**, not as a degraded status:
-  `ErrQuorumLost{Required, Available}`, and `ErrNoLeader` when there is no
-  leader.
-- **`RaftClusterState.SetState` refuses an illegal transition.**
-- **The coordinator's lifecycle and cluster-read methods refuse when it is not
-  running** (`ErrCoordinatorNotRunning`, table above).
-
-### Not fail-closed
-
-- **A failed lifecycle operation publishes `ClusterStateDegraded` with
-  `ErrorMessage` and returns the error** — the coordinator stays running.
-- **`Coordinator.Stop` logs and continues when `membership.Leave` fails.**
-  Shutdown always completes.
-- **`performHealthCheck` swallows a `GetLeader` error**, publishing `LeaderID: 0`
-  rather than failing the sweep.
-- **`Coordinator.IsLeader` returns `false` when not running** rather than
-  erroring — safe, since false is the conservative answer.
+§8 gives the gRPC code of each.
 
 ## 7. Invariants and known limitations
 
 ### Invariants
 
-1. **Lifecycle state is atomic and lock-free to read.** `running` and `healthy`
-   are `atomic.Bool`; the status snapshot is an `atomic.Value` holding
-   `*ClusterStatus`. `Status` reads never block a health sweep.
-2. **`Status` returns a copy.** `statusCopy := *status` — a caller cannot mutate
-   coordinator state.
-3. **`updateStatus` is copy-on-write under `statusMu`**: load, copy, mutate the
-   copy, store. Concurrent updates serialise; readers never see a partial write.
-4. **`Coordinator.Start` recreates `stopChan`/`stoppedChan`**, so start → stop →
-   start works.
-5. **Shutdown ordering is fixed**: publish `leaving` → close `stopChan` → wait
-   for the health monitor (bounded by `shutdownTimeout`) → `membership.Leave`
-   (bounded again) → publish `stopped`.
-6. **`Bootstrap` and `Join` run an immediate `performHealthCheck`** so the
-   status carries a node count before the first ticker fires.
-7. **`Coordinator.Nodes` and every health sweep call `InvalidateCache()` first.**
-   Authoritative reads never serve a stale cache.
-8. **`GetNodes` returns clones.**
-9. **The local node is exempt from the leaving sweep.** `refreshNodeCache` marks
-   nodes absent from Raft as `NodeStateLeaving` except `config.NodeID`, so a
-   node that just joined is not immediately marked gone.
-10. **The leader's address wins.** When `GetLeader` returns a non-empty address,
-    it overwrites the cached address for that node id.
-11. **One leader poller, N waiters.** `leaderCheckLoop` ticks at 100 ms and fans
-    out to registered waiter channels with a non-blocking send; the waiter list
-    is truncated after each notification. `WaitForLeader` deregisters its
-    channel via `defer`.
-12. **`Close` is single-shot** (`closed.Swap(true)`), returns nil on a repeat,
-    stops the ticker, closes every waiter channel and nils the cache.
-13. **No `time.Sleep` anywhere.** Every wait is a `select` over a ticker, a
-    channel and a context.
-14. **`pkg/cluster` performs no I/O.** No files, no sockets, no `os/exec`. Its
-    only non-stdlib import is `pkg/logging`.
+1. **The servicer keeps no cluster state.** Every read is one `ClusterStatus`
+   call, so two reads cannot disagree because of a cache here.
+2. **Topology is not health.** The embedded service marks every configured
+   member healthy, a stopped follower included. The servicer drops that value:
+   the healthy count is 0 and every node state is `unknown`.
+3. **A standalone node is never leader.** `IsLeader` needs this node to be a
+   listed member and the shard leader.
+4. **No call changes membership.** `Bootstrap` only reads; `Join` and `Leave`
+   make no call to the embedded service.
+5. **The platform holds no membership code of its own.**
+   `TestNoClusterMembershipInThePlatform`
+   (`pkg/arch/cluster_membership_test.go`) fails on a declaration outside
+   `pkg/app/backends` and `pkg/api` that adds, removes or promotes a Raft
+   member.
 
 ### Known limitations
 
-1. **`tryJoin` is a placeholder.** It calls `AddVoter` **locally with this node's
-   own id and advertise address**. The `address` argument is used only for
-   validation and in the error. Joining does not contact the target node from
-   this layer.
-2. **`Leave` does not transfer leadership.** A leader that leaves removes itself.
-3. **`ExtendedNodeRegistry.SetLeader` clears all leader flags before verifying
-   the target exists** — §5.
-4. **`leaderWaitTimeout` is configurable and unused** — §2.
-5. **`RaftStateManager` and `ExtendedNodeRegistry` have no production callers.**
-6. **`AddNonvoter` and `GetState` are declared on `RaftOperator` and never
-   called.**
-7. **`NewMembershipManager` returns an unexported type** and starts a goroutine
-   before returning.
+1. **Join is refused.** The pinned go-quicbaas has no call to join a running
+   node to a cluster.
+2. **Leave is refused.** The pinned go-quicbaas sends a removal through the
+   local replica, which rejects it unless it leads.
+3. **Bootstrap cannot form a cluster at runtime.** A cluster forms at start from
+   the `quicbaas:` configuration (§3).
+4. **Node health and the Raft term are not reported.**
 
 ## 8. The daemon and API layers
 
@@ -448,40 +257,11 @@ Its `mapError`:
 | `ErrClusterOperationFailed` | `Internal` |
 | anything else | `Internal` |
 
-### `daemon.ClusterService` — build-tagged
-
-`pkg/api/daemon/cluster_service.go` carries `//go:build cluster`;
-`cluster_service_stub.go` carries `//go:build !cluster`. The tagged version:
-
-- `NewClusterService(*app.App, *slog.Logger)` validates that the DAO factory is
-  a `*quicbaas.Factory`, that the client is started, and that the service
-  satisfies `clusterComponentsGetter`. Each failure is
-  `ErrInvalidConfig{Reason}`.
-- `RegisterGRPCServices(*grpc.Server)` is where the coordinator is actually
-  fetched — `clusterSvc.GetClusterCoordinator(ctx)` — and stored. **It
-  registers no gRPC service despite its name.**
-- `Start`/`Stop` drive `Coordinator.Start`/`Stop`; `Name()` is `"cluster"`.
-- The rest (`Bootstrap`, `Join`, `Leave`, `Status`, `Nodes`, `IsLeader`,
-  `GetLeader`, `WaitForLeader`, `IsHealthy`, `HealthCheck`, `NodeID`, `Config`,
-  `Coordinator`) delegates. Before `Start`, every call but `Stop` that can return
-  an error answers `ErrServiceNotRunning`. A failed start, stop or lifecycle call is wrapped as
-  `ErrProvisionFailed` or `ErrShutdownFailed`; `Status` returns the coordinator's
-  error as it is.
-
-**The stub's method signatures differ from the tagged version's** — `Status`,
-`Nodes`, `GetLeader`, `WaitForLeader`, `Config` and `Coordinator` return
-`interface{}` instead of the `cluster.*` types. Code that compiles against one
-does not necessarily compile against the other.
-
-### The tag-agnostic servicer types
+### The servicer types
 
 `pkg/api/daemon/mcp_cluster.go` defines `ClusterServicer` plus
-`ClusterStatusInfo` and `ClusterNodeInfo` — plain structs mirroring
-`cluster.ClusterStatus` and `cluster.Node` so that this file does
-not import `pkg/cluster`.
-`mcp_cluster_adapter.go` (tagged) bridges `*ClusterService` to `ClusterServicer`
-through the unexported `clusterCore` interface, which exists so the adapter is
-unit-testable without a real coordinator.
+`ClusterStatusInfo`, `ClusterNodeInfo` and `ClusterNodesInfo` — plain structs, so
+the API layer does not import the go-quicbaas types the servicer reads.
 
 `Daemon.SetClusterService(svc ClusterServicer)` stores it in the gRPC
 backend. `platformd serve` and every embedded host call it through
@@ -492,84 +272,61 @@ returns `Unavailable`.
 
 ## 9. Persistence
 
-**None in this repository.** `Config.DataDir` is validated non-empty and never
-read. Raft log, snapshots and state-machine storage belong to the layer below;
-their schema, compatibility and migration rules are go-qrdb's.
+**None in this feature.** Raft log, snapshots and state-machine storage belong
+to the layer below; their schema, compatibility and migration rules are
+go-qrdb's.
 
 ## 10. Test strategy
 
 | Layer | Location | Covers |
 |---|---|---|
-| Unit | `pkg/cluster/config_test.go` | Every validation rule, `Clone`, the `With*` copiers |
-| Unit | `pkg/cluster/coordinator_test.go` | Lifecycle, quorum arithmetic, status publication, health loop |
-| Unit | `pkg/cluster/member_test.go` | Cache TTL and invalidation, leader tracking, waiter fan-out, leader-only guards |
-| Unit | `pkg/cluster/node_test.go` | `ExtendedNode*` types and the registry |
-| Unit | `pkg/cluster/state_test.go` | The transition table and `RaftStateManager` |
-| Unit | `pkg/cluster/errors_test.go` | Message formatting and `Unwrap` |
-| Unit | `pkg/cluster/multinode_test.go` | Real coordinators and membership managers over one shared in-memory Raft group: formation, discovery, follower and majority loss, rejoin, leader failover |
+| Unit | `pkg/app/backends/cluster_test.go` | Status, nodes, leader, the refusals and SDK errors over a fake `ClusterSurface` |
+| Unit | `pkg/app/backends/sdk_wiring_test.go` | `WireSDKBackends` sets the servicer, and sets none without one |
+| Unit | `pkg/api/daemon/cluster_grpc_backend_test.go` | The adapter: projections, filters, paging, errors, the unset servicer |
+| Unit | `pkg/api/daemon/cluster_rest_test.go`, `cluster_quic_sdk_test.go`, `cluster_mcp_sdk_test.go`, `mcp_cluster_test.go` | The REST, QUIC and MCP forms of the registered service |
+| Unit | `pkg/api/grpc/cluster_service_test.go` | Request validation and `mapError` |
+| Unit | `pkg/arch/cluster_membership_test.go` | No Raft membership code in the platform |
 | Unit | `pkg/sdn/cluster/multinode_test.go` | Per-node state managers over one store: concurrent reads agree, state outlives the writing node |
-| Bench | `pkg/cluster/benchmark_test.go` | |
 | Unit | `pkg/cli/commands/cluster/*_test.go` | Command wiring, flag validation, formatting helpers |
 
 Make targets:
 
 ```sh
-make test-pkg PKG=./pkg/cluster/
+make test-pkg PKG=./pkg/app/backends/
+make test-pkg PKG=./pkg/api/daemon/
 make test-pkg PKG=./pkg/sdn/cluster/
 make stress-sdn-cluster                  # -run TestCluster ./stress/...
 ```
 
-There is no cluster integration suite: the multi-node tests run in memory in
-`make test`, with the leader-check ticks on `testing/synctest` time.
+Formation, failover and membership change are tested by go-qrdb.
 
-**Fault-injection seams.** `RaftOperator` is the seam: a fake that returns
-`ErrClusterUnavailable`, an empty node list, no leader, or a leader that flips
-between calls exercises every branch of the coordinator and the membership
-manager without a consensus engine. `WithCoordinatorHealthCheckInterval`
-compresses the health loop for tests; `clusterCore` fakes the MCP adapter.
+**Fault-injection seams.** `ClusterSurface` is the seam below: a fake that
+returns an error, no members or no leader exercises every branch of the
+servicer. `ClusterServicer` is the seam above, for the daemon's transports.
 
 ## 11. Observability
 
-### Log events (`pkg/logging`, from the coordinator and membership manager)
+### Log events
 
-Nothing constructs the coordinator or the membership manager outside tests, so
-`platformd serve` does not write these lines.
+| Level | Event | Fields | Written by |
+|---|---|---|---|
+| error | `cluster operation failed` | `operation` | `mapError`, `pkg/api/grpc/cluster_service.go` |
 
-| Level | Event | Fields |
-|---|---|---|
-| info | `cluster coordinator starting` / `started successfully` / `stopping` / `stopped` | `node_id` |
-| info | `bootstrapping new cluster` / `cluster bootstrapped successfully` | `node_id`, `address` |
-| info | `joining cluster` / `joining existing cluster` | `node_id`, `addresses` / `join_addresses` |
-| info | `joined cluster successfully` | `node_id`, `via_address` |
-| info | `leaving cluster` / `left cluster successfully` | `node_id` |
-| info | `adding node to cluster` / `node added successfully` | `node_id`, `address` |
-| info | `removing node from cluster` / `node removed successfully` | `node_id` |
-| warn | `join attempt failed` | `address`, `error` |
-| **warn** | `health check failed to get nodes` | `error` |
-| warn | `failed to leave cluster gracefully` | `error` |
-| warn | `health monitor shutdown timed out` | `timeout` |
-| debug | `membership manager created` / `closing membership manager` | `node_id`, `address` |
-
-`daemon.ClusterService` adds `slog` lines at info for each lifecycle step and at
-error for each failure. `"Cluster service initialized"` carries
-`coordinator_ready` and `node_id`.
+The servicer and the daemon adapter write no log lines of their own.
 
 ### Metrics
 
-None emitted. Quorum, node count and healthy count are read by polling
-`Status`.
+None emitted. The node count and the leader are read by polling `GetStatus`.
 
 ### Audit
 
-No audit record type for cluster operations. Bootstrap, join, leave, add-node
-and remove-node are info-level log lines only.
+No audit record type for cluster operations.
 
 ### Health
 
-**There is no `cluster` component in the platform health registry.**
-`Coordinator.HealthCheck` and `IsHealthy` are Go calls; nothing registers a
-`health.HealthChecker` for the cluster, so `platformctl health --detailed` will
-never show a cluster row. See [`docs/health/`](../health/).
+**There is no `cluster` component in the platform health registry.** Nothing
+registers a `health.HealthChecker` for the cluster, so
+`platformctl health --detailed` will never show a cluster row. See [`docs/health/`](../health/).
 
 ## 12. Related
 
