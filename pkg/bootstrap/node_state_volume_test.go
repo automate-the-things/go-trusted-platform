@@ -129,8 +129,8 @@ func TestNodeStateVolume_IncompleteOrMistypedRefused(t *testing.T) {
 	}
 
 	for storage, key := range map[string]string{
-		"{state_volme: {size: 512}}":              "storage.state_volme",
-		"{state_volume: {size: 512, clas: fast}}": "storage.state_volume.clas",
+		"{state-volume: {size: 512}}":                      "storage.state-volume",
+		"{state_volume: {size: 512, storage_class: fast}}": "storage.state_volume.storage_class",
 	} {
 		var node NodeConfig
 		err := yaml.Unmarshal([]byte("hostname: d1\nstorage: "+storage+"\n"), &node)
