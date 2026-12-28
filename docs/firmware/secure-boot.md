@@ -144,7 +144,7 @@ secure-boot:
 ### Field Descriptions
 
 - **`enabled`** (bool, optional) - Enables Secure Boot support. If false, UKI signing and enforcement are skipped. Default: false.
-- **`enforce`** (bool, optional) - Attempt to transition firmware into enforced Secure Boot mode. Default: false. SAFETY: enforcement only proceeds if the signed UKI verifies against the db certificate AND the firmware is in Setup Mode. Failures are logged as warnings and never abort the install.
+- **`enforce`** (bool, optional) - Attempt to transition firmware into enforced Secure Boot mode. Default: false. SAFETY: enforcement only proceeds if the signed UKI verifies against the db certificate AND the firmware is in Setup Mode. Failures of the enforcement step are logged and never abort the install. An unusable `install-db` certificate stops the install before it starts (see [Overview](#overview)).
 - **`resign-mode`** (string, optional) - `remote` (default) or `local`. Controls whether DB signing uses remote KMS (digest only) or local key material.
 - **`pk`, `kek`, `db`** - Key reference blocks. When `enabled`, `db.key-uri` is required; when `enforce` is set, `pk.key-uri` and `kek.key-uri` are required as well. Every URI must be `kms://` or `file://` (`SecureBootConfig.Validate`, `pkg/installer/types.go`). An unknown `resign-mode` is an error.
 - **`install-db`** - Key reference block of the installer's key, in the same form as `db`. It must not name the same key or certificate as `db`. A node uses only its certificate: a `file://` `cert-uri`, otherwise `INSTALL-DB.crt` in the Secure Boot keys directory.
@@ -362,8 +362,9 @@ the installer's certificate out.
 diskless install leaves it out. If a machine with a disk has none, the
 installer logs a warning and enrolls the DB certificate alone; that machine
 then refuses the signed installer medium. If `install-db.cert-uri` is set and
-its certificate is missing or unreadable, the installer enrolls nothing and
-reports that Secure Boot enforcement failed; the machine boots without it.
+its certificate is missing or unreadable, or `INSTALL-DB.crt` is there and is not
+a certificate, the installer stops before it clears the TPM or writes to the
+disk or the firmware.
 
 ### Safe-by-Default Behavior
 
