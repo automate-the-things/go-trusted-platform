@@ -1,6 +1,6 @@
 # Build Tags Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-25
 > The `WITH_*` Makefile variables and the Go build tags each one adds to `BUILD_TAGS`.
 
 This document describes all build tags used in go-trusted-platform for conditional compilation and feature selection.
@@ -19,7 +19,7 @@ command line, and print the resulting list with `make -s print-build-tags`.
 The default list is:
 
 ```
-iam rest quic mcp cluster gms_pure_go opa nbd raft timeseries qrdb_ts kubernetes pkcs8 frost local objstore codec_json codec_msgpack codec_cbor
+iam rest quic mcp gms_pure_go opa nbd raft timeseries qrdb_ts kubernetes pkcs8 frost local objstore codec_json codec_msgpack codec_cbor
 ```
 
 ### `GO_BUILD_TAGS`
@@ -44,13 +44,12 @@ not reach a command.
 
 ## Always-On Tags
 
-`iam rest quic mcp cluster gms_pure_go opa nbd` are in `BUILD_TAGS`
+`iam rest quic mcp gms_pure_go opa nbd` are in `BUILD_TAGS`
 unconditionally; no `WITH_*` variable removes them.
 
 | Tag | Without it |
 |---|---|
 | `iam` | The IAM service is a stub and startup fails with "IAM service not enabled" |
-| `cluster` | The cluster service is a stub |
 | `gms_pure_go` | A `CGO_ENABLED=0` build of go-mysql-server does not compile; the tag selects its pure-Go regex package |
 | `opa` | The OPA policy engines (`pkg/policy/opa`, `pkg/compute/container`) are stubs that return `ErrOPANotBuilt` |
 | `nbd` | The binary holds no NBD code, and a `diskless-nbd` node is refused with `disklessroot.ErrNBDNotBuilt` |
@@ -128,9 +127,13 @@ their cloud:
 | `WITH_VAULT` | 0 | HashiCorp Vault (`vault`) |
 
 Each per-service variable defaults to 0 and can be set on its own.
-`WITH_OBJSTORE_MINIO` (`minio`) is the one storage backend outside the groups.
 `WITH_OBJSTORE_LOCAL` defaults to 1 (`local`), and `objstore` is added whenever
 any storage backend is on.
+
+An S3-compatible server has no tag of its own. Build with `WITH_OBJSTORE_S3=1`
+and configure go-objstore's `s3` backend with its `endpoint` setting, the
+server's URL. Set `forcePathStyle` to `"true"` if the server needs path-style
+bucket addresses.
 
 ## Security/Crypto Tags
 
@@ -194,7 +197,7 @@ Platform-specific build tags used by the Makefile.
 | `kubernetes` | `WITH_KUBERNETES=1` (default; a device or appliance build passes `WITH_KUBERNETES=0` to make, as no make target sets it for them; `make build-gatewayd` drops the tag) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster) and `pkg/kubecluster`, the tenant cluster's spec and its three-control-node rule. Without it `platformctl kube` is a stub that fails with a descriptive error and `pkg/kubecluster` is empty. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin. `kube assess` works; `kube import` and `kube cluster` stop with an error because they are not implemented |
 | `key_safety` | **Unavailable** | Would add the `platformctl kms` key-safety command (`pkg/cli/commands/kms/key_safety.go`), but a build with it fails: that file calls `SetKeySafety`, `GetKeySafety`, `ClearKeySafety`, `SafetyCheck` and `SafetyReport` on `KeyManagementServiceClient`, and that interface (`sdk/go/gen/kms_grpc.pb.go`) declares none of them. Do not pass `GO_BUILD_TAGS=key_safety`; no `WITH_*` variable sets it |
 
-Some files are selected by the **absence** of a tag (`!iam`, `!cluster`,
+Some files are selected by the **absence** of a tag (`!iam`,
 `!fips`, `!awscompute`, `!azurecompute`, `!gcpcompute`, `!key_safety`,
 `!platform_web`, `!desktop`, `!kubernetes`, `!opa`, `!nbd`, `!vector`,
 `!tpm_simulator`, `!e2e_seed`). A build with the tag never sees them;

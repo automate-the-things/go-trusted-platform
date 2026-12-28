@@ -279,6 +279,9 @@ func TestAppFixtureFindingsReportsNumericAddresses(t *testing.T) {
 
 	private := netip.AddrFrom4([4]byte{10, 4, 6, 2}).String()
 	require.Equal(t, map[string][]string{
-		"pkg/app/x_test.go": {"pkg/app/x_test.go:3: " + private},
+		"pkg/app/x_test.go": {
+			"pkg/app/x_test.go:3: net.IPv4(10, 4, ...)",
+			"pkg/app/x_test.go:3: " + private,
+		},
 	}, appFixtureFindings(t, root))
 }

@@ -1,4 +1,22 @@
-# ci-template: v1.88.0 — canonical CI for all first-party Go repos.
+# ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# v1.89.2: room for a slow checkout. On a slow path to GitHub a self-hosted
+# checkout alone took 5 to 21 minutes, so a job that checks the repository out
+# on a self-hosted runner gets more than 15 minutes: signatures, lint-gates and
+# sdkjs have 30. The template's Row job, which v1.89.2 raises, is not here.
+# v1.89.1: Preflight and Gitleaks are hosted in a merge_group run again,
+# whatever CI_QUEUE_RUNNER_LABEL says; v1.89.0 had moved them to a merge queue
+# unit. They have no overflow, and every job of the group waits for Preflight.
+# No limit is raised and no check is dropped. The pool choice of the later jobs
+# (queue units first) is unchanged.
+# v1.89.0: a merge_group run took the hosted pool first while the merge queue
+# units stood ready. With CI_QUEUE_RUNNER_LABEL set and valid under `balanced`,
+# `Balanced runner pool (ruling 1137)` sends it to the self-hosted queue units
+# first. Hosted is the overflow: only when a job of this repository that asks
+# for the queue label has waited past CI_OVERFLOW_WAIT_SECONDS and longer than
+# its oldest queued hosted job. The jobs of pull requests and pushes do not
+# count against a merge_group run. Label unset, or another event: unchanged.
+# Preflight and Gitleaks, which name their runner themselves, took a merge
+# queue unit in a merge_group run; v1.89.1 withdrew that.
 # v1.88.0: GitHub hands a runner any queued job whose labels it covers, so a
 # merge queue unit took pull request and push jobs that asked only for the
 # pool label, and merge_group jobs waited. With the repository variable
@@ -1084,6 +1102,8 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
+    # v1.89.1: so too in a merge_group run; v1.89.0's merge queue unit is
+    # withdrawn (no overflow, and every job of the group waits for this one).
     runs-on: ubuntu-latest   # v1.76
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
@@ -1674,12 +1694,14 @@ jobs:
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
           # v1.79: HW, the seconds the oldest queued hosted job has waited.
-          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.89.0: QW, the same for a job that asks for the queue label.
+          read -r H S1 S2 HQ SQ W1 W2 HW QW < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
                       w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
                           | if $now > $c then ($now - $c | floor) else 0 end),
+                      m: ($ql != "" and ($l | any(. == "self-hosted")) and ($l | any(. == $ql))),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -1690,9 +1712,10 @@ jobs:
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
                ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0),
+               ([$j[] | select(.m and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
+          [ -n "${QW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
@@ -1706,7 +1729,16 @@ jobs:
           hback=0 sback=0
           [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
           { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
-          if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
+          # v1.89.0: a merge_group run with the queue label: the queue units
+          # first, whatever the counts of the other events' jobs say.
+          if [ "$EVENT" = merge_group ] && [ -n "$QEXTRA" ]; then
+            if [ "$QW" -gt "$OW" ] && [ "$HW" -lt "$QW" ]; then
+              why="merge queue overflow (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s, past ${OW}s, and the oldest queued hosted job ${HW}s"
+            else
+              pick=self
+              why="merge queue units first (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s (overflow past ${OW}s when hosted waits less), the oldest queued hosted job ${HW}s"
+            fi
+          elif [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
             why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
           elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
             # v1.86.1 (owner order 12-11): overflow both ways. A hosted
@@ -2380,7 +2412,8 @@ jobs:
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          # LOCAL (#2993): 2 on every event, since make check-proto-breaking compares with HEAD^1 in the merge group and on main too.
+          fetch-depth: 2
 
       # v1.27: mask the forge credential, and the token inside a credentialed
       # URL, before any step can echo it.
@@ -2541,6 +2574,13 @@ jobs:
         env:
           IN_IMAGE_MEMORY: 4g
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make fmt-check
+
+      # LOCAL (#2993): a breaking change of the gRPC API must raise WireVersion, and the toolchain image bakes the buf that finds one.
+      - name: make check-proto-breaking
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        env:
+          IN_IMAGE_MEMORY: 4g
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make check-proto-breaking
 
       # v1.86.0 (ruling 1926): the affected-package selection,
       # scripts/ci-affected.py (template v1, ships beside ci.yml). On a pull
@@ -3249,7 +3289,7 @@ jobs:
     # Runner (ruling 999): ubuntu-latest. The 10.6 GB above was a container
     # layer; the job now runs on the runner with no image.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'ubuntu-latest' }}   # v1.48
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
     steps:
@@ -3433,7 +3473,7 @@ jobs:
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ needs.preflight.outputs.docs_only != 'true' && !github.event.pull_request.draft && (needs.preflight.outputs.verdict == 'run') && !contains(needs.preflight.outputs.mq_skip, ',sdkjs,') }}
     needs: preflight
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GOFLAGS: -buildvcs=false -mod=readonly   # ruling 869: modules are never rewritten on the pool
     steps:
@@ -5374,7 +5414,7 @@ jobs:
     # v1.67: never on a held run (preflight's verdict `held`), whose runner
     # selection is skipped.
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict != 'held' }}
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
