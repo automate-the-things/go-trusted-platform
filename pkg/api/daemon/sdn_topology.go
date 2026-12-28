@@ -16,17 +16,21 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/topology"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/vxlan"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -48,6 +52,9 @@ type topologySource struct {
 	members func(ctx context.Context) ([]topology.Identity, error)
 	// records are the hosts' records in the cluster's store.
 	records topologyRecords
+	// peers decides what the user of a client certificate may do. Without it
+	// no certificate gets the whole network.
+	peers *iamTokenAuthorizer
 	// now is the clock; nil is time.Now.
 	now func() time.Time
 }
@@ -144,6 +151,40 @@ func (src topologySource) everyHost(ctx context.Context, self topology.Host) ([]
 	return topology.Members(self, members, records, src.time()), nil
 }
 
+// errWholeTopologyDenied refuses a caller of the system tenant whose sdn:read
+// grant is not verified. It does not say why.
+var errWholeTopologyDenied = status.Error(codes.PermissionDenied, "the topology of every tenant needs sdn:read in the system tenant")
+
+// authorizeWhole admits a caller of the system tenant, systemTenantID, to the
+// topology of every tenant. The gRPC interceptor has checked the scope of a
+// token. It checks no permission of a client certificate, so the certificate's
+// stored user is decided here as on QUIC, by CheckPeerPermission. A user or a
+// grant that cannot be read is a refusal.
+func (src topologySource) authorizeWhole(ctx context.Context, systemTenantID string) error {
+	if grant, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && grant != nil {
+		return nil
+	}
+	identity := IdentityFromContext(ctx)
+	if identity == nil || identity.ID == "" || src.peers == nil {
+		return errWholeTopologyDenied
+	}
+	user, ok := lookupCertificateUser(ctx, src.peers.iam, systemTenantID,
+		certificateUserMatcher(identity.ID, certificateSubjectIsEmail(identity)))
+	if !ok {
+		return errWholeTopologyDenied
+	}
+	allowed, err := src.peers.CheckPeerPermission(ctx,
+		&platformtoken.AuthorizedContext{Subject: user.ID, TenantID: systemTenantID}, "sdn", "read")
+	if err != nil {
+		slog.Warn("sdn:read of a certificate's user was not decided", "user_id", user.ID, "error", err)
+		return errWholeTopologyDenied
+	}
+	if !allowed {
+		return errWholeTopologyDenied
+	}
+	return nil
+}
+
 // setTopologySource sets what GetNetworkTopology reads beside the switch.
 func (s *SDNService) setTopologySource(src topologySource) {
 	s.mu.Lock()
@@ -190,8 +231,8 @@ var topologyHostOrder = pageOrder[topology.Host]{
 // GetNetworkTopology answers with the bridges of every host of the cluster,
 // their ports with what is behind them, and the links between them. This host
 // is read from its switch, the others from their records. A tenant's caller
-// gets its own part; the system tenant and the host's own operator get the
-// whole.
+// gets its own part; the host's own operator and a caller of the system tenant
+// with sdn:read get the whole.
 func (s *SDNService) GetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
 	caller, bound := callerTenant(ctx)
 	if !bound {
@@ -205,6 +246,11 @@ func (s *SDNService) GetNetworkTopology(ctx context.Context, req *platformv1.Get
 	s.mu.RUnlock()
 	if client == nil {
 		return nil, errOVSUnavailable
+	}
+	if bound && tenant.IsSystemTenant(s.systemTenantID, caller) {
+		if err := src.authorizeWhole(ctx, caller); err != nil {
+			return nil, err
+		}
 	}
 
 	self, err := src.collect(ctx, client)

@@ -19,12 +19,14 @@ import (
 	"testing"
 	"time"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/overlay"
@@ -87,14 +89,34 @@ func newTopologyTestService() *SDNService {
 				Segment: 100012, State: topology.StateUp,
 			}}
 		},
+		peers: topologyPeers(),
 	})
 	return svc
+}
+
+// topologyCallerCtx is a caller with the client certificate of the user
+// operator of tenant.
+func topologyCallerCtx(tenant string) context.Context {
+	return context.WithValue(context.Background(), ContextKeyIdentity,
+		&auth.Identity{ID: "operator", Name: "operator", TenantID: tenant})
+}
+
+// topologyPeers decides for one stored user, operator of the system tenant,
+// who has the role net-reader. Only that role has sdn:read.
+func topologyPeers() *iamTokenAuthorizer {
+	var asked []*sdkiam.CheckRequest
+	return &iamTokenAuthorizer{
+		pep: pepGrantingRole("net-reader", "sdn", "read", &asked),
+		iam: &storedUsersIAM{users: []*sdkiam.User{{
+			ID: "7301", TenantID: "system", Username: "operator", Lifecycle: "active", Roles: []string{"net-reader"},
+		}}},
+	}
 }
 
 func TestGetNetworkTopology_OneHost(t *testing.T) {
 	svc := newTopologyTestService()
 	before := time.Now()
-	resp, err := svc.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+	resp, err := svc.GetNetworkTopology(topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
 	require.NoError(t, err)
 	topo := resp.GetTopology()
 
@@ -156,7 +178,7 @@ func TestGetNetworkTopology_UnboundCaller(t *testing.T) {
 
 func TestGetNetworkTopology_TenantCaller(t *testing.T) {
 	svc := newTopologyTestService()
-	resp, err := svc.GetNetworkTopology(tenantCallerCtx("tenant-a"), &platformv1.GetNetworkTopologyRequest{})
+	resp, err := svc.GetNetworkTopology(topologyCallerCtx("tenant-a"), &platformv1.GetNetworkTopologyRequest{})
 	require.NoError(t, err)
 	topo := resp.GetTopology()
 
@@ -173,7 +195,7 @@ func TestGetNetworkTopology_TenantCaller(t *testing.T) {
 
 	// Another tenant, and a caller whose tenant is not known, see nothing.
 	for _, caller := range []string{"tenant-b", ""} {
-		resp, err := svc.GetNetworkTopology(tenantCallerCtx(caller), &platformv1.GetNetworkTopologyRequest{})
+		resp, err := svc.GetNetworkTopology(topologyCallerCtx(caller), &platformv1.GetNetworkTopologyRequest{})
 		require.NoError(t, err)
 		assert.Empty(t, resp.GetTopology().GetHosts(), "caller %q", caller)
 		assert.Empty(t, resp.GetTopology().GetLinks(), "caller %q", caller)
@@ -184,7 +206,7 @@ func TestGetNetworkTopology_TenantCaller(t *testing.T) {
 func TestGetNetworkTopology_NoSwitch(t *testing.T) {
 	// The stub of a host with no Open vSwitch.
 	_, err := (&SDNService{systemTenantID: "system"}).GetNetworkTopology(
-		tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+		topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 
 	// A switch that does not answer is no empty network.
@@ -192,13 +214,13 @@ func TestGetNetworkTopology_NoSwitch(t *testing.T) {
 	svc.ovsClient.(*ConfigurableMockOVSClient).listBridgesFunc = func(context.Context) ([]*ovs.Bridge, error) {
 		return nil, ovs.ErrConnectionFailed
 	}
-	_, err = svc.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+	_, err = svc.GetNetworkTopology(topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestGetNetworkTopology_Pages(t *testing.T) {
 	svc := newTopologyTestService()
-	resp, err := svc.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{
+	resp, err := svc.GetNetworkTopology(topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{
 		Pagination: &platformv1.PaginationRequest{Page: 2, PageSize: 1},
 	})
 	require.NoError(t, err)
@@ -206,7 +228,7 @@ func TestGetNetworkTopology_Pages(t *testing.T) {
 	assert.Empty(t, resp.GetTopology().GetLinks(), "a page has the links of its own hosts")
 	assert.EqualValues(t, 1, resp.GetTopology().GetPagination().GetTotalItems())
 
-	_, err = svc.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{
+	_, err = svc.GetNetworkTopology(topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{
 		Pagination: &platformv1.PaginationRequest{SortBy: "color"},
 	})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
@@ -270,6 +292,7 @@ func (c *topologyTestCluster) service(id uint64, local, remote string) *SDNServi
 			return clusterTopologyMembers(ctx, backend)
 		},
 		records: c.records,
+		peers:   topologyPeers(),
 		now:     func() time.Time { return c.now },
 	})
 	return svc
@@ -289,7 +312,7 @@ func (c *topologyTestCluster) publish(t *testing.T, svc *SDNService) {
 
 func askTopology(t *testing.T, svc *SDNService, tenant string, page *platformv1.PaginationRequest) *platformv1.NetworkTopology {
 	t.Helper()
-	resp, err := svc.GetNetworkTopology(tenantCallerCtx(tenant), &platformv1.GetNetworkTopologyRequest{Pagination: page})
+	resp, err := svc.GetNetworkTopology(topologyCallerCtx(tenant), &platformv1.GetNetworkTopologyRequest{Pagination: page})
 	require.NoError(t, err)
 	return resp.GetTopology()
 }
@@ -392,13 +415,80 @@ func TestGetNetworkTopology_TenantCallerOfTwoHosts(t *testing.T) {
 	}
 }
 
+// A client certificate of the system tenant gets the whole network only when
+// its stored user has sdn:read. Nothing of the network is in the refusal.
+func TestGetNetworkTopology_SystemCertificateNeedsSDNRead(t *testing.T) {
+	c := newTopologyTestCluster(t, 7, 8)
+	seven, eight := c.service(7, "192.0.2.1", "192.0.2.2"), c.service(8, "192.0.2.2", "192.0.2.1")
+	c.publish(t, eight)
+	withPeers := func(change func(*iamTokenAuthorizer)) *iamTokenAuthorizer {
+		peers := topologyPeers()
+		change(peers)
+		return peers
+	}
+	noRole := &storedUsersIAM{users: []*sdkiam.User{{
+		ID: "7301", TenantID: "system", Username: "operator", Lifecycle: "active", Roles: []string{"auditor"},
+	}}}
+
+	for name, peers := range map[string]*iamTokenAuthorizer{
+		"no grant":      withPeers(func(a *iamTokenAuthorizer) { a.iam = noRole }),
+		"unknown user":  withPeers(func(a *iamTokenAuthorizer) { a.iam = &storedUsersIAM{} }),
+		"no user store": withPeers(func(a *iamTokenAuthorizer) { a.iam = nil }),
+		"no decision point": withPeers(func(a *iamTokenAuthorizer) {
+			a.pep = nil
+		}),
+		"no decision": withPeers(func(a *iamTokenAuthorizer) {
+			a.pep = &mockSDKPEPClient{checkFunc: func(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+				return &sdkiam.CheckResponse{Allowed: true}, assert.AnError
+			}}
+		}),
+		"not configured": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := seven.topologySource
+			src.peers = peers
+			svc := c.service(7, "192.0.2.1", "192.0.2.2")
+			svc.setTopologySource(src)
+
+			resp, err := svc.GetNetworkTopology(topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Nil(t, resp)
+
+			// The certificate of another tenant needs no grant for its own part,
+			// and the operator on the host's socket needs none for the whole.
+			own := askTopology(t, svc, "tenant-a", nil)
+			require.Len(t, own.GetHosts(), 2)
+			assert.Empty(t, own.GetLinks())
+			for _, host := range own.GetHosts() {
+				require.Len(t, host.GetBridges(), 1)
+				require.Len(t, host.GetBridges()[0].GetPorts(), 1)
+				assert.Equal(t, "tenant-a", host.GetBridges()[0].GetPorts()[0].GetTenantId())
+			}
+			local, err := svc.GetNetworkTopology(operatorContext(), &platformv1.GetNetworkTopologyRequest{})
+			require.NoError(t, err)
+			assert.Len(t, local.GetTopology().GetHosts(), 2)
+		})
+	}
+
+	// A certificate that names no user has no grant to verify.
+	_, err := seven.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	// With the grant, and with a token whose scope the interceptor has checked,
+	// the answer has every host.
+	assert.Len(t, askTopology(t, seven, "system", nil).GetHosts(), 2)
+	resp, err := seven.GetNetworkTopology(tokenCallerContext("system"), &platformv1.GetNetworkTopologyRequest{})
+	require.NoError(t, err)
+	assert.Len(t, resp.GetTopology().GetHosts(), 2)
+}
+
 // A part of the network is never given as the whole.
 func TestGetNetworkTopology_StoreNotRead(t *testing.T) {
 	c := newTopologyTestCluster(t, 7, 8)
 	svc := c.service(7, "192.0.2.1", "192.0.2.2")
 	refused := func(what string) {
 		t.Helper()
-		_, err := svc.GetNetworkTopology(tenantCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
+		_, err := svc.GetNetworkTopology(topologyCallerCtx("system"), &platformv1.GetNetworkTopologyRequest{})
 		assert.Equal(t, codes.Unavailable, status.Code(err), what)
 	}
 	c.storage.GetError = assert.AnError

@@ -1025,6 +1025,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// overlay's tunnels, and reads the other hosts from their records in the
 	// system tenant's store.
 	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
+	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
 	if storage := platformStorage(config); storage != nil {
 		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
 	}
