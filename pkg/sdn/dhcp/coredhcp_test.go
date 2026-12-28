@@ -80,6 +80,10 @@ func (m *mockAllocator) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 	return nil
 }
 
+func (m *mockAllocator) ModifyPool(ctx context.Context, poolID string, change func(*ipam.Pool) error) (*ipam.Pool, error) {
+	return nil, ipam.ErrPoolNotFound
+}
+
 func (m *mockAllocator) DeletePool(ctx context.Context, poolID string) error {
 	return nil
 }

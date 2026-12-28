@@ -51,7 +51,6 @@ var deliberatelyUnreached = map[string]string{
 	"pkg/iso":                         "needs cpio/zstd/grub",
 	"pkg/platform/system":             "needs root",
 	"pkg/qemu":                        "needs QEMU",
-	"pkg/sdn/gateway/commands":        "needs a running gatewayd",
 	"pkg/sdn/netlink":                 "needs CAP_NET_ADMIN",
 	"pkg/store/datastore":             "datastore harness; unrouted, see #34",
 	"pkg/storage/luks":                "needs cryptsetup",
