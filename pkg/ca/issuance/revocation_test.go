@@ -16,7 +16,9 @@ package issuance
 import (
 	"context"
 	"errors"
+	"io"
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +28,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 )
 
 type fakeRevocationCA struct {
@@ -34,6 +39,29 @@ type fakeRevocationCA struct {
 }
 
 func (f fakeRevocationCA) IsRevoked(*big.Int) (bool, error) { return f.revoked, f.err }
+
+// recordKeepingCA knows no revocation in memory and has its own record store,
+// which answers recordErr, or a record when that is nil.
+type recordKeepingCA struct {
+	fakeRevocationCA
+	recordErr error
+}
+
+func (f recordKeepingCA) ObjectStore() xkmssdk.ObjectStorage {
+	return fakeRecordStore{err: f.recordErr}
+}
+
+type fakeRecordStore struct {
+	xkmssdk.ObjectStorage
+	err error
+}
+
+func (f fakeRecordStore) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return io.NopCloser(strings.NewReader("{}")), nil
+}
 
 type fakeRevocationObjects struct {
 	err error
@@ -52,7 +80,6 @@ func (f fakeRevocationObjects) GetObject(_ context.Context, req *objectstorage.G
 
 func TestIsRevoked(t *testing.T) {
 	outage := errors.New("connection refused")
-	missing := errors.New("object not found")
 	// serviceErr is what the object storage service makes of any catalog error.
 	serviceErr := func(cause error) error {
 		return api.NewNotFoundWithCauseError("objectstorage.GetObject", "object", cause)
@@ -67,6 +94,11 @@ func TestIsRevoked(t *testing.T) {
 	refused := catalog.NewKeyInvalidError("revocations/255.json", "missing separator ':'")
 	lostBlob := api.NewStorageOperationError("objectstorage.GetObject", "read from backend", errors.New("key not found: revocations/255.json"))
 	remoteClosed, remoteUnreadable, remoteRefused := remoteErr(closed), remoteErr(unreadable), remoteErr(refused)
+	missing := serviceErr(noEntry)
+	// adapterErr is what the store the CA writes its records to answers.
+	adapterErr := func(cause error) error {
+		return &object.ObjectNotFoundError{Key: "revocations/255.json", Cause: cause}
+	}
 
 	tests := []struct {
 		name    string
@@ -89,14 +121,23 @@ func TestIsRevoked(t *testing.T) {
 		{name: "catalog has no entry", objects: fakeRevocationObjects{err: serviceErr(noEntry)}},
 		{name: "remote catalog has no entry", objects: fakeRevocationObjects{err: remoteErr(noEntry)}},
 		{name: "remote not found without a cause", objects: fakeRevocationObjects{err: baaserrors.NewNotFound("objectstorage.GetObject", "no such object")}},
-		{name: "adapter names the missing key", objects: fakeRevocationObjects{err: errors.New("object not found: revocations/255.json")}},
+		{name: "adapter names the missing key", objects: fakeRevocationObjects{err: adapterErr(missing)}},
 		{name: "catalog is closed", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(closed)}, wantErr: closed},
 		{name: "catalog read fails", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(unreadable)}, wantErr: outage},
 		{name: "remote catalog is closed", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteClosed}, wantErr: remoteClosed},
 		{name: "remote catalog read fails", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteUnreadable}, wantErr: remoteUnreadable},
 		{name: "record is listed but its content is lost", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: lostBlob}, wantErr: lostBlob},
-		{name: "store refuses the name and CA says no", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(refused)}},
-		{name: "remote store refuses the name and CA says no", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteRefused}},
+		{name: "store refuses the name and CA says no", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: serviceErr(refused)}, wantErr: refused},
+		{name: "remote store refuses the name and CA says no", ca: fakeRevocationCA{}, objects: fakeRevocationObjects{err: remoteRefused}, wantErr: remoteRefused},
+		{name: "CA's store holds the record", ca: recordKeepingCA{}, revoked: true},
+		{name: "CA's store holds the record and the bare name is refused", ca: recordKeepingCA{}, objects: fakeRevocationObjects{err: serviceErr(refused)}, revoked: true},
+		{name: "CA's store has no record", ca: recordKeepingCA{recordErr: adapterErr(missing)}},
+		{name: "CA's store has no record and the bare name is refused", ca: recordKeepingCA{recordErr: adapterErr(missing)}, objects: fakeRevocationObjects{err: serviceErr(refused)}},
+		{name: "CA's store has no record and the bare name is refused remotely", ca: recordKeepingCA{recordErr: adapterErr(remoteErr(noEntry))}, objects: fakeRevocationObjects{err: remoteRefused}},
+		{name: "CA's store has no record and objects is out", ca: recordKeepingCA{recordErr: adapterErr(missing)}, objects: fakeRevocationObjects{err: outage}, wantErr: outage},
+		{name: "CA's store is out", ca: recordKeepingCA{recordErr: outage}, wantErr: outage},
+		{name: "CA's store is out behind its not-found text", ca: recordKeepingCA{recordErr: adapterErr(serviceErr(closed))}, wantErr: closed},
+		{name: "CA's store is out and the bare name is refused", ca: recordKeepingCA{recordErr: outage}, objects: fakeRevocationObjects{err: serviceErr(refused)}, wantErr: refused},
 		{name: "store alone refuses the name", objects: fakeRevocationObjects{err: serviceErr(refused)}, wantErr: refused},
 		{name: "remote store alone refuses the name", objects: fakeRevocationObjects{err: remoteRefused}, wantErr: remoteRefused},
 		{name: "store refuses the name and the CA fails", ca: fakeRevocationCA{err: outage}, objects: fakeRevocationObjects{err: serviceErr(refused)}, wantErr: outage},

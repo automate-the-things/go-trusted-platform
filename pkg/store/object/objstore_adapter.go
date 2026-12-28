@@ -28,6 +28,18 @@ import (
 // go-objstore's common.Storage interface. This reverse adapter enables
 // go-trusted-ca's CertificateAuthority interface (which requires
 // ObjectStore() common.Storage) to work with QuicBaaS ObjectStorage.
+// ObjectNotFoundError is a read the client answered in "not found" wording.
+// That wording also covers a missing host or service, so a caller for which
+// absence is a verdict decides on Cause, the client's own error.
+type ObjectNotFoundError struct {
+	Key   string
+	Cause error
+}
+
+func (e *ObjectNotFoundError) Error() string { return "object not found: " + e.Key }
+
+func (e *ObjectNotFoundError) Unwrap() error { return e.Cause }
+
 type ObjStoreAdapter struct {
 	client    objectstorage.Client
 	tenantID  string
@@ -130,7 +142,7 @@ func (a *ObjStoreAdapter) GetWithContext(ctx context.Context, key string) (io.Re
 	})
 	if err != nil {
 		if isNotFoundError(err) {
-			return nil, errors.New("object not found: " + key)
+			return nil, &ObjectNotFoundError{Key: key, Cause: err}
 		}
 		return nil, err
 	}

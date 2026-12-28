@@ -23,6 +23,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/stretchr/testify/assert"
@@ -113,8 +114,8 @@ type noCRLCA struct {
 	CAServiceInterface
 }
 
-// objectNotFoundError is what the fake object store returns for a key it
-// does not hold.
+// objectNotFoundError is a failure of a fake that names the key it was asked
+// for.
 type objectNotFoundError struct{ key string }
 
 func (e objectNotFoundError) Error() string { return "object not found: " + e.key }
@@ -129,7 +130,7 @@ type revocationObjects struct {
 func (o *revocationObjects) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
 	o.requested = append(o.requested, req.Key)
 	if !o.keys[req.Key] {
-		return nil, objectNotFoundError{key: req.Key}
+		return nil, baaserrors.NewNotFound("objectstorage.GetObject", "object not found: "+req.Key)
 	}
 	return &objectstorage.GetObjectResponse{}, nil
 }
