@@ -333,6 +333,42 @@ func TestSecureBootMaterial_NoInstallKeyRefused(t *testing.T) {
 	})
 }
 
+func TestResolveSecureBootMaterial_InstallerReferencesCheckedFirst(t *testing.T) {
+	installKey, install := writeCert(t, "", "installer")
+	for name, tc := range map[string]struct{ section, field string }{
+		"a KMS key without its certificate": {
+			"install-db: {key-uri: \"kms://platform/installer\"}", "cert-uri"},
+		"a KMS key with a blank certificate": {
+			"install-db: {key-uri: \"kms://platform/installer\", cert-uri: \"  \"}", "cert-uri"},
+		"the key db names": {
+			"db: {key-uri: \"kms://platform/installer\", cert-uri: \"kms://platform/db-cert\"}\n" +
+				"  install-db: {key-uri: \" kms://platform/installer\", cert-uri: \"kms://platform/installer\"}", "install-db"},
+	} {
+		// A build with --secure-boot signs also when the section is off.
+		for _, enabled := range []string{"true", "false"} {
+			t.Run(name+", enabled: "+enabled, func(t *testing.T) {
+				keys := t.TempDir()
+				writeRunKeys(t, keys)
+				config := writeConfig(t, t.TempDir(), "secure-boot:\n  enabled: "+enabled+"\n  "+tc.section+"\n")
+				// This KMS answers for the key's own ID.
+				asked := 0
+				clients := func() (*KMSClients, error) {
+					asked++
+					return &KMSClients{KMS: &secureboottest.KMS{Key: installKey},
+						CA: &secureboottest.CA{Certs: map[string]*x509.Certificate{"platform/installer": install, "platform/db-cert": install}}}, nil
+				}
+				_, err := ResolveSecureBootMaterial(context.Background(), &ISOBuildConfig{SecureBoot: true, KeysDir: keys, WorkDir: t.TempDir(), PlatformConfigFile: config}, clients, nil)
+				var materialErr *SecureBootMaterialError
+				require.ErrorAs(t, err, &materialErr)
+				var configErr *installer.ErrSecureBootConfig
+				require.ErrorAs(t, err, &configErr)
+				assert.Contains(t, configErr.Field, tc.field)
+				assert.Zero(t, asked, "no KMS is asked for a reference the config must not hold")
+			})
+		}
+	}
+}
+
 func stageBuild(t *testing.T, machine elf.Machine) *ISOBuildConfig {
 	t.Helper()
 	bins := t.TempDir()

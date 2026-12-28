@@ -81,6 +81,9 @@ func ResolveSecureBootMaterial(ctx context.Context, build *ISOBuildConfig, clien
 	if err != nil {
 		return nil, err
 	}
+	if err := validateInstallerReferences(sb); err != nil {
+		return nil, err
+	}
 	r := &materialResolver{keysDir: build.KeysDir, sb: sb, clientsFunc: clients}
 
 	certDir := filepath.Join(build.WorkDir, SecureBootCertDirName)
@@ -117,6 +120,31 @@ func ResolveSecureBootMaterial(ctx context.Context, build *ISOBuildConfig, clien
 		return nil, err
 	}
 	return material, nil
+}
+
+// validateInstallerReferences holds secure-boot.install-db to the rules of the
+// platform config before anything is resolved, so no KMS is asked for a
+// certificate the config does not name. The build turned Secure Boot on, so the
+// section is checked whatever its own enabled says. A build whose config names
+// no DB key takes it from the keys directory.
+func validateInstallerReferences(sb *installer.SecureBootConfig) error {
+	refs := installer.SecureBootConfig{Enabled: true, DB: trimmedRef(sb.DB), InstallDB: trimmedRef(sb.InstallDB)}
+	if refs.InstallDB.KeyURI == "" && refs.InstallDB.CertURI == "" {
+		return nil
+	}
+	if refs.DB.KeyURI == "" {
+		refs.DB.KeyURI = "file://" + SecureBootKeysMediaDir + "/DB.key"
+	}
+	if err := refs.Validate(); err != nil {
+		return &SecureBootMaterialError{Step: "the platform config", Err: err}
+	}
+	return nil
+}
+
+// trimmedRef returns the key reference without the space around its URIs, which
+// the resolver ignores.
+func trimmedRef(ref installer.SecureBootKeyRef) installer.SecureBootKeyRef {
+	return installer.SecureBootKeyRef{KeyURI: strings.TrimSpace(ref.KeyURI), CertURI: strings.TrimSpace(ref.CertURI)}
 }
 
 // addInstaller adds the installer's certificate and signer to the material. A
