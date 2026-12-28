@@ -122,6 +122,30 @@ func (e *DisklessBootPartError) Error() string {
 // Unwrap returns the underlying error.
 func (e *DisklessBootPartError) Unwrap() error { return e.Err }
 
+// DisklessUKIError reports a failed step of making a diskless node's boot
+// image.
+type DisklessUKIError struct {
+	Step string
+	Err  error
+}
+
+// Error implements error.
+func (e *DisklessUKIError) Error() string {
+	return "diskless boot image: " + e.Step + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *DisklessUKIError) Unwrap() error { return e.Err }
+
+// DisklessUKISignerError refuses a diskless boot image that nothing would
+// sign: a node under Secure Boot starts no other.
+type DisklessUKISignerError struct{}
+
+// Error implements error.
+func (e *DisklessUKISignerError) Error() string {
+	return "diskless boot image: no Secure Boot DB signer; build with Secure Boot on"
+}
+
 // BootError reports a failed step of Boot, the emulated boot of an image.
 type BootError struct {
 	Step string
