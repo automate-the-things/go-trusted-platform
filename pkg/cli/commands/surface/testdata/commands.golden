@@ -952,6 +952,11 @@ command platformctl container create
   flag --tpm-access bool default="false"
   flag --workdir -w string default=""
 
+command platformctl container exec
+  flag --env -e stringArray default="[]"
+  flag --help -h bool default="false"
+  flag --workdir -w string default=""
+
 command platformctl container get aliases=describe,inspect
   flag --help -h bool default="false"
 
@@ -968,6 +973,9 @@ command platformctl container logs
   flag --stdout bool default="true"
   flag --tail -n uint32 default="0"
   flag --timestamps -t bool default="false"
+
+command platformctl container metrics
+  flag --help -h bool default="false"
 
 command platformctl container remove aliases=delete,rm
   flag --force -f bool default="false"
