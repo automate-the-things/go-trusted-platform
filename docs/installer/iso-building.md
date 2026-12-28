@@ -91,8 +91,9 @@ this medium. `iso create` generates the pair with the other keys when none is
 configured and none is there. With `--generate-keys=false` a missing pair fails
 the build with `InstallerKeyMissingError`, and one key for both uses fails it
 with `OneKeyForBothUsesError`. The certificate is staged on the medium; the
-private key is not. When the DB key is in a KMS, nothing is generated, and the
-medium is signed only if `install-db` names a `file://` key. `iso create` and
+private key is not. When the DB key is in a KMS, nothing is generated: name the
+installer's `file://` key in `install-db`, or put the pair in the keys
+directory, or the build fails with `InstallerKeyMissingError`. `iso create` and
 `iso customize` have no KMS client, so they cannot sign with an `install-db`
 key held in a KMS and stop. See
 [Key Structure](../firmware/secure-boot.md#key-structure).
@@ -104,7 +105,7 @@ on machines that enforce Secure Boot before you boot the new medium on them.
 repository and the overlay the installer reads from the media after boot are
 not covered by the firmware's check. The UEFI boot has no menu: the other
 `grub.cfg` entries are not reachable, and the command line cannot be edited at
-boot. A build without media signing keeps the unsigned GRUB loader.
+boot. A build without Secure Boot keeps the unsigned GRUB loader.
 
 **Failure is fatal, deliberately.** A media-signing build whose bootloader
 cannot be signed fails the build. Emitting the ISO instead would produce media
