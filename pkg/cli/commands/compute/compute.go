@@ -64,6 +64,8 @@ Examples:
 	cmd.AddCommand(newGetCommand(getFlags))
 	cmd.AddCommand(newListCommand(getFlags))
 	cmd.AddCommand(newMigrateCommand(getFlags))
+	cmd.AddCommand(newAttestCommand(getFlags))
+	cmd.AddCommand(newVerifyAttestationCommand(getFlags))
 
 	return cmd
 }

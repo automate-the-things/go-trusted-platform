@@ -184,6 +184,11 @@ func (r *ToolRegistry) registerTenantTools() {
 					"type":        "object",
 					"description": "Key-value annotations for tenant metadata",
 				},
+				"isolation_class": map[string]interface{}{
+					"type":        "string",
+					"enum":        []string{string(tenant.IsolationClassSharedNetwork), string(tenant.IsolationClassDedicatedCluster)},
+					"description": "How the tenant's records are kept apart from those of the other tenants. A class this deployment does not give is refused.",
+				},
 				"max_vms": map[string]interface{}{
 					"type":        "integer",
 					"description": "Maximum number of VMs (compute quota)",
@@ -619,14 +624,20 @@ func (r *ToolRegistry) executeTenantCreate(ctx context.Context, args map[string]
 		return nil, err
 	}
 
+	class, err := isolationClassFromArgs(args)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := server.CreateTenant(ctx, &platformv1.CreateTenantRequest{
-		Name:         getString(args, "name"),
-		DisplayName:  getString(args, "display_name"),
-		Labels:       getStringMap(args, "labels"),
-		Annotations:  getStringMap(args, "annotations"),
-		ComputeQuota: computeQuotaFromArgs(args),
-		NetworkQuota: networkQuotaFromArgs(args),
-		StorageQuota: storageQuotaFromArgs(args),
+		Name:           getString(args, "name"),
+		DisplayName:    getString(args, "display_name"),
+		Labels:         getStringMap(args, "labels"),
+		Annotations:    getStringMap(args, "annotations"),
+		ComputeQuota:   computeQuotaFromArgs(args),
+		NetworkQuota:   networkQuotaFromArgs(args),
+		StorageQuota:   storageQuotaFromArgs(args),
+		IsolationClass: class,
 	})
 	if err != nil {
 		return nil, err
@@ -1046,6 +1057,23 @@ func tenantStateName(state platformv1.TenantState) string {
 var isolationClassNames = map[platformv1.TenantIsolationClass]string{
 	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:    string(tenant.IsolationClassSharedNetwork),
 	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER: string(tenant.IsolationClassDedicatedCluster),
+}
+
+// isolationClassFromArgs reads the isolation_class argument. An absent or empty
+// one asks for no class. A value that names none has no number to send, so it is
+// refused here as the server refuses a number that names none.
+func isolationClassFromArgs(args map[string]interface{}) (platformv1.TenantIsolationClass, error) {
+	value, ok := args["isolation_class"]
+	if !ok || value == nil || value == "" {
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil
+	}
+	for class, name := range isolationClassNames {
+		if value == name {
+			return class, nil
+		}
+	}
+	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED,
+		status.Error(codes.InvalidArgument, tenant.ErrInvalidIsolationClass{Value: fmt.Sprint(value)}.Error())
 }
 
 // formatTenant renders a Tenant as a tool result. A tenant with no isolation
