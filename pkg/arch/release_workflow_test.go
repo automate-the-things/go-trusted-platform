@@ -14,6 +14,7 @@
 package arch
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path"
@@ -46,20 +47,28 @@ const (
 var releaseAssetNames = []string{
 	"platformd-1.2.3-alpha-linux-amd64",
 	"platformd-1.2.3-alpha-linux-amd64.sha256",
+	"platformd-1.2.3-alpha-linux-amd64.cdx.json",
 	"platformd-1.2.3-alpha-linux-arm64",
 	"platformd-1.2.3-alpha-linux-arm64.sha256",
+	"platformd-1.2.3-alpha-linux-arm64.cdx.json",
 	"platformctl-1.2.3-alpha-linux-amd64",
 	"platformctl-1.2.3-alpha-linux-amd64.sha256",
+	"platformctl-1.2.3-alpha-linux-amd64.cdx.json",
 	"platformctl-1.2.3-alpha-linux-arm64",
 	"platformctl-1.2.3-alpha-linux-arm64.sha256",
+	"platformctl-1.2.3-alpha-linux-arm64.cdx.json",
 	"gatewayd-1.2.3-alpha-linux-amd64",
 	"gatewayd-1.2.3-alpha-linux-amd64.sha256",
+	"gatewayd-1.2.3-alpha-linux-amd64.cdx.json",
 	"gatewayd-1.2.3-alpha-linux-arm64",
 	"gatewayd-1.2.3-alpha-linux-arm64.sha256",
+	"gatewayd-1.2.3-alpha-linux-arm64.cdx.json",
 	"go-trusted-platform-server-1.2.3-alpha-linux-amd64.tar.gz",
 	"go-trusted-platform-server-1.2.3-alpha-linux-amd64.tar.gz.sha256",
+	"go-trusted-platform-server-1.2.3-alpha-linux-amd64.tar.gz.cdx.json",
 	"go-trusted-platform-sdk-1.2.3-alpha.tgz",
 	"go-trusted-platform-sdk-1.2.3-alpha.tgz.sha256",
+	"go-trusted-platform-sdk-1.2.3-alpha.tgz.cdx.json",
 }
 
 type releaseStep struct {
@@ -198,6 +207,154 @@ func TestReleaseAssetNamesArePinned(t *testing.T) {
 	bad := exec.Command("bash", filepath.Join(root, releaseAssetsScript), "names", "v1.2.3")
 	bad.Dir = root
 	require.Error(t, bad.Run(), "a version with its v prefix is refused")
+}
+
+// releaseScript runs release-assets.sh from the repository's root.
+func releaseScript(t *testing.T, env []string, args ...string) (string, error) {
+	t.Helper()
+	root := repoRoot(t)
+	cmd := exec.Command("bash", append([]string{filepath.Join(root, releaseAssetsScript)}, args...)...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), env...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Logf("release-assets.sh %s: %s", args[0], stderr.String())
+	}
+	return string(out), err
+}
+
+// sbomDoc is what the tests read of a CycloneDX JSON SBOM.
+type sbomDoc struct {
+	BOMFormat  string `json:"bomFormat"`
+	Components []struct {
+		Name     string `json:"name"`
+		Version  string `json:"version"`
+		Licenses []struct {
+			License struct {
+				ID string `json:"id"`
+			} `json:"license"`
+		} `json:"licenses"`
+	} `json:"components"`
+}
+
+// #3458: the pinned syft reads a built binary, here this test's own, and the
+// SBOM lists a module linked into it with its version and licence.
+func TestReleaseAssetsSBOMListsALinkedModule(t *testing.T) {
+	self, err := os.Executable()
+	require.NoError(t, err)
+	want, err := exec.Command("go", "list", "-C", repoRoot(t), "-m", "-f", "{{.Version}}", "github.com/stretchr/testify").Output()
+	require.NoError(t, err)
+	out := filepath.Join(t.TempDir(), "arch.cdx.json")
+	_, err = releaseScript(t, nil, "sbom", "1.2.3-alpha", "arch", self, out)
+	require.NoError(t, err)
+	var doc sbomDoc
+	require.NoError(t, json.Unmarshal(readFile(t, out), &doc))
+	require.Equal(t, "CycloneDX", doc.BOMFormat)
+	found := false
+	for _, c := range doc.Components {
+		if c.Name != "github.com/stretchr/testify" {
+			continue
+		}
+		found = true
+		require.Equal(t, strings.TrimSpace(string(want)), c.Version)
+		var ids []string
+		for _, l := range c.Licenses {
+			ids = append(ids, l.License.ID)
+		}
+		require.Contains(t, ids, "MIT", "testify's own licence, beside those of the code it vendors")
+	}
+	require.True(t, found, "the SBOM lists testify, which this binary links")
+}
+
+// #3458: every asset the release publishes has an SBOM beside it, which the
+// build writes and checks; the names are those of TestReleaseAssetNamesArePinned.
+func TestReleaseWorkflowPublishesAnSBOMPerAsset(t *testing.T) {
+	names := map[string]bool{}
+	for _, n := range releaseAssetNames {
+		names[n] = true
+	}
+	for n := range names {
+		if !strings.HasSuffix(n, ".sha256") && !strings.HasSuffix(n, ".cdx.json") {
+			require.True(t, names[n+".cdx.json"], "%s has an SBOM", n)
+		}
+	}
+	_, job := loadReleaseWorkflow(t)
+	build := stepIndex(job, releaseAssetsScript+" build")
+	require.Contains(t, job.Steps[build].Run, `> "$RUNNER_TEMP/assets"`)
+	require.Contains(t, job.Steps[stepIndex(job, "gh release create")].Run, `done < "$RUNNER_TEMP/assets"`,
+		"every name the build prints, SBOMs included, is published")
+}
+
+// #3458: each image's SBOM is read from ghcr.io by the digest it was pushed
+// with, and a list that does not name every image is refused.
+func TestReleaseAssetsWritesAnSBOMPerImage(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "scanned")
+	stub := func(name, body string) string {
+		f := filepath.Join(bin, name)
+		require.NoError(t, os.WriteFile(f, []byte("#!/bin/sh\n"+body+"\n"), 0o700)) // #nosec G306 -- a stub the test runs
+		return f
+	}
+	stub("docker", "cat >/dev/null")
+	env := []string{
+		"PATH=" + bin + ":" + os.Getenv("PATH"), "GHCR_TOKEN=token",
+		"SYFT=" + stub("syft", `echo "$3" >> '`+log+`'
+echo '{"bomFormat":"CycloneDX","specVersion":"1.7","components":[{"type":"library","name":"bash","version":"5"}]}'`),
+	}
+	toolchain := "ghcr.io/o/r/toolchain@sha256:" + strings.Repeat("a", 64)
+	it := "ghcr.io/o/r/ci-it@sha256:" + strings.Repeat("b", 64)
+	run := func(t *testing.T, env []string, images string) (string, string, error) {
+		t.Helper()
+		list := filepath.Join(t.TempDir(), "images")
+		require.NoError(t, os.WriteFile(list, []byte(images), 0o600))
+		dir := filepath.Join(t.TempDir(), "sboms")
+		out, err := releaseScript(t, env, "image-sboms", "1.2.3-alpha", list, dir)
+		return dir, out, err
+	}
+
+	dir, out, err := run(t, env, toolchain+"\n"+it+"\n")
+	require.NoError(t, err)
+	want := []string{
+		"go-trusted-platform-toolchain-image-1.2.3-alpha.cdx.json",
+		"go-trusted-platform-ci-it-image-1.2.3-alpha.cdx.json",
+	}
+	require.Equal(t, want, strings.Fields(out))
+	require.Equal(t, "registry:"+toolchain+"\nregistry:"+it+"\n", string(readFile(t, log)), "syft reads the pushed digests")
+	for i, digit := range []string{"a", "b"} {
+		require.Contains(t, string(readFile(t, filepath.Join(dir, want[i]))), strings.Repeat(digit, 64), "the SBOM names the image's digest")
+	}
+
+	for name, images := range map[string]string{
+		"a missing image":  toolchain + "\n",
+		"an unknown image": toolchain + "\n" + it + "\n" + strings.Replace(it, "ci-it", "other", 1) + "\n",
+		"a tag":            toolchain + "\nghcr.io/o/r/ci-it:1.2.3-alpha\n",
+		"an empty list":    "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := run(t, env, images)
+			require.Error(t, err)
+		})
+	}
+	t.Run("a failed scan", func(t *testing.T) {
+		failing := append(append([]string{}, env...), "SYFT="+stub("syft-fails", "exit 1"))
+		_, _, err := run(t, failing, toolchain+"\n"+it+"\n")
+		require.Error(t, err)
+	})
+	t.Run("no token", func(t *testing.T) {
+		_, _, err := run(t, append(append([]string{}, env...), "GHCR_TOKEN="), toolchain+"\n"+it+"\n")
+		require.Error(t, err)
+	})
+}
+
+// #3458: the build writes the SBOMs of the assets, so it runs before the
+// release is created.
+func TestReleaseSBOMsAreMadeBeforeTheRelease(t *testing.T) {
+	_, job := loadReleaseWorkflow(t)
+	build := stepIndex(job, releaseAssetsScript+" build")
+	require.GreaterOrEqual(t, build, 0)
+	require.Greater(t, stepIndex(job, "gh release create"), build)
 }
 
 // #3146: the integration image's tag hashes APT_REFRESH, which follows
