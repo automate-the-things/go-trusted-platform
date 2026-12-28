@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 )
@@ -93,8 +94,17 @@ func isProse(name string) bool {
 // format verb may stand for, or inside, any later octet: "a.b.c.%d".
 var formattedIPv4 = regexp.MustCompile(`\b\d{1,3}(?:\.(?:\d|` + formatVerb + `)+){3}`)
 
-// formatVerb matches the fmt verbs that can write an octet.
-const formatVerb = `%(?:\[\d+\])?[-+# 0]*\d*[dsv]`
+// formatVerb matches the fmt verbs that can write an octet, in the order fmt
+// reads one: flags, width, precision, verb. The width and the precision are
+// each a number or a "*", and an argument index may stand before a "*" and
+// before the verb.
+const formatVerb = `%[-+# 0]*` + formatNumber + `(?:\.` + formatNumber + `)?` + formatIndex + `[dsv]`
+
+// formatNumber matches an optional width or precision of a format verb.
+const formatNumber = `(?:` + formatIndex + `\*|\d*)`
+
+// formatIndex matches an optional argument index of a format verb.
+const formatIndex = `(?:\[\d+\])?`
 
 // verbOctet matches an octet that holds a format verb.
 var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
@@ -102,21 +112,53 @@ var verbOctet = regexp.MustCompile(`\d*(?:` + formatVerb + `\d*)+`)
 // leadingVerb matches text that starts with a format verb.
 var leadingVerb = regexp.MustCompile(`^` + formatVerb)
 
-// privateAddress is one private address of a file: its 1-based line and the
-// address as written, format verbs included, or its net.IPv4 call.
+// privateAddress is one private address of a file: its 1-based line, its byte
+// offset in the file and the address as written, format verbs included, or its
+// net.IPv4 call.
+// goEscape matches one backslash escape of Go source. An escaped backslash is
+// a match of its own, so the letter after it starts no escape.
+var goEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|[0-7]{3}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[^\n])`)
+
+// blankEscapedSpace replaces each escape in Go source that stands for a
+// whitespace with as many tabs as it has bytes, so every line and offset stays
+// the same. The last character of such an escape is a word character, which
+// hides the word boundary in front of an address. A tab, unlike a space, is
+// not a flag of a format verb.
+func blankEscapedSpace(src string) string {
+	return goEscape.ReplaceAllStringFunc(src, func(escape string) string {
+		r, _, _, err := strconv.UnquoteChar(escape, 0)
+		if err != nil || !unicode.IsSpace(r) {
+			return escape
+		}
+		// A hex or octal escape above ASCII is one byte of a longer sequence.
+		if r > unicode.MaxASCII && escape[1] != 'u' && escape[1] != 'U' {
+			return escape
+		}
+		return strings.Repeat("\t", len(escape))
+	})
+}
+
 type privateAddress struct {
-	line int
-	addr string
+	line   int
+	offset int
+	addr   string
 }
 
 // privateAddresses returns the IPv4 literals in data inside an RFC 1918
 // block, the format strings whose fixed octets put every address they write
 // inside one, and the net.IPv4 calls whose leading octets do. In prose, a
 // block's own network address followed by its own prefix length names the
-// block as a concept and is not returned.
+// block as a concept and is not returned. In Go source, an escaped whitespace
+// separates words as the whitespace it stands for.
 func privateAddresses(name, data string) []privateAddress {
+	if strings.HasSuffix(name, ".go") {
+		data = blankEscapedSpace(data)
+	}
 	var found []privateAddress
+	next := 0
 	for i, line := range strings.Split(data, "\n") {
+		start := next
+		next += len(line) + 1
 		for _, loc := range ipv4Literal.FindAllStringIndex(line, -1) {
 			addr, err := netip.ParseAddr(line[loc[0]:loc[1]])
 			if err != nil || !addr.Is4() {
@@ -132,11 +174,12 @@ func privateAddresses(name, data string) []privateAddress {
 				if isProse(name) && addr == block.Addr() && namesBlock(line[loc[1]:], block.Bits()) {
 					break
 				}
-				found = append(found, privateAddress{line: i + 1, addr: addr.String()})
+				found = append(found, privateAddress{line: i + 1, offset: start + loc[0], addr: addr.String()})
 				break
 			}
 		}
-		for _, text := range formattedIPv4.FindAllString(line, -1) {
+		for _, loc := range formattedIPv4.FindAllStringIndex(line, -1) {
+			text := line[loc[0]:loc[1]]
 			if !strings.Contains(text, "%") {
 				continue
 			}
@@ -148,7 +191,7 @@ func privateAddresses(name, data string) []privateAddress {
 			}
 			for _, block := range privateRanges {
 				if block.Contains(addr) {
-					found = append(found, privateAddress{line: i + 1, addr: text})
+					found = append(found, privateAddress{line: i + 1, offset: start + loc[0], addr: text})
 					break
 				}
 			}
@@ -158,8 +201,9 @@ func privateAddresses(name, data string) []privateAddress {
 		first, second := data[m[2]:m[3]], data[m[4]:m[5]]
 		if privateIPv4Prefix(first, second) {
 			found = append(found, privateAddress{
-				line: 1 + strings.Count(data[:m[0]], "\n"),
-				addr: fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
+				line:   1 + strings.Count(data[:m[0]], "\n"),
+				offset: m[0],
+				addr:   fmt.Sprintf("net.IPv4(%s, %s, ...)", first, second),
 			})
 		}
 	}
@@ -306,6 +350,59 @@ func TestPrivateAddressFindingsFlagFormattedAddresses(t *testing.T) {
 		"10.4.%d",
 	} {
 		require.Empty(t, privateAddressFindings(name, `fmt.Sprintf("`+addr+`/32", n)`), addr)
+	}
+}
+
+// TestPrivateAddressFindingsFlagEveryVerbForm covers each form in which fmt
+// accepts a verb: flags, width, precision, "*" and an argument index.
+func TestPrivateAddressFindingsFlagEveryVerbForm(t *testing.T) {
+	const name = "x_test.go"
+	private := netip.AddrFrom4([4]byte{192, 168, 7, 0}).String()
+	private = strings.TrimSuffix(private, "0")
+	for _, verb := range []string{
+		"%d",
+		"%s",
+		"%v",
+		"%-d",
+		"%+v",
+		"%#v",
+		"% d",
+		"%03d",
+		"%-3d",
+		"%3d",
+		"%*d",
+		"%-*d",
+		"%.d",
+		"%.1d",
+		"%3.1d",
+		"%03.1d",
+		"%.*d",
+		"%3.*d",
+		"%*.1d",
+		"%*.*d",
+		"%[1]d",
+		"%-[1]d",
+		"%3[1]d",
+		"%[1]*d",
+		"%[2]*[1]d",
+		"%.1[1]d",
+		"%.[1]*d",
+		"%.[2]*[1]d",
+		"%3.[2]*[1]d",
+		"%[3]*.[2]*[1]d",
+		"%-[3]*.[2]*[1]d",
+	} {
+		t.Run(verb, func(t *testing.T) {
+			for _, addr := range []string{
+				private + verb,
+				private + "2" + verb,
+				strings.TrimSuffix(private, "7.") + verb + ".9",
+			} {
+				line := `fmt.Sprintf("` + addr + `/32", args...)`
+				require.Equal(t, []string{name + ":2: " + addr}, privateAddressFindings(name, "\n"+line))
+			}
+			require.Empty(t, privateAddressFindings(name, `fmt.Sprintf("198.18.7.`+verb+`/32", args...)`))
+		})
 	}
 }
 
