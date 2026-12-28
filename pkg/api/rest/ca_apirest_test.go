@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/stretchr/testify/assert"
@@ -102,17 +105,18 @@ func (c *storeOverrideCA) CertificateStore() xkmssdk.CertStore { return c.store 
 type revocationCheckingCA struct {
 	*mockCAService
 	revoked bool
+	err     error
 }
 
-func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, nil }
+func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.err }
 
 // noCRLCA hides the mock's GenerateCRL so the CA lacks CRL support.
 type noCRLCA struct {
 	CAServiceInterface
 }
 
-// objectNotFoundError is what the fake object store returns for a key it
-// does not hold.
+// objectNotFoundError is a failure of a fake that names the key it was asked
+// for.
 type objectNotFoundError struct{ key string }
 
 func (e objectNotFoundError) Error() string { return "object not found: " + e.key }
@@ -127,9 +131,19 @@ type revocationObjects struct {
 func (o *revocationObjects) GetObject(_ context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
 	o.requested = append(o.requested, req.Key)
 	if !o.keys[req.Key] {
-		return nil, objectNotFoundError{key: req.Key}
+		return nil, baaserrors.NewNotFound("objectstorage.GetObject", "object not found: "+req.Key)
 	}
 	return &objectstorage.GetObjectResponse{}, nil
+}
+
+// contextObjects answers each read with the error of the context it was given.
+type contextObjects struct{ objectstorage.Client }
+
+func (contextObjects) GetObject(ctx context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("the request context did not reach the lookup")
 }
 
 // failWriteRecorder records the status but fails every body write.
@@ -353,10 +367,57 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 		assert.Len(t, objects.requested, 1)
 	})
 
-	t.Run("no object store and no checker is not revoked", func(t *testing.T) {
-		resp := verify(t, newCA(), nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
-		assert.False(t, resp.Revoked)
+	t.Run("an unestablished revocation status is no verdict", func(t *testing.T) {
+		failing := &revocationCheckingCA{mockCAService: newCA(), err: errors.New("revocation list unreachable")}
+		for name, ca := range map[string]CAServiceInterface{"no source": newCA(), "failed lookup": failing} {
+			router := mux.NewRouter()
+			NewCAHandlers(ca, nil, nil).RegisterRoutes(router)
+			body, err := json.Marshal(CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+			require.NoError(t, err)
+			rec := caServe(router, http.MethodPost, "/api/v1/ca/certificates/verify", body)
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code, name)
+			assert.NotContains(t, rec.Body.String(), `"revoked"`, name)
+		}
+		resp := verify(t, failing, nil, CertificateVerifyRequest{CertificateDER: leaf.cert.Raw})
 		assert.True(t, resp.Valid)
+	})
+
+	// The caller learns that the status is unknown; why is for the server's
+	// log.
+	t.Run("the cause of a failed lookup is logged, not answered", func(t *testing.T) {
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		body, err := json.Marshal(CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})
+		require.NoError(t, err)
+		for name, tt := range map[string]struct {
+			ctx     context.Context
+			ca      CAServiceInterface
+			objects objectstorage.Client
+			cause   string
+		}{
+			"CA lookup fails": {
+				ctx:   context.Background(),
+				ca:    &revocationCheckingCA{mockCAService: newCA(), err: errors.New("revocation list unreachable")},
+				cause: "revocation list unreachable",
+			},
+			"request is canceled": {
+				ctx:     cancelled,
+				ca:      &revocationCheckingCA{mockCAService: newCA()},
+				objects: contextObjects{},
+				cause:   context.Canceled.Error(),
+			},
+		} {
+			var log bytes.Buffer
+			router := mux.NewRouter()
+			NewCAHandlers(tt.ca, slog.New(slog.NewTextHandler(&log, nil)), tt.objects).RegisterRoutes(router)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/ca/certificates/verify", bytes.NewReader(body))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req.WithContext(tt.ctx))
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code, name)
+			assert.Equal(t, "certificate revocation status could not be established", caErrorMessage(t, rec), name)
+			assert.NotContains(t, rec.Body.String(), tt.cause, name)
+			assert.Contains(t, log.String(), tt.cause, name)
+		}
 	})
 
 	t.Run("untrusted chain reports the verifier error", func(t *testing.T) {

@@ -22,7 +22,8 @@ The rest of this page describes what the Makefile and `docker-compose.yml` set u
 - Docker and Docker Compose V2
 - Make
 - Go
-- `certutil` and `openssl`, for `make firefox`
+- `curl` and `jq`, for `make status`
+- Firefox, `certutil` and `openssl`, for `make firefox`
 
 ## Services
 
@@ -35,6 +36,17 @@ The rest of this page describes what the Makefile and `docker-compose.yml` set u
 **Client** (`edge-001.platform.local:9443`)
 - ACME client. Its entrypoint treats a failed enrollment as expected in Docker
 - Web services with TLS
+
+`docker-compose.yml` publishes these ports on the host:
+
+| Container | Port | Use |
+|-----------|------|-----|
+| Server | `8443` | HTTPS |
+| Server | `8080` | HTTP |
+| Server | `8053` | Public DNS, TCP only |
+| Server | `9053` | Internal DNS, TCP only. The Makefile configures `8054` instead (`SERVER_DNS_INTERNAL`), so nothing answers on this port |
+| Client | `9443` | HTTPS |
+| Client | `8081` | HTTP |
 
 ## Commands
 

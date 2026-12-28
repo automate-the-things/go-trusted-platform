@@ -294,6 +294,12 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		"-device", "virtio-rng-pci,rng=rng0",
 	)
 
+	// The root ports come after every other device of the root bus: QEMU
+	// hands out PCI addresses in this order, and the guest knows its
+	// hardware by them.
+	args = append(args, rootPortArgs()...)
+	args = append(args, interfaceArgs(c.Interfaces)...)
+
 	// QMP socket configuration for runtime control
 	// This enables graceful shutdown, pause/resume, and status queries
 	qmpSocketPath := c.GetQMPSocketPath()
@@ -553,16 +559,16 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 	// Bring up TAP device after QEMU opens it
 	// QEMU with script=no,downscript=no doesn't run helper scripts to bring the TAP up
 	// so we must do it ourselves after QEMU has opened the device
-	if vm.config.TapDevice != "" {
+	for _, tap := range vm.config.tapDevices() {
 		// QEMU creates the TAP device when it opens it
-		tapPath := filepath.Join(sysClassNet, vm.config.TapDevice)
+		tapPath := filepath.Join(sysClassNet, tap)
 		if !waitForPath(ctx, tapPath, tapOpenTimeout) {
-			vm.logger.Warnf("TAP device %s did not appear within %s", vm.config.TapDevice, tapOpenTimeout)
+			vm.logger.Warnf("TAP device %s did not appear within %s", tap, tapOpenTimeout)
 		}
-		if err := vm.bringTapUp(); err != nil {
-			vm.logger.Warnf("Failed to bring up TAP device %s: %v", vm.config.TapDevice, err)
+		if err := bringTapUp(tap); err != nil {
+			vm.logger.Warnf("Failed to bring up TAP device %s: %v", tap, err)
 		} else {
-			vm.logger.Infof("TAP device %s is UP", vm.config.TapDevice)
+			vm.logger.Infof("TAP device %s is UP", tap)
 		}
 	}
 
@@ -633,8 +639,8 @@ func bufferText(b *bytes.Buffer) string {
 
 // bringTapUp brings up the TAP device using the ip command
 // This is needed because QEMU with script=no doesn't bring up the TAP device
-func (vm *VM) bringTapUp() error {
-	cmd := exec.Command("ip", "link", "set", vm.config.TapDevice, "up")
+func bringTapUp(tap string) error {
+	cmd := exec.Command("ip", "link", "set", tap, "up")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return &CommandOutputError{Msg: "failed to bring up TAP device", Err: err, Detail: ": " + string(output)}

@@ -27,6 +27,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/spf13/viper"
@@ -484,6 +485,10 @@ func TestService_GetVersion(t *testing.T) {
 	if resp.Components == nil {
 		t.Error("components map should not be nil")
 	}
+
+	if resp.WireVersion != wireversion.WireVersion {
+		t.Errorf("wire version = %d, want %d", resp.WireVersion, wireversion.WireVersion)
+	}
 }
 
 func TestService_ListServices(t *testing.T) {
@@ -851,6 +856,27 @@ func TestService_Shutdown(t *testing.T) {
 		status := platformv1.SystemStatus(svc.systemStatus.Load())
 		if status != platformv1.SystemStatus_SYSTEM_STATUS_SHUTTING_DOWN {
 			t.Errorf("system status = %v, want SHUTTING_DOWN", status)
+		}
+	})
+
+	t.Run("a stopped service is not a shutdown error", func(t *testing.T) {
+		svc, err := NewService(DefaultConfig())
+		if err != nil {
+			t.Fatalf("NewService() error: %v", err)
+		}
+		if err := svc.RegisterService(newMockService("tpm")); err != nil {
+			t.Fatalf("RegisterService() error: %v", err)
+		}
+
+		resp, err := svc.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+			Graceful:       true,
+			TimeoutSeconds: 5,
+		})
+		if err != nil {
+			t.Fatalf("Shutdown() error: %v", err)
+		}
+		if !resp.GetStatus().GetSuccess() {
+			t.Errorf("shutdown status = %v, want success", resp.GetStatus())
 		}
 	})
 

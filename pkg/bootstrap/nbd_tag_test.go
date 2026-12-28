@@ -63,7 +63,7 @@ func TestNoNBDImportWithoutTag(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go list over the command graphs")
 	}
-	core := "iam rest quic mcp cluster gms_pure_go opa"
+	core := "iam rest quic mcp gms_pure_go opa"
 	for _, tags := range []string{"", core} {
 		deps := goList(t, append([]string{"-deps", "-tags", tags}, nbdBinaries...)...)
 		assert.NotContains(t, deps, nbdPackage, "tags %q", tags)

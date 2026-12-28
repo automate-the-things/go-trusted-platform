@@ -59,6 +59,10 @@ is immutable after creation. `reserved` lists never-allocatable prefixes
 dynamic allocation and are set together. Responses carry the same three
 fields.
 
+An `id` may hold a `/`, which the `{id}` paths take percent-encoded
+(`site/a` is `/pools/site%2Fa`). An `id` with a `/`-separated part that is
+empty, `.` or `..` is refused with 400, because no path can name it.
+
 ### Update a Pool
 
 `PUT /api/v1/sdn/gateway/ipam/pools/{id}` is a partial update: omitted
@@ -66,6 +70,9 @@ fields keep the pool's values. For the window, a present `reserved` list
 replaces the reservations (`[]` clears them) and a present `range_start` or
 `range_end` replaces that bound (`""` clears it); a range left with one
 bound is refused with 400.
+
+Each update is one atomic step: concurrent updates of different fields all
+hold, and of two updates of the same field the later one wins.
 
 ## Allocation Endpoints
 

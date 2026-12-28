@@ -268,8 +268,7 @@ func (e *ErrAttestDeviceFailed) Unwrap() error {
 // when a device attest has no challenge ID. Every attest answers a
 // server-issued challenge: call IssueAttestationChallenge for the device,
 // have the device quote that challenge's nonce, then pass its challenge ID
-// to AttestDeviceWithChallenge. AttestDevice, which takes no challenge, always
-// returns this error.
+// to AttestDeviceWithChallenge.
 type ErrAttestChallengeIDRequired struct {
 	ID uint64
 }
