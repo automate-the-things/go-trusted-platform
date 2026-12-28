@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/health"
@@ -395,11 +396,12 @@ func (s *Service) GetVersion(ctx context.Context, req *platformv1.GetVersionRequ
 	s.mu.RUnlock()
 
 	return &platformv1.GetVersionResponse{
-		Version:    appVersion.Version,
-		BuildTime:  appVersion.BuildDate,
-		GitCommit:  appVersion.GitHash,
-		GoVersion:  runtime.Version(),
-		Components: components,
+		Version:     appVersion.Version,
+		BuildTime:   appVersion.BuildDate,
+		GitCommit:   appVersion.GitHash,
+		GoVersion:   runtime.Version(),
+		Components:  components,
+		WireVersion: wireversion.WireVersion,
 	}, nil
 }
 
@@ -543,6 +545,11 @@ func (s *Service) UpdateConfig(ctx context.Context, req *platformv1.UpdateConfig
 	section := req.GetSection()
 	if section == nil || section.GetSection() == "" {
 		return nil, status.Error(codes.InvalidArgument, "section is required")
+	}
+	// A key the next start would refuse is refused here, before it can be
+	// written to the config file.
+	if err := checkUpdateKeys(section.GetSection(), section.GetValues()); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	// Capture a pre-change snapshot for audit / rollback when a store

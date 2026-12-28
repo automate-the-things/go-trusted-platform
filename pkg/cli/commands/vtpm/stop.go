@@ -73,20 +73,43 @@ func runStop(flags *cli.CommonFlags, bundleID string) error {
 	}
 
 	printer := base.Printer()
+	refusal := stopRefusal(resp)
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(resp)
+		if err := printer.Print(resp); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
-		if resp.Stopped {
+		if refusal == "" {
 			printer.PrintSuccess(fmt.Sprintf("vTPM stopped for bundle: %s", resp.BundleID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to stop vTPM for bundle: %s", bundleID))
+			printer.PrintError(fmt.Sprintf("Failed to stop vTPM for bundle: %s: %s", bundleID, refusal))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
+	}
+
+	if refusal != "" {
+		return &cli.RenderedError{Err: ErrStopVTPMFailed{Reason: refusal}}
+	}
+	return nil
+}
+
+// stopRefusal returns why resp is not a successful stop, or "" when it is
+// one. A refused status is a failure whatever the reported state.
+func stopRefusal(resp *vtpmsvc.StopResponse) string {
+	switch {
+	case resp.Status != nil && !resp.Status.Success:
+		if resp.Status.Message != "" {
+			return resp.Status.Message
+		}
+		return "the daemon refused the stop"
+	case !resp.Stopped:
+		return "the vTPM is still running"
+	default:
+		return ""
 	}
 }

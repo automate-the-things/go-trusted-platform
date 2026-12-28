@@ -1,6 +1,6 @@
 # Physical TPM 2.0 — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/app/` (TPM lifecycle), `pkg/vtpm/target.go`, `pkg/api/daemon/tpm_grpc_service.go`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/tpm_tools*.go`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/app/` (TPM lifecycle), `pkg/vtpm/target.go`, `pkg/api/daemon/tpm_grpc_service.go`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/tpm_tools*.go`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -36,8 +36,10 @@ of trust than the one it asked for.**
   swtpm socket never silently opens a hardware device.
 - **One NV implementation.** The NV methods of the upstream
   `TrustedPlatformModule` interface work on key attributes, not on a caller's
-  index, so `pkg/api/tpmnv` constructs the NV commands
-  once, over the module's raw transport, for every protocol to share.
+  index, so `pkg/api/tpmnv` constructs the NV read, write and undefine commands
+  once, over the module's raw transport, for every protocol to share. The
+  define command is built in `TPMGRPCService.DefineNVRAM`, which the REST
+  handler calls too.
 - **The platform PCR is the platform's own.** The platform extends a dedicated
   PCR (`tpm.platform-pcr`, `23` in the shipped single-node template) with a
   golden measurement composed from `tpm.golden-pcrs`, and re-extends it on every
@@ -57,7 +59,7 @@ CLI — nothing more.
 | **Let each transport open its own TPM** | The TPM is a single-tenant device with a resource manager in front of it and hierarchy auth established once at provisioning. Four independent openers means four independent auth states and `TPM_RC_OBJECT_MEMORY` under load. One handle, injected. |
 | **Fall back from a missing hardware TPM to swtpm** | The fallback is invisible in every downstream artefact: the quote still verifies, the seal still unseals, and the deployment now has software-rooted attestation while believing it has hardware-rooted attestation. `ErrHardwareTPMUnavailable` and `ErrSwtpmSocketUnavailable` make the mismatch a startup failure instead. |
 | **Open the configured path and let the `open(2)` error explain it** | Pointing a hardware path at a socket (or the reverse) is the most common misconfiguration and produces an unreadable error. `ErrNotCharDevice` / `ErrNotUnixSocket` type-check the path *before* opening it. |
-| **Re-implement NV define/read/write/undefine per transport** | Four wire implementations of the same four TPM commands, each choosing its own auth hierarchy. `pkg/api/tpmnv` is the single implementation; the auth hierarchy is derived from the index's own public attributes (AUTHREAD / OWNERREAD / PPREAD) in exactly one place. |
+| **Re-implement NV define/read/write/undefine per transport** | Four wire implementations of the same four TPM commands, each choosing its own auth hierarchy. `pkg/api/tpmnv` is the single implementation of read, write and undefine, and `TPMGRPCService.DefineNVRAM` of define; the auth hierarchy of a read or write is derived from the index's own public attributes (AUTHREAD / OWNERREAD / PPREAD) in exactly one place. |
 | **Seal platform keys directly to firmware PCRs (0, 7, 9…)** | Every firmware or bootloader update would invalidate every sealed object, and the set of PCRs a given key depends on would be scattered across call sites. The platform composes one golden measurement into one platform PCR and seals to that. |
 | **Include PCR 10 (IMA) in the golden measurement** | PCR 10 changes on every boot. The shipped config says so in place: *"PCR 10 (IMA) changes on every boot — DO NOT include for LUKS unlock!"* Including it turns every reboot into an unseal failure. |
 | **Expose the raw `TrustedPlatformModule` interface through the SDK** | The SDK would then be a second, unversioned copy of go-xkms's surface, and the platform's own SDK would break whenever the upstream interface moved. `sdk/go/services/tpm` exposes the platform's `TPMService` gRPC contract instead. |
@@ -74,6 +76,7 @@ CLI — nothing more.
 | REST routes under `/api/v1/tpm` | `pkg/webservice/v1/rest/tpm/` | this repo |
 | MCP `platform_tpm_*` tools | `pkg/api/mcp/tpm_tools.go`, `tpm_tools_exec.go` | this repo |
 | NV command construction (shared by gRPC, QUIC and MCP) | `pkg/api/tpmnv/` | this repo |
+| EK and SSRK create and delete, SRK lookup (shared by every transport) | `pkg/api/tpmek/`, `pkg/api/tpmsrk/` | this repo |
 | Device identity — IDevID / IAK / LDevID | `pkg/api/daemon/idevid_grpc_service.go`, `idevid_ldevid.go`, `pkg/webservice/v1/rest/idevid/`, `pkg/api/mcp/idevid_tools.go` | this repo |
 | SDK client | `sdk/go/services/tpm/`, `sdk/go/services/idevid/` | this repo |
 | CLI | `pkg/cli/commands/tpm/` | this repo |
@@ -95,10 +98,12 @@ The types that cross it and are used here: `TrustedPlatformModule`, `TPMConfig`,
 `DefaultTPMConfig`, `TPMParams`, `NewTPM2`, `TPMKeyBackend`,
 `TPMCertificateStorer`, `EKConfig`, `SRKConfig`, `Password`,
 `ErrTPMNotInitialized`, `NewTPM2BackendWithTPM`, `TPM2BackendExternalConfig`.
-Only `pkg/api/tpmnv` (NV commands), `pkg/tpmowner` (hierarchy state and the owner
-auth check) and `pkg/app/tpm_ek_cert_placement.go` (NV limits) build commands for
-the platform TPM directly, over the transport handed out by
-`TrustedPlatformModule`.
+A few places build commands for the platform TPM directly, over the transport
+handed out by `TrustedPlatformModule`: `pkg/api/tpmnv` (NV commands),
+`TPMGRPCService.DefineNVRAM` (NV define with the caller's attributes),
+`IDevIDGRPCService.FlushTransientContexts` (list and flush transient handles),
+`pkg/tpmowner` (hierarchy state and the owner auth check) and
+`pkg/app/tpm_ek_cert_placement.go` (NV limits).
 
 ## 4. Data flow
 
@@ -152,8 +157,9 @@ resolved target: /dev/tpmrm0 | swtpm .sock | in-process simulator
 ```
 
 Nothing is persisted by this feature. Sealed objects, NV contents and key
-handles live in the TPM; the EK certificate falls back to the platform
-certificate store when NVRAM cannot hold it (`App.TPMCertStore`). The IAK and
+handles live in the TPM. The EK certificate goes to NVRAM only when
+`tpm.ek.cert-handle` is set and the certificate fits in one NV write; otherwise
+it goes to the platform certificate store (`App.TPMCertStore`). The IAK and
 IDevID certificates always go to that store: their configured NV handles are
 ignored ([engineering.md](engineering.md) §4 item 9).
 
@@ -173,7 +179,8 @@ This is the only place the platform can wipe a TPM without an operator typing a
 verb, and it only triggers when the TPM is already unusable **and** the ESP
 seal probe PROVES no TPM-sealed LUKS unlock exists. The probe is tri-state:
 with seal artifacts present, recovery is the non-clearing, non-evicting
-seal-preserving repair instead; with an indeterminate probe (unmounted or
+seal-preserving repair instead, except after SRK policy drift, which that
+repair cannot fix: startup then fails with `ErrTPMSealPolicyDrift`. With an indeterminate probe (unmounted or
 unreadable ESP), startup fails typed (`ErrTPMSealStateUnknown`) rather than
 guessing in either direction. A TPM adopted with firstboot-created handles
 but missing IAK/IDevID certificates is completed non-destructively by
@@ -253,7 +260,7 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    4. The control plane refuses unless the presented leaf is the recorded
       IDevID, it chains to the platform CA with the client-auth usage, the
       quote's nonce is the connection's, and the device quote verifier — the
-      one `POST /api/v1/devices/{id}/attest` runs — returns a verified verdict for
+      one `POST /api/v1/platform/devices/{id}/attest` runs — returns a verified verdict for
       that device. Revoked and suspended devices are refused; a quarantined one
       may boot (quarantine is enforced on its port). It then returns that
       device's IDevID chain, IAK certificate, the platform CA bundle and its
@@ -303,7 +310,9 @@ expected one; the node logs which applied.
    reachable only while the platform PCR holds the golden measurement.
    `InitTPM` detects **SRK policy drift** — a stored `AuthPolicy` that no longer
    matches the current `PlatformPolicyDigest` — and re-provisions rather than
-   letting every subsequent seal fail obscurely.
+   letting every subsequent seal fail obscurely. When a TPM-sealed LUKS unlock
+   exists it stops with `ErrTPMSealPolicyDrift` instead (§4c). A diskless node
+   does not run this check.
 3. **Hierarchy auth.** The SO PIN is the Storage (owner) hierarchy
    authorization, set by firstboot on an installed node and by platformd on a
    TPM it finds unowned; the Endorsement and lockout auth stay empty
@@ -313,8 +322,9 @@ expected one; the node logs which applied.
    *same* authority. There is no per-caller TPM identity, so transport
    authorization is the only thing standing between a token holder and
    `Clear`. The scopes each transport checks are in [api.md](api.md).
-5. **Identity certificate storage.** When the EK certificate exceeds what
-   NVRAM will hold, it is stored in the platform certificate store instead. A
+5. **Identity certificate storage.** When `tpm.ek.cert-handle` is not set, or
+   the EK certificate exceeds one NV write, the certificate is stored in the
+   platform certificate store instead of NVRAM. A
    verifier trusting an EK certificate must know which of the two it read.
    The IAK and IDevID certificates are always in the store, so a verifier must
    not assume an identity certificate is in NVRAM because a handle is

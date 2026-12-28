@@ -60,7 +60,6 @@ func (e ErrQuoteVerificationFailed) Unwrap() error {
 // ErrInvalidVMIdentity indicates that the VM identity is invalid or malformed.
 type ErrInvalidVMIdentity struct {
 	VMID   string
-	HostID string
 	Reason string
 }
 
@@ -69,8 +68,8 @@ func (e ErrInvalidVMIdentity) Error() string {
 	if e.Reason != "" {
 		msg = fmt.Sprintf("%s: %s", msg, e.Reason)
 	}
-	if e.VMID != "" || e.HostID != "" {
-		msg = fmt.Sprintf("%s (vmID=%q, hostID=%q)", msg, e.VMID, e.HostID)
+	if e.VMID != "" {
+		msg = fmt.Sprintf("%s (vmID=%q)", msg, e.VMID)
 	}
 	return msg
 }
@@ -311,17 +310,6 @@ type ErrQuoteExpired struct {
 
 func (e ErrQuoteExpired) Error() string {
 	return fmt.Sprintf("vm: quote expired: age %d seconds exceeds max %d seconds", e.Age, e.MaxAge)
-}
-
-// ErrHostBindingInvalid indicates that the VM-to-host binding is invalid.
-type ErrHostBindingInvalid struct {
-	ExpectedHostID string
-	ActualHostID   string
-}
-
-func (e ErrHostBindingInvalid) Error() string {
-	return fmt.Sprintf("vm: host binding invalid: expected host %q, got %q",
-		e.ExpectedHostID, e.ActualHostID)
 }
 
 // ErrAKCertificateInvalid reports an attestation-key certificate that could

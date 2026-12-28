@@ -22,14 +22,14 @@ import (
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 )
 
-// closingClient counts Close calls; the bindings under test call nothing else.
-type closingClient struct {
+// countingClient counts Close calls; the bindings under test call nothing else.
+type countingClient struct {
 	platform.Client
 	closed int
 	err    error
 }
 
-func (c *closingClient) Close() error {
+func (c *countingClient) Close() error {
 	c.closed++
 	return c.err
 }
@@ -37,7 +37,7 @@ func (c *closingClient) Close() error {
 // A replaced client is closed; setting the same client again closes nothing.
 func TestConnectionBinding_SetClientClosesTheReplacedClient(t *testing.T) {
 	conn := NewConnectionBinding(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	first, second := &closingClient{}, &closingClient{}
+	first, second := &countingClient{}, &countingClient{}
 	var cl1, cl2 platform.Client = first, second
 
 	conn.SetClient(&cl1)
@@ -57,7 +57,7 @@ func TestEmbeddedServerBinding_StopReportsAFailure(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	conn := NewConnectionBinding(logger)
 	errClose := errors.New("close failed")
-	var cl platform.Client = &closingClient{err: errClose}
+	var cl platform.Client = &countingClient{err: errClose}
 	conn.SetClient(&cl)
 	binding := NewEmbeddedServerBinding(logger, conn)
 	binding.running.Store(true)

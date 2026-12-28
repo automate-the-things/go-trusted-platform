@@ -24,6 +24,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -31,6 +32,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/exported_api.golden from the sdk/go source (make update-public-surface)")
@@ -943,5 +946,139 @@ guards: []
 		if _, err := readSurfaceState([]byte(bad), "sdk-go"); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+const repository = "github.com/jeremyhahn/go-trusted-platform"
+
+func TestServiceExportsStayInSDK(t *testing.T) {
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadTypes, Dir: moduleRoot}, "./services/...")
+	if err != nil || len(pkgs) == 0 {
+		t.Fatalf("load SDK services (%d packages): %v", len(pkgs), err)
+	}
+	for _, pkg := range pkgs {
+		for _, problem := range pkg.Errors {
+			t.Errorf("load %s: %v", pkg.PkgPath, problem)
+		}
+		if pkg.Types == nil {
+			t.Fatalf("missing types for %s", pkg.PkgPath)
+		}
+		scope := pkg.Types.Scope()
+		for _, name := range scope.Names() {
+			obj := scope.Lookup(name)
+			if obj.Exported() {
+				if leak := outsideSDK(obj.Type()); leak != "" {
+					t.Errorf("%s.%s exposes %s", pkg.PkgPath, name, leak)
+				}
+			}
+		}
+	}
+}
+
+// Follow public types across package boundaries, including promoted methods.
+// Private implementation fields and unexported methods are outside the API.
+func outsideSDK(root types.Type) string {
+	seen := make(map[types.Type]bool)
+	var leak string
+	var visit func(types.Type)
+	visit = func(typ types.Type) {
+		if typ == nil || seen[typ] || leak != "" {
+			return
+		}
+		seen[typ] = true
+		switch t := typ.(type) {
+		case *types.Named, *types.Alias:
+			named := t.(interface {
+				Obj() *types.TypeName
+				TypeArgs() *types.TypeList
+				TypeParams() *types.TypeParamList
+			})
+			obj := named.Obj()
+			if pkg := obj.Pkg(); pkg != nil {
+				path := pkg.Path()
+				sdk := repository + "/" + moduleKeyRoot
+				if (path == repository || strings.HasPrefix(path, repository+"/")) &&
+					path != sdk && !strings.HasPrefix(path, sdk+"/") {
+					leak = path + "." + obj.Name()
+					return
+				}
+			}
+			for arg := range named.TypeArgs().Types() {
+				visit(arg)
+			}
+			for param := range named.TypeParams().TypeParams() {
+				visit(param)
+			}
+			if alias, ok := t.(*types.Alias); ok {
+				visit(alias.Rhs())
+				return
+			}
+			visit(t.Underlying())
+			if _, ok := t.(*types.Named); ok {
+				for method := range types.NewMethodSet(types.NewPointer(t)).Methods() {
+					if method.Obj().Exported() {
+						visit(method.Type())
+					}
+				}
+			}
+		case *types.Signature:
+			for param := range t.TypeParams().TypeParams() {
+				visit(param)
+			}
+			visit(t.Params())
+			visit(t.Results())
+		case *types.Tuple:
+			for item := range t.Variables() {
+				visit(item.Type())
+			}
+		case *types.Struct:
+			for field := range t.Fields() {
+				if field.Exported() || field.Embedded() {
+					visit(field.Type())
+				}
+			}
+		case *types.Interface:
+			for method := range t.ExplicitMethods() {
+				if method.Exported() {
+					visit(method.Type())
+				}
+			}
+			for embedded := range t.EmbeddedTypes() {
+				visit(embedded)
+			}
+		case *types.TypeParam:
+			visit(t.Constraint())
+		case *types.Union:
+			for term := range t.Terms() {
+				visit(term.Type())
+			}
+		case *types.Map:
+			visit(t.Key())
+			visit(t.Elem())
+		case *types.Pointer, *types.Slice, *types.Array, *types.Chan:
+			visit(t.(interface{ Elem() types.Type }).Elem())
+		}
+	}
+	visit(root)
+	return leak
+}
+
+func TestOutsideSDK(t *testing.T) {
+	sdk := types.NewPackage(repository+"/sdk/go/services/example", "example")
+	server := types.NewPackage(repository+"/pkg/server", "server")
+	record := types.NewNamed(types.NewTypeName(token.NoPos, server, "Record", nil), types.NewStruct(nil, nil), nil)
+	client := types.NewNamed(types.NewTypeName(token.NoPos, sdk, "Client", nil), types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, sdk, "private", record, false),
+	}, nil), nil)
+	if got := outsideSDK(client); got != "" {
+		t.Fatalf("private field reported as public: %s", got)
+	}
+	alias := types.NewAlias(types.NewTypeName(token.NoPos, sdk, "Result", nil), record)
+	result := types.NewVar(token.NoPos, sdk, "", types.NewSlice(alias))
+	recv := types.NewVar(token.NoPos, sdk, "", types.NewPointer(client))
+	sig := types.NewSignatureType(recv, nil, nil, nil, types.NewTuple(result), false)
+	client.AddMethod(types.NewFunc(token.NoPos, sdk, "List", sig))
+	if got := outsideSDK(client); got != server.Path()+".Record" {
+		t.Fatalf("pointer method returning aliased records: got %q", got)
 	}
 }

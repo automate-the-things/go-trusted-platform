@@ -32,9 +32,20 @@ import type {
   IPAMPoolRecord,
   IPAMPoolWriteRequest,
   IPAMPoolActionResponse,
+  LBBackend,
+  LBBackendStatus,
+  AddVIPRequest,
+  LBVIP,
+  ListVIPsResponse,
+  LBStatus,
+  PerfDatapath,
+  PerfConntrack,
 } from '../types/gateway.js';
 
-/** Base path of the IPAM pool CRUD surface (rest/gateway/ipam.go). */
+/**
+ * Base path of the IPAM pool, load balancer and datapath counter surfaces
+ * (rest/gateway/ipam.go, lb.go and perf.go).
+ */
 const SDN_GATEWAY_BASE = '/v1/sdn/gateway';
 
 /** A pool on the snake_case wire of rest/gateway/ipam.go. */
@@ -185,6 +196,152 @@ function mapActionResponse(response: ApiResponse<WireIPAMAction>): ApiResponse<I
 }
 
 /**
+ * A VIP on the snake_case wire of rest/gateway/lb.go. A backend and its
+ * status have the same field names on the wire and in the SDK.
+ */
+interface WireLBVIP {
+  address: string;
+  port: number;
+  protocol: string;
+  algorithm: string;
+  ct_zone: number;
+  group_id: number;
+  backends: LBBackendStatus[];
+}
+
+/** The VIP list on the wire. */
+interface WireLBVIPList {
+  vips: WireLBVIP[];
+  count: number;
+  timestamp: string;
+}
+
+/** The load balancer status on the wire. */
+interface WireLBStatus {
+  active: boolean;
+  vip_count: number;
+  healthy_backends: number;
+  total_backends: number;
+  last_reconcile?: string;
+  timestamp: string;
+}
+
+/** The datapath counters on the wire of rest/gateway/perf.go. */
+interface WirePerfDatapath {
+  hits: number;
+  misses: number;
+  lost: number;
+  offloaded_flow_count: number;
+  hw_offload_enabled: boolean;
+  datapath_type: string;
+  bridge: string;
+}
+
+/** The conntrack summary on the wire. */
+interface WirePerfConntrack {
+  total_entries: number;
+  per_zone: Record<string, number>;
+}
+
+/** Copies the known fields of a backend, leaving an unset weight out. */
+function copyLBBackend(backend: LBBackend): LBBackend {
+  const copy: LBBackend = { address: backend.address, port: backend.port };
+  if (backend.weight !== undefined) {
+    copy.weight = backend.weight;
+  }
+  return copy;
+}
+
+/** Builds the VIP body, leaving an unset algorithm out. */
+function toWireVIP(request: AddVIPRequest): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    address: request.address,
+    port: request.port,
+    protocol: request.protocol,
+  };
+  if (request.algorithm !== undefined) {
+    body.algorithm = request.algorithm;
+  }
+  body.backends = request.backends.map(copyLBBackend);
+  return body;
+}
+
+/** Maps a wire VIP to the SDK type. */
+function fromWireVIP(wire: WireLBVIP): LBVIP {
+  return {
+    address: wire.address,
+    port: wire.port,
+    protocol: wire.protocol,
+    algorithm: wire.algorithm,
+    ctZone: wire.ct_zone,
+    groupId: wire.group_id,
+    backends: wire.backends.map((status) => ({
+      backend: copyLBBackend(status.backend),
+      healthy: status.healthy,
+    })),
+  };
+}
+
+/** Maps the wire VIP list to the SDK type. */
+function fromWireVIPList(wire: WireLBVIPList): ListVIPsResponse {
+  return { vips: wire.vips.map(fromWireVIP), count: wire.count, timestamp: wire.timestamp };
+}
+
+/**
+ * Maps the wire status to the SDK type. Before the first reconcile the
+ * server sends Go's zero time, in the year 0001; `lastReconcile` is left out
+ * then.
+ */
+function fromWireLBStatus(wire: WireLBStatus): LBStatus {
+  const status: LBStatus = {
+    active: wire.active,
+    vipCount: wire.vip_count,
+    healthyBackends: wire.healthy_backends,
+    totalBackends: wire.total_backends,
+    timestamp: wire.timestamp,
+  };
+  if (wire.last_reconcile !== undefined && !wire.last_reconcile.startsWith('0001-')) {
+    status.lastReconcile = wire.last_reconcile;
+  }
+  return status;
+}
+
+/** Maps the wire datapath counters to the SDK type. */
+function fromWirePerfDatapath(wire: WirePerfDatapath): PerfDatapath {
+  return {
+    hits: wire.hits,
+    misses: wire.misses,
+    lost: wire.lost,
+    offloadedFlowCount: wire.offloaded_flow_count,
+    hwOffloadEnabled: wire.hw_offload_enabled,
+    datapathType: wire.datapath_type,
+    bridge: wire.bridge,
+  };
+}
+
+/** Maps the wire conntrack summary to the SDK type. */
+function fromWirePerfConntrack(wire: WirePerfConntrack): PerfConntrack {
+  return { totalEntries: wire.total_entries, perZone: wire.per_zone };
+}
+
+/**
+ * Maps the data of an answer with `map`. An answer with no data (a refusal)
+ * is returned as it is, the same object, so the caller sees what the server
+ * sent.
+ */
+function mapDataResponse<W extends object, R>(
+  response: ApiResponse<W>,
+  map: (wire: W) => R
+): ApiResponse<R> {
+  const { data } = response;
+  if (data === undefined) {
+    const unmapped: Omit<ApiResponse<W>, 'data'> = response;
+    return unmapped;
+  }
+  return { ...response, data: map(data) };
+}
+
+/**
  * Gateway Service class
  *
  * @example
@@ -295,13 +452,11 @@ export class GatewayService extends BaseService {
    * `instance_present` false.
    *
    * The path is absolute rather than built from this service's `/v1/gateway`
-   * basePath: the gateway feature is served by two REST routers — the web
-   * service at `/api/v1/gateway/...` (status, mode, BGP, IPAM, state) and the
-   * daemon transport at `/api/v1/sdn/gateway/...` — and NAT64 is registered
-   * only on the daemon one (`pkg/api/rest/gateway_nat64_handlers.go`, and
-   * docs/gateway/api.md §5a). Building it from basePath would request a path
-   * nothing routes and return a 404 indistinguishable from a gateway with no
-   * translator configured.
+   * basePath: the web service (`pkg/webservice/v1/rest/gateway/nat64.go`) and
+   * the daemon transport (`pkg/api/rest/gateway_nat64_handlers.go`, and
+   * docs/gateway/api.md §5a) both serve NAT64 under `/api/v1/sdn/gateway/...`.
+   * Building it from basePath would request a path nothing routes and return
+   * a 404 indistinguishable from a gateway with no translator configured.
    *
    * @returns NAT64 translator status
    */
@@ -487,5 +642,129 @@ export class GatewayService extends BaseService {
       this.buildUrlUnder(SDN_GATEWAY_BASE, `/ipam/pools/${this.encodePathSegment(id)}`)
     );
     return mapActionResponse(response);
+  }
+
+  // =========================================================================
+  // Load Balancer (/v1/sdn/gateway/lb)
+  // =========================================================================
+
+  /**
+   * Add a load balancer VIP (the server answers 201).
+   *
+   * @param request - The VIP and its backends
+   * @returns The created VIP
+   */
+  async addVIP(request: AddVIPRequest): Promise<ApiResponse<LBVIP>> {
+    const response = await this.client.post<WireLBVIP>(
+      this.buildUrlUnder(SDN_GATEWAY_BASE, '/lb/vips'),
+      toWireVIP(request)
+    );
+    return mapDataResponse(response, fromWireVIP);
+  }
+
+  /**
+   * List the load balancer VIPs
+   *
+   * @returns Every VIP with the health of its backends
+   */
+  async listVIPs(): Promise<ApiResponse<ListVIPsResponse>> {
+    const response = await this.client.get<WireLBVIPList>(this.buildUrlUnder(SDN_GATEWAY_BASE, '/lb/vips'));
+    return mapDataResponse(response, fromWireVIPList);
+  }
+
+  /**
+   * Get a load balancer VIP
+   *
+   * @param protocol - Transport protocol of the VIP
+   * @param address - Virtual address, IPv4 or IPv6
+   * @param port - Virtual port
+   * @returns The VIP
+   */
+  async getVIP(protocol: string, address: string, port: number): Promise<ApiResponse<LBVIP>> {
+    const response = await this.client.get<WireLBVIP>(this.vipUrl(protocol, address, port));
+    return mapDataResponse(response, fromWireVIP);
+  }
+
+  /**
+   * Remove a load balancer VIP
+   *
+   * @param protocol - Transport protocol of the VIP
+   * @param address - Virtual address, IPv4 or IPv6
+   * @param port - Virtual port
+   * @returns The remove action result
+   */
+  async removeVIP(protocol: string, address: string, port: number): Promise<ApiResponse<IPAMPoolActionResponse>> {
+    const response = await this.client.delete<WireIPAMAction>(this.vipUrl(protocol, address, port));
+    return mapActionResponse(response);
+  }
+
+  /**
+   * Replace the backends of a load balancer VIP
+   *
+   * @param protocol - Transport protocol of the VIP
+   * @param address - Virtual address, IPv4 or IPv6
+   * @param port - Virtual port
+   * @param backends - The new backends; they replace all the current ones
+   * @returns The updated VIP
+   */
+  async setVIPBackends(
+    protocol: string,
+    address: string,
+    port: number,
+    backends: LBBackend[]
+  ): Promise<ApiResponse<LBVIP>> {
+    const response = await this.client.put<WireLBVIP>(`${this.vipUrl(protocol, address, port)}/backends`, {
+      backends: backends.map(copyLBBackend),
+    });
+    return mapDataResponse(response, fromWireVIP);
+  }
+
+  /**
+   * Get the health of the load balancer service
+   *
+   * @returns The load balancer status
+   */
+  async getLBStatus(): Promise<ApiResponse<LBStatus>> {
+    const response = await this.client.get<WireLBStatus>(this.buildUrlUnder(SDN_GATEWAY_BASE, '/lb/status'));
+    return mapDataResponse(response, fromWireLBStatus);
+  }
+
+  /** Builds the path of one VIP. */
+  private vipUrl(protocol: string, address: string, port: number): string {
+    const segments = [protocol, address, String(port)].map((segment) => this.encodePathSegment(segment));
+    return this.buildUrlUnder(SDN_GATEWAY_BASE, `/lb/vips/${segments.join('/')}`);
+  }
+
+  // =========================================================================
+  // Datapath Counters (/v1/sdn/gateway/perf)
+  // =========================================================================
+
+  /**
+   * Get the flow-table counters of the datapath
+   *
+   * @param bridge - Bridge to read; the server chooses its own when omitted
+   * @returns The datapath counters
+   */
+  async getPerfDatapath(bridge?: string): Promise<ApiResponse<PerfDatapath>> {
+    const query = bridge !== undefined && bridge !== '' ? `?bridge=${encodeURIComponent(bridge)}` : '';
+    const response = await this.client.get<WirePerfDatapath>(
+      this.buildUrlUnder(SDN_GATEWAY_BASE, `/perf/datapath${query}`)
+    );
+    return mapDataResponse(response, fromWirePerfDatapath);
+  }
+
+  /**
+   * Get a summary of the connection tracking table
+   *
+   * @param zone - Conntrack zone to count, 0-65535; every zone when omitted.
+   *   Zone 0 is a real zone, not "every zone".
+   * @returns The conntrack summary
+   */
+  async getPerfConntrack(zone?: number): Promise<ApiResponse<PerfConntrack>> {
+    const query = zone !== undefined ? `?zone=${encodeURIComponent(zone)}` : '';
+    const response = await this.client.get<WirePerfConntrack>(
+      this.buildUrlUnder(SDN_GATEWAY_BASE, `/perf/conntrack${query}`)
+    );
+    return mapDataResponse(response, fromWirePerfConntrack);
   }
 }

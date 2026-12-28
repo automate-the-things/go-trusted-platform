@@ -126,6 +126,8 @@ func (c *ConnectionBinding) Connect(proto, address string, tlsOpts map[string]st
 // client reference.
 func (c *ConnectionBinding) Disconnect() error {
 	c.logger.Debug("Disconnect called")
+	// Take the client out before closing it, so a binding call that starts now
+	// is refused as not connected and a client stored meanwhile is kept.
 	cl := c.client.Swap(nil)
 	if cl == nil {
 		return nil
