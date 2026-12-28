@@ -28,6 +28,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -36,7 +37,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -720,21 +723,110 @@ func testExportBundle(t *testing.T, ctx context.Context, cmd CACommands) {
 // CA Lifecycle Tests
 // =============================================================================
 
+// Operations of the CA lifecycle, as an adapter names one its transport has no
+// surface for.
+const (
+	opCAInit         = "CA init"
+	opTrustInstall   = "install CA certificates"
+	opTrustUninstall = "uninstall CA certificates"
+)
+
+// caLifecycleGaps are the transports that carry no CA lifecycle operation, with
+// the reason. Every other adapter reaches platformd as an operator: root on the
+// Unix socket (Unix, CLI) or the harness admin client certificate (gRPC, REST).
+var caLifecycleGaps = map[string]string{
+	"QUIC": "the QUIC protocol has no opcode for CA init or trust install",
+	"MCP":  "the MCP server has no tool for CA init or trust install",
+}
+
+// requireDeclaredGap requires that err is the adapter's typed declaration that
+// its transport has no surface for operation.
+func requireDeclaredGap(t *testing.T, cmd CACommands, operation string, err error) {
+	t.Helper()
+
+	var gap surface.ErrNoSurface
+	require.ErrorAs(t, err, &gap, "%s must declare that it has no surface for %q", cmd.Name(), operation)
+	assert.Equal(t, cmd.Name(), gap.Transport, "declared transport")
+	assert.Equal(t, operation, gap.Operation, "declared operation")
+	t.Logf("MISSING: %s %s: %s", cmd.Name(), operation, caLifecycleGaps[cmd.Name()])
+}
+
+// requireFailedPrecondition requires that err is platformd's FailedPrecondition
+// refusal as cmd's transport reports it: the gRPC code, HTTP 409 on REST, and
+// exit status 1 of platformctl, which prints no code.
+func requireFailedPrecondition(t *testing.T, cmd CACommands, err error) {
+	t.Helper()
+
+	require.Error(t, err, "platformd must refuse the call")
+	switch cmd.Name() {
+	case "REST":
+		var refused ErrRESTRequestFailed
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusConflict, refused.StatusCode, "REST refusal: %v", err)
+	case "CLI":
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit, "platformctl must run and exit with a failure")
+		require.Equal(t, 1, exit.ExitCode(), "platformctl refusal: %v", err)
+	default:
+		require.Equal(t, codes.FailedPrecondition, status.Code(err), "refusal: %v", err)
+	}
+}
+
+// caCertificates reads the CA's root and intermediate certificate from the CA
+// bundle platformd serves.
+func caCertificates(t *testing.T, ctx context.Context, cmd CACommands) (root, intermediate *x509.Certificate) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "ca-bundle.pem")
+	_, err := cmd.ExportBundle(ctx, path)
+	require.NoError(t, err, "Export bundle should succeed")
+	rest, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		if bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+			require.Nil(t, root, "The CA bundle must hold one root")
+			root = cert
+			continue
+		}
+		require.Nil(t, intermediate, "The CA bundle must hold one intermediate")
+		intermediate = cert
+	}
+	require.NotNil(t, root, "The CA bundle must hold the root")
+	require.NotNil(t, intermediate, "The CA bundle must hold the intermediate")
+	return root, intermediate
+}
+
+// requireSameCA requires that the CA still serves root and intermediate.
+func requireSameCA(t *testing.T, ctx context.Context, cmd CACommands, root, intermediate *x509.Certificate) {
+	t.Helper()
+
+	gotRoot, gotIntermediate := caCertificates(t, ctx, cmd)
+	require.True(t, root.Equal(gotRoot), "The root certificate must not change")
+	require.True(t, intermediate.Equal(gotIntermediate), "The intermediate certificate must not change")
+}
+
 // testCAInit runs init on the harness CA, which platformd initialised at
 // start-up: plain init answers with the CA as it is, and force is refused.
 func testCAInit(t *testing.T, ctx context.Context, cmd CACommands) {
 	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	if !platformAdminAdapters[cmd.Name()] {
-		t.Run("RefusesANonAdminAdapter", func(t *testing.T) {
-			_, err := cmd.Init(testCtx, InitOptions{})
-			require.Error(t, err, "CA init must be refused")
-		})
+	if _, gap := caLifecycleGaps[cmd.Name()]; gap {
+		_, err := cmd.Init(testCtx, InitOptions{})
+		requireDeclaredGap(t, cmd, opCAInit, err)
 		return
 	}
 
 	t.Run("AnswersAlreadyInitialised", func(t *testing.T) {
+		root, intermediate := caCertificates(t, testCtx, cmd)
+
 		result, err := cmd.Init(testCtx, InitOptions{})
 		require.NoError(t, err, "Init on an initialised CA should succeed")
 		require.NotNil(t, result)
@@ -744,24 +836,25 @@ func testCAInit(t *testing.T, ctx context.Context, cmd CACommands) {
 		if cmd.Name() != "CLI" {
 			assert.Equal(t, "CA already initialised", result.Message)
 		}
+
+		requireSameCA(t, testCtx, cmd, root, intermediate)
 	})
 
 	t.Run("RefusesForceOnAnInitialisedCA", func(t *testing.T) {
+		root, intermediate := caCertificates(t, testCtx, cmd)
 		before, err := cmd.Info(testCtx)
 		require.NoError(t, err)
 		require.NotNil(t, before.RootCertificate)
 
 		_, err = cmd.Init(testCtx, InitOptions{Force: true})
+		requireFailedPrecondition(t, cmd, err)
 		require.ErrorContains(t, err, "re-initialising an existing CA is not supported")
-		// platformctl reports the refusal as text and exit status only.
-		if cmd.Name() != "CLI" {
-			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
-		}
 
 		after, err := cmd.Info(testCtx)
 		require.NoError(t, err)
 		require.NotNil(t, after.RootCertificate)
 		assert.Equal(t, before.RootCertificate.Serial, after.RootCertificate.Serial, "A refused init must leave the root in place")
+		requireSameCA(t, testCtx, cmd, root, intermediate)
 	})
 }
 
