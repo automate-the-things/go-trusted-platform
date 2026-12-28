@@ -320,7 +320,7 @@ the first column belong to its package `pkg/luks2`.
 | go-luks2 symbol | Property | What the platform does |
 |---|---|---|
 | `Format`, `AddKey`, `ImportToken`, `ImportTokenJSON`, `KillKeyslot`, `ChangeKey` | They own the header format | The platform never reads or writes raw header bytes |
-| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` keeps the keyslot and warns that a manual unlock is needed. `pkg/storage/luks/token.go` returns the error |
+| `ErrMetadataTooLarge` | The JSON area has a fixed size; metadata that does not fit is refused | The backend removes the new keyslot (§2.8). `pkg/installer/fido2_enroll.go` also removes the new keyslot, and the enrollment fails with `FIDO2TokenWriteError`. `pkg/storage/luks/token.go` returns the error |
 | `ErrKeyslotsAreaFull` | `AddKey` is bounded by the keyslots area | Every caller returns the error |
 | `AddRecoveryKey` | Returns the slot it wrote and keys it with the raw key bytes | Used by `pkg/storage/luks/manager.go`; the backend keys its recovery slot through `AddKey` (§2.7) |
 | `Unlock` | Hands the volume key over through the session keyring and fails closed | §10 |
