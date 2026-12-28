@@ -609,6 +609,11 @@ ACTIONLINT_VERSION          := $(call tools-module-version,$(ACTIONLINT_SRC),git
 BUF_SRC                     := build/tools-src/buf
 BUF_VERSION                 := $(call tools-module-version,$(BUF_SRC),github.com/bufbuild/buf)
 
+# syft writes the CycloneDX SBOM of each release asset and image
+# (scripts/release-assets.sh) and is pinned and built the same way.
+SYFT_SRC                    := build/tools-src/syft
+SYFT_VERSION                := $(call tools-module-version,$(SYFT_SRC),github.com/anchore/syft)
+
 # gosec is pinned and built with THIS module's toolchain, for the same reason as
 # golangci-lint: a gosec built with an older Go cannot type-check a module that
 # declares a newer `go` line, so every package reports "type errors" and the
@@ -627,7 +632,7 @@ GOSEC_VERSION               := $(call tools-module-version,$(GOSEC_SRC),github.c
 
 # An empty version would build into an unstamped directory and print a blank
 # pin; stop at parse time instead, naming the variable.
-$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION BUF_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
+$(foreach v,GOLANGCI_LINT_VERSION ACTIONLINT_VERSION BUF_VERSION SYFT_VERSION GOSEC_VERSION,$(if $($(v)),,$(error $(v) is empty: its tools module's go.mod under build/tools-src does not require the tool)))
 GOSEC_DIR                   := $(BUILD_DIR)/tools/gosec-$(GOSEC_VERSION)
 GOSEC                       := $(GOSEC_DIR)/gosec
 
@@ -688,6 +693,8 @@ export GOLANGCI_LINT_CACHE  := $(abspath $(BUILD_DIR)/tools/golangci-lint-cache)
 BUF_BAKED                   := /usr/local/lib/buf-$(BUF_VERSION)/buf
 BUF_DIR                     := $(BUILD_DIR)/tools/buf-$(BUF_VERSION)
 BUF                         := $(or $(wildcard $(BUF_BAKED)),$(BUF_DIR)/buf)
+SYFT_DIR                    := $(BUILD_DIR)/tools/syft-$(SYFT_VERSION)
+SYFT                        := $(SYFT_DIR)/syft
 
 COVERAGE_FILE               := $(COVERAGE_DIR)/coverage.out
 COVERAGE_HTML               := $(COVERAGE_DIR)/coverage.html
@@ -3105,6 +3112,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # detection, SPDX and allowlist logic, tested over testdata fixtures with no
 # network. Same reason as depscheck: discovery would not reach it.
 #
+# scripts/releasesbom added 2026-12-28 (#3458): the program that binds a release
+# SBOM to its asset and checks it. Same reason as depscheck: discovery would
+# not reach it.
+#
 # test/integration/tenant added 2026-10-25 (#964 step b): without the
 # integration tag the package is cli_exec.go, commands.go and cli_exec_test.go,
 # the CLI adapter's argument rendering and output parsing, tested with no
@@ -3130,7 +3141,7 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/releasesbom/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -3824,6 +3835,21 @@ $(BUF_DIR)/buf:
 	@echo "$(CYAN)$(BOLD)→ Installing buf $(BUF_VERSION) (built with this module's toolchain)...$(RESET)"
 	@mkdir -p $(BUF_DIR)
 	@go build -C $(BUF_SRC) -mod=readonly -o $(abspath $(BUF_DIR)/buf) github.com/bufbuild/buf/cmd/buf
+
+.PHONY: install-syft
+## install-syft: Build the pinned syft, which writes the release SBOMs
+install-syft: $(SYFT)
+	@echo "$(GREEN)  ✓ syft $(SYFT_VERSION) at $(SYFT)$(RESET)"
+
+$(SYFT):
+	@echo "$(CYAN)$(BOLD)→ Installing syft $(SYFT_VERSION) (built with this module's toolchain)...$(RESET)"
+	@mkdir -p $(SYFT_DIR)
+	@go build -C $(SYFT_SRC) -mod=readonly -trimpath -ldflags "-X main.version=$(SYFT_VERSION)" -o $(abspath $(SYFT)) github.com/anchore/syft/cmd/syft
+
+.PHONY: print-syft
+## print-syft: Print the path of the pinned syft (scripts/release-assets.sh reads it)
+print-syft:
+	@echo $(abspath $(SYFT))
 
 .PHONY: install-gocovmerge
 ## install-gocovmerge: Install gocovmerge for merging coverage files
@@ -4935,7 +4961,7 @@ deps-check:
 licence-check:
 	@$(GO) run ./scripts/licencecheck -go $(GO) -tags "$(BUILD_TAGS)" -allowlist docs/licence-allowlist.json \
 		-shipped . -shipped sdk/go -shipped kubernetes \
-		$(foreach t,actionlint golangci-lint gosec swag,-build build/tools-src/$(t)) \
+		$(foreach t,actionlint golangci-lint gosec swag syft,-build build/tools-src/$(t)) \
 		-npm sdk/javascript/package-lock.json
 
 # ---- release-alpha: handbook template release-alpha v2.4.0 ----
