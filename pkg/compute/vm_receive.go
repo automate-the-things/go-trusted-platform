@@ -605,6 +605,12 @@ func (o *QEMUOrchestrator) ReceiveIncoming(ctx context.Context, spec MigrationSp
 		return nil, ErrLiveMigrationRequiresSharedStorage
 	}
 
+	// The network mode and the MAC come from the other host and become part
+	// of a QEMU option here. A receiver has no TAP device to give the guest.
+	if err := qemu.ValidateNetwork(spec.Config.NetworkMode, "", spec.Config.MACAddress); err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidVMSpec, Cause: err}
+	}
+
 	serverTLS, ok := o.config.MigrationTLS.(MigrationServerTLSProvider)
 	if !ok || o.config.MigrationTLS == nil {
 		return nil, ErrMigrationServerTLSNotConfigured
