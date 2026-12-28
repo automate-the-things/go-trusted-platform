@@ -100,8 +100,8 @@ func dialClusterGRPC(t *testing.T, server *grpc.Server, lis net.Listener, target
 }
 
 // TestRegisteredClusterGRPCService_AnswersWithServicerResults is the
-// regression test for #317: the service the daemon registers answers all
-// five RPCs with the cluster servicer's result, not codes.Unimplemented.
+// regression test for #317: the service the daemon registers answers both
+// RPCs with the cluster servicer's result, not codes.Unimplemented.
 func TestRegisteredClusterGRPCService_AnswersWithServicerResults(t *testing.T) {
 	clients, backend := serveRegisteredClusterGRPC(t)
 	fake := &fakeClusterServicer{statusInfo: runningStatus(), nodes: stockNodes(), nodeID: 1, leader: true}
@@ -110,21 +110,6 @@ func TestRegisteredClusterGRPCService_AnswersWithServicerResults(t *testing.T) {
 	for name, client := range clients {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-
-			boot, err := client.Bootstrap(ctx, &platformv1.BootstrapClusterRequest{ClusterName: "alpha", NodeName: "node-1"})
-			require.NoError(t, err)
-			assert.Equal(t, "alpha", boot.GetCluster().GetName())
-			assert.Equal(t, uint32(3), boot.GetCluster().GetTotalNodes())
-			assert.Equal(t, "1", boot.GetNode().GetId())
-
-			join, err := client.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-1", SeedAddresses: []string{"198.18.0.2:7001"}})
-			require.NoError(t, err)
-			assert.Equal(t, "1", join.GetCluster().GetLeaderId())
-			assert.Equal(t, []string{"198.18.0.2:7001"}, fake.joinAddresses)
-
-			leave, err := client.Leave(ctx, &platformv1.LeaveClusterRequest{})
-			require.NoError(t, err)
-			assert.True(t, leave.GetStatus().GetSuccess())
 
 			st, err := client.GetStatus(ctx, &platformv1.GetClusterStatusRequest{IncludeNodes: true})
 			require.NoError(t, err)
@@ -139,13 +124,10 @@ func TestRegisteredClusterGRPCService_AnswersWithServicerResults(t *testing.T) {
 			assert.Equal(t, uint32(7001), list.GetNodes()[0].GetPort())
 		})
 	}
-	assert.Equal(t, 2, fake.bootstrapCalled)
-	assert.Equal(t, 2, fake.joinCalled)
-	assert.Equal(t, 2, fake.leaveCalled)
 }
 
-// TestRegisteredClusterGRPCService_UnavailableWithoutServicer verifies all
-// five RPCs report Unavailable — never Unimplemented — before a servicer is
+// TestRegisteredClusterGRPCService_UnavailableWithoutServicer verifies
+// both RPCs report Unavailable — never Unimplemented — before a servicer is
 // set and after it is cleared.
 func TestRegisteredClusterGRPCService_UnavailableWithoutServicer(t *testing.T) {
 	clients, backend := serveRegisteredClusterGRPC(t)
@@ -156,18 +138,6 @@ func TestRegisteredClusterGRPCService_UnavailableWithoutServicer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			calls := map[string]func() error{
-				"Bootstrap": func() error {
-					_, err := client.Bootstrap(ctx, &platformv1.BootstrapClusterRequest{ClusterName: "alpha", NodeName: "node-1"})
-					return err
-				},
-				"Join": func() error {
-					_, err := client.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-1", SeedAddresses: []string{"198.18.0.2:7001"}})
-					return err
-				},
-				"Leave": func() error {
-					_, err := client.Leave(ctx, &platformv1.LeaveClusterRequest{})
-					return err
-				},
 				"GetStatus": func() error {
 					_, err := client.GetStatus(ctx, &platformv1.GetClusterStatusRequest{})
 					return err
@@ -211,8 +181,7 @@ func TestDaemonSetClusterService_ReachesGRPCBackend(t *testing.T) {
 
 // One SetClusterService call serves the gRPC cluster service and the MCP
 // cluster server from the same servicer: both answer GetStatus and ListNodes
-// with its results, Join and Leave answer Unavailable (the recorded upstream
-// gaps) and not Unimplemented, and clearing the servicer turns both off.
+// with its results, and clearing the servicer turns both off.
 func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
 	cert := sharedTestTLSCertificate()
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
@@ -236,8 +205,6 @@ func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
 	methods := []string{
 		platformv1.ClusterService_GetStatus_FullMethodName,
 		platformv1.ClusterService_ListNodes_FullMethodName,
-		platformv1.ClusterService_Join_FullMethodName,
-		platformv1.ClusterService_Leave_FullMethodName,
 	}
 	scopes := make([]string, 0, len(methods))
 	for _, method := range methods {
@@ -251,8 +218,6 @@ func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
 		nodes:      stockNodes(),
 		nodeID:     1,
 		leader:     true,
-		joinErr:    grpcapi.ErrClusterServiceUnavailable{},
-		leaveErr:   grpcapi.ErrClusterServiceUnavailable{},
 	})
 
 	statusReq := &platformv1.GetClusterStatusRequest{IncludeNodes: true}
@@ -273,19 +238,6 @@ func TestDaemonSetClusterService_GRPCAndMCPShareServicer(t *testing.T) {
 	require.NoError(t, mcpConn.Invoke(ctx, platformv1.ClusterService_ListNodes_FullMethodName, nodesReq, nodesMCP))
 	assert.True(t, proto.Equal(nodesGRPC, nodesMCP), "MCP nodes %v, gRPC nodes %v", nodesMCP, nodesGRPC)
 
-	joinReq := &platformv1.JoinClusterRequest{NodeName: "node-2", SeedAddresses: []string{"seed.example:7001"}}
-	_, err = grpcClient.Join(ctx, joinReq)
-	assert.Equal(t, codes.Unavailable, status.Code(err), "gRPC Join: %v", err)
-	err = mcpConn.Invoke(ctx, platformv1.ClusterService_Join_FullMethodName,
-		joinReq, &platformv1.JoinClusterResponse{})
-	assert.Equal(t, codes.Unavailable, status.Code(err), "MCP Join: %v", err)
-
-	_, err = grpcClient.Leave(ctx, &platformv1.LeaveClusterRequest{})
-	assert.Equal(t, codes.Unavailable, status.Code(err), "gRPC Leave: %v", err)
-	err = mcpConn.Invoke(ctx, platformv1.ClusterService_Leave_FullMethodName,
-		&platformv1.LeaveClusterRequest{}, &platformv1.LeaveClusterResponse{})
-	assert.Equal(t, codes.Unavailable, status.Code(err), "MCP Leave: %v", err)
-
 	d.SetClusterService(nil)
 	_, err = grpcClient.GetStatus(ctx, statusReq)
 	assert.Equal(t, codes.Unavailable, status.Code(err), "gRPC after clear: %v", err)
@@ -302,116 +254,6 @@ func newTestClusterBackend(svc ClusterServicer) *clusterGRPCBackend {
 	b.now = func() time.Time { return time.Unix(1700000000, 0) }
 	b.set(svc)
 	return b
-}
-
-func TestClusterGRPCBackend_Bootstrap(t *testing.T) {
-	ctx := context.Background()
-	fake := &fakeClusterServicer{statusInfo: runningStatus(), nodeID: 1, leader: true}
-
-	resp, err := newTestClusterBackend(fake).Bootstrap(ctx, &grpcapi.ClusterBootstrapRequest{ClusterName: "alpha", NodeName: "node-1"})
-	require.NoError(t, err)
-	assert.Equal(t, 1, fake.bootstrapCalled)
-	assert.Equal(t, "alpha", resp.Cluster.Name)
-	assert.Equal(t, grpcapi.ClusterStateHealthy, resp.Cluster.State)
-	assert.Equal(t, uint64(5), resp.Cluster.Term)
-	assert.Equal(t, "node-1", resp.Node.Name)
-	assert.Equal(t, grpcapi.NodeRoleLeader, resp.Node.Role)
-
-	bootErr := errors.New("bootstrap refused")
-	_, err = newTestClusterBackend(&fakeClusterServicer{bootstrapErr: bootErr}).Bootstrap(ctx, &grpcapi.ClusterBootstrapRequest{})
-	assert.ErrorIs(t, err, bootErr)
-
-	statusErr := errors.New("status unreadable")
-	_, err = newTestClusterBackend(&fakeClusterServicer{statusErr: statusErr}).Bootstrap(ctx, &grpcapi.ClusterBootstrapRequest{})
-	assert.ErrorIs(t, err, statusErr)
-
-	_, err = newTestClusterBackend(nil).Bootstrap(ctx, &grpcapi.ClusterBootstrapRequest{})
-	assert.ErrorAs(t, err, new(grpcapi.ErrClusterServiceUnavailable))
-}
-
-func TestClusterGRPCBackend_Join(t *testing.T) {
-	ctx := context.Background()
-	fake := &fakeClusterServicer{statusInfo: stockStatus(), nodeID: 2}
-
-	resp, err := newTestClusterBackend(fake).Join(ctx, &grpcapi.ClusterJoinRequest{NodeName: "node-2", SeedAddresses: []string{"198.18.0.1:7001"}})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"198.18.0.1:7001"}, fake.joinAddresses)
-	assert.Equal(t, "2", resp.Node.ID)
-	assert.Equal(t, grpcapi.NodeRoleFollower, resp.Node.Role)
-
-	joinErr := errors.New("seed unreachable")
-	_, err = newTestClusterBackend(&fakeClusterServicer{joinErr: joinErr}).Join(ctx, &grpcapi.ClusterJoinRequest{})
-	assert.ErrorIs(t, err, joinErr)
-
-	statusErr := errors.New("status unreadable")
-	_, err = newTestClusterBackend(&fakeClusterServicer{statusErr: statusErr}).Join(ctx, &grpcapi.ClusterJoinRequest{})
-	assert.ErrorIs(t, err, statusErr)
-
-	_, err = newTestClusterBackend(nil).Join(ctx, &grpcapi.ClusterJoinRequest{})
-	assert.ErrorAs(t, err, new(grpcapi.ErrClusterServiceUnavailable))
-}
-
-// deadlineLeaveServicer records the deadline Leave runs under and fails
-// with the context error once the context is done.
-type deadlineLeaveServicer struct {
-	fakeClusterServicer
-	deadline    time.Time
-	hasDeadline bool
-}
-
-func (s *deadlineLeaveServicer) Leave(ctx context.Context) error {
-	s.leaveCalled++
-	s.deadline, s.hasDeadline = ctx.Deadline()
-	return ctx.Err()
-}
-
-func TestClusterGRPCBackend_Leave(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("local node by empty and explicit id", func(t *testing.T) {
-		fake := &fakeClusterServicer{nodeID: 7}
-		b := newTestClusterBackend(fake)
-		for _, id := range []string{"", "7"} {
-			resp, err := b.Leave(ctx, &grpcapi.ClusterLeaveRequest{NodeID: id})
-			require.NoError(t, err)
-			assert.True(t, resp.Success)
-			assert.Equal(t, "node 7 left the cluster", resp.Message)
-		}
-		assert.Equal(t, 2, fake.leaveCalled)
-	})
-
-	t.Run("another node is refused", func(t *testing.T) {
-		fake := &fakeClusterServicer{nodeID: 7}
-		_, err := newTestClusterBackend(fake).Leave(ctx, &grpcapi.ClusterLeaveRequest{NodeID: "8"})
-		assert.Equal(t, grpcapi.ErrLeaveNodeNotLocal{NodeID: "8", LocalNodeID: "7"}, err)
-		assert.Zero(t, fake.leaveCalled)
-	})
-
-	t.Run("timeout bounds the leave", func(t *testing.T) {
-		svc := &deadlineLeaveServicer{}
-		_, err := newTestClusterBackend(svc).Leave(ctx, &grpcapi.ClusterLeaveRequest{TimeoutSeconds: 30})
-		require.NoError(t, err)
-		require.True(t, svc.hasDeadline)
-		assert.WithinDuration(t, time.Now().Add(30*time.Second), svc.deadline, 5*time.Second)
-	})
-
-	t.Run("expired deadline reports a leave timeout", func(t *testing.T) {
-		expired, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
-		defer cancel()
-		_, err := newTestClusterBackend(&deadlineLeaveServicer{}).Leave(expired, &grpcapi.ClusterLeaveRequest{})
-		assert.Equal(t, grpcapi.ErrLeaveTimeout{}, err)
-	})
-
-	t.Run("servicer error passes through", func(t *testing.T) {
-		leaveErr := errors.New("leave refused")
-		_, err := newTestClusterBackend(&fakeClusterServicer{leaveErr: leaveErr}).Leave(ctx, &grpcapi.ClusterLeaveRequest{})
-		assert.ErrorIs(t, err, leaveErr)
-	})
-
-	t.Run("no servicer", func(t *testing.T) {
-		_, err := newTestClusterBackend(nil).Leave(ctx, &grpcapi.ClusterLeaveRequest{})
-		assert.ErrorAs(t, err, new(grpcapi.ErrClusterServiceUnavailable))
-	})
 }
 
 func TestClusterGRPCBackend_GetStatus(t *testing.T) {
@@ -623,19 +465,19 @@ func TestClusterInfoToGRPC(t *testing.T) {
 	st := stockStatus()
 	st.State = "degraded"
 	st.ErrorMessage = "insufficient healthy nodes"
-	info := clusterInfoToGRPC("alpha", st, &ClusterNodeInfo{Address: "198.18.0.1:7001"})
+	info := clusterInfoToGRPC(st, &ClusterNodeInfo{Address: "198.18.0.1:7001"})
 	assert.Equal(t, grpcapi.ClusterStateDegraded, info.State)
 	assert.Equal(t, "198.18.0.1:7001", info.LeaderAddress)
 	assert.Equal(t, st.StartedAt.Unix(), info.CreatedAt)
 	assert.Equal(t, map[string]string{"error_message": "insufficient healthy nodes"}, info.Metadata)
 
-	empty := clusterInfoToGRPC("", nil, nil)
+	empty := clusterInfoToGRPC(nil, nil)
 	assert.Equal(t, grpcapi.ClusterStateUnspecified, empty.State)
 	assert.Empty(t, empty.LeaderID)
 	assert.Zero(t, empty.CreatedAt)
 	assert.Nil(t, empty.Metadata)
 
-	assert.Equal(t, grpcapi.ClusterStateUnspecified, clusterInfoToGRPC("", &ClusterStatusInfo{State: "exploded"}, nil).State)
+	assert.Equal(t, grpcapi.ClusterStateUnspecified, clusterInfoToGRPC(&ClusterStatusInfo{State: "exploded"}, nil).State)
 }
 
 func TestClusterNodeToGRPC(t *testing.T) {

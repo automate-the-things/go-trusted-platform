@@ -402,7 +402,7 @@ func newClusterToolHarness(*testing.T) infraToolHarness {
 	return infraToolHarness{
 		provider: newProviderWithCluster(fake),
 		calls: func() int {
-			return fake.bootstrapCalled + fake.joinCalled + fake.leaveCalled + fake.statusCalls + fake.nodeCalls
+			return fake.statusCalls + fake.nodeCalls
 		},
 	}
 }
@@ -439,11 +439,6 @@ func TestInfraToolsAnswerOnlyUnderTheirScope(t *testing.T) {
 
 		{"platform_cluster_status", "cluster:read", "switch:read", nil, newClusterToolHarness},
 		{"platform_cluster_list_nodes", "cluster:read", "switch:read", nil, newClusterToolHarness},
-		{"platform_cluster_bootstrap", "cluster:write", "cluster:read",
-			map[string]interface{}{"cluster_name": "alpha", "node_name": "node-1"}, newClusterToolHarness},
-		{"platform_cluster_join", "cluster:write", "cluster:read",
-			map[string]interface{}{"node_name": "node-2", "seed_addresses": []string{"198.18.0.2:7001"}}, newClusterToolHarness},
-		{"platform_cluster_leave", "cluster:write", "cluster:read", nil, newClusterToolHarness},
 
 		{"platform_registry_status", "registry:read", "cluster:read", nil, newRegistryToolHarness},
 		{"platform_registry_list", "registry:read", "cluster:read", nil, newRegistryToolHarness},
@@ -506,18 +501,12 @@ func TestClusterToolsMatchGRPC(t *testing.T) {
 	grpcSvc := grpcapi.NewClusterGRPCService(logging.DefaultLogger(), newTestClusterBackend(fake))
 	provider := newProviderWithCluster(fake)
 
-	t.Run("not found", func(t *testing.T) {
-		fake.leaveErr = grpcapi.ErrNodeNotInCluster{}
-		t.Cleanup(func() { fake.leaveErr = nil })
-
-		_, err := grpcSvc.Leave(ctx, &platformv1.LeaveClusterRequest{})
-		resp := callMCPTool(t, provider, "cluster:write", "platform_cluster_leave", nil)
-		assertSameResponseClass(t, err, codes.NotFound, resp)
-	})
-
 	t.Run("invalid input", func(t *testing.T) {
-		_, err := grpcSvc.Join(ctx, &platformv1.JoinClusterRequest{NodeName: "node-2"})
-		resp := callMCPTool(t, provider, "cluster:write", "platform_cluster_join", map[string]interface{}{"node_name": "node-2"})
+		_, err := grpcSvc.ListNodes(ctx, &platformv1.ListClusterNodesRequest{
+			Pagination: &platformv1.PaginationRequest{SortBy: "uptime"},
+		})
+		resp := callMCPTool(t, provider, "cluster:read", "platform_cluster_list_nodes",
+			map[string]interface{}{"pagination": map[string]interface{}{"sort_by": "uptime"}})
 		assertSameResponseClass(t, err, codes.InvalidArgument, resp)
 	})
 
@@ -530,13 +519,13 @@ func TestClusterToolsMatchGRPC(t *testing.T) {
 		assertSameResponseClass(t, err, codes.FailedPrecondition, resp)
 	})
 
-	t.Run("leader cannot leave", func(t *testing.T) {
-		fake.leaveErr = grpcapi.ErrCannotLeaveAsLeader{}
-		t.Cleanup(func() { fake.leaveErr = nil })
+	t.Run("unavailable", func(t *testing.T) {
+		fake.statusErr = grpcapi.ErrClusterServiceUnavailable{}
+		t.Cleanup(func() { fake.statusErr = nil })
 
-		_, err := grpcSvc.Leave(ctx, &platformv1.LeaveClusterRequest{})
-		resp := callMCPTool(t, provider, "cluster:write", "platform_cluster_leave", nil)
-		assertSameResponseClass(t, err, codes.FailedPrecondition, resp)
+		_, err := grpcSvc.GetStatus(ctx, &platformv1.GetClusterStatusRequest{})
+		resp := callMCPTool(t, provider, "cluster:read", "platform_cluster_status", nil)
+		assertSameResponseClass(t, err, codes.Unavailable, resp)
 	})
 }
 

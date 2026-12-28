@@ -85,14 +85,6 @@ func invokeClusterServer(server platformv1.ClusterServiceServer, method string, 
 // clusterSDKRequests holds one request for every ClusterService method.
 func clusterSDKRequests() map[string]proto.Message {
 	return map[string]proto.Message{
-		platformv1.ClusterService_Bootstrap_FullMethodName: &platformv1.BootstrapClusterRequest{
-			ClusterName: "edge", NodeName: "node-1", BindAddress: "198.18.0.1", BindPort: 7000,
-			Labels: map[string]string{"zone": "a"},
-		},
-		platformv1.ClusterService_Join_FullMethodName: &platformv1.JoinClusterRequest{
-			NodeName: "node-2", SeedAddresses: []string{"198.18.0.1:7000", "198.18.0.3:7000"},
-		},
-		platformv1.ClusterService_Leave_FullMethodName:     &platformv1.LeaveClusterRequest{NodeId: "1", TimeoutSeconds: 30},
 		platformv1.ClusterService_GetStatus_FullMethodName: &platformv1.GetClusterStatusRequest{IncludeNodes: true},
 		platformv1.ClusterService_ListNodes_FullMethodName: &platformv1.ListClusterNodesRequest{},
 	}
@@ -141,12 +133,6 @@ var clusterScopeRefusals = []struct {
 		resp:   &platformv1.GetClusterStatusResponse{},
 		scopes: []string{"device:read"},
 	},
-	{
-		class:  "cluster:write",
-		method: platformv1.ClusterService_Bootstrap_FullMethodName,
-		resp:   &platformv1.BootstrapClusterResponse{},
-		scopes: []string{"cluster:read"},
-	},
 }
 
 // testSDKClusterRefusesScope checks, for one method of each permission
@@ -167,7 +153,7 @@ func testSDKClusterRefusesScope(t *testing.T, transport string, connect clusterS
 	}
 }
 
-// clusterServiceRefusals holds a Bootstrap and a Join the cluster refuses,
+// clusterServiceRefusals holds a GetStatus and a ListNodes the cluster refuses,
 // and the gRPC code each refusal carries.
 var clusterServiceRefusals = []struct {
 	name   string
@@ -177,17 +163,17 @@ var clusterServiceRefusals = []struct {
 	code   codes.Code
 }{
 	{
-		name:   "Bootstrap of an initialized cluster",
-		method: platformv1.ClusterService_Bootstrap_FullMethodName,
-		resp:   &platformv1.BootstrapClusterResponse{},
-		refuse: func(f *clusterSDKFixture) { f.cluster.bootstrapErr = grpcapi.ErrClusterAlreadyInitialized{} },
-		code:   codes.AlreadyExists,
+		name:   "GetStatus of an uninitialized cluster",
+		method: platformv1.ClusterService_GetStatus_FullMethodName,
+		resp:   &platformv1.GetClusterStatusResponse{},
+		refuse: func(f *clusterSDKFixture) { f.cluster.statusErr = grpcapi.ErrClusterNotInitialized{} },
+		code:   codes.FailedPrecondition,
 	},
 	{
-		name:   "Join with no seed reachable",
-		method: platformv1.ClusterService_Join_FullMethodName,
-		resp:   &platformv1.JoinClusterResponse{},
-		refuse: func(f *clusterSDKFixture) { f.cluster.joinErr = grpcapi.ErrNoSeedReachable{} },
+		name:   "ListNodes of an unavailable cluster",
+		method: platformv1.ClusterService_ListNodes_FullMethodName,
+		resp:   &platformv1.ListClusterNodesResponse{},
+		refuse: func(f *clusterSDKFixture) { f.cluster.nodesErr = grpcapi.ErrClusterServiceUnavailable{} },
 		code:   codes.Unavailable,
 	},
 }
