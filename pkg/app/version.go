@@ -13,6 +13,13 @@
 
 package app
 
+import (
+	"runtime/debug"
+	"slices"
+	"strings"
+	"unicode"
+)
+
 // The build stamps, set with -ldflags -X by the Makefile. Each is a function
 // of the commit alone (reproducible-builds): BuildDate is the commit's time in
 // UTC (RFC 3339), GitTag the commit's tag or, untagged, the commit. No stamp
@@ -47,4 +54,33 @@ func GetVersion() *AppVersion {
 		GitTag:     GitTag,
 		GitHash:    GitHash,
 		BuildDate:  BuildDate}
+}
+
+// BuildTags returns the build tags this binary was compiled with, sorted and
+// each named once. The Go toolchain records them in the binary, so they need
+// no build stamp. The result is empty when the binary was built without tags
+// or carries no build information.
+func BuildTags() []string {
+	return buildTags(debug.ReadBuildInfo)
+}
+
+// buildTags reads the tags from the "-tags" setting of the build information
+// that read returns. The go command accepts a list separated by commas or by
+// spaces, so both are split.
+func buildTags(read func() (*debug.BuildInfo, bool)) []string {
+	info, ok := read()
+	if !ok || info == nil {
+		return nil
+	}
+	var tags []string
+	for _, setting := range info.Settings {
+		if setting.Key != "-tags" {
+			continue
+		}
+		tags = append(tags, strings.FieldsFunc(setting.Value, func(r rune) bool {
+			return r == ',' || unicode.IsSpace(r)
+		})...)
+	}
+	slices.Sort(tags)
+	return slices.Compact(tags)
 }
