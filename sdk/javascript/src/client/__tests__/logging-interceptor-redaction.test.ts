@@ -45,4 +45,46 @@ describe('createLoggingRequestInterceptor', () => {
 
     expect(logger.mock.calls[0]?.[1]).toMatchObject({ body: { resource: 'vms', amount: 5 } });
   });
+
+  const pairs: [string, string][] = [
+    ['authorization', 'Bearer s3cret'],
+    ['Cookie', 'session=s3cret'],
+    ['PROXY-AUTHORIZATION', 'Basic s3cret'],
+    ['X-API-Key', 's3cret'],
+    ['X-Auth-Token', 's3cret'],
+    ['Accept', 'application/json'],
+  ];
+
+  const forms: [string, () => unknown][] = [
+    ['a plain object', () => Object.fromEntries(pairs)],
+    ['a Headers', () => new Headers(pairs)],
+    ['a list of pairs', () => pairs.map(([name, value]) => [name, value])],
+  ];
+
+  it.each(forms)('replaces the credentials of headers given as %s', async (_form, build) => {
+    const logger = vi.fn();
+    const headers = build() as Record<string, string>;
+    const config: RequestInit = { headers };
+
+    const result = await createLoggingRequestInterceptor(logger)(config, {
+      url: 'https://api.example.com/v1/x',
+      method: 'GET',
+      headers,
+      attempt: 0,
+      metadata: {},
+    });
+
+    const { headers: logged } = logger.mock.calls[0]?.[1] as { headers: [string, string][] | Record<string, string> };
+    const entries = Array.isArray(logged) ? logged : Object.entries(logged);
+    expect(Object.fromEntries(entries.map(([name, value]) => [name.toLowerCase(), value]))).toEqual({
+      authorization: '[REDACTED]',
+      cookie: '[REDACTED]',
+      'proxy-authorization': '[REDACTED]',
+      'x-api-key': '[REDACTED]',
+      'x-auth-token': '[REDACTED]',
+      accept: 'application/json',
+    });
+    expect(result).toBe(config);
+    expect(headers).toEqual(build());
+  });
 });
