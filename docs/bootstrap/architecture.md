@@ -221,6 +221,16 @@ configuration, brings up the kernel WireGuard tunnel from it and only then
 attaches the export from the server's overlay address
 (`initrd.AttachNBDOverlay`,
 [installer engineering](../installer/engineering.md#the-overlay-attach)).
+The bootstrap writes that configuration. For each `diskless-nbd` node it makes
+a WireGuard key pair and picks an address in `deployer.nbd.overlay_network`
+that no other node has; the boot server has the network's first address. The
+seeder puts the node's private key, its address, the boot server's public key
+and endpoint, and the export's name in the `diskless_nbd` object of the node's
+profile. The manifest entry of the node (`nbd_peer`) carries only its public
+key and address, and a node of any other boot model gets neither. The manifest
+is staged before the control plane exists, so the pair is made then and kept on
+the operator's machine, in `<backups_dir>/<hostname>/nbd-overlay.json` with mode
+0600; a later run uses the same key and address.
 The export server does not serve plain NBD on the overlay address yet: it
 answers only with the TLS handshake and IDevID client authentication above. The
 installer's `nbd` target
