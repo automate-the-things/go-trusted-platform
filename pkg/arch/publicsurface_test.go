@@ -1457,6 +1457,33 @@ func TestPublicSurface_FixtureListIsClean(t *testing.T) {
 	}
 }
 
+// TestPublicSurface_LevelFieldRefused: every listed surface is stable, so an
+// entry that carries the key level is refused by the surface's name, whatever
+// the level is and however the entry comes by it.
+func TestPublicSurface_LevelFieldRefused(t *testing.T) {
+	const list = "frozen: false\nsurfaces:\n  - name: other\n    version: v1\n  - name: blob-store\n    version: \"3\"\n"
+	if _, err := loadSurfaceList([]byte(list)); err != nil {
+		t.Fatalf("a list with no level: %v", err)
+	}
+	for name, field := range map[string]string{
+		"stable":    "    level: stable\n",
+		"preview":   "    level: preview\n",
+		"unknown":   "    level: beta\n",
+		"empty":     "    level: \"\"\n",
+		"no value":  "    level:\n",
+		"a mapping": "    level: {after: v2}\n",
+		"merged":    "    <<: {level: preview}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadSurfaceList([]byte(list + field))
+			if err == nil {
+				t.Fatal("an entry with a level was accepted")
+			}
+			requireProblem(t, []string{err.Error()}, `surface "blob-store" has the key level`)
+		})
+	}
+}
+
 func TestPublicSurface_EntryRefusals(t *testing.T) {
 	root := fixtureTree(t)
 	cases := []struct {
