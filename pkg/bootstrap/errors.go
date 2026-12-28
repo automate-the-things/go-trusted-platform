@@ -15,6 +15,8 @@ package bootstrap
 
 import (
 	"fmt"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 )
 
 // ErrConfigFileNotFound is returned when the config file does not exist.
@@ -723,6 +725,65 @@ type ErrDisklessImageTarget struct {
 func (e ErrDisklessImageTarget) Error() string {
 	return "bootstrap: node " + e.Hostname + " boots " + e.BootModel +
 		" but its config sets install-target: image; set install-target: disk in its overrides"
+}
+
+// ErrInvalidStateVolume is a node whose storage.state_volume has a value that
+// cannot be used. Field is the key inside the object.
+type ErrInvalidStateVolume struct {
+	Hostname string
+	Field    string
+	Value    string
+	Reason   string
+}
+
+func (e ErrInvalidStateVolume) Error() string {
+	return fmt.Sprintf("bootstrap: node %s: storage.state_volume.%s %q: %s", e.Hostname, e.Field, e.Value, e.Reason)
+}
+
+// ErrUnknownStorageKey is a key of a node's storage object that means nothing.
+// Ignored, it would leave the node without the volume or class it asks for.
+type ErrUnknownStorageKey struct {
+	Hostname string
+	Key      string
+}
+
+func (e ErrUnknownStorageKey) Error() string {
+	return "bootstrap: node " + e.Hostname + ": unknown key " + e.Key
+}
+
+// ErrStateVolumeBootModel is a state volume on a node that is not
+// boot_model: diskless. The root of any other node keeps its state.
+type ErrStateVolumeBootModel struct {
+	Hostname  string
+	BootModel string
+}
+
+func (e ErrStateVolumeBootModel) Error() string {
+	return fmt.Sprintf("bootstrap: node %s: storage.state_volume needs boot_model: %s, not %q",
+		e.Hostname, disklessroot.BootModel, e.BootModel)
+}
+
+// ErrStateVolumeNBDNotBuilt is a state volume in the config of a binary built
+// without the nbd tag: the volume reaches its node over NBD.
+type ErrStateVolumeNBDNotBuilt struct {
+	Hostname string
+}
+
+func (e ErrStateVolumeNBDNotBuilt) Error() string {
+	return "bootstrap: node " + e.Hostname +
+		": storage.state_volume is served over NBD, and this binary was built without the nbd build tag"
+}
+
+func (e ErrStateVolumeNBDNotBuilt) Unwrap() error { return disklessroot.ErrNBDNotBuilt }
+
+// ErrStateVolumeNotServed is a valid state volume in the config of a platform
+// that does not serve one yet. The node would start on empty state.
+type ErrStateVolumeNotServed struct {
+	Hostname string
+}
+
+func (e ErrStateVolumeNotServed) Error() string {
+	return "bootstrap: node " + e.Hostname + ": storage.state_volume is not served yet; remove it"
 }
 
 // ErrDuplicateNodeAddress is two nodes whose merged configs give the
