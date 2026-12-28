@@ -15,9 +15,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -26,6 +31,7 @@ import (
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/rest"
 )
 
 // eabServer records the List and Get requests and answers with the
@@ -637,32 +643,111 @@ func TestEABBinding_NeedsAConnection(t *testing.T) {
 	}
 }
 
-// The connection-level gate: every EAB operation is enabled over a
-// connection that serves EAB. The server's per-operation capability answer
-// is not read by the desktop, so this does not check it.
-func TestEABBinding_CapabilitiesEnabledWithTheService(t *testing.T) {
-	caps := eabBindingOver(t, &eabServer{}).Capabilities()
-	if len(caps) != len(eabOps) {
-		t.Fatalf("capabilities = %d, want %d", len(caps), len(eabOps))
-	}
-	for _, c := range caps {
-		if !c.Enabled || c.Reason != "" {
-			t.Fatalf("capability %v, want enabled with no reason", c)
+// capabilitiesBindingOver returns an EABBinding connected over the SDK's REST
+// transport to a server that answers the capabilities request with status and
+// body.
+func capabilitiesBindingOver(t *testing.T, httpStatus int, body string) *EABBinding {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("GET /api/v1/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(httpStatus)
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Errorf("write the answer: %v", err)
 		}
+	})
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	cl, err := platform.NewClient(
+		context.Background(),
+		platform.WithOnlyProtocol(platform.ProtocolREST),
+		platform.WithRESTAddr(server.URL),
+		platform.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cl.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	conn := NewConnectionBinding(logger)
+	conn.SetClient(&cl)
+	return NewEABBinding(logger, conn)
+}
+
+// The view offers exactly the EAB operations the server lists: a disabled one
+// carries the server's reason, and one the server lacks (here every EAB write
+// but the create) is absent. Entries of other services are left out.
+func TestEABBinding_CapabilitiesAreTheServersEABOperations(t *testing.T) {
+	binding := capabilitiesBindingOver(t, http.StatusOK, `{"code":200,"success":true,"payload":{"capabilities":[
+		{"op":"dns","kind":"service","service":"dns","enabled":true},
+		{"op":"GET /api/v1/dns/zones","kind":"route","service":"dns","enabled":true},
+		{"op":"GET /api/v1/eabx/credentials","kind":"route","enabled":true},
+		{"op":"GET /api/v1/eab/credentials","kind":"route","enabled":true},
+		{"op":"POST /api/v1/eab/credentials","kind":"route","enabled":false,"reason":"unimplemented"}],
+		"total":5,"enabled":4}}`)
+
+	got, err := binding.Capabilities()
+	if err != nil {
+		t.Fatalf("Capabilities: %v", err)
+	}
+	want := []EABCapability{
+		{Op: "GET /api/v1/eab/credentials", Enabled: true},
+		{Op: "POST /api/v1/eab/credentials", Reason: "unimplemented"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("capabilities = %+v, want %+v", got, want)
 	}
 }
 
-// With no connection every EAB operation is refused with the reason.
-func TestEABBinding_CapabilitiesRefusedWithTheReason(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	caps := NewEABBinding(logger, NewConnectionBinding(logger)).Capabilities()
-	if len(caps) != len(eabOps) {
-		t.Fatalf("capabilities = %d, want %d", len(caps), len(eabOps))
+// A server that lists no EAB operation leaves the view with none, as an empty
+// list and not a null.
+func TestEABBinding_CapabilitiesEmptyWhenTheServerHasNoEAB(t *testing.T) {
+	binding := capabilitiesBindingOver(t, http.StatusOK,
+		`{"code":200,"success":true,"payload":{"capabilities":[{"op":"dns","kind":"service","service":"dns","enabled":true}],"total":1,"enabled":1}}`)
+
+	got, err := binding.Capabilities()
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("Capabilities = %#v, %v, want an empty list and no error", got, err)
 	}
-	for _, c := range caps {
-		if c.Enabled || c.Reason == "" {
-			t.Fatalf("capability %v, want refused with a reason", c)
-		}
+}
+
+// A list the server refuses offers nothing.
+func TestEABBinding_CapabilitiesReturnTheServersRefusal(t *testing.T) {
+	binding := capabilitiesBindingOver(t, http.StatusUnauthorized, `{"error":"unauthorized"}`)
+
+	got, err := binding.Capabilities()
+	var refused rest.ErrHTTPStatus
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusUnauthorized || got != nil {
+		t.Fatalf("Capabilities = %v, %v, want the server's 401", got, err)
+	}
+}
+
+// A connection that does not carry the list offers nothing, although it
+// serves EAB.
+func TestEABBinding_CapabilitiesRefusedOffREST(t *testing.T) {
+	got, err := eabBindingOver(t, &eabServer{}).Capabilities()
+	var unsupported platform.ErrCapabilitiesUnsupported
+	if !errors.As(err, &unsupported) || unsupported.Protocol != platform.ProtocolEmbedded || got != nil {
+		t.Fatalf("Capabilities = %v, %v, want ErrCapabilitiesUnsupported{embedded}", got, err)
+	}
+}
+
+func TestEABBinding_CapabilitiesNeedAConnection(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	got, err := NewEABBinding(logger, NewConnectionBinding(logger)).Capabilities()
+	var notConnected *NotConnectedError
+	if !errors.As(err, &notConnected) || got != nil {
+		t.Fatalf("Capabilities = %v, %v, want NotConnectedError", got, err)
 	}
 }
 

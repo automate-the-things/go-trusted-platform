@@ -242,7 +242,9 @@ func (l *Logger) Warnf(message string, args ...any) {
 }
 
 // Error logs the error's message with an "error" attribute carrying the
-// xerrors-wrapped error rendered as a {msg, trace} group.
+// xerrors-wrapped error rendered as a {msg, trace} group, followed by args as
+// for Warn. An odd number of args that starts with a string is a message
+// before the pairs; the message is logged as "detail".
 func (l *Logger) Error(err error, args ...any) {
 	if l == nil || l.shared == nil {
 		// Error occurred before the logger was
@@ -251,12 +253,14 @@ func (l *Logger) Error(err error, args ...any) {
 		return
 	}
 	xerr := xerrors.New(err)
-	l.shared.Slog().LogAttrs(
-		context.Background(),
-		slog.LevelError,
-		err.Error(),
-		slog.Attr{Key: "error", Value: fmtErr(xerr)},
-	)
+	attrs := []any{slog.Attr{Key: "error", Value: fmtErr(xerr)}}
+	if len(args)%2 == 1 {
+		if detail, ok := args[0].(string); ok {
+			args = append([]any{slog.String("detail", detail)}, args[1:]...)
+		}
+	}
+	attrs = append(attrs, args...)
+	l.shared.Slog().Log(context.Background(), slog.LevelError, err.Error(), attrs...)
 }
 
 // Errorf logs a formatted error message.

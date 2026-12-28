@@ -141,7 +141,7 @@ func (cp TrustedPlatformPlugin) ServeDNS(ctx context.Context, w dns.ResponseWrit
 		return plugin.NextOrFailure(cp.Name(), cp.Next, ctx, w, r)
 	}
 
-	if port == strconv.Itoa(Configuration.PublicServer.Port) && zone.Internal {
+	if zone.Internal && Configuration.PublicServer != nil && port == strconv.Itoa(Configuration.PublicServer.Port) {
 
 		// Reject queries for internal zones against the public server
 

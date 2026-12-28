@@ -592,7 +592,7 @@ func (e *ErrPlaintextExposure) Error() string {
 }
 
 // Serve static files from the provided directory with optional rewrite rules.
-// If the web frontend is embedded (built with platform_web tag), serves from
+// If the web frontend is embedded (built with the webui tag), serves from
 // the embedded filesystem. Otherwise, serves from the filesystem.
 func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
 	// Check if we should use embedded filesystem
