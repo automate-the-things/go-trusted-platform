@@ -12,10 +12,14 @@
 #                     recorded in the manifest so a later run can prove the
 #                     output matches its inputs without rebuilding
 #   UBOOT_OWNER_GUID  SignatureOwner GUID written into the PK/KEK/db lists
+#   UBOOT_DB_CERTS    names under /keys of the certificates db holds, in order
+#                     (default DB.crt; a board that installs from a signed
+#                     medium also takes INSTALL-DB.crt)
 # Directories (build/docker/run-builder.sh copies them with docker cp; a bind
 # mount would be resolved on the Docker daemon's filesystem, which is not the
 # checkout when the build runs in a CI job container):
-#   /keys     PK.crt KEK.crt DB.crt (PEM or DER), copied in
+#   /keys     PK.crt KEK.crt DB.crt, INSTALL-DB.crt when the installer is
+#             signed (PEM or DER), copied in
 #   /configs  Kconfig fragments + tpm-soft-spi.dts, copied in
 #   /patches  U-Boot patches, copied in
 #   /output   per-board artifacts + manifest.json, copied out when the build succeeds
@@ -35,13 +39,14 @@ set -euo pipefail
 BOARDS="${UBOOT_BOARDS:-rpi_arm64 qemu_arm64}"
 OUT="${UBOOT_OUT_DIR:-/output}"
 KEYS="${UBOOT_KEYS_DIR:-/keys}"
+DB_CERTS="${UBOOT_DB_CERTS:-DB.crt}"
 CFG="${UBOOT_CONFIGS_DIR:-/configs}"
 SRC="${UBOOT_SRC_DIR:-/build/src}"
 
 EFI_GLOBAL_VARIABLE_GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
 EFI_IMAGE_SECURITY_DATABASE_GUID=d719b2cb-3d3a-4596-a3bc-dad00e67656f
 
-for f in PK.crt KEK.crt DB.crt; do
+for f in PK.crt KEK.crt $DB_CERTS; do
     [ -r "$KEYS/$f" ] || { echo "missing Secure Boot certificate $KEYS/$f" >&2; exit 2; }
 done
 for f in common-efi.config rpi_arm64-tpm.config qemu_arm64-tpm.config tpm-soft-spi.dts; do
@@ -123,7 +128,9 @@ done
 # trusts them because they were compiled in.
 python3 /build/mkesl.py --cert "$KEYS/PK.crt"  --owner "$UBOOT_OWNER_GUID" --out "$work/PK.esl"
 python3 /build/mkesl.py --cert "$KEYS/KEK.crt" --owner "$UBOOT_OWNER_GUID" --out "$work/KEK.esl"
-python3 /build/mkesl.py --cert "$KEYS/DB.crt"  --owner "$UBOOT_OWNER_GUID" --out "$work/db.esl"
+db_args=()
+for f in $DB_CERTS; do db_args+=(--cert "$KEYS/$f"); done
+python3 /build/mkesl.py "${db_args[@]}" --owner "$UBOOT_OWNER_GUID" --out "$work/db.esl"
 rm -f ubootefi.var
 python3 tools/efivar.py set -i ubootefi.var -n PK  -g "$EFI_GLOBAL_VARIABLE_GUID"          -a nv,bs,rt,at -t file -d "$work/PK.esl"
 python3 tools/efivar.py set -i ubootefi.var -n KEK -g "$EFI_GLOBAL_VARIABLE_GUID"          -a nv,bs,rt,at -t file -d "$work/KEK.esl"

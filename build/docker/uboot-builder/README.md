@@ -19,7 +19,10 @@ make build KEYS_DIR=~/.trusted-platform/secure-boot   # PK.crt KEK.crt DB.crt
 make verify                                           # check the output against SHA256SUMS
 ```
 
-or, from the repository root, `make uboot-build`. Output:
+or, from the repository root, `make uboot-build`. When the keys directory also
+holds `INSTALL-DB.crt`, the certificate of the key that signs the installer,
+db takes both, so the board boots the installer's medium. `UBOOT_DISKLESS=1`
+leaves it out for a board that never installs. Output:
 
 ```
 output/rpi_arm64/{u-boot.bin,u-boot.config,overlays/tpm-soft-spi.dtbo,SHA256SUMS}
