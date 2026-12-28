@@ -44,6 +44,7 @@ import (
 var (
 	_ containerAttester        = (*container.ComputeOrchestrator)(nil)
 	_ containerLogStreamer     = (*container.ComputeOrchestrator)(nil)
+	_ containerLogReader       = (*container.ComputeOrchestrator)(nil)
 	_ containerAttestVerifier  = (*container.ComputeOrchestrator)(nil)
 	_ containerPolicyEvaluator = (*container.ComputeOrchestrator)(nil)
 	_ containerImagePuller     = (*container.ComputeOrchestrator)(nil)
