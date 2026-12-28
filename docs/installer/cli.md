@@ -124,6 +124,11 @@ platformctl install system --config /etc/platformd/install.yaml \
 `disk.encryption.password` / `passphrase` in the config and no `--password`, the
 command fails with `ErrPasswordRequired` before touching the disk.
 
+**An unknown choice is refused.** `--os`, `--partition-table`, `--filesystem` and
+`--lockdown-mode` accept only the values listed above. Any other value, an empty
+one included, fails before the config file is read, and the error lists the
+allowed values.
+
 **Secrets on the command line are visible.** `--password`, `--root-password` and
 `--eab-hmac` land in the process table and in shell history. Put them in the
 config file (mode 0600) or an environment variable expanded by the shell, and

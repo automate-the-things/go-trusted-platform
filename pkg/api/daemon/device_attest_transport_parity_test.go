@@ -62,7 +62,7 @@ func postRESTAttest(t *testing.T, router *mux.Router, deviceID uint64, evidence 
 	body, err := json.Marshal(map[string][]byte{"evidence": evidence})
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices/"+itoa(deviceID)+"/attest",
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform/devices/"+itoa(deviceID)+"/attest",
 		strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

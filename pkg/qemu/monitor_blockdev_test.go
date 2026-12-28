@@ -86,7 +86,7 @@ func TestAddVirtioBlkDevice(t *testing.T) {
 	m := newDisconnectedMonitor()
 
 	t.Run("not connected", func(t *testing.T) {
-		err := m.AddVirtioBlkDevice(context.Background(), "dev0", "node0")
+		err := m.AddVirtioBlkDevice(context.Background(), "dev0", "node0", "rp1")
 		require.Error(t, err)
 		assert.IsType(t, ErrMonitorNotConnected{}, err)
 	})
@@ -95,11 +95,15 @@ func TestAddVirtioBlkDevice(t *testing.T) {
 	t.Cleanup(func() { m.connected.Store(false) })
 
 	t.Run("missing ids", func(t *testing.T) {
-		err := m.AddVirtioBlkDevice(context.Background(), "", "node0")
+		err := m.AddVirtioBlkDevice(context.Background(), "", "node0", "rp1")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "required")
 
-		err = m.AddVirtioBlkDevice(context.Background(), "dev0", "")
+		err = m.AddVirtioBlkDevice(context.Background(), "dev0", "", "rp1")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "required")
+
+		err = m.AddVirtioBlkDevice(context.Background(), "dev0", "node0", "")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "required")
 	})

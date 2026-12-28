@@ -140,6 +140,64 @@ func TestConnectionMessage(t *testing.T) {
 	}
 }
 
+// TestTunnelConnectionMessage checks the load-conn body of a relay tunnel's
+// connection: its CHILD_SA selects the carriers' protocols alone, is made
+// at once, uses the overlay's proposals and has a rekey time.
+func TestTunnelConnectionMessage(t *testing.T) {
+	root := newTestPKI(t).ca
+	pair := endpointPair{addr("192.0.2.6"), addr("203.0.113.100")}
+	base := settings{profile: relayProfile(), reauthTime: 36 * time.Hour}
+	tests := []struct {
+		name      string
+		protocols []uint8
+		selectors []string
+	}{
+		{"one carrier", []uint8{47}, []string{"dynamic[47]"}},
+		{"two carriers", []uint8{4, 47}, []string{"dynamic[4]", "dynamic[47]"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := base.with(childSettings{replayWindow: 2048, rekeyTime: 30 * time.Minute, protocols: tt.protocols})
+			m, err := govici.MarshalMessage(s.connection(pair, root))
+			if err != nil {
+				t.Fatalf("MarshalMessage: %v", err)
+			}
+			if got, _ := m.Get("proposals").([]string); !slices.Equal(got, []string{ikeProposal}) {
+				t.Errorf("proposals = %v, want the overlay's", got)
+			}
+			if got := m.Get("reauth_time"); got != "129600s" {
+				t.Errorf("reauth_time = %v", got)
+			}
+			child := section(t, section(t, m, "children"), "relay")
+			for k, want := range map[string]string{
+				"mode": "transport", "start_action": "trap|start", "dpd_action": "trap", "close_action": "trap",
+				"rekey_time": "1800s", "replay_window": "2048",
+			} {
+				if got := child.Get(k); got != want {
+					t.Errorf("%s = %v, want %q", k, got, want)
+				}
+			}
+			for k, want := range map[string][]string{
+				"esp_proposals": {espProposal}, "local_ts": tt.selectors, "remote_ts": tt.selectors,
+			} {
+				if got, _ := child.Get(k).([]string); !slices.Equal(got, want) {
+					t.Errorf("%s = %v, want %v", k, got, want)
+				}
+			}
+		})
+	}
+
+	// The overlay names no rekey time, and its message says so.
+	overlay := &settings{profile: overlayProfile(pair.local), reauthTime: time.Hour, replayWindow: 1024}
+	m, err := govici.MarshalMessage(overlay.connection(pair, root))
+	if err != nil {
+		t.Fatalf("MarshalMessage: %v", err)
+	}
+	if got := section(t, section(t, m, "children"), "overlay").Get("rekey_time"); got != nil {
+		t.Errorf("overlay rekey_time = %v, want none", got)
+	}
+}
+
 func section(t *testing.T, m *govici.Message, name string) *govici.Message {
 	t.Helper()
 	s, ok := m.Get(name).(*govici.Message)

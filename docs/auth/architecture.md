@@ -693,7 +693,7 @@ workloads is what an attacker reads first.
 | `/sdn`, `/switches`, `/overlay`, `/dns`, `/eab`, `/ntp`, `/vpn`, `/proxy` | Network policy, tenant isolation, issuance credentials, the clock |
 | `/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`, `/gateway/ipam/**`, `/gateway/state/**` | Routing, addressing and the view of all gateways |
 | `/bmc/**` | Out-of-band control of a machine |
-| `/invitations`, `/devices`, `/pxe`, `/provisioning/sessions/**`, `/provisioning/devices/**`, `/attestation`: the operator routes | Who joins a tenant, and what a machine boots with |
+| `/invitations`, `/platform/devices`, `/pxe`, `/provisioning/sessions/**`, `/provisioning/devices/**`, `/attestation`: the operator routes | Who joins a tenant, and what a machine boots with |
 | `/cache`, `/messaging`, `/object-storage`, `/scheduler`, `/quicbaas` | The data services |
 
 Several of these also check a scope for each route

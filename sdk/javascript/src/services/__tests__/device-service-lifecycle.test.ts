@@ -33,7 +33,7 @@ describe('DeviceService lifecycle transitions', () => {
     service = new DeviceService(mockClient);
   });
 
-  it('disables through POST /v1/devices/{id}/disable with the reason', async () => {
+  it('disables through POST /v1/platform/devices/{id}/disable with the reason', async () => {
     const reply: ApiResponse<DeviceLifecycleResponse> = {
       success: true,
       data: {
@@ -48,7 +48,7 @@ describe('DeviceService lifecycle transitions', () => {
 
     const result = await service.disableDevice('9007199254740993', { reason: 'rma pending' });
 
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/devices/9007199254740993/disable', {
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/platform/devices/9007199254740993/disable', {
       reason: 'rma pending',
     });
     expect(mockClient.put).not.toHaveBeenCalled();
@@ -60,10 +60,10 @@ describe('DeviceService lifecycle transitions', () => {
 
     await service.disableDevice(7);
 
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/devices/7/disable', {});
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/platform/devices/7/disable', {});
   });
 
-  it('enables through POST /v1/devices/{id}/enable', async () => {
+  it('enables through POST /v1/platform/devices/{id}/enable', async () => {
     const reply: ApiResponse<DeviceLifecycleResponse> = {
       success: true,
       data: {
@@ -77,7 +77,7 @@ describe('DeviceService lifecycle transitions', () => {
 
     const result = await service.enableDevice(7);
 
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/devices/7/enable', {});
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/platform/devices/7/enable', {});
     expect(mockClient.put).not.toHaveBeenCalled();
     expect(result.data?.reattestation_requested).toBe(true);
   });
