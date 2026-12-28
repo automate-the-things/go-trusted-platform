@@ -10,7 +10,7 @@ A server and a client that find each other by internal DNS names only, with no p
 > with an error. To start a platform, follow the
 > [Quick Start](../../../README.md#quick-start), or start from
 > [`web-test.example.yaml`](../../../configs/platform/standalone/web-test.example.yaml)
-> to use a software TPM.
+> to use a software TPM. That file has no `dns` section, so it starts no DNS server.
 
 The rest of this page describes what the Makefile sets up.
 
@@ -44,7 +44,9 @@ Use one of these on each machine:
   <client-ip>  client-001.internal
   ```
 
-`make dns-forward` prints the forwarding options.
+`make dns-forward` prints the forwarding options. [DNS Forwarding Setup](dns-forwarding.md)
+describes more of them, and [Running DNS on Port 53 Without Root](dns-port-53.md) describes
+how to do without a forwarder.
 
 ## Commands
 

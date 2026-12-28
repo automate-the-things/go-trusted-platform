@@ -1183,7 +1183,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/FinalizeMigration": itemRoute(
 		"/api/v1/compute/migrations/{receiverId}/finalize", http.MethodPost, "{receiverId}", "receiver_id"),
 
-	// GET /api/v1/devices/{id:[0-9]+} -- uint64, rendered decimal.
+	// GET /api/v1/platform/devices/{id:[0-9]+} -- uint64, rendered decimal.
 	//
 	// The three routes whose server template carries a :[0-9]+ constraint keep
 	// that constraint in the client template, and use it as the placeholder
@@ -1194,27 +1194,27 @@ var templatedRouteTable = map[string]templatedRoute{
 	// route actually accepts. Written as a bare {id}, the walk substitutes "x"
 	// and reports the claim as unroutable -- correctly, since a client sending
 	// a non-numeric id would 404.
-	"/platform.v1.DeviceService/GetDevice": itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
+	"/platform.v1.DeviceService/GetDevice": itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 
-	// POST /api/v1/devices/{id:[0-9]+}/attest-cert/record -- the operator
+	// POST /api/v1/platform/devices/{id:[0-9]+}/attest-cert/record -- the operator
 	// verb that records a device's attestation certificate without
 	// re-enrolling it (#473). Server registration:
 	// pkg/webservice/v1/router/device.go::RegisterRoutes (admin gate). The
 	// device_id request field fills the path; the remaining body is
 	// {"reissue": bool}.
-	"/platform.v1.DeviceService/RecordAttestationCertificate": itemRoute("/api/v1/devices/{id:[0-9]+}/attest-cert/record", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/RecordAttestationCertificate": itemRoute("/api/v1/platform/devices/{id:[0-9]+}/attest-cert/record", http.MethodPost, "{id:[0-9]+}", "device_id"),
 
-	// POST /api/v1/devices/{id}/disable and /enable -- the operator
+	// POST /api/v1/platform/devices/{id}/disable and /enable -- the operator
 	// Enable/Disable Device flow (#250), registered in
 	// pkg/webservice/v1/router/device.go::RegisterRoutes (admin gate). The
 	// device_id request field fills the path; a disable body is
 	// {"reason": string}.
-	"/platform.v1.DeviceService/DisableDevice": itemRoute("/api/v1/devices/{id:[0-9]+}/disable", http.MethodPost, "{id:[0-9]+}", "device_id"),
-	"/platform.v1.DeviceService/EnableDevice":  itemRoute("/api/v1/devices/{id:[0-9]+}/enable", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/DisableDevice": itemRoute("/api/v1/platform/devices/{id:[0-9]+}/disable", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/EnableDevice":  itemRoute("/api/v1/platform/devices/{id:[0-9]+}/enable", http.MethodPost, "{id:[0-9]+}", "device_id"),
 
 	// GET /api/v1/device/profiles/{id:[0-9]+} -- note the singular "device"
 	// prefix: profiles live under /api/v1/device and device records under
-	// /api/v1/devices, and no path is served under both (#266).
+	// /api/v1/platform/devices, and no path is served under both (#266).
 	"/platform.v1.DeviceService/GetProfile": itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 
 	// The remaining DeviceService item and lookup routes, each written with
@@ -1223,19 +1223,19 @@ var templatedRouteTable = map[string]templatedRoute{
 	// the collection path or on invented by-serial / by-mac paths, so every
 	// one of them answered 404 or 405. Update requests carry the identifier
 	// inside the resource, hence the dotted field.
-	"/platform.v1.DeviceService/UpdateDevice":            itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "device.id"),
-	"/platform.v1.DeviceService/DeleteDevice":            itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
-	"/platform.v1.DeviceService/FindDeviceBySerial":      itemRoute("/api/v1/devices/serial/{serial}", http.MethodGet, "{serial}", "serial"),
+	"/platform.v1.DeviceService/UpdateDevice":            itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "device.id"),
+	"/platform.v1.DeviceService/DeleteDevice":            itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
+	"/platform.v1.DeviceService/FindDeviceBySerial":      itemRoute("/api/v1/platform/devices/serial/{serial}", http.MethodGet, "{serial}", "serial"),
 	"/platform.v1.DeviceService/UpdateProfile":           itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "profile.id"),
 	"/platform.v1.DeviceService/DeleteProfile":           itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
 	"/platform.v1.DeviceService/FindProfileByMACAddress": itemRoute("/api/v1/device/profiles/mac/{mac}", http.MethodGet, "{mac}", "mac_address"),
 	"/platform.v1.DeviceService/FindProfileBySerial":     itemRoute("/api/v1/device/profiles/serial/{serial}", http.MethodGet, "{serial}", "serial"),
 
-	// POST /api/v1/devices/{id}/attest (admin gate). The server leaves this
+	// POST /api/v1/platform/devices/{id}/attest (admin gate). The server leaves this
 	// id unconstrained; evidence travels in the body.
-	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
-	// POST /api/v1/devices/{id}/attest/challenge issues the single-use nonce AttestDevice checks (#2136).
-	"/platform.v1.DeviceService/IssueAttestationChallenge": itemRoute("/api/v1/devices/{id}/attest/challenge", http.MethodPost, "{id}", "device_id"),
+	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/platform/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
+	// POST /api/v1/platform/devices/{id}/attest/challenge issues the single-use nonce AttestDevice checks (#2136).
+	"/platform.v1.DeviceService/IssueAttestationChallenge": itemRoute("/api/v1/platform/devices/{id}/attest/challenge", http.MethodPost, "{id}", "device_id"),
 
 	// GET, PUT and DELETE /api/v1/device/templates/{id:[0-9]+}.
 	"/platform.v1.DeviceService/GetTemplate":    itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
@@ -1244,7 +1244,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	// The device, profile and template lists page by query parameter; a zero
 	// page or size is omitted, so the server's defaults apply.
 	"/platform.v1.DeviceService/ListDevices": {
-		path:   "/api/v1/devices",
+		path:   "/api/v1/platform/devices",
 		method: http.MethodGet,
 		queryParams: []queryParam{
 			{name: "page", field: "pagination.page"},
@@ -1733,8 +1733,8 @@ var grpcMethodToRESTMap = map[string]struct {
 	// templatedRouteTable; these are the create, count and match routes.
 	// ActivateDevice targets the admin JSON route: /device/activate is the
 	// machine-facing mTLS route a device calls for itself.
-	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/devices", http.MethodPost},
-	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/devices/count", http.MethodGet},
+	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/platform/devices", http.MethodPost},
+	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/platform/devices/count", http.MethodGet},
 	"/platform.v1.DeviceService/ActivateDevice":      {"/api/v1/device/activate-json", http.MethodPost},
 	"/platform.v1.DeviceService/CreateProfile":       {"/api/v1/device/profiles", http.MethodPost},
 	"/platform.v1.DeviceService/CountProfiles":       {"/api/v1/device/profiles/count", http.MethodGet},
@@ -2067,5 +2067,8 @@ func restErrorMessage(body string) string {
 	return payload.Error
 }
 
-// Ensure Adapter implements transport.Adapter interface.
-var _ transport.Adapter = (*Adapter)(nil)
+// Ensure Adapter implements the transport interfaces.
+var (
+	_ transport.Adapter       = (*Adapter)(nil)
+	_ transport.RESTRequester = (*Adapter)(nil)
+)
