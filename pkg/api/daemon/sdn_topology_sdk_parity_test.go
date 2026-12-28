@@ -11,6 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build codec_msgpack
+
 package daemon
 
 import (
@@ -92,10 +94,6 @@ var topologySDKTransports = map[string]func(t *testing.T, svc *SDNService, tenan
 	"REST daemon":     topologyOverDaemonREST,
 	"QUIC":            topologyOverQUIC,
 	"MCP":             topologyOverMCP,
-}
-
-func topologyGrant(tenant string) *platformtoken.AuthorizedContext {
-	return &platformtoken.AuthorizedContext{Subject: "7301", TenantID: tenant, Scopes: []string{"sdn:read"}}
 }
 
 // topologyToken is the bearer name the REST servers know the caller by.
