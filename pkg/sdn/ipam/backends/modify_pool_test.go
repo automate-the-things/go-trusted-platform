@@ -288,3 +288,40 @@ func TestPoolCounters_FollowAllocations(t *testing.T) {
 		})
 	}
 }
+
+// TestExpireInactive_CountsOnlyHeldAddresses expires an allocation next to
+// ones that no longer hold an address: one released, one expired before.
+func TestExpireInactive_CountsOnlyHeldAddresses(t *testing.T) {
+	for name, backend := range modifyPoolBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			require.NoError(t, backend.CreatePool(ctx, &ipam.Pool{
+				ID: "p1", Name: "fabric", CIDR: netip.MustParsePrefix("198.18.1.0/24"),
+				InactivityTimeout: time.Nanosecond,
+			}))
+			allocate := func(device, ip string) netip.Addr {
+				addr := netip.MustParseAddr(ip)
+				_, err := backend.AllocateSpecific(ctx, &ipam.AllocationRequest{PoolID: "p1", DeviceID: device, RequestedIP: addr})
+				require.NoError(t, err)
+				return addr
+			}
+			expire := func() {
+				time.Sleep(time.Millisecond)
+				expired, err := backend.ExpireInactive(ctx, "p1")
+				require.NoError(t, err)
+				require.Len(t, expired, 1)
+				got, err := backend.GetPool(ctx, "p1")
+				require.NoError(t, err)
+				assert.Zero(t, got.AllocatedIPs)
+				assert.Equal(t, got.TotalIPs, got.AvailableIPs)
+			}
+
+			allocate("dev-1", "198.18.1.11")
+			expire()
+			released := allocate("dev-2", "198.18.1.12")
+			require.NoError(t, backend.Release(ctx, released))
+			allocate("dev-3", "198.18.1.13")
+			expire()
+		})
+	}
+}

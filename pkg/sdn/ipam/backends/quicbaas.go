@@ -1147,13 +1147,14 @@ func (d *QuicBaaSBackend) ExpireInactive(ctx context.Context, poolID string) ([]
 			}
 
 			expired = append(expired, alloc)
+			held-- // an active allocation, so it was counted above
 		}
 	}
 
 	if len(expired) > 0 {
 		// The allocations are already stored as expired, so the caller still
 		// gets them.
-		if err := d.storeHeldCount(ctx, pool, held-uint64(len(expired))); err != nil {
+		if err := d.storeHeldCount(ctx, pool, held); err != nil {
 			d.logger.Warn("allocations expired but the pool was not updated",
 				slog.String("id", pool.ID), slog.String("error", err.Error()))
 		}
