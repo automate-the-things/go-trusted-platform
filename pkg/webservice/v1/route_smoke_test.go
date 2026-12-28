@@ -100,7 +100,7 @@ var webUIRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/api/v1/sdn/bridges"},
 	{http.MethodGet, "/api/v1/dns/zones"},
 	{http.MethodGet, "/api/v1/platform/health"},
-	{http.MethodGet, "/api/v1/devices"},
+	{http.MethodGet, "/api/v1/platform/devices"},
 	{http.MethodGet, "/api/v1/ca/info"},
 }
 

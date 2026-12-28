@@ -1,6 +1,6 @@
 # Linux IMA — API
 
-> **Status: NORMATIVE** · Scope: IMA capabilities on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: IMA capabilities on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -131,6 +131,11 @@ survive the process that built it.
 | Report whether a TPM is present | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(*ima.Verifier).IsTPMAvailable()` / `…WithPath(...)` |
 | List available PCR banks | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | ✅ `(*ima.Verifier).GetAvailablePCRBanks()` / `…WithPath(...)` |
 | **Produce a signed quote over PCR 10** | see below | see below | see below | see below | **not this feature** |
+
+The TPM service, a separate feature, returns PCR values including PCR 10:
+`GET /api/v1/tpm/pcrs` on REST and `TPMService/GetPCRs` on gRPC. It reads the TPM
+itself and does not use `pkg/ima`, and it does not compare the value with the log
+([`docs/tpm/api.md`](../tpm/api.md)).
 
 The last row is the important one. A sysfs PCR read is not attestation
 ([architecture.md](architecture.md) §6.5). Quotes are produced and verified by

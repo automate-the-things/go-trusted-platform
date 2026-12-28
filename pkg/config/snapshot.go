@@ -117,9 +117,9 @@ func LoadConfigTree(redactSecrets bool) ConfigTree {
 // a caller may change the copy (redactInPlace does) without touching what
 // Viper still holds. redactInPlace walks only map[string]interface{} and
 // []interface{}, so every map becomes the former (keys through fmt.Sprint)
-// and every slice whose elements can hold a map or a slice becomes the
-// latter. Other slices keep their type. Nil stays nil and empty stays
-// empty. Leaves are returned as they are.
+// and every slice or array whose elements can hold a map or a slice becomes
+// the latter. Other slices and arrays keep their type. Nil stays nil and
+// empty stays empty. Leaves are returned as they are.
 func deepCopyValue(v interface{}) interface{} {
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
@@ -150,6 +150,18 @@ func deepCopyValue(v interface{}) interface{} {
 			out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
 			reflect.Copy(out, rv)
 			return out.Interface()
+		}
+	case reflect.Array:
+		switch rv.Type().Elem().Kind() {
+		case reflect.Map, reflect.Interface, reflect.Slice, reflect.Array:
+			out := make([]interface{}, rv.Len())
+			for i := range out {
+				out[i] = deepCopyValue(rv.Index(i).Interface())
+			}
+			return out
+		default:
+			// An array is copied by value, so v shares nothing.
+			return v
 		}
 	default:
 		return v
@@ -200,6 +212,9 @@ func ReloadFromDisk(target interface{}) ([]string, error) {
 // reloadFromDisk is ReloadFromDisk without the lock; the caller holds
 // configFileMu.
 func reloadFromDisk(target interface{}) ([]string, error) {
+	if err := probeConfigFile(target); err != nil {
+		return nil, ErrReloadFailed{Cause: err}
+	}
 	if err := viper.ReadInConfig(); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
@@ -209,6 +224,24 @@ func reloadFromDisk(target interface{}) ([]string, error) {
 		}
 	}
 	return sortedTopLevelSections(), nil
+}
+
+// probeConfigFile decodes the active config file into a fresh value of
+// target's type, so a file that does not decode is refused before Viper's
+// live state holds it. There is nothing to probe without a config file or a
+// pointer target.
+func probeConfigFile(target interface{}) error {
+	rt := reflect.TypeOf(target)
+	if rt == nil || rt.Kind() != reflect.Ptr || viper.ConfigFileUsed() == "" {
+		return nil
+	}
+	fv := viper.New()
+	fv.SetConfigFile(viper.ConfigFileUsed())
+	fv.SetConfigType(viperFormat())
+	if err := fv.ReadInConfig(); err != nil {
+		return err
+	}
+	return fv.Unmarshal(reflect.New(rt.Elem()).Interface(), DecodeHook())
 }
 
 // unmarshalWithHooks runs viper.Unmarshal against target with DecodeHook, the

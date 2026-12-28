@@ -90,6 +90,7 @@ func (m *initrdManager) Install(ctx context.Context, password []byte) error {
 	// Check if partition is already LUKS formatted
 	isLUKS, err := m.platform.LUKS.IsLUKS(ctx, scheme.RootPartition)
 	if err != nil {
+		m.platform.Config.RootDevice = originalDevice // Restore original
 		return &WrappedError{Msg: "failed to check LUKS status", Err: err}
 	}
 

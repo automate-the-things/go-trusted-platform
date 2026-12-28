@@ -134,9 +134,9 @@ func runnerProblems(body []byte) []string {
 		case isSelectionRunsOn(j.runsOn.Value):
 			// The preflight selection; its step keeps fork pull requests hosted.
 		case isHostedGitleaks(j):
-			// ci-template v1.80: hosted on github.com; the label after || is
-			// the off-github.com fallback, and the job runs on a pull request
-			// or merge group diff only.
+			// ci-template v1.80: hosted on github.com. The other label is the
+			// off-github.com fallback, and the job runs on a pull request or
+			// merge group diff only.
 		case isPoolPreflight(j):
 			// ci-template v1.65: hosted unless CI_RUNNER_POOL is balanced, and
 			// then only a push to main or a same-repository pull request
@@ -162,8 +162,21 @@ func runnerProblems(body []byte) []string {
 }
 
 const (
-	// gitleaksRunsOn is ci-template v1.80's gitleaks runner: hosted on
-	// github.com, as template-harness; 'batch' is the off-github.com fallback.
+	// withdrawnQueuePreflightRunsOn is preflight's runner of ci-template
+	// v1.89.0: a merge queue unit in a merge_group run when
+	// CI_QUEUE_RUNNER_LABEL is `merge-queue`, hosted otherwise. v1.89.1
+	// withdrew it; the mutation tests prove it is refused if it comes back.
+	withdrawnQueuePreflightRunsOn = `${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}`
+
+	// withdrawnQueueGitleaksRunsOn is gitleaks' runner of ci-template v1.89.0:
+	// a merge queue unit as withdrawnQueuePreflightRunsOn, otherwise
+	// gitleaksRunsOn. v1.89.1 withdrew it; the mutation tests prove it is
+	// refused if it comes back.
+	withdrawnQueueGitleaksRunsOn = `${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`
+
+	// gitleaksRunsOn is gitleaks' runner since ci-template v1.80: hosted on
+	// github.com; 'batch' is the off-github.com fallback. No other job may
+	// carry it.
 	gitleaksRunsOn = "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}"
 
 	// gitleaksIfPrefix opens gitleaks' if:: a pull request or merge group
@@ -349,12 +362,12 @@ func eventArms(run string) []string {
 // selectionRunsOn is the runs-on every job of ci.yml carries under v1.48:
 // a job whose steps run Docker reads runner_docker, CI Gate reads runner with
 // the hosted fallback, the others read runner. preflight takes
-// poolPreflightRunsOn (ci-template v1.65: hostedRunner on every event unless
-// CI_RUNNER_POOL is balanced; v1.64 had hostedRunner alone, v1.60 the
-// withdrawnPreflightRunsOn expression); image and build-go read
+// hostedRunner (ci-template v1.76, and again v1.89.1; v1.89.0 had
+// withdrawnQueuePreflightRunsOn, v1.65 poolPreflightRunsOn, v1.60
+// withdrawnPreflightRunsOn); image and build-go read
 // runner_docker since CI audit item 2 split the oversize serial image job.
 var selectionRunsOn = map[string]string{
-	"preflight": hostedRunner, // v1.76: poolPreflightRunsOn withdrawn
+	"preflight": hostedRunner, // v1.76, v1.89.1: hosted on every event
 	"lint":      selectionDocker,
 	"vet":       selectionDocker,
 	// v1.80: gosec left ci.yml for nightly.yml's scans (gosecRunsNightly).
@@ -370,7 +383,7 @@ var selectionRunsOn = map[string]string{
 	"fips":              selectionRunner,
 	"signatures":        selectionRunner,
 	"template-harness":  hostedRunner,   // v1.78: hosted on every event, as preflight
-	"gitleaks":          gitleaksRunsOn, // v1.80: hosted on github.com, PR diff only
+	"gitleaks":          gitleaksRunsOn, // v1.80, v1.89.1: hosted on github.com
 	"ci-gate":           selectionGate,
 	// ci-template v1.85 (#3026): the toolchain image is built once, and the
 	// integration image published, on a hosted runner on github.com.
@@ -594,6 +607,63 @@ func TestGosecRunsNightly(t *testing.T) {
 	}
 }
 
+// scansRunsOn is the one runs-on scans.yml's scans job may carry
+// (ci-template v1.88.0): the bigdisk-docker pool, and pr-tier beside it when CI_PR_RUNNER_LABEL is pr-tier, so a scan does not
+// take a merge queue runner.
+const scansRunsOn = `${{ fromJSON(vars.CI_PR_RUNNER_LABEL == 'pr-tier' && '["self-hosted","linux","x64","bigdisk-docker","pr-tier"]' || '["self-hosted","linux","x64","bigdisk-docker"]') }}`
+
+// scansRunnerProblems checks scans.yml's scans job: it runs on exactly
+// scansRunsOn, and its runs-on line carries a categorised waiver.
+func scansRunnerProblems(body []byte) []string {
+	jobs, problem := runnerJobs(body)
+	if problem != "" {
+		return []string{"scans.yml: " + problem}
+	}
+	i := slices.IndexFunc(jobs, func(j runnerJob) bool { return j.name == "scans" })
+	if i < 0 || jobs[i].runsOn == nil {
+		return []string{"scans.yml has no scans job with a runs-on"}
+	}
+	var problems []string
+	on := jobs[i].runsOn
+	if on.Kind != yaml.ScalarNode || on.Value != scansRunsOn {
+		problems = append(problems, "scans.yml's scans job runs on "+strconv.Quote(on.Value)+", want "+strconv.Quote(scansRunsOn))
+	}
+	if p := waiverProblem(on.LineComment); p != "" {
+		problems = append(problems, "scans.yml's scans job "+p)
+	}
+	return problems
+}
+
+func TestScansRunner(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), scansWorkflowFile))
+	if err != nil {
+		t.Fatalf("read scans.yml: %v", err)
+	}
+	body := string(data)
+	if p := scansRunnerProblems(data); len(p) != 0 {
+		t.Fatalf("scans.yml itself has problems: %v", p)
+	}
+	line := "    runs-on: " + scansRunsOn + "  " + selfHostedWaiver
+	for _, c := range []struct{ name, old, repl, want string }{
+		{"another pool", line, strings.ReplaceAll(line, "bigdisk-docker", "bigdisk"), "runs on"},
+		{"another pool without the label only", line, strings.Replace(line, `"bigdisk-docker"]`, `"bigdisk"]`, 1), "runs on"},
+		{"the plain list", line, "    runs-on: [self-hosted, linux, x64, bigdisk-docker]  " + selfHostedWaiver, "runs on"},
+		{"another variable", line, strings.Replace(line, "CI_PR_RUNNER_LABEL", "CI_QUEUE_RUNNER_LABEL", 1), "runs on"},
+		{"without the waiver", line, "    runs-on: " + scansRunsOn + "  # ", "carries no"},
+		{"a waiver with no category", line + "oversize: ", line, "names no category"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := strings.Replace(body, c.old, c.repl, 1)
+			if got == body {
+				t.Fatal("the mutation changed nothing")
+			}
+			if p := scansRunnerProblems([]byte(got)); !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
+	}
+}
+
 func TestSelectionProblems_Mutations(t *testing.T) {
 	body := string(readCI(t))
 	if p := selectionProblems([]byte(body)); len(p) != 0 {
@@ -632,8 +702,12 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 		{"preflight back on the v1.60 placement", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", withdrawnPreflightRunsOn)
 		}, "job preflight runs on"},
-		// ci-template v1.76 (item 412): preflight runs on ubuntu-latest on
-		// every event; the v1.65/v1.66 balanced expression is withdrawn.
+		// ci-template v1.89.1: preflight runs on ubuntu-latest on every event;
+		// the v1.89.0 queue expression and the v1.65/v1.66 balanced expression
+		// stay withdrawn.
+		{"preflight back on the v1.89.0 queue expression", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", withdrawnQueuePreflightRunsOn)
+		}, "job preflight runs on"},
 		{"preflight back on the v1.66 balanced expression", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", poolPreflightRunsOn)
 		}, "job preflight runs on"},
@@ -659,7 +733,9 @@ func TestSelectionProblems_Mutations(t *testing.T) {
 			return inSelectionStep(t, b, selectionMainGuard, "if false; then")
 		}, "lacks"},
 		{"a schedule run let through with the push", func(b string) string {
-			return inSelectionStep(t, b, "push)\n", "push|schedule)\n")
+			// v1.88.0: anchored on the event case's own `push)` arm; the
+			// runner label case before it has a `...|push)` arm too.
+			return inSelectionStep(t, b, "            push)\n", "            push|schedule)\n")
 		}, "event case has the arms"},
 		{"a workflow_dispatch run let through", func(b string) string {
 			// v1.86.1: anchored on the event case's own `*)` arm; the
@@ -732,6 +808,25 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"gitleaks' v1.80 expression on another job", func(b string) string {
 			return replaceJobIf(t, lint(gitleaksRunsOn)(b), "lint", gitleaksIfPrefix+"needs.preflight.outputs.verdict == 'run' }}")
 		}, "job lint runs on an expression"},
+		{"gitleaks' v1.89.0 expression on another job", func(b string) string {
+			return replaceJobIf(t, lint(withdrawnQueueGitleaksRunsOn)(b), "lint", gitleaksIfPrefix+"needs.preflight.outputs.verdict == 'run' }}")
+		}, "job lint runs on an expression"},
+		{"gitleaks on a queue unit in a pull request run", func(b string) string {
+			return replaceJobRunner(t, b, "gitleaks", strings.Replace(withdrawnQueueGitleaksRunsOn, "merge_group", "pull_request", 1))
+		}, "job gitleaks runs on an expression"},
+		{"gitleaks back on its v1.89.0 expression", func(b string) string {
+			return replaceJobRunner(t, b, "gitleaks", withdrawnQueueGitleaksRunsOn)
+		}, "job gitleaks runs on an expression"},
+		{"preflight's v1.89.0 expression on another job", lint(withdrawnQueuePreflightRunsOn), "job lint runs on an expression"},
+		{"preflight back on its v1.89.0 expression", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", withdrawnQueuePreflightRunsOn)
+		}, "job preflight runs on an expression"},
+		{"preflight on a queue unit in a pull request run", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", strings.Replace(withdrawnQueuePreflightRunsOn, "merge_group", "pull_request", 1))
+		}, "job preflight runs on an expression"},
+		{"preflight on another runner label in the list", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", strings.Replace(withdrawnQueuePreflightRunsOn, `"merge-queue"]`, `"pr-tier"]`, 1))
+		}, "job preflight runs on an expression"},
 		{"gitleaks on a push as well", func(b string) string {
 			return replaceJobIf(t, b, "gitleaks", "${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}")
 		}, "job gitleaks runs on an expression"},

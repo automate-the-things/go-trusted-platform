@@ -1,6 +1,6 @@
 # Public surfaces
 
-> **Status: NORMATIVE** · Scope: the public surfaces listed in `surfaces.yaml`, their guards and the change rule · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the public surfaces listed in `surfaces.yaml`, their guards and the change rule · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 SPEC row `public-surface-stability`.
@@ -12,16 +12,18 @@ A public surface is anything a party outside one platform release depends on: a 
 - **Until the version 1 release-candidate freeze** (`frozen: false`), any surface may change with no compatibility or migration code. Each change is still visible: its guard fails until the golden file or fixture is updated in the same change, and the diff of that file is what the reviewer reads.
 - **From the freeze** (`frozen: true`, set with the version 1 release candidate), within a major version:
   - no surface is removed and none changes incompatibly; change is additive only;
-  - a deprecated name stays for a deprecation period, and the release notes of the release that deprecates it state that period;
+  - a deprecated name keeps working until the next major version and through at least two minor releases after the one that deprecates it, and the release notes name its replacement;
   - an upgrade from the previous release is tested in CI;
   - a guard on a `stable` surface fails the build on an incompatible change even when its golden file was updated, because it also compares with the golden file of the last release.
+
+What is built today: `frozen` is `false`. Only the Go SDK's guard (`sdk-api-diff`) reads `frozen` and has the comparison with the last release. The other guards compare with their own golden file or fixture only. The guard of the gRPC API (`proto-breaking`) is `planned`, so nothing in the list fails the build on a breaking `.proto` change yet. CI has no upgrade test from the previous release yet.
 
 ## Levels
 
 - `stable`: the rule above applies. A guard on a `stable` surface fails the build.
 - `preview`: built, tested and shipped, and free to change in a minor release; the change is stated in the release notes. A guard on a `preview` surface reports the change and prints the text for the release notes; it never fails the build.
 
-At version 1 the platform's extension contracts are `preview`: the extension points (console panels, network functions, compute drivers, node-image recipes), the plugin command table in `platformctl`, and the catalog, marketplace and metering records. They are listed here when the plugin framework they belong to is built.
+Every surface in the list today is `stable`. The platform's extension contracts are not built and not listed yet: the extension points (console panels, network functions, compute drivers, node-image recipes) and the plugin command table in `platformctl`. Each is `stable` at version 1; no contract ships at level `preview`.
 
 ## The list
 
@@ -32,14 +34,14 @@ Each entry under `surfaces:` has:
 | `name` | The surface's name, unique in the list. |
 | `description` | What the surface is, in one sentence. |
 | `version` | Its version. `release` means it is versioned with the platform release itself (`platformctl`'s commands and output). |
-| `version_source` | Where the code states the version, so the list cannot drift from it: `const:<dir>.<Name>` (a constant), `module:<dir>` (the major of the module's release in the `VERSION` file; the repository's go.mod must require that same release, and the module path must allow the major) or `proto-package:<dir>` (the version suffix every `.proto` package in the directory shares). Required unless `version` is `release`. |
+| `version_source` | Where the code states the version, so the list cannot drift from it: `const:<dir>.<Name>` (a constant), `module:<dir>` (the major of the module's release in the `VERSION` file; the repository's go.mod must require that same release, and the module path must allow the major) or `proto-package:<dir>` (the version suffix every `.proto` package in the directory shares). Required unless `version` is `release`; with `release` it must be absent. |
 | `level` | `preview` or `stable`. |
 | `owner` | The directory that owns the surface. |
 | `guard` | The `id` of the guard under `guards:`. |
 
 Each entry under `guards:` has an `id` and a `status`:
 
-- `built`: `test` names the guard test as `<dir>.<TestName>`, and that test's doc comment carries the line `Public surface guard: <id>.` The test must be one `go test` runs: named `Test` or `Test` followed by a character that is not a lower-case letter, with one `*testing.T` parameter and no result. CI must also run it: its file builds there, and `make test` neither skips it (`TEST_SKIP`) nor leaves its package out (`TEST_EXCLUDE`).
+- `built`: `test` names the guard test as `<dir>.<TestName>`, and that test's doc comment carries the line `Public surface guard: <id>.` The test must be one `go test` runs: named `Test` or `Test` followed by a character that is not a lower-case letter, with one `*testing.T` parameter and no result. CI must also run it: its file builds there, `TEST_SKIP` does not match it, and its package is under `pkg/`, `cmd/`, `internal/` or `sdk/go/`. A package that `TEST_EXCLUDE` (`make test`) or `RACE_EXCLUDE` (`make test-race`) matches counts only when `TEST_UNIT_PKGS` names it.
 - `planned`: `plan` names the plan slice or row that builds it.
 
 Each entry under `internal:` names a format version constant (`<dir>.<Name>`) whose writer and reader always ship in one release, with the `reason`.
@@ -55,7 +57,7 @@ Each entry under `internal:` names a format version constant (`<dir>.<Name>`) wh
 ## Accepting a change
 
 1. Run the failing guard and read what it reports: each line names what was added, removed or changed.
-2. Before the freeze, update the golden file or fixture in the same change; `make update-public-surface` rewrites the Go SDK's. A removal needs a sentence in the PR saying who used it and why they no longer do.
+2. Before the freeze, update the golden file or fixture in the same change; `make update-public-surface` rewrites the Go SDK's, and the command that a failing `platformctl` guard prints rewrites the command and JSON golden files. The route golden files are edited by hand. A removal needs a sentence in the PR saying who used it and why they no longer do.
 3. After the freeze, a removal or incompatible change of a `stable` surface waits for the next major version. Deprecate it instead and state the period in the release notes.
 4. A `preview` change goes in the release notes, with the text the guard prints.
 
@@ -66,6 +68,6 @@ A row that adds a public surface adds its entry here, with its guard, in the sam
 - the platform infrastructure-as-code contract: row `platform-iac-contract`;
 - the node-image and seed formats: the rows that build them;
 - the conformance suite a hosting provider runs against its node: row `public-surface-stability`;
-- the extension contracts at level `preview`: rows `platform-extension-points` and `plugin-commands`.
+- the extension contracts: rows `platform-extension-points` and `plugin-commands`.
 
 The capability and usage record formats ([docs/p2p/contract.md](../p2p/contract.md)) are not added by a row of this repository: letstrust.net's SPEC carries the rows `attested-capability-records` and `signed-usage-records`.

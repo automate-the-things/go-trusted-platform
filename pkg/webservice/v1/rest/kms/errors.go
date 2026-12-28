@@ -38,6 +38,16 @@ func (e *ErrInvalidRequest) Error() string {
 	return fmt.Sprintf("invalid kms request: %s: %s", e.Field, e.Reason)
 }
 
+// ErrRequestTooLarge is returned when a request body exceeds the size its
+// route accepts.
+type ErrRequestTooLarge struct {
+	Limit int64
+}
+
+func (e *ErrRequestTooLarge) Error() string {
+	return fmt.Sprintf("kms request body exceeds %d bytes", e.Limit)
+}
+
 // ErrUnknownAlgorithm is returned when a string algorithm name cannot
 // be mapped to an SDK constant.
 type ErrUnknownAlgorithm struct {
