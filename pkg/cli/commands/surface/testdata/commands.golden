@@ -861,6 +861,11 @@ command platformctl completion
 command platformctl compute
   flag --help -h bool default="false"
 
+command platformctl compute attest
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --pcrs string default=""
+
 command platformctl compute create
   flag --boot-device string default="disk"
   flag --cpus uint32 default="2"
@@ -912,6 +917,11 @@ command platformctl compute stop
 
 command platformctl compute suspend
   flag --help -h bool default="false"
+
+command platformctl compute verify-attestation
+  flag --evidence string default=""
+  flag --help -h bool default="false"
+  flag --nonce string default=""
 
 command platformctl config
   flag --help -h bool default="false"
@@ -1363,6 +1373,7 @@ command platformctl diskimage netboot
   flag --webui string default=""
   flag --work-dir string default="work"
   flag --x86-binaries-dir string default=""
+  flag --x86-ipxe string default="build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi"
 
 command platformctl diskimage netboot-initfs hidden
   flag --flavour string default=""
@@ -2723,6 +2734,7 @@ command platformctl provision
 command platformctl provision fetch-config
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
@@ -2732,6 +2744,7 @@ command platformctl provision fetch-config
 command platformctl provision interactive
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
