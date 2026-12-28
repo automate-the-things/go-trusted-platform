@@ -126,6 +126,7 @@ type qemuInstance struct {
 	networkAttached   bool
 	primaryPortName   string
 	primaryBridgeName string
+	logs              serialLog
 
 	// ports are the host ports of the running machine's interfaces beside
 	// the management interface.
@@ -608,9 +609,17 @@ func (o *QEMUOrchestrator) Start(ctx context.Context, instanceID string) error {
 	// Create context for VM lifecycle
 	vmCtx, cancel := context.WithCancel(context.Background())
 
-	// Start VM
-	if err := qemuInst.vm.Start(vmCtx, bootMode); err != nil {
+	// Start VM, with its serial transcript followed from the first byte
+	logPath := serialLogPath(qemuInst)
+	err = qemuInst.logs.begin(logPath, o.warnVMLog(instanceID))
+	if err == nil {
+		err = qemuInst.vm.Start(vmCtx, bootMode)
+	}
+	if err != nil {
 		cancel()
+		if logErr := qemuInst.logs.finish(logPath); logErr != nil {
+			o.warnVMLog(instanceID)(logErr)
+		}
 		// Cleanup swtpm on failure
 		if qemuInst.swtpm != nil {
 			if stopErr := qemuInst.swtpm.Stop(); stopErr != nil {
@@ -751,6 +760,10 @@ func awaitMonitor(ctx context.Context, vm monitorConnector, exited <-chan error,
 // has no transition for a VM that exits on its own while running or
 // suspended.
 func (o *QEMUOrchestrator) recordExit(instanceID string, qemuInst *qemuInstance) {
+	if err := qemuInst.logs.finish(serialLogPath(qemuInst)); err != nil {
+		o.warnVMLog(instanceID)(err)
+	}
+
 	qemuInst.mu.Lock()
 	defer qemuInst.mu.Unlock()
 
