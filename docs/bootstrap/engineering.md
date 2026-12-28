@@ -1325,7 +1325,7 @@ Recorded because a reader will otherwise assume they are covered.
    discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
    `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
    none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
-   The provisioning client's `/api/v1/devices/templates/{id}/create-profile`
+   The provisioning client's `/api/v1/platform/devices/templates/{id}/create-profile`
    refuses `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
    therefore needs the admin client certificate
    (`SeederParams.ClientCertificate`) to carry the `device:write` scope. The

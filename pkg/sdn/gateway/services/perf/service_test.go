@@ -279,6 +279,79 @@ func TestFlowsTeardownFailureSurfaces(t *testing.T) {
 	}
 }
 
+// wantFlowLifetime is the hard timeout, in seconds, that the documentation
+// states. It is written out here so a changed constant fails the tests.
+const wantFlowLifetime = 60
+
+// assertFlowsExpire checks that the client was given want flows and that the
+// switch removes each of them by itself after wantFlowLifetime.
+func assertFlowsExpire(t *testing.T, flows []*ovs.FlowMod, want int) {
+	t.Helper()
+	if len(flows) != want {
+		t.Fatalf("installed flows = %d, want %d", len(flows), want)
+	}
+	for i, flow := range flows {
+		if flow.HardTimeout != wantFlowLifetime {
+			t.Fatalf("flow %d: HardTimeout = %d, want %d", i, flow.HardTimeout, wantFlowLifetime)
+		}
+		if flow.IdleTimeout != 0 {
+			t.Fatalf("flow %d: IdleTimeout = %d, want none", i, flow.IdleTimeout)
+		}
+	}
+}
+
+func TestFlowsCarryAHardTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		batch bool
+	}{
+		{name: "batched", batch: true},
+		{name: "one by one", batch: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeFlowClient{bridges: testBridges()}
+			svc, err := New(Deps{OVS: fc})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if _, err := svc.Flows(context.Background(), "br-zeta", 7, tc.batch); err != nil {
+				t.Fatalf("Flows: %v", err)
+			}
+			assertFlowsExpire(t, fc.added, 7)
+		})
+	}
+}
+
+// TestFlowsTeardownFailureLeavesFlowsThatExpire covers the run whose delete
+// fails: the caller is told, and the switch removes what stays behind.
+func TestFlowsTeardownFailureLeavesFlowsThatExpire(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		batch bool
+	}{
+		{name: "batched", batch: true},
+		{name: "one by one", batch: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeFlowClient{bridges: testBridges(), deleteErr: errBoom}
+			svc, err := New(Deps{OVS: fc})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			_, err = svc.Flows(context.Background(), "br-zeta", 7, tc.batch)
+			var teardownErr *ErrFlowTeardownFailed
+			if !errors.As(err, &teardownErr) {
+				t.Fatalf("expected ErrFlowTeardownFailed, got %v", err)
+			}
+			if teardownErr.Bridge != "br-zeta" || !errors.Is(err, errBoom) {
+				t.Errorf("teardown error = %+v", teardownErr)
+			}
+			assertFlowsExpire(t, fc.added, 7)
+		})
+	}
+}
+
 func TestFlowsUnknownBridge(t *testing.T) {
 	fc := &fakeFlowClient{bridges: testBridges()}
 	svc, _ := New(Deps{OVS: fc})

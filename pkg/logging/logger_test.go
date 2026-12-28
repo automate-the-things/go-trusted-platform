@@ -477,6 +477,32 @@ func TestErrorWithArgs(t *testing.T) {
 	}
 }
 
+// Error keeps the structured context its callers pass.
+func TestErrorKeepsArgs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []any
+		want []string
+	}{
+		"key and value": {args: []any{"key1", "value1"}, want: []string{`"key1":"value1"`}},
+		"lone message":  {args: []any{"while saving"}, want: []string{`"detail":"while saving"`}},
+		"message, key and value": {
+			args: []any{"while saving", "key1", "value1"},
+			want: []string{`"detail":"while saving"`, `"key1":"value1"`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			NewLogger(slog.LevelError, buf).Error(errors.New("test error"), tc.args...)
+			output := buf.String()
+			for _, want := range tc.want {
+				if !strings.Contains(output, want) {
+					t.Errorf("Error() output = %q, want to contain %q", output, want)
+				}
+			}
+		})
+	}
+}
+
 // TestSecurityAllFields tests Security logging with all fields populated
 func TestSecurityAllFields(t *testing.T) {
 	buf := &bytes.Buffer{}
