@@ -23,6 +23,8 @@ type pkg/cli/commands/secureboot.enrollResult
   pk_subject string
   kek_subject string
   db_subject string
+  install_db_subject string omitempty
+  install_db_missing bool omitempty
   enrolled bool
   enroll_order array of string
   post_setup_mode bool

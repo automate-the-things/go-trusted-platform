@@ -42,6 +42,8 @@ If Secure Boot is already enforced the command reports success without
 writing anything. Otherwise the firmware must be in Setup Mode and the
 full enrollment pipeline runs: certificates load, the signed UKI verifies
 against the DB certificate, then db -> KEK -> PK are written (PK LAST).
+db also gets the installer's certificate, unless --boot-model names a
+diskless boot model.
 After a committed enrollment the firmware state is read back and the
 Platform Key must be present, otherwise a typed error is returned.
 
