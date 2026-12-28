@@ -720,6 +720,16 @@ func copyDirRecording(src, dst string, staged map[string]os.FileInfo) error {
 			}
 			continue
 		}
+		// The installer's private key signs the medium and stays off it.
+		if isInstallerKeyName(entry.Name()) {
+			private, err := isPrivateArtifact(srcPath)
+			if err != nil {
+				return err
+			}
+			if private {
+				continue
+			}
+		}
 		if err := stageSecureBootFile(srcPath, dstPath); err != nil {
 			return err
 		}
