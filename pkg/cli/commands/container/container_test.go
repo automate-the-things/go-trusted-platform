@@ -74,6 +74,7 @@ func TestNewCommand_HasAllSubcommands(t *testing.T) {
 		"attest",
 		"get",
 		"exec",
+		"metrics",
 	}
 
 	subcommands := cmd.Commands()
@@ -104,7 +105,7 @@ func TestNewCommand_SubcommandCount(t *testing.T) {
 	cmd := NewCommand(getFlags)
 	subcommands := cmd.Commands()
 
-	expectedCount := 9
+	expectedCount := 10
 	if len(subcommands) != expectedCount {
 		t.Errorf("expected exactly %d subcommands, got %d", expectedCount, len(subcommands))
 		for _, subcmd := range subcommands {
@@ -194,8 +195,8 @@ func TestNewCommand_NilGetFlagsHandling(t *testing.T) {
 		t.Fatal("NewCommand should create command even with nil-returning getFlags")
 	}
 
-	if len(cmd.Commands()) != 9 {
-		t.Errorf("expected 9 subcommands, got %d", len(cmd.Commands()))
+	if len(cmd.Commands()) != 10 {
+		t.Errorf("expected 10 subcommands, got %d", len(cmd.Commands()))
 	}
 }
 
