@@ -87,12 +87,20 @@ Enroll the platform PK, KEK and DB certificates into the running firmware.
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `--efivars` | string | `/sys/firmware/efi/efivars` | no | efivarfs directory |
-| `--keys-dir` | string | `/etc/trusted-platform/secure-boot` | no | Directory holding `PK.crt`, `KEK.crt`, `DB.crt` |
+| `--keys-dir` | string | `/etc/trusted-platform/secure-boot` | no | Directory holding `PK.crt`, `KEK.crt`, `DB.crt` and `INSTALL-DB.crt` |
 | `--pk-cert` | string | `""` | no | Explicit PK certificate path; overrides `--keys-dir` |
 | `--kek-cert` | string | `""` | no | Explicit KEK certificate path; overrides `--keys-dir` |
 | `--db-cert` | string | `""` | no | Explicit DB certificate path; overrides `--keys-dir` |
 | `--uki` | string | `/boot/efi/EFI/BOOT/BOOTX64.EFI` | no | Path to the signed unified kernel image. The default is the x86_64 loader on every architecture; on aarch64 pass `/boot/efi/EFI/BOOT/BOOTAA64.EFI` |
+| `--boot-model` | string | `""` | no | Boot model of this machine: `sd`, `diskless` or `diskless-nbd`. Unset means a machine with a disk. Any other value fails with `ErrUnknownBootModel{BootModel}` |
 | `--commit` | bool | `false` | no | **Actually write the variables.** Default is dry-run |
+
+`db` takes two certificates: `DB.crt` for images that run, and `INSTALL-DB.crt`
+for the installer. A diskless machine never boots an installer, so
+`--boot-model diskless` or `diskless-nbd` writes `DB.crt` alone. If a machine
+with a disk has no `INSTALL-DB.crt`, the verb prints a warning and goes on; that
+machine then refuses an installer signed with its own key. An `INSTALL-DB.crt`
+that cannot be read or parsed is an error.
 
 Four gates run on **both** the dry run and the commit:
 
@@ -115,6 +123,9 @@ platformctl secure-boot enroll
 
 # Commit, using the default key directory
 platformctl secure-boot enroll --commit
+
+# Commit on a diskless machine: no installer certificate
+platformctl secure-boot enroll --boot-model diskless --commit
 
 # Commit with explicit certificate paths
 platformctl secure-boot enroll --commit \
@@ -385,8 +396,8 @@ produces the same human text. Treat its output as human-only.
 ### `secure-boot enroll`
 
 The global `-o json` or `-o yaml`, or `PLATFORMCTL_OUTPUT`, selects the format.
-Both formats carry the same fields under the same names. No field is ever left
-out. The object is printed only when all gates of §2.2 pass and, with
+Both formats carry the same fields under the same names. Only the two
+`install_db_` fields can be left out. The object is printed only when all gates of §2.2 pass and, with
 `--commit`, the writes succeed. Otherwise the verb exits 1 and prints no such
 object.
 
@@ -399,6 +410,8 @@ object.
 | `pk_subject` | string | Subject name of the PK certificate |
 | `kek_subject` | string | Subject name of the KEK certificate |
 | `db_subject` | string | Subject name of the DB certificate |
+| `install_db_subject` | string | Subject name of the installer's certificate. Left out when `db` does not take one |
+| `install_db_missing` | boolean | `true` when a machine with a disk has no `INSTALL-DB.crt`. Left out otherwise |
 | `enrolled` | boolean | `true` when the variables were written; `false` on a dry run |
 | `enroll_order` | array of strings | The order of the writes, always `db`, `KEK`, `PK`. A dry run shows it too |
 | `post_setup_mode` | boolean | Setup Mode as read back after the writes. Always `false` on a dry run, where nothing is read back |
@@ -417,6 +430,7 @@ say nothing about the firmware; use `secure-boot status` for that.
   "pk_subject": "CN=Example Platform Key,O=Example",
   "kek_subject": "CN=Example Key Exchange Key,O=Example",
   "db_subject": "CN=Example Signature Database Key,O=Example",
+  "install_db_subject": "CN=Example Installer Key,O=Example",
   "enrolled": false,
   "enroll_order": [
     "db",
