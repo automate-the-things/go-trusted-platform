@@ -443,10 +443,14 @@ func (s *quicbaasKMSSigner) Sign(rand io.Reader, digest []byte, opts crypto.Sign
 		}
 	}
 
+	// The service hashes the data of every key type unless PreHashed is set.
+	// The caller has hashed it already, except for Ed25519, which signs the
+	// message itself (RFC 8080 §4), so the service must never hash it.
 	req := &ddbcrypto.SignRequest{
-		KeyID:   s.keyID,
-		Data:    digest,
-		HashAlg: hashAlg,
+		KeyID:     s.keyID,
+		Data:      digest,
+		HashAlg:   hashAlg,
+		PreHashed: true,
 	}
 
 	resp, err := s.client.Security().Crypto().Sign(ctx, req)

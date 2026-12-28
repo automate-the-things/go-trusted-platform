@@ -16,9 +16,11 @@ package device
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"strconv"
 	"time"
@@ -31,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -46,10 +49,13 @@ type BootProfileFinder interface {
 	FindProfileForDevice(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error)
 }
 
-// BootAttestor is the quote verifier every transport shares; the in-process
-// DeviceService gRPC implementation satisfies it.
+// BootAttestor judges a boot quote with the quote verifier every transport
+// shares, against channelNonce, the nonce derived from the TLS connection the
+// delivery arrived on. That nonce is the boot challenge, so the request names
+// no challenge_id. The in-process DeviceService gRPC implementation satisfies
+// it; the method is served on no transport.
 type BootAttestor interface {
-	AttestDevice(ctx context.Context, req *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error)
+	AttestBootDevice(ctx context.Context, req *platformv1.AttestDeviceRequest, channelNonce []byte) (*platformv1.AttestDeviceResponse, error)
 }
 
 // BootCABundle is the platform CA's PEM bundle (roots and intermediates).
@@ -231,7 +237,7 @@ func (s *BootService) Deliver(ctx context.Context, in BootDeliveryInput) (*BootD
 	// records a verdict.
 	attestCtx, cancel := context.WithDeadline(ctx, conn.Deadline(s.window))
 	defer cancel()
-	verdict, err := s.attest(attestCtx, dev, in.Evidence)
+	verdict, err := s.attest(attestCtx, dev, in)
 	if err != nil {
 		if werr := conn.Within(now(), s.window); werr != nil {
 			return nil, ErrBootRefused{Serial: dev.Serial, Reason: "boot delivery window exceeded", Cause: werr}
@@ -280,14 +286,15 @@ func (s *BootService) resolve(ctx context.Context, identity string) (*entities.D
 	return dev, nil
 }
 
-// attest runs the shared verifier. A negative verdict and a call the
+// attest runs the shared verifier on the delivery's evidence and the channel
+// nonce of its connection. A negative verdict and a call the
 // verifier refused to evaluate (unusable evidence, no trustworthy AK) both
 // refuse the boot; only a fault on the server's side is unavailable.
-func (s *BootService) attest(ctx context.Context, dev *entities.Device, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
-	verdict, err := s.attestor.AttestDevice(ctx, &platformv1.AttestDeviceRequest{
+func (s *BootService) attest(ctx context.Context, dev *entities.Device, in BootDeliveryInput) (*platformv1.AttestDeviceResponse, error) {
+	verdict, err := s.attestor.AttestBootDevice(ctx, &platformv1.AttestDeviceRequest{
 		DeviceId: strconv.FormatUint(dev.ID, 10),
-		Evidence: evidence,
-	})
+		Evidence: in.Evidence,
+	}, in.ChannelNonce)
 	if err != nil {
 		switch status.Code(err) {
 		case codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound, codes.PermissionDenied:
@@ -340,6 +347,94 @@ func verifyRecordedIDevID(dev *entities.Device, presented *x509.Certificate, bun
 		return ErrBootRefused{Serial: dev.Serial, Reason: "IDevID does not chain to the platform CA", Cause: err}
 	}
 	return nil
+}
+
+// ProfileIDevIDChecker checks that a client certificate is the recorded IDevID
+// of the device a profile belongs to. Pre-enrollment config delivery asks it
+// before it releases a diskless node's configuration.
+type ProfileIDevIDChecker struct {
+	boot *BootService
+}
+
+// NewProfileIDevIDChecker returns nil when any dependency is missing; config
+// delivery then refuses diskless configurations.
+func NewProfileIDevIDChecker(devices BootIdentityResolver, profiles BootProfileFinder, ca BootCABundle) *ProfileIDevIDChecker {
+	if devices == nil || profiles == nil || ca == nil {
+		return nil
+	}
+	return &ProfileIDevIDChecker{boot: &BootService{devices: devices, profiles: profiles, ca: ca}}
+}
+
+// CheckProfileIDevID returns nil when leaf is the IDevID recorded for an
+// enrolled device that is neither revoked nor suspended, and profile is that
+// device's. It returns ErrBootRefused when it is not, and any other error for a
+// fault of the server.
+func (c *ProfileIDevIDChecker) CheckProfileIDevID(ctx context.Context, leaf *x509.Certificate, profile *entities.DeviceProfile) error {
+	if leaf == nil {
+		return ErrBootRefused{Reason: "no client certificate presented"}
+	}
+	if profile == nil {
+		return ErrBootRefused{Reason: "no profile to check the certificate against"}
+	}
+	dev, err := c.boot.resolve(ctx, middleware.DeviceSerialFromCert(leaf))
+	if err != nil {
+		var unnamed ErrBootIdentityRequired
+		var unknown ErrBootIdentityUnknown
+		if errors.As(err, &unnamed) || errors.As(err, &unknown) {
+			return ErrBootRefused{Reason: "the certificate names no enrolled device", Cause: err}
+		}
+		return err
+	}
+	if dev.State == entities.DeviceStateRevoked || dev.State == entities.DeviceStateSuspended {
+		return ErrBootRefused{Serial: dev.Serial, Reason: "device is " + string(dev.State)}
+	}
+	bundlePEM, err := c.boot.ca.CABundle()
+	if err != nil {
+		return ErrBootUnavailable{Reason: "platform CA bundle unavailable", Cause: err}
+	}
+	if err := verifyRecordedIDevID(dev, leaf, bundlePEM); err != nil {
+		return err
+	}
+	if sameEKCertKey(profile.EKCert, dev.EKCert) {
+		return nil
+	}
+
+	bound, err := c.boot.profiles.FindProfileForDevice(ctx, dev)
+	if err != nil {
+		var unbound device.ErrNoProfileForDevice
+		if errors.As(err, &unbound) {
+			return ErrBootRefused{Serial: dev.Serial, Reason: "no profile is bound to the device", Cause: err}
+		}
+		return ErrBootUnavailable{Reason: "profile lookup failed", Cause: err}
+	}
+	if bound == nil || bound.ID != profile.ID {
+		return ErrBootRefused{Serial: dev.Serial, Reason: "the profile belongs to another device"}
+	}
+	return nil
+}
+
+// sameEKCertKey reports whether two PEM EK certificates hold the same public
+// key. A certificate that is missing or does not parse matches nothing.
+func sameEKCertKey(a, b string) bool {
+	keyA, okA := ekCertPublicKey(a)
+	keyB, okB := ekCertPublicKey(b)
+	if !okA || !okB {
+		return false
+	}
+	comparable, ok := keyA.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && comparable.Equal(keyB)
+}
+
+func ekCertPublicKey(certPEM string) (crypto.PublicKey, bool) {
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		return nil, false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, false
+	}
+	return cert.PublicKey, true
 }
 
 // verifyChannelBinding requires the evidence's nonce to be this connection's
