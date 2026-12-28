@@ -91,7 +91,7 @@ WITH_OBJSTORE_AZURE     ?= 0    # Azure Blob Storage
 # go-trusted-platform Build Variables
 # Platform-specific features
 # -----------------------------------------------------------------------------
-WITH_WEB                ?= 0    # Embed a web console built in trusted-platform-console (copied into pkg/webserver/embed/dist)
+WITH_WEBUI              ?= 0    # Embed the web console in platformd (built in trusted-platform-console, copied into pkg/webserver/embed/dist)
 WITH_DESKTOP            ?= 0    # Build desktop GUI (requires Wails v2)
 WITH_FIPS               ?= 0    # FIPS 140-3 build tag (selects the FIPS crypto implementations at compile time; pair with GODEBUG=fips140=only)
 FIPS_MODULE             ?= v1.26.0 # Go Cryptographic Module version a WITH_FIPS=1 build links in (exported as GOFIPS140): an exact version, never a moving alias
@@ -178,7 +178,7 @@ endif
 # -nbd-* flags). Every binary built here keeps NBD; a binary built without
 # the tag holds no NBD code and refuses a diskless-nbd node with
 # disklessroot.ErrNBDNotBuilt (#2608). `make test-nonbd` tests that build.
-BUILD_TAGS := iam rest quic mcp cluster gms_pure_go opa nbd
+BUILD_TAGS := iam rest quic mcp gms_pure_go opa nbd
 
 # go-quicbaas tags.
 #
@@ -315,9 +315,6 @@ ifeq ($(strip $(WITH_AZURE_COMPUTE)),1)
 endif
 
 # go-trusted-platform tags
-ifeq ($(strip $(WITH_WEB)),1)
-    BUILD_TAGS += platform_web
-endif
 ifeq ($(strip $(WITH_DESKTOP)),1)
     BUILD_TAGS += desktop
 endif
@@ -381,6 +378,11 @@ GO_BUILD_TAGS_CSV       := $(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS)))
 ifneq ($(GO_BUILD_TAGS_CSV),)
     BUILD_TAGS += $(GO_BUILD_TAGS)
 endif
+
+# The tags of platformd. WITH_WEBUI=1 adds webui here and not to BUILD_TAGS:
+# platformd is the one program that holds the web console, and the other
+# programs, the linters and the tests are the same with and without it.
+PLATFORMD_TAGS          = $(strip $(BUILD_TAGS) $(if $(filter 1,$(WITH_WEBUI)),webui))
 
 # =============================================================================
 # Build Tag Flags
@@ -825,15 +827,15 @@ run:
 		--enable-mtls
 
 
-# WITH_WEB=1 embeds a web console under the platform_web tag. The console is
-# built in the trusted-platform-console repository: copy its build output into
-# $(WEB_EMBED_DIR) first. An empty directory (only the tracked .gitkeep, which
-# keeps `//go:embed all:dist` matching) stops the build with one error.
+# WITH_WEBUI=1 embeds the web console in platformd under the webui tag. The
+# console is built in the trusted-platform-console repository: copy its build
+# output into $(WEB_EMBED_DIR) first. Without it the compiler stops and names
+# dist/index.html; this check says first where the console comes from.
 .PHONY: _web-embed-prepare
 _web-embed-prepare:
-ifeq ($(strip $(WITH_WEB)),1)
-	@ls -A $(WEB_EMBED_DIR) 2>/dev/null | grep -qvxF .gitkeep || \
-		{ echo "ERROR: web console assets not present in $(WEB_EMBED_DIR): build them from the trusted-platform-console repository" >&2; exit 1; }
+ifeq ($(strip $(WITH_WEBUI)),1)
+	@test -f $(WEB_EMBED_DIR)/index.html || \
+		{ echo "ERROR: web console assets not present in $(WEB_EMBED_DIR) (no index.html): build them from the trusted-platform-console repository" >&2; exit 1; }
 endif
 
 # Build platformctl with desktop GUI (requires Wails v2). The desktop front end
@@ -864,9 +866,8 @@ build-no-web:
 # Both configurations, because neither is a superset of the other. The tagged
 # build is the shipped one, and it alone reaches the tagged-only code. But this
 # tree also carries files selected by the ABSENCE of a tag — pkg/api/daemon's
-# iam_service_stub.go and cluster_service_stub.go are `//go:build !iam` and
-# `!cluster`, and !awscompute, !azurecompute, !fips, !gcpcompute, !key_safety
-# and !platform_web exist too. Every one of those files is
+# iam_service_stub.go is `//go:build !iam`, and !awscompute, !azurecompute,
+# !fips, !gcpcompute, !key_safety and !webui exist too. Every one of those files is
 # invisible to the tagged build and compiled only by the untagged one. Dropping
 # either pass leaves a live surface unchecked.
 #
@@ -900,14 +901,14 @@ build-check:
 # the name a netboot set or disk image takes the media's static installer
 # from (pkg/iso ISOBuildConfig.UseBinariesDir); with CGO disabled it is
 # byte-identical to platformctl, so it is a copy, as in build-arm64.
-# Set WITH_WEB=1 to embed a web console from trusted-platform-console (default off)
+# Set WITH_WEBUI=1 to embed the web console in platformd (default off)
 .PHONY: build
 # Alpine/musl targets require CGO=0 (glibc-linked static still imports
 # __vfprintf_chk and other symbols that fail on musl). osusergo+netgo
 # replace the CGO-based user/net lookups with pure-Go fallbacks.
 build: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(PLATFORMD_TAGS)" -v -o $(PLATFORMD) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL) $(PLATFORMCTL_STATIC)
 	CGO_ENABLED=0 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(GATEWAYD) --ldflags '-w -s ${LDFLAGS}' ./cmd/gatewayd
@@ -916,7 +917,7 @@ build: _web-embed-prepare
 .PHONY: build-debug
 build-debug: _web-embed-prepare
 	@mkdir -p bin
-	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMD) -gcflags='all=-N -l' --ldflags '-linkmode external -extldflags -static -v ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(PLATFORMD_TAGS)" -v -o $(PLATFORMD) -gcflags='all=-N -l' --ldflags '-linkmode external -extldflags -static -v ${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=1 $(GOBIN)/go build -tags "$(BUILD_TAGS)" -v -o $(PLATFORMCTL) -gcflags='all=-N -l' --ldflags '-linkmode external -extldflags -static -v ${LDFLAGS}' ./cmd/platformctl
 
 .PHONY: build-static
@@ -939,7 +940,7 @@ build-debug-static: build-debug
 ## build-arm64: Cross-compile platformd, platformctl and platformctl-static for linux/arm64 into bin/aarch64
 build-arm64: _web-embed-prepare
 	@mkdir -p $(ARM64_BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(PLATFORMD_TAGS)" -v -o $(PLATFORMD_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build $(REPRO_BUILD_FLAGS) -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) --ldflags '-w -s ${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL_ARM64) $(PLATFORMCTL_STATIC_ARM64)
 
@@ -950,7 +951,7 @@ build-arm64-static: build-arm64
 .PHONY: build-arm64-debug
 build-arm64-debug: _web-embed-prepare
 	@mkdir -p $(ARM64_BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMD_ARM64) -gcflags='all=-N -l' --ldflags '${LDFLAGS}' ./cmd/platformd
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(PLATFORMD_TAGS)" -v -o $(PLATFORMD_ARM64) -gcflags='all=-N -l' --ldflags '${LDFLAGS}' ./cmd/platformd
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOBIN)/go build -tags "osusergo netgo $(BUILD_TAGS)" -v -o $(PLATFORMCTL_ARM64) -gcflags='all=-N -l' --ldflags '${LDFLAGS}' ./cmd/platformctl
 	cp -f $(PLATFORMCTL_ARM64) $(PLATFORMCTL_STATIC_ARM64)
 
@@ -1402,6 +1403,11 @@ test-nonbd:
 	go test -count=1 -tags "$(NONBD_TAGS)" -skip "$(TEST_SKIP)" $(NONBD_PKGS)
 	go build -tags "$(NONBD_TAGS)" ./cmd/platformctl ./cmd/pxeboot ./cmd/platformd ./cmd/deploy-agent
 
+.PHONY: test-webui
+## test-webui: Tests of the webui build, the platformd with the web console, on a copy of the tree with a stub console
+test-webui:
+	TAGS="$(strip $(BUILD_TAGS))" ./scripts/build-webui_test.sh
+
 .PHONY: test-pkg
 ## test-pkg: Run unit tests for ONE package with the derived tag set, e.g. make test-pkg PKG=./pkg/api/daemon/
 #
@@ -1440,17 +1446,24 @@ test-sdk-go:
 	@echo "Running Go SDK unit tests..."
 	cd sdk/go && go test -tags "$(BUILD_TAGS)" ./...
 
+# The packages that own public names (publicNamesOwners in
+# pkg/arch/publicnames_test.go).
+PUBLIC_NAMES_PKGS := ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/api/grpc/ ./pkg/api/quic/ ./pkg/api/mcp/ ./pkg/webservice/v1/response/ ./pkg/sdn/gateway/proxysvc/ ./pkg/metrics/ ./pkg/sdn/gateway/
+
 .PHONY: update-public-surface
 ## update-public-surface: Rewrite the public-surface golden files from the code; review and commit the diff
 #
 # The golden files of docs/public-surface/surfaces.yaml's guards that are
-# written from the code: today the exported API of sdk/go
+# written from the code: the exported API of sdk/go
 # (sdk/go/internal/apisurface/testdata/exported_api.golden, guard
-# sdk-api-diff). A second run leaves the tree unchanged. After the freeze a
+# sdk-api-diff) and the public names (pkg/arch/testdata/names, guard
+# public-names), each written by the test of the package that owns them.
+# A second run leaves the tree unchanged. After the freeze a
 # removed or changed name of a stable surface still fails its guard: the
 # rewrite accepts a change, it does not make a break compatible.
 update-public-surface:
 	cd sdk/go && $(GO) test -count=1 -run '^TestExportedAPI_MatchesGolden$$' ./internal/apisurface -args -update
+	$(GO) test -count=1 -tags "$(BUILD_TAGS)" -run '^TestPublicNames_MatchTheFile$$' $(PUBLIC_NAMES_PKGS) -args -update
 
 .PHONY: sdk-consumer-check
 ## sdk-consumer-check: Build sdk/go from a throwaway consumer module, without the root module (#840)
@@ -1842,7 +1855,7 @@ integration-test-bootstrap: build-devcontainer
 # the multi-protocol transports plus the QUIC wire codecs. It deliberately
 # omits the optional crypto-backend tags (pkcs8/frost/pkcs11/...) so a
 # time-sync test run never depends on hardware-backend build variants.
-NTP_TAGS := iam rest quic mcp cluster codec_json codec_msgpack codec_cbor
+NTP_TAGS := iam rest quic mcp codec_json codec_msgpack codec_cbor
 
 ## test-ntp: Run time-synchronization unit tests across every transport
 .PHONY: test-ntp
@@ -3000,11 +3013,12 @@ coverage-vtpm:
 # - pkg/cli/commands/*: CLI commands require running platformd daemon
 #   Includes: iso, kms, iam, vtpm, registry, container, bootstrap, ca, tenant, tpm, sdn,
 #   barrier, db, device, fido2, cluster, install, firstboot, profile, acme, authenticode
-# - pkg/boot/commands$$, pkg/daemon/commands$$, pkg/sdn/gateway/commands$$: Require running daemon
+# - pkg/boot/commands$$, pkg/daemon/commands$$: Require running daemon
 # - pkg/iso$$: Requires cpio, zstd, grub-mkstandalone, apk tools
 # - pkg/storage/luks$$: Requires LUKS/cryptsetup
 # - pkg/compute/podman$$: Requires OCI runtime
-# - pkg/cli$$: Config loading depends on system state
+# - pkg/cli$$, pkg/sdn/gateway/commands$$: STALE as of 2026-12-27 (#2993);
+#   their tests run through TEST_UNIT_PKGS
 # - pkg/app$$: Platform initialization requires TPM, KMS, DNS, stores
 # - pkg/webservice$$: STALE as of 2026-12-08 (#2880) — "webserver startup
 #   requires TLS, CA" does not hold for this package's own tests, which need no
@@ -3102,6 +3116,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # that holds .github/foreign-failures.tsv to the ruling. Same reason as
 # depscheck: discovery would not reach it.
 #
+# scripts/licencecheck added 2026-12-23 (#3458): `make licence-check`'s licence
+# detection, SPDX and allowlist logic, tested over testdata fixtures with no
+# network. Same reason as depscheck: discovery would not reach it.
+#
 # test/integration/tenant added 2026-10-25 (#964 step b): without the
 # integration tag the package is cli_exec.go, commands.go and cli_exec_test.go,
 # the CLI adapter's argument rendering and output parsing, tested with no
@@ -3127,7 +3145,10 @@ TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|pkg/api/grpc$$|cm
 # pkg/api/grpc added 2026-12-23 (#3568): its tests call the services and
 # interceptors in-process over mocks, with no listener, platformd or TPM; about
 # 1 s with the full tag set.
-TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/foreignfailures/
+# pkg/cli and pkg/sdn/gateway/commands added 2026-12-27 (#2993): their tests
+# use temporary directories and loopback listeners, with no daemon and no
+# platformctl configuration on the host; about 5 s together.
+TEST_UNIT_PKGS := ./pkg/api/grpc/ ./pkg/app/ ./pkg/cli/ ./pkg/sdn/gateway/commands/ ./pkg/daemon/commands/ ./pkg/cli/commands/bootstrap/ ./pkg/webservice/ ./pkg/webservice/v1/ ./pkg/dns/ ./pkg/cli/commands/admin/ ./pkg/platform/ ./pkg/swtpm/ ./pkg/vtpm/ ./pkg/firstboot/ ./pkg/installer/ ./test/integration/helpers/surface/ ./test/integration/helpers/ ./test/bench/avrenroll/ ./test/integration/bmc/vbmc/ ./test/integration/iso/ ./test/integration/tenant/ ./scripts/depscheck/ ./scripts/licencecheck/ ./scripts/foreignfailures/
 
 # RACE_EXCLUDE: packages with data races that are KNOWN and TRACKED. The race
 # gate must be green to be a gate, so a package lands here only with an issue
@@ -4135,15 +4156,17 @@ UBOOT_OUTPUT_DIR ?= build/docker/uboot-builder/output
 uboot-build:
 	$(MAKE) -C build/docker/uboot-builder build KEYS_DIR=$(abspath $(UBOOT_KEYS_DIR)) OUTPUT_DIR=$(abspath $(UBOOT_OUTPUT_DIR))
 
-# iPXE: the arm64 EFI iPXE the PXE server hands to a Raspberry Pi or the
+# iPXE: the x86-64 EFI iPXE `netboot-media` signs for nodes with Secure Boot
+# on, and the arm64 one the PXE server hands to a Raspberry Pi or the
 # QEMU virt stand-in after U-Boot. Upstream's binary halts under U-Boot's
 # polled EFI (build/docker/ipxe-builder/README.md says why); this one is
 # built with NAP_NULL and cached by its inputs' digests.
 IPXE_OUTPUT_DIR ?= build/docker/ipxe-builder/output
 IPXE_ARM64_EFI  := $(IPXE_OUTPUT_DIR)/bin-arm64-efi/snponly.efi
+IPXE_X86_64_EFI := $(IPXE_OUTPUT_DIR)/bin-x86_64-efi/ipxe.efi
 
 .PHONY: ipxe-build
-## ipxe-build: Build the arm64 EFI iPXE for network-booting AArch64 nodes (cached by its inputs' digests)
+## ipxe-build: Build the arm64 EFI iPXE and, on an x86-64 host, the x86-64 one for network-booting nodes (cached by its inputs' digests)
 ipxe-build:
 	$(MAKE) -C build/docker/ipxe-builder build OUTPUT_DIR=$(abspath $(IPXE_OUTPUT_DIR))
 
@@ -4460,14 +4483,14 @@ image-rpi-qemu: build rpi-binaries
 		--builder-image $(DISKIMAGE_BUILDER_IMG) --output bin/trusted-platform-qemu-virt.img $(DISKIMAGE_MANIFEST_FLAGS) $(DISKIMAGE_FLAGS)
 
 .PHONY: netboot-media
-## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
+## netboot-media: Build the netboot media the bootstrap container serves (x86_64, Raspberry Pi and arm64 sets, Pi TFTP tree, signed arm64 and x86-64 iPXE) into NETBOOT_MEDIA_DIR; point bootstrap.yaml's deployer.netboot_media_dir at it
 NETBOOT_MEDIA_DIR   ?= bin/netboot-media
 NETBOOT_MEDIA_FLAGS ?=
 netboot-media: build platform-initrd rpi-binaries ipxe-build
 	$(PLATFORMCTL) diskimage netboot --output $(NETBOOT_MEDIA_DIR) \
 		--x86-binaries-dir $(dir $(PLATFORMCTL)) --arm64-binaries-dir $(ARM64_BIN_DIR) \
 		--uboot-output-dir $(UBOOT_OUTPUT_DIR) --virt-kernel-output-dir $(VIRT_KERNEL_OUTPUT_DIR) \
-		--keys-dir $(UBOOT_KEYS_DIR) --ipxe $(IPXE_ARM64_EFI) \
+		--keys-dir $(UBOOT_KEYS_DIR) --ipxe $(IPXE_ARM64_EFI) --x86-ipxe $(IPXE_X86_64_EFI) \
 		--builder-image $(DISKIMAGE_BUILDER_IMG) $(NETBOOT_MEDIA_FLAGS)
 
 .PHONY: image-rpi-xz
@@ -4919,6 +4942,21 @@ deps-latest:
 ## deps-check: Fail when a dependency is behind its latest version without a go.mod reason comment
 deps-check:
 	@$(GO) run ./scripts/depscheck -go $(GO) . sdk/go
+
+# licence-check (SPEC row sbom, licence check part): scripts/licencecheck fails
+# when a dependency's licence is unknown or not on docs/licence-allowlist.json.
+# go.mod, sdk/go/go.mod and kubernetes/go.mod are shipped; the tools modules
+# under build/tools-src and the JavaScript SDK's dev packages are build only and
+# fail all the same. Go modules are those that give a package to the build
+# under BUILD_TAGS; their licence files are read from the module cache, so a
+# module not downloaded fails with a `go mod download` hint. Not in any gate.
+.PHONY: licence-check
+## licence-check: Fail when a Go or JavaScript dependency's licence is unknown or not on docs/licence-allowlist.json
+licence-check:
+	@$(GO) run ./scripts/licencecheck -go $(GO) -tags "$(BUILD_TAGS)" -allowlist docs/licence-allowlist.json \
+		-shipped . -shipped sdk/go -shipped kubernetes \
+		$(foreach t,actionlint golangci-lint gosec swag,-build build/tools-src/$(t)) \
+		-npm sdk/javascript/package-lock.json
 
 # ---- release-alpha: handbook template release-alpha v2.4.0 ----
 # make release-alpha VERSION=vX.Y.Z-alpha cuts an internal alpha from main
