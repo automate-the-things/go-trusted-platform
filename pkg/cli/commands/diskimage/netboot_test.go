@@ -57,6 +57,37 @@ func TestRunNetboot_DisklessDefaultSetsLeaveOutX86(t *testing.T) {
 	}
 }
 
+// --boot-server-url reaches the build, which refuses an address the signed
+// image could not name before any container runs.
+func TestRunNetboot_DisklessTakesTheBootServerURL(t *testing.T) {
+	arm64 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(arm64, "platformd"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"missing":        {nil, "needs the boot server's address"},
+		"not an address": {[]string{"--boot-server-url", "ftp://192.0.2.10"}, `boot server address "ftp://192.0.2.10"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := newNetbootCommand(func() *cli.CommonFlags { return &cli.CommonFlags{} })
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs(append([]string{
+				"--diskless", "--source-date-epoch", "1", "--platform-version", "1.2.3",
+				"--arm64-binaries-dir", arm64, "--work-dir", t.TempDir(),
+				"--output", filepath.Join(t.TempDir(), "media"),
+			}, tc.args...))
+			err := cmd.Execute()
+			var failed ErrBuildFailed
+			if !errors.As(err, &failed) || !strings.Contains(failed.Reason, tc.want) {
+				t.Errorf("error = %v, want the build's refusal %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunNetboot_FailsBeforeBuilding(t *testing.T) {
 	var unknown ErrUnknownMediaSet
 	if err := runNetboot(&cli.CommonFlags{}, &netbootFlags{sets: []string{"nope"}}); !errors.As(err, &unknown) {

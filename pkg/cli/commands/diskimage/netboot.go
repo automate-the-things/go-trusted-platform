@@ -38,6 +38,7 @@ type netbootFlags struct {
 	model            string
 	sets             []string
 	diskless         bool
+	bootServerURL    string
 	fleetKey         string
 	fleetCert        string
 	sourceDateEpoch  int64
@@ -64,6 +65,8 @@ reaches through the platform context (--context).
 --diskless also packs the installed root of each installer set into a
 dm-verity squashfs for nodes with boot_model: diskless, and signs its
 manifest (root hash, salt, sizes) with the DB key; Secure Boot is required.
+Each such set also holds diskless.efi, the image those nodes boot: signed with
+the DB key, it names the root and its address under --boot-server-url.
 Every timestamp derives from --source-date-epoch (or SOURCE_DATE_EPOCH), so
 two builds of the same inputs carry the same root hash.
 
@@ -75,7 +78,7 @@ Burning the hash into OTP is irreversible: see docs/factory-image/user.md.
 
 Examples:
   platformctl diskimage netboot --output bin/netboot-media
-  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) platformctl diskimage netboot --diskless
+  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) platformctl diskimage netboot --diskless --boot-server-url http://192.0.2.10:8080
   platformctl diskimage netboot --sets aarch64-rpi --uboot-dir build/docker/uboot-builder/output
   platformctl diskimage netboot --sets aarch64-rpi --fleet-key kms://rpi/fleet`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -92,6 +95,7 @@ Examples:
 	f.StringVar(&flags.model, "model", rpi.DefaultModel, "Raspberry Pi board the TFTP tree's config.txt is written for: "+joinModels())
 	f.StringSliceVar(&flags.sets, "sets", nil, "Media sets to build (default all: "+strings.Join(setNames(netboot.DefaultSets), ", ")+")")
 	f.BoolVar(&flags.diskless, "diskless", false, "Also build the signed dm-verity squashfs root diskless nodes boot (needs Secure Boot)")
+	f.StringVar(&flags.bootServerURL, "boot-server-url", "", "The boot server's address as nodes reach it, http://<host>:<port>: the diskless sets' signed image names it (required with --diskless)")
 	f.StringVar(&flags.fleetKey, "fleet-key", "", "kms:// reference of the RSA-2048 fleet key that signs the Raspberry Pi's HTTP boot.sig (turns HTTP boot on)")
 	f.StringVar(&flags.fleetCert, "fleet-cert", "", "kms:// reference of the fleet key's certificate (default: the --fleet-key id); append #sha256=<fingerprint> to pin it")
 	f.Int64Var(&flags.sourceDateEpoch, "source-date-epoch", -1, "Build time, as a Unix time: every timestamp of the diskless root (default: SOURCE_DATE_EPOCH) and boot.sig's ts (default: now)")
@@ -208,16 +212,17 @@ func runNetboot(common *cli.CommonFlags, flags *netbootFlags) (err error) {
 		return err
 	}
 	cfg := &netboot.Config{
-		HTTPBoot:    httpBoot,
-		Build:       flags.imageBuild(isoBuild, platformClient, logger),
-		Model:       flags.model,
-		IPXEFile:    flags.ipxe,
-		X86IPXEFile: x86IPXEFile(flags.x86IPXE, logger),
-		CacheDir:    flags.cacheDir,
-		OutputDir:   flags.output,
-		Sets:        sets,
-		Diskless:    flags.diskless,
-		Version:     isoBuild.PlatformVersion,
+		HTTPBoot:      httpBoot,
+		Build:         flags.imageBuild(isoBuild, platformClient, logger),
+		Model:         flags.model,
+		IPXEFile:      flags.ipxe,
+		X86IPXEFile:   x86IPXEFile(flags.x86IPXE, logger),
+		CacheDir:      flags.cacheDir,
+		OutputDir:     flags.output,
+		Sets:          sets,
+		Diskless:      flags.diskless,
+		BootServerURL: flags.bootServerURL,
+		Version:       isoBuild.PlatformVersion,
 	}
 	sets = cfg.SetsToBuild()
 	cfg.Sets = sets
