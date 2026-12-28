@@ -198,6 +198,7 @@ func NewServer(config *ServerConfig, logger *slog.Logger) (*Server, error) {
 	// /boot.ipxe chains the per-device route first: a node in the
 	// manifest boots its media set, with its role and hostname.
 	ipxeServer.HTTPServer().SetDeviceLookup(server.deviceBootInfo, server.scriptGen)
+	ipxeServer.SetDHCPHostnameLookup(server.deviceHostname)
 	return server, nil
 }
 
@@ -397,6 +398,16 @@ func (s *Server) deviceBootInfo(mac string) (*ipxe.DeviceBootInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// deviceHostname is the manifest's hostname for a device, "" for a device
+// that is not in it.
+func (s *Server) deviceHostname(mac string) string {
+	entry, found := s.manifest.LookupMAC(mac)
+	if !found {
+		return ""
+	}
+	return entry.Hostname
 }
 
 // nodeBootArgs are the set's kernel arguments for one node. A diskless node
