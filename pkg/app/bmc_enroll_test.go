@@ -14,12 +14,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -771,6 +773,45 @@ func TestRunEnrollCore_CredentialsNoPasswordSkips(t *testing.T) {
 			if len(names) != 0 {
 				t.Errorf("store holds %v, want nothing stored", names)
 			}
+		})
+	}
+}
+
+// The store's own text reaches neither the step detail nor the error a client
+// reads; the operator finds it in the log and code finds it in the chain.
+func TestRunEnrollCore_CredentialsStoreErrorTextIsNotExposed(t *testing.T) {
+	const storeText = "dial secrets-backend.internal.test: refused"
+	storeErr := errors.New(storeText)
+	for name, fail := range map[string]func(*fakeCredStore){
+		"read":  func(cs *fakeCredStore) { cs.getErr = storeErr },
+		"write": func(cs *fakeCredStore) { cs.putErr = storeErr },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			core := minimalCore(t)
+			cs := newFakeCredStore()
+			fail(cs)
+			core.credStore = cs
+			core.initialCreds = profileCreds()
+
+			result, err := runDefault(context.Background(), core)
+			if !errors.Is(err, storeErr) {
+				t.Fatalf("err = %v, want it to wrap the store's error", err)
+			}
+			if strings.Contains(err.Error(), storeText) {
+				t.Errorf("error holds the store's text: %q", err.Error())
+			}
+			if st := findStep(t, result, "credentials", false, ""); strings.Contains(st.Detail, storeText) {
+				t.Errorf("step detail holds the store's text: %q", st.Detail)
+			}
+			if !strings.Contains(logged.String(), storeText) {
+				t.Errorf("log lacks the store's error: %q", logged.String())
+			}
+			assertNoPassword(t, nil, errors.New(logged.String()), enrollTestPassword)
 		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -46,6 +47,30 @@ type errStoredAccountIncomplete struct{}
 // Error returns the error message.
 func (errStoredAccountIncomplete) Error() string {
 	return "stored BMC account record is incomplete"
+}
+
+// errStoredAccountRead indicates that the credential store failed to answer.
+// Its text is fixed because it reaches the client; errors.Is and errors.As
+// find the store's error.
+type errStoredAccountRead struct {
+	cause error
+}
+
+// Error returns the error message.
+func (errStoredAccountRead) Error() string {
+	return "stored BMC account could not be read"
+}
+
+// Unwrap returns the store's error.
+func (e errStoredAccountRead) Unwrap() error { return e.cause }
+
+// storedAccountReadError logs the credential store's error and returns the
+// lookup failure for profile id, whose text does not repeat it.
+func storedAccountReadError(ctx context.Context, id uint64, err error) error {
+	slog.ErrorContext(ctx, "bmc: stored account could not be read",
+		slog.Uint64("profile_id", id),
+		slog.String("error", err.Error()))
+	return bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountRead{cause: err}}
 }
 
 // deviceProfileStore adapts a device.DeviceProfileService and an optional
@@ -107,7 +132,8 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 // (bmc.ErrCredentialsNotFound) the profile's own account stays. Any other
 // store failure, and a record without a user name or a password, is
 // bmc.ErrProfileLookup and never falls back to the profile's password, which
-// can be an old one. The error never carries a password.
+// can be an old one. The error's text holds neither a password nor the
+// store's own text.
 func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DeviceProfile, tlsProvider bmc.TLSProvider, credStore bmc.CredentialStore) (*bmc.Config, error) {
 	cfg := profileBMCToConfig(profile, tlsProvider)
 	if credStore == nil || cfg.Address == "" {
@@ -119,7 +145,7 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		if errors.As(err, &notFound) {
 			return cfg, nil
 		}
-		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+		return nil, storedAccountReadError(ctx, id, err)
 	}
 	if creds == nil || creds.Password == nil {
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
@@ -130,7 +156,7 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 		cfg.Password = string(pw)
 		return nil
 	}); err != nil {
-		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: err}
+		return nil, storedAccountReadError(ctx, id, err)
 	}
 	if cfg.Username == "" || cfg.Password == "" {
 		return nil, bmc.ErrProfileLookup{ProfileID: id, Cause: errStoredAccountIncomplete{}}
