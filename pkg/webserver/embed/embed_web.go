@@ -11,10 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build platform_web
+//go:build webui
 
-// Package embed provides optional embedding of the web frontend.
-// When built with the platform_web tag, web assets are embedded into the binary.
+// Package embed holds the web console of a platformd built with the tag webui.
 package embed
 
 import (
@@ -22,41 +21,14 @@ import (
 	"io/fs"
 )
 
-//go:embed all:dist
+// Both patterns are needed: all:dist takes the names that begin with "_" or
+// ".", and dist/index.html stops a build whose dist holds no console.
+//
+//go:embed all:dist dist/index.html
 var webDist embed.FS
 
-// WebFS provides access to the embedded web frontend filesystem.
+// WebFS is the console's bundle, rooted at its index.html.
 var WebFS fs.FS
-
-// placeholderName is the tracked file that keeps //go:embed all:dist matching
-// when no console has been built into dist.
-const placeholderName = ".gitkeep"
-
-// IsEmbedded returns true when the binary carries a web console, that is when
-// the embedded dist holds anything besides the tracked placeholder. A build
-// with the platform_web tag but an unpopulated dist reports false, so callers
-// fall back to the filesystem path instead of serving nothing.
-func IsEmbedded() bool {
-	return hasConsole(WebFS)
-}
-
-// hasConsole reports whether fsys has at least one entry other than the
-// placeholder. An unreadable or nil filesystem has no console.
-func hasConsole(fsys fs.FS) bool {
-	if fsys == nil {
-		return false
-	}
-	entries, err := fs.ReadDir(fsys, ".")
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.Name() != placeholderName {
-			return true
-		}
-	}
-	return false
-}
 
 func init() {
 	var err error

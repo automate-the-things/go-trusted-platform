@@ -11,18 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !platform_web
+//go:build !webui
 
-// Package embed provides optional embedding of the web frontend.
-// When built without the platform_web tag, no web assets are embedded.
+// Package embed holds the web console of a platformd built with the tag webui.
+// This build is headless: it holds none.
 package embed
 
 import "io/fs"
 
-// WebFS is nil when web frontend is not embedded.
+// WebFS is nil in a headless build.
 var WebFS fs.FS
-
-// IsEmbedded returns false when running without embedded web frontend.
-func IsEmbedded() bool {
-	return false
-}

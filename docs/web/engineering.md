@@ -13,15 +13,13 @@
 
 | File | Build tag | Contents |
 |---|---|---|
-| `embed.go` | `!platform_web` | `var WebFS fs.FS` = nil; `IsEmbedded() bool` = false |
-| `embed_web.go` | `platform_web` | `//go:embed all:dist`; `init()` sets `WebFS = fs.Sub(webDist, "dist")`; `IsEmbedded()` = true only when `dist` holds an entry other than `.gitkeep` |
-| `embed_test.go`, `embed_stub_test.go`, `embed_web_test.go` | —, `!platform_web`, `platform_web` | |
+| `embed.go` | `!webui` | `var WebFS fs.FS` = nil |
+| `embed_web.go` | `webui` | `//go:embed all:dist dist/index.html`; `init()` sets `WebFS = fs.Sub(webDist, "dist")` |
+| `embed_stub_test.go`, `embed_web_test.go` | `!webui`, `webui` | |
 
-`init()` **panics** if `fs.Sub` fails. That is correct: a binary built with the
-tag and a broken `dist/` must not start.
-
-The Makefile checks that `pkg/webserver/embed/dist` holds a built console before
-it builds with the tag (§8.1).
+The second embed pattern makes the compiler refuse a `dist/` that holds no
+`index.html`, so `WebFS != nil` is the whole test for a console. The Makefile
+makes the same check before it builds with the tag (§8.1).
 
 ### 1.2 `pkg/webservice/` — the server
 
@@ -47,8 +45,7 @@ it builds with the tag (§8.1).
 
 ```go
 // pkg/webserver/embed
-var  WebFS fs.FS
-func IsEmbedded() bool
+var WebFS fs.FS
 
 // pkg/webservice
 func NewWebServerV1(
@@ -127,12 +124,8 @@ than the default 30s needs a larger `write-timeout` on that entry.
    the pattern is matched against `"/"+requestPath`; on the filesystem path
    against the cleaned path.
 9. **Embedded serving wins whenever it is available.** `serveStaticFiles`
-   checks `embed.IsEmbedded() && embed.WebFS != nil` first, so in a
-   `platform_web` binary the configured `home` directory is **never read**.
-   `IsEmbedded()` is false for a `platform_web` build whose `dist` holds only the
-   tracked `.gitkeep` (a `go build -tags platform_web` that skipped
-   `_web-embed-prepare`), so such a binary serves from `home` like a
-   `!platform_web` one.
+   checks `embed.WebFS != nil` first, so in a `webui` binary the configured
+   `home` directory is **never read**.
 10. **The plaintext port carries a redirect, or nothing.** With
     `tls-port > 0` the listener on `port` answers every request with a
     permanent redirect to the same path and query on the TLS port
@@ -179,7 +172,7 @@ presentation**:
 | `certificate.acme.cross-sign.directory` is not a parseable FQDN | `logger.FatalError` |
 | HTTP or HTTPS listener cannot bind | `logger.Fatalf` |
 | HTTP/3 UDP listener cannot bind | `logger.Fatalf` |
-| Embedded `dist/` unusable | `panic` in `init()` |
+| No console in `dist/` in a `webui` build | the build fails |
 | A service dependency is nil | 503 stub + registry entry, server starts |
 | Virtual-host directory cannot be created | logged, that host skipped, server starts |
 | Virtual host with no `hosts` | logged, that host skipped, server starts |
@@ -304,15 +297,16 @@ copy has no `index.html`, and skips the step when the media holds no console.
 ### 8.1 Embedded (single artifact)
 
 ```bash
-make build WITH_WEB=1
+make build WITH_WEBUI=1
 ```
 
-`WITH_WEB=1` adds the `platform_web` build tag and runs `_web-embed-prepare`,
-which checks that `pkg/webserver/embed/dist` (`WEB_EMBED_DIR`) holds something
-besides `.gitkeep`. Build the console in the trusted-platform-console repository
-and copy its output there first; otherwise the target stops with
-`ERROR: web console assets not present in pkg/webserver/embed/dist`.
-**`WITH_WEB` defaults to `0`.**
+`WITH_WEBUI=1` builds `platformd`, and no other program, with the tag `webui`
+(`PLATFORMD_TAGS`), and runs `_web-embed-prepare`, which checks that
+`pkg/webserver/embed/dist` (`WEB_EMBED_DIR`) holds an `index.html`. Build the
+console in the trusted-platform-console repository and copy its output there
+first; otherwise the target stops with
+`ERROR: no web console in pkg/webserver/embed/dist`.
+**`WITH_WEBUI` defaults to `0`.**
 
 ### 8.2 On disk
 
@@ -335,8 +329,9 @@ fails and stops the ISO build. Supply one of the first three.
 
 | Target | Does |
 |---|---|
-| `make build WITH_WEB=1` | Builds with the console embedded |
+| `make build WITH_WEBUI=1` | Builds with the console embedded in `platformd` |
 | `make build-no-web` | Builds without the console |
+| `make test-webui` | Tests the `webui` build in a copy of the tree with a stub console (`scripts/build-webui_test.sh`) |
 | `make swagger` | Generates the OpenAPI document into `public_html/swagger` |
 | `make swagger-ui` | Adds the Swagger UI files |
 | `make webservice` | Builds `platformd` with debug symbols and runs `platformd --init serve --enable-mtls` |
@@ -349,7 +344,7 @@ fails and stops the ISO build. Supply one of the first three.
 
 | Layer | Location | Covers |
 |---|---|---|
-| Go unit | `pkg/webserver/embed/*_test.go` | The build-tag switch |
+| Go unit | `pkg/webserver/embed/*_test.go`, `pkg/arch/webui_tag_test.go` | The build-tag switch: what each build holds, and that the tag reaches `platformd` only |
 | Go unit | `pkg/webservice/*_test.go` | The bind address, the plaintext redirect, canonical hosts, the three surfaces, the provisioning refusals, client certificates and caller anchors, load balancing, the mTLS helpers, and the `__placeholder__` walk (`placeholder_fallback_test.go`) |
 | Go unit | `pkg/webservice/v1/*_test.go` | Route existence against `testdata/*.golden`, route authorization (`router_authz_test.go`), the handler and service registries, capabilities, the key cache |
 | Go unit | `pkg/webservice/v1/middleware/**` | CORS, mTLS, IAM auth/authz/session/JWT/platform-token, tenant context |

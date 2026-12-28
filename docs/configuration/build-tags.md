@@ -192,7 +192,7 @@ Platform-specific build tags used by the Makefile.
 
 | Build Tag | Usage | Effect |
 |-----------|-------|--------|
-| `platform_web` | `WITH_WEB=1` | Embed web frontend into binary |
+| `webui` | `WITH_WEBUI=1` | Embed the web console in `platformd`. Only that program is built with the tag, and it does not compile without a console in `pkg/webserver/embed/dist` |
 | `desktop` | `make build-desktop` | Build the desktop GUI into `platformctl` (requires Wails v2, CGO and the front end's build output in `cmd/platformctl/frontend/dist`); only `cmd/platformctl` reads it. `WITH_DESKTOP=1` adds the tag to `BUILD_TAGS` |
 | `tpm_simulator` | `WITH_TPM_SIMULATOR=1` | Compile go-xkms's in-process TPM simulator in. Development only; it requires CGO, so use `make build-no-web` |
 | `kubernetes` | `WITH_KUBERNETES=1` (default; a device or appliance build passes `WITH_KUBERNETES=0` to make, as no make target sets it for them; `make build-gatewayd` drops the tag) | The shared Kubernetes tag ([architecture §10](../kubernetes/architecture.md#10-the-kubernetes-build-tag)): builds the `platformctl kube` group (assess, import, cluster) and `pkg/kubecluster`, the tenant cluster's spec and its three-control-node rule. Without it `platformctl kube` is a stub that fails with a descriptive error and `pkg/kubecluster` is empty. Neither state links a `k8s.io` module into `platformctl` or `platformd`: manifests are read as plain documents, and a live cluster is read by the separate `platformctl-kube-reader` plugin. `kube assess` works; `kube import` and `kube cluster` stop with an error because they are not implemented |
@@ -200,7 +200,7 @@ Platform-specific build tags used by the Makefile.
 
 Some files are selected by the **absence** of a tag (`!iam`, `!cluster`,
 `!fips`, `!awscompute`, `!azurecompute`, `!gcpcompute`, `!key_safety`,
-`!platform_web`, `!desktop`, `!kubernetes`, `!opa`, `!nbd`, `!vector`,
+`!webui`, `!desktop`, `!kubernetes`, `!opa`, `!nbd`, `!vector`,
 `!tpm_simulator`, `!e2e_seed`). A build with the tag never sees them;
 `make build-check` compiles every package with the tag set and again with no
 tags, so they are still compiled.
@@ -213,6 +213,10 @@ Three targets run the unit tests of a build without one default tag.
 | `make test-noopa` | `opa` | The OPA engine packages and their consumers |
 | `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
 | `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
+
+`make test-webui` does the reverse for `webui`: it tests every package that has
+a file under the tag, in a copy of the tree with a stub console, and checks that
+the build is refused without one. `make test` runs it once too.
 
 ## Build Examples
 
@@ -259,14 +263,14 @@ make build WITH_AWS=1 WITH_GCP=1 WITH_AZURE=1 WITH_VAULT=1 WITH_PKCS11=1 WITH_QU
 
 The Makefile cannot drop MCP: `mcp` is an always-on tag (see Always-On Tags).
 
-### With Embedded Web Frontend
+### With the Web Console
 
 The console is built in the trusted-platform-console repository. Copy its build
-output into `pkg/webserver/embed/dist` first; an empty directory stops the build
-with an error.
+output into `pkg/webserver/embed/dist` first; without an `index.html` there the
+build stops with an error.
 
 ```bash
-WITH_WEB=1 make build
+WITH_WEBUI=1 make build
 ```
 
 ## Related Documentation

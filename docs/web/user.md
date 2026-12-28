@@ -22,7 +22,7 @@ You get it one of two ways:
 
 | | **Embedded** | **On disk** |
 |---|---|---|
-| Built with | `make build WITH_WEB=1` | `make web-build` or `make build-public-html` |
+| Built with | `make build WITH_WEBUI=1` | `make web-build` or `make build-public-html` |
 | Lives in | the platform binary | `<install-dir>/public_html` |
 | Updating the UI | rebuild and redeploy the binary | copy files; no restart |
 | Best for | air-gapped, immutable, single-artifact installs | development, and fixing a UI bug without a platform release |
@@ -233,7 +233,7 @@ rsync -a public_html/ <user>@console.example.com:<install-dir>/public_html/
 **Embedded**, a full redeploy:
 
 ```bash
-make build WITH_WEB=1
+make build WITH_WEBUI=1
 # ship and restart the binary
 ```
 

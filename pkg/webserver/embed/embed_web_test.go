@@ -11,62 +11,37 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build platform_web
+//go:build webui
 
 package embed
 
 import (
 	"io/fs"
+	"os"
 	"testing"
-	"testing/fstest"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestHasConsole(t *testing.T) {
-	t.Run("console present", func(t *testing.T) {
-		fsys := fstest.MapFS{
-			".gitkeep":   {},
-			"index.html": {Data: []byte("<html></html>")},
+// bundleFiles is every file of fsys with its content.
+func bundleFiles(t *testing.T, fsys fs.FS) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	require.NoError(t, fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
-		assert.True(t, hasConsole(fsys))
-	})
-
-	t.Run("placeholder only", func(t *testing.T) {
-		fsys := fstest.MapFS{".gitkeep": {}}
-		assert.False(t, hasConsole(fsys))
-	})
-
-	t.Run("empty", func(t *testing.T) {
-		assert.False(t, hasConsole(fstest.MapFS{}))
-	})
-
-	t.Run("nil filesystem", func(t *testing.T) {
-		assert.False(t, hasConsole(nil))
-	})
-
-	t.Run("unreadable root", func(t *testing.T) {
-		assert.False(t, hasConsole(failingFS{}))
-	})
+		data, err := fs.ReadFile(fsys, path)
+		files[path] = string(data)
+		return err
+	}))
+	return files
 }
 
-// A placeholder-only dist, as produced by `go build -tags platform_web`
-// without _web-embed-prepare, must not report a console (#323).
-func TestIsEmbedded_PlaceholderOnlyDist(t *testing.T) {
-	entries, err := fs.ReadDir(WebFS, ".")
-	assert.NoError(t, err)
-	onlyPlaceholder := true
-	for _, e := range entries {
-		if e.Name() != placeholderName {
-			onlyPlaceholder = false
-		}
-	}
-	// A developer who ran WITH_WEB=1 has a populated dist; the invariant
-	// holds either way: IsEmbedded is false exactly when only the placeholder exists.
-	assert.Equal(t, !onlyPlaceholder, IsEmbedded())
+// The binary holds the staged bundle whole, the names that begin with "_" or
+// "." included, which go:embed leaves out of a directory without "all:".
+func TestWebUI_HoldsTheWholeBundle(t *testing.T) {
+	staged := bundleFiles(t, os.DirFS("dist"))
+	require.Contains(t, staged, "index.html")
+	require.Equal(t, staged, bundleFiles(t, WebFS))
 }
-
-// failingFS fails every open, standing in for an unreadable embedded root.
-type failingFS struct{}
-
-func (failingFS) Open(string) (fs.File, error) { return nil, fs.ErrPermission }

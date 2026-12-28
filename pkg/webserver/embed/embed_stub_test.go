@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !platform_web
+//go:build !webui
 
 package embed
 
@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestStub_NoConsole(t *testing.T) {
-	assert.Nil(t, WebFS, "WebFS must be nil without the platform_web tag")
-	assert.False(t, IsEmbedded(), "IsEmbedded must be false without the platform_web tag")
+func TestHeadless_HoldsNoConsole(t *testing.T) {
+	assert.Nil(t, WebFS, "a build without the tag webui holds no console")
 }

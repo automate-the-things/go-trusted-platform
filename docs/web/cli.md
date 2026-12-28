@@ -75,7 +75,7 @@ are all configuration
 Consequences worth stating:
 
 - **To change a port, edit the config and restart.** There is no override.
-- **A binary built with `WITH_WEB=1` ignores the top-level `home`** and serves the
+- **A binary built with `WITH_WEBUI=1` ignores the top-level `home`** and serves the
   embedded bundle. There is no runtime flag to prefer the disk copy; that is a
   build-time decision.
 
@@ -86,8 +86,9 @@ Consequences worth stating:
 Not CLI verbs. Full detail in [engineering.md](engineering.md) §8 and §9.
 
 ```bash
-make build WITH_WEB=1             # embed the console copied into pkg/webserver/embed/dist
+make build WITH_WEBUI=1           # embed the console copied into pkg/webserver/embed/dist
 make build-no-web                 # build without the console
+make test-webui                   # tests of the console build, with a stub console
 make swagger                      # write the OpenAPI document to public_html/swagger
 make swagger-ui                   # add the Swagger UI files
 make webservice                   # build platformd and run it with mTLS enabled
@@ -97,7 +98,7 @@ make integration-test-webservice  # pkg/webservice/v1/test in a privileged conta
 make coverage-webservice          # tests and coverage report of pkg/webservice
 ```
 
-`WITH_WEB` defaults to `0`. The targets that build and test the console are in
+`WITH_WEBUI` defaults to `0`. The targets that build and test the console are in
 the trusted-platform-console repository.
 
 ---
