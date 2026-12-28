@@ -1037,7 +1037,7 @@ under that serial and Common Name, and registration refuses either unless it is
 the identity of the enrollment's proven EK certificate. The delivery route takes the identity from the
 verified client certificate, like the heartbeat, and its body is
 `{"evidence":"<base64 vm.QuoteEvidence JSON>"}` — the evidence shape
-`POST /api/v1/devices/{id}/attest` takes (§4.4). The control plane serves it
+`POST /api/v1/platform/devices/{id}/attest` takes (§4.4). The control plane serves it
 only when all of these hold:
 
 1. the presented leaf is byte-for-byte the recorded IDevID, and it chains to
