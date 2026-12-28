@@ -1639,6 +1639,7 @@ func toDiscoveredNodeInfos(nodes []DiscoveredNode) []container.DiscoveredNodeInf
 			Architecture: nodes[i].IPXEArchitecture(),
 			MediaSet:     nodes[i].MediaSet(),
 			BootModel:    nodes[i].EffectiveBootModel(),
+			StateVolume:  nodes[i].manifestStateVolume(),
 		}
 	}
 	return infos
