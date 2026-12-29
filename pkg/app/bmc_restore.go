@@ -136,7 +136,8 @@ func restoreDeviceForHost(
 //
 //  1. Instructs the BMC to regenerate its default self-signed certificate.
 //  2. Deletes the stored SPKI pin from the platform credential/trust store.
-//  3. Unpublishes DANE TLSA records (if previously published).
+//  3. Unpublishes DANE TLSA records (if previously published), also the ones
+//     an earlier release published for the controller under port 443.
 //  4. Updates Device.BMCEnrollment to reflect the unenrolled/restored state.
 //
 // Each step is recorded independently so partial progress is visible to the
@@ -182,7 +183,7 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		}
 	}
 
-	// Wire DANE unpublish when DANE is configured.
+	// Wire the removal of TLSA records when DANE is configured.
 	var daneUnpublish func(ctx context.Context, hostname string, port uint16, zoneName string) error
 	var legacyTLSARemove func(context.Context, string, string, func(*dnsentities.TLSARecord) bool) ([]*dnsentities.TLSARecord, error)
 	if app.DNSConfig != nil &&

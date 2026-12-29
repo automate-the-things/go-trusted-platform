@@ -317,9 +317,11 @@ func accountFingerprint(creds *bmc.Credentials) ([sha256.Size]byte, bool) {
 		return sum, false
 	}
 	mac := hmac.New(sha256.New, accountFingerprintKey())
-	// The length keeps the user name and the password apart.
-	fmt.Fprintf(mac, "%d:%s", len(creds.Username), creds.Username)
 	err := creds.Password.Open(func(password []byte) error {
+		// The length keeps the user name and the password apart.
+		if _, err := fmt.Fprintf(mac, "%d:%s", len(creds.Username), creds.Username); err != nil {
+			return err
+		}
 		_, err := mac.Write(password)
 		return err
 	})

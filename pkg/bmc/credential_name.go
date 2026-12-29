@@ -23,10 +23,11 @@ import (
 // at address and port. Every reader and writer of a stored account uses it,
 // so two controllers behind one host on different ports never share an
 // account. A caller with a Config uses ConfigCredentialName, which also tells
-// Redfish on port 623 apart. Port 0 (not set), 443 (Redfish) and 623 (IPMI) are the standard
-// ports of one controller, whose protocols share its accounts: the name is
-// the address alone. Any other port is part of the name, as net.JoinHostPort
-// writes it, so an IPv6 address keeps its own colons apart from the port's.
+// Redfish on port 623 and IPMI on a port of its own apart. Port 0 (not set),
+// 443 (Redfish) and 623 (IPMI) are the standard ports of one controller, whose
+// protocols share its accounts: the name is the address alone. Any other port
+// is part of the name, as net.JoinHostPort writes it, so an IPv6 address keeps
+// its own colons apart from the port's.
 func CredentialName(address string, port int) string {
 	if standardPort(port) {
 		return address

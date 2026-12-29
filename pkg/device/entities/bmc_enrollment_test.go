@@ -75,7 +75,7 @@ func TestBMCEnrollment_LegacyTLSARoundTrip(t *testing.T) {
 		unmarshal func([]byte, any) error
 	}{
 		"JSON": {json.Marshal, json.Unmarshal},
-		"YAML": {yaml.Marshal, func(data []byte, v any) error { return yaml.Unmarshal(data, v) }},
+		"YAML": {yaml.Marshal, yaml.Unmarshal},
 	} {
 		data, err := codec.marshal(orig)
 		if err != nil {
