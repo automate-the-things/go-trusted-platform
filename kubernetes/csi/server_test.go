@@ -130,6 +130,20 @@ func TestServer_ServesIdentityOverUnixSocket(t *testing.T) {
 	}
 }
 
+// A driver told to stop while it starts ends without an error and leaves no
+// socket.
+func TestServer_StopBeforeServe(t *testing.T) {
+	socket := testSocket(t)
+	server := newServer(t, socket)
+	server.Stop(testContext(t))
+	if err := server.Serve(); err != nil {
+		t.Errorf("Serve after Stop = %v, want nil", err)
+	}
+	if _, err := os.Lstat(socket); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the socket after Serve: %v, want it removed", err)
+	}
+}
+
 // A socket left by a driver that was killed does not keep the next one from
 // starting.
 func TestServer_ReplacesStaleSocket(t *testing.T) {

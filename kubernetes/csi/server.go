@@ -101,7 +101,8 @@ func (s *Server) Serve() error {
 	if err != nil {
 		return fmt.Errorf("csi: listen on %s: %w", s.socket, err)
 	}
-	if err := s.grpc.Serve(listener); err != nil {
+	// ErrServerStopped is a Stop that came before the server listened.
+	if err := s.grpc.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return fmt.Errorf("csi: serve on %s: %w", s.socket, err)
 	}
 	return nil
