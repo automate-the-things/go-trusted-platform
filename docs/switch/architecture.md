@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/switch/`, `pkg/webservice/v1/rest/switch/`, `pkg/api/daemon/switch_grpc_service.go`, `pkg/api/daemon/quic_switch.go`, `sdk/go/services/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -127,8 +127,9 @@ Orchestrator.Run
        │    │     configure terminal / vlan N / name … / description … /
        │    │     exit / copy running-config startup-config
        │    └─ ConfigurePorts  →  GeneratePortCommands
-       │          configure terminal / interface … (ranges expanded) /
+       │          configure terminal / interface … (ranges expanded) / description … /
        │          switchport mode … / switchport {access vlan|trunk allowed vlan} … /
+       │          [no] switchport trunk native vlan … (trunk only) / mtu … /
        │          no shutdown / exit / copy running-config startup-config
        └─ defer Configurator.Close()
 ```

@@ -328,6 +328,9 @@ func TestGatewayMCP_AllocationVerbs(t *testing.T) {
 	if got.GetAllocatedAt() == nil || got.GetExpiresAt() != nil {
 		t.Errorf("allocated_at = %v, expires_at = %v (absent is unset)", got.GetAllocatedAt(), got.GetExpiresAt())
 	}
+	if got.GetStatus() != "active" {
+		t.Errorf("allocation status = %q, want active", got.GetStatus())
+	}
 
 	release := &platformv1.ReleaseIPResponse{}
 	if err := conn.Invoke(ctx, platformv1.GatewayService_ReleaseIP_FullMethodName,
@@ -345,6 +348,11 @@ func TestGatewayMCP_AllocationVerbs(t *testing.T) {
 	}
 	if len(list.GetAllocations()) != 1 || list.GetAllocations()[0].GetIp() != "192.0.2.100" {
 		t.Errorf("allocations = %+v", list.GetAllocations())
+	}
+	for _, allocation := range list.GetAllocations() {
+		if allocation.GetStatus() != "active" {
+			t.Errorf("listed allocation status = %q, want active", allocation.GetStatus())
+		}
 	}
 
 	if len(calls) != 3 {

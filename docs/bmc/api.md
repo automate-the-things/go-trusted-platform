@@ -1,6 +1,6 @@
 # BMC — API
 
-> **Status: NORMATIVE** · Scope: BMC routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: BMC routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -215,7 +215,8 @@ REST request/response detail:
   `replace_certificate`, `rotate_password`, `dns_register`, `dane_publish`, and
   an optional `device_id` (a decimal string). An absent boolean keeps the
   profile's stored default. An absent `device_id` means the device already
-  enrolled at the profile's BMC host; with none enrolled the call is `409`.
+  enrolled at the profile's BMC host and port; with none enrolled, or one that
+  cannot be told apart from another controller's, the call is `409`.
   `{}` is a valid body, an empty body is `400`. The
   response is `EnrollResponse`, whose `steps[]` is `{name, ok, detail}` per
   step. `503` `ErrBMCEnrollerNotAvailable` when the enroller is not wired;
@@ -238,9 +239,8 @@ A servicer refusal comes back as the QUIC status its gRPC code maps to
 `StatusUnauthorized`, `AlreadyExists` is `StatusAlreadyExists`,
 `DeadlineExceeded` is `StatusTimeout`, `Unimplemented` is
 `StatusNotImplemented`, `Unavailable` is `StatusUnavailable` and `Internal` is
-`StatusInternalError`. `FailedPrecondition` is `StatusInvalidRequest`, except
-for `EnableUser` and `DisableUser`, which answer `StatusFailedPrecondition`
-(`bmcQUICPreconditionCall`). The handler
+`StatusInternalError`. `FailedPrecondition` is `StatusFailedPrecondition` and
+`ResourceExhausted` is `StatusResourceExhausted`. The handler
 refuses three cases itself: a daemon with no BMC service is
 `StatusUnavailable` (`ErrQUICServiceUnavailable{Service: "bmc"}`), an empty
 payload (no sub-opcode) is `StatusInvalidRequest`, and an unknown sub-opcode
@@ -275,11 +275,16 @@ Status bytes and their REST equivalents are the platform-wide table in
 status its gRPC code maps to (§6), and `StatusNotImplemented` for an unknown
 sub-opcode under `0x9F`.
 
-REST bodies are the platform envelope:
+The BMC handler answers in the platform envelope:
 
 ```json
 {"code": 400, "success": false, "error": "bmc: invalid action: destroy", "payload": null}
 ```
+
+Two refusals come before the handler and have another body. On the daemon's REST
+listener a `403` is JSON with `error`, `code` and `timestamp`. A power body that
+is too large (`413`) or is not one JSON value (`400`) gets the plain-text status
+name.
 
 **A BMC that is powered off, unreachable, or refusing the credential is a REST
 `500`** with the cause in the message string. REST clients cannot tell "the
@@ -368,7 +373,8 @@ other daemon-mode verbs send plain HTTP requests.
 `RegisterRoutes` in `pkg/webservice/v1/bmc/routes.go` is the only place BMC
 routes are declared: 22 routes on 15 paths. The daemon's REST listener
 (`RESTServer.SetBMCHandler`) and the web console's router
-(`pkg/webservice/v1/router.go`) both mount it. The bootstrap orchestrator
+(`pkg/webservice/v1/router.go`) both mount it. The web console also requires
+its administrator role on every BMC route. The bootstrap orchestrator
 builds the enroll path itself (`bmcEnrollPath` in
 `pkg/bootstrap/orchestrator.go`), so a change to that route must change both.
 

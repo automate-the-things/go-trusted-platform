@@ -1,6 +1,6 @@
 # iPXE Network Boot — API
 
-> **Status: NORMATIVE** · Scope: `pkg/ipxe/` capabilities on every transport, plus the boot-time wire surface · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ipxe/` capabilities on every transport, plus the boot-time wire surface · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -48,7 +48,7 @@ repeat any of it.
 | Start / stop all services | `(*Server).Start(ctx)`, `.Stop()`, `.RunWithSignals(ctx)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Wait for readiness | `(*Server).Ready()`, `.WaitForReady(timeout)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Query server state | `(*Server).IsRunning()`, `.ServerIP()`, `.HTTPServer()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Default and validate configuration | `ipxe.DefaultServerConfig()`, `ipxe.DefaultConfig()`, `(*ServerConfig).Validate()`, `(*BootEntry).Validate()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Default and validate configuration | `ipxe.DefaultServerConfig()`, `ipxe.DefaultConfig()`, `(*ServerConfig).Validate()`, `(*BootEntry).Validate()`, `ipxe.ParseDHCPv4(option, value)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Resolve the server IP | `(*ServerConfig).GetServerIP()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Run DHCP standalone | `ipxe.NewDHCPServer(*DHCPConfig, logger, opts...)` → `Start(ctx, bound)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Choose a boot file by client architecture | `ipxe.DefaultBootFilenameByArch()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
@@ -63,8 +63,9 @@ repeat any of it.
 | Resolve a MAC to boot info | `(*HTTPServer).SetDeviceLookup(DeviceLookup, *ScriptGenerator)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Generate a per-device iPXE script | `ipxe.NewScriptGenerator(addr, logger)` → `GenerateScript(*DeviceBootInfo)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Generate the fallback menu | `(*ScriptGenerator).GenerateDefaultMenu([]BootEntry)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Choose boot entries by architecture | `ipxe.EntriesForArchitecture(entries, arch)`, `ipxe.ClientArchitectures(architecture)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 | Extract boot files from an ISO | `ipxe.ExtractBootFiles(isoPath)` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
-| Build an isolated test network | `ipxe.NewTestEnv(*TestEnvConfig, logger)`; `Setup`, `Start`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network`; `ipxe.DefaultTestEnvConfig()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
+| Build an isolated test network | `ipxe.NewTestEnv(*TestEnvConfig, logger)`; `Setup`, `Start`, `Ready`, `Stop`, `Cleanup`, `TapName`, `ServerIP`, `ServerConfig`, `Network`; `ipxe.DefaultTestEnvConfig()` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` | `MISSING — docs/13 G7` |
 
 `IPAllocator.GetLease` returns the exported `*Lease` (`IP`, `MAC`,
 `ExpiresAt`), so a type outside the package can implement `IPAllocator` and be
@@ -83,7 +84,7 @@ firmware. They take no platform token; see
 
 | Direction | Content |
 |---|---|
-| In | `DISCOVER` / `REQUEST`. Client type is read from option 60 (`PXEClient` or `U-Boot` prefix) or the presence of option 93; iPXE is read from option 77 user class or option 60, either equal to `iPXE` |
+| In | `DISCOVER`, `REQUEST`, and `RELEASE`, which frees the client's lease; other message types are ignored. Client type is read from option 60 (`PXEClient` or `U-Boot` prefix) or the presence of option 93; iPXE is read from option 77 user class or option 60, either equal to `iPXE` |
 | Out | `yiaddr` from the `IPAllocator`; `siaddr` = server IP; `file` = the arch-selected boot filename, or the iPXE script URL for an iPXE client; option 1 subnet mask; option 3 router when `DHCPGateway` set; option 6 with every `DHCPDNS` server, in order, when the list is non-empty; option 51 lease time |
 | Out, PXE client that is not iPXE | Also option 60 `PXEClient`, option 43 = `{0x06, 0x01, 0x08, 0xFF}`, and the client's option 97 echoed when it sent one |
 | Out, Raspberry Pi bootloader | No boot filename; option 60 `PXEClient`, option 43 with the bootloader's match string (`RaspberryPiOption43` overrides it), option 97 echoed, option 66 when `TFTPServerName` is set |
@@ -144,9 +145,9 @@ this server has no such route.
 | GET | `/boot.ipxe` | Stage-two entry script | always |
 | GET | `/menu.ipxe` | Boot menu built from `BootEntries` | always |
 | GET | `/boot/device/{mac}.ipxe` | Per-device script from `DeviceLookup` + `ScriptGenerator` | only when **both** are set before `Start` |
-| GET | `/boot/{name}.ipxe` | Per-boot-entry script | always — registered **after** `/boot/device/` so it does not shadow it |
+| GET | `/boot/{name}.ipxe` | Per-boot-entry script | always; the longer `/boot/device/` prefix takes the per-device scripts |
 | GET | `/health` | Liveness | always |
-| GET | `/static/*` | Static files | always |
+| GET | `/static/*` | Files under `static/` in the server's working directory | always |
 | GET | `/files/*` | Files under `LocalFilesDir` | `LocalFilesDir != ""` |
 | GET | `/data/*` | Files under `DataDir` — kernel, initramfs, ISOs, and the Raspberry Pi's signed HTTP boot files (`/data/http-boot/{boot.img,boot.sig}`, the EEPROM's `HTTP_PATH=data/http-boot`) | `DataDir != ""` |
 | GET | `/media/status` | Open files under `DataDir` with read offsets and opener process names — the orchestrator's evidence that a virtual-media host is reading the ISO | always (503 if `DataDir == ""`, 405 on any other method) |
@@ -213,6 +214,9 @@ latest successful scan is older than four intervals.
 
 - `{mac}` on `/config/mac/…` matches `[0-9a-f\-]{12,17}`.
 - `{key}` matches `[a-z0-9][a-z0-9._\-]{0,64}`.
+- An install-log upload takes a lowercase `{hostname}` (`[a-z0-9.\-]{1,254}`)
+  or a `{mac}` as above, and a lowercase `{filename}`
+  (`[a-z0-9][a-z0-9._\-]{0,254}`); any other path is a 400.
 - `..` anywhere in a `/config/` or `/installs/` path is a 400.
 - Config values are capped at 256 KiB (`maxConfigValueBytes`); install-log
   uploads at 16 MiB (`maxInstallLogUploadBytes`). A larger body is a 413.
@@ -220,8 +224,9 @@ latest successful scan is older than four intervals.
   log never appears in the index.
 - `/proxy/` accepts `https` only; anything else is a 400. TLS verification is
   mandatory, TLS 1.3 is the floor, and the root pool is `ProxyCACertPool` or the
-  system pool. Loopback, private, link-local and shared-address destinations
-  are refused on every listener. A `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
+  system pool. Loopback, private, link-local, multicast and shared-address
+  destinations are refused with a 502 on every listener, unless the URL is
+  exactly a configured boot entry's asset. A `DeviceFacing` listener (platformd) fetches only the boot-entry asset URLs
   and `ProxyAllowedHosts` (pxe `proxy-allowed-hosts`), on every redirect hop,
   and answers 403 otherwise. The proxy follows at most 5 redirects, each to an
   `https` URL and dialled through the destination guard; a sixth, or one to
@@ -238,12 +243,12 @@ bytes and interprets nothing — the consumer decides the format.
 | 200 | Success |
 | 201 | Install log or config value stored |
 | 400 | Malformed `/config` or `/installs` path, bad MAC or key shape, `..`, non-HTTPS proxy scheme, missing MAC on `/boot/device/` |
-| 403 | A route the listener does not serve (`/config`, `/installs`), a proxy destination that is not allowed, a directory under `/files` or `/data` |
+| 403 | A route the listener does not serve (`/config`, `/installs`), a proxy URL that a `DeviceFacing` listener does not allow, a directory under `/files` or `/data` |
 | 404 | Unknown boot entry, unknown device, unknown file, unknown stored value |
 | 405 | Method not allowed on `/config`, `/installs` or `/media/status` |
 | 413 | Config value over 256 KiB or install log over 16 MiB |
-| 500 | Device lookup error, or a directory, read or write failure |
-| 502 | Proxy fetch failed |
+| 500 | Device lookup error, a boot entry with an initrd only, or a directory, read or write failure |
+| 502 | Proxy fetch failed, a refused destination address or redirect included. Any answer of the upstream itself is passed on with its own status |
 | 503 | `/config/*` or `/installs/*` with no `InstallsDir` configured; `/media/status` with no `DataDir`, before its first successful scan, or with a record older than four sampling intervals |
 
 The QUIC status vocabulary in [`docs/daemon/api.md`](../daemon/api.md) §4 does
@@ -385,7 +390,8 @@ Nothing here is versioned by the platform. The compatibility contracts are:
   offers clients a file the server does not have.
 - **The HTTP path shapes** in §3.3 — `autoinstall.sh` and the bootstrap
   orchestrator both hard-code them.
-- **The kernel-argument names** `platform_config=`, `platform_role=`,
-  `platform_hostname=`, `bootstrap_strategy=`, `platform_apk_mirror=`,
-  `platform_debug=`, `platform_debug_sink=` — emitted by `GenerateScript` or
-  by `pkg/iso`.
+- **The kernel-argument names.** `GenerateScript` emits `platform_config=`,
+  `platform_role=`, `platform_hostname=` and `bootstrap_strategy=`. The bootstrap
+  container's media sets (`pkg/bootstrap/container`) add `alpine_repo=`,
+  `platform_apk_mirror=`, `platform_bin_url=`, `platform_debug=` and
+  `platform_debug_sink=`, and give `platform_config=` themselves.

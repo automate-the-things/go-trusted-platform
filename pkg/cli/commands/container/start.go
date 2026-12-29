@@ -87,7 +87,7 @@ func runStart(flags *cli.CommonFlags, containerID string) error {
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Container started successfully: %s", containerID))
 		} else if status != nil {
-			printer.PrintError(fmt.Sprintf("Failed to start container: %s", status.Message))
+			printer.PrintError(fmt.Sprintf("Failed to start container: %s", cli.RefusalReason(status.Message)))
 		}
 
 	default:

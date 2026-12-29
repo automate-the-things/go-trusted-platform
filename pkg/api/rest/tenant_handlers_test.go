@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +66,8 @@ type mockTenantManager struct {
 	barrierStatusErr  error
 	barrierStates     map[string]*tenant.TenantBarrierState
 	lastUnsealKey     []byte
+	// lastInitPassphrase is a copy: the handler wipes the slice it passes.
+	lastInitPassphrase []byte
 }
 
 func newMockTenantManager() *mockTenantManager {
@@ -317,7 +320,8 @@ func (m *mockTenantManager) GetTenantDEKStatus(ctx context.Context, tenantID str
 }
 
 // Per-tenant barrier mock methods
-func (m *mockTenantManager) InitTenantBarrier(ctx context.Context, tenantID string) error {
+func (m *mockTenantManager) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte) error {
+	m.lastInitPassphrase = bytes.Clone(passphrase)
 	if m.initBarrierErr != nil {
 		return m.initBarrierErr
 	}
@@ -675,6 +679,30 @@ func TestHandleListTenants_WithPagination(t *testing.T) {
 	}
 }
 
+func TestHandleListTenants_NegativePagination(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-a", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants?limit=-5&offset=-1", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rr.Code, http.StatusOK)
+	}
+	var resp TenantListResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("Failed to decode response: %v", err)
+	}
+	if resp.Limit != 100 || resp.Offset != 0 {
+		t.Errorf("limit, offset = %d, %d, want 100, 0", resp.Limit, resp.Offset)
+	}
+	if len(resp.Tenants) != 1 {
+		t.Errorf("got %d tenants, want 1", len(resp.Tenants))
+	}
+}
+
 func TestHandleListTenants_Error(t *testing.T) {
 	mgr := newMockTenantManager()
 	mgr.listErr = errors.New("database error")
@@ -779,6 +807,128 @@ func TestHandleCreateTenant_ManagerError(t *testing.T) {
 	}
 }
 
+// classRecordingTenantManager records the class of each creation it is asked
+// for, and answers as the mock does.
+type classRecordingTenantManager struct {
+	*mockTenantManager
+	classes []tenant.IsolationClass
+}
+
+func (m *classRecordingTenantManager) CreateTenant(ctx context.Context, req *tenant.CreateTenantRequest) (*tenant.TenantEntity, error) {
+	m.classes = append(m.classes, req.IsolationClass)
+	return m.mockTenantManager.CreateTenant(ctx, req)
+}
+
+// TestHandleCreateTenant_PassesIsolationClass checks that the class of the body
+// reaches the manager, as its word or as its enum name, and that a word that
+// names no class reaches it too, to be refused there.
+func TestHandleCreateTenant_PassesIsolationClass(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want tenant.IsolationClass
+	}{
+		{"no class", `{"name":"classed"}`, ""},
+		{"shared-network", `{"name":"classed","isolation_class":"shared-network"}`, tenant.IsolationClassSharedNetwork},
+		{"dedicated-cluster", `{"name":"classed","isolation_class":"dedicated-cluster"}`, tenant.IsolationClassDedicatedCluster},
+		{"enum name of shared-network", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_SHARED_NETWORK"}`, tenant.IsolationClassSharedNetwork},
+		{"enum name of dedicated-cluster", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}`, tenant.IsolationClassDedicatedCluster},
+		{"enum name of no class", `{"name":"classed","isolation_class":"TENANT_ISOLATION_CLASS_UNSPECIFIED"}`, ""},
+		{"unknown word", `{"name":"classed","isolation_class":"shared"}`, tenant.IsolationClass("shared")},
+		{"key of the web service", `{"name":"classed","isolationClass":"TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"}`, tenant.IsolationClassDedicatedCluster},
+		{"unknown word, key of the web service", `{"name":"classed","isolationClass":"shared"}`, tenant.IsolationClass("shared")},
+		{"both keys, one class", `{"name":"classed","isolation_class":"shared-network","isolationClass":"shared-network"}`, tenant.IsolationClassSharedNetwork},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := &classRecordingTenantManager{mockTenantManager: newMockTenantManager()}
+			router := mux.NewRouter()
+			NewTenantHandlers(
+				WithTenantManager(mgr),
+				WithTenantLogger(slog.Default()),
+				WithTenantGuard(tenantTestGuard()),
+				WithTenantSystemTenant(tenantSystemID),
+			).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants", json.RawMessage(tt.body))
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, http.StatusCreated, rr.Body)
+			}
+			if len(mgr.classes) != 1 || mgr.classes[0] != tt.want {
+				t.Errorf("classes asked of the manager = %q, want one %q", mgr.classes, tt.want)
+			}
+		})
+	}
+}
+
+// TestHandleCreateTenant_IsolationClassRefused checks the status and the
+// message of the refusals of a class.
+// TestHandleCreateTenant_ClassRefusedBeforeManager checks the refusals that do
+// not reach the manager. An unknown class is named before a missing name, which
+// is how a client learns that the server reads the class.
+func TestHandleCreateTenant_ClassRefusedBeforeManager(t *testing.T) {
+	tests := []struct{ name, body, want string }{
+		{"two classes", `{"name":"classed","isolation_class":"shared-network","isolationClass":"dedicated-cluster"}`, "name different classes"},
+		{"unknown class and no name", `{"isolation_class":"-1"}`, "invalid tenant isolation class"},
+		{"known class and no name", `{"isolation_class":"shared-network"}`, "name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := &classRecordingTenantManager{mockTenantManager: newMockTenantManager()}
+			router := mux.NewRouter()
+			NewTenantHandlers(
+				WithTenantManager(mgr),
+				WithTenantLogger(slog.Default()),
+				WithTenantGuard(tenantTestGuard()),
+				WithTenantSystemTenant(tenantSystemID),
+			).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants", json.RawMessage(tt.body))
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want %d", rr.Code, http.StatusBadRequest)
+			}
+			if !strings.Contains(rr.Body.String(), tt.want) {
+				t.Errorf("reply = %s, want it to say %q", rr.Body, tt.want)
+			}
+			if len(mgr.classes) != 0 {
+				t.Errorf("the manager was asked for %q", mgr.classes)
+			}
+		})
+	}
+}
+
+func TestHandleCreateTenant_IsolationClassRefused(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"unknown word", tenant.ErrInvalidIsolationClass{Value: "shared"}, http.StatusBadRequest},
+		{"class not given", tenant.ErrIsolationClassUnavailable{Class: tenant.IsolationClassSharedNetwork}, http.StatusConflict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := newMockTenantManager()
+			mgr.createErr = tt.err
+			router := mux.NewRouter()
+			newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants",
+				CreateTenantRequest{Name: "classed", IsolationClass: "shared"})
+			if rr.Code != tt.status {
+				t.Errorf("status = %d, want %d", rr.Code, tt.status)
+			}
+			var reply TenantErrorResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &reply); err != nil {
+				t.Fatalf("decode the reply %s: %v", rr.Body, err)
+			}
+			if !strings.Contains(reply.Error, tt.err.Error()) {
+				t.Errorf("error = %q, want it to name %q", reply.Error, tt.err)
+			}
+		})
+	}
+}
+
 // =============================================================================
 // Get Tenant Handler Tests
 // =============================================================================
@@ -804,6 +954,84 @@ func TestHandleGetTenant_Success(t *testing.T) {
 
 	if resp.ID != "tenant-123" {
 		t.Errorf("Expected ID %q, got %q", "tenant-123", resp.ID)
+	}
+}
+
+// isolationClassWords are classes the manager can return and the value of
+// isolation_class each is shown with; nil means the field is left out.
+var isolationClassWords = []struct {
+	name  string
+	class tenant.IsolationClass
+	want  interface{}
+}{
+	{"shared-network", tenant.IsolationClassSharedNetwork, "shared-network"},
+	{"dedicated-cluster", tenant.IsolationClassDedicatedCluster, "dedicated-cluster"},
+	{"no class", "", nil},
+	{"unknown word", tenant.IsolationClass("shared"), nil},
+}
+
+// assertIsolationClassField checks isolation_class in a tenant's JSON object.
+func assertIsolationClassField(t *testing.T, got map[string]interface{}, want interface{}) {
+	t.Helper()
+	value, present := got["isolation_class"]
+	if present != (want != nil) {
+		t.Fatalf("isolation_class present = %v (value %v), want value %v", present, value, want)
+	}
+	if value != want {
+		t.Errorf("isolation_class = %v, want %v", value, want)
+	}
+}
+
+func TestHandleGetTenant_ShowsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassWords {
+		t.Run(tt.name, func(t *testing.T) {
+			entity := createTestTenantEntity("tenant-123", "test-tenant")
+			entity.IsolationClass = tt.class
+			mgr := newMockTenantManager()
+			mgr.addTenant(entity)
+			router := mux.NewRouter()
+			newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants/tenant-123", nil)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+			}
+
+			var resp map[string]interface{}
+			if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+				t.Fatalf("Failed to decode response: %v", err)
+			}
+			assertIsolationClassField(t, resp, tt.want)
+		})
+	}
+}
+
+func TestHandleListTenants_ShowsIsolationClass(t *testing.T) {
+	for _, tt := range isolationClassWords {
+		t.Run(tt.name, func(t *testing.T) {
+			entity := createTestTenantEntity("tenant-1", "test-tenant-1")
+			entity.IsolationClass = tt.class
+			mgr := newMockTenantManager()
+			mgr.addTenant(entity)
+			router := mux.NewRouter()
+			newTestTenantHandlersWithMock(mgr).RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodGet, "/api/v1/tenants", nil)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("Expected status %d, got %d", http.StatusOK, rr.Code)
+			}
+
+			var resp struct {
+				Tenants []map[string]interface{} `json:"tenants"`
+			}
+			if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+				t.Fatalf("Failed to decode response: %v", err)
+			}
+			if len(resp.Tenants) != 1 {
+				t.Fatalf("Expected 1 tenant, got %d", len(resp.Tenants))
+			}
+			assertIsolationClassField(t, resp.Tenants[0], tt.want)
+		})
 	}
 }
 
@@ -1158,16 +1386,17 @@ func TestHandleUpdateQuotas_Success(t *testing.T) {
 	router := mux.NewRouter()
 	h.RegisterRoutes(router)
 
+	maxVMs, maxContainers, maxBridges, maxVolumesGB := int64(20), int64(100), int64(10), int64(4096)
 	req := UpdateQuotasRequest{
 		Compute: &ComputeQuotaRequest{
-			MaxVMs:        20,
-			MaxContainers: 100,
+			MaxVMs:        &maxVMs,
+			MaxContainers: &maxContainers,
 		},
 		Network: &NetworkQuotaRequest{
-			MaxBridges: 10,
+			MaxBridges: &maxBridges,
 		},
 		Storage: &StorageQuotaRequest{
-			MaxVolumesGB: 4096,
+			MaxVolumesGB: &maxVolumesGB,
 		},
 	}
 
@@ -1243,9 +1472,10 @@ func TestHandleUpdateQuotas_UpdateError(t *testing.T) {
 	router := mux.NewRouter()
 	h.RegisterRoutes(router)
 
+	maxVMs := int64(20)
 	req := UpdateQuotasRequest{
 		Compute: &ComputeQuotaRequest{
-			MaxVMs: 20,
+			MaxVMs: &maxVMs,
 		},
 	}
 
@@ -1253,6 +1483,59 @@ func TestHandleUpdateQuotas_UpdateError(t *testing.T) {
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Errorf("Expected status %d, got %d", http.StatusInternalServerError, rr.Code)
+	}
+}
+
+// TestHandleUpdateQuotas_ZeroLimit: a limit of zero is stored, on every
+// section, and the limits the request leaves out keep their values.
+func TestHandleUpdateQuotas_ZeroLimit(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodPut, "/api/v1/tenants/tenant-123/quotas", map[string]any{
+		"compute": map[string]any{"max_vms": 0},
+		"network": map[string]any{"max_bridges": 0},
+		"storage": map[string]any{"max_volumes_gb": 0},
+	})
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Expected status %d, got %d: %s", http.StatusOK, rr.Code, rr.Body.String())
+	}
+	stored := mgr.lastQuotasUpdated
+	if stored == nil {
+		t.Fatal("the merged quotas were never handed to UpdateQuotas")
+	}
+	if stored.Compute.MaxVMs != 0 || stored.Network.MaxBridges != 0 || stored.Storage.MaxVolumesGB != 0 {
+		t.Errorf("a requested limit of zero was not stored: %+v", stored)
+	}
+	if stored.Compute.MaxVCPUs != 32 {
+		t.Errorf("a quota the request omits must keep its existing value 32, got %d", stored.Compute.MaxVCPUs)
+	}
+}
+
+// TestHandleUpdateQuotas_NegativeLimit: a negative limit is refused and
+// nothing is stored.
+func TestHandleUpdateQuotas_NegativeLimit(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodPut, "/api/v1/tenants/tenant-123/quotas", map[string]any{
+		"compute": map[string]any{"max_vms": -1},
+	})
+
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("Expected status %d, got %d", http.StatusBadRequest, rr.Code)
+	}
+	if mgr.lastQuotasUpdated != nil {
+		t.Errorf("a refused update reached UpdateQuotas: %+v", mgr.lastQuotasUpdated)
 	}
 }
 
@@ -1442,6 +1725,32 @@ func TestHandleCheckQuota_InvalidResource(t *testing.T) {
 
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("Expected status %d, got %d", http.StatusBadRequest, rr.Code)
+	}
+}
+
+// TestHandleCheckQuota_AmountNotPositive: an amount that is missing, zero or
+// negative is refused, never answered as available.
+func TestHandleCheckQuota_AmountNotPositive(t *testing.T) {
+	bodies := map[string]map[string]any{
+		"missing":  {"resource": "vms"},
+		"zero":     {"resource": "vms", "amount": 0},
+		"negative": {"resource": "vms", "amount": -5},
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			mgr := newMockTenantManager()
+			mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+
+			h := newTestTenantHandlersWithMock(mgr)
+			router := mux.NewRouter()
+			h.RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants/tenant-123/check-quota", body)
+
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("Expected status %d, got %d", http.StatusBadRequest, rr.Code)
+			}
+		})
 	}
 }
 

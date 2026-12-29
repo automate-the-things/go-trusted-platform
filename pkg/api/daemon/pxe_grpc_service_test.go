@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/ipxehook/ipxetest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
@@ -1670,77 +1671,37 @@ func TestDaemonPXEBackendRequiresFlowManager(t *testing.T) {
 	})
 }
 
-// pxeHoldTCPPort takes a loopback TCP port and holds it until the test ends.
-// The holding socket is bound with SO_REUSEADDR and never listens, so the
-// kernel gives the port to nobody who asks for a free one, while net.Listen,
-// which sets SO_REUSEADDR too, can still listen on it by number (Linux).
-func pxeHoldTCPPort(t *testing.T) int {
-	t.Helper()
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = syscall.Close(fd) })
-	syscall.CloseOnExec(fd)
-	require.NoError(t, syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
-	require.NoError(t, syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
-	name, err := syscall.Getsockname(fd)
-	require.NoError(t, err)
-	addr, ok := name.(*syscall.SockaddrInet4)
-	require.True(t, ok, "the held socket has no IPv4 address: %T", name)
-	return addr.Port
-}
-
-// pxeFreeUDPPort asks the OS for a loopback UDP port nothing listens on. It
-// is not held: net.ListenPacket does not share a bound UDP port.
-func pxeFreeUDPPort(t *testing.T) int {
-	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).Port
-}
-
-// TestPXEInitializedBackendHoldsItsHTTPPort: the HTTP port of a backend that
-// is not started yet is taken for a socket that does not share it, and free
-// for the listener the backend opens at Start.
-func TestPXEInitializedBackendHoldsItsHTTPPort(t *testing.T) {
-	_, addr, _ := pxeInitializedBackend(t)
-
-	exclusive := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
-		var optErr error
-		if err := c.Control(func(fd uintptr) {
-			optErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0)
-		}); err != nil {
-			return err
-		}
-		return optErr
-	}}
-	taken, err := exclusive.Listen(context.Background(), "tcp", addr)
-	if err == nil {
-		_ = taken.Close()
+// TestPXEBackendOwnsItsListeners: a backend starts whoever holds the port in
+// its config, so no other test or process can make a fixture's Start fail.
+func TestPXEBackendOwnsItsListeners(t *testing.T) {
+	_, listeners, backend := pxeInitializedBackend(t)
+	configured := net.JoinHostPort("127.0.0.1", strconv.Itoa(ipxe.DefaultHTTPPort))
+	if competitor, err := net.Listen("tcp", configured); err == nil {
+		t.Cleanup(func() { _ = competitor.Close() })
+	} else {
+		require.ErrorIs(t, err, syscall.EADDRINUSE, "nobody holds the configured port")
 	}
-	require.ErrorIs(t, err, syscall.EADDRINUSE, "the port is not held between its selection and Start")
 
-	l, err := net.Listen("tcp", addr)
-	require.NoError(t, err, "the held port refuses the backend's own listener")
-	_ = l.Close()
+	require.NoError(t, backend.Start(context.Background()))
+	listeners.RequireHTTPServing(t)
+	require.NoError(t, backend.Stop(context.Background()))
+	listeners.RequireHTTPClosed(t)
 }
 
 // pxeStartedBackend builds the PXEGRPCService a daemon holds around a
-// started backend whose iPXE HTTP listener is on the returned port.
-func pxeStartedBackend(t *testing.T) (*PXEGRPCService, string) {
+// started backend, with the listeners that backend opened.
+func pxeStartedBackend(t *testing.T) (*PXEGRPCService, *ipxetest.Listeners) {
 	t.Helper()
-	svc, addr, backend := pxeInitializedBackend(t)
+	svc, listeners, backend := pxeInitializedBackend(t)
 	require.NoError(t, backend.Start(context.Background()))
-	conn, err := net.Dial("tcp", addr)
-	require.NoError(t, err, "the started backend is not listening")
-	_ = conn.Close()
-
-	return svc, addr
+	listeners.RequireHTTPServing(t)
+	return svc, listeners
 }
 
 // pxeInitializedBackend builds an enabled pxe: section's backend as the
-// daemon does: initialized, not started. addr is its iPXE HTTP listener.
-func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, string, pxe.Service) {
+// daemon does: initialized, not started. The listeners are the sockets its
+// iPXE server opens.
+func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, *ipxetest.Listeners, pxe.Service) {
 	t.Helper()
 	section := pxeEnabledSection(t)
 	require.NoError(t, os.WriteFile(filepath.Join(section.FirmwareDir, "ipxe.efi"), []byte("test firmware"), 0o600))
@@ -1753,9 +1714,7 @@ func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, string, pxe.Service) 
 	require.NoError(t, err)
 	cfg, err := section.ToServiceConfig(plan)
 	require.NoError(t, err)
-	httpPort := pxeHoldTCPPort(t)
-	cfg.IPXEConfig.HTTPPort = httpPort
-	cfg.IPXEConfig.TFTPPort = pxeFreeUDPPort(t)
+	listeners := ipxetest.Attach(t, cfg.IPXEConfig)
 
 	backend := pxe.NewService(pxe.WithVLANIntegration(pxe.NewNoopVLANIntegration(plan)))
 	require.NoError(t, backend.Initialize(context.Background(), cfg))
@@ -1763,13 +1722,13 @@ func pxeInitializedBackend(t *testing.T) (*PXEGRPCService, string, pxe.Service) 
 
 	svc := NewPXEGRPCService(logging.DefaultLogger(), nil)
 	svc.SetPXEService(backend)
-	return svc, net.JoinHostPort("127.0.0.1", strconv.Itoa(httpPort)), backend
+	return svc, listeners, backend
 }
 
 // An enabled pxe: section's backend serves from daemon start: devices boot
 // after a restart without an operator StartService call (#2590 review r2).
 func TestDaemonStartStartsPXEBackend(t *testing.T) {
-	svc, addr, backend := pxeInitializedBackend(t)
+	svc, listeners, backend := pxeInitializedBackend(t)
 	d, err := New(testConfig(filepath.Join(shortSocketDir(t), "pxe.sock")))
 	require.NoError(t, err)
 	d.pxeGRPCService = svc
@@ -1778,23 +1737,22 @@ func TestDaemonStartStartsPXEBackend(t *testing.T) {
 	require.NoError(t, d.Start(context.Background()))
 
 	assert.True(t, backend.IsRunning(), "the enabled PXE backend runs after Start")
-	conn, err := net.Dial("tcp", addr)
-	require.NoError(t, err, "the iPXE listener serves after Start")
-	_ = conn.Close()
+	listeners.RequireHTTPServing(t)
 }
 
 // A PXE backend that cannot start fails daemon start, which rolls back.
 func TestDaemonStartFailsWhenPXEBackendCannotStart(t *testing.T) {
-	svc, addr, backend := pxeInitializedBackend(t)
-	busy, err := net.Listen("tcp", addr)
+	svc, listeners, backend := pxeInitializedBackend(t)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busy.Close() })
+	listeners.BindHTTPTo(busy.Addr().String())
 	d, err := New(testConfig(filepath.Join(shortSocketDir(t), "pxe.sock")))
 	require.NoError(t, err)
 	d.pxeGRPCService = svc
 	t.Cleanup(func() { _ = d.ForceStop() })
 
-	require.Error(t, d.Start(context.Background()))
+	require.ErrorIs(t, d.Start(context.Background()), syscall.EADDRINUSE)
 	assert.False(t, d.IsRunning(), "a daemon whose PXE backend failed is not running")
 	assert.False(t, backend.IsRunning())
 }
@@ -1809,7 +1767,7 @@ func TestDaemonStopStopsPXEBackend(t *testing.T) {
 	}
 	for name, stop := range cases {
 		t.Run(name, func(t *testing.T) {
-			svc, addr := pxeStartedBackend(t)
+			svc, listeners := pxeStartedBackend(t)
 			config := DefaultConfig()
 			config.Logger = logging.DefaultLogger()
 			service, err := NewService(config)
@@ -1819,9 +1777,7 @@ func TestDaemonStopStopsPXEBackend(t *testing.T) {
 
 			stop(d)
 
-			l, err := net.Listen("tcp", addr)
-			require.NoError(t, err, "the PXE listener is still bound after %s", name)
-			_ = l.Close()
+			listeners.RequireHTTPClosed(t)
 		})
 	}
 }
@@ -1830,7 +1786,7 @@ func TestDaemonStopStopsPXEBackend(t *testing.T) {
 // listener but keeps the backend initialized, so a Start retry serves PXE
 // device operations and StartService (#1896 P1).
 func TestDaemonRollbackKeepsPXEBackendUsable(t *testing.T) {
-	svc, addr := pxeStartedBackend(t)
+	svc, listeners := pxeStartedBackend(t)
 	config := DefaultConfig()
 	config.Logger = logging.DefaultLogger()
 	service, err := NewService(config)
@@ -1840,9 +1796,7 @@ func TestDaemonRollbackKeepsPXEBackendUsable(t *testing.T) {
 
 	d.rollbackPartialStart(context.Background())
 
-	l, err := net.Listen("tcp", addr)
-	require.NoError(t, err, "the PXE listener is still bound after rollback")
-	_ = l.Close()
+	listeners.RequireHTTPClosed(t)
 
 	ctx := operatorContext()
 	_, err = svc.ListDevices(ctx, &platformv1.ListPXEDevicesRequest{})
@@ -1885,12 +1839,10 @@ func TestPXEStopBackendWaitsForAnInFlightStart(t *testing.T) {
 }
 
 func TestPXEStopBackendStopsTheRunAConcurrentStartLeft(t *testing.T) {
-	svc, addr := pxeStartedBackend(t)
+	svc, listeners := pxeStartedBackend(t)
 
 	require.NoError(t, svc.StopBackend(context.Background()))
-	l, err := net.Listen("tcp", addr)
-	require.NoError(t, err, "the iPXE listener is still bound after StopBackend")
-	_ = l.Close()
+	listeners.RequireHTTPClosed(t)
 	require.NoError(t, svc.StopBackend(context.Background()), "a second StopBackend on a stopped backend is not an error")
 }
 

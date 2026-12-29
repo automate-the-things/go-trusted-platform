@@ -51,12 +51,15 @@ func NewNAT64Router(
 }
 
 // SetSystemTenantGuard sets the guard that admits only callers in the
-// system tenant. Without one every route answers 403.
+// system tenant; the caller composes any further check into it, as the
+// web service does with the route's sdn scope. Without one every route
+// answers 403.
 func (r *NAT64Router) SetSystemTenantGuard(guard func(http.Handler) http.Handler) {
 	r.systemTenant = guard
 }
 
-// RegisterRoutes mounts the NAT64 route.
+// RegisterRoutes mounts the NAT64 route. It needs the admin role (the
+// parent's gate) and the system tenant guard.
 //
 //	GET /api/v1/sdn/gateway/nat64/status - GetNAT64Status
 func (r *NAT64Router) RegisterRoutes(parent *mux.Router) {

@@ -15,6 +15,7 @@ package compute
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -147,7 +148,8 @@ func (h *fakeHost) opened() []*fakeEmulator {
 
 // newFakeHostOrchestrator is NewQEMUOrchestrator with every host dependency
 // faked: swtpm and qemu-img are in memory, the UEFI firmware is placeholder
-// files, and the OVSDB socket is a path nothing listens on.
+// files, the OVSDB socket is a path nothing listens on, and the vTPM generator
+// holds an empty bundle per profile.
 func newFakeHostOrchestrator(t *testing.T, config *OrchestratorConfig, logger *logging.Logger) (*QEMUOrchestrator, error) {
 	t.Helper()
 	orch, _, err := newFakeHostOrchestratorWith(t, config, logger, &fakeHost{})
@@ -171,6 +173,7 @@ func newFakeHostOrchestratorWith(t *testing.T, config *OrchestratorConfig, logge
 	}
 	orch.emulatorFor = host.emulatorFor
 	orch.createDisk = host.createDisk
+	orch.SetVTPMGenerator(&profileGenerator{baseDir: t.TempDir()})
 	return orch, host, nil
 }
 
@@ -219,42 +222,6 @@ func TestQEMUOrchestrator_DefaultEmulatorMissingSWTPM(t *testing.T) {
 	assert.Nil(t, tpm, "a failed open must return a nil interface, not a typed nil")
 }
 
-func TestQEMUOrchestrator_SWTPM_Create(t *testing.T) {
-	host := &fakeHost{}
-	orch := newSWTPMTestOrchestrator(t, host)
-	ctx := context.Background()
-
-	instance, err := orch.Create(ctx, &entities.DeviceProfile{ID: 1, Name: "test-vm"})
-	require.NoError(t, err)
-
-	tpmStateDir := filepath.Join(instance.Config.WorkDir, "tpm")
-	socketPath := filepath.Join(tpmStateDir, "swtpm.sock")
-	assert.True(t, instance.Config.TPMEnabled)
-	assert.Equal(t, socketPath, instance.Metadata["tpm_socket"])
-	assert.NotContains(t, instance.Metadata, "vtpm_bundle_id")
-	assert.FileExists(t, filepath.Join(tpmStateDir, "tpm2-00.permall"))
-	assert.FileExists(t, instance.Config.DiskPath)
-
-	emulators := host.opened()
-	require.Len(t, emulators, 1)
-	cfg := emulators[0].config
-	assert.Equal(t, tpmStateDir, cfg.StateDir)
-	assert.Equal(t, []string{"sha256"}, cfg.PCRBanks)
-	assert.True(t, cfg.QEMUMode)
-	assert.True(t, cfg.Debug)
-	assert.Equal(t, int32(1), emulators[0].initRuns.Load())
-
-	qemuInst := orch.instances[instance.ID]
-	require.NotNil(t, qemuInst)
-	assert.Same(t, emulators[0], qemuInst.swtpm)
-	assert.False(t, qemuInst.swtpm.IsRunning())
-	assert.Equal(t, socketPath, qemuInst.vm.GetConfig().TPMSocket)
-
-	require.NoError(t, orch.Delete(ctx, instance.ID))
-	assert.NoDirExists(t, instance.Config.WorkDir)
-	assert.Empty(t, orch.instances)
-}
-
 func TestQEMUOrchestrator_SWTPM_DeleteStopsRunningSWTPM(t *testing.T) {
 	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
 	ctx := context.Background()
@@ -268,67 +235,6 @@ func TestQEMUOrchestrator_SWTPM_DeleteStopsRunningSWTPM(t *testing.T) {
 
 	assert.False(t, tpm.IsRunning())
 	assert.Equal(t, 0, tpm.PID())
-}
-
-func TestQEMUOrchestrator_SWTPM_CreateHelper(t *testing.T) {
-	host := &fakeHost{}
-	orch := newSWTPMTestOrchestrator(t, host)
-	ctx := context.Background()
-	workDir := filepath.Join(orch.config.WorkDir, "test-instance-123")
-	require.NoError(t, os.MkdirAll(workDir, 0755))
-
-	first, err := orch.createSWTPM(ctx, "test-instance-123", workDir)
-	require.NoError(t, err)
-	second, err := orch.createSWTPM(ctx, "test-instance-123", workDir)
-	require.NoError(t, err)
-
-	tpmStateDir := filepath.Join(workDir, "tpm")
-	assert.Equal(t, tpmStateDir, first.StateDir())
-	assert.Equal(t, filepath.Join(tpmStateDir, "swtpm.sock"), first.SocketPath())
-	assert.True(t, second.IsInitialized())
-	emulators := host.opened()
-	require.Len(t, emulators, 2)
-	assert.Equal(t, int32(1), emulators[0].initRuns.Load())
-	assert.Equal(t, int32(0), emulators[1].initRuns.Load(), "existing TPM state must be reused, not re-initialized")
-}
-
-func TestQEMUOrchestrator_SWTPM_CreateHelperErrors(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("swtpm cannot be opened", func(t *testing.T) {
-		orch := newSWTPMTestOrchestrator(t, &fakeHost{emulatorErr: errFakeEmulator})
-
-		tpm, err := orch.createSWTPM(ctx, "vm", t.TempDir())
-
-		assert.ErrorIs(t, err, errFakeEmulator)
-		assert.ErrorContains(t, err, "failed to create swtpm")
-		assert.Nil(t, tpm)
-	})
-
-	t.Run("swtpm_setup fails", func(t *testing.T) {
-		orch := newSWTPMTestOrchestrator(t, &fakeHost{initErr: errFakeEmulator})
-
-		tpm, err := orch.createSWTPM(ctx, "vm", t.TempDir())
-
-		assert.ErrorIs(t, err, errFakeEmulator)
-		assert.ErrorContains(t, err, "failed to initialize swtpm")
-		assert.Nil(t, tpm)
-	})
-
-	t.Run("state directory cannot be created", func(t *testing.T) {
-		host := &fakeHost{}
-		orch := newSWTPMTestOrchestrator(t, host)
-		workDir := filepath.Join(t.TempDir(), "not-a-dir")
-		require.NoError(t, os.WriteFile(workDir, nil, 0600))
-
-		tpm, err := orch.createSWTPM(ctx, "vm", workDir)
-
-		var wrapped *WrappedError
-		require.ErrorAs(t, err, &wrapped)
-		assert.Equal(t, "failed to create TPM state directory", wrapped.Msg)
-		assert.Nil(t, tpm)
-		assert.Empty(t, host.opened())
-	})
 }
 
 func TestQEMUOrchestrator_SWTPM_MultipleInstances(t *testing.T) {
@@ -347,7 +253,7 @@ func TestQEMUOrchestrator_SWTPM_MultipleInstances(t *testing.T) {
 		socketPath := instance.Metadata["tpm_socket"]
 		assert.False(t, socketPaths[socketPath], "socket path must be unique per instance")
 		socketPaths[socketPath] = true
-		assert.Contains(t, orch.instances[instance.ID].swtpm.StateDir(), instance.ID)
+		assert.Equal(t, filepath.Dir(socketPath), orch.instances[instance.ID].swtpm.StateDir())
 	}
 	assert.Len(t, host.opened(), 3)
 
@@ -355,18 +261,6 @@ func TestQEMUOrchestrator_SWTPM_MultipleInstances(t *testing.T) {
 		require.NoError(t, orch.Delete(ctx, instance.ID))
 	}
 	assert.Empty(t, orch.instances)
-}
-
-func TestQEMUOrchestrator_SWTPM_StatePermissions(t *testing.T) {
-	orch := newSWTPMTestOrchestrator(t, &fakeHost{})
-
-	instance, err := orch.Create(context.Background(), &entities.DeviceProfile{ID: 1, Name: "test-vm-perms"})
-	require.NoError(t, err)
-
-	info, err := os.Stat(filepath.Join(instance.Config.WorkDir, "tpm"))
-	require.NoError(t, err)
-	assert.True(t, info.IsDir())
-	assert.Equal(t, os.FileMode(0700), info.Mode().Perm()&0700, "TPM state directory must give the owner rwx")
 }
 
 func TestQEMUOrchestrator_SWTPM_CleanupOnError(t *testing.T) {
@@ -402,6 +296,23 @@ func TestQEMUOrchestrator_SWTPM_CleanupOnError(t *testing.T) {
 		assert.ErrorContains(t, err, "failed to create VM disk")
 		assert.Empty(t, orch.instances)
 	})
+}
+
+// profileGenerator is a vtpm.Generator with one uninitialized bundle per
+// profile ID, laid out under baseDir as the vTPM service lays bundles out.
+type profileGenerator struct {
+	vtpm.Generator
+	baseDir string
+}
+
+func (g *profileGenerator) GetByProfile(ctx context.Context, profileID uint64) (*vtpm.VTPMInstance, error) {
+	id := fmt.Sprintf("bundle-%d", profileID)
+	bundleDir := filepath.Join(g.baseDir, id)
+	stateDir := filepath.Join(bundleDir, "tpm")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return nil, err
+	}
+	return &vtpm.VTPMInstance{ID: id, StoragePath: bundleDir, SocketPath: filepath.Join(stateDir, "swtpm.sock")}, nil
 }
 
 // bundleGenerator is a vtpm.Generator holding one profile's bundle. Only
@@ -441,6 +352,30 @@ func TestQEMUOrchestrator_SWTPM_Bundle(t *testing.T) {
 		assert.Equal(t, filepath.Join(bundleDir, "tpm"), emulators[0].config.StateDir)
 		assert.Equal(t, bundle.SocketPath, emulators[0].config.SocketPath)
 		assert.True(t, emulators[0].IsInitialized())
+		assert.Equal(t, int32(1), emulators[0].initRuns.Load())
+		assert.Equal(t, []string{"sha256"}, emulators[0].config.PCRBanks)
+		assert.True(t, emulators[0].config.QEMUMode)
+		assert.True(t, emulators[0].config.Debug)
+		assert.True(t, instance.Config.TPMEnabled)
+		assert.FileExists(t, instance.Config.DiskPath)
+
+		qemuInst := orch.instances[instance.ID]
+		require.NotNil(t, qemuInst)
+		assert.Same(t, emulators[0], qemuInst.swtpm)
+		assert.False(t, qemuInst.swtpm.IsRunning())
+		assert.Equal(t, bundle.SocketPath, qemuInst.vm.GetConfig().TPMSocket)
+
+		second, err := orch.Create(ctx, &entities.DeviceProfile{ID: 7, Name: "bundled"})
+		require.NoError(t, err)
+		emulators = host.opened()
+		require.Len(t, emulators, 2)
+		assert.Equal(t, int32(0), emulators[1].initRuns.Load(), "existing TPM state must be reused, not re-initialized")
+
+		for _, id := range []string{instance.ID, second.ID} {
+			require.NoError(t, orch.Delete(ctx, id))
+		}
+		assert.NoDirExists(t, instance.Config.WorkDir)
+		assert.Empty(t, orch.instances)
 	})
 
 	t.Run("bundle swtpm cannot be opened", func(t *testing.T) {
