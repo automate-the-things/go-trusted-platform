@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/configfetch"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 )
@@ -234,18 +235,18 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 		cs.response, cs.peer = map[string]any{"config": json.RawMessage(deliveredConfigJSON(nil))}, nil
 		f := &HTTPDeviceConfigFetcher{BaseURL: moved.URL, Key: key, RootCAs: pool}
 		_, err := f.FetchDeviceConfig(context.Background(), idevid)
-		if !errors.Is(err, provisioning.ErrConfigurationOrigin) {
-			t.Fatalf("err = %v, want ErrConfigurationOrigin", err)
+		if !errors.Is(err, configfetch.ErrOrigin) {
+			t.Fatalf("err = %v, want ErrOrigin", err)
 		}
 		if cs.peer != nil {
 			t.Fatal("the IDevID was presented to another origin")
 		}
 	})
 	t.Run("oversized response", func(t *testing.T) {
-		cs.response = map[string]any{"config": strings.Repeat("x", provisioning.MaxConfigurationResponse)}
+		cs.response = map[string]any{"config": strings.Repeat("x", configfetch.MaxResponse)}
 		_, err := base().FetchDeviceConfig(context.Background(), idevid)
-		if !errors.Is(err, provisioning.ErrInvalidResponse) {
-			t.Fatalf("err = %v, want ErrInvalidResponse", err)
+		if !errors.Is(err, configfetch.ErrTooLarge) {
+			t.Fatalf("err = %v, want ErrTooLarge", err)
 		}
 	})
 	t.Run("server error", func(t *testing.T) {
@@ -270,7 +271,7 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 		want   string
 	}{
 		{"truncated refusal", http.StatusNotFound, "HTTP 404: Not Found"},
-		{"truncated configuration", http.StatusOK, provisioning.ErrConnectionFailed.Error()},
+		{"truncated configuration", http.StatusOK, configfetch.ErrConnection.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

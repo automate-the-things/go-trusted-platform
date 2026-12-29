@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/configfetch"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
 )
 
@@ -53,7 +54,7 @@ func (f *HTTPDeviceConfigFetcher) FetchDeviceConfig(ctx context.Context, idevid 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	status, raw, err := provisioning.GetConfiguration(ctx, client, f.BaseURL)
+	status, raw, err := configfetch.Get(ctx, client, f.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}

@@ -19,6 +19,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"time"
+
+	"github.com/jeremyhahn/go-trusted-platform/internal/configfetch"
 )
 
 // ProfileResponse mirrors the server's response for GET /device/profile.
@@ -59,7 +61,7 @@ type RateLimitConfig struct {
 
 // ConfigurationPath is the route an enrolled device fetches its platform
 // configuration from, with its IDevID as the client certificate.
-const ConfigurationPath = "/api/v1/device/configuration"
+const ConfigurationPath = configfetch.Path
 
 // ConfigurationResponse answers GET /api/v1/device/configuration: the platform
 // configuration of the profile bound to the calling device. Server and client
