@@ -39,6 +39,7 @@ import (
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/healthprobe"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -927,6 +928,8 @@ func (s *RESTServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 		BuildTime: appVersion.BuildDate,
 		GitCommit: appVersion.GitHash,
 		GoVersion: runtime.Version(),
+
+		WireVersion: wireversion.WireVersion,
 	}
 
 	s.writeJSON(w, http.StatusOK, versionResp)
@@ -1166,6 +1169,8 @@ type VersionResponse struct {
 	BuildTime string `json:"build_time"`
 	GitCommit string `json:"git_commit"`
 	GoVersion string `json:"go_version"`
+	// WireVersion is the number of the platform's gRPC API contract.
+	WireVersion uint32 `json:"wire_version"`
 }
 
 // ServiceInfoResponse represents service information
