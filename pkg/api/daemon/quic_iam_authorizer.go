@@ -71,7 +71,12 @@ func (v *grpcTokenValidator) TokenPrincipal(ctx context.Context, token string) (
 	if err != nil {
 		return nil, err
 	}
-	return &platformtoken.AuthorizedContext{Subject: p.Subject, TenantID: p.TenantID, Roles: p.Roles}, nil
+	return p.authorizedContext(), nil
+}
+
+// authorizedContext is the principal as handlers read it, without scopes.
+func (p *tokenPrincipal) authorizedContext() *platformtoken.AuthorizedContext {
+	return &platformtoken.AuthorizedContext{Subject: p.Subject, TenantID: p.TenantID, Roles: p.Roles}
 }
 
 // iamTokenAuthorizer is the QUIC AuthorizationChecker for tokens that carry no
@@ -347,11 +352,22 @@ func newIAMTokenAuthorizer(principals principalResolver, pep quicbaassdk.IAMPEPC
 
 // CheckPermission implements quic.AuthorizationChecker.
 func (a *iamTokenAuthorizer) CheckPermission(ctx context.Context, token, resource, action string) (bool, error) {
+	_, allowed, err := a.AuthorizePrincipal(ctx, token, resource, action)
+	return allowed, err
+}
+
+// AuthorizePrincipal implements quic.PrincipalAuthorizationChecker: it returns
+// the principal the PEP decided on, and none for a refusal.
+func (a *iamTokenAuthorizer) AuthorizePrincipal(ctx context.Context, token, resource, action string) (*platformtoken.AuthorizedContext, bool, error) {
 	principal, err := a.principals.ResolvePrincipal(ctx, token)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
-	return checkPrincipalPermission(ctx, a.pep, principal, resource, action)
+	allowed, err := checkPrincipalPermission(ctx, a.pep, principal, resource, action)
+	if err != nil || !allowed {
+		return nil, false, err
+	}
+	return principal.authorizedContext(), true, nil
 }
 
 // checkPrincipalPermission asks the IAM policy enforcement point whether
