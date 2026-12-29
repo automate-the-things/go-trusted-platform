@@ -103,12 +103,8 @@ func (a *Adapter) Start(ctx context.Context, embeddedService XKMSServicer) error
 
 	// Connect to the service (for remote transports)
 	if a.config.Transport != TransportEmbedded {
-		if err := client.Connect(ctx); err != nil {
-			return ErrConnectionFailed{
-				Address:   a.config.Address,
-				Transport: a.config.Transport,
-				Cause:     err,
-			}
+		if err := a.connect(ctx, client); err != nil {
+			return err
 		}
 	}
 
@@ -120,6 +116,22 @@ func (a *Adapter) Start(ctx context.Context, embeddedService XKMSServicer) error
 		"embedded", a.IsEmbedded())
 
 	return nil
+}
+
+// connect connects the client, and closes it when that fails.
+func (a *Adapter) connect(ctx context.Context, client xkmssdk.Client) error {
+	err := client.Connect(ctx)
+	if err == nil {
+		return nil
+	}
+	if closeErr := client.Close(); closeErr != nil {
+		a.logger.Warn("error closing XKMS client after a failed connect", "error", closeErr)
+	}
+	return ErrConnectionFailed{
+		Address:   a.config.Address,
+		Transport: a.config.Transport,
+		Cause:     err,
+	}
 }
 
 // Stop closes the adapter and releases resources.
@@ -134,14 +146,20 @@ func (a *Adapter) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.closed.Store(true)
+	// Another Stop may have closed the client while this one waited.
+	if a.closed.Load() {
+		return nil
+	}
 
+	// Closed only once the client is: after a failed close, the next Stop
+	// tries again.
 	if a.client != nil {
 		if err := a.client.Close(); err != nil {
 			a.logger.Warn("error closing XKMS client", "error", err)
 			return err
 		}
 	}
+	a.closed.Store(true)
 
 	a.logger.Info("XKMS adapter stopped")
 	return nil

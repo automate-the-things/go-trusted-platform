@@ -1328,6 +1328,47 @@ func TestAdapter_StartWithGRPCTransport(t *testing.T) {
 	}
 }
 
+// closeFailsOnce is a client whose first Close fails.
+type closeFailsOnce struct {
+	quicbaas.Client
+	closes int
+}
+
+func (c *closeFailsOnce) Close() error {
+	c.closes++
+	if c.closes == 1 {
+		return errors.New("close failed")
+	}
+	return nil
+}
+
+// TestAdapter_StopRetriesAFailedClose pins that the adapter counts as closed
+// only once its client closed.
+func TestAdapter_StopRetriesAFailedClose(t *testing.T) {
+	adapter, err := NewAdapter(DefaultConfig(), logging.NewLogger(slog.LevelDebug, nil))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	client := &closeFailsOnce{Client: NewMockClient()}
+	adapter.client = client
+	adapter.started.Store(true)
+
+	if err := adapter.Stop(context.Background()); err == nil {
+		t.Fatal("expected the close error")
+	}
+	if adapter.IsClosed() {
+		t.Fatal("the adapter counts as closed after a failed close")
+	}
+	for range 2 { // the third stop has nothing left to close
+		if err := adapter.Stop(context.Background()); err != nil {
+			t.Fatalf("later stop: %v", err)
+		}
+	}
+	if client.closes != 2 || !adapter.IsClosed() {
+		t.Fatalf("closes = %d, closed = %v; want 2, true", client.closes, adapter.IsClosed())
+	}
+}
+
 func TestAdapter_StartWithRESTTransport(t *testing.T) {
 	logger := logging.NewLogger(slog.LevelDebug, nil)
 	cfg := &Config{

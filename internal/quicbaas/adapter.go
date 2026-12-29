@@ -127,14 +127,20 @@ func (a *Adapter) Stop(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.closed.Store(true)
+	// Another Stop may have closed the client while this one waited.
+	if a.closed.Load() {
+		return nil
+	}
 
+	// Closed only once the client is: after a failed close, the next Stop
+	// tries again.
 	if a.client != nil {
 		if err := a.client.Close(); err != nil {
 			a.logger.Warn("error closing QuicBaaS client", "error", err)
 			return err
 		}
 	}
+	a.closed.Store(true)
 
 	a.logger.Info("QuicBaaS adapter stopped")
 	return nil
