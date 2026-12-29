@@ -15,6 +15,8 @@ package iso
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/installer"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/secureboot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
 )
 
@@ -815,5 +818,44 @@ func TestEnsureSecureBootKeysExist_NewKeys(t *testing.T) {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			t.Errorf("Required file %s was not generated", file)
 		}
+	}
+}
+
+// TestCopySecureBootKeysKeepsAnExistingDBKey checks that a keys directory with
+// a DB.key but no certificates keeps its key: a build with Secure Boot off goes
+// on and stages nothing, a build with Secure Boot on fails.
+func TestCopySecureBootKeysKeepsAnExistingDBKey(t *testing.T) {
+	for _, secureBoot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("secure boot %t", secureBoot), func(t *testing.T) {
+			keysDir, isoDir := t.TempDir(), t.TempDir()
+			keyPath := filepath.Join(keysDir, "DB.key")
+			if err := os.WriteFile(keyPath, []byte("operator key"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config := &PlatformISOConfig{Directories: DirectoryConfig{Work: t.TempDir(), ISO: isoDir, Keys: keysDir}}
+			config.Security.SecureBoot = secureBoot
+
+			err := NewCustomizer(config, logging.DefaultLogger()).CopySecureBootKeys(t.Context())
+			if secureBoot && !errors.Is(err, secureboot.ErrKeyGenFailed) {
+				t.Errorf("want the refusal to replace DB.key, got %v", err)
+			}
+			if !secureBoot && err != nil {
+				t.Errorf("a build with Secure Boot off failed: %v", err)
+			}
+			got, err := os.ReadFile(keyPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "operator key" {
+				t.Error("the existing DB.key was replaced")
+			}
+			staged, err := os.ReadDir(filepath.Join(isoDir, SecureBootKeysISODirName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(staged) != 0 {
+				t.Errorf("%d Secure Boot files were staged", len(staged))
+			}
+		})
 	}
 }

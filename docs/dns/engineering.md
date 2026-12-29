@@ -2152,6 +2152,10 @@ type come from `default-selector` and `default-matching-type`. They write
 through `Service.AddTLSARecord`, which signs the zone when DNSSEC is enabled.
 Their TTL is `ttl` as configured, so `ttl: 0` publishes records with TTL 0.
 
+A zone holds one TLSA record per name, usage, selector, matching type and data,
+with the name and the data compared in any letter case. Adding the same record
+again, on any path, adds no copy; the stored record takes the new TTL.
+
 The ACME hook differs. It writes to the internal zone (the public zone when
 there is none) whatever the hostname, and falls back to the first DNS SAN when
 the CN is empty. A 0 in the configuration becomes usage 3, selector 1, matching

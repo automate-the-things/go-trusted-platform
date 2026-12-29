@@ -229,6 +229,7 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, csrTemplate, signer)
 	if err != nil {
 		s.logger.Error(err, "Failed to build LDevID CSR")
+		s.discardLDevIDKey(backend, attrs)
 		return nil, status.Error(codes.Internal, "build LDevID CSR: "+err.Error())
 	}
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})
@@ -240,6 +241,7 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 	})
 	if err != nil {
 		s.logger.Error(err, "Failed to issue LDevID certificate")
+		s.discardLDevIDKey(backend, attrs)
 		return nil, status.Error(codes.Internal, "issue LDevID certificate: "+err.Error())
 	}
 
@@ -265,6 +267,23 @@ func (s *IDevIDGRPCService) CreateLDevID(ctx context.Context, req *platformv1.Cr
 		CertificatePem: certPEM,
 		Certificate:    protoCert,
 	}, nil
+}
+
+// discardLDevIDKey removes the stored LDevID key this request created, after
+// the request failed to get a certificate for it. Left behind, the key would
+// make every retry without overwrite answer that the key already exists.
+//
+// The key is removed from the key store it was saved to, not through the
+// TPM's DeleteKey: the attributes name a persistent handle, but the key was
+// never persisted at one, so there is no handle to evict. A failed removal is
+// logged and does not replace the error of the request.
+func (s *IDevIDGRPCService) discardLDevIDKey(backend xkmssdk.TPMKeyBackend, attrs *xkmssdk.KeyAttributes) {
+	if backend == nil {
+		return
+	}
+	if err := backend.Delete(attrs); err != nil {
+		s.logger.Error(err, "Failed to remove the LDevID key left without a certificate")
+	}
 }
 
 // ldevidAlgorithmParams maps the proto DeviceKeyAlgorithm to the concrete key
