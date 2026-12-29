@@ -14,6 +14,7 @@
 package loadbalancer
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -1082,11 +1083,11 @@ func TestBucketActionEncoding(t *testing.T) {
 			Protocol: ProtocolTCP,
 			Backends: []Backend{{Address: netip.MustParseAddr("198.18.1.5"), Port: 8080}},
 		},
-		zone:    42,
 		groupID: GroupIDBase,
 		healthy: map[netip.AddrPort]bool{netip.MustParseAddrPort("198.18.1.5:8080"): true},
 	}
 
+	svc.connectionZone = 42
 	mod := svc.groupMod(state)
 	if mod.Type != openflow.OFPGTSelect {
 		t.Errorf("group type = %d, want OFPGT_SELECT", mod.Type)
@@ -1159,7 +1160,7 @@ func assertReplyPath(t *testing.T, svc *Service, rules []zoneflows.FlowRule, vip
 			t.Errorf("un-DNAT match = %q, want %q (only a packet back from the hairpin zone)", undnat[i].Match, want)
 		}
 		if want := fmt.Sprintf("ct(table=29,zone=%d,nat)", status.CTZone); undnat[i].Actions != want {
-			t.Errorf("un-DNAT actions = %q, want %q (the VIP's own zone)", undnat[i].Actions, want)
+			t.Errorf("un-DNAT actions = %q, want %q (the connection zone)", undnat[i].Actions, want)
 		}
 	}
 
@@ -1207,7 +1208,7 @@ func TestHairpinPrefixesSourceNATToTheVIP(t *testing.T) {
 		t.Fatalf("hairpin flows = %d, want a commit and an established flow per prefix", len(hairpin))
 	}
 	for i, src := range []string{"198.18.1.0/24", "203.0.113.0/24"} {
-		source := fmt.Sprintf("ct_zone=%d,dl_type=0x0800,nw_src=%s", status.CTZone, src)
+		source := fmt.Sprintf("reg1=0x%x/0xffff0000,dl_type=0x0800,nw_src=%s", status.GroupID<<16, src)
 		commit, est := hairpin[2*i], hairpin[2*i+1]
 		if commit.Match != "ct_state=+new+trk,"+source {
 			t.Errorf("hairpin commit match = %q", commit.Match)
@@ -1229,6 +1230,268 @@ func TestNoHairpinPrefixesNoSourceNAT(t *testing.T) {
 	startService(t, deps)
 	if got := rulesIn(controller.allRules(), int(modes.TableLBHairpin), prioLBHairpin); len(got) != 0 {
 		t.Errorf("hairpin flows without hairpin prefixes: %+v", got)
+	}
+}
+
+// TestVIPsShareOneConnectionZone pins that the connections of every VIP are
+// in one conntrack zone: an ICMP error names no VIP, so the zone to look its
+// connection up in has to be known without one.
+func TestVIPsShareOneConnectionZone(t *testing.T) {
+	deps, controller, _, groups := testDeps(testVIP(), secondVIP())
+	svc := startService(t, deps)
+	third := secondVIP()
+	third.Protocol = ProtocolUDP
+	if err := svc.AddVIP(context.Background(), third); err != nil {
+		t.Fatalf("AddVIP: %v", err)
+	}
+
+	zone, held := deps.Allocator.Lookup(AllocatorOwnerLB, connectionZoneKey)
+	if !held || zone == 0 || zone == svc.hairpinZone {
+		t.Fatalf("connection zone = %d (held %v), want one of its own beside the hairpin zone %d", zone, held, svc.hairpinZone)
+	}
+	if all := deps.Allocator.Snapshot(); len(all) != 2 {
+		t.Errorf("zones held for three VIPs = %v, want the connection and the hairpin zone", all)
+	}
+	for _, status := range svc.ListVIPs() {
+		if status.CTZone != zone {
+			t.Errorf("VIP %s reports zone %d, want %d", status.VIP.Address, status.CTZone, zone)
+		}
+		group := groups.groups[status.GroupID]
+		for i, bucket := range group.Buckets {
+			got, err := bucket.Actions[0].MarshalBinary()
+			if err != nil {
+				t.Fatalf("MarshalBinary: %v", err)
+			}
+			backend := status.VIP.Backends[i]
+			want, err := openflow.NewActionCT(openflow.NXCTFCommit, zone, modes.TableLBHairpin,
+				openflow.NewActionNATDst(backend.Address, backend.Port)).MarshalBinary()
+			if err != nil {
+				t.Fatalf("MarshalBinary: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("group 0x%x bucket %d = %x, want a commit into zone %d (%x)", status.GroupID, i, got, zone, want)
+			}
+		}
+	}
+
+	rules := controller.allRules()
+	diverts := rulesIn(rules, int(modes.TableCTGate), prioLBDivert)
+	if len(diverts) != 3 {
+		t.Fatalf("request diverts = %d, want one per VIP", len(diverts))
+	}
+	for _, r := range diverts {
+		if !strings.HasSuffix(r.Actions, fmt.Sprintf(",ct(table=26,zone=%d,nat)", zone)) {
+			t.Errorf("request divert actions = %q, want the connection zone %d", r.Actions, zone)
+		}
+	}
+	undnat := rulesIn(rules, int(modes.TableLBReply), prioLBReplyUnDNAT)
+	if len(undnat) != 4 {
+		t.Fatalf("un-DNAT flows = %d, want one per backend", len(undnat))
+	}
+	for _, r := range undnat {
+		if want := fmt.Sprintf("ct(table=29,zone=%d,nat)", zone); r.Actions != want {
+			t.Errorf("un-DNAT actions = %q, want %q", r.Actions, want)
+		}
+	}
+
+	// The zone outlives a VIP and goes with the service.
+	if err := svc.RemoveVIP(context.Background(), ProtocolUDP, netip.AddrPortFrom(third.Address, third.Port)); err != nil {
+		t.Fatalf("RemoveVIP: %v", err)
+	}
+	if got, held := deps.Allocator.Lookup(AllocatorOwnerLB, connectionZoneKey); !held || got != zone {
+		t.Errorf("connection zone after RemoveVIP = %d (held %v), want %d", got, held, zone)
+	}
+	if err := svc.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if all := deps.Allocator.Snapshot(); len(all) != 0 {
+		t.Errorf("zones held after Stop: %v", all)
+	}
+}
+
+// TestHairpinFlowsNameTheVIPByItsMark pins what tells table 28 the VIP now
+// that the zone does not: the request divert puts the low half of the VIP's
+// group ID into the upper half of register 1 and leaves the reply mark, bit
+// 0, alone; the hairpin flows of the VIP match that half and no other bit.
+func TestHairpinFlowsNameTheVIPByItsMark(t *testing.T) {
+	deps, controller, _, _ := testDeps(testVIP(), secondVIP())
+	deps.Config.HairpinPrefixes = []netip.Prefix{netip.MustParsePrefix("198.18.1.0/24")}
+	svc := startService(t, deps)
+	rules := controller.allRules()
+
+	marks := make(map[uint32]string)
+	for _, status := range svc.ListVIPs() {
+		address := status.VIP.Address.String()
+		mark := status.GroupID & 0xffff
+		if other, taken := marks[mark]; taken {
+			t.Fatalf("VIPs %s and %s share the mark 0x%x", other, address, mark)
+		}
+		marks[mark] = address
+
+		diverts := 0
+		for _, r := range rulesIn(rules, int(modes.TableCTGate), prioLBDivert) {
+			if !strings.Contains(r.Match, "nw_dst="+address+",") {
+				continue
+			}
+			diverts++
+			if want := fmt.Sprintf("load:0x%x->NXM_NX_REG1[16..31],ct(", mark); !strings.HasPrefix(r.Actions, want) {
+				t.Errorf("request divert of %s = %q, want it to begin with %q", address, r.Actions, want)
+			}
+		}
+		if diverts != 1 {
+			t.Errorf("request diverts of %s = %d, want 1", address, diverts)
+		}
+
+		sourceNATs := 0
+		for _, r := range rulesIn(rules, int(modes.TableLBHairpin), prioLBHairpin) {
+			if strings.Contains(r.Match, "ct_zone") {
+				t.Errorf("hairpin match %q names a zone every VIP shares", r.Match)
+			}
+			if !strings.Contains(r.Actions, "nat(src="+address+")") {
+				continue
+			}
+			sourceNATs++
+			if want := fmt.Sprintf("ct_state=+new+trk,reg1=0x%x/0xffff0000,dl_type=0x0800,nw_src=198.18.1.0/24", mark<<16); r.Match != want {
+				t.Errorf("hairpin commit match of %s = %q, want %q", address, r.Match, want)
+			}
+		}
+		if sourceNATs != 1 {
+			t.Errorf("source NAT flows of %s = %d, want 1", address, sourceNATs)
+		}
+	}
+
+	// Two VIPs whose keys hash to one slot still get marks of their own.
+	key := testVIP().key()
+	first, err := svc.groupIDFor(key)
+	if err != nil {
+		t.Fatalf("groupIDFor: %v", err)
+	}
+	probe := &Service{vips: map[vipKey]*vipState{{proto: "tcp", port: 1}: {groupID: first}}}
+	second, err := probe.groupIDFor(key)
+	if err != nil {
+		t.Fatalf("groupIDFor: %v", err)
+	}
+	if vipMark(first) == vipMark(second) {
+		t.Errorf("group IDs 0x%x and 0x%x share a mark", first, second)
+	}
+}
+
+// TestStart_ReleasesZonesNoVIPUses: an earlier version held a zone for each
+// VIP, and the allocator restores them from the bridge. A successful Start
+// gives them back and leaves other owners' zones alone; a failed one leaves
+// them for the next.
+func TestStart_ReleasesZonesNoVIPUses(t *testing.T) {
+	ctx := context.Background()
+	deps, controller, _, _ := testDeps(testVIP())
+	for _, zone := range []struct{ owner, key string }{
+		{AllocatorOwnerLB, testVIP().key().String()},
+		{AllocatorOwnerLB, "udp/198.19.100.99:53"},
+		{AllocatorOwnerLB, hairpinZoneKey},
+		{"nat", "gateway"},
+		{"lbx", "tcp/198.19.100.10:443"},
+	} {
+		if _, err := deps.Allocator.Allocate(ctx, zone.owner, zone.key); err != nil {
+			t.Fatalf("Allocate: %v", err)
+		}
+	}
+	hairpin, _ := deps.Allocator.Lookup(AllocatorOwnerLB, hairpinZoneKey)
+
+	svc, err := New(deps)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	controller.installErr = errors.New("switch rejected")
+	if err := svc.Start(ctx); !errors.Is(err, controller.installErr) {
+		t.Fatalf("Start = %v, want the install failure", err)
+	}
+	controller.installErr = nil
+	if _, held := deps.Allocator.Lookup(AllocatorOwnerLB, "udp/198.19.100.99:53"); !held {
+		t.Error("a failed Start released a zone it did not take")
+	}
+
+	if err := svc.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	held := deps.Allocator.Snapshot()
+	for _, name := range []string{"lb/" + hairpinZoneKey, "lb/" + connectionZoneKey, "nat/gateway", "lbx/tcp/198.19.100.10:443"} {
+		if _, ok := held[name]; !ok {
+			t.Errorf("zone %q is gone: %v", name, held)
+		}
+	}
+	if len(held) != 4 {
+		t.Errorf("zones held after Start = %v, want no zone of a VIP", held)
+	}
+	if hairpin == 0 || svc.hairpinZone == 0 {
+		t.Errorf("hairpin zone = %d, before %d", svc.hairpinZone, hairpin)
+	}
+	if err := svc.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// failingPersister refuses the n-th save (1-based) and accepts the others.
+type failingPersister struct {
+	failOn int
+	saves  int
+}
+
+func (p *failingPersister) Save(context.Context, map[string]uint16) error {
+	p.saves++
+	if p.saves == p.failOn {
+		return errPersistRefused
+	}
+	return nil
+}
+
+func (p *failingPersister) Load(context.Context) (map[string]uint16, error) {
+	return map[string]uint16{"lb/tcp/198.19.100.99:80": 7}, nil
+}
+
+var errPersistRefused = errors.New("persist refused")
+
+// TestStartGivesBackZonesWhenOneIsRefused fails each zone step of Start in
+// turn: the two allocations, and the release of an earlier version's zone.
+func TestStartGivesBackZonesWhenOneIsRefused(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		failOn int
+		wantOp string
+	}{
+		{"the hairpin zone", 1, "allocate"},
+		{"the connection zone", 2, "allocate"},
+		{"an earlier version's zone", 3, "release"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			deps, _, ovsClient, groups := testDeps(testVIP())
+			deps.Allocator = ct.NewZoneAllocator(&failingPersister{failOn: tt.failOn})
+			if err := deps.Allocator.Restore(ctx); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			svc, err := New(deps)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			err = svc.Start(ctx)
+			var opErr *OpError
+			if !errors.As(err, &opErr) || opErr.Op != tt.wantOp || !errors.Is(err, errPersistRefused) {
+				t.Fatalf("Start = %v, want a %s OpError", err, tt.wantOp)
+			}
+			for _, key := range []string{hairpinZoneKey, connectionZoneKey} {
+				if zone, held := deps.Allocator.Lookup(AllocatorOwnerLB, key); held {
+					t.Errorf("zone %d of %q still held", zone, key)
+				}
+			}
+			if left := ovsClient.flowsUnder(CookieLoadBalancer); len(left) != 0 || len(groups.groups) != 0 {
+				t.Errorf("left on the switch: %d flows, %d groups", len(left), len(groups.groups))
+			}
+			if err := svc.Start(ctx); err != nil {
+				t.Fatalf("Start once the save works: %v", err)
+			}
+			if err := svc.Stop(ctx); err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+		})
 	}
 }
 
@@ -1275,7 +1538,7 @@ func TestStartFailsWhenTheHairpinZoneCannotBeAllocated(t *testing.T) {
 }
 
 // TestBackendServesOneVIPPerProtocol pins the constraint the reply divert
-// imposes: a backend endpoint's replies go to exactly one VIP zone.
+// imposes: a backend endpoint's replies belong to exactly one VIP.
 func TestBackendServesOneVIPPerProtocol(t *testing.T) {
 	deps, _, _, _ := testDeps(testVIP())
 	svc := startService(t, deps)
@@ -1572,7 +1835,7 @@ func TestAddVIPLeavesNothingWhenItFails(t *testing.T) {
 		t.Errorf("%d groups left after a refused VIP", left)
 	}
 	if held := len(deps.Allocator.Snapshot()); held != before {
-		t.Errorf("zones held = %d, want %d (the hairpin zone only)", held, before)
+		t.Errorf("zones held = %d, want %d (the two zones every VIP shares)", held, before)
 	}
 	ovsClient.mu.Lock()
 	deleted := len(ovsClient.strictDeletes)

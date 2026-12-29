@@ -41,7 +41,7 @@ type mockIPAMGatewayService struct {
 
 	createPoolFunc func(ctx context.Context, req *platformv1.CreateIPAMPoolRequest) (*platformv1.CreateIPAMPoolResponse, error)
 	getPoolFunc    func(ctx context.Context, req *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error)
-	updatePoolFunc func(ctx context.Context, req *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error)
+	patchPoolFunc  func(ctx context.Context, id string, patch *IPAMPoolRequest) (*platformv1.IPAMPool, error)
 	deletePoolFunc func(ctx context.Context, req *platformv1.DeleteIPAMPoolRequest) (*platformv1.DeleteIPAMPoolResponse, error)
 	listPoolsFunc  func(ctx context.Context, req *platformv1.ListIPAMPoolsRequest) (*platformv1.ListIPAMPoolsResponse, error)
 	allocateFunc   func(ctx context.Context, req *platformv1.AllocateIPRequest) (*platformv1.AllocateIPResponse, error)
@@ -63,9 +63,9 @@ func (m *mockIPAMGatewayService) GetIPAMPool(ctx context.Context, req *platformv
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
 
-func (m *mockIPAMGatewayService) UpdateIPAMPool(ctx context.Context, req *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
-	if m.updatePoolFunc != nil {
-		return m.updatePoolFunc(ctx, req)
+func (m *mockIPAMGatewayService) PatchIPAMPool(ctx context.Context, id string, patch *IPAMPoolRequest) (*platformv1.IPAMPool, error) {
+	if m.patchPoolFunc != nil {
+		return m.patchPoolFunc(ctx, id, patch)
 	}
 	return nil, status.Error(codes.Unimplemented, "not implemented")
 }
@@ -204,12 +204,9 @@ func TestIPAMRoutes_CreatePool(t *testing.T) {
 func TestIPAMRoutes_UpdateAndDeletePoolByID(t *testing.T) {
 	var updatedID, deletedID string
 	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
-		getPoolFunc: func(_ context.Context, req *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error) {
-			return &platformv1.GetIPAMPoolResponse{Pool: testPoolProto(req.GetId())}, nil
-		},
-		updatePoolFunc: func(_ context.Context, req *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
-			updatedID = req.GetId()
-			return &platformv1.UpdateIPAMPoolResponse{Pool: testPoolProto(req.GetId())}, nil
+		patchPoolFunc: func(_ context.Context, id string, _ *IPAMPoolRequest) (*platformv1.IPAMPool, error) {
+			updatedID = id
+			return testPoolProto(id), nil
 		},
 		deletePoolFunc: func(_ context.Context, req *platformv1.DeleteIPAMPoolRequest) (*platformv1.DeleteIPAMPoolResponse, error) {
 			deletedID = req.GetId()
@@ -233,43 +230,6 @@ func TestIPAMRoutes_UpdateAndDeletePoolByID(t *testing.T) {
 	}
 	if deletedID != "prod-v4" {
 		t.Fatalf("deleted id = %q, want prod-v4", deletedID)
-	}
-}
-
-func TestIPAMRoutes_UpdatePoolPreservesOmittedFields(t *testing.T) {
-	// The gRPC UpdateIPAMPool applies zone/description/lease/inactivity
-	// unconditionally, so the REST wrapper must merge from the current
-	// pool: a body carrying only {name} must not clear anything else.
-	existing := testPoolProto("prod-v4")
-	existing.Description = "production IPv4"
-	existing.DefaultLeaseDurationNanos = 86400e9
-	existing.InactivityTimeoutNanos = 3600e9
-
-	var gotUpdate *platformv1.UpdateIPAMPoolRequest
-	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
-		getPoolFunc: func(_ context.Context, req *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error) {
-			return &platformv1.GetIPAMPoolResponse{Pool: existing}, nil
-		},
-		updatePoolFunc: func(_ context.Context, req *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
-			gotUpdate = req
-			return &platformv1.UpdateIPAMPoolResponse{Pool: existing}, nil
-		},
-	})
-
-	rec := httptest.NewRecorder()
-	mr.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sdn/gateway/ipam/pools/prod-v4", bytes.NewBufferString(`{"name":"renamed"}`)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
-	}
-	if gotUpdate.GetName() != "renamed" {
-		t.Fatalf("name = %q, want renamed", gotUpdate.GetName())
-	}
-	if gotUpdate.GetZone() != "control-plane" ||
-		gotUpdate.GetDescription() != "production IPv4" ||
-		gotUpdate.GetGateway() != "198.51.100.1" ||
-		gotUpdate.GetDefaultLeaseDurationNanos() != 86400e9 ||
-		gotUpdate.GetInactivityTimeoutNanos() != 3600e9 {
-		t.Fatalf("omitted fields were not preserved: %+v", gotUpdate)
 	}
 }
 
@@ -491,52 +451,6 @@ func TestIPAMRoutes_CreatePoolCarriesWindow(t *testing.T) {
 	}
 }
 
-func TestIPAMRoutes_UpdatePoolWindow(t *testing.T) {
-	existing := testPoolProto("provisioning")
-	existing.Reserved = []string{"198.51.100.1/32"}
-	existing.RangeStart = "198.51.100.50"
-	existing.RangeEnd = "198.51.100.254"
-
-	var gotUpdate *platformv1.UpdateIPAMPoolRequest
-	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
-		getPoolFunc: func(_ context.Context, _ *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error) {
-			return &platformv1.GetIPAMPoolResponse{Pool: existing}, nil
-		},
-		updatePoolFunc: func(_ context.Context, req *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
-			gotUpdate = req
-			return &platformv1.UpdateIPAMPoolResponse{Pool: existing}, nil
-		},
-	})
-	put := func(body string) {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		mr.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sdn/gateway/ipam/pools/provisioning", bytes.NewBufferString(body)))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
-		}
-	}
-
-	// No window field: the window is left alone.
-	put(`{"name":"renamed"}`)
-	if gotUpdate.GetUpdateWindow() {
-		t.Fatalf("a body without window fields must not replace the window: %+v", gotUpdate)
-	}
-
-	// One window field: the others keep the pool's values.
-	put(`{"range_start":"198.51.100.100"}`)
-	if !gotUpdate.GetUpdateWindow() || gotUpdate.GetRangeStart() != "198.51.100.100" ||
-		gotUpdate.GetRangeEnd() != "198.51.100.254" || len(gotUpdate.GetReserved()) != 1 {
-		t.Fatalf("window not merged: %+v", gotUpdate)
-	}
-
-	// Empty values clear the window.
-	put(`{"reserved":[],"range_start":"","range_end":""}`)
-	if !gotUpdate.GetUpdateWindow() || len(gotUpdate.GetReserved()) != 0 ||
-		gotUpdate.GetRangeStart() != "" || gotUpdate.GetRangeEnd() != "" {
-		t.Fatalf("window not cleared: %+v", gotUpdate)
-	}
-}
-
 func TestDerefString(t *testing.T) {
 	s := "x"
 	if derefString(&s) != "x" || derefString(nil) != "" {
@@ -588,7 +502,7 @@ func failingIPAMService(err error) *mockIPAMGatewayService {
 		getPoolFunc: func(context.Context, *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error) {
 			return nil, err
 		},
-		updatePoolFunc: func(context.Context, *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
+		patchPoolFunc: func(context.Context, string, *IPAMPoolRequest) (*platformv1.IPAMPool, error) {
 			return nil, err
 		},
 		deletePoolFunc: func(context.Context, *platformv1.DeleteIPAMPoolRequest) (*platformv1.DeleteIPAMPoolResponse, error) {
@@ -638,13 +552,8 @@ func TestIPAMRoutes_ServiceErrorsReachTheCaller(t *testing.T) {
 }
 
 func TestIPAMRoutes_UpdatePoolRejectedByService(t *testing.T) {
-	// The merge read succeeds; the update itself is refused, and that
-	// refusal is what the caller sees.
 	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
-		getPoolFunc: func(context.Context, *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error) {
-			return &platformv1.GetIPAMPoolResponse{Pool: testPoolProto("prod-v4")}, nil
-		},
-		updatePoolFunc: func(context.Context, *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
+		patchPoolFunc: func(context.Context, string, *IPAMPoolRequest) (*platformv1.IPAMPool, error) {
 			return nil, status.Error(codes.InvalidArgument, "gateway outside the pool CIDR")
 		},
 	})
@@ -656,37 +565,14 @@ func TestIPAMRoutes_UpdatePoolRejectedByService(t *testing.T) {
 	}
 }
 
-func TestIPAMRoutes_UpdatePoolAppliesEveryProvidedField(t *testing.T) {
-	var gotUpdate *platformv1.UpdateIPAMPoolRequest
-	mr := newIPAMTestRouter(t, &mockIPAMGatewayService{
-		getPoolFunc: func(context.Context, *platformv1.GetIPAMPoolRequest) (*platformv1.GetIPAMPoolResponse, error) {
-			return &platformv1.GetIPAMPoolResponse{Pool: testPoolProto("prod-v4")}, nil
-		},
-		updatePoolFunc: func(_ context.Context, req *platformv1.UpdateIPAMPoolRequest) (*platformv1.UpdateIPAMPoolResponse, error) {
-			gotUpdate = req
-			return &platformv1.UpdateIPAMPoolResponse{Pool: testPoolProto("prod-v4")}, nil
-		},
-	})
-
-	body := `{"gateway":"198.51.100.254","zone":"edge","description":"edge IPv4",` +
-		`"default_lease_duration_nanos":7200000000000,"inactivity_timeout_nanos":600000000000}`
+// A gateway service without the atomic partial update is refused outright:
+// a read followed by a full update could lose a concurrent one.
+func TestIPAMRoutes_UpdatePoolNeedsPatcher(t *testing.T) {
+	mr := newIPAMTestRouter(t, platformv1.UnimplementedGatewayServiceServer{})
 	rec := httptest.NewRecorder()
-	mr.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sdn/gateway/ipam/pools/prod-v4", bytes.NewBufferString(body)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
-	}
-	if gotUpdate.GetName() != "prod-v4" {
-		t.Fatalf("omitted name was not preserved: %q", gotUpdate.GetName())
-	}
-	if gotUpdate.GetGateway() != "198.51.100.254" ||
-		gotUpdate.GetZone() != "edge" ||
-		gotUpdate.GetDescription() != "edge IPv4" ||
-		gotUpdate.GetDefaultLeaseDurationNanos() != 7200e9 ||
-		gotUpdate.GetInactivityTimeoutNanos() != 600e9 {
-		t.Fatalf("provided fields were not applied: %+v", gotUpdate)
-	}
-	if gotUpdate.GetUpdateWindow() {
-		t.Fatal("a body without window fields must not replace the window")
+	mr.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/sdn/gateway/ipam/pools/prod-v4", bytes.NewBufferString(`{"name":"renamed"}`)))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501 (body=%s)", rec.Code, rec.Body.String())
 	}
 }
 

@@ -340,7 +340,10 @@ kernel's reason is in the message on every transport.
 **Flow measurement mutates the bridge.** It installs ephemeral flows into the
 dedicated perf table 250 under cookie `0xF1BE00FF00000000`, times the install,
 and removes them with one cookie-scoped delete
-(`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
+(`pkg/sdn/gateway/services/perf/service.go`). Each flow carries an OpenFlow hard
+timeout of 60 seconds (`FlowHardTimeout`, not a setting): a run whose delete
+fails returns an error, and the switch removes the flows it left by itself.
+The flow table changes, which is why the measurement is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
 `sdn:read` (`pkg/api/mcp/authz.go`).
 
