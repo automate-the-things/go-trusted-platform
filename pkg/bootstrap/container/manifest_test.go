@@ -64,6 +64,48 @@ func TestBuildManifest_BootModel(t *testing.T) {
 	}
 }
 
+// TestManifest_CarriesTheStateVolume: a node's state volume travels with each
+// of its MACs through the file, a node without one gets no key, and a manifest
+// written before the field loads.
+func TestManifest_CarriesTheStateVolume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.yaml")
+	want := ManifestStateVolume{Size: 1 << 30, Class: "fast"}
+	written := BuildManifest([]DiscoveredNodeInfo{
+		{MACs: []string{"aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"}, Role: "worker", Hostname: "d1", BootModel: "diskless", StateVolume: &want},
+		{MACs: []string{"aa:bb:cc:dd:ee:03"}, Role: "worker", Hostname: "disk-01"},
+	})
+	if err := written.SaveToFile(path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Nodes) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(loaded.Nodes))
+	}
+	for i := range 2 {
+		if got := loaded.Nodes[i].StateVolume; got == nil || *got != want {
+			t.Errorf("entry %d state volume = %+v, want %+v", i, got, want)
+		}
+	}
+	if got := loaded.Nodes[2].StateVolume; got != nil {
+		t.Errorf("a node without a state volume carries %+v", got)
+	}
+
+	old := "nodes:\n  - mac: aa:bb:cc:dd:ee:01\n    role: worker\n    hostname: d1\n    boot_model: diskless\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = LoadManifest(path)
+	if err != nil {
+		t.Fatalf("a manifest without the field: %v", err)
+	}
+	if len(loaded.Nodes) != 1 || loaded.Nodes[0].Hostname != "d1" || loaded.Nodes[0].StateVolume != nil {
+		t.Errorf("a manifest without the field loaded as %+v", loaded.Nodes)
+	}
+}
+
 func TestBuildManifest_Empty(t *testing.T) {
 	manifest := BuildManifest(nil)
 	if len(manifest.Nodes) != 0 {
