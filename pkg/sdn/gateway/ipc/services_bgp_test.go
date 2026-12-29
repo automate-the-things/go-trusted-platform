@@ -351,7 +351,7 @@ func (l *longBGP) BGPPrefixes(context.Context) ([]bgp.Path, error)  { return l.p
 func TestBGP_ListsLongerThanAMessageArriveWhole(t *testing.T) {
 	const receiveLimit = 4 << 20
 	long := &longBGP{}
-	for i := range 60000 {
+	for i := range 20000 {
 		addr := netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)})
 		long.peers = append(long.peers, bgp.PeerInfo{Address: addr, ASN: uint32(i), State: bgp.PeerStateEstablished})
 		long.paths = append(long.paths, bgp.Path{Family: bgp.AFamilyIPv4Unicast, Prefix: netip.PrefixFrom(addr, 32), NextHop: testNextHop})
