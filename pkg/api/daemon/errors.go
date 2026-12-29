@@ -2211,11 +2211,11 @@ func (e ErrConfigDeliveryServiceNotAvailable) Error() string {
 	return "config delivery service is not available"
 }
 
-// GRPCStatus classifies the error as Unavailable, the code the gRPC
-// ConfigDeliveryService answers with when no service is wired, so MCP
-// reports the same error class.
+// GRPCStatus classifies the error as the canonical not-configured answer for
+// service "configdelivery" (codes.Unavailable, SERVICE_NOT_CONFIGURED), so
+// every transport reports the same error class.
 func (e ErrConfigDeliveryServiceNotAvailable) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "configdelivery", Detail: e.Error()}.GRPCStatus()
 }
 
 // ErrConfigDeliveryClassified carries a config delivery error over MCP with
