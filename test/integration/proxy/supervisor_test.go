@@ -39,6 +39,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/process"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 )
@@ -145,6 +148,7 @@ const supervisedBridge = "br-gwsup"
 var probes = map[string]func(gw *supervisedGatewayd) bool{
 	"datapath": (*supervisedGatewayd).datapathReconciled,
 	"proxy":    (*supervisedGatewayd).proxyServes,
+	"rib":      (*supervisedGatewayd).ribAdopted,
 	"routing":  (*supervisedGatewayd).bgpListens,
 }
 
@@ -185,8 +189,8 @@ func TestGatewaydSupervisorKillUnderLoad(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if strings.Join(names, ",") != "datapath,proxy,routing" {
-		t.Fatalf("supervised children = %v, want the datapath, proxy and routing processes", started)
+	if strings.Join(names, ",") != "datapath,proxy,rib,routing" {
+		t.Fatalf("supervised children = %v, want the datapath, proxy, rib and routing processes", started)
 	}
 
 	for _, name := range names {
@@ -198,6 +202,9 @@ func TestGatewaydSupervisorKillUnderLoad(t *testing.T) {
 			before := gw.children(t)
 			failedBefore := load.failed.Load()
 			gw.programmed = gw.bridge(t)
+			if name == "rib" {
+				plantRoutes(t)
+			}
 
 			killedAt := time.Now()
 			if err := syscall.Kill(before[name], syscall.SIGKILL); err != nil {
@@ -370,7 +377,7 @@ func processGone(pid int) bool {
 }
 
 // startSupervisedGatewayd runs `gatewayd serve` with the process model on
-// and waits until both supervised children serve.
+// and waits until every supervised child serves.
 func startSupervisedGatewayd(t *testing.T) *supervisedGatewayd {
 	t.Helper()
 	binary := os.Getenv(EnvGatewaydPath)
@@ -479,11 +486,11 @@ func (g *supervisedGatewayd) launch(t *testing.T) {
 		close(exited)
 	}()
 
-	what := fmt.Sprintf("gatewayd (pid %d) datapath, proxy and routing children to serve", cmd.Process.Pid)
+	what := fmt.Sprintf("gatewayd (pid %d) datapath, proxy, rib and routing children to serve", cmd.Process.Pid)
 	waitUntil(t, 60*time.Second, what, func() string {
 		g.requireRunning(t)
 		children := g.children(t)
-		for _, name := range []string{"datapath", "proxy", "routing"} {
+		for _, name := range []string{"datapath", "proxy", "rib", "routing"} {
 			if children[name] == 0 {
 				return "no " + name + " child running"
 			}
@@ -630,6 +637,61 @@ func (g *supervisedGatewayd) bgpListens() bool {
 		return false
 	}
 	return conn.Close() == nil
+}
+
+// The routes plantRoutes puts in a table nothing else uses, with the protocol
+// number and metric rib writes for each producer. The suite's configuration
+// enables bgp and not tunnels.
+const (
+	ribTable         = 26100
+	bgpRoute         = "198.18.201.0/24"
+	bgpProtocol      = 241
+	bgpDistance      = 20
+	tunnelsRoute     = "198.18.200.0/24"
+	tunnelsProtocol  = 240
+	tunnelsDistance  = 1
+	ribRouteLinkName = "lo"
+)
+
+// plantRoutes installs one route of each producer.
+func plantRoutes(t *testing.T) {
+	t.Helper()
+	link, err := netlink.LinkByName(ribRouteLinkName)
+	if err != nil {
+		t.Fatalf("find %s: %v", ribRouteLinkName, err)
+	}
+	for _, planted := range []struct {
+		prefix             string
+		protocol, distance int
+	}{
+		{bgpRoute, bgpProtocol, bgpDistance},
+		{tunnelsRoute, tunnelsProtocol, tunnelsDistance},
+	} {
+		dst, err := netlink.ParseIPNet(planted.prefix)
+		if err != nil {
+			t.Fatalf("parse %s: %v", planted.prefix, err)
+		}
+		route := &netlink.Route{
+			Table: ribTable, Dst: dst, Priority: planted.distance, LinkIndex: link.Attrs().Index,
+			Protocol: netlink.RouteProtocol(planted.protocol), Scope: netlink.SCOPE_LINK,
+		}
+		if err := netlink.RouteAdd(route); err != nil {
+			t.Fatalf("add route %s: %v", planted.prefix, err)
+		}
+		t.Cleanup(func() {
+			if err := netlink.RouteDel(route); err != nil && !errors.Is(err, unix.ESRCH) {
+				t.Errorf("delete route %s: %v", planted.prefix, err)
+			}
+		})
+	}
+}
+
+// ribAdopted reports whether the relaunched rib has read the planted routes:
+// it keeps the bgp one and removes the one of tunnels, which is not
+// configured.
+func (g *supervisedGatewayd) ribAdopted() bool {
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{Table: ribTable}, netlink.RT_FILTER_TABLE)
+	return err == nil && len(routes) == 1 && routes[0].Dst.String() == bgpRoute
 }
 
 // datapathProgrammed reports whether the running datapath child has
