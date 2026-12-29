@@ -32,7 +32,6 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/object"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -100,7 +99,6 @@ func setup() {
 	}
 
 	initParams := &app.AppInitParams{
-		PlatformCA: 1,
 		SOPin:      []byte("123456"),
 		Pin:        []byte("123456"),
 		Initialize: true,
@@ -112,11 +110,6 @@ func setup() {
 		panic(fmt.Sprintf("Failed to initialize app: %v", err))
 	}
 
-	datastore, err := quicbaas.NewFactory(App.QuicBaaSConfig, App.Logger, nil)
-	if err != nil {
-		App.Logger.FatalError(err)
-	}
-
 	// Use in-memory QuicBaaS ObjectStorage for ACME DAO in tests
 	acmeMemoryClient := object.NewMemoryClient()
 	acmeDAOFactory, err := acmequicbaas.NewFactory(acmeMemoryClient)
@@ -124,7 +117,8 @@ func setup() {
 		App.Logger.FatalError(err)
 	}
 
-	serviceRegistry, err := service.NewRegistry(App.Logger, nil, nil, nil, nil, datastore)
+	// The registry opens its DAOs at once, so it needs the factory Init started.
+	serviceRegistry, err := service.NewRegistry(App.Logger, nil, nil, nil, nil, App.DAOFactory())
 	if err != nil {
 		App.Logger.FatalError(err)
 	}

@@ -298,6 +298,58 @@ func TestMASQUEPlane_RefusesAnAddressTheGatewayDidNotAssign(t *testing.T) {
 	assert.Nil(t, plane.active.Load())
 }
 
+func TestMASQUEPlane_RefusesARouteOverTheGateway(t *testing.T) {
+	for _, route := range []string{"0.0.0.0/0", "127.0.0.0/8"} {
+		t.Run(route, func(t *testing.T) {
+			gw := newMASQUEGateway(t)
+			gw.admit(t, "192.0.2.2/32")
+			plane, tuns := gw.clientPlane(t)
+			lease := gw.lease()
+			lease.Endpoint.MASQUE.Routes = []string{"198.18.0.0/16", route}
+
+			_, err := plane.Up(context.Background(), lease)
+
+			var unusable *ErrLeaseUnusable
+			require.ErrorAs(t, err, &unusable)
+			assert.Contains(t, unusable.Reason, route)
+			assert.Empty(t, tuns.configs, "no TUN opens for a lease that cannot carry its own session")
+			assert.Nil(t, plane.active.Load())
+		})
+	}
+}
+
+func TestMASQUEEndpoint_CheckRoutesComparesTheDialledAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		gateway net.Addr
+		route   string
+		covered bool
+	}{
+		{"IPv4 inside", &net.UDPAddr{IP: net.IPv4(203, 0, 113, 7).To4(), Port: 443}, "203.0.113.0/24", true},
+		{"IPv4 outside", &net.UDPAddr{IP: net.IPv4(203, 0, 113, 7).To4(), Port: 443}, "198.51.100.0/24", false},
+		{"IPv4-mapped inside", &net.UDPAddr{IP: net.ParseIP("::ffff:203.0.113.7"), Port: 443}, "203.0.113.0/24", true},
+		{"IPv4-mapped outside", &net.UDPAddr{IP: net.ParseIP("::ffff:203.0.113.7"), Port: 443}, "::/0", false},
+		{"IPv6 inside", &net.UDPAddr{IP: net.ParseIP("2001:db8::7"), Port: 443}, "2001:db8::/32", true},
+		{"IPv6 outside", &net.UDPAddr{IP: net.ParseIP("2001:db8::7"), Port: 443}, "0.0.0.0/0", false},
+		{"IPv6 with a zone", &net.UDPAddr{IP: net.ParseIP("fe80::7"), Port: 443, Zone: "eth0"}, "fe80::/10", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ep := masqueEndpoint{routes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix(tt.route)}}
+
+			err := ep.checkRoutes(tt.gateway)
+
+			if !tt.covered {
+				require.NoError(t, err)
+				return
+			}
+			var unusable *ErrLeaseUnusable
+			require.ErrorAs(t, err, &unusable)
+			assert.Contains(t, unusable.Reason, tt.route)
+		})
+	}
+}
+
 func TestMASQUEPlane_AGatewayOutsideTheRootsIsUnreachable(t *testing.T) {
 	gw := newMASQUEGateway(t)
 	gw.admit(t, "192.0.2.2/32")

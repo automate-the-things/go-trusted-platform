@@ -90,6 +90,19 @@ go-xkms trust fetcher asks for by default.
   the certificate files and does not refresh the host's trust bundle
   (`update-ca-certificates`).
 
+### The revocation verdict of a verification
+
+`revoked` answers only a request that sets `verify_revocation` (QUIC
+`CheckRevoked`). The CA's own list and the revocation record in the object
+store are both read; either one makes the certificate revoked. When neither
+says so and one of them could not be read, or there is no source to read,
+the request fails (gRPC `Unavailable`, REST 503, QUIC `StatusUnavailable`):
+an unknown status is never answered as `revoked: false`. An object store that
+refuses the record's name cannot hold the record: the CA's list then decides,
+and without a CA the request fails. Without the flag
+the wire still carries the bool's zero value, which is no verdict; the
+JavaScript SDK leaves `revoked` out in that case.
+
 ### One certificate on every transport
 
 The gRPC service is the reference shape for a certificate. Its `Certificate`
@@ -229,7 +242,8 @@ JWS, or the client address when there is none.
 The challenge types this platform's device enrollment relies on — `endorse-01`,
 `enroll-01`, `device-attest-01` — are **go-xkms's** to implement; this repository
 hosts the server. It offers the first two; it has no verifier for
-`device-attest-01` yet, so it does not offer that one ([acme.md](acme.md)).
+`device-attest-01` yet, so `platformd` does not start when a web service with
+ACME enabled lists that one, and the error names it ([acme.md](acme.md)).
 
 ---
 

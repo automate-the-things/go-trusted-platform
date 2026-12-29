@@ -489,6 +489,7 @@ func (q *QUICAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) 
 		},
 		Name:        keyName(opts),
 		Description: opts.Description,
+		Tags:        opts.Tags,
 		Owner:       opts.Owner,
 	}
 

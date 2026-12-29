@@ -601,6 +601,9 @@ func (m *MCPAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) (
 	if opts.Description != "" {
 		args["description"] = opts.Description
 	}
+	if len(opts.Tags) > 0 {
+		args["tags"] = opts.Tags
+	}
 	if opts.Owner != "" {
 		args["owner"] = opts.Owner
 	}

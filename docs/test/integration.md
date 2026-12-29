@@ -830,7 +830,10 @@ pull request, and `CI Gate` needs it there. It is a separate file rather than a
   file's rows. A FIPS row therefore can never excuse an Integration failure,
   and an Integration row can never excuse a FIPS one.
 
-`make test-fips` always consults the FIPS baseline. The unit tests' output
+`make test-fips` links the tests with the Go Cryptographic Module the Makefile
+pins (`GOFIPS140=$(FIPS_MODULE)`, v1.26.0); `make test-fips FIPS_MODULE=latest`
+runs them on the module source of the installed Go release. Both runs always
+consult the FIPS baseline. The unit tests' output
 also goes to `FIPS_LOG`. When `make test` fails,
 `scripts/foreignfailures -job fips` decides the result. A failure is foreign
 only when **all** of these hold:

@@ -116,14 +116,17 @@ backend.
 | Backend | Persistence | Consistency | Use |
 |---------|-------------|-------------|-----|
 | `memory` (default) | none | strong, single instance | development, tests |
-| `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so concurrent allocators race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
+| `quicbaas` | Raft log and snapshots (via the quicbaas SDK) | each write replicated; allocation has no compare-and-swap, so two backend instances on one store race and the last writer wins ([README](README.md#quicbaas-backend)) | production |
 
 `quicbaas` needs the top-level `quicbaas:` client (`sdn.ErrIPAMBackendUnconfigured`
 otherwise). Any other name is `sdn.ErrIPAMBackendUnknown`. Both backends apply the same window
 rules and hand out the lowest free address of the window.
 
-`quicbaas` writes with no condition, so two allocators racing on one pool can
-both get the same address. A failed pool write returns `ErrPoolOperationFailed`.
+One `quicbaas` backend instance runs its pool and allocation writes one at a
+time. The store has no conditional write, so two instances racing on one pool can
+both get the same address. A failed pool write returns `ErrPoolOperationFailed`,
+except in `ExpireInactive`: its allocations are already stored as expired, so it
+returns them and logs a warning.
 See [architecture.md](architecture.md#quicbaas-concurrency).
 
 ## Pool Size
@@ -156,11 +159,14 @@ stored pool that has no `vrf`. No configuration key or API field sets it.
   `GetAllocation`, `Renew`, `Release`, `Unreserve`)
   answer for the platform's scope. Reach an allocation of another VRF by pool
   or by device (`GetAllocationsByPool`, `GetAllocationsByDevice`,
-  `ReleaseByDeviceID`).
+  `ReleaseByDeviceID`), and remove a reservation there with `UnreserveInPool`.
+- The gateway APIs (gRPC, REST, MCP and QUIC) release by address, so they
+  allocate from pools of the platform's scope only; for a pool of another VRF
+  they answer that the pool does not exist.
 - `UpdatePool` may move a pool to another VRF where nothing overlaps it, and
   only while none of its addresses is allocated or reserved
-  (`ipam.ErrPoolHasAllocations` otherwise). The move drops the records of its
-  released addresses.
+  (`ipam.ErrPoolHasAllocations` otherwise). The stored move drops the
+  records of its released addresses; a refused or failed one keeps them.
 
 Pool names and IDs stay unique across all VRFs.
 

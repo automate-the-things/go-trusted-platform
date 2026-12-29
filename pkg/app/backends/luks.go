@@ -699,6 +699,10 @@ func (b *LUKSBackend) EnrollTPM(ctx context.Context, req *daemon.LUKSEnrollTPMRe
 	}
 	passphrase, tokenJSON, err := b.tpm.Seal(ctx, req.Handle, req.PCRs)
 	if err != nil {
+		if errors.Is(err, ErrLUKSTPMNoTransport) {
+			// The configured TPM cannot be opened.
+			return nil, &SentinelCauseError{Sentinel: ErrLUKSHardwareUnavailable, Cause: err}
+		}
 		return nil, err
 	}
 	defer clearBytes(passphrase)
@@ -757,11 +761,11 @@ func (b *LUKSBackend) EnrollRecovery(ctx context.Context, req *daemon.LUKSEnroll
 		return nil, err
 	}
 	defer unlock()
-	recoveryKey, err := luks2.AddRecoveryKey(
-		req.Device,
-		[]byte(req.ExistingPassphrase),
-		recoveryOpts,
-	)
+	before, err := luks2.ListKeyslots(req.Device)
+	if err != nil {
+		return nil, err
+	}
+	recoveryKey, err := luks2.GenerateRecoveryKey(recoveryOpts.Length, recoveryOpts.Format)
 	if err != nil {
 		return nil, err
 	}
@@ -776,8 +780,31 @@ func (b *LUKSBackend) EnrollRecovery(ctx context.Context, req *daemon.LUKSEnroll
 		return nil, err
 	}
 
+	// The keyslot is keyed with the text the operator receives, not with the
+	// raw key bytes luks2.AddRecoveryKey would use: every unlock path takes
+	// the typed passphrase as is.
+	credential := []byte(formatted)
+	defer clearBytes(credential)
+	if err := luks2.AddKey(
+		req.Device,
+		[]byte(req.ExistingPassphrase),
+		credential,
+		&luks2.AddKeyOptions{
+			KDFType:        recoveryOpts.KDFType,
+			Argon2Time:     recoveryOpts.Argon2Time,
+			Argon2Memory:   recoveryOpts.Argon2Memory,
+			Argon2Parallel: recoveryOpts.Argon2Parallel,
+		},
+	); err != nil {
+		return nil, err
+	}
+	newSlot, err := detectNewSlot(req.Device, before)
+	if err != nil {
+		return nil, err
+	}
+
 	return &daemon.LUKSEnrollRecoveryResult{
-		Slot:        int32(recoveryKey.Keyslot),
+		Slot:        int32(newSlot),
 		RecoveryKey: formatted,
 	}, nil
 }

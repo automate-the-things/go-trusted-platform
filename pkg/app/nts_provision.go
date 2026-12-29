@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"strconv"
@@ -430,6 +431,13 @@ func (app *App) RegisterNTSCertTarget(ctx context.Context) {
 			return app.reissueNTSCertificateFromCA(ctx, keyPath, certPath)
 		},
 		DueOverride: func(ctx context.Context, cert *x509.Certificate, readErr error) (bool, string) {
+			// An endpoint without TLS 1.3 is refused whatever certificate it
+			// serves, so a new one cannot repair it: not due, and the sweep
+			// reports the refusal as the target's failure.
+			var refused bmc.ErrTLS13Required
+			if errors.As(readErr, &refused) {
+				return false, ""
+			}
 			if readErr != nil || cert == nil {
 				// This target registers only when NTS serving is enabled,
 				// so an unreadable NTS-KE endpoint means the identity was

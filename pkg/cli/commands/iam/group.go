@@ -406,14 +406,14 @@ func runGroupDelete(flags *cli.CommonFlags, tenantID, groupID string) error {
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Group deleted successfully: %s", groupID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete group: %s", groupID))
+			printer.PrintError(fmt.Sprintf("Failed to delete group: %s: %s", groupID, refusalReason(status)))
 		}
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
 
-	return checkStatus("failed to delete group", status)
+	return checkStatus(flags.OutputFormat, "failed to delete group", status)
 }
 
 func runGroupAddMember(flags *cli.CommonFlags, tenantID, groupID, userID string) error {

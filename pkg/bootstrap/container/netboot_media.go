@@ -53,6 +53,9 @@ type NetbootMedia struct {
 	// ARM64IPXE is the db-signed arm64 iPXE served as snponly-aarch64.efi,
 	// or empty.
 	ARM64IPXE string `yaml:"arm64_ipxe,omitempty"`
+	// X86_64IPXE is the db-signed x86-64 iPXE served as ipxe.efi in place
+	// of the upstream download, or empty.
+	X86_64IPXE string `yaml:"x86_64_ipxe,omitempty"`
 	// HTTPBoot is the directory of the Raspberry Pi HTTP boot files: the
 	// signed boot.img and its boot.sig, which the bootloader EEPROM fetches
 	// from HTTP_HOST/HTTP_PATH, or empty.
@@ -113,7 +116,7 @@ func LoadNetbootMedia(root string) (*NetbootMedia, error) {
 			return nil, err
 		}
 	}
-	for _, f := range []struct{ field, rel string }{{"tftp_tree", media.TFTPTree}, {"arm64_ipxe", media.ARM64IPXE}} {
+	for _, f := range []struct{ field, rel string }{{"tftp_tree", media.TFTPTree}, {"arm64_ipxe", media.ARM64IPXE}, {"x86_64_ipxe", media.X86_64IPXE}} {
 		if f.rel == "" {
 			continue
 		}

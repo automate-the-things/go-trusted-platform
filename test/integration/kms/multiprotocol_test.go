@@ -30,6 +30,7 @@ package kms
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -209,10 +210,18 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	})
 }
 
-// testKeyGenerateMetadata checks what a caller gets for a description or an
-// owner sent in the generate request, reading the key back before any
-// metadata update. The web service route refuses both and makes no key
-// (docs/kms/api.md); every other transport records the description.
+// isRESTStatus reports whether err is the REST API's own answer with status.
+// A timeout, a refusal or a backend error is not proof that a key is missing.
+func isRESTStatus(err error, status int) bool {
+	var apiErr ErrRESTAPIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == status
+}
+
+// testKeyGenerateMetadata checks what a caller gets for a description, tags
+// or an owner sent in the generate request, reading the key back before any
+// metadata update. The web service route refuses all three and makes no key
+// (docs/kms/api.md); every other transport records the description, and the
+// tags where it can send them: platformctl has no flag for them.
 func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
 	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -220,6 +229,7 @@ func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands,
 	if _, ok := cmd.(*RESTAdapter); ok {
 		refused := map[string]KeyGenerateOptions{
 			"description": {Description: "refused description"},
+			"tags":        {Tags: map[string]string{"team": "refused-tag"}},
 			"owner":       {Owner: "refused-owner"},
 		}
 		for field, opts := range refused {
@@ -235,7 +245,8 @@ func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands,
 				assert.Contains(t, apiErr.Message, field, "the answer names the refused field")
 
 				_, err = cmd.KeyGet(testCtx, opts.KeyID, 0)
-				require.Error(t, err, "a refused generate leaves no key")
+				require.True(t, isRESTStatus(err, http.StatusNotFound),
+					"a refused generate leaves no key: want 404 from the lookup, got %v", err)
 			})
 		}
 		return
@@ -254,6 +265,24 @@ func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands,
 		metadata, err := cmd.KeyMetadata(testCtx, keyID)
 		require.NoError(t, err)
 		assert.Equal(t, "recorded by the generate", metadata.Description)
+	})
+
+	if _, ok := cmd.(*CLIAdapter); ok {
+		return
+	}
+	t.Run("GenerateRecordsTags", func(t *testing.T) {
+		keyID := prefix + "-keygen-tagged"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:     keyID,
+			Algorithm: "AES-256-GCM",
+			Purpose:   "encrypt",
+			Tags:      map[string]string{"team": "security"},
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "security", metadata.Tags["team"])
 	})
 }
 

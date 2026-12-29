@@ -1206,6 +1206,12 @@ func (s *FirstbootSealStrategy) copyInstallerToRoot(mappingName, recoveryKey, se
 		}
 	}
 
+	// Gateway-role nodes also get gatewayd (#66), in the root that boots next.
+	// Neither a failure nor a missing control-plane identity stops the boot.
+	if err := installGatewaydInRoot(rootMountPoint, func(msg string, kv ...any) { s.logger.Info(msg, kv...) }); err != nil {
+		fmt.Fprintf(os.Stderr, "[FIRSTBOOT-SEAL] WARNING: gatewayd: %v\n", err)
+	}
+
 	// Recovery key disposition is handled by applyRecoveryKeyStrategy()
 	// after copyInstallerToRoot returns. DO NOT write the recovery key
 	// unconditionally to /root/luks-recovery.txt — that would leak the

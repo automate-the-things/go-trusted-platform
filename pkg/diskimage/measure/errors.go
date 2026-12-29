@@ -45,6 +45,47 @@ func (e *MalformedImageError) Error() string {
 	return "measure: malformed image: " + e.Reason
 }
 
+// MalformedFirmwareError is a guest firmware file whose table or SEV metadata
+// PredictSNPLaunch cannot read. Offset is the place in the file, zero when
+// the reason is not about one place.
+type MalformedFirmwareError struct {
+	Offset int
+	Reason string
+}
+
+func (e *MalformedFirmwareError) Error() string {
+	return fmt.Sprintf("measure: malformed guest firmware at byte %d: %s", e.Offset, e.Reason)
+}
+
+// MissingHashPageError is a guest firmware file without a page for the hashes
+// of the kernel file, the initrd and the command line.
+type MissingHashPageError struct {
+	Reason string
+}
+
+func (e *MissingHashPageError) Error() string {
+	return "measure: the guest firmware has no hash page: " + e.Reason
+}
+
+// UnknownCPUModelError is a CPU model whose processor signature the
+// prediction does not know.
+type UnknownCPUModelError struct {
+	Model string
+}
+
+func (e *UnknownCPUModelError) Error() string {
+	return fmt.Sprintf("measure: no processor signature is known for CPU model %q", e.Model)
+}
+
+// ProcessorCountError is a number of virtual processors no guest can have.
+type ProcessorCountError struct {
+	Count int
+}
+
+func (e *ProcessorCountError) Error() string {
+	return fmt.Sprintf("measure: a guest cannot have %d processors", e.Count)
+}
+
 // MalformedEventLogError is a TCG event log ParseEventLog cannot read. Offset
 // is the first byte of the failing record.
 type MalformedEventLogError struct {
