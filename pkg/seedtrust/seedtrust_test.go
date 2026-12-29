@@ -250,7 +250,7 @@ func TestReadKeyFile(t *testing.T) {
 		assert.ErrorIs(t, refused, os.ErrNotExist)
 	})
 	t.Run("directory", func(t *testing.T) {
-		requireRefused(t, t.TempDir())
+		assert.Equal(t, "it is not a regular file", requireRefused(t, t.TempDir()).Reason)
 	})
 	t.Run("FIFO", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "fifo")
@@ -264,6 +264,7 @@ func TestReadKeyFile(t *testing.T) {
 		case err := <-done:
 			var refused *KeyFileError
 			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, "it is not a regular file", refused.Reason)
 		case <-time.After(10 * time.Second):
 			t.Fatal("ReadKeyFile blocks on a FIFO")
 		}
