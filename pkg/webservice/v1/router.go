@@ -14,9 +14,12 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -165,7 +168,7 @@ func (v1Router *Router) RegisterEdgeRoutes(root *mux.Router, baseURI string) boo
 }
 
 // RegisterProvisioningRoutes mounts on root the one route a provisioning
-// listener carries: GET {baseURI}/devices/config, the boot-time config fetch
+// listener carries: GET {baseURI}/platform/devices/config, the boot-time config fetch
 // (#177). The route is unauthenticated by design — its caller is a machine
 // still booting with no credential — so it is served only from a listener
 // bound inside the isolated provisioning zone, and no other surface mounts
@@ -619,9 +622,9 @@ func (v1Router *Router) deviceRoutes() {
 	deviceRouter.RegisterMachineFacingRoutes(v1Router.router)
 	deviceRouter.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
 
-	// Register bootstrap seeder routes at /devices/templates.
+	// Register bootstrap seeder routes at /platform/devices/templates.
 	// These use a simplified request format consumed by the bootstrap seeder.
-	// Its GET /devices/config is not mounted here: only the provisioning
+	// Its GET /platform/devices/config is not mounted here: only the provisioning
 	// surface carries it (RegisterProvisioningRoutes, #177).
 	if templateService != nil && profileService != nil {
 		seederRouter := restdevice.NewDeviceRouter(
@@ -867,10 +870,17 @@ func (v1Router *Router) gatewayRoutes() {
 // routes they register before sdnRoutes, whose unconfigured-SDN 503 stub on
 // /sdn would otherwise hide them.
 //
-// The load balancer and datapath are one shared gateway with no tenant
-// filter: operator work behind the admin gate, then the system tenant, so
-// an admin of another tenant is refused. Without the tenant guard every
-// route answers 403, so a guard that cannot be built mounts none of them.
+// The load balancer, NAT64 translator and datapath are one shared gateway
+// with no tenant filter: operator work behind the admin gate, then the
+// system tenant, so an admin of another tenant is refused, then the route's
+// scope as on gRPC (sdn:read for the reads, sdn:write to add a VIP or
+// replace its backends, sdn:delete to remove one), so an admin token
+// limited to sdn:read cannot change a VIP. A guard that cannot be built
+// mounts none of the routes. Without the platform token middleware no
+// scope authorizer is set and every route answers 403, so the capabilities
+// listing reports them unavailable. A backend absent on this node (load
+// balancer, NAT64 translator or perf counters) answers SERVICE_NOT_CONFIGURED
+// and the listing reports its routes not configured.
 func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServer) {
 	_, guard, err := v1Router.authorization()
 	if err != nil {
@@ -879,19 +889,100 @@ func (v1Router *Router) gatewayStatusRoutes(server platformv1.GatewayServiceServ
 		return
 	}
 	systemTenant := guard.RequireTenant(v1Router.restHandlerRegistry.TenantID())
+	scoped, hasScopes := v1Router.authMiddleware().(middleware.ScopeAuthorizer)
+	admit := func(next http.Handler) http.Handler {
+		return systemTenant(sdnMethodScope(scoped, next))
+	}
 
-	lb := restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter)
-	lb.SetSystemTenantGuard(systemTenant)
-	lb.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
-
-	nat64 := restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter)
-	nat64.SetSystemTenantGuard(systemTenant)
-	nat64.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
-
-	perf := restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter)
-	perf.SetSystemTenantGuard(systemTenant)
-	perf.RegisterRoutes(v1Router.gated(common.ROLE_ADMIN))
+	// The datapath child behind a backend may start after this process and
+	// without the service, so its status RPC is asked for each capabilities
+	// listing. Only a SERVICE_NOT_CONFIGURED answer disables the routes; a
+	// child that cannot be reached leaves them enabled.
+	routers := []struct {
+		name   string
+		status func(context.Context) error
+		routes interface {
+			SetSystemTenantGuard(func(http.Handler) http.Handler)
+			RegisterRoutes(*mux.Router)
+		}
+	}{
+		{
+			name: gatewayLBService,
+			status: func(ctx context.Context) error {
+				return errOf(server.GetLBStatus(ctx, &platformv1.GetLBStatusRequest{}))
+			},
+			routes: restgateway.NewLBRouter(v1Router.logger, server, v1Router.responseWriter),
+		},
+		{
+			name: gatewayNAT64Service,
+			status: func(ctx context.Context) error {
+				return errOf(server.GetNAT64Status(ctx, &platformv1.GetNAT64StatusRequest{}))
+			},
+			routes: restgateway.NewNAT64Router(v1Router.logger, server, v1Router.responseWriter),
+		},
+		{
+			name: gatewayPerfService,
+			status: func(ctx context.Context) error {
+				return errOf(server.GetPerfDatapath(ctx, &platformv1.GetPerfDatapathRequest{}))
+			},
+			routes: restgateway.NewPerfRouter(v1Router.logger, server, v1Router.responseWriter),
+		},
+	}
+	for _, r := range routers {
+		r.routes.SetSystemTenantGuard(admit)
+		group := v1Router.gated(common.ROLE_ADMIN)
+		routes := recordNewRoutes(group, func() { r.routes.RegisterRoutes(group) })
+		if v1Router.serviceRegistry == nil {
+			continue
+		}
+		mounted := slices.Collect(maps.Keys(routes))
+		if !hasScopes {
+			v1Router.serviceRegistry.recordUnavailable("platform-token", mounted...)
+		}
+		v1Router.serviceRegistry.recordBackendCheck(r.name, func(ctx context.Context) bool {
+			return isServiceNotConfigured(r.status(ctx))
+		}, mounted...)
+	}
 }
+
+// sdnMethodScope admits to next a caller holding the sdn scope of the
+// request's method, as the gateway RPC behind each load balancer, NAT64 and
+// perf route needs on gRPC: sdn:read to read, sdn:write to add or replace,
+// sdn:delete to remove. With no authorizer (the legacy JWT handler, whose
+// role-only session carries no scopes), and for any other method, it fails
+// closed with 403.
+func sdnMethodScope(authorizer middleware.ScopeAuthorizer, next http.Handler) http.Handler {
+	forbidden := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+	})
+	if authorizer == nil {
+		return forbidden
+	}
+	byMethod := map[string]http.Handler{
+		http.MethodGet:    authorizer.RequireScope("sdn:read")(next),
+		http.MethodPost:   authorizer.RequireScope("sdn:write")(next),
+		http.MethodPut:    authorizer.RequireScope("sdn:write")(next),
+		http.MethodDelete: authorizer.RequireScope("sdn:delete")(next),
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if h, ok := byMethod[req.Method]; ok {
+			h.ServeHTTP(w, req)
+			return
+		}
+		forbidden.ServeHTTP(w, req)
+	})
+}
+
+// The gateway backends the capabilities listing names when one is absent
+// on this node.
+const (
+	gatewayLBService    = "gateway-load-balancer"
+	gatewayNAT64Service = "gateway-nat64"
+	gatewayPerfService  = "gateway-perf"
+)
+
+// errOf drops the response of an RPC whose error alone is wanted.
+func errOf[T any](_ T, err error) error { return err }
 
 func (v1Router *Router) idevidRoutes() {
 	server := v1Router.restHandlerRegistry.IDevIDServiceServer()

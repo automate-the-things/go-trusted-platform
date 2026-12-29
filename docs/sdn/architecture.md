@@ -1,14 +1,12 @@
 # SDN Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Scope: `pkg/sdn/` (excluding `pkg/sdn/gateway/`), `pkg/switch/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
-> **Verification scope.** The whole page was re-checked against the code on
-> 2026-10-15: package boundaries, the port state machine and its diagram, the
-> package details, struct snippets and error lists. The box diagrams are
-> schematic; the error lists are a selection, not the full set.
+> The box diagrams are schematic. The error lists are a selection, not the
+> full set.
 
 ## The problem
 
@@ -26,7 +24,7 @@ the port is on a provisioning-only path or in quarantine.
 
 Segmentation is layered: **zones** (the trust boundary), **VLANs** (the L2
 boundary within a host), and **VXLAN/EVPN** (the L2 boundary across hosts).
-Zones are the unit everything else is checked against, which is why seventeen
+Zones are the unit everything else is checked against, which is why most
 of the configuration errors ([engineering.md](engineering.md) §3) are about
 zones.
 
@@ -51,19 +49,23 @@ zones.
 | Network plan (all numbering), VXLAN, tunnels, overlay | `pkg/sdn/netplan`, `vxlan`, `tunnel`, `overlay` | this repo |
 | BGP speaker | `pkg/sdn/bgp` | this repo |
 | Fabric, zones, cluster state | `pkg/sdn/fabric`, `zone`, `cluster` | this repo |
-| Host networking (TAP, links, routes) | `pkg/sdn/netlink` | this repo |
+| Host networking (TAP devices, links) | `pkg/sdn/netlink` | this repo |
+| ARP cache reader, duplicate-address guard | `pkg/sdn/arp` | this repo |
+| First-hop redundancy (VRRPv3) | `pkg/sdn/fhrp` | this repo |
+| Host-to-host IPsec under the overlay | `pkg/sdn/ipsec` | this repo |
+| Connection-tracking zone numbers | `pkg/sdn/ct` | this repo |
+| Tenant VRFs, service addresses in a tenant VRF | `pkg/sdn/vrf`, `pkg/sdn/servicevip` | this repo |
+| Workload network policy at the instance port | `pkg/sdn/workloadpolicy` | this repo |
 | Physical switches | `pkg/switch` | this repo |
 | **Edge gateway and reverse proxy** | `pkg/sdn/gateway`, `pkg/proxy` — [`docs/gateway/`](../gateway/) | this repo, separate feature |
 | **Device certificates (IDevID) and the CA** | consumed through the quicbaas SDK | **not this repo** |
 | **Device identity records and enrollment** | `pkg/device` — [`docs/device/`](../device/) | this repo |
 | **Workload admission policy (OPA)** | `pkg/policy/opa` | this repo |
 
-The §R capability row is *"SDN — bridges, ports, flows, IDevID port
-authentication, VXLAN/EVPN overlay, IPAM, physical switch management"*, Tier 1,
-reached through `services/sdn`, `services/overlay` and `services/switch` in the
-platform SDK.
+Clients reach this feature through `services/sdn`, `services/overlay` and
+`services/switch` in the platform SDK (`sdk/go`).
 
-**Port admission is decided on the platform OPA engine; the port state machine stays in Go.** `pkg/sdn/policy` is the port state machine and enforces the decision; the decision itself (an undeclared zone goes to quarantine, a profile's admission zone must be admissible) is the `sdn_port` Rego policy, asked of `policy.PortDecider` and evaluated by `OPAPortDecider` (#2612). In `platformd` the policy store is the decider's source, so a stored `sdn_port` module replaces the embedded one. Neither is a token-authorization decision point.
+**Port admission is decided on the platform OPA engine; the port state machine stays in Go.** `pkg/sdn/policy` is the port state machine and enforces the decision; the decision itself (an undeclared zone goes to quarantine, a profile's admission zone must be admissible) is the `sdn_port` Rego policy, asked of `policy.PortDecider` and evaluated by `OPAPortDecider`. In `platformd` the policy store is the decider's source, so a stored `sdn_port` module replaces the embedded one. Neither is a token-authorization decision point.
 
 **The API does not reach the engine yet, so it refuses port authentication.**
 The daemon builds the engine for quarantine and enrollment only (`initSDNPolicy`,
@@ -71,7 +73,7 @@ The daemon builds the engine for quarantine and enrollment only (`initSDNPolicy`
 that checks the chain to the platform anchor and that the certificate is an
 IDevID. Until both exist, `SDNService.AuthenticatePort` and `RevokePortAuth`
 refuse on every transport with `policy.ErrPortAuthNotEnforced`
-(`FailedPrecondition`) and keep no state ([api.md](api.md) §4, #304).
+(`FailedPrecondition`) and keep no state ([api.md](api.md) §4).
 
 ## Data flow — a device joining the network
 
@@ -119,9 +121,9 @@ nothing to open, and refusing the certificate would enforce nothing.
    gatewayd owns, so admission composes with the gateway's inter-zone
    verdicts instead of bypassing them. The owner is read from the bridge's
    `external_ids` (`zoneflows.TerminalForBridge`; gatewayd writes it from
-   `GatewayRuntime.EnsurePipeline`, #567). The hand-off is dormant today —
-   platformd logs the owner and keeps `normal` — until the owner-change
-   reconcile exists (#557); see
+   `GatewayRuntime.EnsurePipeline`). The hand-off is not active: platformd
+   logs the owner and keeps `normal`, because it does not reconcile a change
+   of owner; see
    [`docs/gateway/architecture.md`](../gateway/architecture.md).
 
 ## What this feature deliberately does not do
@@ -131,21 +133,20 @@ nothing to open, and refusing the certificate would enforce nothing.
 - **It does not run the edge gateway.** BGP announcement, NAT, DHCP relay at the
   edge, PXE and the reverse proxy are [`docs/gateway/`](../gateway/), even
   though `sdn gateway` is where the CLI puts them.
-- **It does not manage physical switches beyond VLAN assignment and port
-  enable/disable.** Five operations, and that is the whole intended surface.
+- **It does not manage physical switches beyond VLANs and ports.** At run time
+  it lists ports, reads a port's status and access VLAN, sets the access VLAN,
+  and enables or disables a port. Bootstrap can also create the VLANs and set
+  the port modes of a declared switch.
 - **It does not make workload admission decisions.** That is platform OPA.
 - **It does not defend an address it already holds.** The duplicate-address
   guard runs once, before assignment, and refuses a contested address. It is
   not a continuous RFC 5227 conflict-resolution loop. The one address a node
   *does* share with a peer on purpose is a first-hop redundancy address: the
-  gateway's VRRPv3 speaker (`pkg/sdn/fhrp`, RFC 5798; epic #553 ruling R7,
-  recorded for the handbook in jeremyhahn/handbook#39) holds the segment's
+  gateway's VRRPv3 speaker (`pkg/sdn/fhrp`, RFC 5798) holds the segment's
   virtual address on whichever gateway is master, and the guard is told about
   it (`arp.WithSharedAddress`) so a defence from the group's virtual MAC is
   the group answering, not a conflict. Any other MAC on that address is still
-  refused. The earlier rule here — "no first-party VRRP/HSRP speaker, ever" —
-  was written before the gateway pair replaced the site's routers and is
-  superseded by that ruling.
+  refused.
 
 ## Overview
 
@@ -153,10 +154,8 @@ The SDN subsystem provides certificate-based network access control with
 OpenFlow for dynamic policy enforcement. All components are implemented in pure
 Go without external command dependencies.
 
-> **Corrected 2026-08-18.** This paragraph previously described the subsystem as
-> "using 802.1X principles". It is IDevID-certificate port authentication: there
-> is no EAP exchange and no RADIUS server anywhere in `pkg/sdn/policy`. The
-> phrase led readers to look for an authenticator they would not find.
+It is IDevID-certificate port authentication: there is no EAP exchange and no
+RADIUS server anywhere in `pkg/sdn/policy`.
 
 ## Component Architecture
 
@@ -251,7 +250,8 @@ type Entry struct {
 
 Key features:
 - Reads real-time ARP cache from kernel
-- Filters incomplete entries (00:00:00:00:00:00)
+- `LookupMAC` skips incomplete entries (00:00:00:00:00:00); `Entries` returns
+  every row
 - Thread-safe lookups
 - No external dependencies
 
@@ -286,7 +286,7 @@ Native OpenFlow 1.3 protocol implementation over Unix socket.
 - GetConfig / SetConfig (the handshake sets `miss_send_len` so packet-in works)
 - FlowMod (add/modify/delete), GroupMod, MeterMod
 - PacketIn / PacketOut
-- MultipartRequest/Reply (flow stats)
+- MultipartRequest/Reply (flow, group and meter statistics)
 - BarrierRequest/Reply
 - EchoRequest/Reply
 
@@ -294,7 +294,8 @@ Native OpenFlow 1.3 protocol implementation over Unix socket.
 - in_port, eth_dst, eth_src, eth_type, vlan_vid
 - ip_dst, ip_src (IPv4, optionally masked), ip_proto
 - tcp_dst, tcp_src, udp_dst, udp_src
-- ct_state, ct_zone, ct_mark, tunnel id and IPv4 destination, registers
+- ct_state, ct_zone, ct_mark, tunnel id and IPv4 source and destination,
+  registers
 
 **Actions:**
 - output, set_field (VLAN and others), push_vlan, pop_vlan, dec_ttl
@@ -337,7 +338,8 @@ type Operation struct {
     Where     *[][]interface{}         `json:"where,omitempty"`
     Columns   []string                 `json:"columns,omitempty"`
     Mutations [][]interface{}          `json:"mutations,omitempty"`
-    Timeout   uint                     `json:"timeout,omitempty"`
+    Timeout   *uint                    `json:"timeout,omitempty"` // wait: nil omits it, 0 fails at once
+    Until     string                   `json:"until,omitempty"`   // wait: "==" or "!="
     UUID      string                   `json:"uuid,omitempty"`
     UUIDName  string                   `json:"uuid-name,omitempty"`
     Comment   string                   `json:"comment,omitempty"`
@@ -349,9 +351,8 @@ type Operation struct {
 
 TAP device management using netlink protocol.
 
-- Create/delete TAP devices
+- Create/delete TAP devices, with an owner and group (UID/GID) set at creation
 - Set link state (up/down)
-- Set device owner (UID/GID)
 - MTU configuration
 
 ### pkg/sdn/policy
@@ -359,8 +360,8 @@ TAP device management using netlink protocol.
 IDevID-certificate port authentication with certificate-based policies. It
 has the shape of 802.1X but no EAP exchange and no RADIUS server.
 
-**Port State Machine** (`pkg/sdn/policy/state.go:186`; the full transition
-list is in [engineering.md](engineering.md) §2):
+**Port State Machine** (`validateTransition` in `pkg/sdn/policy/state.go`; the full
+transition list is in [engineering.md](engineering.md) §2):
 
 ```
 ┌────────────────────────┐
@@ -392,8 +393,9 @@ re-enrollment (→ Provisioning, Engine.UnblockPort).
 
 **Certificate Policy Extraction** (`X509PolicyExtractor`,
 `pkg/sdn/policy/certificate.go`):
-- Tenant ID: the first `Subject.Organization`, else the first dot-separated
-  part of the CommonName
+- Tenant ID: the first `Subject.OrganizationalUnit`. A certificate without one
+  is refused with `ErrMissingTenantID`; the Organization and the CommonName are
+  not used
 - Zone: the network-zone extension (OID `1.3.6.1.4.1.29377.101.21`). Absent,
   the profile decides; a zone the node has not declared is replaced by the
   quarantine zone and reported as `ErrZoneNotDeclared`
@@ -574,7 +576,7 @@ Every platform host has two OVS bridges, with separate jobs:
                 └────────────────────────────────────┘
                 ┌────────────────────────────────────┐
                 │ br-int                              │  compute / qemu bridge
-                │  vnetN (VMs), ctr-* (containers)    │  never carries the trunk
+                │  qemu-* (VMs), ctr-* (containers)   │  never carries the trunk
                 └────────────────────────────────────┘
 ```
 
@@ -582,10 +584,54 @@ Every platform host has two OVS bridges, with separate jobs:
   addresses. For every `network.bonds[].vlans[]` entry `{zone, ipv4-address}`
   platformd creates an OVS internal port named `zone<VLAN>` (`zone406` for
   control-plane in environment 4) on the bond's bridge, tagged with the zone's
-  VLAN from the plan, runs the duplicate-address guard (#508) and assigns the
+  VLAN from the plan, runs the duplicate-address guard and assigns the
   address. The bridge's own interface carries no address: an untagged address
   would land on the trunk's native VLAN, provisioning. The lifecycle and
   matrix flows of the policy engine are programmed here.
 - **`br-int`** is the integration bridge for workload ports. Nothing patches
   it to `br-fabric`: workloads reach the network only through the overlay
-  (EVPN/VXLAN, #709), never on an underlay VLAN.
+  (EVPN/VXLAN), never on an underlay VLAN.
+
+## The topology of every host
+
+`GetNetworkTopology` answers for every host of the cluster, whichever host is
+asked. The host that is asked reads its own switch at the call. It reads every
+other host from the record that host keeps in the system tenant's store
+(`pkg/sdn/cluster/topology_dao.go`), one record for each host, replaced whole
+at each write and read by the host's cluster node id.
+
+- **When a host writes its record.** `pkg/sdn/topology/publish.go` reads the
+  switch every 5 seconds. It writes when a bridge, a port or a tunnel has
+  changed, and every 30 seconds with the packet, byte and flow counts. New
+  counts alone are not a change. A failed read of the switch writes nothing. A
+  failed write is logged and tried again at the next check. The publisher runs
+  only when the daemon has a switch and a store, and stops with the daemon.
+- **A host that does not answer.** A member of the cluster with no record, or
+  with one older than 90 seconds, is listed as `not_answering` with what it
+  last had. A host that was never read has no read time. The age is taken from
+  the read time in the record, so the clocks of the hosts must agree; a record
+  more than 90 seconds in the future counts as `not_answering` too.
+- **Links, tenants and pages.** The links are built over all hosts first, and
+  the answer is then cut to what the caller may see and to the page. A link
+  therefore names both ends when they are on different pages. A tenant sees no
+  more of another host than of the one it asks.
+- **When the store or the list of members cannot be read**, the call fails
+  with `Unavailable`. It never gives a part of the network as the whole.
+- **A host in no cluster** is the whole network: it answers from its own
+  switch, and writes no record.
+
+### Size and rate of the records
+
+| Figure | Value | From |
+|--------|-------|------|
+| A record of 4096 ports on 16 bridges and 1024 tunnels | 1.2 MiB | `TestTopologyDAO_SizeOfALargeHostsRecord` |
+| The largest value the store takes | 8 MiB, the size of one Raft log entry | `proto.MaxEntrySize` of go-quicraft, applied by go-qrdb as `guardedEntryCeiling` |
+| Writes of a quiet cluster of 150 hosts | 5 each second | one write for each host every 30 seconds (`publishInterval`) |
+
+The platform sets no limit on the ports of a host or on the hosts of a
+cluster, so 4096 ports and 150 hosts are stated numbers, not maximums. The
+quotas on bridges and ports (`pkg/tenant/quotas.go`) are optional and count
+for each tenant, not for each host. Changes add to the rate: a host whose
+switch changes all the time writes at most once every 5 seconds. A record
+too large for the store is a failed write: it is logged, and the other hosts
+list that host as `not_answering`.

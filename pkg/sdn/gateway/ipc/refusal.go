@@ -68,6 +68,7 @@ var typedRefusalEncoders = []func(err error, r *ipcv1.ServiceRefusal) bool{
 		}
 		r.Class = ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_SERVICE_NOT_ACTIVE
 		r.Service = notActive.Service
+		r.NotConfigured = notActive.NotConfigured
 		return true
 	},
 	func(err error, r *ipcv1.ServiceRefusal) bool {
@@ -106,7 +107,7 @@ var typedRefusalEncoders = []func(err error, r *ipcv1.ServiceRefusal) bool{
 // refusal, keyed by class.
 var typedRefusalDecoders = map[ipcv1.ServiceRefusalClass]func(r *ipcv1.ServiceRefusal) error{
 	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_SERVICE_NOT_ACTIVE: func(r *ipcv1.ServiceRefusal) error {
-		return &gateway.ErrServiceNotActive{Service: r.GetService()}
+		return &gateway.ErrServiceNotActive{Service: r.GetService(), NotConfigured: r.GetNotConfigured()}
 	},
 	ipcv1.ServiceRefusalClass_SERVICE_REFUSAL_CLASS_NAT64_MODULE_UNAVAILABLE: func(r *ipcv1.ServiceRefusal) error {
 		return &nat64.ErrNAT64ModuleUnavailable{Instance: r.GetInstance(), Err: &ErrRemoteService{Message: r.GetCause()}}

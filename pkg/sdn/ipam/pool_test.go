@@ -132,7 +132,7 @@ func TestCalculatePoolSize(t *testing.T) {
 		{"IPv4 /31 point-to-point", "192.0.2.0/31", 2},
 		{"IPv4 /32 single host", "192.0.2.1/32", 1},
 		{"IPv4 /16", "198.18.0.0/16", 65534},
-		{"IPv4 /8", "10.0.0.0/8", 16777214},
+		{"IPv4 /15", "198.18.0.0/15", 131070},
 
 		// IPv6 tests
 		{"IPv6 /64", "2001:db8::/64", ^uint64(0)}, // Max uint64

@@ -82,7 +82,7 @@ func TestSubnet4(t *testing.T) {
 // TestSubnet4_Errors refuses a bad base, environment or offset.
 func TestSubnet4_Errors(t *testing.T) {
 	var baseErr netplan.ErrBase
-	for _, b := range []string{"10.0.0.0/16", "10.1.0.0/8", "fd00::/8"} {
+	for _, b := range []string{"198.18.0.0/16", "198.18.0.0/8", "fd00::/8"} {
 		_, err := netplan.Subnet4(netip.MustParsePrefix(b), 4, 1)
 		require.True(t, errors.As(err, &baseErr), "base %s: got %v", b, err)
 	}
@@ -118,7 +118,7 @@ func TestSubnet6(t *testing.T) {
 // TestSubnet6_Errors refuses a non-ULA, a wrong length and a bad VLAN.
 func TestSubnet6_Errors(t *testing.T) {
 	var ulaErr netplan.ErrULA
-	for _, p := range []string{"2001:db8::/48", "fd12:3456::/32", "fd12:3456:789a:1::/64", "10.0.0.0/8"} {
+	for _, p := range []string{"2001:db8::/48", "fd12:3456::/32", "fd12:3456:789a:1::/64", "192.0.2.0/24"} {
 		_, err := netplan.Subnet6(netip.MustParsePrefix(p), 406)
 		require.True(t, errors.As(err, &ulaErr), "ula %s: got %v", p, err)
 	}
@@ -171,35 +171,35 @@ func TestVNI_Errors(t *testing.T) {
 
 // TestHostNumbering covers the reference host bands of a zone subnet.
 func TestHostNumbering(t *testing.T) {
-	s := netip.MustParsePrefix("10.4.6.0/24")
+	s := netip.MustParsePrefix("192.0.2.0/24")
 
 	gw, err := netplan.Gateway(s)
 	require.NoError(t, err)
-	assert.Equal(t, "10.4.6.1", gw.String())
+	assert.Equal(t, "192.0.2.1", gw.String())
 
 	n, err := netplan.GatewayNode(s, 1)
 	require.NoError(t, err)
-	assert.Equal(t, "10.4.6.3", n.String())
+	assert.Equal(t, "192.0.2.3", n.String())
 
 	cp, err := netplan.ControlPlaneNode(s, 0)
 	require.NoError(t, err)
-	assert.Equal(t, "10.4.6.10", cp.String())
+	assert.Equal(t, "192.0.2.10", cp.String())
 	cp, err = netplan.ControlPlaneNode(s, 9)
 	require.NoError(t, err)
-	assert.Equal(t, "10.4.6.19", cp.String())
+	assert.Equal(t, "192.0.2.19", cp.String())
 
 	h, err := netplan.StaticHost(s, 29)
 	require.NoError(t, err)
-	assert.Equal(t, "10.4.6.49", h.String())
+	assert.Equal(t, "192.0.2.49", h.String())
 
-	anycast, err := netplan.AnycastGateway(netip.MustParsePrefix("10.4.192.0/24"))
+	anycast, err := netplan.AnycastGateway(netip.MustParsePrefix("198.51.100.0/24"))
 	require.NoError(t, err)
-	assert.Equal(t, "10.4.192.1", anycast.String())
+	assert.Equal(t, "198.51.100.1", anycast.String())
 }
 
 // TestHostNumbering_Errors refuses hosts outside their band or subnet.
 func TestHostNumbering_Errors(t *testing.T) {
-	s := netip.MustParsePrefix("10.4.6.0/24")
+	s := netip.MustParsePrefix("192.0.2.0/24")
 	var hostErr netplan.ErrHostNumber
 
 	_, err := netplan.GatewayNode(s, 2)
@@ -212,9 +212,9 @@ func TestHostNumbering_Errors(t *testing.T) {
 	require.True(t, errors.As(err, &hostErr), "the network address is not a host")
 	_, err = netplan.Host(s, 255)
 	require.True(t, errors.As(err, &hostErr), "the broadcast address is not a host")
-	_, err = netplan.Host(netip.MustParsePrefix("10.4.6.0/28"), 20)
+	_, err = netplan.Host(netip.MustParsePrefix("192.0.2.0/28"), 20)
 	require.True(t, errors.As(err, &hostErr), "host past the end of a /28")
-	assert.Contains(t, hostErr.Error(), "10.4.6.0/28")
+	assert.Contains(t, hostErr.Error(), "192.0.2.0/28")
 
 	p, err := netplan.Host(netip.MustParsePrefix("fd12:3456:789a:406::/64"), 10)
 	require.NoError(t, err)

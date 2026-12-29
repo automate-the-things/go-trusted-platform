@@ -274,11 +274,10 @@ This test is designed for local development and manual testing. For CI/CD:
 
 ### Related Documentation
 
-- [ACME Protocol](../../docs/ACME.md)
-- [TPM Attestation](../../docs/TPM_ATTESTATION.md)
-- [Platform Architecture](../../docs/ARCHITECTURE.md)
-- [ISO Builder](../../pkg/cmd/iso/README.md)
-- [Testenv Package](../../pkg/testenv/README.md)
+- [ACME Protocol](../../docs/ca/architecture.md)
+- [TPM Attestation](../../docs/tpm/attestation.md)
+- [Platform Architecture](../../docs/SPEC.md)
+- [ISO Builder](../../docs/installer/iso-building.md)
 
 ### Contributing
 
