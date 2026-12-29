@@ -139,11 +139,33 @@ func WithGatewayCertificateUsers(iam quicbaassdk.IAMClient) GatewayServiceOption
 
 // WithGatewayPermissions sets the IAM policy enforcement point that decides
 // whether the stored user of a client certificate may use a BGP verb. Without
-// it no certificate caller may.
+// it no certificate caller may, unless WithGatewayEmbeddedIAM says that the IAM
+// has no such point.
 func WithGatewayPermissions(pep quicbaassdk.IAMPEPClient) GatewayServiceOption {
 	return func(s *GatewayService) {
 		s.permissions = pep
 	}
+}
+
+// WithGatewayEmbeddedIAM states that the IAM is the embedded quicbaas SDK,
+// which has no policy enforcement point (ErrEmbeddedPEPUnavailable) and so no
+// policy that could deny a verb: the stored admin role of the system tenant
+// alone admits the holder of a client certificate.
+func WithGatewayEmbeddedIAM() GatewayServiceOption {
+	return func(s *GatewayService) {
+		s.embeddedIAM = true
+	}
+}
+
+// gatewayPermissionOption chooses, by the configuration alone, what decides
+// whether a certificate holder with the admin role may use a BGP verb: the
+// stored role itself on the embedded IAM, pep on every other. A pep that is
+// missing or fails never turns into the embedded rule.
+func gatewayPermissionOption(config *Config, pep quicbaassdk.IAMPEPClient) GatewayServiceOption {
+	if config.quicbaasEmbedded() {
+		return WithGatewayEmbeddedIAM()
+	}
+	return WithGatewayPermissions(pep)
 }
 
 // The IAM permission of a BGP verb: sdn:read for the ones that answer from the
@@ -162,8 +184,8 @@ const (
 // (certificateHolderIsAdmin), and a holder that maps to no single active user
 // is refused. No listener asks IAM about that user, only about the certificate,
 // so the user also needs action on bgpResource from the policy enforcement
-// point (certificateHolderMay). A caller with neither is admitted on its Unix
-// peer credentials alone (admitUnboundCaller).
+// point, where the IAM has one (certificateHolderMay). A caller with neither
+// is admitted on its Unix peer credentials alone (admitUnboundCaller).
 func (s *GatewayService) authorizeBGP(ctx context.Context, method, action string) error {
 	if err := authorizeSystemCaller(ctx, s.systemTenantID, method); err != nil {
 		return err
@@ -211,10 +233,17 @@ func (s *GatewayService) certificateHolderIsAdmin(ctx context.Context, user *sdk
 	return slices.Contains(user.Roles, adminID)
 }
 
-// certificateHolderMay reports whether IAM grants user, the stored user of a
-// client certificate, action on bgpResource in the system tenant. A check that
-// was not decided is a refusal, and its cause is logged only.
+// certificateHolderMay reports whether IAM lets user, the stored user of a
+// client certificate who holds the admin role, take action on bgpResource in
+// the system tenant. The embedded IAM has nothing to ask beyond that role: the
+// permissions its store seeds on the role name none of bgpResource, so they
+// cannot be required either. Any other IAM is asked, and a check that was not
+// decided, also for want of a policy enforcement point, is a refusal whose
+// cause is logged only.
 func (s *GatewayService) certificateHolderMay(ctx context.Context, user *sdkiam.User, action string) bool {
+	if s.embeddedIAM {
+		return true
+	}
 	allowed, err := checkPrincipalPermission(ctx, s.permissions, &tokenPrincipal{
 		Subject:    user.ID,
 		TenantID:   s.systemTenantID,
