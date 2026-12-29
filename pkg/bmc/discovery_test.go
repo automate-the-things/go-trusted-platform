@@ -285,7 +285,7 @@ func TestDiscoverMAC_IPMIFallthroughRedfish(t *testing.T) {
 	// same host. Expect Redfish fallthrough to succeed.
 	config := &Config{
 		Address:  host,
-		Port:     portNum,
+		Port:     ipmiBMCPort,
 		Protocol: ProtocolIPMI,
 		Username: "admin",
 		Password: "pass",
@@ -835,7 +835,7 @@ func TestDiscoverMACs_IPMIFallthroughMultipleMACs(t *testing.T) {
 
 	got, err := DiscoverMACs(context.Background(), &Config{
 		Address:  host,
-		Port:     port,
+		Port:     ipmiBMCPort,
 		Protocol: ProtocolIPMI,
 		TLS:      tlsProviderFromTLSServer(ts),
 	}, newTestLogger())
@@ -1156,7 +1156,7 @@ func TestDiscoverMACs_IPMIFallthroughMakesNoPreflightRequest(t *testing.T) {
 
 	got, macErr := DiscoverMACs(context.Background(), &Config{
 		Address:  host,
-		Port:     portNum,
+		Port:     ipmiBMCPort,
 		Protocol: ProtocolIPMI,
 		Username: "admin",
 		Password: "pass",

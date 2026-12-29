@@ -24,7 +24,6 @@ High-availability deployment configuration for go-trusted-platform.
               │   server1    │   server2    │   server3    │
               │ 198.51.100.1 │ 198.51.100.2 │ 198.51.100.3 │
               │  NodeID:1    │  NodeID:2    │  NodeID:3    │
-              │  (Leader)    │  (Follower)  │  (Follower)  │
               └──────────────┴──────────────┴──────────────┘
                             │
                             ▼
@@ -41,15 +40,17 @@ High-availability deployment configuration for go-trusted-platform.
 
 | Node | IP Address | Role | Raft Port |
 |------|-----------|------|-----------|
-| gateway1 | 192.0.2.10 | Load Balancer | - |
-| gateway2 | 192.0.2.11 | Load Balancer | - |
-| VIP | 192.0.2.1 | Anycast Gateway | - |
-| server1 | 198.51.100.1 | Controller (Leader) | 63000 |
-| server2 | 198.51.100.2 | Controller (Follower) | 63000 |
-| server3 | 198.51.100.3 | Controller (Follower) | 63000 |
+| gateway1 | 192.0.2.10 | Gateway | - |
+| gateway2 | 192.0.2.11 | Gateway | - |
+| VIP | 192.0.2.1 | Gateway anycast address | - |
+| server1 | 198.51.100.1 | Controller | 63000 |
+| server2 | 198.51.100.2 | Controller | 63000 |
+| server3 | 198.51.100.3 | Controller | 63000 |
 | client1 | 203.0.113.1 | Application | - |
 | client2 | 203.0.113.2 | Application | - |
 | client3 | 203.0.113.3 | Application | - |
+
+Raft elects the leader; no server holds that role by configuration.
 
 Every node resolves names through dnsmasq on 127.0.0.1:53
 (`network.dnsmasq`). The servers forward to their own internal DNS on port
@@ -64,7 +65,7 @@ value is a `kms://` reference in the shipped-template form, for example
 resolve them through the node's embedded quicbaas SecretsService before
 anything uses them; `ensure=true` generates the value on the first start.
 
-gatewayd reads only the `gateway:` section of `gateway1` and `gateway2`. The
+Of the sections in `gateway1` and `gateway2`, gatewayd reads only `gateway:`. The
 platformd sections those files also carry, secrets included, are never read
 when gatewayd runs them.
 
@@ -99,6 +100,14 @@ Deploy nodes in this order to ensure proper cluster formation:
 
 ### Phase 2: Deploy Gateways
 
+`gateway1` and `gateway2` enable the load balancer, and gatewayd refuses to
+start a load balancer without an OVS datapath
+(`service load-balancer requires an enabled sdn: section with an ovs: subsection`).
+The files carry no `sdn:` section. Before you start them, add an `sdn:` section
+for the node's OVS bridge, or set `gateway.load-balancer.enabled` to `false`.
+[docs/gateway/user.md](../../../docs/gateway/user.md) describes the gateway
+configuration.
+
 4. **Deploy gateway1**
    ```bash
    gatewayd --config /etc/trusted-platform/gateway1.example.com.yaml
@@ -109,11 +118,8 @@ Deploy nodes in this order to ensure proper cluster formation:
    gatewayd --config /etc/trusted-platform/gateway2.example.com.yaml
    ```
 
-Both gateways share the anycast VIP (192.0.2.1). Configure your network to route traffic to both using:
-- BGP anycast
-- DNS round-robin
-- Hardware load balancer
-- Keepalived/VRRP
+Both gateways carry the same `anycast-ip` (192.0.2.1). Configure your network
+to route traffic for it to both, for example with BGP anycast or VRRP.
 
 ### Phase 3: Deploy Client Cluster
 
@@ -144,9 +150,9 @@ so provision the certificate, key and CA files before the first start (see
 
 ### Adding New Nodes
 
-Adding a member to a running cluster is not supported from platform config
-yet: platformd always bootstraps from the static list and never sets
-go-quicbaas's join mode.
+Adding a member to a running cluster is not supported from platform config:
+platformd always bootstraps from the static list and never sets go-quicbaas's
+join mode.
 
 ### Recovering from Failures
 
@@ -159,108 +165,64 @@ go-quicbaas's join mode.
 - No manual intervention required
 
 **Quorum Loss (2+ failures):**
-- Cluster becomes read-only
+- The cluster cannot commit writes until a quorum is back
 - Restore at least one more node to regain quorum
 
 ## Service Routing
 
-### custom.example.com
+The servers hold the reverse proxy's routes and backend pools in their top-level
+`proxy:` section. Each server seeds its proxy store from it at startup; an entry
+the store already holds is kept. gatewayd terminates the client connections and
+gets the routes from the control plane; its listeners belong in its own proxy
+section, which the gateway examples do not carry. See
+[docs/proxy/user.md](../../../docs/proxy/user.md).
 
-Traffic flow:
-1. Client requests `https://custom.example.com`
-2. DNS resolves to VIP (192.0.2.1)
-3. Gateway receives request on port 443
-4. Gateway proxies to client cluster:
-   - `https://client1.example.internal:9443`
-   - `https://client2.example.internal:9443`
-   - `https://client3.example.internal:9443`
+| Route | Hosts | Backends | Authentication |
+|---|---|---|---|
+| `client-workloads` | `custom.example.com`, `custom.example.internal` | `https://client1.example.internal:9443`, `https://client2.example.internal:9443`, `https://client3.example.internal:9443` | `mtls`, with an IDevID, from the `trusted` zone |
+| `console` | `serverN.example.com`, `serverN.example.internal` | `https://serverN.example.internal:8443` | `public`: the console authenticates its own users |
 
-### *.example.com (all other)
+`serverN` is the server whose file declares the route.
 
-Traffic flow:
-1. Client requests `https://server.example.com`
-2. DNS resolves to VIP (192.0.2.1)
-3. Gateway receives request on port 443
-4. Gateway proxies to server cluster:
-   - `https://server1.example.internal:8443`
-   - `https://server2.example.internal:8443`
-   - `https://server3.example.internal:8443`
-
-## Health Checks
-
-The gateway performs active health checks on backend servers:
-- **Interval:** 5 seconds
-- **Timeout:** 3 seconds
-- **Protocol:** HTTPS
-
-Failed backends are automatically removed from the load balancer pool until health checks pass.
-
-## Failover Testing
-
-### Test Server Failover
-
-1. Identify current Raft leader:
-   ```bash
-   platformctl cluster status
-   ```
-
-2. Stop the leader node
-
-3. Verify new leader election:
-   ```bash
-   platformctl cluster status
-   ```
-
-4. Verify services continue operating
-
-### Test Gateway Failover
-
-1. Stop gateway1
-
-2. Verify traffic continues via gateway2:
-   ```bash
-   curl -v https://custom.example.com
-   ```
-
-3. Restart gateway1
+The load balancer section sets a health-check interval of 5 seconds and a
+timeout of 3 seconds.
 
 ## Monitoring
 
-### Cluster Health
+platformd reports the Raft cluster over its API. Both calls need the
+`cluster:read` scope:
 
 ```bash
-# Check Raft cluster status
-platformctl cluster status
-
-# Check node health
-platformctl node health
-
-# View cluster members
-platformctl cluster members
+curl -H "Authorization: Bearer $TOKEN" https://server1.example.com:8443/api/v1/cluster/status
+curl -H "Authorization: Bearer $TOKEN" https://server1.example.com:8443/api/v1/cluster/nodes
 ```
 
-### Gateway Status
+They show the leader and the members, not the health of each node.
+`platformctl health --detailed` shows the health of the platform's components on
+one node.
 
-```bash
-# Check gateway health
-gatewayd status
+## Failover Testing
 
-# View backend health
-gatewayd backends list
+1. Read the current leader from `/api/v1/cluster/status`.
+2. Stop the leader node.
+3. Read `/api/v1/cluster/status` from another server and confirm it names a new
+   leader.
+4. Confirm that services continue to operate.
 
-# View active connections
-gatewayd connections
-```
+For the gateways, stop gateway1 and confirm that traffic to the VIP continues
+through gateway2.
 
 ## Configuration Files
 
 | File | Description |
 |------|-------------|
-| `gateway1.example.com.yaml` | Gateway node 1 (load balancer) |
-| `gateway2.example.com.yaml` | Gateway node 2 (load balancer) |
+| `gateway1.example.com.yaml` | Gateway node 1 |
+| `gateway2.example.com.yaml` | Gateway node 2 |
 | `server1.example.com.yaml` | Server node 1 (Raft member 1) |
 | `server2.example.com.yaml` | Server node 2 (Raft member 2) |
 | `server3.example.com.yaml` | Server node 3 (Raft member 3) |
 | `client1.example.com.yaml` | Client node 1 (application) |
 | `client2.example.com.yaml` | Client node 2 (application) |
 | `client3.example.com.yaml` | Client node 3 (application) |
+| `docker-compose.yaml` | The eight nodes as development containers |
+| `Makefile` | Wraps `docker-compose.yaml`; `make help` lists its targets |

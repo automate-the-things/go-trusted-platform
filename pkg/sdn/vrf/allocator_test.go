@@ -17,8 +17,11 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -182,4 +185,79 @@ func TestAllocator_List_PlanEnvironmentOnly(t *testing.T) {
 	v, err := a.Attach(ctx, "tenant-b")
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), v.Number)
+}
+
+// pausingClient calls betweenPages once, after the first page of the first
+// List that has a second page.
+type pausingClient struct {
+	*fakeClient
+	paused       atomic.Bool
+	betweenPages func()
+}
+
+func (p *pausingClient) List(ctx context.Context, entityType string, pageSize uint64, pageToken string) ([]*service.Entity, string, error) {
+	out, next, err := p.fakeClient.List(ctx, entityType, pageSize, pageToken)
+	if next != "" && p.paused.CompareAndSwap(false, true) {
+		p.betweenPages()
+	}
+	return out, next, err
+}
+
+// TestAllocator_ReadDuringDetach_KeepsOtherTenants detaches a tenant of the
+// first page while a read is between its pages. The markers are offsets, so a
+// record removed there would shift the first record of the second page out of
+// the read.
+func TestAllocator_ReadDuringDetach_KeepsOtherTenants(t *testing.T) {
+	const tenants, firstOfSecondPage = 150, 101
+	reads := map[string]func(context.Context, *vrf.Allocator) (uint32, error){
+		"get": func(ctx context.Context, a *vrf.Allocator) (uint32, error) {
+			v, err := a.Get(ctx, fmt.Sprintf("tenant-%d", firstOfSecondPage))
+			return v.Number, err
+		},
+		"list": func(ctx context.Context, a *vrf.Allocator) (uint32, error) {
+			list, err := a.List(ctx)
+			for _, v := range list {
+				if v.Number == firstOfSecondPage {
+					return v.Number, err
+				}
+			}
+			return 0, err
+		},
+	}
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			p := testPlan(t, 4)
+			c := &pausingClient{fakeClient: newFakeClient()}
+			for n := uint32(1); n <= tenants; n++ {
+				c.putRecord(t, p, fmt.Sprintf("tenant-%d", n), n)
+			}
+			st, err := vrf.NewStore(c)
+			require.NoError(t, err)
+			a, err := vrf.NewAllocator(p, st)
+			require.NoError(t, err)
+
+			detached := make(chan error, 1)
+			c.betweenPages = func() {
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					detached <- a.Detach(ctx, "tenant-1")
+				}()
+				// A Detach that waits for the read cannot finish here; one
+				// that does not wait is given the time to.
+				select {
+				case <-done:
+				case <-time.After(250 * time.Millisecond):
+				}
+			}
+
+			got, err := read(ctx, a)
+			require.NoError(t, err)
+			assert.Equal(t, uint32(firstOfSecondPage), got)
+			require.True(t, c.paused.Load(), "the read has two pages")
+			require.NoError(t, <-detached)
+			assert.Equal(t, tenants-1, c.count())
+		})
+	}
 }

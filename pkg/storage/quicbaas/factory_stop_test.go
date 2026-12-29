@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
 // TestFactory_StopReturnsAndRetriesFailedStorageShutdown checks that a
@@ -355,4 +356,115 @@ func TestFactory_StartAgainAfterStartupCleanupSucceededLate(t *testing.T) {
 	assert.Equal(t, 2, *built, "the second Start did not build a fresh server")
 	assert.Equal(t, 3, *shutdowns, "the second failed start was not shut down")
 	assert.False(t, f.IsClosed())
+}
+
+// TestFactory_StartAgainAfterFailurePastClientStartup checks that a factory
+// whose Start failed after its embedded server and client came up can start
+// again: the rollback stopped both, so both are renewed, and the next Start
+// serves requests through the same client handle instead of answering
+// ErrServerClosed (#3556).
+func TestFactory_StartAgainAfterFailurePastClientStartup(t *testing.T) {
+	ctx := context.Background()
+	f, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	client := f.Client()
+
+	adoptErr := errors.New("data store unavailable")
+	original := openDataStore
+	t.Cleanup(func() { openDataStore = original })
+	openDataStore = func(quicbaassdk.Client) (quicbaassdk.QRDBKVStore, error) {
+		assert.True(t, client.IsStarted(), "the start did not reach past the client")
+		return nil, adoptErr
+	}
+	require.ErrorIs(t, f.Start(ctx), adoptErr)
+	assert.False(t, f.IsClosed())
+	assert.False(t, client.IsStarted(), "the rollback left the client running")
+	assert.False(t, client.IsClosed(), "the rollback left the client closed for good")
+	assert.Nil(t, client.Service(), "the client kept the stopped server's service")
+
+	openDataStore = original
+	require.NoError(t, f.Start(ctx), "a factory left open could not start again")
+	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
+	assert.True(t, f.IsStarted())
+	assert.Same(t, client, f.Client())
+	assert.True(t, client.IsStarted())
+	assert.Same(t, f.EmbeddedServer().Service(), client.Service(), "the client does not serve the new embedded server")
+	_, _, err = client.List(ctx, "restart-probe", 1, "", 0)
+	require.NoError(t, err, "the restarted factory's client does not serve requests")
+}
+
+// TestFactory_StartOnRunningFactoryKeepsServerAndDAOs checks that a repeated
+// Start leaves a running factory alone: it does not open the datastore again,
+// so no failure there can stop the server under the DAOs already handed out
+// (#3668).
+func TestFactory_StartOnRunningFactoryKeepsServerAndDAOs(t *testing.T) {
+	ctx := context.Background()
+	f, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, f.Start(ctx))
+	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
+	users, err := f.UserDAO()
+	require.NoError(t, err)
+	storage, service := f.Storage(), f.EmbeddedServer().Service()
+
+	original := openDataStore
+	t.Cleanup(func() { openDataStore = original })
+	opened := 0
+	openDataStore = func(quicbaassdk.Client) (quicbaassdk.QRDBKVStore, error) {
+		opened++
+		return nil, errors.New("data store unavailable")
+	}
+	require.NoError(t, f.Start(ctx), "a repeated Start failed on a running factory")
+	assert.Zero(t, opened, "a repeated Start opened the datastore again")
+	assert.True(t, f.IsStarted())
+	assert.Same(t, storage, f.Storage())
+	assert.Same(t, service, f.EmbeddedServer().Service())
+	again, err := f.UserDAO()
+	require.NoError(t, err)
+	assert.Same(t, users, again)
+	require.NoError(t, users.Save(ctx, entities.NewUser("repeated-start@example.com")))
+}
+
+// TestFactory_StartAfterFailedRestartRebuildsDAOs checks that a factory whose
+// storage went down, and whose next Start failed and stopped the server, does
+// not hand out the DAOs of the old datastore once a later Start succeeds
+// (#3668).
+func TestFactory_StartAfterFailedRestartRebuildsDAOs(t *testing.T) {
+	ctx := context.Background()
+	f, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	require.NoError(t, f.Start(ctx))
+	getters := map[string]func() (any, error){
+		"UserDAO":          func() (any, error) { return f.UserDAO() },
+		"RegistrationDAO":  func() (any, error) { return f.RegistrationDAO() },
+		"InvitationDAO":    func() (any, error) { return f.InvitationDAO() },
+		"WebAuthnDAO":      func() (any, error) { return f.WebAuthnDAO() },
+		"DeviceDAO":        func() (any, error) { return f.DeviceDAO() },
+		"DeviceProfileDAO": func() (any, error) { return f.DeviceProfileDAO() },
+		"ZoneDAO":          func() (any, error) { return f.ZoneDAO() },
+	}
+	before := map[string]any{}
+	for name, get := range getters {
+		before[name], err = get()
+		require.NoError(t, err, name)
+	}
+	require.NoError(t, f.Storage().Stop(ctx))
+
+	adoptErr := errors.New("data store unavailable")
+	original := openDataStore
+	t.Cleanup(func() { openDataStore = original })
+	openDataStore = func(quicbaassdk.Client) (quicbaassdk.QRDBKVStore, error) { return nil, adoptErr }
+	require.ErrorIs(t, f.Start(ctx), adoptErr)
+
+	openDataStore = original
+	require.NoError(t, f.Start(ctx))
+	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
+	for name, get := range getters {
+		after, err := get()
+		require.NoError(t, err, name)
+		assert.NotSame(t, before[name], after, "%s still answers from the old datastore", name)
+	}
+	users, err := f.UserDAO()
+	require.NoError(t, err)
+	require.NoError(t, users.Save(ctx, entities.NewUser("restarted@example.com")))
 }

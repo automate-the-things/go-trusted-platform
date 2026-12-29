@@ -1129,7 +1129,12 @@ var testPoolSeq atomic.Uint32
 // with a fixed CIDR every transport but the first was refused "pool already
 // exists" (#730).
 func nextTestPoolCIDR() netip.Prefix {
-	n := testPoolSeq.Add(1)
+	return testPoolCIDR(testPoolSeq.Add(1))
+}
+
+// testPoolCIDR returns the n-th test pool, a /24 of the benchmark range
+// 198.18.0.0/15 (RFC 2544).
+func testPoolCIDR(n uint32) netip.Prefix {
 	return netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 19, byte(n), 0}), 24)
 }
 

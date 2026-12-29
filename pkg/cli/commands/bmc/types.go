@@ -54,10 +54,15 @@ type powerRequest struct {
 	Action PowerAction `json:"action"`
 }
 
-// powerStatusResponse is the response from the power status endpoint.
+// powerStatusResponse is what power-status prints.
 type powerStatusResponse struct {
 	ProfileID  string `json:"profile_id"`
 	PowerState string `json:"power_state"`
+}
+
+// powerStatePayload is the body the power status endpoint sends.
+type powerStatePayload struct {
+	State string `json:"state"`
 }
 
 // powerActionResponse is the response from power action endpoints.
@@ -85,7 +90,7 @@ type mountMediaRequest struct {
 	ISOURL string `json:"iso_url"`
 }
 
-// mediaStatusResponse is the response from virtual media status endpoint.
+// mediaStatusResponse is what media-status prints.
 type mediaStatusResponse struct {
 	ProfileID string `json:"profile_id"`
 	Mounted   bool   `json:"mounted"`
@@ -114,7 +119,7 @@ type sensorsResponse struct {
 	Sensors   []sensorReading `json:"sensors"`
 }
 
-// systemInfoResponse is the response from the system info endpoint.
+// systemInfoResponse is what system-info prints. No BMC source reports Health.
 type systemInfoResponse struct {
 	ProfileID    string `json:"profile_id"`
 	Manufacturer string `json:"manufacturer"`

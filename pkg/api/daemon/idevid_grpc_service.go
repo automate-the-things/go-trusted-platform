@@ -99,6 +99,14 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 		return nil, s.mapTPM2Error(err, "get EK attributes")
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := s.tpm2Service.EKCertificate()
+	if err != nil {
+		s.logger.Error(err, "Failed to read EK certificate")
+		return nil, s.mapTPM2Error(err, "read EK certificate")
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := s.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -107,7 +115,7 @@ func (s *IDevIDGRPCService) GenerateIDevID(ctx context.Context, req *platformv1.
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		s.logger.Error(err, "Failed to create IDevID")
 		return nil, s.mapTPM2Error(err, "create IDevID")
@@ -136,16 +144,16 @@ func (s *IDevIDGRPCService) GetIDevIDInfo(ctx context.Context, req *platformv1.G
 
 	attrs, err := s.tpm2Service.IDevIDAttributes()
 	if err != nil {
-		return nil, status.Error(codes.NotFound, "IDevID not found")
+		return nil, s.idevidReadError(err)
 	}
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -175,12 +183,15 @@ func (s *IDevIDGRPCService) HasIDevID(ctx context.Context, req *platformv1.HasID
 	}
 	defer unlock()
 
-	_, err := s.tpm2Service.IDevIDAttributes()
-	exists := err == nil
+	if _, err := s.tpm2Service.IDevIDAttributes(); err != nil {
+		readErr := s.idevidReadError(err)
+		if status.Code(readErr) != codes.NotFound {
+			return nil, readErr
+		}
+		return &platformv1.HasIDevIDResponse{Exists: false}, nil
+	}
 
-	return &platformv1.HasIDevIDResponse{
-		Exists: exists,
-	}, nil
+	return &platformv1.HasIDevIDResponse{Exists: true}, nil
 }
 
 // DeleteIDevID refuses with ErrDeviceIdentityKeyNotDeletable (FailedPrecondition)
@@ -255,11 +266,11 @@ func (s *IDevIDGRPCService) GetIAKInfo(ctx context.Context, req *platformv1.GetI
 
 	keyInfo := &platformv1.DeviceKeyInfo{
 		Handle:    uint32(attrs.TPMAttributes.Handle),
-		Algorithm: platformv1.DeviceKeyAlgorithm_DEVICE_KEY_ALGORITHM_ECDSA_P256, // Default
+		Algorithm: deviceKeyAlgorithm(devicePublicKeyAlgorithm(attrs)),
 	}
 
 	// Encode public key as PEM
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err == nil {
 		keyInfo.PublicKeyPem = []byte(pubKeyPEM)
 	}
@@ -324,7 +335,7 @@ func (s *IDevIDGRPCService) CreateIDevIDCSR(ctx context.Context, req *platformv1
 	idevidAttrs, err := s.tpm2Service.IDevIDAttributes()
 	if err != nil {
 		s.logger.Error(err, "Failed to get IDevID attributes")
-		return nil, status.Error(codes.NotFound, "IDevID not found")
+		return nil, s.idevidReadError(err)
 	}
 
 	// Get IAK attributes for CSR creation
@@ -820,6 +831,26 @@ func (s *IDevIDGRPCService) certToProto(cert *x509.Certificate) *platformv1.Devi
 		SignatureAlgorithm: cert.SignatureAlgorithm.String(),
 		KeySize:            keySize,
 	}
+}
+
+// idevidReadError maps an error of IDevIDAttributes. NotFound is for an
+// identity that is known to be missing: the TPM has no key at the handle
+// (TPM_RC_HANDLE), or the node is configured without an IDevID. Any other error
+// is a failed read, and stays one even when its text says that something else,
+// such as the TPM device, was not found.
+func (s *IDevIDGRPCService) idevidReadError(err error) error {
+	const operation = "read the IDevID"
+	if errors.Is(err, tpmgo.TPMRCHandle) {
+		return status.Error(codes.NotFound, "IDevID not found")
+	}
+	if config := s.tpm2Service.Config(); config != nil && config.IDevID == nil {
+		return status.Error(codes.NotFound, "the node is configured without an IDevID")
+	}
+	mapped := s.mapTPM2Error(err, operation)
+	if status.Code(mapped) == codes.NotFound {
+		return status.Error(codes.Internal, operation+" failed: "+err.Error())
+	}
+	return mapped
 }
 
 // mapTPM2Error maps TPM2 errors to appropriate gRPC status codes.

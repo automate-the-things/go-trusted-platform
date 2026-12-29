@@ -1,12 +1,8 @@
 # Firmware Trust — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl secure-boot`, `platformctl authenticode`, `platformctl install uki`, `platformctl install uki-rebuild`, `platformctl iso module-signing-key` · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: `platformctl secure-boot`, `platformctl authenticode`, `platformctl install uki`, `platformctl install uki-rebuild`, `platformctl iso module-signing-key` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every verb and every flag below was read out of `pkg/cli/commands/secureboot/`,
-> `pkg/cli/commands/authenticode/`, `pkg/cli/commands/install/` and
-> `pkg/cli/commands/iso/` on 2026-08-18.
 
 ---
 
@@ -20,11 +16,6 @@ platformctl install uki            Build a Unified Kernel Image
 platformctl install uki-rebuild    Rebuild and re-sign the UKI after a kernel update
 platformctl iso module-signing-key Generate the stable kernel module-signing key
 ```
-
-There is **no `platformctl firmware` command group** and **no `platformctl ota`
-command group** (grepped 2026-08-18). Everything the legacy
-[README.md](README.md) shows under those names is PLANNED — see
-[architecture.md](architecture.md) §9.
 
 **Every verb here runs locally.** None of them talks to a daemon on a chosen
 transport, with one exception: `install uki-rebuild` opens a platform SDK client
@@ -100,7 +91,7 @@ Enroll the platform PK, KEK and DB certificates into the running firmware.
 | `--pk-cert` | string | `""` | no | Explicit PK certificate path; overrides `--keys-dir` |
 | `--kek-cert` | string | `""` | no | Explicit KEK certificate path; overrides `--keys-dir` |
 | `--db-cert` | string | `""` | no | Explicit DB certificate path; overrides `--keys-dir` |
-| `--uki` | string | `/boot/efi/EFI/BOOT/BOOTX64.EFI` | no | Path to the signed unified kernel image |
+| `--uki` | string | `/boot/efi/EFI/BOOT/BOOTX64.EFI` | no | Path to the signed unified kernel image. The default is the x86_64 loader on every architecture; on aarch64 pass `/boot/efi/EFI/BOOT/BOOTAA64.EFI` |
 | `--commit` | bool | `false` | no | **Actually write the variables.** Default is dry-run |
 
 Four gates run on **both** the dry run and the commit:
@@ -114,8 +105,9 @@ Four gates run on **both** the dry run and the commit:
    `ErrUKIVerify`.
 
 A dry run that passes is a commit that will work, minus the writes. On commit
-the firmware state is read back and reported as `PostSetupMode`,
-`PostSecureBoot`, `PostPKPresent`.
+the firmware state is read back and reported: `SetupMode (post)` and
+`SecureBoot (post)` in the table, `post_setup_mode`, `post_secure_boot` and
+`post_pk_present` in JSON and YAML.
 
 ```bash
 # Rehearse: every guard runs, nothing is written
@@ -142,7 +134,7 @@ safe. Same flags as `enroll` (they share `addEnrollFlags`).
 Behaviour:
 
 - If Secure Boot is already enforced (`SecureBoot` set and not Setup Mode), the
-  command reports success and writes nothing — `AlreadyEnforced: true`.
+  command reports success and writes nothing (`already_enforced: true` in JSON and YAML).
 - Otherwise it runs the full `enroll` pipeline.
 - After a **committed** enrollment the firmware state is read back and a
   Platform Key must be present; if it is not, the command fails with
@@ -159,11 +151,12 @@ platformctl secure-boot enforce --commit
 
 | Capability | Reach it with |
 |---|---|
-| Generate PK/KEK/DB | The installer (`secure-boot:` config), or `platformctl iso create`, which stages keys onto the ISO |
-| Enroll into an OVMF `OVMF_VARS.fd` file | The installer / ISO / VM paths; there is no CLI verb for the NVRAM-file enroller |
+| Generate PK/KEK/DB | The installer (`secure-boot:` config), `platformctl iso create`, which stages the certificates and a file-backed DB key onto the ISO, or `platformctl vtpm create` for a virtual machine |
+| Enroll into an OVMF `OVMF_VARS.fd` file | `platformctl vtpm create` and `platformctl iso test` do it for the virtual machine they set up; no verb enrolls into a file you name |
 | Delete or roll back an enrolled PK | **Firmware setup menu only** (physical or BMC access). Deliberately not a CLI verb |
 | Read or write an arbitrary EFI variable | Go API only (`pkg/uefi/firmware`) |
 | Set or read `TRUSTED_PLATFORM` | Go API only |
+| Sign a kernel module | Go API only (`pkg/modulesign`) |
 
 ---
 
@@ -195,9 +188,13 @@ platformctl authenticode sign \
     --out ./out/BOOTX64.EFI
 ```
 
-**This verb takes a file key.** It is the offline/development path. The
-production signing paths (`install uki-rebuild`, the installer) reach a
-KMS-resident key instead and never write a private key to disk.
+The command refuses a certificate that does not certify the key.
+
+**This verb takes a file key.** It is the offline/development path.
+`install uki-rebuild` and the installer can sign with a key that stays in the
+KMS (`resign-mode: remote` with a `kms://` DB key). With a `file://` DB key they
+read the key file too. See
+[secure-boot.md](secure-boot.md#resign-mode).
 
 ### 3.2 `authenticode verify`
 
@@ -286,10 +283,16 @@ never reads a stub: it uses the kernel as the base PE, always records
 ## 5. `platformctl install uki-rebuild`
 
 Rebuild and re-sign the UKI on an installed, booted node. Normally invoked
-automatically by the kernel-update hook
-(`/etc/kernel/install.d/90-trusted-platform-uki.install`) when a kernel package
-changes. Without it, a kernel upgrade leaves a stale UKI and a node enforcing
-Secure Boot will not boot.
+automatically when a kernel package changes. An install with
+`secure-boot.enabled` writes two hooks for this:
+
+| Hook | Runs `uki-rebuild` |
+|---|---|
+| `/etc/kernel/install.d/90-trusted-platform-uki.install` | When `kernel-install` adds or changes a kernel |
+| `/etc/apk/commit_hooks.d/90-trusted-platform-uki` | On Alpine, after an `apk` transaction, only if the newest kernel is newer than the live UKI. A failure is written to the system log and does not fail `apk` |
+
+Without a rebuild, the node keeps booting the UKI with the old kernel, and a
+node that enforces Secure Boot refuses any new UKI that is not signed.
 
 | Flag | Short | Type | Default | Required | Meaning |
 |---|---|---|---|---|---|
@@ -304,17 +307,25 @@ different flag from the root's `-c/--config`.
 
 Pipeline — never-brick, in this order:
 
-1. Resolve the kernel version.
-2. Rebuild the UKI with the persisted kernel cmdline (`/etc/kernel/cmdline`).
-3. Resolve the DB signer exactly as the installer does — `file://` locally, or
-   remote hash-signing through the platform SDK. **It never generates a new DB
-   key.** The SDK client is opened only when `secure-boot.resign-mode` is
-   exactly `remote`; unlike the control plane's sign endpoint, which treats an
-   empty mode as remote, `uki-rebuild` opens no SDK client for an empty mode.
-4. Sign, verify the result against the DB certificate, and spot-check the
-   freshly installed modules for signature trailers (a bounded sample, 16 files).
-5. Only then swap atomically over the live UKI, keeping the previous image as
-   `<loader>.prev` (for example `BOOTX64.EFI.prev`).
+1. Resolve the kernel version, then the kernel image under `/boot`:
+   `vmlinuz-fips` when `os.fips` is set, then `vmlinuz-<kver>`, then
+   `vmlinuz-lts`.
+2. Read the persisted kernel cmdline (`/etc/kernel/cmdline`). A missing or empty
+   file is an error.
+3. Resolve the DB signer: a `file://` DB key is read locally, otherwise the
+   digest is signed in the KMS through the platform SDK. **It never generates a
+   new DB key**, and it does not look for a key the installer generated unless
+   `db.key-uri` is a `file://` URI that names it. The SDK client is opened only
+   when `secure-boot.resign-mode` is exactly `remote`; unlike the control
+   plane's sign endpoint, which treats an empty mode as remote, `uki-rebuild`
+   opens no SDK client for an empty mode.
+4. Rebuild the UKI with dracut.
+5. Sign it as `<loader>.new`, verify the result against the DB certificate, and
+   spot-check the freshly installed modules for signature trailers (a bounded
+   sample, 16 files).
+6. Only then swap atomically over the live UKI. The previous image is copied to
+   `<loader>.prev` first (for example `BOOTX64.EFI.prev`); if that copy fails
+   the command warns and still swaps.
 
 Any failure aborts the swap, leaves the working UKI in place, and exits
 non-zero so the kernel hook logs it. If `secure-boot.enabled` is false the
@@ -360,8 +371,8 @@ the SHA-256 fingerprint of the certificate.
 **Back this key up.** Regenerating it orphans every module signed with the
 previous key on already-built kernels, which is why an existing key is never
 overwritten without `--force` (`ErrModuleKeyExists`). Keep it outside the
-repository and outside any Docker build context; the builder mounts it
-read-only. The bundle is written `0600`, its parent directory `0700`.
+repository and outside any Docker build context; the builder copies it into
+the build container, never into an image. The bundle is written `0600`, its parent directory `0700`.
 
 **This verb ignores `-o/--output` format.** It writes coloured lines directly to
 stdout rather than going through the `platformctl` printer, so `-o json`
@@ -369,36 +380,67 @@ produces the same human text. Treat its output as human-only.
 
 ---
 
-## 7. Verbs that do not exist
+## Machine-readable output
 
-Listed because the legacy documents in this folder show them and an agent will
-otherwise go looking.
+### `secure-boot enroll`
 
-| Legacy verb | Status |
-|---|---|
-| `platformctl firmware sign\|flash\|attest\|test` | Does not exist — PLANNED |
-| `platformctl firmware android build-grapheneos\|flash-grapheneos` | Does not exist — PLANNED |
-| `platformctl firmware ota configure`, `platformctl ota update\|status\|rollback` | Does not exist — PLANNED |
-| `platformctl firmware rpi test-qemu` | Does not exist — PLANNED |
-| `platformctl vtpm install-swtpm\|create-bundle\|deploy-bundle` | Does not exist; the real vTPM verbs are in [`docs/vtpm/cli.md`](../vtpm/cli.md) |
-| A CLI verb that signs an out-of-tree kernel module | Does not exist. `pkg/modulesign` is a library; its only callers today are the integration tests |
+The global `-o json` or `-o yaml`, or `PLATFORMCTL_OUTPUT`, selects the format.
+Both formats carry the same fields under the same names. No field is ever left
+out. The object is printed only when all gates of §2.2 pass and, with
+`--commit`, the writes succeed. Otherwise the verb exits 1 and prints no such
+object.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `dry_run` | boolean | `true` without `--commit`: nothing was written |
+| `efivars_dir` | string | The efivarfs directory that was used (`--efivars`) |
+| `uki_path` | string | The signed UKI that was checked (`--uki`) |
+| `uki_verified` | boolean | The UKI is signed by the DB certificate. Always `true`, because a UKI that fails this check ends the verb with an error |
+| `pk_subject` | string | Subject name of the PK certificate |
+| `kek_subject` | string | Subject name of the KEK certificate |
+| `db_subject` | string | Subject name of the DB certificate |
+| `enrolled` | boolean | `true` when the variables were written; `false` on a dry run |
+| `enroll_order` | array of strings | The order of the writes, always `db`, `KEK`, `PK`. A dry run shows it too |
+| `post_setup_mode` | boolean | Setup Mode as read back after the writes. Always `false` on a dry run, where nothing is read back |
+| `post_secure_boot` | boolean | Secure Boot state as read back after the writes. Always `false` on a dry run |
+| `post_pk_present` | boolean | Whether a PK was found after the writes. Always `false` on a dry run |
+
+Read the three `post_` fields only when `enrolled` is `true`. On a dry run they
+say nothing about the firmware; use `secure-boot status` for that.
+
+```json
+{
+  "dry_run": true,
+  "efivars_dir": "/sys/firmware/efi/efivars",
+  "uki_path": "/boot/efi/EFI/BOOT/BOOTX64.EFI",
+  "uki_verified": true,
+  "pk_subject": "CN=Example Platform Key,O=Example",
+  "kek_subject": "CN=Example Key Exchange Key,O=Example",
+  "db_subject": "CN=Example Signature Database Key,O=Example",
+  "enrolled": false,
+  "enroll_order": [
+    "db",
+    "KEK",
+    "PK"
+  ],
+  "post_setup_mode": false,
+  "post_secure_boot": false,
+  "post_pk_present": false
+}
+```
+
+`secure-boot enforce` prints `already_enforced` (boolean) and puts the object
+above under `enroll`. It leaves `enroll` out when Secure Boot was already
+enforced.
 
 ---
 
-## 8. Exit codes and output
+## 7. Exit codes and output
 
 All verbs follow the `platformctl` convention: `0` on success, non-zero on
-failure, with the structured error rendered in the selected `--output` format.
+failure. A failure is printed as one plain `Error: <message>` line on stderr,
+whatever `--output` says; only results follow `--output`.
 `--output json` is the form to parse; the `table` renderer is for humans and its
-columns are not a stable interface. The exception is
-`iso module-signing-key` (§6), which does not honour `--output` at all.
-
----
-
-## 9. Parity gap
-
-`conventions/feature-docs.md` §4 requires every verb here to have a matching
-`CommandDefinition` in the integration parity suite. **This repository defines no
-`CommandDefinition` type** (grepped repo-wide, 2026-08-18), so the requirement is
-unmet repo-wide, not only for this feature. It is raised as an owner question
-rather than quietly marked satisfied.
+columns are not a stable interface. The exceptions are `install uki` (§4) and
+`install uki-rebuild` (§5), which only write log lines, and
+`iso module-signing-key` (§6), which prints human text only.

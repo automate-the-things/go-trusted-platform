@@ -15,12 +15,28 @@ package barrier
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
+
+var (
+	// ErrStateNotRead is the reason the barrier's state is unknown on a new
+	// Manager: nothing has read it yet.
+	ErrStateNotRead = errors.New("barrier: state has not been read")
+
+	// ErrNoStatus is returned when the SDK answers a status query with
+	// neither a status nor an error.
+	ErrNoStatus = errors.New("barrier: status query returned no status")
+)
+
+// unknownState is the reason the barrier's state is not known.
+type unknownState struct {
+	err error
+}
 
 // Manager provides barrier lifecycle operations for the platform.
 // It wraps the go-quicbaas SDK client and tracks barrier state locally
@@ -34,6 +50,9 @@ type Manager struct {
 	// unsealing records that at least one Shamir share has been accepted
 	// toward the threshold since the barrier was last sealed.
 	unsealing atomic.Bool
+	// unknown holds why the barrier's state is not known, or nil while the
+	// flags above come from a status read or an operation that succeeded.
+	unknown atomic.Pointer[unknownState]
 	// ready holds the current ready generation. Seal swaps in a new one;
 	// every unseal path opens whichever generation is current.
 	ready atomic.Pointer[readyGate]
@@ -60,7 +79,8 @@ func (g *readyGate) open() {
 }
 
 // NewManager creates a new barrier Manager backed by the given SDK client.
-// It queries the barrier status to set the initial sealed/initialized state.
+// It does not query the barrier: the state is unknown (see StateError) until
+// SyncStatus reads it or an initialize or unseal succeeds.
 func NewManager(sdk quicbaassdk.Client, config *Config, logger *slog.Logger) (*Manager, error) {
 	if sdk == nil {
 		return nil, ErrNilSDKClient
@@ -82,23 +102,71 @@ func NewManager(sdk quicbaassdk.Client, config *Config, logger *slog.Logger) (*M
 	}
 	m.ready.Store(newReadyGate())
 
-	// Default to sealed until status is checked.
+	// Default to sealed, and to unknown, until status is checked.
 	m.sealed.Store(true)
+	m.unknown.Store(&unknownState{err: ErrStateNotRead})
 
 	return m, nil
 }
 
 // SyncStatus queries the SDK for the current barrier status and updates
 // the local atomic state. This should be called after the QRDB client
-// is available.
+// is available. When the query fails the state becomes unknown: StateError
+// reports the failure and the cached flags keep their last values.
 func (m *Manager) SyncStatus(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
+	if err := m.readState(ctx); err != nil {
+		return &ManagerError{Op: "SyncStatus", Err: err}
+	}
+	return nil
+}
 
+// StateError returns nil while the barrier's state is known, and otherwise
+// the reason it is not: ErrStateNotRead, or the failure of the last status
+// read. The state is known once a status read, an initialize or an unseal has
+// succeeded. While it is unknown, IsInitialized, IsSealed and IsUnsealing
+// report defaults or the last known values, not the barrier's state.
+func (m *Manager) StateError() error {
+	if u := m.unknown.Load(); u != nil {
+		return u.err
+	}
+	return nil
+}
+
+// requireUninitialized refuses to initialize a barrier that is already
+// initialized. While the state is unknown it reads the status first, and a
+// failed read refuses too.
+func (m *Manager) requireUninitialized(ctx context.Context, op string) error {
+	if m.StateError() != nil {
+		if err := m.readState(ctx); err != nil {
+			return &ManagerError{Op: op, Err: err}
+		}
+	}
+	if m.initialized.Load() {
+		return ErrAlreadyInitialized
+	}
+	return nil
+}
+
+// markUnsealed records that an initialize or an unseal succeeded. Either one
+// tells the whole state: the barrier is initialized and unsealed.
+func (m *Manager) markUnsealed() {
+	m.initialized.Store(true)
+	m.sealed.Store(false)
+	m.unsealing.Store(false)
+	m.unknown.Store(nil)
+	m.signalReady()
+}
+
+// readState queries the barrier status and caches it, or records why the
+// state is unknown.
+func (m *Manager) readState(ctx context.Context) error {
 	status, err := m.barrierStatus(ctx)
 	if err != nil {
-		return &ManagerError{Op: "SyncStatus", Err: err}
+		m.unknown.Store(&unknownState{err: err})
+		return err
 	}
 
 	// A non-empty InitializedAt is the canonical signal the underlying
@@ -108,6 +176,7 @@ func (m *Manager) SyncStatus(ctx context.Context) error {
 	// "uninitialized" right after boot.
 	m.initialized.Store(status.InitializedAt != "")
 	m.sealed.Store(status.Sealed)
+	m.unknown.Store(nil)
 
 	if !status.Sealed {
 		m.unsealing.Store(false)
@@ -130,8 +199,8 @@ func (m *Manager) Initialize(ctx context.Context, secret string) error {
 	if secret == "" {
 		return ErrEmptySecret
 	}
-	if m.initialized.Load() {
-		return ErrAlreadyInitialized
+	if err := m.requireUninitialized(ctx, "Initialize"); err != nil {
+		return err
 	}
 
 	barrierClient, err := m.barrierClient()
@@ -147,9 +216,7 @@ func (m *Manager) Initialize(ctx context.Context, secret string) error {
 		return &ManagerError{Op: "Initialize", Err: err}
 	}
 
-	m.initialized.Store(true)
-	m.sealed.Store(false)
-	m.signalReady()
+	m.markUnsealed()
 
 	m.logger.Info("Barrier initialized",
 		slog.String("strategy", m.config.SealStrategy))
@@ -169,8 +236,8 @@ func (m *Manager) InitializeShamir(ctx context.Context, secret string, threshold
 	if err := ValidateShamirSplit(threshold, shares); err != nil {
 		return nil, err
 	}
-	if m.initialized.Load() {
-		return nil, ErrAlreadyInitialized
+	if err := m.requireUninitialized(ctx, "InitializeShamir"); err != nil {
+		return nil, err
 	}
 
 	barrierClient, err := m.barrierClient()
@@ -189,9 +256,7 @@ func (m *Manager) InitializeShamir(ctx context.Context, secret string, threshold
 		return nil, &ManagerError{Op: "InitializeShamir", Err: err}
 	}
 
-	m.initialized.Store(true)
-	m.sealed.Store(false)
-	m.signalReady()
+	m.markUnsealed()
 
 	m.logger.Info("Barrier initialized with Shamir secret sharing",
 		slog.Int("threshold", threshold),
@@ -284,8 +349,7 @@ func (m *Manager) Unseal(ctx context.Context, secret string) error {
 		return &ManagerError{Op: "Unseal", Err: err}
 	}
 
-	m.sealed.Store(false)
-	m.signalReady()
+	m.markUnsealed()
 
 	m.logger.Info("Barrier unsealed")
 
@@ -316,9 +380,7 @@ func (m *Manager) UnsealWithShare(ctx context.Context, share string) (*quicbaass
 	}
 
 	if resp.Complete {
-		m.sealed.Store(false)
-		m.unsealing.Store(false)
-		m.signalReady()
+		m.markUnsealed()
 		m.logger.Info("Barrier unsealed via Shamir shares")
 	} else {
 		m.unsealing.Store(resp.Submitted > 0)
@@ -674,13 +736,21 @@ func (m *Manager) barrierClient() (quicbaassdk.QRDBBarrierClient, error) {
 	return m.sdk.Security().Barrier()
 }
 
-// barrierStatus queries the barrier status via the SDK.
+// barrierStatus queries the barrier status via the SDK. It never returns a
+// nil status without an error.
 func (m *Manager) barrierStatus(ctx context.Context) (*quicbaassdk.QRDBBarrierStatusResponse, error) {
 	barrierClient, err := m.barrierClient()
 	if err != nil {
 		return nil, err
 	}
-	return barrierClient.BarrierStatus(ctx)
+	status, err := barrierClient.BarrierStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if status == nil {
+		return nil, ErrNoStatus
+	}
+	return status, nil
 }
 
 // signalReady opens the current ready generation. It is safe to call from

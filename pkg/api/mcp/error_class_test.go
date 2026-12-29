@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 )
@@ -89,6 +90,7 @@ func TestToolErrorCode_Classified(t *testing.T) {
 		{"grpc status", status.Error(codes.AlreadyExists, "device exists"), mcpwire.AlreadyExists},
 		{"permission denied status", status.Error(codes.PermissionDenied, "denied"), mcpwire.PermissionDenied},
 		{"record not found sentinel", fmt.Errorf("get: %w", datastore.ErrRecordNotFound), mcpwire.NotFound},
+		{"stored dns zone sentinel", fmt.Errorf("create: %w", dns.ErrZoneAlreadyExists), mcpwire.AlreadyExists},
 		{"profile service not configured", ErrDeviceProfileNotConfigured, mcpwire.ServiceUnavailable},
 		{"profile identity required", ErrDeviceProfileIdentityRequired, mcpwire.InvalidParams},
 		{"bmc not configured", ErrBMCNotConfigured, mcpwire.ServiceUnavailable},
