@@ -120,7 +120,7 @@ func TestLUKSBackend_EnrollTPM_NoHandler(t *testing.T) {
 // A configured TPM that cannot be opened is unavailable hardware. The error
 // keeps the sealer's sentinel and the device's own failure.
 func TestLUKSBackend_EnrollTPM_UnopenableTPMIsHardwareUnavailable(t *testing.T) {
-	h, err := NewLUKSTPMHandler(nil, erroringOpener{err: errors.Join(ErrLUKSTPMNoTransport, errNoTPMDevice)})
+	h, err := NewLUKSTPMHandler(&stubPlatformTPM{err: errors.Join(ErrLUKSTPMNoTransport, errNoTPMDevice)}, xkmsLUKSConfig())
 	if err != nil {
 		t.Fatalf("NewLUKSTPMHandler: %v", err)
 	}
@@ -139,8 +139,8 @@ func TestLUKSBackend_EnrollTPM_UnopenableTPMIsHardwareUnavailable(t *testing.T) 
 }
 
 // A refused handle says nothing about the TPM.
-func TestLUKSBackend_EnrollTPM_InvalidHandleIsNotHardwareUnavailable(t *testing.T) {
-	h, err := NewLUKSTPMHandler(nil, erroringOpener{err: ErrLUKSTPMNoTransport})
+func TestLUKSBackend_EnrollTPM_RefusedHandleIsNotHardwareUnavailable(t *testing.T) {
+	h, err := NewLUKSTPMHandler(&stubPlatformTPM{err: ErrLUKSTPMNoTransport}, xkmsLUKSConfig())
 	if err != nil {
 		t.Fatalf("NewLUKSTPMHandler: %v", err)
 	}
@@ -150,10 +150,10 @@ func TestLUKSBackend_EnrollTPM_InvalidHandleIsNotHardwareUnavailable(t *testing.
 	_, err = b.EnrollTPM(context.Background(), &daemon.LUKSEnrollTPMRequest{
 		Device:             "/tmp/nonexistent",
 		ExistingPassphrase: "old",
-		Handle:             "not-a-number",
+		Handle:             "0x81000001",
 	})
-	if !errors.Is(err, ErrLUKSTPMInvalidHandle) || errors.Is(err, ErrLUKSHardwareUnavailable) {
-		t.Fatalf("EnrollTPM error = %v, want only ErrLUKSTPMInvalidHandle", err)
+	if !errors.Is(err, ErrLUKSTPMHandleNotSupported) || errors.Is(err, ErrLUKSHardwareUnavailable) {
+		t.Fatalf("EnrollTPM error = %v, want only ErrLUKSTPMHandleNotSupported", err)
 	}
 }
 

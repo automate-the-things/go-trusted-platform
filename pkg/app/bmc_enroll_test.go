@@ -356,7 +356,7 @@ func TestBMCCredentialStore_UsesSystemTenant(t *testing.T) {
 // The embedded secrets service's own answers for a missing record count
 // as absence for Get, Create and the rotate that Put tries first.
 func TestBMCCredentialStore_PlatformSecretsAbsence(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantbind.System(context.Background())
 	a := newStoresHarness(t)
 	store, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
 	if err != nil {
