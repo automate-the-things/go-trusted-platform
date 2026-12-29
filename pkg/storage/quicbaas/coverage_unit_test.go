@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	deventities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -170,6 +171,50 @@ func TestGenericDAO_ForEachPage_StopIteration(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 1, pageCount, "should stop after first page")
+}
+
+// listCountingMock counts the page tokens a List call starts from.
+type listCountingMock struct {
+	*MockStorage
+	starts map[string]int
+}
+
+func (m *listCountingMock) List(ctx context.Context, entityType string, pageSize uint64, pageToken string, shardID uint64) ([]*service.Entity, string, error) {
+	m.starts[pageToken]++
+	return m.MockStorage.List(ctx, entityType, pageSize, pageToken, shardID)
+}
+
+// TestGenericDAO_ForEachPage_ReadsEachBackendPageOnce proves that a walk over
+// several of its own pages reads each 1,000-record page of the backend once.
+func TestGenericDAO_ForEachPage_ReadsEachBackendPageOnce(t *testing.T) {
+	ctx := context.Background()
+	storage := &listCountingMock{MockStorage: NewMockStorage(), starts: map[string]int{}}
+	require.NoError(t, storage.Start(ctx))
+	dao := NewGenericDAO(storage, "TestRole", func() *TestRole { return &TestRole{} }, newTestLogger(t))
+	const count = 2100
+	for id := uint64(1); id <= count; id++ {
+		require.NoError(t, dao.Save(ctx, &TestRole{ID: id, Name: "role"}))
+	}
+	clear(storage.starts)
+
+	seen, pages := map[uint64]int{}, 0
+	require.NoError(t, dao.ForEachPage(ctx, datastore.PageQuery{Page: 1, PageSize: 300}, func(page datastore.PageResult[*TestRole]) error {
+		pages++
+		assert.Equal(t, count, page.Total)
+		for _, role := range page.Entities {
+			seen[role.ID]++
+		}
+		return nil
+	}))
+	assert.Equal(t, 7, pages)
+	assert.Len(t, seen, count)
+	for id, times := range seen {
+		assert.Equal(t, 1, times, "record %d", id)
+	}
+	assert.Len(t, storage.starts, 3, "pages of the backend")
+	for token, times := range storage.starts {
+		assert.Equal(t, 1, times, "reads of the backend page %q", token)
+	}
 }
 
 // =============================================================================

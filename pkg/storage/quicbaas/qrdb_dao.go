@@ -168,12 +168,15 @@ type qrdbRecord struct {
 // depend on the store's scan order. Page < 1 reads page 1 and PageSize < 1
 // reads 25 entities. A record that does not decode fails the page.
 func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[E], error) {
-	if query.Page < 1 {
-		query.Page = 1
+	records, err := d.scan(ctx, query.SortOrder)
+	if err != nil {
+		return datastore.PageResult[E]{}, err
 	}
-	if query.PageSize < 1 {
-		query.PageSize = 25
-	}
+	return d.cutPage(records, query)
+}
+
+// scan reads every record of the type in one pass, in ID order.
+func (d *QRDBGenericDAO[E]) scan(ctx context.Context, order int) ([]qrdbRecord, error) {
 	var records []qrdbRecord
 	err := d.store.Scan(ctx, d.prefix, func(key string, value []byte) error {
 		id, perr := strconv.ParseUint(strings.TrimPrefix(key, d.prefix), 10, 64)
@@ -184,16 +187,26 @@ func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery)
 		return nil
 	})
 	if err != nil {
-		return datastore.PageResult[E]{}, fmt.Errorf("qrdb generic dao %q: scan: %w", d.entityType, err)
+		return nil, fmt.Errorf("qrdb generic dao %q: scan: %w", d.entityType, err)
 	}
-	descending := query.SortOrder == datastore.SortDescending
+	descending := order == datastore.SortDescending
 	sort.Slice(records, func(i, j int) bool {
 		if descending {
 			return records[i].id > records[j].id
 		}
 		return records[i].id < records[j].id
 	})
+	return records, nil
+}
 
+// cutPage decodes the page query names out of all records.
+func (d *QRDBGenericDAO[E]) cutPage(records []qrdbRecord, query datastore.PageQuery) (datastore.PageResult[E], error) {
+	if query.Page < 1 {
+		query.Page = 1
+	}
+	if query.PageSize < 1 {
+		query.PageSize = 25
+	}
 	total := len(records)
 	start := (query.Page - 1) * query.PageSize
 	if start > total || start < 0 {
@@ -221,13 +234,21 @@ func (d *QRDBGenericDAO[E]) Page(ctx context.Context, query datastore.PageQuery)
 }
 
 // ForEachPage calls fn for each page from query.Page on. fn returning
-// datastore.ErrStopIteration stops the walk without an error.
+// datastore.ErrStopIteration stops the walk without an error. The store is
+// scanned once, before the first page, whatever the page size.
 func (d *QRDBGenericDAO[E]) ForEachPage(ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[E]) error {
 	if query.Page < 1 {
 		query.Page = 1
 	}
+	records, err := d.scan(ctx, query.SortOrder)
+	if err != nil {
+		return err
+	}
 	for {
-		res, err := d.Page(ctx, query)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res, err := d.cutPage(records, query)
 		if err != nil {
 			return err
 		}

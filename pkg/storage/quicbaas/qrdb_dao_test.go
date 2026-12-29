@@ -131,6 +131,53 @@ func newQRDBTestEntity() *qrdbTestEntity { return &qrdbTestEntity{} }
 
 var _ datastore.GenericDAO[*qrdbTestEntity] = (*QRDBGenericDAO[*qrdbTestEntity])(nil)
 
+// TestQRDBGenericDAO_ForEachPage_ScansOnce proves that a walk over several
+// pages scans the store once and still hands out every record in ID order.
+func TestQRDBGenericDAO_ForEachPage_ScansOnce(t *testing.T) {
+	ctx := context.Background()
+	store := newCountingKVStore()
+	dao, err := NewQRDBGenericDAO(store, "widgets", newQRDBTestEntity)
+	if err != nil {
+		t.Fatalf("NewQRDBGenericDAO: %v", err)
+	}
+	const count = 1100
+	for id := uint64(1); id <= count; id++ {
+		if err := dao.Save(ctx, &qrdbTestEntity{ID: id, Name: "w"}); err != nil {
+			t.Fatalf("Save %d: %v", id, err)
+		}
+	}
+	store.scans = 0
+
+	next, pages := uint64(1), 0
+	err = dao.ForEachPage(ctx, datastore.PageQuery{PageSize: 200}, func(page datastore.PageResult[*qrdbTestEntity]) error {
+		pages++
+		for _, entity := range page.Entities {
+			if entity.ID != next {
+				t.Fatalf("page %d has record %d, want %d", page.Page, entity.ID, next)
+			}
+			next++
+		}
+		return nil
+	})
+	if err != nil || pages != 6 || next != count+1 {
+		t.Fatalf("ForEachPage = %v after %d pages up to record %d; want 6 pages up to %d", err, pages, next-1, count)
+	}
+	if store.scans != 1 {
+		t.Fatalf("ForEachPage scanned the store %d times, want 1", store.scans)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	pages = 0
+	err = dao.ForEachPage(canceled, datastore.PageQuery{PageSize: 200}, func(datastore.PageResult[*qrdbTestEntity]) error {
+		pages++
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || pages != 1 {
+		t.Fatalf("canceled ForEachPage = %v after %d pages; want context.Canceled after 1", err, pages)
+	}
+}
+
 func TestQRDBGenericDAO_PageCountNoListScan(t *testing.T) {
 	ctx := context.Background()
 	store := newCountingKVStore()

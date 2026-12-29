@@ -252,23 +252,29 @@ func (d *GenericDAO[E]) Page(ctx context.Context, pageQuery datastore.PageQuery)
 		return result, err
 	}
 
+	allEntities, err := d.collect(ctx)
+	if err != nil {
+		return result, err
+	}
+	return cutPage(allEntities, pageQuery), nil
+}
+
+// collect reads every entity of this type in one traversal of the storage.
+func (d *GenericDAO[E]) collect(ctx context.Context) ([]E, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout)
 	defer cancel()
 
-	// Calculate offset - we need to skip (page-1) * pageSize items
-	toSkip := (pageQuery.Page - 1) * pageQuery.PageSize
 	// Use a larger fetch size to work around QuicBaaS's List pagination quirk
 	// where small pageSize values don't properly return pagination tokens
 	fetchSize := uint64(1000)
 
-	// Collect all entities first
 	var allEntities []E
 	pageToken := ""
 
 	for {
 		entities, nextToken, err := d.storage.List(ctx, d.entityType, fetchSize, pageToken, d.shardID)
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 
 		for _, svcEntity := range entities {
@@ -281,34 +287,33 @@ func (d *GenericDAO[E]) Page(ctx context.Context, pageQuery datastore.PageQuery)
 		}
 
 		if nextToken == "" {
-			break
+			return allEntities, nil
 		}
 		pageToken = nextToken
 	}
+}
 
-	// Apply pagination in memory
-	totalItems := len(allEntities)
-	result.Total = totalItems
-
-	// Skip items
-	if toSkip >= totalItems {
-		return result, nil
+// cutPage cuts the page pageQuery names out of all entities.
+func cutPage[E any](all []E, pageQuery datastore.PageQuery) datastore.PageResult[E] {
+	result := datastore.PageResult[E]{
+		Entities: []E{},
+		Page:     pageQuery.Page,
+		PageSize: pageQuery.PageSize,
+		Total:    len(all),
 	}
-
-	// Collect items for this page
-	endIdx := toSkip + pageQuery.PageSize
-	if endIdx > totalItems {
-		endIdx = totalItems
+	start := (pageQuery.Page - 1) * pageQuery.PageSize
+	if start >= len(all) {
+		return result
 	}
-
-	result.Entities = allEntities[toSkip:endIdx]
-	result.HasMore = endIdx < totalItems
-
-	return result, nil
+	end := min(start+pageQuery.PageSize, len(all))
+	result.Entities = all[start:end]
+	result.HasMore = end < len(all)
+	return result
 }
 
 // ForEachPage iterates over all entities page by page, calling the processor function for each page.
 // The callback receives the full PageResult including pagination metadata.
+// The storage is read once, before the first page, whatever the page size.
 // Return nil to continue to the next page, or an error to stop iteration.
 func (d *GenericDAO[E]) ForEachPage(ctx context.Context, pageQuery datastore.PageQuery, fn datastore.PagerFunc[E]) error {
 	if err := d.checkContext(ctx, "ForEachPage"); err != nil {
@@ -319,6 +324,10 @@ func (d *GenericDAO[E]) ForEachPage(ctx context.Context, pageQuery datastore.Pag
 	if currentPage < 1 {
 		currentPage = 1
 	}
+	allEntities, err := d.collect(ctx)
+	if err != nil {
+		return err
+	}
 
 	for {
 		query := datastore.PageQuery{
@@ -327,10 +336,10 @@ func (d *GenericDAO[E]) ForEachPage(ctx context.Context, pageQuery datastore.Pag
 			SortOrder: pageQuery.SortOrder,
 		}
 
-		result, err := d.Page(ctx, query)
-		if err != nil {
+		if err := d.checkContext(ctx, "ForEachPage"); err != nil {
 			return err
 		}
+		result := cutPage(allEntities, query)
 
 		if len(result.Entities) > 0 {
 			if err := fn(result); err != nil {
