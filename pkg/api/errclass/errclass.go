@@ -157,8 +157,6 @@ func QUICStatus(err error) byte {
 	return quicwire.StatusInternalError
 }
 
-// statusClass classifies a gRPC status error, or any error in whose chain
-// a typed error reports its class through GRPCStatus.
 // quotaClass classifies a refusal by a tenant's quota, and a quota store that
 // did not answer. It comes first, so what the store's own error says of itself
 // does not decide.
@@ -172,6 +170,8 @@ func quotaClass(err error) (codes.Code, bool) {
 	return codes.Unknown, false
 }
 
+// statusClass classifies a gRPC status error, or any error in whose chain
+// a typed error reports its class through GRPCStatus.
 func statusClass(err error) (codes.Code, bool) {
 	st, ok := status.FromError(err)
 	if !ok {
