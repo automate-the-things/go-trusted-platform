@@ -26,16 +26,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
-)
-
-// CA pagination defaults
-const (
-	caDefaultLimit  int32 = 50
-	caMaxLimit      int32 = 1000
-	caDefaultCursor       = ""
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // CAHandler handles Certificate Authority operations over QUIC
@@ -243,21 +240,6 @@ type CAGetRequest struct {
 type CAGetResponse struct {
 	Certificate *Certificate `codec:"certificate"`
 	Timestamp   int64        `codec:"timestamp"`
-}
-
-// CAListRequest represents a certificate list request
-type CAListRequest struct {
-	Limit  int32  `codec:"limit"`
-	Cursor string `codec:"cursor"`
-}
-
-// CAListResponse represents a certificate list response
-type CAListResponse struct {
-	Certificates []*CertificateSummary `codec:"certificates"`
-	NextCursor   string                `codec:"next_cursor"`
-	HasMore      bool                  `codec:"has_more"`
-	TotalCount   int32                 `codec:"total_count"`
-	Timestamp    int64                 `codec:"timestamp"`
 }
 
 // CARevokeRequest represents a certificate revocation request
@@ -546,46 +528,14 @@ func (h *CAHandler) handleList(ctx context.Context, req *quicwire.Request) *quic
 		return h.errorResponse(quicwire.StatusUnavailable, ErrCANotInitialized)
 	}
 
-	var listReq CAListRequest
+	var listReq platformv1.ListCertificatesRequest
 	if err := quicwire.DecodePayload(req.Payload, &listReq); err != nil {
 		return h.errorResponse(quicwire.StatusInvalidRequest, ErrCADecodingFailed{Cause: err})
 	}
 
-	limit := listReq.Limit
-	if limit <= 0 {
-		limit = caDefaultLimit
-	}
-	if limit > caMaxLimit {
-		limit = caMaxLimit
-	}
-
-	certStore := h.ca.CertStore()
-	if certStore == nil {
-		return h.errorResponse(quicwire.StatusUnavailable, ErrCACertStoreUnavailable)
-	}
-
-	var certificates []*CertificateSummary
-
-	rootCert, err := h.ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		certificates = append(certificates, h.certToSummary(rootCert))
-	}
-
-	intermediateCert, err := h.ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		certificates = append(certificates, h.certToSummary(intermediateCert))
-	}
-
-	total := int32(len(certificates))
-	if int32(len(certificates)) > limit {
-		certificates = certificates[:limit]
-	}
-
-	resp := &CAListResponse{
-		Certificates: certificates,
-		TotalCount:   total,
-		HasMore:      total > limit,
-		Timestamp:    time.Now().Unix(),
+	resp, err := certlist.List(h.ca, h.ca.CertStore(), &listReq)
+	if err != nil {
+		return h.errorResponse(caListStatus(err), err)
 	}
 
 	payload, err := quicwire.EncodePayload(resp)
@@ -596,6 +546,19 @@ func (h *CAHandler) handleList(ctx context.Context, req *quicwire.Request) *quic
 	return &quicwire.Response{
 		Status:  quicwire.StatusOK,
 		Payload: payload,
+	}
+}
+
+// caListStatus is the QUIC status of a refused or failed certificate list,
+// so the SDK gives the caller the gRPC code the other transports give.
+func caListStatus(err error) byte {
+	switch status.Code(err) {
+	case codes.InvalidArgument:
+		return quicwire.StatusInvalidArgument
+	case codes.FailedPrecondition:
+		return quicwire.StatusFailedPrecondition
+	default:
+		return quicwire.StatusInternalError
 	}
 }
 

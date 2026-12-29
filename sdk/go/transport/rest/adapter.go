@@ -718,6 +718,16 @@ func encodeQueryMap(m protoreflect.Map) []string {
 	return entries
 }
 
+// joinedStrings renders a repeated string field as one comma-separated value.
+func joinedStrings(v protoreflect.Value) string {
+	list := v.List()
+	parts := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		parts = append(parts, list.Get(i).String())
+	}
+	return strings.Join(parts, ",")
+}
+
 // clearProtoFieldPath clears a dot-separated proto field path on a
 // (mutable) message, stopping silently when any segment is absent.
 func clearProtoFieldPath(rm protoreflect.Message, fieldPath string) {
@@ -1126,6 +1136,22 @@ var templatedRouteTable = map[string]templatedRoute{
 	// docs/iam/api.md §3-§5. A fixture that builds no route is not a server
 	// that serves none.
 
+	// GET /api/v1/ca/certificates: the server reads the page and the filters
+	// from the query. The selector travels too, so that the server refuses it
+	// instead of answering an unfiltered list.
+	"/platform.v1.CAService/ListCertificates": {
+		path:   "/api/v1/ca/certificates",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+			{name: "status_filter", field: "status_filter"},
+			{name: "type_filter", field: "type_filter"},
+			{name: "issuer_filter", field: "issuer_filter"},
+			{name: "selector", field: "selector.match_labels"},
+			{name: "selector", field: "selector.match_expressions", encode: joinedStrings},
+		},
+	},
 	// GET /api/v1/ca/certificates/{serial}
 	"/platform.v1.CAService/GetCertificate": {
 		path:        "/api/v1/ca/certificates/{serial}",
@@ -1686,7 +1712,6 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.CAService/GetCAInfo":         {"/api/v1/ca/info", http.MethodGet},
 	"/platform.v1.CAService/IssueCertificate":  {"/api/v1/ca/certificates", http.MethodPost},
 	"/platform.v1.CAService/SignCSR":           {"/api/v1/ca/sign-csr", http.MethodPost},
-	"/platform.v1.CAService/ListCertificates":  {"/api/v1/ca/certificates", http.MethodGet},
 	"/platform.v1.CAService/VerifyCertificate": {"/api/v1/ca/certificates/verify", http.MethodPost},
 	"/platform.v1.CAService/GetCRL":            {"/api/v1/ca/crl", http.MethodGet},
 	"/platform.v1.CAService/GetCABundle":       {"/api/v1/ca/bundle", http.MethodGet},

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net"
@@ -26,9 +27,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	baaserrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist/certlisttest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -109,6 +114,12 @@ type revocationCheckingCA struct {
 }
 
 func (c *revocationCheckingCA) IsRevoked(*big.Int) (bool, error) { return c.revoked, c.err }
+
+// noRevocationCA hides the mock's IsRevoked so the CA cannot tell whether a
+// certificate is revoked.
+type noRevocationCA struct {
+	CAServiceInterface
+}
 
 // noCRLCA hides the mock's GenerateCRL so the CA lacks CRL support.
 type noCRLCA struct {
@@ -208,9 +219,9 @@ func TestCAAPIRest_ListCertificates(t *testing.T) {
 	t.Run("dedupes root and intermediate", func(t *testing.T) {
 		rec := caServe(router, http.MethodGet, "/api/v1/ca/certificates", nil)
 		require.Equal(t, http.StatusOK, rec.Code)
-		var resp CACertificateListResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.Equal(t, 3, resp.TotalItems)
+		var resp platformv1.ListCertificatesResponse
+		require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, uint64(3), resp.GetPagination().GetTotalItems())
 		names := make([]string, 0, len(resp.Certificates))
 		for _, c := range resp.Certificates {
 			names = append(names, c.CommonName)
@@ -218,24 +229,65 @@ func TestCAAPIRest_ListCertificates(t *testing.T) {
 		assert.ElementsMatch(t, []string{"Test Root CA", "Test Intermediate CA", "leaf.test"}, names)
 	})
 
-	t.Run("non-positive page and size fall back to defaults", func(t *testing.T) {
-		rec := caServe(router, http.MethodGet, "/api/v1/ca/certificates?page=0&page_size=-5", nil)
+	t.Run("page and size of zero are the defaults", func(t *testing.T) {
+		rec := caServe(router, http.MethodGet, "/api/v1/ca/certificates?page=0&page_size=0", nil)
 		require.Equal(t, http.StatusOK, rec.Code)
-		var resp CACertificateListResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-		assert.Equal(t, 1, resp.Page)
-		assert.Equal(t, int(caDefaultPageSize), resp.PageSize)
+		var resp platformv1.ListCertificatesResponse
+		require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, uint32(1), resp.GetPagination().GetPage())
+		assert.Equal(t, certlist.DefaultPageSize, resp.GetPagination().GetPageSize())
 		assert.Len(t, resp.Certificates, 3)
 	})
 
 	t.Run("page past the end is empty", func(t *testing.T) {
 		rec := caServe(router, http.MethodGet, "/api/v1/ca/certificates?page=5&page_size=2", nil)
 		require.Equal(t, http.StatusOK, rec.Code)
-		var resp CACertificateListResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		var resp platformv1.ListCertificatesResponse
+		require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), &resp))
 		assert.Empty(t, resp.Certificates)
-		assert.Equal(t, 2, resp.TotalPages)
+		assert.Equal(t, uint32(5), resp.GetPagination().GetPage())
+		assert.Equal(t, uint32(2), resp.GetPagination().GetTotalPages())
 	})
+}
+
+func TestCAAPIRest_ListCertificatesThreePages(t *testing.T) {
+	f := certlisttest.New(t)
+	ca := newMockCAService()
+	ca.rootCert, ca.intermediateCert = f.Root, f.Intermediate
+	_, router := setupCAHandlers(&storeOverrideCA{mockCAService: ca, store: f.Store})
+	list := func(query string) *httptest.ResponseRecorder {
+		return caServe(router, http.MethodGet, "/api/v1/ca/certificates?"+query, nil)
+	}
+
+	f.CheckPages(t, func(page, pageSize uint32) *platformv1.ListCertificatesResponse {
+		rec := list(fmt.Sprintf("page=%d&page_size=%d", page, pageSize))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		resp := &platformv1.ListCertificatesResponse{}
+		require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), resp))
+		return resp
+	})
+
+	rec := list("type_filter=ca")
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp platformv1.ListCertificatesResponse
+	require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, uint64(2), resp.GetPagination().GetTotalItems())
+
+	for query, name := range map[string]string{
+		"selector=env%3Dprod": "selector",
+		"status_filter=great": "status_filter",
+		"page_size=-5":        "page_size",
+		"cursor=abc":          "cursor",
+	} {
+		rec := list(query)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, query)
+		assert.Contains(t, caErrorMessage(t, rec), name)
+	}
+
+	f.Store.Err = objectNotFoundError{key: "store"}
+	rec = list("")
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Contains(t, caErrorMessage(t, rec), "store")
 }
 
 // A renewal whose superseding revoke fails answers 500 and never issues.
@@ -287,6 +339,15 @@ func TestCAAPIRest_RenewPreservesIPAndURISANs(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 	assert.Equal(t, []string{"192.0.2.7"}, resp.OldCertificate.IPAddresses)
 	assert.Equal(t, []string{"spiffe://platform/node"}, resp.OldCertificate.URIs)
+}
+
+// A list whose revocation statuses cannot be read is refused, not served
+// with a guess.
+func TestCAAPIRest_ListCertificates_NoRevocationSource(t *testing.T) {
+	_, router := setupCAHandlers(noRevocationCA{newMockCAService()})
+	rec := caServe(router, http.MethodGet, "/api/v1/ca/certificates", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), `"certificates"`)
 }
 
 func TestCAAPIRest_VerifyCertificate(t *testing.T) {
@@ -369,7 +430,7 @@ func TestCAAPIRest_VerifyCertificate(t *testing.T) {
 
 	t.Run("an unestablished revocation status is no verdict", func(t *testing.T) {
 		failing := &revocationCheckingCA{mockCAService: newCA(), err: errors.New("revocation list unreachable")}
-		for name, ca := range map[string]CAServiceInterface{"no source": newCA(), "failed lookup": failing} {
+		for name, ca := range map[string]CAServiceInterface{"no source": noRevocationCA{newCA()}, "failed lookup": failing} {
 			router := mux.NewRouter()
 			NewCAHandlers(ca, nil, nil).RegisterRoutes(router)
 			body, err := json.Marshal(CertificateVerifyRequest{CertificateDER: leaf.cert.Raw, VerifyRevocation: true})

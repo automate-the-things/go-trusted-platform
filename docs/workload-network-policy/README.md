@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Planned. Today no code on main reads a workload network policy document. A library exists, `pkg/sdn/workloadpolicy`: it compiles the resolved policy of one port to OpenFlow rules, deny by default in both directions, and installs, replaces and removes them. It takes addresses, not selectors, and no daemon uses it yet. `pkg/sdn/policy` works between zones, not between workloads. The security groups in `pkg/compute/container/network.go` are used by no daemon.
+Built in part. Today no code on main reads a workload network policy document. A library exists, `pkg/sdn/workloadpolicy`: it compiles the resolved policy of one port to OpenFlow rules, deny by default in both directions, and installs, replaces and removes them. It takes addresses, not selectors, and no daemon uses it yet. `pkg/sdn/policy` works between zones, not between workloads. The security groups in `pkg/compute/container/network.go` are used by no daemon.
 
 ## Scope
 
