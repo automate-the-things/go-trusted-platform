@@ -135,6 +135,18 @@ func (s *TenantGRPCServer) SetManager(manager *tenant.Manager) {
 	s.manager = manager
 }
 
+// BarrierConfigured reports whether the tenant manager serves the tenant
+// barrier operations; false without a manager.
+func (s *TenantGRPCServer) BarrierConfigured() bool {
+	return s.manager.BarrierConfigured()
+}
+
+// TenantKeyConfigured reports whether the tenant manager serves the tenant
+// key operations; false without a manager.
+func (s *TenantGRPCServer) TenantKeyConfigured() bool {
+	return s.manager.TenantKeyConfigured()
+}
+
 // =============================================================================
 // Tenant CRUD Operations
 // =============================================================================
@@ -253,15 +265,23 @@ func (s *TenantGRPCServer) CreateTenant(
 		return nil, err
 	}
 
+	// An unknown class is named before a missing name: a client learns from this
+	// order that the server reads the class (docs/tenant/api.md).
+	class, err := isolationClassFromPb(req.GetIsolationClass())
+	if err != nil {
+		return nil, s.toGRPCError(err)
+	}
+
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
 	createReq := &tenant.CreateTenantRequest{
-		Name:        req.GetName(),
-		DisplayName: req.GetDisplayName(),
-		Labels:      req.GetLabels(),
-		Annotations: req.GetAnnotations(),
+		Name:           req.GetName(),
+		DisplayName:    req.GetDisplayName(),
+		Labels:         req.GetLabels(),
+		Annotations:    req.GetAnnotations(),
+		IsolationClass: class,
 	}
 
 	// Set quotas if provided
@@ -937,14 +957,24 @@ func (s *TenantGRPCServer) GetTenantDEKStatus(
 // Per-Tenant Barrier Operations (added 2026-04-28)
 // =============================================================================
 
-// InitTenantBarrier explicitly initializes a per-tenant barrier with the
-// deterministic init credential. The tenant must already exist. A request
-// for Shamir sharing (non-zero threshold or shares) is refused: the manager
-// cannot apply it and no share would come back to the caller.
+// InitTenantBarrier initializes a per-tenant barrier with the operator's
+// passphrase; the same passphrase unseals it. The tenant must already exist.
+// A request without a passphrase is refused, and so is one for Shamir sharing
+// (non-zero threshold or shares): the manager cannot apply it and no share
+// would come back to the caller. The passphrase is wiped from req before the
+// call returns, whatever the outcome.
 func (s *TenantGRPCServer) InitTenantBarrier(
 	ctx context.Context,
 	req *platformv1.InitTenantBarrierRequest,
 ) (*platformv1.InitTenantBarrierResponse, error) {
+	// The field is dropped as well as zeroed, so a request that is sent again
+	// is refused as empty and does not initialize a barrier with zero bytes.
+	defer func() {
+		clear(req.GetPassphrase())
+		if req != nil {
+			req.Passphrase = nil
+		}
+	}()
 	if s.manager == nil {
 		return nil, status.Error(codes.FailedPrecondition, "tenant manager not initialized")
 	}
@@ -959,7 +989,7 @@ func (s *TenantGRPCServer) InitTenantBarrier(
 		return nil, status.Error(codes.InvalidArgument, shamir.Error())
 	}
 
-	if err := s.manager.InitTenantBarrier(ctx, req.GetTenantId()); err != nil {
+	if err := s.manager.InitTenantBarrier(ctx, req.GetTenantId(), req.GetPassphrase()); err != nil {
 		s.logger.Error("failed to init tenant barrier", "tenant_id", req.GetTenantId(), "error", err)
 		return nil, s.toGRPCError(err)
 	}
@@ -972,11 +1002,19 @@ func (s *TenantGRPCServer) InitTenantBarrier(
 }
 
 // UnsealTenantBarrier unseals a per-tenant barrier with the provided key
-// material. An empty key is refused (InvalidArgument).
+// material: the passphrase the barrier was initialized with. An empty key is
+// refused (InvalidArgument). The key is wiped from req before the call
+// returns, whatever the outcome.
 func (s *TenantGRPCServer) UnsealTenantBarrier(
 	ctx context.Context,
 	req *platformv1.UnsealTenantBarrierRequest,
 ) (*platformv1.UnsealTenantBarrierResponse, error) {
+	defer func() {
+		clear(req.GetKey())
+		if req != nil {
+			req.Key = nil
+		}
+	}()
 	if s.manager == nil {
 		return nil, status.Error(codes.FailedPrecondition, "tenant manager not initialized")
 	}
@@ -1117,6 +1155,22 @@ func isolationClassToPb(class tenant.IsolationClass) platformv1.TenantIsolationC
 	}
 }
 
+// isolationClassFromPb converts protobuf TenantIsolationClass to
+// tenant.IsolationClass. Unspecified is no class; a number that names no class
+// is refused, so that it is never taken for one.
+func isolationClassFromPb(class platformv1.TenantIsolationClass) (tenant.IsolationClass, error) {
+	switch class {
+	case platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED:
+		return "", nil
+	case platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:
+		return tenant.IsolationClassSharedNetwork, nil
+	case platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER:
+		return tenant.IsolationClassDedicatedCluster, nil
+	default:
+		return "", tenant.ErrInvalidIsolationClass{Value: class.String()}
+	}
+}
+
 // tenantStateToPb converts tenant.State to protobuf TenantState.
 func (s *TenantGRPCServer) tenantStateToPb(state tenant.State) platformv1.TenantState {
 	switch state {
@@ -1155,6 +1209,21 @@ func (s *TenantGRPCServer) toGRPCError(err error) error {
 	var invalidRequest tenant.ErrInvalidRequest
 	if errors.As(err, &invalidRequest) {
 		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	var passphraseRequired tenant.ErrBarrierPassphraseRequired
+	if errors.As(err, &passphraseRequired) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	var invalidClass tenant.ErrInvalidIsolationClass
+	if errors.As(err, &invalidClass) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	var classUnavailable tenant.ErrIsolationClassUnavailable
+	if errors.As(err, &classUnavailable) {
+		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 
 	var invalidState tenant.ErrInvalidState

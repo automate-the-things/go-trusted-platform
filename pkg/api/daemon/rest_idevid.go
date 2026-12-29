@@ -347,6 +347,15 @@ func (s *RESTServer) handleIDevIDGenerate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// The TCG CSR of the IDevID embeds the EK certificate. Read it before any
+	// key is created, so a TPM without one is refused unchanged.
+	ekCert, err := s.tpm2Service.EKCertificate()
+	if err != nil {
+		s.logger.Error("Failed to read EK certificate", "error", err)
+		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "EKCertificate", Cause: err})
+		return
+	}
+
 	// Create IAK first (required for IDevID creation)
 	iakAttrs, err := s.tpm2Service.CreateIAK(ekAttrs, nil)
 	if err != nil {
@@ -356,7 +365,7 @@ func (s *RESTServer) handleIDevIDGenerate(w http.ResponseWriter, r *http.Request
 	}
 
 	// Create IDevID using IAK
-	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, nil, nil)
+	idevidAttrs, _, err := s.tpm2Service.CreateIDevID(iakAttrs, ekCert, nil)
 	if err != nil {
 		s.logger.Error("Failed to create IDevID", "error", err)
 		s.writeError(w, http.StatusInternalServerError, ErrTPM2OperationFailed{Operation: "CreateIDevID", Cause: err})
@@ -365,7 +374,7 @@ func (s *RESTServer) handleIDevIDGenerate(w http.ResponseWriter, r *http.Request
 
 	resp := &IDevIDGenerateRESTResponse{
 		Handle:       fmt.Sprintf("0x%08X", idevidAttrs.TPMAttributes.Handle),
-		Algorithm:    normalizeKeyAlgorithm(req.Algorithm),
+		Algorithm:    devicePublicKeyAlgorithm(idevidAttrs),
 		PublicKeyPEM: s.deviceKeyPEM(idevidAttrs),
 		CreatedAt:    time.Now().Unix(),
 	}
@@ -378,7 +387,7 @@ func (s *RESTServer) handleIDevIDGenerate(w http.ResponseWriter, r *http.Request
 // that cannot be encoded is logged and left out: the key itself exists, so the
 // reply still names its handle.
 func (s *RESTServer) deviceKeyPEM(attrs *xkmssdk.KeyAttributes) string {
-	pubKeyPEM, err := encodePublicKeyPEM(attrs.TPMAttributes.Public)
+	pubKeyPEM, err := encodePublicKeyPEM(attrs)
 	if err != nil {
 		s.logger.Warn("Failed to encode device public key", "error", err)
 		return ""
@@ -406,7 +415,7 @@ func (s *RESTServer) handleIDevIDInfo(w http.ResponseWriter, r *http.Request) {
 	resp := &IDevIDInfoRESTResponse{
 		Exists:       true,
 		Handle:       fmt.Sprintf("0x%08X", attrs.TPMAttributes.Handle),
-		Algorithm:    "ECDSA-P256",
+		Algorithm:    devicePublicKeyAlgorithm(attrs),
 		PublicKeyPEM: s.deviceKeyPEM(attrs),
 		CreatedAt:    time.Now().Unix(),
 	}
@@ -627,7 +636,7 @@ func (s *RESTServer) handleIAKGenerate(w http.ResponseWriter, r *http.Request) {
 
 	resp := &IAKGenerateRESTResponse{
 		Handle:       fmt.Sprintf("0x%08X", iakAttrs.TPMAttributes.Handle),
-		Algorithm:    normalizeKeyAlgorithm(req.Algorithm),
+		Algorithm:    devicePublicKeyAlgorithm(iakAttrs),
 		PublicKeyPEM: s.deviceKeyPEM(iakAttrs),
 		CreatedAt:    time.Now().Unix(),
 	}
@@ -656,7 +665,7 @@ func (s *RESTServer) handleIAKInfo(w http.ResponseWriter, r *http.Request) {
 	resp := &IAKInfoRESTResponse{
 		Exists:       true,
 		Handle:       fmt.Sprintf("0x%08X", attrs.TPMAttributes.Handle),
-		Algorithm:    "ECDSA-P256",
+		Algorithm:    devicePublicKeyAlgorithm(attrs),
 		PublicKeyPEM: s.deviceKeyPEM(attrs),
 		CreatedAt:    time.Now().Unix(),
 	}

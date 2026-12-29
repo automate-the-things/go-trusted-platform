@@ -11,12 +11,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
 )
 
@@ -99,15 +102,81 @@ func signedQuoteEvidence(t *testing.T, key *rsa.PrivateKey, nonce []byte) []byte
 	return raw
 }
 
+// attestFixtureSerialPrefix returns the serial prefix of the attestation
+// fixture's devices for one test. It is unique to the test and lies outside
+// the TEST- prefix that the suite's shared profiles match.
+func attestFixtureSerialPrefix(testID string) string {
+	return "ATTEST-FIXTURE-" + testID + "-"
+}
+
+// createAttestFixtureProfile creates the profile that holds the PCR baseline
+// of the fixture's device and deletes it when the test ends. The first
+// genuine quote of a device seeds the baseline of the profile the platform
+// resolves for it, so the fixture's synthetic PCR values must land on a
+// profile no other device uses. It fails the test unless the platform
+// resolves the serial and model to this profile.
+func createAttestFixtureProfile(t *testing.T, ctx context.Context, adapter DeviceCommands, tenantID, testID, serial, model string) {
+	t.Helper()
+	created, err := adapter.CreateProfile(ctx, CreateProfileOptions{
+		TenantID:     tenantID,
+		Name:         GenerateTestProfileName(testID + "-attest-fixture"),
+		Model:        model,
+		Role:         entities.DeviceRoleServer,
+		SerialPrefix: attestFixtureSerialPrefix(testID),
+	})
+	if err != nil {
+		surface.RequireImplemented(t, err)
+		t.Fatalf("%s CreateProfile: %v", adapter.Name(), err)
+	}
+	if created.Profile == nil || created.Profile.ID == 0 {
+		t.Fatalf("%s CreateProfile returned no profile ID: %+v", adapter.Name(), created)
+	}
+	profileID := created.Profile.ID
+	t.Cleanup(func() {
+		// The baseline must go even when the test's context has ended.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		deleted, err := adapter.DeleteProfile(cleanupCtx, DeleteProfileOptions{
+			TenantID:  tenantID,
+			ProfileID: fmt.Sprintf("%d", profileID),
+		})
+		if err != nil {
+			t.Errorf("%s DeleteProfile(%d) of the attestation fixture: %v", adapter.Name(), profileID, err)
+			return
+		}
+		if !deleted.Success {
+			t.Errorf("%s DeleteProfile(%d) of the attestation fixture did not return success", adapter.Name(), profileID)
+		}
+	})
+
+	matched, err := adapter.FindMatchingProfile(ctx, FindMatchingProfileOptions{
+		TenantID: tenantID,
+		Serial:   serial,
+		Model:    model,
+	})
+	if err != nil {
+		surface.RequireImplemented(t, err)
+		t.Fatalf("%s FindMatchingProfile: %v", adapter.Name(), err)
+	}
+	if matched.Profile == nil || matched.Profile.ID != profileID {
+		t.Fatalf("%s must resolve serial %s to the fixture's own profile %d, got %+v", adapter.Name(), serial, profileID, matched.Profile)
+	}
+}
+
 // registerDeviceWithTrustedKey registers a device that holds key as its
 // attestation key and has the platform CA certify it, so a quote from the
-// device is judged by its signature. It returns the device ID.
+// device is judged by its signature. The device has a profile of its own,
+// deleted when the test ends. It returns the device ID.
 func registerDeviceWithTrustedKey(t *testing.T, ctx context.Context, adapter DeviceCommands, tenantID, testID string, key *rsa.PrivateKey) string {
 	t.Helper()
+	serial := attestFixtureSerialPrefix(testID) + "signed"
+	model := "test-model-signed-" + testID
+	createAttestFixtureProfile(t, ctx, adapter, tenantID, testID, serial, model)
+
 	registerResult, err := adapter.RegisterDevice(ctx, RegisterDeviceOptions{
 		TenantID:  tenantID,
-		Serial:    GenerateTestSerial(testID + "-signed"),
-		Model:     "test-model-signed-" + testID,
+		Serial:    serial,
+		Model:     model,
 		AttestPub: attestationKeyPublicArea(&key.PublicKey),
 	})
 	if err != nil {
@@ -195,6 +264,87 @@ func TestAttestFixtureQuote(t *testing.T) {
 	}
 	if err := rsa.VerifyPKCS1v15(&other.PublicKey, crypto.SHA256, digest[:], evidence.Signature); err == nil {
 		t.Fatal("another key verifies the quote")
+	}
+}
+
+// profileStore answers the calls the attestation fixture makes from memory,
+// resolving a device to the first profile that matches, as the platform does.
+type profileStore struct {
+	DeviceCommands
+	profiles   []*entities.DeviceProfile
+	registered RegisterDeviceOptions
+}
+
+func (p *profileStore) Name() string { return "memory" }
+
+func (p *profileStore) CreateProfile(_ context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
+	profile := &entities.DeviceProfile{
+		ID:         uint64(len(p.profiles) + 1),
+		Name:       opts.Name,
+		MatchRules: &entities.ProfileMatchRules{SerialPrefix: opts.SerialPrefix},
+	}
+	p.profiles = append(p.profiles, profile)
+	return &CreateProfileResult{Profile: profile}, nil
+}
+
+func (p *profileStore) FindMatchingProfile(_ context.Context, opts FindMatchingProfileOptions) (*FindMatchingProfileResult, error) {
+	for _, profile := range p.profiles {
+		if profile.MatchRules.Matches(opts.MACAddress, opts.Serial, opts.Model) {
+			return &FindMatchingProfileResult{Profile: profile}, nil
+		}
+	}
+	return &FindMatchingProfileResult{}, nil
+}
+
+func (p *profileStore) DeleteProfile(ctx context.Context, opts DeleteProfileOptions) (*DeleteProfileResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	before := len(p.profiles)
+	p.profiles = slices.DeleteFunc(p.profiles, func(profile *entities.DeviceProfile) bool {
+		return fmt.Sprintf("%d", profile.ID) == opts.ProfileID
+	})
+	return &DeleteProfileResult{Success: len(p.profiles) < before}, nil
+}
+
+func (p *profileStore) RegisterDevice(_ context.Context, opts RegisterDeviceOptions) (*RegisterDeviceResult, error) {
+	p.registered = opts
+	return &RegisterDeviceResult{Device: &entities.Device{ID: 7, Serial: opts.Serial, Model: opts.Model}}, nil
+}
+
+func (p *profileStore) RecordAttestCert(_ context.Context, opts RecordAttestCertOptions) (*RecordAttestCertResult, error) {
+	return &RecordAttestCertResult{DeviceID: opts.DeviceID, Reissued: opts.Reissue, AttestCert: "pem"}, nil
+}
+
+// TestAttestFixtureProfile checks, without a platform, that the fixture's
+// device resolves to a profile of its own although the suite's shared TEST-
+// profile comes first, and that only the shared profile is left afterwards,
+// even when the test's context ended early.
+func TestAttestFixtureProfile(t *testing.T) {
+	store := &profileStore{}
+	shared, err := store.CreateProfile(t.Context(), CreateProfileOptions{Name: "shared", SerialPrefix: "TEST-"})
+	if err != nil {
+		t.Fatalf("create the shared profile: %v", err)
+	}
+
+	t.Run("Resolve", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registerDeviceWithTrustedKey(t, ctx, store, "tenant", "0a1b2c3d", newAttestationKey(t))
+		matched, err := store.FindMatchingProfile(ctx, FindMatchingProfileOptions{
+			Serial: store.registered.Serial,
+			Model:  store.registered.Model,
+		})
+		if err != nil {
+			t.Fatalf("FindMatchingProfile: %v", err)
+		}
+		if matched.Profile == nil || matched.Profile.ID == shared.Profile.ID {
+			t.Fatalf("the registered device must resolve to its own profile, got %+v", matched.Profile)
+		}
+	})
+
+	if len(store.profiles) != 1 || store.profiles[0].ID != shared.Profile.ID {
+		t.Fatalf("the fixture must delete its own profile and no other, left %+v", store.profiles)
 	}
 }
 

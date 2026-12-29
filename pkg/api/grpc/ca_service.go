@@ -19,7 +19,6 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
@@ -115,11 +115,6 @@ type ErrCertificateNotFoundGRPC struct {
 func (e ErrCertificateNotFoundGRPC) Error() string {
 	return "certificate not found: " + e.Serial
 }
-
-const (
-	caGRPCDefaultPageSize uint32 = 50
-	caGRPCMaxPageSize     uint32 = 1000
-)
 
 // CAGRPCService implements the gRPC CAService server interface.
 // It wraps the quicbaasca.CACertificateAuthority interface to provide gRPC access to CA operations.
@@ -386,81 +381,7 @@ func (s *CAGRPCService) ListCertificates(
 	if s.ca == nil {
 		return nil, status.Error(codes.FailedPrecondition, ErrNilCAService{}.Error())
 	}
-
-	pagination := req.GetPagination()
-	pageSize := caGRPCDefaultPageSize
-	page := uint32(1)
-
-	if pagination != nil {
-		if pagination.GetPageSize() > 0 {
-			pageSize = pagination.GetPageSize()
-		}
-		if pagination.GetPage() > 0 {
-			page = pagination.GetPage()
-		}
-	}
-
-	if pageSize > caGRPCMaxPageSize {
-		pageSize = caGRPCMaxPageSize
-	}
-
-	// Collect certificates
-	var certificates []*platformv1.CertificateSummary
-
-	rootCert, err := s.ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		if s.matchesCertFilter(rootCert, req) {
-			certificates = append(certificates, s.certToSummary(rootCert))
-		}
-	}
-
-	intermediateCert, err := s.ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		if s.matchesCertFilter(intermediateCert, req) {
-			certificates = append(certificates, s.certToSummary(intermediateCert))
-		}
-	}
-
-	// Get certificates from cert store if available
-	certStore := s.ca.CertStore()
-	if certStore != nil {
-		certs, listErr := certStore.ListCertificates()
-		if listErr == nil {
-			for _, cert := range certs {
-				if s.matchesCertFilter(cert, req) {
-					certificates = append(certificates, s.certToSummary(cert))
-				}
-			}
-		}
-	}
-
-	// Apply pagination
-	totalItems := uint64(len(certificates))
-	totalPages := uint32((totalItems + uint64(pageSize) - 1) / uint64(pageSize))
-
-	// Calculate slice bounds for pagination
-	start := (page - 1) * pageSize
-	end := start + pageSize
-
-	switch {
-	case uint64(start) >= totalItems:
-		certificates = []*platformv1.CertificateSummary{}
-	case uint64(end) > totalItems:
-		certificates = certificates[start:]
-	default:
-		certificates = certificates[start:end]
-	}
-
-	return &platformv1.ListCertificatesResponse{
-		Certificates: certificates,
-		Pagination: &platformv1.PaginationResponse{
-			Page:       page,
-			PageSize:   pageSize,
-			TotalPages: totalPages,
-			TotalItems: totalItems,
-		},
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return certlist.List(s.ca, s.ca.CertStore(), req)
 }
 
 // RevokeCertificate revokes a certificate.
@@ -699,13 +620,13 @@ func (s *CAGRPCService) VerifyCertificate(
 	// Check CRL revocation status if requested
 	var revoked bool
 	if req.GetVerifyRevocation() {
-		revoked, _ = s.ca.IsRevoked(cert.SerialNumber)
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = s.checkRevocationViaObjectStore(cert)
+		var revErr error
+		revoked, revErr = issuance.IsRevoked(ctx, s.ca, s.objStorage, cert.SerialNumber)
+		if revErr != nil {
+			if s.logger != nil {
+				s.logger.Error(revErr, "failed to look up certificate revocation")
+			}
+			return nil, status.Error(codes.Unavailable, issuance.ErrRevocationStatusUnknown.Error())
 		}
 		if revoked {
 			errors = append(errors, "certificate has been revoked")
@@ -923,18 +844,6 @@ func (s *CAGRPCService) findCertByIdentifier(identifier string) *x509.Certificat
 // Revocation Helpers
 // =============================================================================
 
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (s *CAGRPCService) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if s.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := s.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
-}
-
 // Helper functions
 
 func caSuccessStatusGRPC(message string) *platformv1.Status {
@@ -951,37 +860,6 @@ func caFailureStatusGRPC(message string) *platformv1.Status {
 	}
 }
 
-// matchesCertFilter checks if a certificate matches the filter criteria.
-func (s *CAGRPCService) matchesCertFilter(cert *x509.Certificate, req *platformv1.ListCertificatesRequest) bool {
-	// Check status filter
-	statusFilter := req.GetStatusFilter()
-	if statusFilter != platformv1.CertificateStatus_CERTIFICATE_STATUS_UNSPECIFIED {
-		certStatus := s.getCertificateStatus(cert)
-		if certStatus != statusFilter {
-			return false
-		}
-	}
-
-	// Check type filter
-	typeFilter := req.GetTypeFilter()
-	if typeFilter != platformv1.CertificateType_CERTIFICATE_TYPE_UNSPECIFIED {
-		certType := s.getCertificateType(cert)
-		if certType != typeFilter {
-			return false
-		}
-	}
-
-	// Check issuer filter
-	issuerFilter := req.GetIssuerFilter()
-	if issuerFilter != "" {
-		if cert.Issuer.CommonName != issuerFilter {
-			return false
-		}
-	}
-
-	return true
-}
-
 // getCertificateStatus determines the status of a certificate.
 func (s *CAGRPCService) getCertificateStatus(cert *x509.Certificate) platformv1.CertificateStatus {
 	now := time.Now()
@@ -992,28 +870,6 @@ func (s *CAGRPCService) getCertificateStatus(cert *x509.Certificate) platformv1.
 		return platformv1.CertificateStatus_CERTIFICATE_STATUS_EXPIRED
 	}
 	return platformv1.CertificateStatus_CERTIFICATE_STATUS_VALID
-}
-
-// getCertificateType determines the type of a certificate.
-func (s *CAGRPCService) getCertificateType(cert *x509.Certificate) platformv1.CertificateType {
-	if cert.IsCA {
-		return platformv1.CertificateType_CERTIFICATE_TYPE_CA
-	}
-
-	for _, usage := range cert.ExtKeyUsage {
-		switch usage {
-		case x509.ExtKeyUsageServerAuth:
-			return platformv1.CertificateType_CERTIFICATE_TYPE_SERVER
-		case x509.ExtKeyUsageClientAuth:
-			return platformv1.CertificateType_CERTIFICATE_TYPE_CLIENT
-		case x509.ExtKeyUsageCodeSigning:
-			return platformv1.CertificateType_CERTIFICATE_TYPE_CODE_SIGNING
-		case x509.ExtKeyUsageEmailProtection:
-			return platformv1.CertificateType_CERTIFICATE_TYPE_EMAIL
-		}
-	}
-
-	return platformv1.CertificateType_CERTIFICATE_TYPE_UNSPECIFIED
 }
 
 // revocationReasonToProto converts an integer revocation reason to proto enum.

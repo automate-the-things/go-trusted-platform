@@ -90,6 +90,17 @@ func (q *QUICAdapter) Teardown() error {
 	return q.conn.CloseWithError(0, "adapter teardown")
 }
 
+// quicStatusError is a response with a status other than OK.
+type quicStatusError struct {
+	Sub     byte
+	Status  byte
+	Message string
+}
+
+func (e quicStatusError) Error() string {
+	return fmt.Sprintf("QUIC luks sub 0x%02X failed: status 0x%02X: %s", e.Sub, e.Status, e.Message)
+}
+
 // sendSub issues a LUKS category request with a sub-opcode prefix byte.
 func (q *QUICAdapter) sendSub(ctx context.Context, sub byte, in interface{}, out interface{}) error {
 	q.mu.RLock()
@@ -128,7 +139,7 @@ func (q *QUICAdapter) sendSub(ctx context.Context, sub byte, in interface{}, out
 	if resp.Status != quicwire.StatusOK {
 		// A refusal carries its message as the payload; keep it so the
 		// caller can tell which sentinel the daemon answered with.
-		return fmt.Errorf("QUIC luks sub 0x%02X failed: status 0x%02X: %s", sub, resp.Status, resp.Payload)
+		return quicStatusError{Sub: sub, Status: resp.Status, Message: string(resp.Payload)}
 	}
 	if out != nil && len(resp.Payload) > 0 {
 		return quicwire.DecodePayload(resp.Payload, out)

@@ -1,6 +1,6 @@
 # BGP Speaker — User Guide
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/bgp/` and the gatewayd services that run it · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/sdn/bgp/` and the gatewayd services that run it · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -38,6 +38,9 @@ gateway:
 - **Both directions reject by default.** A peer with no `policy` exchanges
   nothing. Use `import-allow` and `export-allow` to list what may pass, or set
   `import-default-accept` / `export-default-accept` to accept everything.
+- **A listed prefix matches exactly.** `0.0.0.0/0` admits the default route
+  only. Add `max-length` to also admit longer prefixes: `198.51.100.0/24` with
+  `max-length: 26` admits that /24 and every /25 and /26 inside it.
 - **Secrets are references.** `auth-key-ref` names a secret, which is
   resolved when the service starts. The key itself never goes in the file.
 - **MD5 is refused in FIPS builds** (`ErrAuthTypeUnavailableInFIPS`). Use
@@ -126,7 +129,9 @@ platformctl sdn gateway snapshot --gateway-id gw-east-1
 ```
 
 The BGP section shows the local ASN, the router ID, and each transit peer's
-state and received prefixes. The overlay EVPN sessions are not shown.
+state, its received, accepted and sent prefix counts, and its BFD session. A
+peer with `recv` above zero and `accepted=0` is up, but its import policy admits
+nothing. The overlay EVPN sessions are not shown.
 
 The same data is exported as Prometheus metrics:
 
@@ -149,7 +154,7 @@ See [engineering.md §9](engineering.md#9-observability).
 | `ErrKeychainNotFound` | A `tcp-ao` peer names an unknown keychain | Fix `keychain` |
 | `ErrTCPAOSessionBindingUnsupported` | Any `tcp-ao` peer | Use `md5` or `none` (§1) |
 | `ErrOverlayConfigInvalid` | `overlay-asn` outside 64512–65534, or a `passive` rr-peer | Fix the ASN, or remove `passive` |
-| `ErrInvalidHoldTime` | `hold-time` 1 or 2 | Use 0 or at least 3 |
+| `ErrInvalidHoldTime` | `hold-time` 1 or 2 | Use at least 3, or 0 for the default of 90 seconds |
 | `ErrAnycastConfigInvalid` | A wrong `anycast:` section, or an `announce:` prefix that overlaps it | Fix the section |
 
 A session that reaches its `max-prefixes` (or `max-evpn-prefixes`) is shut
@@ -159,6 +164,7 @@ down; a warning is logged at 80%
 ## 8. Restart behaviour
 
 - A dropped session is retried every `connect-retry` seconds (default 120).
+  Write the session timers as plain numbers of seconds: `connect-retry: 30`.
 - Graceful restart is on by default (120 s). Turn it off with
   `graceful-restart: false`.
 - When the gateway runs its services as supervised processes, a crashed

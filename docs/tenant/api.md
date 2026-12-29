@@ -1,6 +1,6 @@
 # Platform Tenancy — API
 
-> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: tenant routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > One row per capability across all six transports. A transport that does not
 > carry a capability is written `MISSING`, never omitted.
@@ -20,7 +20,7 @@ QUIC: 15 tenant opcodes in the `0xDB`–`0xEB` range
 (`sdk/go/wire/quicwire/protocol.go`), and five sub-operations under the
 **tenant barrier category opcode `0x9E`** (`OpTenantBarrierCategory`): the
 per-tenant barrier and the owner invitation. `0xE7` and `0xE8` are
-reserved and answer `StatusNotImplemented`.
+reserved: the QUIC guard refuses both with `StatusPermissionDenied`.
 MCP: 20 tools in two naming families — see §5. Arguments and results are in §11.
 
 The daemon has a second REST server with its own tenant routes; §7 lists them.
@@ -70,8 +70,39 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 | REST, web service (`pkg/webservice/v1/rest/tenant`) | `isolationClass` | the gRPC enum names | `TENANT_ISOLATION_CLASS_UNSPECIFIED` |
 | MCP | `isolation_class` | `shared-network`, `dedicated-cluster` | field left out |
 
-The class is read-only: no create or update request takes it, and no tenant is
-given one yet.
+A stored word that is neither class is shown as no class.
+
+**Asking for a class at creation.** A create request may name one class; one that
+names none makes a tenant with no class. No update takes a class.
+
+| Transport | Field | Values |
+|---|---|---|
+| gRPC / Unix, QUIC | `CreateTenantRequest.isolation_class` (field 10) | the enum values above |
+| REST, daemon server | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names |
+| REST, web service | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names and numbers |
+| MCP | `isolation_class` of `tenant_create` | `shared-network`, `dedicated-cluster` |
+
+A request that asks for a class is refused before anything is written, in one of
+two ways (§8):
+
+- **The value names no class.** The request is invalid.
+- **The deployment does not give the class.** No deployment gives one yet, so
+  both classes are refused this way today.
+
+No server drops a value it does not know: it is refused, never read as no class.
+A REST body that gives different values under the two spellings of the field is
+invalid; the web service refuses every body that gives the field twice.
+
+**The order of the refusals.** A value that names no class is refused first, then
+a missing name, then a class the deployment does not give, then a name that is
+taken. The first two tell a client whether the server reads the field at all: a
+server that does not know the field ignores it, and would create the tenant with
+no class. So the Go SDK, `platformctl`, the desktop app and the JavaScript SDK
+first send a creation that has no name and a value that names no class. A server
+that reads the field refuses the value; an older one refuses the missing name,
+and the client then fails and sends no creation. Nothing is asked when the
+request names no class. A client that calls an endpoint directly does the same
+when it cannot be sure of the server's version.
 
 ---
 
@@ -126,6 +157,8 @@ then refuses both with `ErrInvalidRequest` *"DEK isolation is not enabled"*,
 which gRPC returns as `InvalidArgument` (`toGRPCError`,
 `pkg/api/daemon/tenant_grpc_server.go`) and QUIC and MCP pass through. The ✅ marks
 mean the route exists, not that it succeeds on platformd.
+`GET /api/v1/capabilities` lists both routes as disabled there, with the reason
+`not-configured: tenant-key`.
 
 ---
 
@@ -151,13 +184,24 @@ barrier tools use `platform_tenant_barrier_*`. A client that enumerates
 **On platformd all four calls fail.** The daemon configures no tenant barrier
 client, so init and unseal are refused with `InvalidArgument` (*"tenant barrier
 client is not configured"*), and seal and status fail with
-`ErrBarrierNotSupported` (§8). Handle the capability being absent; do not assume
-a barrier.
+`ErrBarrierNotSupported` (§8). `GET /api/v1/capabilities` lists the four routes as
+disabled there, with the reason `not-configured: tenant-barrier`. Handle the
+capability being absent; do not assume a barrier.
 
-`InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
-`InvalidArgument` (`ErrTenantBarrierShamirUnsupported`): the barrier is
-initialized with the deterministic init credential and returns no shares.
-`UnsealTenantBarrier` refuses an empty key.
+**The operator supplies the passphrase.** `InitTenantBarrier` takes
+`passphrase` (bytes; base64 in a REST body and in the MCP argument), and
+`UnsealTenantBarrier` takes the same passphrase as `key`. The platform derives,
+stores and logs none: whoever loses the passphrase cannot unseal the barrier.
+Creating a tenant starts no barrier.
+
+| Request | Refusal |
+|---|---|
+| init with an empty `passphrase` | `InvalidArgument`, `ErrBarrierPassphraseRequired`, before the barrier client is called |
+| init with a non-zero `threshold` or `shares` | `InvalidArgument`, `ErrTenantBarrierShamirUnsupported`: the barrier starts with one passphrase and returns no shares. The daemon REST server ignores both fields |
+| unseal with an empty `key` | `InvalidArgument` |
+| a body, payload or argument that cannot be decoded | invalid request, with a fixed text that repeats nothing of the input |
+
+The server wipes the request buffers it owns once the call returns.
 
 ---
 
@@ -179,8 +223,8 @@ route tree** under `/api/v1/iam`:
 Those are **IAM's tenant scoping**, not platform tenancy: they scope users,
 groups, roles, policies and applications to a tenant. Creating a tenant at
 `POST /api/v1/iam/tenants` is not the same operation as
-`POST /api/v1/tenants`, which creates the platform tenant with its quotas, DEK
-and per-tenant barrier.
+`POST /api/v1/tenants`, which creates the platform tenant with its quotas and
+DEK.
 
 See [`docs/iam/`](../iam/).
 
@@ -313,7 +357,9 @@ catalogs above, with the tenant binding behind them.
 
 `GET /api/v1/tenants` takes `limit` and `offset` as query parameters, both
 non-negative; a page is 100 tenants when `limit` is absent or `0`. Create,
-barrier init and the owner invitation answer `201`.
+barrier init and the owner invitation answer `201`. The daemon REST server below
+takes the same two parameters and refuses no value: a `limit` that is not above
+`0` means 100, and a negative `offset` means `0`.
 
 ### The daemon REST server checks the scope and the binding
 
@@ -376,10 +422,12 @@ status differs for four causes.
 |---|---|---|---|---|
 | `ErrTenantNotFound` | `NotFound` | `0x02` | 404 | 404 |
 | `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
-| `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrInvalidRequest`, `ErrBarrierPassphraseRequired` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrInvalidIsolationClass` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrIsolationClassUnavailable` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
-| `ErrInvalidState` | `FailedPrecondition` | `0x01` | 409 | 400 |
-| `ErrInvalidTransition` | `FailedPrecondition` | `0x01` | 409 | 409 |
+| `ErrInvalidState` | `FailedPrecondition` | `0x0C` | 409 | 400 |
+| `ErrInvalidTransition` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrQuotaExceeded` | `ResourceExhausted` | `0x08` | 429 | 403 |
 | `ErrStorageFailed`, `ErrDEKOperationFailed`, `ErrBarrierOperationFailed` | `Internal` | `0x04` | 500 | 500 |
 | `ErrBarrierNotSupported` | `Internal` | `0x04` | 500 | 501 |
@@ -393,7 +441,9 @@ The daemon REST route for the owner invitation maps the gRPC code instead:
 `FailedPrecondition` is `412`, and `503` means the route is not wired.
 
 Same-state transitions succeed (idempotency), so "suspend an already-suspended
-tenant" succeeds.
+tenant" succeeds. A tenant in the state `created`, which every tenant is after a
+daemon restart ([engineering.md](engineering.md) §6), can be neither suspended nor
+resumed: both are `ErrInvalidTransition`.
 
 ---
 
@@ -486,7 +536,7 @@ Shared shapes:
 | `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
 | `tenant_get` | `tenant_id` | tenant |
 | `tenant_get_by_name` | `name` | tenant |
-| `tenant_create` | `name` (required), `display_name`, `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
+| `tenant_create` | `name` (required), `display_name`, `isolation_class` (§2), `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
 | `tenant_update` | `tenant_id` (required), `display_name`, `labels`, `annotations` | status + `{tenant}` |
 | `tenant_delete` | `tenant_id` | status + `{tenant_id}` |
 | `tenant_suspend` | `tenant_id` | status + `{tenant_id}` |
@@ -523,7 +573,7 @@ error.
 |---|---|---|
 | `tenant_rotate_dek` | `tenant_id`, `background` | `{success, tenant_id, old_version, new_version, timestamp, message}` |
 | `tenant_get_dek_status` | `tenant_id` | `{tenant_id, path, version, algorithm, status, is_default, usage_count, bytes_used, max_usage_count, max_bytes_used, warning_percent, usage_percent, needs_rotation, created_at, rotated_at}`, plus `reencrypt_progress` while a re-encryption is reported |
-| `platform_tenant_barrier_init` | `tenant_id`, `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
+| `platform_tenant_barrier_init` | `tenant_id`, `passphrase` (base64), `threshold`, `shares` (both `0`) | status + `{tenant_id}` |
 | `platform_tenant_barrier_unseal` | `tenant_id`, `key` (base64) | status + `{tenant_id}` |
 | `platform_tenant_barrier_seal` | `tenant_id` | status + `{tenant_id}` |
 | `platform_tenant_barrier_status` | `tenant_id` | `{tenant_id, sealed, initialized, strategy, hardware_backed}` |

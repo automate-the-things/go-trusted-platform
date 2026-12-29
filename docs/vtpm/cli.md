@@ -1,6 +1,6 @@
 # Virtual TPM — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl vtpm` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl vtpm` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The commands are in `pkg/cli/commands/vtpm/`.
 
@@ -110,6 +110,16 @@ A running bundle is stopped before it is deleted.
 |---|---|---|---|
 | `--output`, `-o` | string | `bundle-{id}.vtpm.tar.gz` | Archive to write |
 | `--overwrite` | bool | `false` | Replace an existing file |
+
+A new archive has mode 0600. Without `--overwrite` an existing file is refused,
+also one that appears while the export runs. With it, the archive keeps the
+owner, group and mode of the file it replaces. The archive reaches the output
+path only when it is complete, so an export that the daemon refuses leaves an
+existing file as it was. A symbolic link at the output path is followed. A device
+or a pipe is written to directly, and needs `--overwrite` because it exists.
+
+A running bundle can be exported, but the archive can hold an older TPM state
+than the one in use. Stop it first.
 
 **`start`**, **`stop`**, **`is-running`**
 

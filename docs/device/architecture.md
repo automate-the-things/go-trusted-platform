@@ -1,6 +1,6 @@
 # Device Identity, Profiles and Inventory — Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/device/`, `pkg/device/entities/`, `pkg/device/dao/`, `pkg/storage/quicbaas/device*.go` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/device/`, `pkg/device/entities/`, `pkg/device/dao/`, `pkg/storage/quicbaas/device*.go`, `pkg/storage/quicbaas/qrdb_device*.go` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -59,7 +59,7 @@ it misses.
 | **Free-form device status strings** | Lifecycle transitions gate network placement — quarantine and suspension are enforcement actions. `DeviceState` is a closed set with an explicit transition table (`allowedTransitions`) and `ErrInvalidTransition`, so "revoked → activated" cannot happen by assigning a string. |
 | **A pluggable storage backend abstraction** | `Datastore` wraps `quicbaas.Storage` and nothing else; its doc comment states *"QuicBaaS is the implicit and only supported backend."* A second backend would mean a second correctness surface for records that gate network access. |
 | **Snowflake IDs for devices** | `device.NewID()` deliberately composes a 21-bit time prefix with a 32-bit process counter so every id fits inside JavaScript's 2^53 safe-integer range. A 64-bit snowflake would round-trip incorrectly through a JavaScript client's `JSON.parse` and break subsequent GET/PUT/DELETE by id. |
-| **An index for profile lookup** | Every `Find*` on `DeviceProfileDAO` pages the whole entity set and filters in Go (`pkg/storage/quicbaas/device_profile.go`). This is O(n) per lookup and is documented as such in [engineering.md](engineering.md) §6 rather than hidden — the profile count is operator-scale, not machine-scale. |
+| **An index for profile lookup** | Every `Find*` on `DeviceProfileDAO` pages the whole entity set and filters in Go (`pkg/storage/quicbaas/device_profile.go`, `qrdb_device_profile.go`). This is O(n) per lookup and is documented as such in [engineering.md](engineering.md) §6 rather than hidden — the profile count is operator-scale, not machine-scale. |
 
 ## 3. Component boundaries
 
@@ -70,7 +70,7 @@ it misses.
 | Template service (CRUD, template → profile) | `pkg/device/template_service.go` | this repo |
 | Entities and lifecycle state machine | `pkg/device/entities/` | this repo |
 | DAO interfaces | `pkg/device/dao/types.go` | this repo |
-| DAO implementations | `pkg/storage/quicbaas/device*.go` | this repo |
+| DAO implementations | `pkg/storage/quicbaas/device*.go` (raw keys) and `qrdb_device*.go` (indexed); `quicbaas.Factory` chooses | this repo |
 | Datastore factory | `pkg/device/datastore.go` | this repo |
 | ID minting | `pkg/device/id.go` | this repo — `NewID()`. Device ids are minted only by `Service.Create` and `Register`; profile and template ids are minted by `CreateProfileFromTemplate` and by the transports' create handlers |
 | SDN callback contract (`SDNIntegration`) | `pkg/device/sdn_integration.go` | this repo — **interface only, see §7** |
@@ -115,13 +115,14 @@ Nothing here touches the machine. The profile is durable operator intent.
 
 ```
 booting machine ──▶ provisioning listener (bind-host in the provisioning zone)
-  on the           GET /api/v1/devices/config?mac=…  or  ?serial=…
+  on the           GET /api/v1/platform/devices/config?mac=…  or  ?serial=…
   provisioning        │
   VLAN                └─ HandleGetConfig
                            1. FindByMACAddress (MAC prefix rules)
                            2. FindBySerial (serial prefix rules)
                            3. FindMatchingProfile (every match rule)
-                           └─ hit ⇒ the profile's config as YAML; miss ⇒ 404;
+                           └─ hit ⇒ the profile's config as YAML; miss, or a
+                              profile with no config ⇒ 404;
                               neither mac nor serial ⇒ 400 ErrMissingDeviceIdentifier
 ```
 
@@ -134,6 +135,11 @@ resolvers search **across all tenants** — a machine at boot does not know its
 tenant, which is stated in the `FindConfigForDevice` doc comment. That is a
 deliberate widening and it is why EK-serial precedence matters in the operator
 query: the first lookup is the one that cannot be spoofed.
+
+Once a device is registered, a third resolver answers "which profile is this
+device's": `ProfileService.FindProfileForDevice`. It takes the profile whose EK
+serial is that of the EK certificate on the device record, else a profile whose
+match rules fit the device's serial and model, else `ErrNoProfileForDevice`.
 
 **The boot fetch is unauthenticated by design, and its listener is its trust
 boundary.** Its caller is a machine still booting, with no credential
@@ -176,9 +182,11 @@ The full table is `allowedTransitions` in `pkg/device/entities/device.go`:
 | `revoked` | none (terminal) |
 
 `registered` may go straight to `activated` for machines with no install
-step. `quarantined` and `suspended` both carry `PriorState`/`PriorZone` on the
-`Device` so remediation restores the machine to where it was, rather than to a
-guess.
+step. `quarantined` and `suspended` both carry `PriorState` and the port's
+placement, `PriorZone` or `PriorPortClass`, on the `Device`. Remediation puts
+the port back where it was; with no placement recorded the restore is refused
+(`ErrNoRestoreTarget`) rather than guessed. The state becomes `attested`
+unless the table lets `quarantined` move to the recorded `PriorState`.
 
 Liveness is orthogonal to the lifecycle: enrolled nodes report a periodic
 heartbeat (`POST /api/v1/device/heartbeat`, mTLS with the node's IDevID
@@ -299,8 +307,8 @@ port is never moved to the admitted VLAN and the response reports
 touched (the device re-enrolled mid-request; a retry prechecks the current
 record); an SDN failure is a 500 with the switch never touched; a failed
 physical commit after a successful SDN activation is a 500 with the SDN
-side authorized, the physical port verified closed on the provisioning
-VLAN, and the pending activation REINSTATED — the client retries the whole
+side authorized, the physical port reverted to the provisioning VLAN (or
+reported indeterminate, below), and the pending activation REINSTATED — the client retries the whole
 activation without re-enrolling; any other failure is a 500, never
 swallowed. A quarantine policy always carries the quarantine VLAN —
 the profile's failure-network VLAN, or its provisioning VLAN when no
@@ -336,11 +344,12 @@ failure —
 during the move or during a post-failure revert — the handler moves the
 port to the provisioning VLAN and then **verifies by reading the port's
 VLAN back**. Only a read-back showing the provisioning VLAN lets the plain
-transition error (HTTP 500, port confirmed closed) stand. If the revert or
-the read-back fails, or the read-back shows any other VLAN, the response is
+transition error (HTTP 500, port confirmed closed) stand. If the
+read-back fails or shows any other VLAN, the response is
 HTTP 500 with `ErrSwitchPortIndeterminate` — "physical port state
 INDETERMINATE — operator action required" — logged at ERROR, because the
-port may remain open on the admitted VLAN. A pre-move read that finds the
+port may remain open on the admitted VLAN. A pre-move read that fails is a
+switch failure too, and the port is not moved to the admitted VLAN. One that finds the
 port already on the admitted VLAN is logged at WARN: the port state machine
 and switch reality diverged.
 
@@ -450,8 +459,8 @@ Three rules shape it:
    than recording a state nothing enforces.
 2. **Enable never vouches for the machine.** It re-admits the port to the
    quarantine zone and records `quarantined`; only a passing re-attestation
-   restores the `PriorState`/`PriorZone` recorded at suspension, through the
-   same `HandleRestoreAttestation` that lifts any quarantine. If anything fails
+   restores the port placement recorded at suspension and moves the device
+   out of quarantine (§4.3), through the same `HandleRestoreAttestation` that lifts any quarantine. If anything fails
    after the port is unblocked, the port is blocked again. The re-attestation
    request is best effort: a failed `Refresh` is logged, the response reports
    `reattestation_requested: false`, and the collector's scheduled cycle
@@ -489,7 +498,7 @@ any other control plane every transport answers `ErrLifecycleUnenforced`.
    A caller that cannot present an IDevID cannot reach either route. IDevID
    issuance itself is a separate feature.
 4. **Boot-time config lookup is cross-tenant by design.** `FindConfigForDevice`
-   and the boot fetch (`GET /api/v1/devices/config`) search every tenant.
+   and the boot fetch (`GET /api/v1/platform/devices/config`) search every tenant.
    Tenant isolation for this one path is provided by the uniqueness of the
    EK serial / MAC, not by a tenant filter.
 5. **The provisioning config-fetch routes are unauthenticated at the transport
@@ -503,10 +512,12 @@ any other control plane every transport answers `ErrLifecycleUnenforced`.
    `provisioning:write`. Those routes belong to
    the config-delivery feature; they are named here because they sit on the
    same router and an operator reading firewall rules will see them adjacent to
-   device routes. The device feature's own unauthenticated route,
-   `GET /api/v1/devices/config`, is not on that router at all: only the
-   provisioning listener serves it (§4.2), and its only authentication
-   is where that listener is reachable from.
+   device routes. The device feature has two such routes of its own.
+   `POST /api/v1/device/boot/certificate` takes no client certificate, because
+   the node needs the answer to present one; it answers only a signature by
+   the IDevID key over the connection (§4.5). `GET /api/v1/platform/devices/config` is
+   not on that router at all: only the provisioning listener serves it (§4.2),
+   and its only authentication is where that listener is reachable from.
 6. **BMC credentials live inside the profile.** `DeviceProfile.BMC` carries
    `Username` and `Password`; the password field is tagged `secret:"true"` and
    the config-snapshot redactor (`pkg/config/snapshot.go`) hides keys

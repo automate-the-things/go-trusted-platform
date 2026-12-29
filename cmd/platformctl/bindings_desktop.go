@@ -28,7 +28,7 @@ func (c *ConnectionBinding) startup(ctx context.Context) {
 // the client if connected.
 func (c *ConnectionBinding) shutdown(_ context.Context) {
 	c.logger.Debug("ConnectionBinding shutdown")
-	if cl := c.client.Load(); cl != nil {
+	if cl := c.client.Swap(nil); cl != nil {
 		_ = (*cl).Close()
 	}
 }

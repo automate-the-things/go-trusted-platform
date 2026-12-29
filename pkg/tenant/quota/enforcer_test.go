@@ -14,12 +14,17 @@
 package quota
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"os"
+	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1419,4 +1424,515 @@ func TestEnforcer_AllResourceTypes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// memRecordStore is a RecordStore in memory. It keeps the stored form of each
+// record and writes one only over the record it was computed from.
+type memRecordStore struct {
+	*mockQuotaStore // the QuotaStore methods; the enforcer must not call them
+
+	mu     sync.Mutex
+	stored map[string][]byte
+	writes int
+	lost   int
+
+	// afterRead, if set, runs after each read of an update, before its write.
+	afterRead func()
+	// failWrite, if set, is the error of every write.
+	failWrite error
+}
+
+func newMemRecordStore(t *testing.T, records ...*Record) *memRecordStore {
+	t.Helper()
+	mock := newMockQuotaStore()
+	mock.getError = errors.New("limits read outside the record")
+	mock.usageError = errors.New("use read outside the record")
+	mock.updateErr = errors.New("use written outside the record")
+	store := &memRecordStore{mockQuotaStore: mock, stored: map[string][]byte{}}
+	for _, record := range records {
+		data, err := record.Marshal()
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		store.stored[record.TenantID] = data
+	}
+	return store
+}
+
+func (m *memRecordStore) read(tenantID string) []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stored[tenantID]
+}
+
+func (m *memRecordStore) GetRecord(_ context.Context, tenantID string) (*Record, error) {
+	data := m.read(tenantID)
+	if data == nil {
+		return nil, ErrTenantNotFound{TenantID: tenantID}
+	}
+	return UnmarshalRecord(tenantID, data)
+}
+
+func (m *memRecordStore) UpdateRecord(ctx context.Context, tenantID string, change func(*Record) error) error {
+	return RetryUpdate(ctx, tenantID, func() (bool, error) {
+		before := m.read(tenantID)
+		record := &Record{TenantID: tenantID}
+		if before != nil {
+			var err error
+			if record, err = UnmarshalRecord(tenantID, before); err != nil {
+				return false, err
+			}
+		}
+		if m.afterRead != nil {
+			m.afterRead()
+		}
+		if err := change(record); err != nil {
+			return false, err
+		}
+		record.Revision++
+		next, err := record.Marshal()
+		if err != nil {
+			return false, err
+		}
+
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.failWrite != nil {
+			return false, m.failWrite
+		}
+		if !bytes.Equal(m.stored[tenantID], before) {
+			m.lost++
+			return false, nil
+		}
+		m.stored[tenantID] = next
+		m.writes++
+		return true, nil
+	})
+}
+
+func newStoredEnforcer(t *testing.T, store QuotaStore, opts ...EnforcerOption) *Enforcer {
+	t.Helper()
+	enforcer, err := NewEnforcer(store, testLogger(), opts...)
+	if err != nil {
+		t.Fatalf("NewEnforcer() error = %v", err)
+	}
+	return enforcer
+}
+
+// wantAmounts checks the stored VMs in use and reserved of tenant-a.
+func wantAmounts(t *testing.T, store *memRecordStore, inUse, reserved int64) {
+	t.Helper()
+	record, err := store.GetRecord(context.Background(), "tenant-a")
+	if err != nil {
+		t.Fatalf("GetRecord() error = %v", err)
+	}
+	var gotUse int64
+	if record.Usage != nil {
+		gotUse = record.Usage.VMs
+	}
+	if got := record.reserved(ResourceVMs); gotUse != inUse || got != reserved {
+		t.Errorf("in use %d and reserved %d, want %d and %d", gotUse, got, inUse, reserved)
+	}
+}
+
+func vmRecord(limit, inUse int64) *Record {
+	return &Record{
+		TenantID: "tenant-a",
+		Limits:   &TenantQuotas{TenantID: "tenant-a", Compute: ComputeQuota{MaxVMs: limit}},
+		Usage:    &TenantUsage{TenantID: "tenant-a", VMs: inUse},
+	}
+}
+
+func TestReserve_RaceForTheLastUnit(t *testing.T) {
+	ctx := context.Background()
+	store := newMemRecordStore(t, vmRecord(3, 2))
+	// Neither enforcer writes before both have read the same record.
+	const nodes = 2
+	var bothRead sync.WaitGroup
+	bothRead.Add(nodes)
+	var reads atomic.Int32
+	store.afterRead = func() {
+		if reads.Add(1) <= nodes {
+			bothRead.Done()
+			bothRead.Wait()
+		}
+	}
+
+	errs := make(chan error, nodes)
+	for range nodes {
+		node := newStoredEnforcer(t, store)
+		go func() {
+			_, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1)
+			errs <- err
+		}()
+	}
+
+	won := 0
+	for range nodes {
+		err := <-errs
+		if err == nil {
+			won++
+			continue
+		}
+		want := ErrQuotaExceeded{TenantID: "tenant-a", Resource: ResourceVMs, Requested: 1, Available: 0}
+		if !errors.Is(err, want) {
+			t.Errorf("Reserve() error = %v, want %v", err, want)
+		}
+	}
+	if won != 1 {
+		t.Errorf("%d enforcers got the last unit, want exactly 1", won)
+	}
+	if store.lost != 1 {
+		t.Errorf("%d writes lost the race, want 1: the reads did not overlap", store.lost)
+	}
+	wantAmounts(t, store, 2, 1)
+}
+
+func TestReserve_ReleasedOnFailure(t *testing.T) {
+	ctx := context.Background()
+	store := newMemRecordStore(t, vmRecord(1, 0))
+	node, other := newStoredEnforcer(t, store), newStoredEnforcer(t, store)
+
+	held, err := node.ReserveFor(ctx, "tenant-a", ResourceVMs, 1, Purpose{Kind: "vm", ID: "vm-1"})
+	if err != nil {
+		t.Fatalf("ReserveFor() error = %v", err)
+	}
+	wantAmounts(t, store, 0, 1)
+
+	if err := other.Release(ctx, held.ID); err != nil {
+		t.Fatalf("Release() on another node error = %v", err)
+	}
+	wantAmounts(t, store, 0, 0)
+
+	want := ErrReservationNotFound{ID: held.ID}
+	if err := node.Release(ctx, held.ID); !errors.Is(err, want) {
+		t.Errorf("second Release() error = %v, want %v", err, want)
+	}
+	if err := node.Commit(ctx, held.ID); !errors.Is(err, want) {
+		t.Errorf("Commit() after Release() error = %v, want %v", err, want)
+	}
+	wantAmounts(t, store, 0, 0)
+	if _, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1); err != nil {
+		t.Errorf("Reserve() of the released unit error = %v", err)
+	}
+}
+
+func TestCommit_OnAnotherNodeOnce(t *testing.T) {
+	ctx := context.Background()
+	store := newMemRecordStore(t, vmRecord(5, 1))
+	node, other := newStoredEnforcer(t, store), newStoredEnforcer(t, store)
+
+	held, err := node.ReserveFor(ctx, "tenant-a", ResourceVMs, 2, Purpose{Kind: "vm", ID: "vm-1"})
+	if err != nil {
+		t.Fatalf("ReserveFor() error = %v", err)
+	}
+	seen, err := other.GetReservation(held.ID)
+	if err != nil || seen.Purpose != held.Purpose || seen.Amount != 2 {
+		t.Errorf("GetReservation() on another node = %+v, %v, want %+v", seen, err, held)
+	}
+	if pending := other.GetPendingReservations("tenant-a"); len(pending) != 1 {
+		t.Errorf("%d pending reservations on another node, want 1", len(pending))
+	}
+
+	if err := other.Commit(ctx, held.ID); err != nil {
+		t.Fatalf("Commit() on another node error = %v", err)
+	}
+	wantAmounts(t, store, 3, 0)
+	for name, end := range map[string]func(context.Context, string) error{"Commit": node.Commit, "Release": node.Release} {
+		if err := end(ctx, held.ID); !errors.Is(err, ErrReservationNotFound{ID: held.ID}) {
+			t.Errorf("%s() after Commit() error = %v, want ErrReservationNotFound", name, err)
+		}
+	}
+	wantAmounts(t, store, 3, 0)
+}
+
+func TestReserve_AbandonedIsGivenBack(t *testing.T) {
+	ctx := context.Background()
+	const ttl = 5 * time.Minute
+	vm := Purpose{Kind: "vm", ID: "vm-1"}
+
+	// abandon returns a store whose only unit an enforcer that then stopped
+	// reserved for purpose, and an enforcer of another node.
+	abandon := func(t *testing.T, purpose Purpose, exists ResourceExists) (*memRecordStore, *Enforcer, *Reservation, *fakeQuotaClock) {
+		t.Helper()
+		clk := newFakeQuotaClock()
+		store := newMemRecordStore(t, vmRecord(1, 0))
+		stopped := newStoredEnforcer(t, store, WithReservationTTL(ttl), WithQuotaClock(clk))
+		held, err := stopped.ReserveFor(ctx, "tenant-a", ResourceVMs, 1, purpose)
+		if err != nil {
+			t.Fatalf("ReserveFor() error = %v", err)
+		}
+		return store, newStoredEnforcer(t, store, WithReservationTTL(ttl), WithQuotaClock(clk), WithResourceExists(exists)), held, clk
+	}
+	reserve := func(node *Enforcer) error {
+		_, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1)
+		return err
+	}
+	full := ErrQuotaExceeded{TenantID: "tenant-a", Resource: ResourceVMs, Requested: 1, Available: 0}
+
+	t.Run("resource does not exist", func(t *testing.T) {
+		var asked []Purpose
+		store, node, _, clk := abandon(t, vm, func(_ context.Context, tenantID string, purpose Purpose) (bool, error) {
+			if tenantID != "tenant-a" {
+				t.Errorf("asked for tenant %q", tenantID)
+			}
+			asked = append(asked, purpose)
+			return false, nil
+		})
+		clk.Advance(ttl)
+		if err := reserve(node); !errors.Is(err, full) || len(asked) != 0 {
+			t.Errorf("Reserve() at the time limit error = %v after %d questions, want %v and none", err, len(asked), full)
+		}
+		clk.Advance(time.Nanosecond)
+		if err := reserve(node); err != nil {
+			t.Errorf("Reserve() after the time limit error = %v", err)
+		}
+		if !slices.Equal(asked, []Purpose{vm}) {
+			t.Errorf("asked about %v, want %v once", asked, vm)
+		}
+		wantAmounts(t, store, 0, 1)
+	})
+
+	t.Run("resource exists", func(t *testing.T) {
+		store, node, held, clk := abandon(t, vm, func(context.Context, string, Purpose) (bool, error) { return true, nil })
+		clk.Advance(ttl + time.Nanosecond)
+		if err := reserve(node); !errors.Is(err, full) {
+			t.Errorf("Reserve() error = %v, want %v", err, full)
+		}
+		wantAmounts(t, store, 1, 0)
+
+		// The create still ran: it learns that its amount is already use.
+		for name, end := range map[string]func(context.Context, string) error{"Commit": node.Commit, "Release": node.Release} {
+			if err := end(ctx, held.ID); !errors.Is(err, ErrReservationAlreadyCommitted{ID: held.ID}) {
+				t.Errorf("%s() error = %v, want ErrReservationAlreadyCommitted", name, err)
+			}
+		}
+		if n, err := node.SettleExpired(ctx, "tenant-a"); n != 0 || err != nil {
+			t.Errorf("second SettleExpired() = %d, %v, want 0, nil", n, err)
+		}
+		clk.Advance(ttl + time.Nanosecond)
+		if n, err := node.SettleExpired(ctx, "tenant-a"); n != 0 || err != nil {
+			t.Errorf("SettleExpired() of the mark = %d, %v, want 0, nil", n, err)
+		}
+		if _, err := node.GetReservation(held.ID); !errors.Is(err, ErrReservationNotFound{ID: held.ID}) {
+			t.Errorf("GetReservation() error = %v, want the mark removed", err)
+		}
+		wantAmounts(t, store, 1, 0)
+	})
+
+	t.Run("nobody can tell", func(t *testing.T) {
+		answer := errors.New("node unreachable")
+		store, node, _, clk := abandon(t, vm, func(context.Context, string, Purpose) (bool, error) { return false, answer })
+		clk.Advance(ttl + time.Nanosecond)
+		if err := reserve(node); !errors.Is(err, full) {
+			t.Errorf("Reserve() error = %v, want %v", err, full)
+		}
+		wantAmounts(t, store, 0, 1)
+		answer = nil
+		if n := node.CleanupExpiredReservations(); n != 1 {
+			t.Errorf("CleanupExpiredReservations() = %d once the answer is there, want 1", n)
+		}
+		wantAmounts(t, store, 0, 0)
+	})
+
+	t.Run("no question supplied", func(t *testing.T) {
+		store, node, held, clk := abandon(t, vm, nil)
+		clk.Advance(ttl + time.Nanosecond)
+		if err := reserve(node); !errors.Is(err, full) {
+			t.Errorf("Reserve() error = %v, want %v", err, full)
+		}
+		wantAmounts(t, store, 0, 1)
+		if err := node.Commit(ctx, held.ID); err != nil {
+			t.Errorf("late Commit() of an amount still held error = %v", err)
+		}
+		wantAmounts(t, store, 1, 0)
+	})
+
+	t.Run("names no resource", func(t *testing.T) {
+		store, node, _, clk := abandon(t, Purpose{}, nil)
+		clk.Advance(ttl + time.Nanosecond)
+		if n, err := node.SettleExpired(ctx, "tenant-a"); n != 1 || err != nil {
+			t.Errorf("SettleExpired() = %d, %v, want 1, nil", n, err)
+		}
+		wantAmounts(t, store, 0, 0)
+	})
+}
+
+func TestReserve_LimitBelowUseRefusesGrowthOnly(t *testing.T) {
+	ctx := context.Background()
+	store := newMemRecordStore(t, vmRecord(5, 3))
+	node := newStoredEnforcer(t, store)
+	held, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1)
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	if err := store.UpdateRecord(ctx, "tenant-a", func(r *Record) error {
+		r.Limits.Compute.MaxVMs = 2
+		return nil
+	}); err != nil {
+		t.Fatalf("lower the limit: %v", err)
+	}
+	wantAmounts(t, store, 3, 1)
+
+	want := ErrQuotaExceeded{TenantID: "tenant-a", Resource: ResourceVMs, Requested: 1, Available: 0}
+	if _, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1); !errors.Is(err, want) {
+		t.Errorf("Reserve() error = %v, want %v", err, want)
+	}
+	if err := node.CheckQuota(ctx, "tenant-a", ResourceVMs, 1); !errors.Is(err, want) {
+		t.Errorf("CheckQuota() error = %v, want %v", err, want)
+	}
+	if err := node.Commit(ctx, held.ID); err != nil {
+		t.Errorf("Commit() of what was reserved before error = %v", err)
+	}
+	wantAmounts(t, store, 4, 0)
+
+	if err := node.ReleaseUsage(ctx, "tenant-a", ResourceVMs, 3); err != nil {
+		t.Fatalf("ReleaseUsage() error = %v", err)
+	}
+	if _, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1); err != nil {
+		t.Errorf("Reserve() once the use is below the limit error = %v", err)
+	}
+	if err := node.ReleaseUsage(ctx, "tenant-a", ResourceVMs, 9); err != nil {
+		t.Fatalf("ReleaseUsage() error = %v", err)
+	}
+	wantAmounts(t, store, 0, 1)
+}
+
+func TestReserve_DefaultLimits(t *testing.T) {
+	ctx := context.Background()
+	defaults := WithDefaultLimits(func() TenantQuotas { return TenantQuotas{Compute: ComputeQuota{MaxVMs: 1}} })
+	for name, records := range map[string][]*Record{
+		"no record":               nil,
+		"a record without limits": {{TenantID: "tenant-a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newMemRecordStore(t, records...)
+			_, err := newStoredEnforcer(t, store).Reserve(ctx, "tenant-a", ResourceVMs, 1)
+			if !errors.Is(err, ErrTenantNotFound{TenantID: "tenant-a"}) || store.writes != 0 {
+				t.Errorf("without defaults: error = %v and %d writes, want ErrTenantNotFound and none", err, store.writes)
+			}
+
+			node := newStoredEnforcer(t, store, defaults)
+			if _, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1); err != nil {
+				t.Fatalf("Reserve() within the defaults error = %v", err)
+			}
+			var full ErrQuotaExceeded
+			if _, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1); !errors.As(err, &full) {
+				t.Errorf("Reserve() above the defaults error = %v, want ErrQuotaExceeded", err)
+			}
+			record, err := store.GetRecord(ctx, "tenant-a")
+			if err != nil || record.Limits != nil {
+				t.Errorf("record = %+v, %v, want no limits written", record, err)
+			}
+		})
+	}
+}
+
+func TestReserveFor_RefusesHalfAPurpose(t *testing.T) {
+	store := newMemRecordStore(t, vmRecord(1, 0))
+	for _, purpose := range []Purpose{{Kind: "vm"}, {ID: "vm-1"}} {
+		_, err := newStoredEnforcer(t, store).ReserveFor(context.Background(), "tenant-a", ResourceVMs, 1, purpose)
+		if !errors.Is(err, ErrInvalidPurpose{Purpose: purpose}) {
+			t.Errorf("ReserveFor(%+v) error = %v, want ErrInvalidPurpose", purpose, err)
+		}
+	}
+	wantAmounts(t, store, 0, 0)
+}
+
+func TestStoredReservation_StoreFailureIsTyped(t *testing.T) {
+	ctx := context.Background()
+	store := newMemRecordStore(t, vmRecord(2, 1))
+	node := newStoredEnforcer(t, store)
+	held, err := node.Reserve(ctx, "tenant-a", ResourceVMs, 1)
+	if err != nil {
+		t.Fatalf("Reserve() error = %v", err)
+	}
+	store.failWrite = errors.New("disk full")
+	for name, err := range map[string]error{
+		"Commit":       node.Commit(ctx, held.ID),
+		"Release":      node.Release(ctx, held.ID),
+		"ReleaseUsage": node.ReleaseUsage(ctx, "tenant-a", ResourceVMs, 1),
+	} {
+		var failed ErrStoreFailed
+		if !errors.As(err, &failed) || !errors.Is(err, store.failWrite) {
+			t.Errorf("%s() error = %v, want ErrStoreFailed with its cause", name, err)
+		}
+	}
+	wantAmounts(t, store, 1, 1)
+}
+
+// TestReserve_AttemptsUnderContention measures how many attempts the creates of
+// one tenant need when they start at the same moment, each on its own node. An
+// attempt takes two milliseconds of the bubble's time.
+func TestReserve_AttemptsUnderContention(t *testing.T) {
+	for _, creates := range []int{2, 8, 32} {
+		t.Run(strconv.Itoa(creates), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := newMemRecordStore(t, vmRecord(int64(creates), 0))
+				start := time.Now()
+				attempts := make(chan int, creates)
+				for range creates {
+					mine := &countingStore{memRecordStore: store}
+					node := newStoredEnforcer(t, mine)
+					go func() {
+						if _, err := node.Reserve(t.Context(), "tenant-a", ResourceVMs, 1); err != nil {
+							t.Errorf("Reserve() error = %v", err)
+						}
+						attempts <- mine.attempts
+					}()
+				}
+				total, most := 0, 0
+				for range creates {
+					n := <-attempts
+					total, most = total+n, max(most, n)
+				}
+				t.Logf("%d creates: %d attempts, %.1f on average, %d at most, all done after %v",
+					creates, total, float64(total)/float64(creates), most, time.Since(start))
+				if store.writes != creates {
+					t.Errorf("%d writes, want one for each of %d creates", store.writes, creates)
+				}
+				wantAmounts(t, store, 0, int64(creates))
+			})
+		})
+	}
+}
+
+// countingStore counts the attempts of one enforcer and gives each a duration.
+type countingStore struct {
+	*memRecordStore
+	attempts int
+}
+
+func (c *countingStore) UpdateRecord(ctx context.Context, tenantID string, change func(*Record) error) error {
+	return c.memRecordStore.UpdateRecord(ctx, tenantID, func(record *Record) error {
+		c.attempts++
+		time.Sleep(2 * time.Millisecond)
+		return change(record)
+	})
+}
+
+func TestReserve_ConflictEndsTheAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemRecordStore(t, vmRecord(1, 0))
+		// Another writer changes the record between every read and write.
+		revision := uint64(100)
+		store.afterRead = func() {
+			revision++
+			record := vmRecord(1, 0)
+			record.Revision = revision
+			data, err := record.Marshal()
+			if err != nil {
+				t.Errorf("Marshal: %v", err)
+			}
+			store.mu.Lock()
+			store.stored["tenant-a"] = data
+			store.mu.Unlock()
+		}
+		_, err := newStoredEnforcer(t, store).Reserve(t.Context(), "tenant-a", ResourceVMs, 1)
+		want := ErrRecordConflict{TenantID: "tenant-a", Attempts: UpdateAttempts}
+		if !errors.Is(err, want) || store.lost != UpdateAttempts {
+			t.Errorf("error = %v after %d lost attempts, want %v", err, store.lost, want)
+		}
+		wantAmounts(t, store, 0, 0)
+	})
 }

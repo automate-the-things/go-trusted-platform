@@ -1633,6 +1633,16 @@ func TestVTPMHandleUnseal(t *testing.T) {
 // Export/Import Tests
 // =============================================================================
 
+// partialExportService fails after part of the archive is written.
+type partialExportService struct{ *mockVTPMService }
+
+func (s *partialExportService) ExportBundle(_ context.Context, _ string, w io.Writer) error {
+	if _, err := w.Write(make([]byte, 64<<10)); err != nil {
+		return err
+	}
+	return errors.New("read bundle file")
+}
+
 func TestHandleExportBundle(t *testing.T) {
 	t.Run("exports bundle successfully", func(t *testing.T) {
 		svc := newMockVTPMService()
@@ -1665,6 +1675,22 @@ func TestHandleExportBundle(t *testing.T) {
 		defer resp.Body.Close()
 
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+		assert.Empty(t, resp.Header.Get("Content-Disposition"))
+	})
+
+	t.Run("a failure after the first byte breaks the download", func(t *testing.T) {
+		handlers := NewVTPMHandlers(&partialExportService{newMockVTPMService()}, slog.Default())
+		router := mux.NewRouter()
+		handlers.RegisterRoutes(router)
+		srv := httptest.NewServer(router)
+		defer srv.Close()
+
+		resp, err := http.Get(srv.URL + "/api/v1/vtpm/bundles/b/export")
+		if err == nil {
+			defer resp.Body.Close()
+			_, err = io.ReadAll(resp.Body)
+		}
+		assert.Error(t, err, "a truncated archive must not end as a complete response")
 	})
 
 	t.Run("returns error when service not available", func(t *testing.T) {

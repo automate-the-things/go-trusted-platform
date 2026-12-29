@@ -1,0 +1,3 @@
+# Public names: audit-records. Public surface guard public-names (docs/public-surface/README.md).
+# Written by make update-public-surface; review the diff.
+proxy_route_decision resource=proxy_route event=authorization

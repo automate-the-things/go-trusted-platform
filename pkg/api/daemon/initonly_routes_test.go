@@ -17,6 +17,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,14 +34,18 @@ import (
 const initOnlyRouteGoldenPath = "testdata/initonly_routes.golden"
 
 // initOnlyProbeMethods are the methods tried on every path: each one the
-// golden does not list for the path must answer 405.
+// golden does not list for the path must answer 405. They are every standard
+// method and one extension method, which no route can name by accident.
 var initOnlyProbeMethods = []string{
 	http.MethodPost, http.MethodGet, http.MethodHead, http.MethodPut,
 	http.MethodDelete, http.MethodPatch, http.MethodOptions,
+	http.MethodConnect, http.MethodTrace, "PROPFIND",
 }
 
 // initOnlyProbe says how a listed route is recognised on a live listener: the
 // platform state it answers 200 in, and the service calls one request makes.
+// Every listed route also reads the platform state to answer, which is all
+// that tells the health handler from one that only writes 200.
 type initOnlyProbe struct {
 	state       rest.PlatformState
 	initCalls   int32
@@ -61,7 +66,7 @@ var initOnlyProbes = map[string]initOnlyProbe{
 // The route table must match testdata/initonly_routes.golden line for line,
 // and a running InitOnlyServer must, on its loopback HTTP listener and on
 // its Unix socket, answer 200 to every listed method and path from the right
-// handler (seen by the service it calls), answer 405 to a method a path does
+// handler (seen by the service it calls and its read of the platform state), answer 405 to a method a path does
 // not list, and answer 404 to an unlisted path.
 // Edit the golden by hand; there is no -update flag.
 //
@@ -95,32 +100,36 @@ func TestInitOnlyServer_EveryRouteStillExists(t *testing.T) {
 		InitAttemptBurst: 1000,
 	})
 
-	unixClient := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", socket)
-		},
-	}}
+	httpClient := newInitOnlyProbeClient(t, nil)
+	unixClient := newInitOnlyProbeClient(t, func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", socket)
+	})
 	listeners := []struct {
 		name   string
 		client *http.Client
 		base   string
 	}{
-		{name: "http", client: http.DefaultClient, base: "http://" + srv.HTTPListenAddr()},
+		{name: "http", client: httpClient, base: "http://" + srv.HTTPListenAddr()},
 		{name: "unix", client: unixClient, base: "http://platformd"},
 	}
 
 	listed := initOnlyGoldenMethods(t)
 	for _, l := range listeners {
-		// probe sends one request in the given state and checks its status
-		// and how often it called each service.
+		// probe sends one request in the given state and checks its status,
+		// how often it called each service, and that it read the platform
+		// state if, and only if, it was accepted.
 		probe := func(method, path string, want int, p initOnlyProbe) {
 			t.Helper()
 			state.state.Store(p.state)
+			state.reads.Store(0)
 			initSvc.called.Store(0)
 			unsealSvc.called.Store(0)
 			if code := initOnlyStatus(t, l.client, method, l.base+path); code != want {
 				t.Errorf("%s: %s %s while %s answered %d, want %d", l.name, method, path, p.state, code, want)
+			}
+			if reads, accepted := state.reads.Load(), want == http.StatusOK; (reads > 0) != accepted {
+				t.Errorf("%s: %s %s read the platform state %d time(s), want a read: %t", l.name, method, path, reads, accepted)
 			}
 			if got := initSvc.called.Load(); got != p.initCalls {
 				t.Errorf("%s: %s %s called the init service %d time(s), want %d", l.name, method, path, got, p.initCalls)
@@ -147,6 +156,41 @@ func TestInitOnlyServer_EveryRouteStillExists(t *testing.T) {
 			t.Errorf("%s: GET /api/v1/status answered %d, want 404", l.name, code)
 		}
 	}
+}
+
+// newInitOnlyProbeClient returns a client that dials with dial (nil for the
+// default TCP dialer) and reports a redirect instead of following it, so a
+// probe sees the first answer of the route it asked for.
+func newInitOnlyProbeClient(t *testing.T, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	t.Helper()
+	transport := &http.Transport{DialContext: dial}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// A listed route that starts redirecting to another path must fail its probe,
+// even when the other path answers 200.
+func TestInitOnlyProbeClient_ReportsRedirect(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle("/init", http.RedirectHandler("/moved", http.StatusTemporaryRedirect))
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+
+	dialServer := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", addr)
+	}
+	require.Equal(t, http.StatusTemporaryRedirect,
+		initOnlyStatus(t, newInitOnlyProbeClient(t, nil), http.MethodPost, srv.URL+"/init"))
+	require.Equal(t, http.StatusTemporaryRedirect,
+		initOnlyStatus(t, newInitOnlyProbeClient(t, dialServer), http.MethodPost, "http://platformd/init"))
 }
 
 // initOnlyStatus sends method to url with an empty JSON body and returns the

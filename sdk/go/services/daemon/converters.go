@@ -127,11 +127,12 @@ func VersionInfoFromProto(resp *platformv1.GetVersionResponse) *VersionInfo {
 		return nil
 	}
 	return &VersionInfo{
-		Version:    resp.Version,
-		BuildTime:  resp.BuildTime,
-		GitCommit:  resp.GitCommit,
-		GoVersion:  resp.GoVersion,
-		Components: resp.Components,
+		Version:     resp.Version,
+		BuildTime:   resp.BuildTime,
+		GitCommit:   resp.GitCommit,
+		GoVersion:   resp.GoVersion,
+		Components:  resp.Components,
+		WireVersion: resp.WireVersion,
 	}
 }
 

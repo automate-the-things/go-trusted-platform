@@ -888,6 +888,70 @@ func TestRegisterInvitedUser_RefusedWhileASelfRegistrationOfTheEmailRuns(t *test
 	assert.Len(t, mirror.calls, 1)
 }
 
+// TestRegisterNewUser_RefusedWhileAnotherSelfRegistrationOfTheEmailRuns: the
+// conflict is on the email, so two self-registrations with no invitation
+// conflict as well, and the refused one writes nothing (#3770).
+func TestRegisterNewUser_RefusedWhileAnotherSelfRegistrationOfTheEmailRuns(t *testing.T) {
+	ctx := context.Background()
+	user := newTestUser("owner@example.com")
+	mirror := &gatedIAMMirror{entered: make(chan struct{}), release: make(chan struct{})}
+	svc, userService, tenantManager := newMirroredRegistration(t, mirror, user, "tenant-1")
+
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := svc.RegisterNewUser(ctx, user)
+		doneA <- err
+	}()
+	<-mirror.entered
+
+	resultB, errB := svc.RegisterNewUser(ctx, newTestUser(user.Email))
+	close(mirror.release)
+	errA := <-doneA
+
+	require.NoError(t, errA)
+	require.ErrorAs(t, errB, new(ErrInvitationRedemptionInProgress))
+	assert.Nil(t, resultB)
+	tenantManager.AssertNumberOfCalls(t, "CreateTenant", 1)
+	userService.AssertNumberOfCalls(t, "Save", 1)
+	assert.Len(t, mirror.calls, 1)
+}
+
+// TestRegisterInvitedUser_RefusedWhileAnotherInvitationOfTheEmailRuns: two
+// separate invitations for one email conflict too, and the refused one is
+// left pending for a retry (#3770).
+func TestRegisterInvitedUser_RefusedWhileAnotherInvitationOfTheEmailRuns(t *testing.T) {
+	ctx := context.Background()
+	newInvitation := func(tenantID string) *entities.Invitation {
+		invitation, err := entities.NewInvitation(
+			tenantID, "member@example.test", "viewer", 999, 7*24*time.Hour, time.Now())
+		require.NoError(t, err)
+		return invitation
+	}
+	first, second := newInvitation("tenant-a"), newInvitation("tenant-b")
+	mirror := &gatedIAMMirror{entered: make(chan struct{}), release: make(chan struct{})}
+	svc, userService, invitationService := newMirroredInvitedRegistration(t, mirror, first)
+	invitationService.On("Accept", ctx, first.Token, mock.AnythingOfType("uint64")).Return(nil)
+
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := svc.RegisterInvitedUser(ctx, newTestUser(first.Email), first.Token)
+		doneA <- err
+	}()
+	<-mirror.entered
+
+	resultB, errB := svc.RegisterInvitedUser(ctx, newTestUser(second.Email), second.Token)
+	close(mirror.release)
+	errA := <-doneA
+
+	require.NoError(t, errA)
+	require.ErrorAs(t, errB, new(ErrInvitationRedemptionInProgress))
+	assert.Nil(t, resultB)
+	userService.AssertNumberOfCalls(t, "Save", 1)
+	invitationService.AssertNumberOfCalls(t, "Accept", 1)
+	assert.Equal(t, entities.InvitationStatusPending, second.Status)
+	assert.Len(t, mirror.calls, 1)
+}
+
 // TestRegisterInvitedUser_OrdinaryInvitationsDoNotConferOwnership is the
 // control, and the one that must never regress: the common path stays
 // non-owner. Without it the test above would pass against a change that
