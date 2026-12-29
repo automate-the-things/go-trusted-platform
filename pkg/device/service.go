@@ -483,14 +483,11 @@ func (s *Service) ResolveIDevID(ctx context.Context, identity string, leaf *x509
 	return resolved, nil
 }
 
-// resolverPageSize holds every record of one type a deployment has. The DAOs
-// read the whole collection for each page and cut the page out of it, so a pass
-// in small pages would read every record once per page.
-const resolverPageSize = 1 << 16
+// resolverPageSize is the page of a pass over every record of one type.
+const resolverPageSize = 1000
 
-// resolverPageQuery starts a pass over every record of one type. The pass reads
-// the store once up to resolverPageSize records, and once more for each further
-// page.
+// resolverPageQuery starts a pass over every record of one type. ForEachPage
+// reads the store once for the whole pass.
 func resolverPageQuery() datastore.PageQuery {
 	return datastore.PageQuery{Page: 1, PageSize: resolverPageSize, SortOrder: datastore.SORT_ASCENDING}
 }
