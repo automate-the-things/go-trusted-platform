@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +26,31 @@ import (
 type fakeInitialAdminInviter struct {
 	calls int
 	got   *platformservice.CreateInvitationRequest
+	// stored holds every owner invitation created.
+	stored []*entities.Invitation
+	// owned and ownedErr answer TenantHasOwner.
+	owned    bool
+	ownedErr error
+}
+
+func (f *fakeInitialAdminInviter) TenantHasOwner(context.Context, string) (bool, error) {
+	return f.owned, f.ownedErr
+}
+
+// fakePermissions answers the owner-invitation path's tenant:write check
+// and records what it was asked.
+type fakePermissions struct {
+	allow bool
+	err   error
+	got   *iamsdk.CheckRequest
+}
+
+func (p *fakePermissions) Check(_ context.Context, req *iamsdk.CheckRequest) (*iamsdk.CheckResponse, error) {
+	p.got = req
+	if p.err != nil {
+		return nil, p.err
+	}
+	return &iamsdk.CheckResponse{Allowed: p.allow}, nil
 }
 
 func (f *fakeInitialAdminInviter) CreateInitialAdmin(
@@ -33,17 +60,20 @@ func (f *fakeInitialAdminInviter) CreateInitialAdmin(
 	f.calls++
 	f.got = req
 	now := time.Now()
-	return &entities.Invitation{
-		ID:        1,
-		Token:     "token-1",
-		TenantID:  req.TenantID,
-		Email:     req.Email,
-		Role:      "owner",
-		Status:    entities.InvitationStatusPending,
-		ExpiresAt: now.Add(time.Hour),
-		CreatedAt: now,
-		UpdatedAt: now,
-	}, nil
+	inv := &entities.Invitation{
+		ID:           uint64(f.calls),
+		Token:        "token-1",
+		TenantID:     req.TenantID,
+		Email:        req.Email,
+		Role:         "owner",
+		Status:       entities.InvitationStatusPending,
+		InitialAdmin: true,
+		ExpiresAt:    now.Add(time.Hour),
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	f.stored = append(f.stored, inv)
+	return inv, nil
 }
 
 // The daemon hands the registry's invitation service to the tenant server
@@ -81,6 +111,7 @@ func newInitialAdminServer(inviter initialAdminInviter) *TenantGRPCServer {
 	if inviter != nil {
 		s.SetInitialAdminInviter(inviter)
 	}
+	s.SetPermissionDecider(&fakePermissions{allow: true})
 	return s
 }
 
@@ -110,6 +141,95 @@ func TestCreateInitialAdminInvitation_UnknownTenantIsNotFound(t *testing.T) {
 	}
 	if fake.calls != 0 {
 		t.Fatalf("inviter calls = %d, want 0", fake.calls)
+	}
+}
+
+// TestCreateInitialAdminInvitation_OneOwnerPerTenant: a tenant with a live
+// or accepted owner invitation is refused a second one (AlreadyExists), so a
+// tenant never gets two owners; an expired or revoked one does not count.
+func TestCreateInitialAdminInvitation_OneOwnerPerTenant(t *testing.T) {
+	ctx := systemAdminCallerContext("42")
+	cases := map[string]struct {
+		owned    bool
+		ownedErr error
+		wantCode codes.Code
+	}{
+		"owned":                {owned: true, wantCode: codes.AlreadyExists},
+		"no owner":             {wantCode: codes.OK},
+		"ownership unreadable": {ownedErr: errors.New("store down"), wantCode: codes.Internal},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeInitialAdminInviter{owned: tc.owned, ownedErr: tc.ownedErr}
+			s := newInitialAdminServer(fake)
+			_, err := s.CreateInitialAdminInvitation(ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("owner invitation: code = %v (%v), want %v", status.Code(err), err, tc.wantCode)
+			}
+			wantCalls := 0
+			if tc.wantCode == codes.OK {
+				wantCalls = 1
+			}
+			if fake.calls != wantCalls {
+				t.Fatalf("inviter calls = %d, want %d", fake.calls, wantCalls)
+			}
+		})
+	}
+}
+
+// TestCreateInitialAdminInvitation_NeedsTenantWrite: membership of the system
+// tenant is not enough; the resolved caller needs tenant:write from the IAM
+// decision point, and no decision point, a denial or a failed check refuses
+// before anything is created.
+func TestCreateInitialAdminInvitation_NeedsTenantWrite(t *testing.T) {
+	ctx := systemAdminCallerContext("42")
+	cases := map[string]permissionDecider{
+		"denied":            &fakePermissions{allow: false},
+		"check failed":      &fakePermissions{err: errors.New("pep down")},
+		"no decision point": nil,
+	}
+	for name, pep := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeInitialAdminInviter{}
+			s := newInitialAdminServer(fake)
+			s.SetPermissionDecider(pep)
+			_, err := s.CreateInitialAdminInvitation(ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("code = %v (%v), want PermissionDenied", status.Code(err), err)
+			}
+			if fake.calls != 0 {
+				t.Fatalf("an invitation was created without tenant:write")
+			}
+		})
+	}
+
+	pep := &fakePermissions{allow: true}
+	s := newInitialAdminServer(&fakeInitialAdminInviter{})
+	s.SetPermissionDecider(pep)
+	if _, err := s.CreateInitialAdminInvitation(ctx,
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"}); err != nil {
+		t.Fatalf("granted: %v", err)
+	}
+	if pep.got == nil || pep.got.Subject.ID != "42" || pep.got.Subject.TenantID != initialAdminSystemTenant ||
+		pep.got.Resource != "tenant" || pep.got.Action != "write" {
+		t.Fatalf("check asked %+v, want subject 42 of %q on tenant/write", pep.got, initialAdminSystemTenant)
+	}
+}
+
+// TestCreateInitialAdminInvitation_MalformedEmailIsInvalidArgument: an
+// address registration would refuse is refused before anything is stored.
+func TestCreateInitialAdminInvitation_MalformedEmailIsInvalidArgument(t *testing.T) {
+	fake := &fakeInitialAdminInviter{}
+	s := newInitialAdminServer(fake)
+	_, err := s.CreateInitialAdminInvitation(systemAdminCallerContext("42"),
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "not-an-address"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("code = %v (%v), want InvalidArgument", status.Code(err), err)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("an invitation was created for a malformed address")
 	}
 }
 
@@ -308,6 +428,21 @@ func TestCreateInitialAdminInvitation_UnknownEmailIsRefused(t *testing.T) {
 	}
 }
 
+// A system-tenant caller with no identity (the Unix-socket operator) has no
+// name to resolve: it is refused and the resolver is never called.
+func TestCreateInitialAdminInvitation_IdentitylessCallerIsRefused(t *testing.T) {
+	fake := &fakeInitialAdminInviter{}
+	s, r := newResolvingInitialAdminServer(fake)
+	_, err := s.CreateInitialAdminInvitation(tokenCallerContext(initialAdminSystemTenant),
+		&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("got %v, want FailedPrecondition", err)
+	}
+	if fake.calls != 0 || r.calls != 0 {
+		t.Fatalf("inviter calls %d, resolver calls %d; want 0, 0", fake.calls, r.calls)
+	}
+}
+
 // failingInviterResolver answers every lookup with err.
 type failingInviterResolver struct {
 	err   error
@@ -336,6 +471,44 @@ func TestCreateInitialAdminInvitation_UnusableInviterIDIsFailedPrecondition(t *t
 	}
 	if r.calls == 0 {
 		t.Fatalf("the resolver was not consulted")
+	}
+}
+
+// Owner question 5 (ruling 2040): a caller with no IAM identity is refused
+// with the typed ErrCallerNotSignedIn, FailedPrecondition, which tells it to
+// sign in. That covers a caller with no identity at all (the Unix-socket
+// operator) and one whose name is no stored IAM user.
+func TestCreateInitialAdminInvitation_NoIAMIdentityIsToldToSignIn(t *testing.T) {
+	cases := map[string]struct {
+		ctx  context.Context
+		name string
+	}{
+		"identity-less": {tokenCallerContext(initialAdminSystemTenant), ""},
+		"unknown name":  {systemAdminCallerContext("stranger"), "stranger"},
+	}
+	for label, tc := range cases {
+		t.Run(label, func(t *testing.T) {
+			fake := &fakeInitialAdminInviter{}
+			s, _ := newResolvingInitialAdminServer(fake)
+			_, err := s.CreateInitialAdminInvitation(tc.ctx,
+				&platformv1.CreateInitialAdminInvitationRequest{TenantId: initialAdminTenantID(s), Email: "owner@example.com"})
+			var notSignedIn ErrCallerNotSignedIn
+			if !errors.As(err, &notSignedIn) {
+				t.Fatalf("got %T %v, want ErrCallerNotSignedIn", err, err)
+			}
+			if notSignedIn.Name != tc.name {
+				t.Fatalf("name = %q, want %q", notSignedIn.Name, tc.name)
+			}
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("code = %v, want FailedPrecondition", status.Code(err))
+			}
+			if !strings.Contains(status.Convert(err).Message(), "sign in") {
+				t.Fatalf("message %q does not tell the caller to sign in", status.Convert(err).Message())
+			}
+			if fake.calls != 0 {
+				t.Fatalf("a caller with no IAM identity reached the inviter %d times", fake.calls)
+			}
+		})
 	}
 }
 

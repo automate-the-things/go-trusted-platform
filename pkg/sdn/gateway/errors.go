@@ -174,6 +174,11 @@ func (e *ErrServiceAlreadyActive) Error() string {
 // ErrServiceNotActive is returned when an operation requires a service that is not active.
 type ErrServiceNotActive struct {
 	Service string
+	// NotConfigured reports that the process answering does not have the
+	// service at all, so no retry or restart of it brings the service up.
+	// False is a service that is stopped, failed to start, or could not be
+	// reached.
+	NotConfigured bool
 }
 
 func (e *ErrServiceNotActive) Error() string {
@@ -270,27 +275,6 @@ func (e *ErrGatewayOperationFailed) Error() string {
 
 func (e *ErrGatewayOperationFailed) Unwrap() error {
 	return e.Cause
-}
-
-// ErrRequirementsNotMet is returned when gateway requirements are not met.
-type ErrRequirementsNotMet struct {
-	GatewayID string
-	Checks    []RequirementCheck
-}
-
-func (e *ErrRequirementsNotMet) Error() string {
-	if len(e.Checks) == 0 {
-		return fmt.Sprintf("gateway %s: requirements not met", e.GatewayID)
-	}
-	return fmt.Sprintf("gateway %s: %d requirement(s) not met", e.GatewayID, len(e.Checks))
-}
-
-// RequirementCheck represents a single requirement check result.
-type RequirementCheck struct {
-	Name     string
-	Required string
-	Actual   string
-	Passed   bool
 }
 
 // ErrStartupFailed is returned when gateway startup fails.

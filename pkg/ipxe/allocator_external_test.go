@@ -39,12 +39,12 @@ func (a *externalAllocator) Renew(_ context.Context, _ net.HardwareAddr) error {
 // TestIPAllocator_ExternalImplementation proves IPAllocator can be implemented
 // outside the package and is accepted by WithIPAllocator (#1693).
 func TestIPAllocator_ExternalImplementation(t *testing.T) {
-	alloc := &externalAllocator{ip: net.ParseIP("10.0.0.100")}
+	alloc := &externalAllocator{ip: net.ParseIP("198.51.100.100")}
 
 	cfg := &ipxe.DHCPConfig{
-		ServerIP:   net.ParseIP("192.168.1.1"),
-		RangeStart: net.ParseIP("192.168.1.100"),
-		RangeEnd:   net.ParseIP("192.168.1.200"),
+		ServerIP:   net.ParseIP("192.0.2.1"),
+		RangeStart: net.ParseIP("192.0.2.100"),
+		RangeEnd:   net.ParseIP("192.0.2.200"),
 	}
 	server, err := ipxe.NewDHCPServer(cfg, nil, ipxe.WithIPAllocator(alloc))
 	require.NoError(t, err)

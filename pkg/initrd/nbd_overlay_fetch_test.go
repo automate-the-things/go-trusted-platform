@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"math/big"
@@ -94,11 +95,11 @@ func newConfigServer(t *testing.T, clientCAs *x509.CertPool) *configServer {
 	write := func(w http.ResponseWriter, payload any) {
 		_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusOK, Success: true, Payload: payload})
 	}
-	mux.HandleFunc("GET /api/v1/provision/nonce", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+deviceConfigNoncePath, func(w http.ResponseWriter, r *http.Request) {
 		cs.nonces++
 		write(w, map[string]string{"nonce": "nonce-1"})
 	})
-	mux.HandleFunc("POST /api/v1/provision/config", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+deviceConfigPath, func(w http.ResponseWriter, r *http.Request) {
 		if len(r.TLS.PeerCertificates) > 0 {
 			cs.peer = r.TLS.PeerCertificates[0]
 		}
@@ -127,6 +128,7 @@ func (cs *configServer) rootCAs() *x509.CertPool {
 // node's identity fields, and it returns the delivered config document.
 func TestHTTPDeviceConfigFetcher_FetchesOverIDevIDMTLS(t *testing.T) {
 	idevid, key, clientCAs := testIDevID(t)
+	ekCert, _, _ := testIDevID(t)
 	cs := newConfigServer(t, clientCAs)
 	delivered := json.RawMessage(deliveredConfigJSON(nil))
 	cs.response = map[string]any{"config": delivered, "status": "ok"}
@@ -137,6 +139,7 @@ func TestHTTPDeviceConfigFetcher_FetchesOverIDevIDMTLS(t *testing.T) {
 		RootCAs:    cs.rootCAs(),
 		MACAddress: "52:54:00:12:34:56",
 		EKSerial:   "ek-7",
+		EKCert:     ekCert,
 		EABKeyID:   "eab-1",
 		EABHMAC:    "aG1hYw",
 	}
@@ -150,7 +153,7 @@ func TestHTTPDeviceConfigFetcher_FetchesOverIDevIDMTLS(t *testing.T) {
 	if cs.nonces != 1 {
 		t.Errorf("nonce fetched %d times, want 1", cs.nonces)
 	}
-	want := map[string]string{"ek_serial": "ek-7", "mac_address": "52:54:00:12:34:56", "eab_key_id": "eab-1", "eab_hmac": "aG1hYw", "nonce": "nonce-1"}
+	want := map[string]string{"ek_serial": "ek-7", "mac_address": "52:54:00:12:34:56", "ek_cert": base64.StdEncoding.EncodeToString(ekCert.Raw), "eab_key_id": "eab-1", "eab_hmac": "aG1hYw", "nonce": "nonce-1"}
 	if !maps.Equal(cs.request, want) {
 		t.Errorf("request = %+v, want %+v", cs.request, want)
 	}
@@ -214,7 +217,7 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 	})
 	t.Run("server error", func(t *testing.T) {
 		mux := http.NewServeMux()
-		mux.HandleFunc("GET /api/v1/provision/nonce", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET "+deviceConfigNoncePath, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(restwire.WebServiceResponse{Code: http.StatusServiceUnavailable, Error: "nonce store down"})
 		})

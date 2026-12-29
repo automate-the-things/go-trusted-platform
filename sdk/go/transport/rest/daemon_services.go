@@ -1,14 +1,29 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -58,24 +73,9 @@ type daemonServicesListWire struct {
 	Services []daemonServiceInfoWire `json:"services"`
 }
 
-// daemonServiceActionWire is the daemon's bare ServiceActionResponse.
-type daemonServiceActionWire struct {
-	Service string `json:"service"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-}
-
-// daemonAlreadyRunningPrefix is the start of the envelope error the daemon
-// writes with its 409 for a start of a running service: it mirrors the
-// Error() text of pkg/api/daemon.ErrServiceAlreadyRunning. It is the one
-// 409 the daemon's gRPC service answers with AlreadyExists.
-const daemonAlreadyRunningPrefix = "service already running: "
-
 // restConflictCodes maps a gRPC full method name to the code a 409 from its
-// REST route takes, given the envelope's error message. The daemon answers
-// 409 for refusals of the service's state (not running, owned by the
-// process), which its gRPC service reports as FailedPrecondition, so the
-// generic POST-409-is-AlreadyExists rule would break parity (docs/SPEC.md).
+// REST route takes, given the envelope's error message, where the generic
+// POST-409-is-AlreadyExists rule would break parity (docs/SPEC.md).
 // A 409 from AttestDevice is the challenge refusing (FailedPrecondition, #2136).
 // A 409 from the PXE service's start or stop is its state refusing (FailedPrecondition over gRPC).
 // A 409 from PXE Authorize is the device's state refusing it (FailedPrecondition over gRPC).
@@ -92,14 +92,6 @@ var restConflictCodes = map[string]func(message string) codes.Code{
 	platformv1.PXEService_Quarantine_FullMethodName:        alwaysFailedPrecondition,
 	platformv1.PXEService_Retry_FullMethodName:             alwaysFailedPrecondition,
 	platformv1.PXEService_SetDeviceEnrolled_FullMethodName: alwaysFailedPrecondition,
-	platformv1.PlatformDaemon_StartService_FullMethodName: func(message string) codes.Code {
-		if strings.HasPrefix(message, daemonAlreadyRunningPrefix) {
-			return codes.AlreadyExists
-		}
-		return codes.FailedPrecondition
-	},
-	platformv1.PlatformDaemon_StopService_FullMethodName:    alwaysFailedPrecondition,
-	platformv1.PlatformDaemon_RestartService_FullMethodName: alwaysFailedPrecondition,
 	// The BMC handler's 409 on a user enable or disable is the refusal to
 	// change the profile's connection account, FailedPrecondition on gRPC.
 	platformv1.BMCService_EnableUser_FullMethodName:  alwaysFailedPrecondition,
@@ -113,43 +105,28 @@ func alwaysFailedPrecondition(string) codes.Code { return codes.FailedPreconditi
 func init() {
 	serviceParam := []pathParam{{placeholder: "{service}", field: "service", encode: encodeDaemonServiceName}}
 
+	// The list filter travels as the daemon's comma-separated types and
+	// statuses query parameters, which the daemon applies as gRPC does
+	// (docs/SPEC.md, #3463).
 	templatedRouteTable[platformv1.PlatformDaemon_ListServices_FullMethodName] = templatedRoute{
 		path:   daemonServicesBasePath,
 		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "types", field: "types", encode: encodeDaemonServiceTypesQuery},
+			{name: "statuses", field: "statuses", encode: encodeDaemonServiceStatusesQuery},
+		},
+		checkRequest: checkDaemonListServices,
 	}
 	templatedRouteTable[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = templatedRoute{
 		path:       daemonServicesBasePath + "/{service}",
 		method:     http.MethodGet,
 		pathParams: serviceParam,
 	}
-	templatedRouteTable[platformv1.PlatformDaemon_StartService_FullMethodName] = templatedRoute{
-		path:       daemonServicesBasePath + "/{service}/start",
-		method:     http.MethodPost,
-		pathParams: serviceParam,
-	}
-	templatedRouteTable[platformv1.PlatformDaemon_StopService_FullMethodName] = templatedRoute{
-		path:       daemonServicesBasePath + "/{service}/stop",
-		method:     http.MethodPost,
-		pathParams: serviceParam,
-	}
-	templatedRouteTable[platformv1.PlatformDaemon_RestartService_FullMethodName] = templatedRoute{
-		path:       daemonServicesBasePath + "/{service}/restart",
-		method:     http.MethodPost,
-		pathParams: serviceParam,
-	}
-
-	// The daemon's routes take no filter and ignore the request body, so a
-	// request that asks for either is refused rather than silently widened.
-	restRequestEncoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = encodeDaemonListServices
-	restRequestEncoders[platformv1.PlatformDaemon_StartService_FullMethodName] = encodeDaemonStartService
-	restRequestEncoders[platformv1.PlatformDaemon_StopService_FullMethodName] = encodeDaemonStopService
-	restRequestEncoders[platformv1.PlatformDaemon_RestartService_FullMethodName] = encodeDaemonRestartService
 
 	restResponseDecoders[platformv1.PlatformDaemon_ListServices_FullMethodName] = decodeDaemonListServices
 	restResponseDecoders[platformv1.PlatformDaemon_GetServiceStatus_FullMethodName] = decodeDaemonServiceStatus
-	restResponseDecoders[platformv1.PlatformDaemon_StartService_FullMethodName] = decodeDaemonStartService
-	restResponseDecoders[platformv1.PlatformDaemon_StopService_FullMethodName] = decodeDaemonStopService
-	restResponseDecoders[platformv1.PlatformDaemon_RestartService_FullMethodName] = decodeDaemonRestartService
+
+	restReplyCompleters[platformv1.PlatformDaemon_ListServices_FullMethodName] = completeDaemonListServices
 }
 
 // encodeDaemonServiceName renders a ServiceType as the daemon's {service}
@@ -168,52 +145,97 @@ func daemonServiceTypeOf(name string) platformv1.ServiceType {
 	return platformv1.ServiceType_SERVICE_TYPE_UNSPECIFIED
 }
 
-func encodeDaemonListServices(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.ListServicesRequest)
+// checkDaemonListServices refuses a request that is not a
+// ListServicesRequest before its filter is read into the query, and reads a
+// typed nil one as the empty request, which lists every service. A type or
+// status with no daemon name is refused here, as gRPC refuses it, because a
+// daemon that ignores the query would not (#3577).
+func checkDaemonListServices(args interface{}) (proto.Message, error) {
+	in, ok := args.(*platformv1.ListServicesRequest)
 	if !ok {
 		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_ListServices_FullMethodName}
 	}
-	if len(in.GetTypes()) > 0 || len(in.GetStatuses()) > 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route takes no types or statuses filter",
-			platformv1.PlatformDaemon_ListServices_FullMethodName)
+	if in == nil {
+		return &platformv1.ListServicesRequest{}, nil
 	}
-	return body, nil
+	for _, t := range in.GetTypes() {
+		if _, ok := daemonServiceNames[t]; !ok {
+			return nil, errDaemonListFilterValue{field: "type", value: t.String()}
+		}
+	}
+	for _, st := range in.GetStatuses() {
+		if daemonServiceStatusName(st) == "" {
+			return nil, errDaemonListFilterValue{field: "status", value: st.String()}
+		}
+	}
+	return in, nil
 }
 
-func encodeDaemonStartService(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.StartServiceRequest)
-	if !ok {
-		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_StartService_FullMethodName}
-	}
-	if len(in.GetOptions()) > 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route honours no options",
-			platformv1.PlatformDaemon_StartService_FullMethodName)
-	}
-	return body, nil
+// errDaemonListFilterValue is a ListServicesRequest filter value with no
+// daemon name. Callers receive it as codes.InvalidArgument.
+type errDaemonListFilterValue struct {
+	field string
+	value string
 }
 
-func encodeDaemonStopService(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.StopServiceRequest)
-	if !ok {
-		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_StopService_FullMethodName}
-	}
-	if in.GetForce() || in.GetTimeoutSeconds() != 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route honours neither force nor timeout_seconds",
-			platformv1.PlatformDaemon_StopService_FullMethodName)
-	}
-	return body, nil
+// Error implements the error interface.
+func (e errDaemonListFilterValue) Error() string {
+	return "list services: " + e.field + " filter value " + e.value + " names no daemon service " + e.field
 }
 
-func encodeDaemonRestartService(body interface{}) (interface{}, error) {
-	in, ok := body.(*platformv1.RestartServiceRequest)
+// completeDaemonListServices drops the services the request's filter does
+// not match. A daemon older than the filter (v0.2.1-alpha) ignores the query
+// and answers every service, so the filter is applied to its complete list
+// here; a daemon that filters has nothing left to drop (#3577).
+func completeDaemonListServices(args, reply interface{}) {
+	in, ok := args.(*platformv1.ListServicesRequest)
 	if !ok {
-		return nil, ErrUnexpectedRequestType{Method: platformv1.PlatformDaemon_RestartService_FullMethodName}
+		return
 	}
-	if in.GetTimeoutSeconds() != 0 {
-		return nil, fmt.Errorf("%s: the daemon REST route does not honour timeout_seconds",
-			platformv1.PlatformDaemon_RestartService_FullMethodName)
+	out, ok := reply.(*platformv1.ListServicesResponse)
+	if !ok {
+		return
 	}
-	return body, nil
+	types, statuses := in.GetTypes(), in.GetStatuses()
+	out.Services = slices.DeleteFunc(out.Services, func(svc *platformv1.ServiceInfo) bool {
+		return (len(types) > 0 && !slices.Contains(types, svc.GetType())) ||
+			(len(statuses) > 0 && !slices.Contains(statuses, svc.GetStatus()))
+	})
+}
+
+// daemonServiceStatusName is the daemon's lower-case name of a status, or
+// "" for a status it has no name for.
+func daemonServiceStatusName(st platformv1.ServiceStatus) string {
+	for name, known := range daemonServiceStatuses {
+		if known == st {
+			return name
+		}
+	}
+	return ""
+}
+
+// encodeDaemonServiceTypesQuery renders a ListServicesRequest's types as
+// the daemon's comma-separated service names. checkDaemonListServices has
+// refused a type with no name.
+func encodeDaemonServiceTypesQuery(v protoreflect.Value) string {
+	list := v.List()
+	names := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		names = append(names, daemonServiceNames[platformv1.ServiceType(list.Get(i).Enum())])
+	}
+	return strings.Join(names, ",")
+}
+
+// encodeDaemonServiceStatusesQuery renders a ListServicesRequest's statuses
+// as the daemon's comma-separated lower-case status names.
+// checkDaemonListServices has refused a status with no name.
+func encodeDaemonServiceStatusesQuery(v protoreflect.Value) string {
+	list := v.List()
+	names := make([]string, 0, list.Len())
+	for i := 0; i < list.Len(); i++ {
+		names = append(names, daemonServiceStatusName(platformv1.ServiceStatus(list.Get(i).Enum())))
+	}
+	return strings.Join(names, ",")
 }
 
 // daemonServiceHealth derives a service's health from its status. It copies
@@ -312,56 +334,5 @@ func decodeDaemonServiceStatus(raw []byte, reply interface{}) error {
 		return err
 	}
 	out.Service = info
-	return nil
-}
-
-// decodeDaemonServiceAction reads a ServiceActionResponse into a Status and
-// the ServiceInfo{type, name} of the service it acted on.
-func decodeDaemonServiceAction(raw []byte) (*platformv1.Status, *platformv1.ServiceInfo, error) {
-	var wire daemonServiceActionWire
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		return nil, nil, ErrUnmarshalFailed{Err: err}
-	}
-	return &platformv1.Status{Success: wire.Success, Message: wire.Message},
-		&platformv1.ServiceInfo{Type: daemonServiceTypeOf(wire.Service), Name: wire.Service},
-		nil
-}
-
-func decodeDaemonStartService(raw []byte, reply interface{}) error {
-	out, ok := reply.(*platformv1.StartServiceResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_StartService_FullMethodName}
-	}
-	st, info, err := decodeDaemonServiceAction(raw)
-	if err != nil {
-		return err
-	}
-	out.Status, out.Service = st, info
-	return nil
-}
-
-func decodeDaemonStopService(raw []byte, reply interface{}) error {
-	out, ok := reply.(*platformv1.StopServiceResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_StopService_FullMethodName}
-	}
-	st, _, err := decodeDaemonServiceAction(raw)
-	if err != nil {
-		return err
-	}
-	out.Status = st
-	return nil
-}
-
-func decodeDaemonRestartService(raw []byte, reply interface{}) error {
-	out, ok := reply.(*platformv1.RestartServiceResponse)
-	if !ok {
-		return ErrUnexpectedReplyType{Method: platformv1.PlatformDaemon_RestartService_FullMethodName}
-	}
-	st, info, err := decodeDaemonServiceAction(raw)
-	if err != nil {
-		return err
-	}
-	out.Status, out.Service = st, info
 	return nil
 }

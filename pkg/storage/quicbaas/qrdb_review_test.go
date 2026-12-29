@@ -105,11 +105,11 @@ func TestFactory_WarnLegacyKVRecords(t *testing.T) {
 	legacy := NewMockStorage()
 	require.NoError(t, legacy.Start(ctx))
 	require.NoError(t, legacy.Put(ctx, entityTypeUser, 1, []byte(`{}`), 0))
-	require.NoError(t, legacy.Put(ctx, entityTypeZone, 2, []byte(`{}`), 0))
+	require.NoError(t, legacy.Put(ctx, entityTypeInvitation, 2, []byte(`{}`), 0))
 	require.NoError(t, legacy.Put(ctx, "Device", 3, []byte(`{}`), 0))
 
 	f := &Factory{logger: logging.DefaultLogger()}
-	assert.ElementsMatch(t, []string{entityTypeUser, entityTypeZone}, f.warnLegacyKVRecords(ctx, legacy))
+	assert.ElementsMatch(t, []string{entityTypeUser, entityTypeInvitation}, f.warnLegacyKVRecords(ctx, legacy))
 
 	empty := NewMockStorage()
 	require.NoError(t, empty.Start(ctx))
@@ -118,28 +118,4 @@ func TestFactory_WarnLegacyKVRecords(t *testing.T) {
 	failing := NewMockStorage()
 	failing.ListError = errors.New("kv unavailable")
 	assert.Empty(t, f.warnLegacyKVRecords(ctx, failing))
-}
-
-// TestFactory_AbortStartReturnsCause stops what Start built and returns the
-// cause, even when a cleanup step fails.
-func TestFactory_AbortStartReturnsCause(t *testing.T) {
-	cause := errors.New("data store unavailable")
-
-	storage := NewMockStorage()
-	require.NoError(t, storage.Start(context.Background()))
-	f := &Factory{logger: logging.DefaultLogger(), config: &Config{}, sdkClient: &SDKClient{}, client: &Client{}}
-	err := f.abortStart(storage, cause)
-	assert.Same(t, cause, err)
-	assert.True(t, storage.IsClosed(), "storage not stopped")
-	assert.True(t, f.sdkClient.IsClosed(), "sdk client not closed")
-	assert.True(t, f.client.IsClosed(), "client not stopped")
-
-	failing := NewMockStorage()
-	failing.StopError = errors.New("stop failed")
-	f = &Factory{logger: logging.DefaultLogger(), config: &Config{}, sdkClient: &SDKClient{}, client: &Client{}}
-	assert.Same(t, cause, f.abortStart(failing, cause))
-	assert.True(t, f.sdkClient.IsClosed(), "sdk client not closed after a failed storage stop")
-
-	f = &Factory{logger: logging.DefaultLogger(), config: &Config{}, sdkClient: &SDKClient{}, client: &Client{}}
-	assert.Same(t, cause, f.abortStart(nil, cause))
 }

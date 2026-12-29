@@ -356,6 +356,16 @@ func TestPoolAdd_Validation(t *testing.T) {
 	if err := execute(t, "pool", "add", "--id", "p", "--backend", "https://b:8443=-1"); !errors.As(err, &msgErr) {
 		t.Errorf("negative weight err = %v, want MessageError", err)
 	}
+	for _, n := range []string{"-1", "4294967312"} {
+		err := execute(t, "pool", "add", "--id", "p", "--backend", "https://b:8443", "--max-idle-conns-per-host="+n)
+		if !errors.As(err, &msgErr) {
+			t.Errorf("--max-idle-conns-per-host=%s err = %v, want MessageError", n, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), n) || !strings.Contains(err.Error(), "2147483647") {
+			t.Errorf("--max-idle-conns-per-host=%s err = %q, want the value and the limit in it", n, err)
+		}
+	}
 	if fake.lastCall != "" {
 		t.Errorf("client invoked (%s) despite validation failure", fake.lastCall)
 	}
@@ -477,6 +487,11 @@ func TestParseBackend(t *testing.T) {
 		{"https://b:8443=notanumber", "https://b:8443=notanumber", 0, false},
 		{"", "", 0, true},
 		{"https://b:8443=-2", "", 0, true},
+		{"https://b:8443=2147483647", "https://b:8443", 2147483647, false},
+		{"https://b:8443=2147483648", "", 0, true},
+		{"https://b:8443=4294967297", "", 0, true},
+		{"https://b:8443=99999999999999999999", "", 0, true},
+		{"https://b:8443=-99999999999999999999", "", 0, true},
 	}
 	for _, tc := range tests {
 		backend, err := parseBackend(tc.entry)

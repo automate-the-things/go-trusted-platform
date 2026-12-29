@@ -289,51 +289,6 @@ func (c *CLIAdapter) GetService(ctx context.Context, serviceName string) (*Servi
 	return resp.toResult(), nil
 }
 
-// StartService starts a service via CLI.
-func (c *CLIAdapter) StartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	output, err := c.runCommand(ctx, "service", "start", serviceName)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp cliServiceActionResponse
-	if err := json.Unmarshal(output, &resp); err != nil {
-		return nil, ErrCLIOutputParseFailed{Operation: "StartService", Output: string(output), Err: err}
-	}
-
-	return resp.toResult(), nil
-}
-
-// StopService stops a service via CLI.
-func (c *CLIAdapter) StopService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	output, err := c.runCommand(ctx, "service", "stop", serviceName)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp cliServiceActionResponse
-	if err := json.Unmarshal(output, &resp); err != nil {
-		return nil, ErrCLIOutputParseFailed{Operation: "StopService", Output: string(output), Err: err}
-	}
-
-	return resp.toResult(), nil
-}
-
-// RestartService restarts a service via CLI.
-func (c *CLIAdapter) RestartService(ctx context.Context, serviceName string) (*ServiceActionResult, error) {
-	output, err := c.runCommand(ctx, "service", "restart", serviceName)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp cliServiceActionResponse
-	if err := json.Unmarshal(output, &resp); err != nil {
-		return nil, ErrCLIOutputParseFailed{Operation: "RestartService", Output: string(output), Err: err}
-	}
-
-	return resp.toResult(), nil
-}
-
 // =============================================================================
 // Protocol Operations
 // =============================================================================
@@ -527,25 +482,6 @@ func cliServiceInfoSliceToResult(services []cliServiceInfo) *ListServicesResult 
 		result.Services = append(result.Services, *svc.toResult())
 	}
 	return result
-}
-
-// cliServiceActionResponse represents a service action result.
-// Service start/stop/restart commands emit a structured JSON response
-// when --output json is requested (via printServiceAction in service.go).
-type cliServiceActionResponse struct {
-	Service string `json:"service"`
-	Action  string `json:"action"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-}
-
-func (r *cliServiceActionResponse) toResult() *ServiceActionResult {
-	return &ServiceActionResult{
-		Service: r.Service,
-		Action:  r.Action,
-		Success: r.Success,
-		Message: r.Message,
-	}
 }
 
 // Ensure CLIAdapter implements DaemonCommands interface.

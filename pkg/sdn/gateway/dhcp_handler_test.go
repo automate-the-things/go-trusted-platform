@@ -92,10 +92,10 @@ func provisioningPool() *ipam.Pool {
 	return &ipam.Pool{
 		ID:         "pool-405",
 		Zone:       "provisioning",
-		CIDR:       netip.MustParsePrefix("10.40.5.0/24"),
-		Gateway:    netip.MustParseAddr("10.40.5.1"),
-		RangeStart: netip.MustParseAddr("10.40.5.100"),
-		RangeEnd:   netip.MustParseAddr("10.40.5.200"),
+		CIDR:       netip.MustParsePrefix("192.0.2.0/24"),
+		Gateway:    netip.MustParseAddr("192.0.2.1"),
+		RangeStart: netip.MustParseAddr("192.0.2.100"),
+		RangeEnd:   netip.MustParseAddr("192.0.2.200"),
 	}
 }
 
@@ -115,7 +115,7 @@ func dhcpTestConfig(id string, allocator ipam.Allocator, server *fakeDHCPServer)
 			if name != "zone405" {
 				return netip.Prefix{}, errors.New("no such interface")
 			}
-			return netip.MustParsePrefix("10.40.5.1/24"), nil
+			return netip.MustParsePrefix("192.0.2.1/24"), nil
 		},
 	}
 	return cfg
@@ -125,7 +125,6 @@ func startDHCPGateway(t *testing.T, cfg *GatewayConfig) (*Gateway, error) {
 	t.Helper()
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 	if err == nil {
 		t.Cleanup(func() { _ = gw.Stop(context.Background()) })
@@ -145,10 +144,10 @@ func TestBuildDHCP_StartsTheServerOnTheConfiguredInterface(t *testing.T) {
 	require.Len(t, server.config.Interfaces, 1, "the server binds the configured interface and nothing else")
 	iface := server.config.Interfaces[0]
 	assert.Equal(t, "zone405", iface.Name)
-	assert.Equal(t, netip.MustParseAddr("10.40.5.1"), iface.Address)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), iface.Address)
 	assert.Equal(t, "pool-405", iface.PoolID, "the zone's one pool")
 	assert.Equal(t, net.CIDRMask(24, 32), iface.Options.SubnetMask)
-	assert.Equal(t, netip.MustParseAddr("10.40.5.1"), iface.Options.Router)
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), iface.Options.Router)
 	assert.Same(t, allocator, server.allocator, "the server leases from the control plane's IPAM")
 	assert.Equal(t, serviceStatus(true), gw.Snapshot().DHCP.Status)
 
@@ -183,20 +182,20 @@ func TestBuildDHCP_AmbiguousZonePoolFailsStart(t *testing.T) {
 func TestBuildDHCP_PoolRangeSelectsThePool(t *testing.T) {
 	other := provisioningPool()
 	other.ID = "pool-other"
-	other.RangeStart = netip.MustParseAddr("10.40.5.10")
-	other.RangeEnd = netip.MustParseAddr("10.40.5.20")
+	other.RangeStart = netip.MustParseAddr("192.0.2.10")
+	other.RangeEnd = netip.MustParseAddr("192.0.2.20")
 	allocator := &fakeDHCPIPAM{pools: []*ipam.Pool{other, provisioningPool()}}
 
 	server := &fakeDHCPServer{}
 	cfg := dhcpTestConfig("dhcp-range", allocator, server)
-	cfg.DHCP.PoolStart, cfg.DHCP.PoolEnd = "10.40.5.100", "10.40.5.200"
+	cfg.DHCP.PoolStart, cfg.DHCP.PoolEnd = "192.0.2.100", "192.0.2.200"
 	_, err := startDHCPGateway(t, cfg)
 	require.NoError(t, err, "the explicit range beats the ambiguous zone")
 	assert.Equal(t, "pool-405", server.config.Interfaces[0].PoolID)
 
 	server = &fakeDHCPServer{}
 	cfg = dhcpTestConfig("dhcp-range-none", allocator, server)
-	cfg.DHCP.PoolStart, cfg.DHCP.PoolEnd = "10.40.5.150", "10.40.5.200"
+	cfg.DHCP.PoolStart, cfg.DHCP.PoolEnd = "192.0.2.150", "192.0.2.200"
 	_, err = startDHCPGateway(t, cfg)
 	var noRange *ErrDHCPPoolRange
 	require.True(t, errors.As(err, &noRange), "got %v", err)
@@ -209,7 +208,7 @@ func TestBuildDHCP_InterfaceOutsideThePoolFailsStart(t *testing.T) {
 	server := &fakeDHCPServer{}
 	cfg := dhcpTestConfig("dhcp-foreign-iface", allocator, server)
 	cfg.Host.InterfaceAddress = func(string) (netip.Prefix, error) {
-		return netip.MustParsePrefix("192.168.9.1/24"), nil
+		return netip.MustParsePrefix("203.0.113.1/24"), nil
 	}
 	_, err := startDHCPGateway(t, cfg)
 	var address *ErrDHCPServerAddress

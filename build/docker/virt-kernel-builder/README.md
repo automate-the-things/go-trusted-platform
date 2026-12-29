@@ -7,7 +7,8 @@ aarch64 toolchain the U-Boot builder uses.
 
 ```
 make build            # output/virt/{vmlinuz-virt,modules-virt.tar.gz,config-virt,System.map-virt,kernel-version.txt,SHA256SUMS}
-make verify           # recompute SHA256SUMS
+make rebuild          # build even when the output is current
+make verify           # check the output against SHA256SUMS
 make config-check     # configuration phase only (KERNEL_CONFIG_ONLY=1): proves every fragment line survives Kconfig, builds nothing
 ```
 
@@ -15,6 +16,8 @@ or, from the repository root, `make virt-kernel-build`. `output/manifest.json`
 records the version, the tarball digest, the cache key and the release string
 (`6.12.110-0-virt`, Alpine's flavour naming, so `/lib/modules/<release>` and
 `vmlinuz-virt` look exactly like a packaged kernel to the installer).
+`make build` does nothing when `manifest.json` carries the cache key of the
+current inputs and the files match `SHA256SUMS`.
 `pkg/diskimage/virtkernel` is the Go consumer: it computes the same cache key
 (`make cache-key`), skips the build when `manifest.json` already carries it,
 and verifies `SHA256SUMS` before anything is staged onto install media.

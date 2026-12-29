@@ -49,10 +49,10 @@ const (
 	fixtureOffloadedFlows = `recirc_id(0),in_port(2),eth(src=0e:aa:00:00:00:01,dst=0e:aa:00:00:00:02),eth_type(0x0800),ipv4(frag=no), packets:11278, bytes:829063, used:0.080s, offloaded:yes, dp:tc, actions:3
 recirc_id(0),in_port(3),eth(src=0e:aa:00:00:00:02,dst=0e:aa:00:00:00:01),eth_type(0x0800),ipv4(frag=no), packets:11279, bytes:830131, used:0.080s, offloaded:yes, dp:tc, actions:2`
 
-	fixtureConntrack = `tcp,orig=(src=10.0.1.5,dst=10.100.0.10,sport=44412,dport=443),reply=(src=10.0.2.7,dst=10.0.1.5,sport=8443,dport=44412),zone=12,protoinfo=(state=ESTABLISHED)
-tcp,orig=(src=10.0.1.6,dst=10.100.0.10,sport=44413,dport=443),reply=(src=10.0.2.8,dst=10.0.1.6,sport=8443,dport=44413),zone=12,protoinfo=(state=ESTABLISHED)
-udp,orig=(src=10.0.1.5,dst=10.0.3.9,sport=5353,dport=53),reply=(src=10.0.3.9,dst=10.0.1.5,sport=53,dport=5353),zone=7
-icmp,orig=(src=10.0.1.5,dst=10.0.1.1,id=9,type=8,code=0),reply=(src=10.0.1.1,dst=10.0.1.5,id=9,type=0,code=0)`
+	fixtureConntrack = `tcp,orig=(src=192.0.2.5,dst=198.18.0.10,sport=44412,dport=443),reply=(src=198.51.100.7,dst=192.0.2.5,sport=8443,dport=44412),zone=12,protoinfo=(state=ESTABLISHED)
+tcp,orig=(src=192.0.2.6,dst=198.18.0.10,sport=44413,dport=443),reply=(src=198.51.100.8,dst=192.0.2.6,sport=8443,dport=44413),zone=12,protoinfo=(state=ESTABLISHED)
+udp,orig=(src=192.0.2.5,dst=203.0.113.9,sport=5353,dport=53),reply=(src=203.0.113.9,dst=192.0.2.5,sport=53,dport=5353),zone=7
+icmp,orig=(src=192.0.2.5,dst=192.0.2.1,id=9,type=8,code=0),reply=(src=192.0.2.1,dst=192.0.2.5,id=9,type=0,code=0)`
 
 	fixtureCoverage = `Event coverage, avg rate over last: 5 seconds, last minute, last hour,  hash=1a2b3c4d:
 bridge_reconfigure         0.0/sec     0.000/sec        0.0017/sec   total: 6

@@ -117,7 +117,7 @@ func TestInternalPort(t *testing.T) {
 	assert.True(t, exists, "Internal port should exist after creation")
 
 	// Assign IP address
-	ipAddr := "192.168.100.1/24"
+	ipAddr := "198.18.110.1/24"
 	err = setInterfaceIP(portName, ipAddr)
 	require.NoError(t, err, "Failed to set IP address")
 
@@ -126,7 +126,7 @@ func TestInternalPort(t *testing.T) {
 	require.NoError(t, err, "Failed to bring interface up")
 
 	// Verify IP is set
-	hasIP, err := interfaceHasIP(portName, "192.168.100.1")
+	hasIP, err := interfaceHasIP(portName, "198.18.110.1")
 	require.NoError(t, err)
 	assert.True(t, hasIP, "Interface should have assigned IP")
 }

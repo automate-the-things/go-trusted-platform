@@ -53,13 +53,24 @@ var addressPlanFiles = []string{
 
 // addressPlanFindings returns one "name:line: <addr> is outside the
 // documentation ranges" finding per IPv4 literal in data that no
-// documentation range or reserved special contains.
+// documentation range or reserved special contains. It is the IPAM rule: a
+// pool example has no netmask exception, so a gateway written as
+// 255.255.255.0 is a finding.
 func addressPlanFindings(name, data string) []string {
+	return literalFindings(name, data, func(_ string, addr netip.Addr) bool {
+		return allowedExampleAddress(addr)
+	})
+}
+
+// literalFindings returns one "name:line: <addr> is outside the
+// documentation ranges" finding per IPv4 literal in data that allowed,
+// given the literal's line, refuses.
+func literalFindings(name, data string, allowed func(line string, addr netip.Addr) bool) []string {
 	var findings []string
 	for i, line := range strings.Split(data, "\n") {
 		for _, literal := range ipv4Literal.FindAllString(line, -1) {
 			addr, err := netip.ParseAddr(literal)
-			if err != nil || !addr.Is4() || allowedExampleAddress(addr) {
+			if err != nil || !addr.Is4() || allowed(line, addr) {
 				continue
 			}
 			findings = append(findings, fmt.Sprintf("%s:%d: %s is outside the documentation ranges", name, i+1, addr))
@@ -101,4 +112,13 @@ func TestAddressPlanFindingsFlagPrivateAddresses(t *testing.T) {
 	require.Equal(t, []string{"example.md:1: " + private.String() + " is outside the documentation ranges"}, findings)
 
 	require.Empty(t, addressPlanFindings("example.md", "range 198.18.9.50 via 192.0.2.1"))
+}
+
+// TestAddressPlanFindingsRefuseNetmaskShapedHosts pins the IPAM rule: the
+// device netmask exception does not reach the IPAM pool examples, so a
+// gateway written as a mask is a finding (#3245).
+func TestAddressPlanFindingsRefuseNetmaskShapedHosts(t *testing.T) {
+	gateway := netip.AddrFrom4([4]byte{255, 255, 255, 0})
+	require.Equal(t, []string{"pool.md:1: " + gateway.String() + " is outside the documentation ranges"},
+		addressPlanFindings("pool.md", "gateway "+gateway.String()))
 }

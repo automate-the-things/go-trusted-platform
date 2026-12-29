@@ -146,6 +146,18 @@ func (e ErrInvalidManifest) Error() string {
 	return fmt.Sprintf("vtpm: invalid manifest: %s", e.Reason)
 }
 
+// ErrUnsupportedManifestVersion is returned when a stored vTPM manifest
+// carries a format version this build does not read. Found is the version in
+// the manifest, Want the one this build reads.
+type ErrUnsupportedManifestVersion struct {
+	Found string
+	Want  string
+}
+
+func (e ErrUnsupportedManifestVersion) Error() string {
+	return fmt.Sprintf("vtpm: unsupported manifest version %q (this build reads %q)", e.Found, e.Want)
+}
+
 // =============================================================================
 // TPM Key Errors
 // =============================================================================

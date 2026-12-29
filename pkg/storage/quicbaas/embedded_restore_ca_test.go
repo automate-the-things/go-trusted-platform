@@ -83,6 +83,51 @@ func TestFactory_ActiveCA_ClosedIsNilAndRestoreNoOp(t *testing.T) {
 	assert.Nil(t, factory.EmbeddedServer().ActiveCA())
 }
 
+// SetCA and RestoreActiveCA wait for each other on one mutex: while a SetCA
+// holds it (between its UpdateCA and its store), another SetCA or a
+// RestoreActiveCA cannot run, so the server and the ceremony end on the same
+// CA. Holding caMu here stands in for an in-flight SetCA.
+func TestEmbeddedServer_SetCAAndRestoreActiveCA_AreSerialised(t *testing.T) {
+	factory, err := NewFactory(TestConfig(t), logging.DefaultLogger(), nil)
+	require.NoError(t, err)
+	es := factory.EmbeddedServer()
+	require.NotNil(t, es)
+
+	es.caMu.Lock()
+	ca := &stubTrustedCA{}
+	restored := make(chan struct{})
+	go func() {
+		es.RestoreActiveCA(ca)
+		close(restored)
+	}()
+	setDone := make(chan error, 1)
+	go func() { setDone <- es.SetCA(&stubTrustedCA{}) }()
+
+	select {
+	case <-restored:
+		t.Fatal("RestoreActiveCA ran while another CA change held the CA mutex")
+	case err := <-setDone:
+		t.Fatalf("SetCA ran while another CA change held the CA mutex: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	assert.Nil(t, es.ActiveCA(), "no CA may be stored while another CA change is in flight")
+
+	es.caMu.Unlock()
+	select {
+	case <-restored:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RestoreActiveCA did not run after the CA mutex was released")
+	}
+	select {
+	case err := <-setDone:
+		var notStarted ErrServerNotStarted
+		assert.ErrorAs(t, err, &notStarted)
+	case <-time.After(5 * time.Second):
+		t.Fatal("SetCA did not run after the CA mutex was released")
+	}
+	assert.Same(t, ca, es.ActiveCA())
+}
+
 // SetCA on a started embedded server whose UpdateCA refuses the CA (TLS is
 // disabled, the case SetCA's comment names) returns the refusal and leaves
 // the ceremony on the CA it had: a refused CA never reaches a ceremony.

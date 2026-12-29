@@ -31,9 +31,9 @@ type DeviceConfigFetcher interface {
 //
 //	{"diskless_nbd": {
 //	  "overlay": {"interface": "wg-nbd", "private_key": "<base64>",
-//	    "address": "10.99.0.7/32", "peer_public_key": "<base64>",
-//	    "peer_endpoint": "192.0.2.1:51820", "routes": ["10.99.0.0/24"]},
-//	  "nbd_server": "10.99.0.1:10809", "export": "node-7-root"}}
+//	    "address": "198.51.100.7/32", "peer_public_key": "<base64>",
+//	    "peer_endpoint": "192.0.2.1:51820", "routes": ["198.51.100.0/24"]},
+//	  "nbd_server": "198.51.100.1:10809", "export": "node-7-root"}}
 type DeliveredDeviceConfig struct {
 	Fetcher  DeviceConfigFetcher
 	Identity *ACMEIdentityEnroll

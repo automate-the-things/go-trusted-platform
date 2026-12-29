@@ -16,6 +16,10 @@ package daemon
 import (
 	"context"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
@@ -25,6 +29,37 @@ import (
 // Compile-time check: the MCP service provider satisfies the optional
 // device profile provider interface that unlocks the profile_* MCP tools.
 var _ mcp.DeviceProfileProvider = (*MCPServiceProvider)(nil)
+
+// deviceToolError carries a device service error out of an MCP profile
+// tool with the class the twin gRPC method answers it with. The message
+// and the error chain are the cause's own.
+type deviceToolError struct {
+	class codes.Code
+	cause error
+}
+
+// Error implements the error interface.
+func (e deviceToolError) Error() string { return e.cause.Error() }
+
+// Unwrap exposes the service error to errors.Is and errors.As.
+func (e deviceToolError) Unwrap() error { return e.cause }
+
+// GRPCStatus reports the class the twin gRPC method answers the cause with.
+func (e deviceToolError) GRPCStatus() *status.Status { return status.New(e.class, e.Error()) }
+
+// classifyDeviceErr gives a device service error the class gRPC answers it
+// with. An error that already names its class, such as an unavailable
+// store, keeps it. A nil err stays nil.
+func classifyDeviceErr(err error) error {
+	if err == nil || errclass.Code(err) != codes.Internal {
+		return err
+	}
+	class := status.Code(deviceStatusError(err))
+	if class == codes.Internal {
+		return err
+	}
+	return deviceToolError{class: class, cause: err}
+}
 
 // DeviceProfileCreate persists a new device profile via the platform
 // device profile service, generating an ID when the caller supplied none
@@ -38,7 +73,7 @@ func (p *MCPServiceProvider) DeviceProfileCreate(ctx context.Context, profile *d
 		profile.ID = device.NewID()
 	}
 	if err := p.deviceProfileService.Save(ctx, profile); err != nil {
-		return nil, err
+		return nil, classifyDeviceErr(err)
 	}
 	return profile, nil
 }
@@ -132,7 +167,7 @@ func (p *MCPServiceProvider) DeviceProfileUpdate(ctx context.Context, profile *d
 		return nil, ErrServiceNotAvailable{Service: "device_profile"}
 	}
 	if err := p.deviceProfileService.Update(ctx, profile, opts...); err != nil {
-		return nil, err
+		return nil, classifyDeviceErr(err)
 	}
 	return profile, nil
 }
@@ -167,17 +202,21 @@ func (p *MCPServiceProvider) DeviceProfileAssign(ctx context.Context, profileID,
 		}
 		dev, err := p.deviceService.Get(ctx, deviceID)
 		if err != nil {
-			return nil, err
+			return nil, classifyDeviceErr(err)
 		}
 		binding, err = device.BindingFromDevice(dev, binding.EKSerial, binding.MAC, binding.EKCert)
 		if err != nil {
-			return nil, err
+			return nil, deviceToolError{class: codes.FailedPrecondition, cause: err}
 		}
 	}
 	if err := p.deviceProfileService.AssignToDeviceWithEK(ctx, profileID, binding.EKSerial, binding.MAC, binding.EKCert); err != nil {
-		return nil, err
+		return nil, classifyDeviceErr(err)
 	}
-	return p.deviceProfileService.Get(ctx, profileID)
+	profile, err := p.deviceProfileService.Get(ctx, profileID)
+	if err != nil {
+		return nil, classifyDeviceErr(err)
+	}
+	return profile, nil
 }
 
 // DeviceProfileUnassign clears a profile's device binding and returns the
@@ -187,9 +226,13 @@ func (p *MCPServiceProvider) DeviceProfileUnassign(ctx context.Context, profileI
 		return nil, ErrServiceNotAvailable{Service: "device_profile"}
 	}
 	if err := p.deviceProfileService.UnassignFromDevice(ctx, profileID); err != nil {
-		return nil, err
+		return nil, classifyDeviceErr(err)
 	}
-	return p.deviceProfileService.Get(ctx, profileID)
+	profile, err := p.deviceProfileService.Get(ctx, profileID)
+	if err != nil {
+		return nil, classifyDeviceErr(err)
+	}
+	return profile, nil
 }
 
 // DeviceTemplateCreate stores a device template through the template
@@ -271,13 +314,13 @@ func (p *MCPServiceProvider) DeviceProfileFromTemplate(ctx context.Context, temp
 	}
 	profile, err := p.deviceTemplateService.ToProfile(ctx, templateID, overrides)
 	if err != nil {
-		return nil, err
+		return nil, classifyDeviceErr(err)
 	}
 	if profile.ID == 0 {
 		profile.ID = device.NewID()
 	}
 	if err := p.deviceProfileService.Save(ctx, profile); err != nil {
-		return nil, err
+		return nil, classifyDeviceErr(err)
 	}
 	return profile, nil
 }

@@ -63,6 +63,9 @@ type inProcCAServer struct {
 	bundle    *platformv1.CABundle
 	install   *platformv1.InstallCACertificatesResponse
 	uninstall *platformv1.UninstallCACertificatesResponse
+
+	// renewStatus is the status of the RenewCertificate reply.
+	renewStatus *platformv1.Status
 }
 
 // record stores req as the last request and returns the configured failure.
@@ -132,7 +135,7 @@ func (s *inProcCAServer) RenewCertificate(_ context.Context, r *platformv1.Renew
 	if err := s.record(r); err != nil {
 		return nil, err
 	}
-	return &platformv1.RenewCertificateResponse{NewCertificate: s.cert}, nil
+	return &platformv1.RenewCertificateResponse{NewCertificate: s.cert, Status: s.renewStatus}, nil
 }
 
 func (s *inProcCAServer) VerifyCertificate(_ context.Context, r *platformv1.VerifyCertificateRequest) (*platformv1.VerifyCertificateResponse, error) {
@@ -505,16 +508,21 @@ func TestRunRevoke_NotRevoked(t *testing.T) {
 		name    string
 		message string
 		want    string
+		reason  string
 	}{
-		{"server message", "certificate is a CA", "[ERROR] Failed to revoke certificate: certificate is a CA\n"},
-		{"no message", "", "[ERROR] Failed to revoke certificate: unknown error\n"},
+		{"server message", "certificate is a CA", "[ERROR] Failed to revoke certificate: certificate is a CA\n", "certificate is a CA"},
+		{"no message", "", "[ERROR] Failed to revoke certificate: unknown error\n", "unknown error"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv.revoke = &platformv1.RevokeCertificateResponse{Status: &platformv1.Status{Message: tt.message}}
 			out, err := captureStdout(t, func() error { return runRevoke(flags(cli.OutputFormatTable), "01", "", false) })
-			require.NoError(t, err)
+			assert.Equal(t, &cli.RenderedError{Err: ErrRevokeCertificateFailed{Reason: tt.reason}}, err)
 			assert.Equal(t, tt.want, out)
+
+			out, err = captureStdout(t, func() error { return runRevoke(flags(cli.OutputFormatJSON), "01", "", false) })
+			assert.Equal(t, &cli.RenderedError{Err: ErrRevokeCertificateFailed{Reason: tt.reason}}, err)
+			assert.False(t, decodeJSON[casvc.RevokeCertificateResult](t, out).Success)
 		})
 	}
 }
@@ -551,8 +559,52 @@ func TestRunRenew_InProcess(t *testing.T) {
 
 	srv.cert = nil
 	out, err = captureStdout(t, func() error { return runRenew(flags(cli.OutputFormatTable), "OLD01", 45, false) })
+	refused := ErrRenewCertificateFailed{Reason: "the server returned no certificate"}
+	assert.Equal(t, &cli.RenderedError{Err: refused}, err)
+	assert.Equal(t, "[ERROR] Failed to renew certificate: the server returned no certificate\n", out)
+
+	// The printed reply does not say that the renewal failed, so the error is
+	// not marked as rendered.
+	for _, format := range []cli.OutputFormat{cli.OutputFormatJSON, cli.OutputFormatYAML} {
+		out, err = captureStdout(t, func() error { return runRenew(flags(format), "OLD01", 45, false) })
+		assert.Equal(t, refused, err)
+		assert.Equal(t, "{}\n", out)
+	}
+}
+
+// A refused renewal fails in every format even when the reply carries a
+// certificate, and the printed reply carries the refusal.
+func TestRunRenew_RefusedWithCertificate(t *testing.T) {
+	tests := []struct {
+		format  cli.OutputFormat
+		message string
+		want    string
+		reason  string
+	}{
+		{cli.OutputFormatTable, "issuer is locked", "[ERROR] Failed to renew certificate: issuer is locked\n", "issuer is locked"},
+		{cli.OutputFormatTable, "", "[ERROR] Failed to renew certificate: the server refused the renewal\n", "the server refused the renewal"},
+		{cli.OutputFormatJSON, "issuer is locked", "\"message\": \"issuer is locked\"", "issuer is locked"},
+		{cli.OutputFormatYAML, "issuer is locked", "message: issuer is locked", "issuer is locked"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.format)+" "+tt.message, func(t *testing.T) {
+			srv, flags := startCAServer(t)
+			srv.renewStatus = &platformv1.Status{Message: tt.message}
+			out, err := captureStdout(t, func() error { return runRenew(flags(tt.format), "OLD01", 45, false) })
+			assert.Equal(t, &cli.RenderedError{Err: ErrRenewCertificateFailed{Reason: tt.reason}}, err)
+			assert.Contains(t, out, tt.want)
+			assert.NotContains(t, out, "SUCCESS")
+		})
+	}
+}
+
+// A successful status leaves the printed reply as it is without one.
+func TestRunRenew_SuccessStatusIsNotPrinted(t *testing.T) {
+	srv, flags := startCAServer(t)
+	srv.renewStatus = &platformv1.Status{Success: true, Message: "renewed"}
+	out, err := captureStdout(t, func() error { return runRenew(flags(cli.OutputFormatJSON), "OLD01", 45, false) })
 	require.NoError(t, err)
-	assert.Equal(t, "[ERROR] Failed to renew certificate\n", out)
+	assert.Nil(t, decodeJSON[casvc.RenewCertificateResult](t, out).Status)
 }
 
 func TestRunVerify_InProcess(t *testing.T) {

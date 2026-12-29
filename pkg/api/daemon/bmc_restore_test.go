@@ -69,7 +69,7 @@ func (f *fakeBMCRestorer) BMCTLSProvider() bmc.TLSProvider {
 func goodRestoreResult() *app.BMCRestoreResult {
 	return &app.BMCRestoreResult{
 		DeviceID: 42,
-		Endpoint: "192.168.1.100:443",
+		Endpoint: "192.0.2.100:443",
 		Hostname: "bmc-01.example.com",
 		NewCertMeta: app.BMCFactoryCertMeta{
 			Subject:      "CN=bmc-01",
@@ -101,7 +101,7 @@ func TestRestBMCRestorerAdapter_HappyPath(t *testing.T) {
 	restorer := &fakeBMCRestorer{restoreResult: want}
 	adapter := newRESTBMCRestorerAdapter(restorer)
 
-	cfg := &bmc.Config{Address: "192.168.1.100", Port: 443}
+	cfg := &bmc.Config{Address: "192.0.2.100", Port: 443}
 	result, err := adapter.RestoreBMC(context.Background(), 42, cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

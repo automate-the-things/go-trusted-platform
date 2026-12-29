@@ -32,7 +32,7 @@ func NewGatewayCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 Gateway modes:
   - Overlay: VXLAN tunneling for east-west VM/container traffic
-  - Edge: IoT device onboarding, DHT bootstrap, NAT traversal
+  - Edge: IoT device onboarding, NAT traversal
   - Transit: Announce platform IPv4/IPv6 blocks to ISPs/fabric
 
 Examples:
@@ -71,7 +71,7 @@ Shows:
   - Gateway ID and node ID
   - Active modes (overlay, edge, transit)
   - Speaker tier (backbone, datacenter, coordinator)
-  - Reputation, uptime, and health status
+  - Uptime and health status
 
 Examples:
   platformctl sdn gateway status

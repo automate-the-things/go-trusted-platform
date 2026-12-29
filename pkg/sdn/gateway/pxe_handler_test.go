@@ -87,7 +87,7 @@ func pxeBootFiles(t *testing.T) (kernel, initrd string) {
 	return kernel, initrd
 }
 
-// pxeTestConfig enables pxe on zone405 (10.40.5.1/24) with an injected
+// pxeTestConfig enables pxe on zone405 (192.0.2.1/24) with an injected
 // server. Its Host is the dhcp test runtime, so dhcp can be enabled on it too.
 func pxeTestConfig(t *testing.T, id string, server *fakePXEServer) *GatewayConfig {
 	t.Helper()
@@ -118,7 +118,6 @@ func startPXEGateway(t *testing.T, cfg *GatewayConfig) (*Gateway, error) {
 	t.Helper()
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	startErr := gw.Start(context.Background())
 	return gw, startErr
 }
@@ -134,20 +133,20 @@ func TestBuildPXE_ServesHTTPAndTFTPOnConfiguredPorts(t *testing.T) {
 	c := server.config
 	require.NotNil(t, c)
 	assert.Equal(t, "zone405", c.Interface)
-	assert.Equal(t, "10.40.5.1", c.BindHost, "the boot server listens on the interface address only")
+	assert.Equal(t, "192.0.2.1", c.BindHost, "the boot server listens on the interface address only")
 	assert.Equal(t, 8069, c.HTTPPort)
 	assert.Equal(t, 6969, c.TFTPPort)
 	assert.False(t, c.EnableDHCP, "the dhcp section answers DHCP, not the boot server")
 	assert.Equal(t, "/usr/share/ipxe", c.FirmwareDir)
 	assert.True(t, c.FirmwareOffline, "gatewayd never downloads firmware")
-	assert.Equal(t, "http://10.40.5.1:8069", c.ExternalURL)
+	assert.Equal(t, "http://192.0.2.1:8069", c.ExternalURL)
 	assert.Equal(t, filepath.Dir(cfg.PXE.KernelPath), c.LocalFilesDir)
 	assert.Empty(t, c.DataDir)
 	assert.Empty(t, c.InstallsDir)
 	require.Len(t, c.BootEntries, 1)
 	entry := c.BootEntries[0]
-	assert.Equal(t, "http://10.40.5.1:8069/files/vmlinuz", entry.Kernel)
-	assert.Equal(t, "http://10.40.5.1:8069/files/initrd.img", entry.Initrd)
+	assert.Equal(t, "http://192.0.2.1:8069/files/vmlinuz", entry.Kernel)
+	assert.Equal(t, "http://192.0.2.1:8069/files/initrd.img", entry.Initrd)
 	assert.Equal(t, "platform_config=https://platform.example:8443 bootstrap_strategy=tpm", entry.Args)
 	assert.Equal(t, serviceStatus(true), gw.Snapshot().PXE.Status)
 
@@ -258,8 +257,8 @@ func TestGateway_DHCPAndPXETogether(t *testing.T) {
 	require.Len(t, dhcpServer.config.Interfaces, 1)
 	pxe := dhcpServer.config.Interfaces[0].PXE
 	require.NotNil(t, pxe, "dhcp on the pxe interface offers the boot server")
-	assert.True(t, pxe.NextServer.Equal(net.ParseIP("10.40.5.1")))
-	assert.Equal(t, "http://10.40.5.1:8069/boot.ipxe", pxe.IPXEScript)
+	assert.True(t, pxe.NextServer.Equal(net.ParseIP("192.0.2.1")))
+	assert.Equal(t, "http://192.0.2.1:8069/boot.ipxe", pxe.IPXEScript)
 	assert.Equal(t, ipxe.DefaultBootFilenameByArch(), pxe.ArchitectureFilters)
 	assert.NotEmpty(t, pxe.BootFileName)
 
@@ -302,9 +301,9 @@ func TestGateway_DHCPOnAnotherInterfaceOffersNoPXE(t *testing.T) {
 	cfg.Host.InterfaceAddress = func(name string) (netip.Prefix, error) {
 		switch name {
 		case "zone405":
-			return netip.MustParsePrefix("10.40.5.1/24"), nil
+			return netip.MustParsePrefix("192.0.2.1/24"), nil
 		case "zone406":
-			return netip.MustParsePrefix("10.40.6.1/24"), nil
+			return netip.MustParsePrefix("198.51.100.1/24"), nil
 		}
 		return netip.Prefix{}, errors.New("no such interface")
 	}

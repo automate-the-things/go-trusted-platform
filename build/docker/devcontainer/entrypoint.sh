@@ -14,6 +14,8 @@ set -e
 source /usr/local/lib/devcontainer/swtpm-provision.sh
 # shellcheck source=build/docker/devcontainer/wait-for.sh
 source /usr/local/lib/devcontainer/wait-for.sh
+# shellcheck source=build/docker/devcontainer/swtpm-instance.sh
+source /usr/local/lib/devcontainer/swtpm-instance.sh
 
 # =============================================================================
 # Environment Setup
@@ -127,54 +129,7 @@ setup_devices() {
 # swtpm (Software TPM) Management
 # =============================================================================
 
-start_swtpm() {
-    echo "=== Starting Software TPM (swtpm) ==="
-
-    # Kill any existing swtpm
-    pkill -9 -f 'swtpm socket' 2>/dev/null || true
-    wait_for 5 "the old swtpm to exit" no_process_matching 'swtpm socket' || return 1
-
-    # Setup swtpm directories
-    rm -rf /tmp/swtpm
-    mkdir -p /tmp/swtpm
-
-    # Provision it like shipped hardware, with an EK and an EK certificate
-    echo "Initializing swtpm state..."
-    if ! provision_swtpm_state /tmp/swtpm; then
-        echo "ERROR: the swtpm has no EK and EK certificate"
-        return 1
-    fi
-
-    # Start swtpm daemon
-    echo "Starting swtpm daemon..."
-    swtpm socket --tpm2 \
-        --tpmstate dir=/tmp/swtpm \
-        --server type=unixio,path=/tmp/swtpm/swtpm.sock \
-        --ctrl type=unixio,path=/tmp/swtpm/swtpm.sock.ctrl \
-        --flags startup-clear,not-need-init \
-        --log level=1,file=/tmp/swtpm/swtpm.log \
-        </dev/null >>/tmp/swtpm/swtpm.log 2>&1 &
-
-    SWTPM_PID=$!
-    echo $SWTPM_PID > /run/swtpm.pid
-
-    # Verify swtpm is running
-    if wait_for 10 "swtpm socket /tmp/swtpm/swtpm.sock" test -S /tmp/swtpm/swtpm.sock; then
-        echo "swtpm started successfully (PID: $SWTPM_PID)"
-        echo "=== Software TPM Started ==="
-        return 0
-    else
-        echo "ERROR: swtpm socket not found"
-        return 1
-    fi
-}
-
-stop_swtpm() {
-    echo "=== Stopping Software TPM ==="
-    pkill -9 -f 'swtpm socket' 2>/dev/null || true
-    rm -f /run/swtpm.pid
-    echo "=== Software TPM Stopped ==="
-}
+# start_swtpm and stop_swtpm are in swtpm-instance.sh, sourced above.
 
 # =============================================================================
 # Platform Daemon Management
@@ -183,11 +138,14 @@ stop_swtpm() {
 start_platformd() {
     echo "=== Starting Platform Daemon ==="
 
-    # Build platformd if not already built
-    if [ ! -f /workspace/bin/platformd ]; then
-        echo "Building platformd..."
-        cd /workspace && go build -o bin/platformd ./cmd/platformd/
-    fi
+    # Built on every start, with the tags `make build` uses: a binary left in
+    # the workspace may be older than the source mounted over it. The output
+    # stays out of the workspace, where it would be a file of root's. With an
+    # unchanged source the build cache makes this a link at most.
+    echo "Building platformd..."
+    local tags
+    tags=$(make -s -C /workspace print-build-tags) || return 1
+    (cd /workspace && go build -buildvcs=false -tags "$tags" -o /tmp/platformd ./cmd/platformd/) || return 1
 
     # Create socket directory
     mkdir -p /run
@@ -198,7 +156,7 @@ start_platformd() {
     # interfaces, so the sandbox names them explicitly (PLATFORM_BIND_HOST
     # narrows it back).
     echo "Starting platformd with multi-protocol API..."
-    /workspace/bin/platformd serve \
+    /tmp/platformd serve \
         --socket-path="${PLATFORM_SOCKET_PATH:-/run/platformd.sock}" \
         --rest-bind-host="${PLATFORM_BIND_HOST:-0.0.0.0}" \
         --rest-port="${PLATFORM_REST_PORT:-8443}" \
@@ -249,13 +207,35 @@ stop_platformd() {
 # Helper Functions
 # =============================================================================
 
+# verify_tool <label> <cmd...> prints the first line cmd writes. It returns 1
+# when the tool is not installed, or cannot run: a missing shared library ends
+# with 127, a signal with 128 and more.
+verify_tool() {
+    local label="$1" out rc=0
+    shift
+    if ! command -v "$1" > /dev/null; then
+        printf '%-13s NOT FOUND\n' "$label"
+        return 1
+    fi
+    out=$("$@" 2>&1) || rc=$?
+    if [ "$rc" -ge 126 ]; then
+        printf '%-13s CANNOT RUN (exit %s): %s\n' "$label" "$rc" "${out%%$'\n'*}"
+        return 1
+    fi
+    printf '%-13s %s\n' "$label" "${out%%$'\n'*}"
+}
+
+# verify_tools reports the environment and returns 1 when a tool is missing.
+# Devices and services depend on how the container was started, so they are
+# reported only.
 verify_tools() {
+    local missing=0
     echo "=== Development Environment Verification ==="
-    echo "Go:           $(go version 2>/dev/null || echo 'NOT FOUND')"
-    echo "swtpm:        $(swtpm --version 2>&1 | head -1 || echo 'NOT FOUND')"
-    echo "QEMU:         $(qemu-system-x86_64 --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
-    echo "OVS:          $(ovs-vsctl --version 2>/dev/null | head -1 || echo 'NOT FOUND')"
-    echo "xorriso:      $(xorriso --version 2>&1 | head -1 || echo 'NOT FOUND')"
+    verify_tool "Go:" go version || missing=$((missing + 1))
+    verify_tool "swtpm:" swtpm --version || missing=$((missing + 1))
+    verify_tool "QEMU:" qemu-system-x86_64 --version || missing=$((missing + 1))
+    verify_tool "OVS:" ovs-vsctl --version || missing=$((missing + 1))
+    verify_tool "xorriso:" xorriso --version || missing=$((missing + 1))
     echo "Device Status:"
     echo "/dev/net/tun: $([ -e /dev/net/tun ] && echo 'available' || echo 'NOT AVAILABLE')"
     echo "/dev/kvm:     $([ -e /dev/kvm ] && echo 'available' || echo 'NOT AVAILABLE')"
@@ -284,6 +264,10 @@ verify_tools() {
         echo "platformd: not running"
     fi
     echo "============================================="
+    if [ "$missing" -gt 0 ]; then
+        echo "verify: ${missing} tool(s) missing or not able to run" >&2
+        return 1
+    fi
 }
 
 show_help() {

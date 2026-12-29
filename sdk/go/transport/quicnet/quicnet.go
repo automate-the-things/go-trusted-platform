@@ -33,6 +33,11 @@ var hybridCurves = []tls.CurveID{tls.X25519MLKEM768}
 // Config carries the deployment's certificates and the listener's
 // pre-authentication protections. The same type configures Listen and Dial;
 // fields that apply to one side only say so.
+//
+// There is no setting for early data or session resumption: the listener
+// never accepts 0-RTT data and issues no session ticket, because it checks
+// a client certificate, and Dial keeps no session cache, so every
+// connection makes a full TLS 1.3 handshake.
 type Config struct {
 	// Certificates is this unit's certificate chain and key. Required for
 	// Listen; Dial presents it as the client certificate.
@@ -50,23 +55,10 @@ type Config struct {
 	// Dial only; defaults to the host part of the dialed address.
 	ServerName string
 
-	// SessionCache stores TLS session tickets for resumption (and 0-RTT
-	// unless Disable0RTT is set). Dial only; nil disables resumption.
-	SessionCache tls.ClientSessionCache
-
 	// RetryAboveRate is the listener-wide rate of new connection attempts
 	// per second above which every further attempt must first complete a
 	// QUIC Retry. 0 never sends a Retry. Listen only.
 	RetryAboveRate float64
-
-	// Disable0RTT refuses 0-RTT: the listener does not accept early data
-	// and Dial never sends it.
-	//
-	// 0-RTT is on in the zero value. Early data can be replayed by an
-	// attacker, and Accept returns a connection before its handshake
-	// completes. A caller whose first request is not idempotent should set
-	// Disable0RTT or wait on the connection's HandshakeComplete().
-	Disable0RTT bool
 
 	// PerSourceRate and PerSourceBurst bound new connection attempts per
 	// source IP (an IPv6 source is its /64): a token bucket, tokens per
@@ -101,6 +93,9 @@ func serverTLSConfig(cfg Config) (*tls.Config, error) {
 		RootCAs:          cfg.RootCAs,
 		ClientAuth:       tls.RequireAndVerifyClientCert,
 		NextProtos:       cfg.nextProtos(),
+		// A listener that checks a client certificate resumes no session:
+		// every connection proves its certificate in a full handshake.
+		SessionTicketsDisabled: true,
 	}, nil
 }
 
@@ -109,22 +104,26 @@ func clientTLSConfig(cfg Config) (*tls.Config, error) {
 		return nil, &ConfigError{Field: "RootCAs", Reason: "dialer needs the CA pool to verify the server"}
 	}
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		CurvePreferences:   hybridCurves,
-		Certificates:       cfg.Certificates,
-		RootCAs:            cfg.RootCAs,
-		ServerName:         cfg.ServerName,
-		NextProtos:         cfg.nextProtos(),
-		ClientSessionCache: cfg.SessionCache,
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: hybridCurves,
+		Certificates:     cfg.Certificates,
+		RootCAs:          cfg.RootCAs,
+		ServerName:       cfg.ServerName,
+		NextProtos:       cfg.nextProtos(),
 	}, nil
 }
 
 // Listener accepts QUIC connections on a UDP socket it owns.
 type Listener struct {
-	udp     *net.UDPConn
-	tr      *quic.Transport
-	accept  func(context.Context) (*quic.Conn, error)
-	closeLn func() error
+	udp *net.UDPConn
+	tr  *quic.Transport
+	ln  *quic.Listener
+}
+
+// serverQUICConfig is the listener's QUIC configuration: early data is
+// never accepted, since it can be replayed by an attacker.
+func serverQUICConfig() *quic.Config {
+	return &quic.Config{Allow0RTT: false}
 }
 
 // Listen opens a UDP socket on addr and listens for QUIC connections on it
@@ -148,6 +147,12 @@ func listen(addr string, cfg Config, hook func(*quic.ClientInfo)) (*Listener, er
 	if err != nil {
 		return nil, err
 	}
+	return listenTLS(addr, cfg, tlsConf, hook)
+}
+
+// listenTLS is listen after cfg is checked, serving tlsConf, which
+// serverTLSConfig built from cfg. Tests give tlsConf a known ticket key.
+func listenTLS(addr string, cfg Config, tlsConf *tls.Config, hook func(*quic.ClientInfo)) (*Listener, error) {
 	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
@@ -180,31 +185,18 @@ func listen(addr string, cfg Config, hook func(*quic.ClientInfo)) (*Listener, er
 		}
 	}
 
-	qconf := &quic.Config{Allow0RTT: !cfg.Disable0RTT}
-	l := &Listener{udp: udp, tr: tr}
-	if cfg.Disable0RTT {
-		ln, err := tr.Listen(tlsConf, qconf)
-		if err != nil {
-			_ = tr.Close()
-			_ = udp.Close()
-			return nil, err
-		}
-		l.accept, l.closeLn = ln.Accept, ln.Close
-	} else {
-		ln, err := tr.ListenEarly(tlsConf, qconf)
-		if err != nil {
-			_ = tr.Close()
-			_ = udp.Close()
-			return nil, err
-		}
-		l.accept, l.closeLn = ln.Accept, ln.Close
+	ln, err := tr.Listen(tlsConf, serverQUICConfig())
+	if err != nil {
+		_ = tr.Close()
+		_ = udp.Close()
+		return nil, err
 	}
-	return l, nil
+	return &Listener{udp: udp, tr: tr, ln: ln}, nil
 }
 
 // Accept waits for the next connection.
 func (l *Listener) Accept(ctx context.Context) (*quic.Conn, error) {
-	return l.accept(ctx)
+	return l.ln.Accept(ctx)
 }
 
 // Addr is the local address of the listener's UDP socket.
@@ -214,24 +206,19 @@ func (l *Listener) Addr() net.Addr {
 
 // Close stops the listener and closes the transport and UDP socket it owns.
 func (l *Listener) Close() error {
-	err := errors.Join(l.closeLn(), l.tr.Close())
+	err := errors.Join(l.ln.Close(), l.tr.Close())
 	if uerr := l.udp.Close(); uerr != nil && !errors.Is(uerr, net.ErrClosed) {
 		err = errors.Join(err, uerr)
 	}
 	return err
 }
 
-// Dial opens a QUIC connection to addr with cfg's certificates. Unless
-// Disable0RTT is set it dials early, sending 0-RTT data when cfg's
-// SessionCache holds a ticket that allows it.
+// Dial opens a QUIC connection to addr with cfg's certificates. It makes a
+// full handshake and sends no early data.
 func Dial(ctx context.Context, addr string, cfg Config) (*quic.Conn, error) {
 	tlsConf, err := clientTLSConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	qconf := &quic.Config{}
-	if cfg.Disable0RTT {
-		return quic.DialAddr(ctx, addr, tlsConf, qconf)
-	}
-	return quic.DialAddrEarly(ctx, addr, tlsConf, qconf)
+	return quic.DialAddr(ctx, addr, tlsConf, &quic.Config{})
 }

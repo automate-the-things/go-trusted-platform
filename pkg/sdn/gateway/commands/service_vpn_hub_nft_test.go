@@ -194,7 +194,7 @@ func hubLease(id, addr string) *vpn.Lease {
 
 func TestVPNHubNFT_ProgramIsOneBatchInItsOwnForwardChain(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
-	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{hubLease("a", "10.99.0.7/32")})
+	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{hubLease("a", "192.0.2.7/32")})
 	require.NoError(t, err)
 
 	conn := &recordingHubConn{}
@@ -220,7 +220,7 @@ func TestVPNHubNFT_ProgramIsOneBatchInItsOwnForwardChain(t *testing.T) {
 	ingress := hubChainRules(conn.rules, "ingress")
 	assert.Len(t, ingress, len(rules), "the compiled rules are in the ingress chain")
 	assert.Equal(t, 1, conn.flushes, "the whole program is one batch")
-	assert.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(ingress))
+	assert.Equal(t, []string{"192.0.2.7->198.18.10.0"}, hubAccepts(ingress))
 
 	failing := &recordingHubConn{flushErr: errors.New("netlink refused")}
 	require.Error(t, (&vpnHubForwardProgrammer{conn: failing}).program(context.Background(), rules))
@@ -268,7 +268,7 @@ func assertHubJumpToIngress(t *testing.T, rules []*nftables.Rule) {
 
 func TestVPNHubNFT_HostLocalHubTrafficPassesTheSameRules(t *testing.T) {
 	e := newVPNHubZoneEnforcement(hubZoneMatrix())
-	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{hubLease("a", "10.99.0.7/32")})
+	rules, err := compileVPNHubForwardRules(e, hubForwardNetworks(), []*vpn.Lease{hubLease("a", "192.0.2.7/32")})
 	require.NoError(t, err)
 
 	conn := &recordingHubConn{}
@@ -279,7 +279,7 @@ func TestVPNHubNFT_HostLocalHubTrafficPassesTheSameRules(t *testing.T) {
 	assert.Nil(t, ingress.Hooknum, "ingress is a regular chain")
 	in := hubChainRules(conn.rules, "ingress")
 	require.Len(t, in, len(rules), "every compiled rule is in ingress")
-	assert.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(in))
+	assert.Equal(t, []string{"192.0.2.7->198.18.10.0"}, hubAccepts(in))
 	lastExprs := in[len(in)-1].Exprs
 	assertVerdict(t, lastExprs[len(lastExprs)-1], expr.VerdictDrop)
 
@@ -299,7 +299,7 @@ func TestVPNHubNFT_HostLocalHubTrafficPassesTheSameRules(t *testing.T) {
 
 	planeConn := &recordingHubConn{}
 	plane, _ := hubPlaneWithFilter(planeConn)
-	require.NoError(t, plane.InstallPeer(context.Background(), hubLease("a", "10.99.0.7/32")))
+	require.NoError(t, plane.InstallPeer(context.Background(), hubLease("a", "192.0.2.7/32")))
 	var names []string
 	for _, r := range planeConn.lastBatch() {
 		names = append(names, r.Chain.Name)
@@ -313,13 +313,13 @@ func TestVPNHubNFT_HostLocalHubTrafficPassesTheSameRules(t *testing.T) {
 func TestVPNHubNFT_LeaseRuleMatchesIngressFamilySourceAndDestination(t *testing.T) {
 	e := vpnHubForwardExprs(vpnHubForwardRule{
 		Family:      4,
-		Source:      netip.MustParsePrefix("10.99.0.7/32"),
+		Source:      netip.MustParsePrefix("192.0.2.7/32"),
 		Destination: netip.MustParsePrefix("198.18.10.0/24"),
 	})
 	require.Len(t, e, 11)
 	assertHubIfname(t, e)
 	assertMetaCmp(t, e[2:], expr.MetaKeyNFPROTO, []byte{unix.NFPROTO_IPV4})
-	assertAddrMatch(t, e[4:], 12, 4, ones(4), "10.99.0.7")
+	assertAddrMatch(t, e[4:], 12, 4, ones(4), "192.0.2.7")
 	assertAddrMatch(t, e[7:], 16, 4, []byte{0xff, 0xff, 0xff, 0}, "198.18.10.0")
 	assertVerdict(t, e[10], expr.VerdictAccept)
 
@@ -339,7 +339,7 @@ func TestVPNHubNFT_LeaseRuleMatchesIngressFamilySourceAndDestination(t *testing.
 func TestVPNHubNFT_PortRuleMatchesProtocolAndPort(t *testing.T) {
 	base := vpnHubForwardRule{
 		Family:      4,
-		Source:      netip.MustParsePrefix("10.99.0.7/32"),
+		Source:      netip.MustParsePrefix("192.0.2.7/32"),
 		Destination: netip.MustParsePrefix("198.18.10.0/24"),
 	}
 	for _, tc := range []struct {
@@ -381,8 +381,8 @@ func hubPlaneWithFilter(conn *recordingHubConn) (hubNetworkPlane, *fakeVPNPlane)
 	zones.forward = newVPNHubForwardFilter(zones, conn)
 	return hubNetworkPlane{
 		ManagedDataPlane: inner,
-		network:          netip.MustParsePrefix("10.99.0.0/24"),
-		hub:              netip.MustParseAddr("10.99.0.1"),
+		network:          netip.MustParsePrefix("192.0.2.0/24"),
+		hub:              netip.MustParseAddr("192.0.2.1"),
 		zones:            zones,
 	}, inner
 }
@@ -391,8 +391,8 @@ func TestHubNetworkPlane_InstallPeerProgramsTheLeasesRules(t *testing.T) {
 	conn := &recordingHubConn{}
 	plane, inner := hubPlaneWithFilter(conn)
 
-	require.NoError(t, plane.InstallPeer(context.Background(), hubLease("a", "10.99.0.7/32")))
-	assert.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
+	require.NoError(t, plane.InstallPeer(context.Background(), hubLease("a", "192.0.2.7/32")))
+	assert.Equal(t, []string{"192.0.2.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 	_, _, installed := inner.state()
 	assert.Equal(t, []vpn.LeaseID{"a"}, installed)
 }
@@ -456,8 +456,8 @@ func TestHubNetworkPlane_AnIPCInstallProgramsTheLeasesRules(t *testing.T) {
 	dp, err := vpn.NewDatapathPlane(vpn.DataPlaneMASQUE, wirePeers{host: host})
 	require.NoError(t, err)
 
-	require.NoError(t, dp.InstallPeer(ctx, hubLease("a", "10.99.0.7/32")))
-	assert.Equal(t, []string{"10.99.0.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
+	require.NoError(t, dp.InstallPeer(ctx, hubLease("a", "192.0.2.7/32")))
+	assert.Equal(t, []string{"192.0.2.7->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 }
 
 func TestHubNetworkPlane_RemovePeerAndReconcileWithdrawTheRules(t *testing.T) {
@@ -465,12 +465,12 @@ func TestHubNetworkPlane_RemovePeerAndReconcileWithdrawTheRules(t *testing.T) {
 	plane, _ := hubPlaneWithFilter(conn)
 	ctx := context.Background()
 
-	require.NoError(t, plane.InstallPeer(ctx, hubLease("a", "10.99.0.7/32")))
-	require.NoError(t, plane.InstallPeer(ctx, hubLease("b", "10.99.0.8/32")))
-	assert.Equal(t, []string{"10.99.0.7->198.18.10.0", "10.99.0.8->198.18.10.0"}, hubAccepts(conn.lastBatch()))
+	require.NoError(t, plane.InstallPeer(ctx, hubLease("a", "192.0.2.7/32")))
+	require.NoError(t, plane.InstallPeer(ctx, hubLease("b", "192.0.2.8/32")))
+	assert.Equal(t, []string{"192.0.2.7->198.18.10.0", "192.0.2.8->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 
 	require.NoError(t, plane.RemovePeer(ctx, "a"))
-	assert.Equal(t, []string{"10.99.0.8->198.18.10.0"}, hubAccepts(conn.lastBatch()))
+	assert.Equal(t, []string{"192.0.2.8->198.18.10.0"}, hubAccepts(conn.lastBatch()))
 
 	require.NoError(t, plane.ReconcilePeers(ctx, []vpn.LeaseID{}))
 	last := conn.lastBatch()
@@ -486,7 +486,7 @@ func TestHubNetworkPlane_AFailedProgramRefusesThePeer(t *testing.T) {
 	conn := &recordingHubConn{flushErr: errors.New("netlink refused")}
 	plane, inner := hubPlaneWithFilter(conn)
 
-	require.Error(t, plane.InstallPeer(context.Background(), hubLease("a", "10.99.0.7/32")))
+	require.Error(t, plane.InstallPeer(context.Background(), hubLease("a", "192.0.2.7/32")))
 	_, _, installed := inner.state()
 	assert.Empty(t, installed, "no peer is installed without its forwarding rules")
 }

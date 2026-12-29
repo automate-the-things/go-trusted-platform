@@ -66,11 +66,8 @@ func lbGatewayConfig() *GatewayConfig {
 	runtime := newTestRuntime()
 	runtime.Groups = newFakeGroupClient()
 	return &GatewayConfig{
-		Enabled:       true,
-		ID:            "lb-handler-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "lb-handler-gw",
 		LoadBalancer: &LoadBalancerConfig{
 			Enabled:             true,
 			Algorithm:           "hash",
@@ -133,8 +130,6 @@ func TestLoadBalancerServiceHandler_MissingRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -154,8 +149,6 @@ func TestLoadBalancerServiceHandler_MissingGroups(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
 	}
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	var missing *ErrRuntimeMissing
@@ -173,8 +166,6 @@ func TestLoadBalancerServiceHandler_InvalidVIPConfig(t *testing.T) {
 		t.Fatalf("NewGateway: %v", err)
 	}
 	cfg.LoadBalancer.VIPs[0].Address = "not-an-ip"
-	rep, age, uptime := validNodeMetrics()
-	gw.SetNodeMetrics(rep, age, uptime)
 
 	err = gw.Start(context.Background())
 	if err == nil {
@@ -240,11 +231,8 @@ func TestGatewayVIPOperations_ServiceNotActive(t *testing.T) {
 	// A gateway without the load balancer section registers no LB handler:
 	// every VIP operation returns the typed not-active error.
 	gw, err := NewGateway(&GatewayConfig{
-		Enabled:       true,
-		ID:            "no-lb-gw",
-		MinReputation: MinReputation,
-		MinAgeDays:    MinAgeDays,
-		MinUptimePct:  MinUptimePct,
+		Enabled: true,
+		ID:      "no-lb-gw",
 	})
 	if err != nil {
 		t.Fatalf("NewGateway: %v", err)
@@ -269,11 +257,36 @@ func TestGatewayVIPOperations_ServiceNotActive(t *testing.T) {
 	if err := gw.SetVIPBackends(ctx, "tcp", addr, nil); !errors.As(err, &notActive) {
 		t.Errorf("SetVIPBackends = %v", err)
 	}
-	if _, err := gw.LBStatus(ctx); !errors.As(err, &notActive) {
-		t.Errorf("LBStatus = %v", err)
+	if _, err := gw.LBStatus(ctx); !errors.As(err, &notActive) || !notActive.NotConfigured {
+		t.Errorf("LBStatus = %#v, want not configured", err)
+	}
+	if _, err := gw.NAT64Status(ctx); !errors.As(err, &notActive) || !notActive.NotConfigured {
+		t.Errorf("NAT64Status = %#v, want not configured", err)
 	}
 	if _, ok := gw.LBHealth(); ok {
 		t.Error("LBHealth = true without LB service")
+	}
+}
+
+// TestGatewayServiceNotActive_ConfiguredButStopped: a section the
+// configuration enables but that is not running is not active, and is not
+// reported as not configured.
+func TestGatewayServiceNotActive_ConfiguredButStopped(t *testing.T) {
+	gw, err := NewGateway(&GatewayConfig{Enabled: true, ID: "stopped-gw"})
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	for _, name := range []string{ServiceLoadBalancer, ServiceNAT64} {
+		gw.serviceHandlers[name] = &refusedServiceHandler{name: name, reason: "test"}
+	}
+
+	_, lbErr := gw.LBStatus(context.Background())
+	_, natErr := gw.NAT64Status(context.Background())
+	for name, err := range map[string]error{ServiceLoadBalancer: lbErr, ServiceNAT64: natErr} {
+		var notActive *ErrServiceNotActive
+		if !errors.As(err, &notActive) || notActive.Service != name || notActive.NotConfigured {
+			t.Errorf("%s = %#v, want not active and configured", name, err)
+		}
 	}
 }
 

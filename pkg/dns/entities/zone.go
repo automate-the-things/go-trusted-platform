@@ -14,6 +14,7 @@
 package entities
 
 import (
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -24,8 +25,8 @@ import (
 // When nil, the global DNSSECConfig defaults are used for zone signing.
 type Zone struct {
 	ID          uint64            `json:"id" yaml:"id" mapstructure:"id"`
-	Name        string            `json:"name" yaml:"name" mapstructure:"name"`
-	TenantID    string            `json:"tenant_id" yaml:"tenant_id" mapstructure:"tenant_id"`
+	Name        string            `json:"name" yaml:"name" mapstructure:"name" index:"unique,ci"`
+	TenantID    string            `json:"tenant_id" yaml:"tenant_id" mapstructure:"tenant_id" index:"true"`
 	TTL         uint32            `json:"ttl" yaml:"ttl" mapstructure:"ttl"`
 	KSK         *common.KeyConfig `json:"ksk,omitempty" yaml:"ksk,omitempty" mapstructure:"ksk"`
 	ZSK         *common.KeyConfig `json:"zsk,omitempty" yaml:"zsk,omitempty" mapstructure:"zsk"`
@@ -270,9 +271,55 @@ func (z *Zone) SetTLSARecords(records []*TLSARecord) {
 	z.RecordSet.TLSARecords = records
 }
 
-// AddTLSARecord adds a TLSA record to the zone.
+// AddTLSARecord adds a TLSA record to the zone. The zone holds one TLSA record
+// for an owner name and association: record takes the place of the one the zone
+// already holds, with record's TTL, and any further copy of it is dropped.
 func (z *Zone) AddTLSARecord(record *TLSARecord) {
-	z.RecordSet.TLSARecords = append(z.RecordSet.TLSARecords, record)
+	records := make([]*TLSARecord, 0, len(z.RecordSet.TLSARecords)+1)
+	added := false
+	for _, held := range z.RecordSet.TLSARecords {
+		if !z.SameOwner(held.Name, record.Name) || !held.SameAssociation(record) {
+			records = append(records, held)
+			continue
+		}
+		if !added {
+			records = append(records, record)
+			added = true
+		}
+	}
+	if !added {
+		records = append(records, record)
+	}
+	z.RecordSet.TLSARecords = records
+}
+
+// SameAssociation reports whether two TLSA records carry the same association:
+// usage, selector, matching type and data. The data is hexadecimal, so its
+// letter case does not count.
+func (r *TLSARecord) SameAssociation(other *TLSARecord) bool {
+	return r.Usage == other.Usage &&
+		r.Selector == other.Selector &&
+		r.MatchingType == other.MatchingType &&
+		strings.EqualFold(r.Data, other.Data)
+}
+
+// SameOwner reports whether two record names of the zone are the same owner
+// name. A name without a trailing dot is relative to the zone, an empty name
+// or "@" is the zone itself, and letter case does not count (RFC 4343 §3).
+func (z *Zone) SameOwner(a, b string) bool {
+	return strings.EqualFold(z.absoluteName(a), z.absoluteName(b))
+}
+
+// absoluteName resolves a record name against the zone's name. The result has
+// no trailing dot.
+func (z *Zone) absoluteName(name string) string {
+	switch {
+	case name == "" || name == "@":
+		name = z.Name
+	case !strings.HasSuffix(name, "."):
+		name += "." + z.Name
+	}
+	return strings.TrimRight(name, ".")
 }
 
 // RemoveTLSARecord removes a TLSA record from the zone by name.

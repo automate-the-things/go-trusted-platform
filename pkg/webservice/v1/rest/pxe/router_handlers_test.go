@@ -203,7 +203,7 @@ var handlerCases = []handlerCase{
 		method: http.MethodGet, path: "/api/v1/pxe/status",
 		rpc: "GetStatus", wantReq: &platformv1.GetPXEStatusRequest{},
 		resp: &platformv1.GetPXEStatusResponse{Status: &platformv1.PXEServiceStatus{
-			Running: true, DeviceCount: 2, IpxeServerAddr: "10.0.0.1:8080", QuarantineVlan: 999, ProvisioningVlan: 100,
+			Running: true, DeviceCount: 2, IpxeServerAddr: "192.0.2.1:8080", QuarantineVlan: 999, ProvisioningVlan: 100,
 		}},
 		wantCode: http.StatusOK,
 	},

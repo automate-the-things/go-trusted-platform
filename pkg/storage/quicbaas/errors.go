@@ -286,6 +286,15 @@ func (e ErrFactoryClosed) Error() string {
 	return "quicbaas factory is closed"
 }
 
+// ErrFactoryStopping is returned by a DAO getter once a Stop has begun on
+// the factory, or after a failed one left parts of it running: the DAO
+// would sit on a closed storage or client.
+type ErrFactoryStopping struct{}
+
+func (e ErrFactoryStopping) Error() string {
+	return "quicbaas factory is stopping"
+}
+
 // ErrSDKClientClosed is returned when operations are attempted on a closed SDK client.
 type ErrSDKClientClosed struct{}
 

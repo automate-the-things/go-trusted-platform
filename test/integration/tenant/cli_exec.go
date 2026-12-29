@@ -105,6 +105,7 @@ func (a *CLIAdapter) Teardown(ctx context.Context) error {
 
 // runCommand executes a CLI command and returns its stdout. Stderr is kept
 // apart so warnings never corrupt JSON output, and reported on failure.
+// Stdout is never reported: it can carry a credential (an invitation token).
 func (a *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, error) {
 	if a.configPath != "" {
 		args = append([]string{"--config", a.configPath}, args...)
@@ -117,13 +118,15 @@ func (a *CLIAdapter) runCommand(ctx context.Context, args ...string) ([]byte, er
 		return nil, ErrCLICommandFailed{
 			Operation: strings.Join(args, " "),
 			Message:   err.Error(),
-			Output:    stderr.String() + string(output),
+			Output:    stderr.String(),
 		}
 	}
 	return output, nil
 }
 
 // runJSON runs a CLI command with --output json and decodes stdout into out.
+// A decode failure names the operation and the decode error, never stdout,
+// which can carry a credential (an invitation token).
 func (a *CLIAdapter) runJSON(ctx context.Context, operation string, out any, args ...string) error {
 	output, err := a.runCommand(ctx, append(args, "--output", "json")...)
 	if err != nil {
@@ -133,7 +136,6 @@ func (a *CLIAdapter) runJSON(ctx context.Context, operation string, out any, arg
 		return ErrCLICommandFailed{
 			Operation: operation,
 			Message:   "failed to parse response: " + err.Error(),
-			Output:    string(output),
 		}
 	}
 	return nil
@@ -249,6 +251,53 @@ func parseCLITime(field, value string) (time.Time, error) {
 		}
 	}
 	return t, nil
+}
+
+// cliInvitation is the JSON shape `platformctl tenant invite-owner -o json`
+// prints (pkg/cli/commands/tenant invitationDetail).
+type cliInvitation struct {
+	ID          uint64 `json:"id"`
+	Token       string `json:"token"`
+	TenantID    string `json:"tenant_id"`
+	Email       string `json:"email"`
+	Role        string `json:"role"`
+	Status      string `json:"status"`
+	ExpiresAt   string `json:"expires_at"`
+	CreatedAt   string `json:"created_at"`
+	InvitedByID uint64 `json:"invited_by_id"`
+}
+
+// toInvitationData converts the CLI's invitation into the suite's InvitationData.
+func (c cliInvitation) toInvitationData() (*InvitationData, error) {
+	expiresAt, err := parseCLITime("expires_at", c.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+	createdAt, err := parseCLITime("created_at", c.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &InvitationData{
+		ID:          c.ID,
+		Token:       c.Token,
+		TenantID:    c.TenantID,
+		Email:       c.Email,
+		Role:        c.Role,
+		Status:      c.Status,
+		ExpiresAt:   expiresAt,
+		CreatedAt:   createdAt,
+		InvitedByID: c.InvitedByID,
+	}, nil
+}
+
+// inviteOwnerArgs renders the arguments of `platformctl tenant invite-owner`.
+// A zero ExpiresIn leaves the flag off so the service default applies.
+func inviteOwnerArgs(name string, opts InitialAdminInvitationOptions) []string {
+	args := []string{"tenant", "invite-owner", name, "--email", opts.Email}
+	if opts.ExpiresIn > 0 {
+		args = append(args, "--expires-in", opts.ExpiresIn.String())
+	}
+	return args
 }
 
 // joinPairs renders a map as the CLI's k=v,... flag value, sorted by key.

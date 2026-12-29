@@ -272,16 +272,15 @@ func (c *Client) FindConfigForDevice(ctx context.Context, ekSerial, macAddress s
 	return resp.Profile, nil
 }
 
-// AttestDevice verifies attestation evidence for a registered device.
-func (c *Client) AttestDevice(ctx context.Context, id uint64, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
-	return c.AttestDeviceWithChallenge(ctx, id, "", evidence)
-}
-
 // AttestDeviceWithChallenge verifies the device's attestation evidence against
 // a server-issued challenge. challengeID is the challenge_id returned by
 // IssueAttestationChallenge, and the evidence's qualifying data must be that
-// challenge's nonce. An empty challengeID sends no challenge.
+// challenge's nonce. An empty challengeID returns
+// ErrAttestChallengeIDRequired without a call.
 func (c *Client) AttestDeviceWithChallenge(ctx context.Context, id uint64, challengeID string, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
+	if challengeID == "" {
+		return nil, &ErrAttestChallengeIDRequired{ID: id}
+	}
 	resp, err := c.grpc.AttestDevice(ctx, &platformv1.AttestDeviceRequest{
 		DeviceId:    strconv.FormatUint(id, 10),
 		Evidence:    evidence,

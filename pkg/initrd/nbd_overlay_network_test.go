@@ -55,8 +55,8 @@ func newTestNetwork(t *testing.T, conf string) (*CommandProvisioningNetwork, *ne
 // route, resolvers and hostname, in that order.
 func TestProvisioningNetwork_StaticFromNetworkConf(t *testing.T) {
 	n, r := newTestNetwork(t, "# provisioning\nINTERFACE=enp1s0\nTYPE=static\n"+
-		"IPV4_ADDRESS=\"10.20.0.7\"\nIPV4_NETMASK=255.255.0.0\nIPV4_GATEWAY=10.20.0.1\n"+
-		"DNS=10.20.0.2 10.20.0.3\nHOSTNAME=node-7\n")
+		"IPV4_ADDRESS=\"198.18.0.7\"\nIPV4_NETMASK=255.255.0.0\nIPV4_GATEWAY=198.18.0.1\n"+
+		"DNS=198.18.0.2 198.18.0.3\nHOSTNAME=node-7\n")
 	if err := n.Up(context.Background()); err != nil {
 		t.Fatalf("Up: %v", err)
 	}
@@ -64,8 +64,8 @@ func TestProvisioningNetwork_StaticFromNetworkConf(t *testing.T) {
 		"hostname node-7",
 		"ip link show enp1s0",
 		"ip link set enp1s0 up",
-		"ip addr add 10.20.0.7/16 dev enp1s0",
-		"ip route add default via 10.20.0.1 dev enp1s0",
+		"ip addr add 198.18.0.7/16 dev enp1s0",
+		"ip route add default via 198.18.0.1 dev enp1s0",
 	}
 	if !reflect.DeepEqual(r.calls, want) {
 		t.Errorf("calls = %q, want %q", r.calls, want)
@@ -74,7 +74,7 @@ func TestProvisioningNetwork_StaticFromNetworkConf(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolv.conf: %v", err)
 	}
-	if string(got) != "nameserver 10.20.0.2\nnameserver 10.20.0.3\n" {
+	if string(got) != "nameserver 198.18.0.2\nnameserver 198.18.0.3\n" {
 		t.Errorf("resolv.conf = %q", got)
 	}
 }
@@ -123,14 +123,14 @@ func TestProvisioningNetwork_WaitsForLink(t *testing.T) {
 // nothing after it runs: the overlay must not come up on a half-configured
 // provisioning network.
 func TestProvisioningNetwork_StopsAtFirstFailure(t *testing.T) {
-	static := "INTERFACE=eth0\nTYPE=static\nIPV4_ADDRESS=10.0.0.5/24\nIPV4_GATEWAY=10.0.0.1\n"
+	static := "INTERFACE=eth0\nTYPE=static\nIPV4_ADDRESS=192.0.2.5/24\nIPV4_GATEWAY=192.0.2.1\n"
 	cases := []struct {
 		name, conf, failing string
 	}{
 		{"link up", "", "ip link set eth0 up"},
 		{"dhcp", "", "udhcpc -i eth0 -n -q -t 5"},
-		{"address", static, "ip addr add 10.0.0.5/24 dev eth0"},
-		{"route", static, "ip route add default via 10.0.0.1 dev eth0"},
+		{"address", static, "ip addr add 192.0.2.5/24 dev eth0"},
+		{"route", static, "ip route add default via 192.0.2.1 dev eth0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,11 +158,11 @@ func TestParseNBDNetworkConf(t *testing.T) {
 	ok := []struct {
 		name, conf, cidr string
 	}{
-		{"prefix key wins", "TYPE=static\nIPV4_ADDRESS=10.1.2.3/8\nIPV4_PREFIX=20\nIPV4_NETMASK=255.255.255.0\nIPV4_GATEWAY=10.1.0.1\n", "10.1.2.3/20"},
-		{"suffix", "TYPE=static\nIPV4_ADDRESS=10.1.2.3/8\nIPV4_NETMASK=255.255.255.0\nIPV4_GATEWAY=10.1.0.1\n", "10.1.2.3/8"},
-		{"netmask", "TYPE=static\nIPV4_ADDRESS=10.1.2.3\nIPV4_NETMASK=255.255.252.0\nIPV4_GATEWAY=10.1.0.1\n", "10.1.2.3/22"},
-		{"default 24", "TYPE=static\nIPV4_ADDRESS=10.1.2.3\nIPV4_GATEWAY=10.1.0.1\n", "10.1.2.3/24"},
-		{"unknown key ignored", "TYPE=static\nIPV4_ADDRESS=10.1.2.3\nIPV4_GATEWAY=10.1.0.1\nMTU=9000\n", "10.1.2.3/24"},
+		{"prefix key wins", "TYPE=static\nIPV4_ADDRESS=198.19.2.3/8\nIPV4_PREFIX=20\nIPV4_NETMASK=255.255.255.0\nIPV4_GATEWAY=198.19.0.1\n", "198.19.2.3/20"},
+		{"suffix", "TYPE=static\nIPV4_ADDRESS=198.19.2.3/8\nIPV4_NETMASK=255.255.255.0\nIPV4_GATEWAY=198.19.0.1\n", "198.19.2.3/8"},
+		{"netmask", "TYPE=static\nIPV4_ADDRESS=198.19.2.3\nIPV4_NETMASK=255.255.252.0\nIPV4_GATEWAY=198.19.0.1\n", "198.19.2.3/22"},
+		{"default 24", "TYPE=static\nIPV4_ADDRESS=198.19.2.3\nIPV4_GATEWAY=198.19.0.1\n", "198.19.2.3/24"},
+		{"unknown key ignored", "TYPE=static\nIPV4_ADDRESS=198.19.2.3\nIPV4_GATEWAY=198.19.0.1\nMTU=9000\n", "198.19.2.3/24"},
 	}
 	for _, tc := range ok {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,16 +179,16 @@ func TestParseNBDNetworkConf(t *testing.T) {
 		t.Errorf("empty conf = %+v, %v; want dhcp on eth0", c, err)
 	}
 	bad := map[string]string{
-		"static no gateway": "TYPE=static\nIPV4_ADDRESS=10.1.2.3\n",
-		"static no address": "TYPE=static\nIPV4_GATEWAY=10.1.0.1\n",
+		"static no gateway": "TYPE=static\nIPV4_ADDRESS=198.19.2.3\n",
+		"static no address": "TYPE=static\nIPV4_GATEWAY=198.19.0.1\n",
 		"bad type":          "TYPE=ppp\n",
 		"option interface":  "INTERFACE=-all\n",
 		"shell value":       "INTERFACE=eth0;reboot\n",
 		"not key=value":     "eth0\n",
-		"bad prefix":        "TYPE=static\nIPV4_ADDRESS=10.1.2.3\nIPV4_PREFIX=40\nIPV4_GATEWAY=10.1.0.1\n",
-		"bad netmask":       "TYPE=static\nIPV4_ADDRESS=10.1.2.3\nIPV4_NETMASK=255.0.255.0\nIPV4_GATEWAY=10.1.0.1\n",
-		"bad gateway":       "TYPE=static\nIPV4_ADDRESS=10.1.2.3\nIPV4_GATEWAY=gw\n",
-		"bad dns":           "DNS=10.0.0.1 resolver\n",
+		"bad prefix":        "TYPE=static\nIPV4_ADDRESS=198.19.2.3\nIPV4_PREFIX=40\nIPV4_GATEWAY=198.19.0.1\n",
+		"bad netmask":       "TYPE=static\nIPV4_ADDRESS=198.19.2.3\nIPV4_NETMASK=255.0.255.0\nIPV4_GATEWAY=198.19.0.1\n",
+		"bad gateway":       "TYPE=static\nIPV4_ADDRESS=198.19.2.3\nIPV4_GATEWAY=gw\n",
+		"bad dns":           "DNS=192.0.2.1 resolver\n",
 	}
 	for name, conf := range bad {
 		t.Run(name, func(t *testing.T) {

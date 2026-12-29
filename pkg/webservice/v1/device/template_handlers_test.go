@@ -173,7 +173,7 @@ func newTestTemplateCreateHandler() (*TemplateHandler, *captureTemplateService) 
 
 func createTemplateRequest(t *testing.T, handler *TemplateHandler, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader([]byte(body)))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader([]byte(body)))
 	rec := httptest.NewRecorder()
 	handler.CreateTemplate(rec, req)
 	return rec
@@ -253,7 +253,7 @@ func TestTemplateHandler_CreateTemplate_MalformedEnvelope(t *testing.T) {
 // same vocabulary check as create.
 func TestTemplateHandler_UpdateTemplate_UnknownRole(t *testing.T) {
 	handler, templateSvc := newTestTemplateCreateHandler()
-	req := httptest.NewRequest(http.MethodPut, "/devices/templates/7", bytes.NewReader([]byte(`{"name":"x","role":"master"}`)))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/templates/7", bytes.NewReader([]byte(`{"name":"x","role":"master"}`)))
 	req = mux.SetURLVars(req, map[string]string{"id": "7"})
 	rec := httptest.NewRecorder()
 	handler.UpdateTemplate(rec, req)
@@ -266,7 +266,7 @@ func TestTemplateHandler_UpdateTemplate_UnknownRole(t *testing.T) {
 func TestTemplateHandler_CreateProfileFromTemplate_UnknownRole(t *testing.T) {
 	handler, profileSvc := newTestTemplateHandler()
 	handler.templateService = &captureTemplateService{}
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/7/create-profile",
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/7/create-profile",
 		bytes.NewReader([]byte(`{"overrides":{"name":"n","role":"compute"}}`)))
 	req = mux.SetURLVars(req, map[string]string{"id": "7"})
 	rec := httptest.NewRecorder()
@@ -316,7 +316,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 		"name":"lab-worker","role":"worker","zone":"lab",
 		"networks":{
 			"provisioning":{"vlan":998,"dhcp":true},
-			"lab-dmz":{"vlan":42,"static_ip":"10.42.0.7","gateway":"10.42.0.1","dns":["10.42.0.1"],
+			"lab-dmz":{"vlan":42,"static_ip":"192.0.2.7","gateway":"192.0.2.1","dns":["192.0.2.1"],
 			           "auth_method":"802.1x","acls":[{"priority":100,"protocol":"tcp","dst_port":443,"action":"allow"}]}
 		},
 		"enrollment_network":"provisioning","post_enrollment_network":"lab-dmz","failure_network":"quarantine",
@@ -338,7 +338,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	require.Len(t, got.Networks, 2)
 	require.NotNil(t, got.Networks["lab-dmz"])
 	assert.Equal(t, uint16(42), got.Networks["lab-dmz"].VLAN)
-	assert.Equal(t, "10.42.0.7", got.Networks["lab-dmz"].StaticIP)
+	assert.Equal(t, "192.0.2.7", got.Networks["lab-dmz"].StaticIP)
 	assert.Equal(t, entities.AuthMethod802_1X, got.Networks["lab-dmz"].AuthMethod)
 	require.Len(t, got.Networks["lab-dmz"].ACLs, 1)
 	assert.Equal(t, uint16(443), got.Networks["lab-dmz"].ACLs[0].DstPort)
@@ -357,7 +357,7 @@ func TestTemplateHandler_CreateProfileFromTemplate_OverridesRoundTrip(t *testing
 	assert.Equal(t, "52:54:00:aa:bb:cc", resp.MACAddress)
 	assert.Equal(t, "lab-dmz", resp.PostEnrollmentNetwork)
 	require.NotNil(t, resp.Networks["lab-dmz"])
-	assert.Equal(t, "10.42.0.7", resp.Networks["lab-dmz"].StaticIP)
+	assert.Equal(t, "192.0.2.7", resp.Networks["lab-dmz"].StaticIP)
 	assert.Equal(t, "802.1x", resp.Networks["lab-dmz"].AuthMethod)
 	require.NotNil(t, resp.PlatformdConfig)
 	assert.Equal(t, "reference", resp.PlatformdConfig.ConfigType)
@@ -435,6 +435,44 @@ func TestTemplateHandler_CreateProfileFromTemplate_MalformedBody(t *testing.T) {
 	rec := createProfileFromTemplateRequest(t, handler, `{"overrides": {"name": 42}}`)
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	assert.Empty(t, profileSvc.profiles)
+}
+
+// TestTemplateHandler_CreateProfileFromTemplate_EKCertOverride verifies an EK
+// certificate override that does not parse is a 400 and stores nothing, as on
+// profile create and assign, and that one that parses reaches the profile.
+func TestTemplateHandler_CreateProfileFromTemplate_EKCertOverride(t *testing.T) {
+	valid := newEKCertPEMForWebserviceTest(t)
+	cases := []struct {
+		name   string
+		ekCert string
+		want   int
+	}{
+		{"not PEM", "not a pem certificate", http.StatusBadRequest},
+		{"PEM without a certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", http.StatusBadRequest},
+		{"valid", valid, http.StatusCreated},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, profileSvc := newTestTemplateHandler()
+			templateSvc := &overridesCaptureService{}
+			handler.templateService = templateSvc
+			body, err := json.Marshal(map[string]any{
+				"overrides": map[string]any{"name": "n", "ek_cert": tc.ekCert},
+			})
+			require.NoError(t, err)
+
+			rec := createProfileFromTemplateRequest(t, handler, string(body))
+			require.Equal(t, tc.want, rec.Code, rec.Body.String())
+			if tc.want != http.StatusCreated {
+				assert.Nil(t, templateSvc.overrides)
+				assert.Empty(t, profileSvc.profiles)
+				return
+			}
+			require.NotNil(t, templateSvc.overrides)
+			assert.Equal(t, tc.ekCert, templateSvc.overrides.EKCert)
+			require.Len(t, profileSvc.profiles, 1)
+		})
+	}
 }
 
 // TestTemplateHandler_AssignProfileToDevice_ByDeviceID pins the live REST

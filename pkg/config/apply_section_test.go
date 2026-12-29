@@ -17,6 +17,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -127,6 +129,112 @@ func writeDNSConfig(t *testing.T) (string, []byte) {
 		t.Fatalf("read config: %v", err)
 	}
 	return cfgPath, orig
+}
+
+// Concurrent persisted writes of different keys must all reach the file:
+// without one lock over each read-modify-write, a writer that read the
+// file before another wrote it puts the old content back.
+func TestApplySection_ConcurrentPersistKeepsBothUpdates(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	cfgPath, _ := writeDNSConfig(t)
+
+	const writers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			key := "k" + strconv.Itoa(i)
+			if _, err := ApplySection(nil, "svc", map[string]string{key: "v" + strconv.Itoa(i)}, true); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("ApplySection: %v", err)
+	}
+
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	var onDisk struct {
+		Svc map[string]string `yaml:"svc"`
+	}
+	if err := yaml.Unmarshal(data, &onDisk); err != nil {
+		t.Fatalf("persisted config does not parse: %v\n%s", err, data)
+	}
+	for i := 0; i < writers; i++ {
+		key := "k" + strconv.Itoa(i)
+		if got := onDisk.Svc[key]; got != "v"+strconv.Itoa(i) {
+			t.Errorf("svc.%s = %q on disk, want v%d (lost update)", key, got, i)
+		}
+	}
+}
+
+// Reloads, snapshots and rollbacks running beside persisted writes finish
+// and leave a config file that still parses.
+func TestReloadAndRollback_DuringApply(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	cfgPath, _ := writeDNSConfig(t)
+	store := newTestStore(t)
+	base, err := CaptureCurrent(store, "base", "tester")
+	if err != nil {
+		t.Fatalf("CaptureCurrent: %v", err)
+	}
+
+	const rounds = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, rounds*4)
+	for i := 0; i < rounds; i++ {
+		wg.Add(4)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := ApplySection(nil, "dns", map[string]string{"default-ttl": strconv.Itoa(100 + i)}, true); err != nil {
+				errs <- err
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			if _, err := ReloadFromDisk(nil); err != nil {
+				errs <- err
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, _, snapErr, reloadErr := ReloadFromDiskWithSnapshot(store, nil, "tester"); snapErr != nil || reloadErr != nil {
+				errs <- errors.Join(snapErr, reloadErr)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := RollbackTo(store, base.ID, "tester", nil); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent config transaction: %v", err)
+	}
+
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	var onDisk map[string]interface{}
+	if err := yaml.Unmarshal(data, &onDisk); err != nil {
+		t.Fatalf("config file does not parse after concurrent transactions: %v\n%s", err, data)
+	}
+	if _, ok := onDisk["dns"]; !ok {
+		t.Fatalf("config file lost the dns section: %s", data)
+	}
 }
 
 func TestApplySection_InvalidValueChangesNothing(t *testing.T) {
@@ -398,4 +506,146 @@ func TestApplySection_FailedPersistKeepsEarlierInMemoryEdits(t *testing.T) {
 	if viper.IsSet("logging.level") {
 		t.Fatalf("logging.level = %q after a failed persist, want it unset", viper.GetString("logging.level"))
 	}
+}
+
+// LoadConfigTree reads beside ApplySection must not race on Viper's
+// live state (run under -race).
+func TestLoadConfigTree_DuringApply(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	writeDNSConfig(t)
+
+	const rounds = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, rounds)
+	for i := 0; i < rounds; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := ApplySection(nil, "dns", map[string]string{"default-ttl": strconv.Itoa(100 + i)}, true); err != nil {
+				errs <- err
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			tree := LoadConfigTree(true)
+			if _, ok := tree.Tree["dns"]; !ok {
+				errs <- errors.New("LoadConfigTree lost the dns section")
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent read: %v", err)
+	}
+}
+
+// A secret inside a list of maps is redacted in the returned tree and
+// left as it is in Viper.
+func TestLoadConfigTree_RedactsListSecretWithoutTouchingViper(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set("peers", []interface{}{
+		map[string]interface{}{"name": "a", "password": "hunter2"},
+	})
+
+	tree := LoadConfigTree(true)
+
+	peers, ok := tree.Tree["peers"].([]interface{})
+	if !ok || len(peers) != 1 {
+		t.Fatalf("tree peers = %#v, want one entry", tree.Tree["peers"])
+	}
+	peer, ok := peers[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("tree peers[0] = %#v, want a map", peers[0])
+	}
+	if got := peer["password"]; got != secretRedacted {
+		t.Fatalf("tree peers[0].password = %#v, want %q", got, secretRedacted)
+	}
+	livePeers, ok := viper.Get("peers").([]interface{})
+	if !ok || len(livePeers) != 1 {
+		t.Fatalf("viper peers = %#v, want one entry", viper.Get("peers"))
+	}
+	livePeer, ok := livePeers[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("viper peers[0] = %#v, want a map", livePeers[0])
+	}
+	if got := livePeer["password"]; got != "hunter2" {
+		t.Fatalf("viper peers[0].password = %#v after LoadConfigTree, want it unchanged", got)
+	}
+}
+
+// orderedStore records the order of its snapshots.
+type orderedStore struct {
+	SnapshotStore
+	mu    sync.Mutex
+	order []*Snapshot
+}
+
+func (o *orderedStore) Put(snap *Snapshot) error {
+	if err := o.SnapshotStore.Put(snap); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	o.order = append(o.order, snap)
+	o.mu.Unlock()
+	return nil
+}
+
+// svcKeys counts the svc keys a snapshot holds.
+func svcKeys(snap *Snapshot) int {
+	svc, _ := snap.Tree["svc"].(map[string]interface{})
+	return len(svc)
+}
+
+// Concurrent updates of different keys snapshot in turn: no two take the
+// same old state, so a rollback to the last update's snapshot keeps every
+// earlier update.
+func TestApplySectionWithSnapshot_RollbackOfSecondKeepsFirst(t *testing.T) {
+	const writers = 16
+	for round := 0; round < 10; round++ {
+		viper.Reset()
+		writeDNSConfig(t)
+		store := &orderedStore{SnapshotStore: newTestStore(t)}
+
+		var wg sync.WaitGroup
+		errs := make(chan error, writers)
+		start := make(chan struct{})
+		for i := 0; i < writers; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				key := "k" + strconv.Itoa(i)
+				if _, _, snapErr, err := ApplySectionWithSnapshot(store, nil, "svc", map[string]string{key: "set"}, true, "tester"); snapErr != nil || err != nil {
+					errs <- errors.Join(snapErr, err)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("ApplySectionWithSnapshot: %v", err)
+		}
+		if len(store.order) != writers {
+			t.Fatalf("snapshots taken = %d, want %d", len(store.order), writers)
+		}
+		for i, snap := range store.order {
+			if got := svcKeys(snap); got != i {
+				t.Fatalf("round %d: snapshot %d holds %d svc keys, want %d (two updates took the same old state)", round, i, got, i)
+			}
+		}
+
+		last := store.order[writers-1]
+		if _, err := RollbackTo(store, last.ID, "tester", nil); err != nil {
+			t.Fatalf("RollbackTo: %v", err)
+		}
+		svc := viper.GetStringMapString("svc")
+		if len(svc) != writers-1 {
+			t.Fatalf("round %d: %d svc keys after rolling back the last update, want the %d earlier updates kept", round, len(svc), writers-1)
+		}
+	}
+	viper.Reset()
 }

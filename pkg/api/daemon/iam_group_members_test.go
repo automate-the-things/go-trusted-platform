@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -40,27 +42,41 @@ func (g failingMembersGroups) ListMembers(context.Context, string, string) (*sdk
 // and carries the same reason REST answers in members_unavailable.
 func TestIAMGRPCService_GetGroup_MembersUnavailable(t *testing.T) {
 	ctx := operatorContext()
+	// Each backend error names a distinctive internal detail: the warning
+	// logs it, the answer never carries it.
+	const detail = "qrdb-7.internal:7443"
 	cases := map[string]error{
-		"timeout":       status.Error(codes.DeadlineExceeded, "member lookup timed out"),
-		"unimplemented": status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served"),
+		"timeout":       status.Error(codes.DeadlineExceeded, "member lookup at "+detail+" timed out"),
+		"unimplemented": status.Error(codes.Unimplemented, "IAM.Group/ListMembers is not served by "+detail),
 	}
 	for name, membersErr := range cases {
 		t.Run(name, func(t *testing.T) {
 			mem := newMemIAM()
 			_, err := mem.Group().Create(ctx, "acme", &sdkiam.CreateGroupRequest{ID: "ops", Name: "Ops"})
 			require.NoError(t, err)
-			svc := NewIAMGRPCService(slog.Default(), failingMembersIAM{memIAM: mem, err: membersErr}, nil)
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			svc := NewIAMGRPCService(logger, failingMembersIAM{memIAM: mem, err: membersErr}, nil)
 
 			resp, err := svc.GetGroup(ctx, &platformv1.GetIAMGroupRequest{TenantId: "acme", GroupId: "ops"})
 			require.NoError(t, err)
 			assert.Equal(t, "ops", resp.GetGroup().GetId())
 			assert.Empty(t, resp.GetGroup().GetMembers())
 
-			_, wantReason := restiam.GroupMemberIDs(ctx, func(context.Context, string, string) (*sdkiam.ListMembersResponse, error) {
+			_, wantReason, cause := restiam.GroupMemberIDs(ctx, func(context.Context, string, string) (*sdkiam.ListMembersResponse, error) {
 				return nil, membersErr
 			}, "acme", "ops")
 			require.NotEmpty(t, wantReason)
 			assert.Equal(t, wantReason, resp.GetGroup().GetMembersUnavailable())
+			// The cause wraps the backend's error, so the caller logs it.
+			require.Error(t, cause)
+			assert.ErrorIs(t, cause, membersErr)
+
+			assert.Contains(t, logs.String(), "group members unavailable")
+			assert.Contains(t, logs.String(), detail)
+			answer, err := protojson.Marshal(resp)
+			require.NoError(t, err)
+			assert.NotContains(t, string(answer), detail)
 		})
 	}
 }

@@ -110,7 +110,7 @@ func TestIAMGRPCTestPolicyKeepsPolicyTest(t *testing.T) {
 	t.Run("a case without a decision is an error, never a deny", func(t *testing.T) {
 		for name, resp := range map[string]*sdkiam.TestPolicyResponse{
 			"no result":            {},
-			"evaluation failed":    {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.EffectDeny, Error: "policy compile error"}}},
+			"evaluation failed":    {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.EffectDeny, Error: "policy compile error at /var/lib/quicbaas/policies/db.yaml"}}},
 			"evaluation failed ok": {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.EffectAllow, Error: "timeout"}}},
 			"unknown effect":       {Results: []sdkiam.TestCaseResult{{ActualResult: sdkiam.Effect(7)}}},
 		} {
@@ -121,6 +121,10 @@ func TestIAMGRPCTestPolicyKeepsPolicyTest(t *testing.T) {
 				require.Error(t, err)
 				assert.Equal(t, codes.Internal, status.Code(err))
 				assert.Nil(t, got)
+				if len(resp.Results) > 0 {
+					assert.Equal(t, testPolicyEvaluationFailed, status.Convert(err).Message(),
+						"the upstream's evaluation detail stays out of the caller's status")
+				}
 			})
 		}
 	})

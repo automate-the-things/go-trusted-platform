@@ -62,6 +62,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
+    max-path-length: 1
     keys:
     - debug: true
       default: false
@@ -159,6 +160,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
+    max-path-length-zero: true
     keys:
     - debug: true
       default: false
@@ -244,7 +246,7 @@ certificate-authority:
       postal-code: "012345"
     valid: 1
   sans-include-localhost: false
-  platform-ca: 1
+  selected-ca: 1
   require-password: true
   system-cert-pool: false
   quantum-safe: false
@@ -280,10 +282,9 @@ dns:
   default-ttl: 3600
   internal:
     port: 9053
-    forwarders:
-    - 192.168.1.1
-    - 192.168.2.1
-    - 192.168.3.1
+    # List here the resolvers this deployment can reach. With none, the
+    # server answers only for its own zones.
+    forwarders: []
     zone:
       id: 18411453967522201964
       name: dev.example.internal.
@@ -296,12 +297,6 @@ dns:
         - name: ns1
           ttl: 3600
           value: ${PRIVATE_IPv4}
-        - name: ns2
-          ttl: 3600
-          value: 192.168.2.1
-        - name: ns3
-          ttl: 3600
-          value: 192.168.3.1
         - name: ${HOSTNAME}
           ttl: 3600
           value: ${PRIVATE_IPv4}
@@ -313,12 +308,6 @@ dns:
         - name: dev.example.internal.
           ttl: 3600
           value: ns1.dev.example.internal.
-        - name: dev.example.internal.
-          ttl: 3600
-          value: ns2.dev.example.internal.
-        - name: dev.example.internal.
-          ttl: 3600
-          value: ns3.dev.example.internal.
         soa:
           expire: 86400
           mname: ns1.dev.example.internal.

@@ -16,6 +16,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -229,5 +231,45 @@ func TestSDKRoundTrip_ServiceErrorsKeepTheirCode(t *testing.T) {
 				t.Fatalf("code = %v, want %v (err %v)", status.Code(err), tc.code, err)
 			}
 		})
+	}
+}
+
+// createOnceDNSServer creates each zone name once and refuses a second
+// create as the daemon's DNSServiceServer does.
+type createOnceDNSServer struct {
+	platformv1.UnimplementedDNSServiceServer
+	mu    sync.Mutex
+	zones map[string]bool
+}
+
+func (s *createOnceDNSServer) CreateZone(_ context.Context, req *platformv1.CreateZoneRequest) (*platformv1.CreateZoneResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	name := strings.TrimSuffix(req.GetName(), ".") + "."
+	if s.zones[name] {
+		return nil, status.Error(codes.AlreadyExists, "zone already exists")
+	}
+	s.zones[name] = true
+	return &platformv1.CreateZoneResponse{Zone: &platformv1.Zone{Name: name}}, nil
+}
+
+// TestSDKRoundTrip_CreateExistingZoneIs409: POST /api/v1/dns/zones of a
+// stored name answers 409, which the SDK reads back as AlreadyExists.
+func TestSDKRoundTrip_CreateExistingZoneIs409(t *testing.T) {
+	server := &createOnceDNSServer{zones: map[string]bool{}}
+	client := dnsOverSDK(t, server)
+
+	_, err := client.CreateZone(context.Background(), &platformv1.CreateZoneRequest{Name: "example.com."})
+	if err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	_, err = client.CreateZone(context.Background(), &platformv1.CreateZoneRequest{Name: "example.com"})
+	if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("second create: code = %v, want AlreadyExists (err %v)", status.Code(err), err)
+	}
+
+	rec := serve(server, http.MethodPost, "/api/v1/dns/zones", `{"name":"example.com."}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST /api/v1/dns/zones of a stored name = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
 }

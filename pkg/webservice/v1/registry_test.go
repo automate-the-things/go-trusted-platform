@@ -29,6 +29,7 @@ import (
 	"time"
 
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
+	deviceentities "github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
@@ -474,4 +475,97 @@ func TestNewTLSAGenerationHook_CorrectSPKIHash(t *testing.T) {
 func TestTLSARegistrar_InterfaceCompliance(t *testing.T) {
 	// Verify mockTLSARegistrar satisfies TLSARegistrar interface
 	var _ TLSARegistrar = (*mockTLSARegistrar)(nil)
+}
+
+// TestNewDNSRegistrationHook_RegistrationDisabled proves an enrollment
+// completes when the operator left dns.allow-registration off: the DNS hook
+// publishes nothing, returns no error, and the hooks after it still run. The
+// device's profile has a network zone, whose registration the DNS service does
+// not refuse itself, so the hook must not ask for it.
+func TestNewDNSRegistrationHook_RegistrationDisabled(t *testing.T) {
+	registrar := &sequenceDNSRegistrar{registerErrs: []error{dns.ErrRegistrationDisabled}}
+	profiles := &mockZoneProfileResolver{profile: &deviceentities.DeviceProfile{Zone: "control-plane"}}
+	laterHookRan := false
+
+	hooks := trustedca.NewACMEOrderFinalizeHookRegistry()
+	hooks.Register(NewDNSRegistrationHook(registrar, "example.internal.", slog.Default(), profiles))
+	hooks.Register(func(*trustedca.ACMEOrderFinalizeHookContext) error {
+		laterHookRan = true
+		return nil
+	})
+
+	err := hooks.Execute(&trustedca.ACMEOrderFinalizeHookContext{
+		Context:  context.Background(),
+		IsTCGCSR: true,
+		ClientIP: "192.0.2.10",
+		TCGData: &trustedca.ACMETCGEnrollmentData{
+			ProductModel:  "edge",
+			ProductSerial: "0001",
+		},
+	})
+	if err != nil {
+		t.Fatalf("enrollment must complete with DNS registration off, got: %v", err)
+	}
+	if len(registrar.fqdns) != 1 {
+		t.Errorf("expected the hook to ask the DNS service once, got %v", registrar.fqdns)
+	}
+	if len(registrar.zoneHosts) != 0 {
+		t.Errorf("expected no zone-qualified registration, got %v", registrar.zoneHosts)
+	}
+	if !laterHookRan {
+		t.Error("expected the hooks after the DNS hook to run")
+	}
+}
+
+// sequenceDNSRegistrar answers each Register call with the next error of
+// registerErrs and records the names of both kinds of registration.
+type sequenceDNSRegistrar struct {
+	registerErrs []error
+	fqdns        []string
+	zoneHosts    []string
+}
+
+func (r *sequenceDNSRegistrar) Register(_ context.Context, fqdn, _ string) (*dnsentities.Zone, error) {
+	call := len(r.fqdns)
+	r.fqdns = append(r.fqdns, fqdn)
+	if call < len(r.registerErrs) && r.registerErrs[call] != nil {
+		return nil, r.registerErrs[call]
+	}
+	return &dnsentities.Zone{}, nil
+}
+
+func (r *sequenceDNSRegistrar) RegisterWithNetworkZone(_ context.Context, host, _, _ string) error {
+	r.zoneHosts = append(r.zoneHosts, host)
+	return nil
+}
+
+// TestNewDNSRegistrationHook_DisabledKeepsEarlierError proves a refusal for
+// the second name does not hide the storage error of the first.
+func TestNewDNSRegistrationHook_DisabledKeepsEarlierError(t *testing.T) {
+	errStorage := errors.New("storage unavailable")
+	registrar := &sequenceDNSRegistrar{
+		registerErrs: []error{errStorage, dns.ErrRegistrationDisabled},
+	}
+	cert, err := createTestCertificate("", []string{"gw.example.internal"})
+	if err != nil {
+		t.Fatalf("failed to create test certificate: %v", err)
+	}
+
+	hook := NewDNSRegistrationHook(registrar, "example.internal.", slog.Default(), nil)
+	err = hook(&trustedca.ACMEOrderFinalizeHookContext{
+		Context:     context.Background(),
+		IsTCGCSR:    true,
+		ClientIP:    "192.0.2.10",
+		Certificate: cert,
+		TCGData: &trustedca.ACMETCGEnrollmentData{
+			ProductModel:  "edge",
+			ProductSerial: "0001",
+		},
+	})
+	if !errors.Is(err, errStorage) {
+		t.Errorf("expected the storage error of the first name, got: %v", err)
+	}
+	if len(registrar.fqdns) != 2 {
+		t.Errorf("expected 2 registrations, got %v", registrar.fqdns)
+	}
 }

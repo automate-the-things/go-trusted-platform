@@ -51,7 +51,8 @@ func NewMutalTLSClient(
 	client.http = http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
-				RootCAs: rootCAs, // nil → system roots
+				RootCAs:    rootCAs, // nil → system roots
+				MinVersion: tls.VersionTLS13,
 				GetClientCertificate: func(
 					info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 					return client.certificate(info.Context(), attrs)

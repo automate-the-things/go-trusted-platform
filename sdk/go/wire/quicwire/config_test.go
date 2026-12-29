@@ -146,7 +146,7 @@ func TestDefaultClientConfigWithValidAddress(t *testing.T) {
 	testAddrs := []string{
 		"localhost:9444",
 		"127.0.0.1:9444",
-		"192.168.1.1:9444",
+		"192.0.2.1:9444",
 		"example.com:9444",
 		"[::1]:9444",
 	}

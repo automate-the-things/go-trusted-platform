@@ -34,7 +34,7 @@ import (
 // unexported vars. Their defaults are the real host calls and production
 // code never reassigns them; unit tests swap them to stay in memory.
 
-// Processes: qemu-img, ping, nc, dig, 7z, bsdtar and make.
+// Processes: qemu-img, ping, nc, dig, 7z and bsdtar.
 var (
 	runHostCommand    = func(cmd *exec.Cmd) error { return cmd.Run() }
 	hostCommandOutput = func(cmd *exec.Cmd) ([]byte, error) { return cmd.CombinedOutput() }

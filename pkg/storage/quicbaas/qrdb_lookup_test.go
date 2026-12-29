@@ -124,7 +124,7 @@ func TestQRDBInvitationDAO_GetByTenant_OnDataStore(t *testing.T) {
 
 func TestQRDBZoneDAO_GetByName_OnDataStore(t *testing.T) {
 	ctx := context.Background()
-	store := newCountingKVStore()
+	store := newIndexServingStore()
 	dao, err := NewQRDBZoneDAO(store)
 	if err != nil {
 		t.Fatalf("NewQRDBZoneDAO: %v", err)
@@ -134,8 +134,8 @@ func TestQRDBZoneDAO_GetByName_OnDataStore(t *testing.T) {
 			t.Fatalf("Save zone %s: %v", name, err)
 		}
 	}
-	if _, ok := store.data["Zone/2"]; !ok {
-		t.Fatalf("expected qrdb key Zone/2, have %d keys", len(store.data))
+	if ok, err := store.Exists(ctx, "Zone/2"); err != nil || !ok {
+		t.Fatalf("Exists(Zone/2) = %v, %v; want the zone at its qrdb key", ok, err)
 	}
 	got, err := dao.GetByName(ctx, "example.org.")
 	if err != nil || got.ID != 2 {

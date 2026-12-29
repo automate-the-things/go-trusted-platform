@@ -45,7 +45,7 @@ import (
 const (
 	activationSerial = "tp-cp-01"
 	activationMAC    = "52:54:00:aa:bb:cc"
-	activationIP     = "10.0.0.5"
+	activationIP     = "192.0.2.5"
 	activationPort   = "port1"
 	admittedVLAN     = 200
 	// activationTenant is the subject OU of the IDevID certificate: a device

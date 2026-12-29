@@ -19,7 +19,6 @@ import (
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
-	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore/entities"
 )
 
@@ -100,25 +99,4 @@ func (d *QRDBInvitationDAO) GetByTenant(ctx context.Context, tenantID string) ([
 // GetPendingByTenant returns the pending invitations of tenantID.
 func (d *QRDBInvitationDAO) GetPendingByTenant(ctx context.Context, tenantID string) ([]*entities.Invitation, error) {
 	return d.findAll(ctx, "TenantID", tenantID, "Status", entities.InvitationStatusPending)
-}
-
-// QRDBZoneDAO serves dnsdao.ZoneDAO from the go-qrdb DAO on the qrdb data
-// store: records live at "Zone/<id>" and the Name lookup is the lower DAO's
-// query.
-type QRDBZoneDAO struct {
-	*QRDBGenericDAO[*dnsentities.Zone]
-}
-
-// NewQRDBZoneDAO builds the DNS zone DAO on store.
-func NewQRDBZoneDAO(store quicbaassdk.QRDBKVStore) (*QRDBZoneDAO, error) {
-	dao, err := NewQRDBGenericDAO(store, entityTypeZone, func() *dnsentities.Zone { return &dnsentities.Zone{} })
-	if err != nil {
-		return nil, err
-	}
-	return &QRDBZoneDAO{QRDBGenericDAO: dao}, nil
-}
-
-// GetByName returns the zone named name.
-func (d *QRDBZoneDAO) GetByName(ctx context.Context, name string) (*dnsentities.Zone, error) {
-	return d.findOne(ctx, "Name", name)
 }

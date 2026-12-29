@@ -15,6 +15,18 @@ package installer
 
 import "fmt"
 
+// ErrUnsupportedConfigVersion is returned when an installer configuration
+// file carries a format version this build does not read. Found is the
+// version in the file, Want the one this build reads.
+type ErrUnsupportedConfigVersion struct {
+	Found string
+	Want  string
+}
+
+func (e *ErrUnsupportedConfigVersion) Error() string {
+	return fmt.Sprintf("unsupported config version: %s (expected %s)", e.Found, e.Want)
+}
+
 // Error types
 type ErrorType string
 
@@ -167,6 +179,42 @@ func (e *CommandOutputError) Unwrap() error {
 	return e.Err
 }
 
+// FIDO2TokenInvalidError reports a FIDO2 token field that no key can be
+// derived from.
+type FIDO2TokenInvalidError struct {
+	Field string
+}
+
+// Error implements the error interface.
+func (e *FIDO2TokenInvalidError) Error() string {
+	return "FIDO2 token has no valid " + e.Field
+}
+
+// FIDO2TokenWriteError reports that the token of a new FIDO2 keyslot could not
+// be written. The keyslot was removed again unless RollbackErr is set.
+type FIDO2TokenWriteError struct {
+	Keyslot     int
+	Err         error
+	RollbackErr error
+}
+
+// Error implements the error interface.
+func (e *FIDO2TokenWriteError) Error() string {
+	msg := fmt.Sprintf("failed to store the FIDO2 token of LUKS keyslot %d: %v", e.Keyslot, e.Err)
+	if e.RollbackErr != nil {
+		msg += fmt.Sprintf(" (the keyslot is still on the volume, removing it failed: %v)", e.RollbackErr)
+	}
+	return msg
+}
+
+// Unwrap returns the token error and the rollback error, if any.
+func (e *FIDO2TokenWriteError) Unwrap() []error {
+	if e.RollbackErr == nil {
+		return []error{e.Err}
+	}
+	return []error{e.Err, e.RollbackErr}
+}
+
 // ErrCompletion reports that the installation performed its work but could
 // not prove the result is durable and bootable: the unified kernel image is
 // absent or empty on the EFI partition, a flush the installer depends on was
@@ -271,3 +319,13 @@ func (e *EnrollmentError) Error() string {
 }
 
 func (e *EnrollmentError) Unwrap() error { return e.Err }
+
+// InitramfsFormatError reports an initramfs that cannot be written again
+// without what its build left in it.
+type InitramfsFormatError struct {
+	Reason string
+}
+
+func (e *InitramfsFormatError) Error() string {
+	return "initramfs: " + e.Reason
+}

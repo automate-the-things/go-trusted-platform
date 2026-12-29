@@ -154,10 +154,10 @@ type ServerConfig struct {
 	// DHCPInterface is the network interface for DHCP (defaults to Interface if empty).
 	DHCPInterface string
 
-	// DHCPRangeStart is the start of the IP range (e.g., "192.168.1.100").
+	// DHCPRangeStart is the start of the IP range (e.g., "192.0.2.100").
 	DHCPRangeStart string
 
-	// DHCPRangeEnd is the end of the IP range (e.g., "192.168.1.200").
+	// DHCPRangeEnd is the end of the IP range (e.g., "192.0.2.200").
 	DHCPRangeEnd string
 
 	// DHCPSubnetMask is the subnet mask (e.g., "255.255.255.0").
@@ -238,6 +238,13 @@ type ServerConfig struct {
 	// link-local and shared-address destinations. Unexported: an internal
 	// test seam, never a configuration surface (#1896).
 	proxyAllowPrivateDestinations bool
+
+	// listen and listenPacket bind the HTTP and TFTP sockets of every
+	// Server built from this config; nil means net.Listen and
+	// net.ListenPacket. Unexported: a test seam, reached from other
+	// packages only through internal/ipxehook.
+	listen       func(network, address string) (net.Listener, error)
+	listenPacket func(network, address string) (net.PacketConn, error)
 }
 
 // Config is an alias for ServerConfig for backward compatibility.

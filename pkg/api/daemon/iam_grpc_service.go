@@ -818,9 +818,9 @@ func (s *IAMGRPCService) groupWithMembers(ctx context.Context, g *sdkiam.Group, 
 	if group == nil {
 		return nil
 	}
-	members, unavailable := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
-	if unavailable != "" {
-		s.logger.Warn("group members unavailable", "reason", unavailable, "tenant_id", tenantID, "group_id", groupID)
+	members, unavailable, cause := restiam.GroupMemberIDs(ctx, s.iamClient.Group().ListMembers, tenantID, groupID)
+	if cause != nil {
+		s.logger.Warn("group members unavailable", "reason", unavailable, "error", cause.Error(), "tenant_id", tenantID, "group_id", groupID)
 	}
 	group.Members = members
 	group.MembersUnavailable = unavailable
@@ -1190,6 +1190,20 @@ func iamTokenErrorCode(err error) codes.Code {
 // Tenant Operations
 // =============================================================================
 
+// tenantSettingsToSDK returns the settings map the SDK stores for a tenant,
+// with the keys and values the REST adapter sends. A max_users of zero or
+// below is left out; settings that are absent or empty give an empty map.
+func tenantSettingsToSDK(settings *platformv1.IAMTenantSettings) map[string]string {
+	out := make(map[string]string)
+	if maxUsers := settings.GetMaxUsers(); maxUsers > 0 {
+		out["max_users"] = fmt.Sprintf("%d", maxUsers)
+	}
+	if settings.GetMfaRequired() {
+		out["mfa_required"] = "true"
+	}
+	return out
+}
+
 // CreateTenant creates a new tenant.
 //
 // Tenants represent isolated organizations within the platform. Each tenant
@@ -1212,18 +1226,10 @@ func (s *IAMGRPCService) CreateTenant(ctx context.Context, req *platformv1.Creat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	// Convert settings to SDK format
-	settings := make(map[string]string)
-	if req.GetSettings() != nil {
-		if req.GetSettings().GetMfaRequired() {
-			settings["mfa_required"] = "true"
-		}
-	}
-
 	sdkReq := &sdkiam.CreateTenantRequest{
 		ID:       req.GetId(),
 		Name:     req.GetName(),
-		Settings: settings,
+		Settings: tenantSettingsToSDK(req.GetSettings()),
 	}
 
 	resp, err := s.iamClient.Tenant().Create(ctx, sdkReq)
@@ -1331,17 +1337,9 @@ func (s *IAMGRPCService) UpdateTenant(ctx context.Context, req *platformv1.Updat
 	ctx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
 	defer cancel()
 
-	// Convert settings to SDK format
-	settings := make(map[string]string)
-	if req.GetSettings() != nil {
-		if req.GetSettings().GetMfaRequired() {
-			settings["mfa_required"] = "true"
-		}
-	}
-
 	sdkReq := &sdkiam.UpdateTenantRequest{
 		DisplayName: req.GetName(),
-		Settings:    settings,
+		Settings:    tenantSettingsToSDK(req.GetSettings()),
 	}
 
 	resp, err := s.iamClient.Tenant().Update(ctx, req.GetTenantId(), sdkReq)
@@ -1657,6 +1655,11 @@ func (s *IAMGRPCService) ValidatePolicy(ctx context.Context, req *platformv1.Val
 	}, nil
 }
 
+// testPolicyEvaluationFailed is the fixed message a TestPolicy caller gets
+// when the IAM service could not evaluate the test case: the upstream's own
+// error text stays in the daemon log.
+const testPolicyEvaluationFailed = "IAM policy test evaluation failed"
+
 // TestPolicy tests a policy against a simulated request.
 //
 // This method evaluates all tenant policies against the provided subject,
@@ -1740,13 +1743,18 @@ func (s *IAMGRPCService) TestPolicy(ctx context.Context, req *platformv1.TestIAM
 		return nil, status.Error(codes.Internal, "IAM policy test returned no result for the test case")
 	}
 	first := resp.Results[0]
+	// The upstream's evaluation error and effect can carry its internal
+	// detail: they are logged here, and the caller gets a fixed message,
+	// as the REST path answers.
 	if first.Error != "" {
-		return nil, status.Errorf(codes.Internal, "IAM policy test evaluation failed: %s", first.Error)
+		s.logger.Error("IAM policy test evaluation failed", "error", first.Error, "tenant_id", req.GetTenantId())
+		return nil, status.Error(codes.Internal, testPolicyEvaluationFailed)
 	}
 	switch first.ActualResult {
 	case sdkiam.EffectAllow, sdkiam.EffectDeny:
 	default:
-		return nil, status.Errorf(codes.Internal, "IAM policy test returned an unrecognised effect %q", first.ActualResult)
+		s.logger.Error("IAM policy test returned an unrecognised effect", "effect", fmt.Sprint(first.ActualResult), "tenant_id", req.GetTenantId())
+		return nil, status.Error(codes.Internal, testPolicyEvaluationFailed)
 	}
 
 	return &platformv1.TestIAMPolicyResponse{
