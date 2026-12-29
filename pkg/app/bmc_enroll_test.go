@@ -349,14 +349,10 @@ func TestBMCCredentialStore_UsesSystemTenant(t *testing.T) {
 	}
 }
 
-// TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount: many
-// enrollments of one BMC, each with its own account and its own
-// QuicBaaSStore over one shared service. Exactly one reports "stored",
-// the others "already stored", and the stored account is the winner's.
 // The embedded secrets service's own answers for a missing record count
 // as absence for Get, Create and the rotate that Put tries first.
 func TestBMCCredentialStore_PlatformSecretsAbsence(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantbind.System(context.Background())
 	a := newStoresHarness(t)
 	store, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
 	if err != nil {
@@ -385,6 +381,10 @@ func TestBMCCredentialStore_PlatformSecretsAbsence(t *testing.T) {
 	}
 }
 
+// TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount: many
+// enrollments of one BMC, each with its own account and its own
+// QuicBaaSStore over one shared service. Exactly one reports "stored",
+// the others "already stored", and the stored account is the winner's.
 func TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount(t *testing.T) {
 	const n = 8
 	svc := newRacingSecrets(n)
