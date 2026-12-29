@@ -1040,6 +1040,76 @@ func TestService_RemovalWaitsForOperation(t *testing.T) {
 	}
 }
 
+// An operation that runs while the profile's account changes finishes on its
+// own client. The next call uses the new account without waiting for it, and
+// the old client is closed once, after the operation; Service.Close waits for
+// that.
+func TestService_ReplacedClientWaitsForOperation(t *testing.T) {
+	ctx := context.Background()
+	account := func(password string) *Config {
+		return &Config{Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI, Username: "ops", Password: password}
+	}
+	factory := &recordingFactory{}
+	store := &invalidateStore{configs: map[uint64]*Config{1: account("old")}}
+	svc := newInvalidateService(t, factory, store)
+
+	// The operation holds its client but has not used it yet.
+	running, err := svc.clientFor(ctx, 1)
+	if err != nil {
+		t.Fatalf("clientFor() error: %v", err)
+	}
+	store.set(1, account("rotated"))
+	for range 2 {
+		if _, err := svc.PowerStatus(ctx, 1); err != nil {
+			t.Fatalf("PowerStatus() with the new account error: %v", err)
+		}
+	}
+
+	built := factory.snapshot()
+	if len(built) != 2 {
+		t.Fatalf("built %d clients, want 2", len(built))
+	}
+	old, current := built[0].client, built[1].client
+	if got := current.PowerStatusCalls(); got != 2 {
+		t.Errorf("client of the new account used %d times, want 2", got)
+	}
+	if got := old.CloseCalls(); got != 0 {
+		t.Errorf("replaced client closed %d times with an operation in flight, want 0", got)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- svc.Close() }()
+	for isCached(svc, 1) {
+		runtime.Gosched()
+	}
+	if _, err := running.PowerStatus(ctx); err != nil {
+		t.Errorf("PowerStatus() overlapping the account change error: %v", err)
+	}
+	select {
+	case <-done:
+		t.Error("Close() returned with an operation in flight on the replaced client")
+	default:
+	}
+
+	running.release()
+	if err := <-done; err != nil {
+		t.Fatalf("Close() error: %v", err)
+	}
+	if got := old.PowerStatusCalls(); got != 1 {
+		t.Errorf("replaced client used %d times, want 1", got)
+	}
+	for name, client := range map[string]*MockClient{"replaced": old, "current": current} {
+		if got := client.CloseCalls(); got != 1 {
+			t.Errorf("%s client closed %d times, want 1", name, got)
+		}
+	}
+	svc.cacheMu.Lock()
+	defer svc.cacheMu.Unlock()
+	if len(svc.replaced) != 0 {
+		t.Errorf("%d replaced clients still tracked, want 0", len(svc.replaced))
+	}
+}
+
 // A client that replaces one being closed by Service.Close must stay cached:
 // removing it without closing it would leak its BMC session.
 func TestService_Close_KeepsConcurrentReplacement(t *testing.T) {
