@@ -148,6 +148,9 @@ type SystemInfo struct {
 	BIOSVersion string `json:"bios_version" yaml:"bios_version"`
 	// PowerState is the current system power state.
 	PowerState PowerState `json:"power_state" yaml:"power_state"`
+	// Health is the health of the machine: "ok", "warning", "critical", or
+	// "unknown" when the controller reports none.
+	Health string `json:"health" yaml:"health"`
 }
 
 // ProvisioningStatus represents the current state of a provisioning workflow.

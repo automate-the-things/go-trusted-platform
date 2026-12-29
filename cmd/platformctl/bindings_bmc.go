@@ -194,7 +194,7 @@ func (b *BMCBinding) GetSensors(profileID uint64) (map[string]interface{}, error
 }
 
 // GetSystemInfo reads the inventory of a device profile's host: maker,
-// product, serial number, firmware and BIOS versions and power state.
+// product, serial number, firmware and BIOS versions, power state and health.
 func (b *BMCBinding) GetSystemInfo(profileID uint64) (map[string]interface{}, error) {
 	cl, err := b.getClient()
 	if err != nil {
