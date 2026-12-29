@@ -270,7 +270,7 @@ func TestExecuteKMSListKeys_DefaultLimit(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
 	var capturedLimit int
-	svc.kmsListKeysFunc = func(ctx context.Context, limit, offset int) (interface{}, error) {
+	svc.kmsListKeysFunc = func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 		capturedLimit = limit
 		return map[string]interface{}{"keys": []interface{}{}}, nil
 	}
@@ -290,6 +290,25 @@ func TestExecuteKMSListKeys_DefaultLimit(t *testing.T) {
 	}
 	if capturedLimit != 7 {
 		t.Errorf("explicit limit = %d, want 7", capturedLimit)
+	}
+}
+
+func TestExecuteKMSListKeys_HandsOnTheCursor(t *testing.T) {
+	svc := newMockServiceProvider()
+	var cursors []string
+	svc.kmsListKeysFunc = func(_ context.Context, _ int, cursor string) (interface{}, error) {
+		cursors = append(cursors, cursor)
+		return map[string]interface{}{"keys": []interface{}{}}, nil
+	}
+	registry := NewToolRegistry(svc, newTestLogger())
+
+	for _, args := range []map[string]interface{}{{}, {"cursor": "2"}} {
+		if _, err := registry.ExecuteTool(context.Background(), "kms_list_keys", args); err != nil {
+			t.Fatalf("ExecuteTool %v: %v", args, err)
+		}
+	}
+	if len(cursors) != 2 || cursors[0] != "" || cursors[1] != "2" {
+		t.Errorf("cursors = %q, want none and then \"2\"", cursors)
 	}
 }
 
