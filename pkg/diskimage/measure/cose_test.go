@@ -116,7 +116,7 @@ func TestSignManifestRoundTrip(t *testing.T) {
 	}
 }
 
-// corim-meta's validity times are epoch-based, #6.1, as corim-11 types them.
+// corim-meta's validity times are epoch-based, #6.1, as corim-12 types them.
 func TestSignManifestCoRIMMeta(t *testing.T) {
 	pki := newPKI(t, p384)
 	data, err := SignManifest(testManifest(t), pki.key, pki.chain, testSigner)
