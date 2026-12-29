@@ -143,7 +143,12 @@ func TestOverlayND_SuppressesKnownTargets(t *testing.T) {
 		punts, _ := ovlNDPunts(ctx, t, ovsClient)
 		return punts == 1
 	})
-	ovlNDSettle(t)
+	// Every punt change settles before the next solicitation. Over an old
+	// megaflow, one sent after a punt is installed can still flood, and one
+	// sent after a punt is removed can still go through the meter to the
+	// controller: the controller answers it, or, after a burst has drained the
+	// meter, the meter drops it, and either way it never floods.
+	settleDatapath(t)
 
 	t.Run("KnownTargetAnsweredOnTheSegmentVLANNotFlooded", func(t *testing.T) {
 		floods := ovlNDFloodPackets(ctx, t, ovsClient)
@@ -219,7 +224,7 @@ func TestOverlayND_SuppressesKnownTargets(t *testing.T) {
 			punts, _ := ovlNDPunts(ctx, t, ovsClient)
 			return punts == 0 && handler.GetStatus().NDSuppression.Fallbacks > fallbacks
 		})
-		ovlNDSettle(t)
+		settleDatapath(t)
 		floods := ovlNDFloodPackets(ctx, t, ovsClient)
 		sendNDFrame(t, conn, neighborSolicitation(solicitorMAC, ovlNDSolicitorIP, ovlNDTargetIP))
 		waitFor(ctx, t, "the solicitation to flood", 50*time.Millisecond, 10*time.Second, func() bool {
@@ -235,7 +240,7 @@ func TestOverlayND_SuppressesKnownTargets(t *testing.T) {
 			punts, _ := ovlNDPunts(ctx, t, ovsClient)
 			return punts == 1
 		})
-		ovlNDSettle(t)
+		settleDatapath(t)
 		sendNDFrame(t, conn, neighborSolicitation(solicitorMAC, ovlNDSolicitorIP, ovlNDTargetIP))
 		_, answered = readProxyAdvert(t, conn, ovlNDTargetIP, 10*time.Second)
 		assert.True(t, answered, "the returned controller answers again")
@@ -260,7 +265,7 @@ func TestOverlayND_SuppressesKnownTargets(t *testing.T) {
 		assert.Greater(t, after.MeterDropped+after.QueueDropped, before.MeterDropped+before.QueueDropped,
 			"the fallback follows a drop")
 
-		ovlNDSettle(t)
+		settleDatapath(t)
 		floods := ovlNDFloodPackets(ctx, t, ovsClient)
 		// A failed flood wait shows whether a punt, a megaflow to the meter or
 		// the meter itself was there by then.
@@ -366,20 +371,17 @@ func ovlNDPunts(ctx context.Context, t *testing.T, client *ovs.Client) (int, int
 	return len(flows), packets
 }
 
-// ovlNDSettle makes the datapath follow a punt change the OpenFlow tables
-// already show. OVS revalidates its kernel megaflows asynchronously, so a
-// solicitation sent right after a punt is removed can still ride the old
-// megaflow through the meter to the controller: the controller answers it,
-// or, after a burst has drained the meter, the meter drops it, and either
-// way it never floods. One sent right after a punt is installed can still
-// flood. `revalidator/wait` is not enough: it replies when the revalidation
-// round in progress ends, and a round that began before the punt change can
-// keep the old megaflow. `revalidator/purge` deletes every megaflow before it
-// replies, pushing their statistics to the OpenFlow flows first, so the next
-// packet is translated against the tables as they are and the flow counters
-// read afterwards are current. Every send that follows a punt change purges
-// here first.
-func ovlNDSettle(t *testing.T) {
+// settleDatapath makes the datapath follow a flow or group change the OpenFlow
+// tables already show. OVS brings its megaflows in line with the tables in
+// rounds, and an OpenFlow barrier does not wait for one, so a packet sent right
+// after the change can still ride an old megaflow. `revalidator/wait` is not
+// enough: it replies when the round in progress ends, and a round that began
+// before the change can keep the old megaflow. `revalidator/purge` deletes
+// every megaflow before it replies, pushing their statistics to the OpenFlow
+// flows first, so the next packet is translated against the tables as they are
+// and the flow counters read afterwards are current. Every send that follows a
+// change settles here first.
+func settleDatapath(t *testing.T) {
 	t.Helper()
 	runCmd(t, "ovs-appctl", "revalidator/purge")
 }

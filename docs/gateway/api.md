@@ -340,7 +340,10 @@ kernel's reason is in the message on every transport.
 **Flow measurement mutates the bridge.** It installs ephemeral flows into the
 dedicated perf table 250 under cookie `0xF1BE00FF00000000`, times the install,
 and removes them with one cookie-scoped delete
-(`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
+(`pkg/sdn/gateway/services/perf/service.go`). Each flow carries an OpenFlow hard
+timeout of 60 seconds (`FlowHardTimeout`, not a setting): a run whose delete
+fails returns an error, and the switch removes the flows it left by itself.
+The flow table changes, which is why the measurement is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
 `sdn:read` (`pkg/api/mcp/authz.go`).
 
@@ -350,8 +353,16 @@ any other value is 400), admin of the system tenant only, with `sdn:read`
 (`pkg/webservice/v1/rest/gateway/perf.go`, #2052). A query string that does not
 parse is 400 and never reaches the service, so a malformed `?zone=` cannot read
 every zone. The order of the checks and the not-configured answer are as for
-the load balancer (§5). The flow measurement stays on the daemon's REST server
-alone.
+the load balancer (§5).
+
+The web service serves the flow measurement at the daemon's path and with its
+JSON, behind the same checks but with `sdn:write`. The body is one JSON object
+of at most 4 KiB with the fields `count`, `batch` and `bridge`, all optional:
+`{}` measures 1000 flows, one by one, on the default bridge. An unknown field,
+or anything after the object, is 400 and never reaches the service. A run gets
+60 seconds; one that is cut short is an error, and its flows are removed. The
+reply may take two minutes, whatever the server's write timeout is, so a client
+waits that long.
 
 The perf sub-opcodes are served by the same shared perf service as the other
 transports; when the perf backend is not wired, they return
@@ -497,7 +508,7 @@ The gRPC scope catalog (`pkg/api/grpc/method_permissions.go`) is
 **`GatewayService` is fully scoped** under resource `sdn`: the VIP, snapshot,
 perf, IPAM, BGP, status and mode RPCs all carry `sdn:read`, `sdn:write` or
 `sdn:delete`. `GetPerfFlows` needs `sdn:write` because it installs and removes
-ephemeral flows. **`ProxyService` is fully scoped** under `proxy`
+ephemeral flows; its web service route checks the same scope (§6). **`ProxyService` is fully scoped** under `proxy`
 ([`docs/proxy/api.md`](../proxy/api.md) §7).
 
 On MCP, the `gateway_ipam_*`, `gateway_lb_*`, `gateway_nat64_status`,

@@ -532,13 +532,13 @@ refuses to start when the routes cannot be mounted.
 **The daemon REST plane serves the device operator routes.**
 `SetDeviceRouterHandlers` (`pkg/api/daemon/device_rest.go`) mounts the
 webservice device router (`pkg/webservice/v1/router`) at `/api/v1` when the
-device, profile and template services are configured: `/devices/**` (CRUD,
+device, profile and template services are configured: `/platform/devices/**` (CRUD,
 count, serial, attest, `attest-cert/record`, `disable`, `enable`),
 `/device/profiles/**` (CRUD, count, `match`, serial, MAC, `find-config`,
 `assign`, `unassign`), `/device/templates/**` and `/device/activate-json`.
 `SetDeviceHandlers` then mounts the device facade (`pkg/api/rest`) for the
-paths the router does not serve, among them `/api/v1/devices/profiles/**` and
-`/api/v1/devices/{id}/{activate,state}`. Both run behind
+paths the router does not serve, among them `/api/v1/platform/devices/profiles/**` and
+`/api/v1/platform/devices/{id}/{activate,state}`. Both run behind
 `ScopeGuard.Authenticate`, and the router checks each route's own scope again
 through the guard:
 

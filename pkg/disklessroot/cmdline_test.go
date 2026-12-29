@@ -2,6 +2,10 @@ package disklessroot
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -156,6 +160,108 @@ func TestBootModelFromCmdline(t *testing.T) {
 	if _, err := BootModelFromCmdline(ParamBootModel + "=iscsi"); !errors.As(err, &fieldErr) {
 		t.Fatalf("BootModelFromCmdline with an unknown model = %v, want a FieldError", err)
 	}
+}
+
+func TestBootImage_NetworkRoundTrip(t *testing.T) {
+	installed := testParams(t)
+	if joined := strings.Join(installed.Args(), " "); strings.Contains(joined, ParamBootImage) {
+		t.Fatalf("Args() of an installed image = %q, want no %s", joined, ParamBootImage)
+	}
+
+	served := installed
+	served.BootImage = BootImageNetwork
+	joined := strings.Join(served.Args(), " ")
+	if !strings.Contains(" "+joined+" ", " platform_boot_image=network ") {
+		t.Fatalf("Args() of a served image = %q, want platform_boot_image=network", joined)
+	}
+	got, ok, err := ParamsFromCmdline("console=ttyS0 " + joined + " quiet")
+	if err != nil || !ok || got != served {
+		t.Fatalf("round trip = %+v, %v, %v, want %+v", got, ok, err, served)
+	}
+
+	got, ok, err = ParamsFromCmdline(strings.Join(installed.Args(), " "))
+	if err != nil || !ok || got.BootImage != "" {
+		t.Fatalf("without the parameter = %+v, %v, %v, want no boot image", got, ok, err)
+	}
+	if image := runBootImageShell(t, joined); image != BootImageNetwork {
+		t.Fatalf("platformd_boot_image = %q, want %q", image, BootImageNetwork)
+	}
+}
+
+// TestBootImage_UnknownValueRefused: Go and the boot scripts agree on every
+// value that is not the one word, and neither reads it as an installed image.
+func TestBootImage_UnknownValueRefused(t *testing.T) {
+	params := testParams(t)
+	valid := strings.Join(params.Args(), " ")
+	for name, word := range map[string]string{
+		"disk":           ParamBootImage + "=disk",
+		"empty":          ParamBootImage + "=",
+		"no value":       ParamBootImage,
+		"another case":   ParamBootImage + "=Network",
+		"a longer value": ParamBootImage + "=networkx",
+		"quoted":         ParamBootImage + `="network"`,
+		"twice":          ParamBootImage + "=network " + ParamBootImage + "=network",
+		"two values":     ParamBootImage + "=network " + ParamBootImage + "=disk",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fieldErr *FieldError
+			_, _, err := ParamsFromCmdline(valid + " " + word)
+			if !errors.As(err, &fieldErr) || fieldErr.Field != ParamBootImage {
+				t.Fatalf("ParamsFromCmdline = %v, want a %s FieldError", err, ParamBootImage)
+			}
+			if image := runBootImageShell(t, valid+" "+word); image != "unknown" {
+				t.Fatalf("platformd_boot_image = %q, want unknown", image)
+			}
+		})
+	}
+
+	params.BootImage = "disk"
+	var fieldErr *FieldError
+	if err := params.Validate(); !errors.As(err, &fieldErr) || fieldErr.Field != ParamBootImage {
+		t.Fatalf("Validate = %v, want a %s FieldError", err, ParamBootImage)
+	}
+}
+
+func TestBootImageShell_ReadsEveryFile(t *testing.T) {
+	const network, installed = "ro platform_boot_image=network", "ro quiet"
+	for name, tc := range map[string]struct {
+		cmdlines []string
+		want     string
+	}{
+		"no file":                  {nil, "installed"},
+		"none has it":              {[]string{installed, installed}, "installed"},
+		"the first has it":         {[]string{network, installed}, "network"},
+		"the second has it":        {[]string{installed, network}, "network"},
+		"tab separated":            {[]string{"ro\tplatform_boot_image=network\tquiet"}, "network"},
+		"a longer key":             {[]string{"xplatform_boot_image=network platform_boot_image_x=network"}, "installed"},
+		"one of them is not known": {[]string{network, "platform_boot_image=disk"}, "unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := runBootImageShell(t, tc.cmdlines...); got != tc.want {
+				t.Fatalf("platformd_boot_image = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// runBootImageShell runs platformd_boot_image under /bin/sh on one file per
+// command line, and on one that does not exist.
+func runBootImageShell(t *testing.T, cmdlines ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	args := []string{"-c", BootImageShell + `platformd_boot_image "$@"`, "sh", filepath.Join(dir, "missing")}
+	for i, cmdline := range cmdlines {
+		path := filepath.Join(dir, "cmdline"+strconv.Itoa(i))
+		if err := os.WriteFile(path, []byte(cmdline+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, path)
+	}
+	out, err := exec.Command("/bin/sh", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("platformd_boot_image: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func without(args []string, key string) []string {

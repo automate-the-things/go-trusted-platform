@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -28,11 +29,14 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"google.golang.org/grpc/codes"
@@ -771,6 +775,7 @@ func TestListCertificates_WithFilters(t *testing.T) {
 
 	mockCA := &configurableMockCA{
 		trustedRoot: rootCA.cert,
+		certStore:   newMockCertStore(),
 	}
 
 	logger := createTestLogger()
@@ -792,7 +797,7 @@ func TestListCertificates_WithFilters(t *testing.T) {
 func TestListCertificates_PaginationBeyondTotal(t *testing.T) {
 	t.Parallel()
 
-	mockCA := &configurableMockCA{}
+	mockCA := &configurableMockCA{certStore: newMockCertStore()}
 	logger := createTestLogger()
 	svc := NewCAGRPCService(logger, mockCA, nil)
 	ctx := context.Background()
@@ -815,7 +820,7 @@ func TestListCertificates_PaginationBeyondTotal(t *testing.T) {
 func TestListCertificates_MaxPageSize(t *testing.T) {
 	t.Parallel()
 
-	mockCA := &configurableMockCA{}
+	mockCA := &configurableMockCA{certStore: newMockCertStore()}
 	logger := createTestLogger()
 	svc := NewCAGRPCService(logger, mockCA, nil)
 	ctx := context.Background()
@@ -830,7 +835,7 @@ func TestListCertificates_MaxPageSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resp.Pagination.PageSize > caGRPCMaxPageSize {
+	if resp.Pagination.PageSize != certlist.MaxPageSize {
 		t.Error("page size should be capped at max")
 	}
 }
@@ -1303,6 +1308,81 @@ func TestVerifyCertificate_WithTrustedRoots(t *testing.T) {
 	}
 }
 
+// revocationOutageCA cannot answer whether a serial is revoked.
+type revocationOutageCA struct{ configurableMockCA }
+
+func (*revocationOutageCA) IsRevoked(*big.Int) (bool, error) {
+	return false, errors.New("revocation list unreachable")
+}
+
+// A failed revocation lookup is an error when the check was asked for, and
+// is not consulted when it was not.
+func TestVerifyCertificate_RevocationLookupFails(t *testing.T) {
+	t.Parallel()
+
+	rootCA := createTestCAWithKey(t, "Revocation Root CA")
+	leafCert := createCertSignedByCA(t, "test.example.com", rootCA)
+	svc := NewCAGRPCService(createTestLogger(), &revocationOutageCA{}, nil)
+	req := &platformv1.VerifyCertificateRequest{
+		CertificateDer:   leafCert.Raw,
+		TrustedRoots:     [][]byte{rootCA.cert.Raw},
+		VerifyRevocation: true,
+	}
+
+	_, err := svc.VerifyCertificate(context.Background(), req)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected Unavailable, got %v", err)
+	}
+
+	req.VerifyRevocation = false
+	if _, err := svc.VerifyCertificate(context.Background(), req); err != nil {
+		t.Fatalf("unrequested revocation check: %v", err)
+	}
+}
+
+// contextObjects answers each read with the error of the context it was given.
+type contextObjects struct{ objectstorage.Client }
+
+func (contextObjects) GetObject(ctx context.Context, _ *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("the request context did not reach the lookup")
+}
+
+// The caller learns that the status is unknown; why is for the server's log.
+func TestVerifyCertificate_RevocationLookupFails_CauseIsLogged(t *testing.T) {
+	t.Parallel()
+
+	leaf := createTestCAWithKey(t, "Revocation Root CA").cert
+	req := &platformv1.VerifyCertificateRequest{CertificateDer: leaf.Raw, VerifyRevocation: true}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for name, tt := range map[string]struct {
+		ctx     context.Context
+		ca      xkmsca.CACertificateAuthority
+		objects objectstorage.Client
+		cause   string
+	}{
+		"CA lookup fails":     {ctx: context.Background(), ca: &revocationOutageCA{}, cause: "revocation list unreachable"},
+		"request is canceled": {ctx: cancelled, ca: &configurableMockCA{}, objects: contextObjects{}, cause: context.Canceled.Error()},
+	} {
+		var log bytes.Buffer
+		svc := NewCAGRPCService(logging.NewLogger(slog.LevelError, &log), tt.ca, tt.objects)
+		_, err := svc.VerifyCertificate(tt.ctx, req)
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("%s: expected Unavailable, got %v", name, err)
+		}
+		if got := status.Convert(err).Message(); got != "certificate revocation status could not be established" {
+			t.Errorf("%s: answer = %q", name, got)
+		}
+		if !strings.Contains(log.String(), tt.cause) {
+			t.Errorf("%s: the log lacks the cause %q: %s", name, tt.cause, log.String())
+		}
+	}
+}
+
 func TestGetCRL_NilCA(t *testing.T) {
 	t.Parallel()
 
@@ -1576,25 +1656,6 @@ func TestGetCertificateStatus(t *testing.T) {
 	}
 }
 
-func TestGetCertificateType(t *testing.T) {
-	t.Parallel()
-
-	rootCA := createTestCAWithKey(t, "Test CA")
-	service := &CAGRPCService{}
-
-	// CA cert
-	if service.getCertificateType(rootCA.cert) != platformv1.CertificateType_CERTIFICATE_TYPE_CA {
-		t.Error("expected CA type")
-	}
-
-	// Server cert (has ServerAuth)
-	serverCert := createCertSignedByCA(t, "server.example.com", rootCA)
-	certType := service.getCertificateType(serverCert)
-	if certType != platformv1.CertificateType_CERTIFICATE_TYPE_SERVER {
-		t.Errorf("expected SERVER type, got %v", certType)
-	}
-}
-
 func TestCertToSummary_Nil(t *testing.T) {
 	t.Parallel()
 
@@ -1733,61 +1794,6 @@ func TestErrCertificateNotFoundGRPC(t *testing.T) {
 	expected := "certificate not found: 123"
 	if err.Error() != expected {
 		t.Errorf("expected %s, got %s", expected, err.Error())
-	}
-}
-
-func TestMatchesCertFilter(t *testing.T) {
-	t.Parallel()
-
-	rootCA := createTestCAWithKey(t, "Root CA")
-	service := &CAGRPCService{}
-
-	// Match status filter
-	req := &platformv1.ListCertificatesRequest{
-		StatusFilter: platformv1.CertificateStatus_CERTIFICATE_STATUS_VALID,
-	}
-	if !service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected match for valid status")
-	}
-
-	// Non-match status filter
-	req = &platformv1.ListCertificatesRequest{
-		StatusFilter: platformv1.CertificateStatus_CERTIFICATE_STATUS_EXPIRED,
-	}
-	if service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected no match for expired status")
-	}
-
-	// Match type filter
-	req = &platformv1.ListCertificatesRequest{
-		TypeFilter: platformv1.CertificateType_CERTIFICATE_TYPE_CA,
-	}
-	if !service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected match for CA type")
-	}
-
-	// Non-match type filter
-	req = &platformv1.ListCertificatesRequest{
-		TypeFilter: platformv1.CertificateType_CERTIFICATE_TYPE_SERVER,
-	}
-	if service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected no match for server type")
-	}
-
-	// Match issuer filter
-	req = &platformv1.ListCertificatesRequest{
-		IssuerFilter: "Root CA",
-	}
-	if !service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected match for issuer")
-	}
-
-	// Non-match issuer filter
-	req = &platformv1.ListCertificatesRequest{
-		IssuerFilter: "Other CA",
-	}
-	if service.matchesCertFilter(rootCA.cert, req) {
-		t.Error("expected no match for different issuer")
 	}
 }
 

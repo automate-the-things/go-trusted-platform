@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -164,6 +165,40 @@ func assertStatusCode(t *testing.T, err error, code codes.Code) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, code, st.Code())
+}
+
+func TestVMOpsErrToStatus_SharedFolder(t *testing.T) {
+	refused := &compute.SentinelCauseError{
+		Sentinel: compute.ErrSharedFolderRefused,
+		Cause:    &compute.MessageError{Msg: "/srv/data is a folder, not a disk image"},
+	}
+	launch := &compute.SentinelCauseError{Sentinel: compute.ErrMigrationReceiveFailed, Cause: refused}
+	for name, err := range map[string]error{
+		"disk attach":       vmOpsErrToStatus(refused),
+		"migration":         prepareMigrationErrToStatus(refused),
+		"migration, launch": prepareMigrationErrToStatus(launch),
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertStatusCode(t, err, codes.InvalidArgument)
+			assert.Contains(t, err.Error(), "mount a share", "the message names the way to do it")
+		})
+	}
+}
+
+// The receiver's refusal of a network mode is the caller's error, not a
+// failure of this host.
+func TestPrepareMigration_UnknownNetworkModeIsInvalidArgument(t *testing.T) {
+	invalid := qemu.ValidateNetwork("user,smb=/srv", "", "")
+	require.Error(t, invalid)
+	svc := newMigrationReceiverService(&migrationReceiverOrchestrator{
+		grpcMockOrchestrator: newGRPCMockOrchestrator(),
+		receiveErr:           &compute.SentinelCauseError{Sentinel: compute.ErrInvalidVMSpec, Cause: invalid},
+	})
+	_, err := svc.PrepareMigration(context.Background(), &platformv1.PrepareMigrationRequest{
+		VmName: "guest",
+		Spec:   &platformv1.VMMigrationSpec{MemoryMb: 1024, NetworkMode: "user,smb=/srv"},
+	})
+	assertStatusCode(t, err, codes.InvalidArgument)
 }
 
 // =============================================================================

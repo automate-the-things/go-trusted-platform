@@ -70,17 +70,147 @@ platformd_valid_prefix() {
 // installer wrote — static when the file says so, DHCP otherwise or when there
 // is no file — and sets the hostname the IAK/IDevID certificates are named
 // after. The firstboot path calls it for diagnostics; the diskless path needs
-// it to fetch its root.
+// it to fetch its root. platformd_network_until is the form for an image the
+// boot server served: nothing names an interface there, so it tries each one
+// with a link until the root is there.
 const platformdNetworkUpShell = disklessroot.NetworkConfShell + `
+# Load all common NIC drivers (virtual and bare metal).
+# Usage: platformd_load_nic_drivers
+platformd_load_nic_drivers() {
+    for drv in virtio_net e1000 e1000e igb ixgbe i40e ice mlx5_core bnxt_en; do
+        modprobe "$drv" 2>/dev/null || true
+    done
+}
+
+# Print "<address> <name>" of every Ethernet interface, in the order of their
+# addresses: the kernel may hand out the names differently at each boot. With
+# "linked" only those that have a link.
+# Usage: platformd_ethernet_interfaces [linked]
+platformd_ethernet_interfaces() {
+    for _net in /sys/class/net/*; do
+        [ "$(cat "$_net/type" 2>/dev/null)" = "1" ] || continue
+        if [ "${1:-}" = "linked" ] && [ "$(cat "$_net/carrier" 2>/dev/null)" != "1" ]; then
+            continue
+        fi
+        echo "$(cat "$_net/address" 2>/dev/null) ${_net##*/}"
+    done | sort
+}
+
+# Bring every Ethernet interface up and wait for links: until all have one,
+# for ten seconds when some have, for thirty when none has.
+# Usage: platformd_wait_for_links
+platformd_wait_for_links() {
+    _seen=""
+    _waited=0
+    while [ "$_waited" -lt 30 ]; do
+        _all=$(platformd_ethernet_interfaces)
+        while read -r _ _iface; do
+            [ -n "$_iface" ] && ip link set "$_iface" up 2>/dev/null
+        done <<EOF
+$_all
+EOF
+        _linked=$(platformd_ethernet_interfaces linked)
+        # A port can still turn up after its driver is loaded, so the list has
+        # to be the same twice before a link on all of it counts.
+        if [ -n "$_linked" ]; then
+            [ "$_linked" = "$_all" ] && [ "$_all" = "$_seen" ] && return 0
+            [ "$_waited" -ge 10 ] && return 0
+        fi
+        _seen="$_all"
+        _waited=$((_waited + 1))
+        sleep 1
+    done
+}
+
+# Write the script udhcpc runs with a lease. It checks the host name before
+# anything else sees it, notes the name (or "!" for one that is refused) and
+# hands over to the script that puts the address on the interface. The name is
+# for display: whoever answers a DHCP request chooses it.
+# Usage: platformd_write_lease_script
+platformd_write_lease_script() {
+    cat > /usr/share/udhcpc/platformd-lease.script <<'LEASE_SCRIPT' || return 1
+#!/bin/sh
+LC_ALL=C
+export LC_ALL
+
+# Succeed when $1 is one DNS label (RFC 1123): letters, digits and inner
+# hyphens, 63 characters at most. udhcpc itself puts "bad" in place of a
+# malformed name, so that word is not a name either.
+platformd_dns_label() {
+    case "$1" in
+        '' | bad | -* | *- | *[!A-Za-z0-9-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 63 ]
+}
+
+if [ -n "${hostname:-}" ]; then
+    if platformd_dns_label "$hostname"; then
+        echo "$hostname" > /run/platformd-lease-hostname
+    else
+        echo '!' > /run/platformd-lease-hostname
+        unset hostname
+    fi
+fi
+exec /usr/share/udhcpc/default.script "$@"
+LEASE_SCRIPT
+    chmod 755 /usr/share/udhcpc/platformd-lease.script
+}
+
+# Ask for a lease on one interface and leave its settings in the NET_* values
+# platformd_seed_node_settings reads. Returns 1 without a lease.
+# Usage: platformd_lease <interface>
+platformd_lease() {
+    NET_IFACE="$1"
+    NET_TYPE="dhcp"
+    NET_HOSTNAME=""
+    : > /etc/resolv.conf
+    platformd_write_lease_script || return 1
+    rm -f /run/platformd-lease-hostname
+    info "PLATFORMD: Configuring DHCP on $NET_IFACE..."
+    if ! udhcpc -i "$NET_IFACE" -n -q -t 5 -O hostname -s /usr/share/udhcpc/platformd-lease.script 2>/dev/null; then
+        info "PLATFORMD: No lease on $NET_IFACE"
+        return 1
+    fi
+    if [ -f /run/platformd-lease-hostname ]; then
+        read -r NET_HOSTNAME < /run/platformd-lease-hostname
+        if [ "$NET_HOSTNAME" = "!" ]; then
+            NET_HOSTNAME=""
+            warn "PLATFORMD: Ignored the host name in the lease on $NET_IFACE: it is not one DNS label"
+        fi
+    fi
+    if [ ! -s /etc/resolv.conf ]; then
+        info "PLATFORMD: DHCP did not configure DNS, using fallback"
+        echo "nameserver 8.8.8.8" > /etc/resolv.conf
+    fi
+}
+
+# Try each interface that has a link, in turn, until the given command
+# succeeds over its lease. The address of one that did not bring it is taken
+# off again, so it is not the way out for the next.
+# Usage: platformd_network_until <command>
+platformd_network_until() {
+    platformd_load_nic_drivers
+    platformd_wait_for_links
+    for _try in $(platformd_ethernet_interfaces linked | cut -d ' ' -f 2); do
+        if platformd_lease "$_try" && "$1"; then
+            info "PLATFORMD: $_try brought the root"
+            if [ -n "$NET_HOSTNAME" ]; then
+                hostname "$NET_HOSTNAME" 2>/dev/null || true
+            fi
+            return 0
+        fi
+        ip addr flush dev "$_try" 2>/dev/null
+        ip route flush dev "$_try" 2>/dev/null
+    done
+    return 1
+}
+
 # Bring the network up from a network.conf, or DHCP on eth0 without one.
 # Usage: platformd_network_up <network.conf path or "">
 platformd_network_up() {
     NETWORK_CONF="$1"
 
-    # Load all common NIC drivers (virtual and bare metal)
-    for drv in virtio_net e1000 e1000e igb ixgbe i40e ice mlx5_core bnxt_en; do
-        modprobe "$drv" 2>/dev/null || true
-    done
+    platformd_load_nic_drivers
 
     NET_IFACE=""
     NET_TYPE=""
@@ -166,7 +296,8 @@ platformd_network_up() {
 // network modules, so nothing else carries them. busybox udhcpc only obtains
 // a lease: the default.script it runs (busybox's, from the root the initramfs
 // is built in) puts the address, route and resolver on the interface with ip,
-// cut, chmod and mv. A diskless node fetches its root over that network, and a
+// cut, chmod and mv; sort puts the interfaces of a served image in one order.
+// A diskless node fetches its root over that network, and a
 // diskless-nbd node reaches its NBD export over it, so a missing piece fails
 // either's initramfs build instead of producing a node that cannot boot; a
 // disk install only warns, since its initramfs needs the network for a
@@ -178,7 +309,7 @@ const platformdInstallNetworkShell = disklessroot.BootModelShell + nbdNodeShell 
 # Usage: platformd_install_network <build root, "" for /> <cmdline file>
 platformd_install_network() {
     _net_missing=""
-    for _bin in udhcpc ip cut chmod mv; do
+    for _bin in udhcpc ip cut chmod mv sort; do
         inst_multiple "$_bin" 2>/dev/null || _net_missing="$_net_missing $_bin"
     done
     for _bin in ping hostname; do

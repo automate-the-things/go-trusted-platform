@@ -74,6 +74,9 @@ func (a *CLIAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions)
 	if opts.DisplayName != "" {
 		args = append(args, "--display-name", opts.DisplayName)
 	}
+	if opts.IsolationClass != "" {
+		args = append(args, "--isolation-class", opts.IsolationClass)
+	}
 	t, err := a.runTenant(ctx, "CreateTenant", args...)
 	if err != nil {
 		return nil, err
