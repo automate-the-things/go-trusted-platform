@@ -797,18 +797,20 @@ verifier proves they hash to the digest the TPM signed and only then treats
 them as evidence. The attester never supplies the expected state:
 
 ```json
-{"evidence": "<base64 of {\"quote\":…,\"signature\":…,\"nonce\":…,\"pcrs\":{\"0\":…,\"7\":…}}>"}
+{"evidence": "<base64 of {\"quote\":…,\"signature\":…,\"nonce\":…,\"pcrs\":{\"0\":…,\"7\":…}}>", "challenge_id": "<challenge_id of the issued challenge>"}
 ```
 
-The optional `challenge_id` names a challenge the server issued for this device
+The required `challenge_id` names a challenge the server issued for this device
 (`POST /api/v1/platform/devices/{id}/attest/challenge`, `IssueAttestationChallenge`,
 `device_attest_challenge`). The nonce is 32 bytes and expires after five
-minutes. A request without `challenge_id` is evaluated against the nonce in its
-evidence. A challenge is consumed on the first attempt, whether or not the
+minutes. A request without `challenge_id` is refused with `InvalidArgument`
+(400) on every transport, before its evidence is evaluated, and changes
+nothing. A challenge is consumed on the first attempt, whether or not the
 quote verifies:
 
 | Cause | gRPC code | REST |
 |---|---|---|
+| No `challenge_id` in the request | `InvalidArgument` | 400 |
 | Unknown, used or expired challenge, a challenge issued for another device, or a nonce that is not the challenge's | `FailedPrecondition` | 409 |
 | A challenge issued for another tenant | `PermissionDenied` | 403 |
 
@@ -1295,7 +1297,7 @@ stored entity as JSON (`id`, `serial`, `model`, `ek_cert`, `att_pub`,
 | `device_list` | `device_type`, `status` (filters) | `device:read` |
 | `device_update` | **`device_id`**, `model`, `serial`; the attestation fields are server-owned (§3.3) and ignored | `device:write` |
 | `device_delete` | **`device_id`** | `device:delete` |
-| `device_attest` | **`device_id`**, **`evidence`** (base64), `challenge_id` (§4.4) | `device:write` |
+| `device_attest` | **`device_id`**, **`evidence`** (base64), **`challenge_id`** (§4.4; optional in the tool schema, the server refuses its absence) | `device:write` |
 | `device_attest_challenge` | **`device_id`** → `challenge_id`, `nonce`, `expires_at`, `status` | `device:write` |
 | `device_record_attest_cert` | **`device_id`**, `reissue` (default `false`), `clear_on_refusal` (default `false`) (§4.5) | `device:write` |
 | `device_provision` | **`device_id`**, **`profile`** (below) | `device:write` |
@@ -1480,7 +1482,7 @@ codes, QUIC translates them, and MCP translates them to the JSON-RPC codes of
 
 | gRPC code | QUIC | REST | Device cause |
 |---|---|---|---|
-| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
+| `InvalidArgument` | `0x09` `StatusInvalidArgument` | 400 | An invalid device, profile or template id; `ErrDeviceIdentityRequired`; `ErrTemplateNameRequired`; `ErrNilTemplate`; `ErrProfileVLANsNotDistinct`; `ErrRetiredNetworkKey` (§3.5); `ErrTLSServerNameClearConflict`; `ErrInvalidAttestationEvidence`; an attest request without `challenge_id` (§4.4); `entities.ErrInvalidDICEDeviceID`, `ErrInvalidGoldenFWHash`, `ErrInvalidDeviceClass`; a create without a serial; an EK certificate that does not parse on assign |
 | `NotFound` | `0x02` `StatusNotFound` | 404 | Unknown device, profile or template; `ErrNoMatchingConfig` |
 | `AlreadyExists` | `0x06` `StatusAlreadyExists` | 409 | `ErrDeviceSerialExists` — creating or renaming a device to a serial another device carries (§2) |
 | `Aborted` | `0x06` `StatusAlreadyExists` | 409 | The record changed while a certificate was being cleared (§4.5) |
