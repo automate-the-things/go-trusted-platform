@@ -149,6 +149,35 @@ func citationPattern(names []string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)(?:` + strings.Join(quoted, "|") + `)(?:[^0-9a-z]|$)`)
 }
 
+// citationSearch finds the replaced documents that a file cites. The
+// expression has no fixed prefix and walks every byte, which takes minutes over
+// the whole repository with the race detector, so it runs only on a file that
+// holds one of the names as plain text.
+type citationSearch struct {
+	plain   [][]byte // the names in lower case
+	pattern *regexp.Regexp
+}
+
+// newCitationSearch builds the plain-text check and the expression from the
+// same names, which are ASCII.
+func newCitationSearch(names []string) citationSearch {
+	search := citationSearch{pattern: citationPattern(names)}
+	for _, name := range names {
+		search.plain = append(search.plain, bytes.ToLower([]byte(name)))
+	}
+	return search
+}
+
+// mayCite reports whether data holds one of the names, whatever its case and
+// whatever follows it. The expression also takes the long s (U+017F) for an s,
+// and ToLower keeps that letter, so a file that has one is left to the
+// expression. ToLower turns the Kelvin sign (U+212A) into a k.
+func (c citationSearch) mayCite(data []byte) bool {
+	lower := bytes.ToLower(data)
+	return bytes.Contains(lower, []byte("\u017f")) ||
+		slices.ContainsFunc(c.plain, func(name []byte) bool { return bytes.Contains(lower, name) })
+}
+
 // citationFindings returns one "name:line" finding per line of data that
 // cites a replaced document.
 func citationFindings(name, data string, replaced *regexp.Regexp) []string {
@@ -217,7 +246,7 @@ func TestReferenceIndex_NoTextCitesAReplacedDocument(t *testing.T) {
 	root := repoRoot(t)
 	names := replacedCitations(readRepoFile(t, root, referenceIndex))
 	require.NotEmpty(t, names, "%s has no rows under %q", referenceIndex, replacedHeading)
-	replaced := citationPattern(names)
+	search := newCitationSearch(names)
 
 	var findings []string
 	for _, name := range trackedFiles(t, root) {
@@ -232,10 +261,10 @@ func TestReferenceIndex_NoTextCitesAReplacedDocument(t *testing.T) {
 		}
 		data, err := os.ReadFile(filepath.Join(root, name))
 		require.NoError(t, err)
-		if bytes.IndexByte(data, 0) >= 0 || !replaced.Match(data) {
+		if bytes.IndexByte(data, 0) >= 0 || !search.mayCite(data) {
 			continue
 		}
-		findings = append(findings, citationFindings(name, string(data), replaced)...)
+		findings = append(findings, citationFindings(name, string(data), search.pattern)...)
 	}
 	require.Empty(t, findings, "cite the current document; %s names it", referenceIndex)
 }
@@ -271,6 +300,15 @@ func TestReferenceIndex_Detects(t *testing.T) {
 		require.Equal(t, []string{"x.go:2: // see STD-1."}, citationFindings("x.go", "\n// see STD-1.\n", replaced))
 		require.Len(t, citationFindings("x.md", "per std rev. 1", replaced), 1)
 		require.Empty(t, citationFindings("x.md", "std-2, std-12 and std-1a", replaced))
+	})
+	t.Run("the plain-text check before the expression", func(t *testing.T) {
+		search := newCitationSearch(replacedCitations(index))
+		for _, cites := range []string{"// see STD-1.", "per std rev. 1", "\u017ftd-1", "caf\u00c9 \xff StD-1"} {
+			require.True(t, search.mayCite([]byte(cites)), cites)
+			require.Len(t, citationFindings("x.md", cites, search.pattern), 1, cites)
+		}
+		require.False(t, search.mayCite([]byte("std-2, Std Rev. 2 and other-1")))
+		require.True(t, newCitationSearch([]string{"key-1"}).mayCite([]byte("\u212aEY-1")))
 	})
 	t.Run("a link", func(t *testing.T) {
 		require.Equal(t, []string{referenceDir + "/a/std-2.txt", "ROADMAP.md"},
