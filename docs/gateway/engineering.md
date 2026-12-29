@@ -2089,7 +2089,7 @@ table 20 (ct gate)   priority 260 per backend B:P of every VIP (reply divert):
                          -> load:1->reg1[0], ct(table=29,zone=Zhairpin,nat)
                      priority 250 per VIP (request divert):
                        ip,nw_proto=P,nw_dst=VIP,tp_dst=PORT
-                         -> ct(table=26,zone=Zvip,nat)
+                         -> load:MARK->reg1[16..31], ct(table=26,zone=Zconn,nat)
                      (the table-20 miss belongs to the base pipeline,
                       not to the load balancer)
 
@@ -2102,18 +2102,18 @@ table 26 (dispatch)  priority 400: ct_state=+inv+trk           -> drop
                      priority 0 miss:                          -> drop
 
 group G (select)     one bucket per healthy backend, weight = backend weight
-                       ct(commit,zone=Zvip,nat(dst=B:P),table=28)
+                       ct(commit,zone=Zconn,nat(dst=B:P),table=28)
 
 table 28 (hairpin)   priority 200 per VIP per hairpin prefix H:
-                       ct_state=+new+trk,ct_zone=Zvip,ip,nw_src=H
+                       ct_state=+new+trk,reg1=MARK<<16/0xffff0000,ip,nw_src=H
                          -> ct(commit,zone=Zhairpin,nat(src=VIP),table=30)
-                       ct_state=+est+trk,ct_zone=Zvip,ip,nw_src=H
+                       ct_state=+est+trk,reg1=MARK<<16/0xffff0000,ip,nw_src=H
                          -> ct(zone=Zhairpin,nat,table=30)
                      priority 0 miss:                          -> goto_table:30
 
 table 29 (reply)     priority 200 per backend B:P (back from the hairpin zone):
                        ct_zone=Zhairpin,ip,nw_proto=P,nw_src=B,tp_src=P
-                         -> ct(table=29,zone=Zvip,nat)
+                         -> ct(table=29,zone=Zconn,nat)
                      priority 100: ct_state=+est+rpl+trk       -> goto_table:30
                      priority 0 miss:                          -> resubmit(,20)
 ```
@@ -2135,11 +2135,11 @@ connected to, and reset the connection.
 
 The service therefore installs a **reply divert per backend**. It is keyed on
 the backend's source address and port, and runs `ct(nat)` in the hairpin zone
-(table 20), then in the VIP's zone (table 29). Conntrack reverses whatever
+(table 20), then in the connection zone (table 29). Conntrack reverses whatever
 translations the connection was committed with, so the client receives
 `VIP:PORT -> client`. Both lookups recirculate into table 29, and `ct_zone`
 tells them apart: the per-backend flow takes a packet back from the hairpin
-zone; a packet back from the VIP zone falls to the verdicts.
+zone; a packet back from the connection zone falls to the verdicts.
 
 **A backend's own traffic is left alone.** The divert matches by source
 address:port, so it also catches traffic the backend sends from its service
@@ -2148,20 +2148,22 @@ connected to the backend directly. Table 29 lets only `+est+rpl` (a reply of a
 committed VIP connection) continue. Everything else is resubmitted to table 20
 with register 1 bit 0 set. The reply divert matches only packets with that bit
 clear, so the packet then meets the firewall and NAT gates exactly as if the
-load balancer were not installed. The NAT service owns register 0.
+load balancer were not installed. The upper half of register 1 holds the VIP's
+mark (see [Conntrack zones and group IDs](#conntrack-zones-and-group-ids)). The
+NAT service owns register 0.
 
 The one exception is a direct connection that has the same 4-tuple at the
 backend as a VIP connection. That happens when one address is both a VIP
 client and a direct peer of the backend, and reuses a source port: the
-backend's reply to the direct connection is then `+est+rpl` in the VIP zone,
+backend's reply to the direct connection is then `+est+rpl` in the connection zone,
 and it is reverse-translated as the VIP connection's reply. The backend sees
 both connections as the same 4-tuple, so no flow can tell them apart. The
 prober is such a direct peer: if the gateway's own address is also a client of
 the VIP, a probe can fail this way.
 
 **One backend endpoint, one VIP.** Because the reply divert is keyed on the
-backend's address:port alone, that endpoint's replies can be steered into one
-VIP zone only. A backend `address:port` that already serves another VIP of the
+backend's address:port alone, that endpoint's replies can belong to one VIP
+only. A backend `address:port` that already serves another VIP of the
 same protocol is refused with `ErrBackendInUse`, at configuration validation,
 in `AddVIP` and in `SetBackends`. The same endpoint behind a TCP VIP and a UDP
 VIP is fine: they are different tuples.
@@ -2182,12 +2184,13 @@ cannot take a second translation. So the source NAT lives in a **second
 conntrack zone**, `Zhairpin`, which every VIP shares:
 
 - **The first packet** of a hairpin connection is committed there with
-  `nat(src=VIP)` after the bucket has committed the DNAT in `Zvip`.
+  `nat(src=VIP)` after the bucket has committed the DNAT in `Zconn`. The packet
+  no longer names its VIP then, so the flow finds it by the mark in register 1.
 - **Later packets** have the same translation applied by
   `ct(zone=Zhairpin,nat)`. That is why table 26 sends established and related
   packets through table 28 rather than straight to table 30.
 - **On a reply**, the hairpin zone is consulted first (un-SNAT: the
-  destination returns to the client), then the VIP zone (un-DNAT: the source
+  destination returns to the client), then the connection zone (un-DNAT: the source
   becomes the VIP).
 
 Entries in `Zhairpin` are keyed by the backend address:port, which belongs to
@@ -2214,10 +2217,21 @@ pins the bare `nat` argument of the table-20 divert.
 
 #### Conntrack zones and group IDs
 
-- Each VIP gets its own conntrack zone from the shared `ct.ZoneAllocator`
-  (owner `lb`, key `<proto>/<vip>:<port>`, e.g. `tcp/198.19.100.10:443`). The
-  hairpin source NAT has one more zone, shared by every VIP (owner `lb`, key
-  `hairpin`), allocated at `Start` and released at `Stop`.
+- The load balancer holds two conntrack zones from the shared
+  `ct.ZoneAllocator` (owner `lb`), for any number of VIPs: `Zconn` (key
+  `connections`) holds the connections of every VIP and `Zhairpin` (key
+  `hairpin`) their hairpin source NAT. Both are allocated at `Start` and
+  released at `Stop`. One zone for all connections means that a packet which
+  does not name its VIP can still be looked up. The connections stay apart in
+  it: a request names the protocol, the VIP and the port, and a reply the
+  backend endpoint, which serves one VIP of a protocol.
+- The **mark** of a VIP is the low half of its group ID. The request divert
+  puts it into the upper half of register 1, and the hairpin flows of table 28
+  match it. Every group ID has the same high half and no two VIPs have the same
+  ID, so no two VIPs have the same mark.
+- Earlier versions held a zone for each VIP. `Start` releases every zone of
+  owner `lb` other than the two above, once no flow of an earlier version is
+  left. A connection that was open in such a zone is not carried over.
 - OpenFlow group IDs carry no cookie, so the load balancer owns the dedicated
   range `0x4C420000–0x4C42FFFF` ("LB"). The ID is derived deterministically
   from the VIP key (xxhash low 16 bits, linear probing on collision). On
@@ -2227,29 +2241,28 @@ pins the bare `nat` argument of the table-20 divert.
 
 #### Lifecycle ordering
 
-- **Start** allocates the hairpin zone first (every VIP's reply divert names
-  it), then the groups (flows referencing `group:G` need the group to exist),
-  then scaffolding and VIP flows in one batch, then the table-10 gate last, so
+- **Start** allocates the two conntrack zones first (every VIP's flows and
+  group name them), then the groups (flows referencing `group:G` need the
+  group to exist), then scaffolding and VIP flows in one batch, then the table-10 gate last, so
   packets never enter an incomplete pipeline. Health probing starts after the
   datapath is programmed. **Start is transactional**: the gateway registers
   the service only after `Start` succeeds, so a failed `Start` has no `Stop`
-  to clean up after it. Any failure after the hairpin zone is allocated rolls
-  back every load-balancer flow (one cookie-masked delete), the installed
-  VIPs' groups and zones, and the hairpin zone, continuing past a failed step.
+  to clean up after it. A zone that cannot be allocated gives back the other.
+  Any later failure rolls back every load-balancer flow (one cookie-masked
+  delete), the installed VIPs' groups, and both zones, continuing past a failed
+  step.
   The configuration is validated as a whole first: `ValidateVIPSet` refuses a
   duplicate VIP (`ErrVIPExists`) and a backend shared between VIPs
   (`ErrBackendInUse`).
 - **AddVIP** installs a VIP whole or not at all. A failed group or flow
-  install takes back the group, any flows of the refused batch, and the VIP's
-  zone.
+  install takes back the group and any flows of the refused batch.
 - **SetBackends** installs the new set's flows (its reply diverts among them)
   before the group can select a new backend, and deletes the removed
   backends' flows after it no longer can. A removed backend's established
   connections stop being translated, as a removed VIP's do.
 - **Stop** cancels probing, strict-deletes the gate first (traffic falls back
   to the base pipeline), removes all LB flows in one cookie-masked delete,
-  removes the groups and releases the conntrack zones, the hairpin zone
-  included.
+  removes the groups and releases both conntrack zones.
 - **Reconcile** re-installs all flows (`OFPFC_ADD` replaces identical
   match+priority entries) and rebuilds every group from its current healthy
   set.
@@ -2259,7 +2272,7 @@ select and conntrack commit. Established connections are plain conntrack
 lookups (`+est+trk -> goto_table:28 -> goto_table:30`, plus one lookup in the
 hairpin zone for a hairpin client) and are megaflow-cache and offload
 friendly. A backend's reply costs two conntrack lookups, the hairpin zone then
-the VIP zone, each a recirculation.
+the connection zone, each a recirculation.
 
 #### Health probing
 
@@ -2311,8 +2324,10 @@ DNATed packet to its backend's port (and a hairpinned packet back out its
 ingress port). It deliberately supplies **no reply flow**, so a load balancer
 that failed to reverse-translate replies would fail the test. It asserts a TCP
 exchange through a VIP, that a backend stays reachable directly on its service
-port, a hairpin handshake in which the backend sees the VIP as its peer, and
-distribution, stickiness, prober-driven failover and fail-closed behaviour.
+port, a hairpin handshake in which the backend sees the VIP as its peer, two
+services on one address reached from one source port, hairpin connections to
+two VIPs at once, each backend seeing its own VIP, and distribution,
+stickiness, prober-driven failover and fail-closed behaviour.
 The test dials the VIP from a second address on the root namespace's port, not
 from the address the prober dials from, so that no probe shares a 4-tuple with
 a VIP connection (see the exception above). The test backends count a
