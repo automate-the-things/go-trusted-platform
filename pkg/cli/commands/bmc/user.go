@@ -359,7 +359,7 @@ func runUserCreate(flags *userFlags, getFlags func() *cli.CommonFlags) error {
 		Status:    "success",
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -416,7 +416,7 @@ func runUserDelete(flags *userFlags, getFlags func() *cli.CommonFlags) error {
 		Status:    "success",
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -477,7 +477,7 @@ func runUserUpdatePassword(flags *userFlags, getFlags func() *cli.CommonFlags) e
 		Status:    "success",
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -542,7 +542,7 @@ func runUserUpdateAccess(flags *userFlags, getFlags func() *cli.CommonFlags) err
 		Message:   "privilege changed to " + flags.role,
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -615,7 +615,7 @@ func runStandaloneUserCreate(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			Status:    "success",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -652,7 +652,7 @@ func runStandaloneUserDelete(cmd *cobra.Command, standalone *standaloneBMCFlags,
 			Status:    "success",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -697,7 +697,7 @@ func runStandaloneUserUpdatePassword(cmd *cobra.Command, standalone *standaloneB
 			Status:    "success",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -743,7 +743,7 @@ func runStandaloneUserUpdateAccess(cmd *cobra.Command, standalone *standaloneBMC
 			Message:   "privilege changed to " + flags.role,
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -883,8 +883,8 @@ func bmcUsersToSDK(users []bmc.User) []bmcsvc.User {
 
 // printUserList prints the user list in the appropriate format.
 func printUserList(flags *cli.CommonFlags, users []bmcsvc.User) error {
-	if flags != nil && flags.OutputFormat == cli.OutputFormatJSON {
-		return encodeJSON(os.Stdout, users)
+	if wantsStructured(flags) {
+		return printStructured(flags, users)
 	}
 
 	if len(users) == 0 {

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -790,12 +791,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(caHolder),
-			WithDeviceVerdictSink(deviceVerdictSink(config)),
-			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
-			WithDeviceLifecycle(config.DeviceLifecycle),
-			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(caHolder),
+			deviceGRPCOptions(config, caHolder, logger.Slog())...,
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -4266,6 +4262,21 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	}
 	svc.service.SetBackend(b)
 	d.logger.Info("FIDO2 backend wired")
+}
+
+// deviceGRPCOptions are the options of the daemon's device service. The
+// service requires a server-issued challenge on every attest request; the QUIC
+// handler and the MCP provider follow the same service (#2136).
+func deviceGRPCOptions(config *Config, caHolder *CAHolder, logger *slog.Logger) []DeviceGRPCOption {
+	return []DeviceGRPCOption{
+		WithDeviceAttestChallengeRequired(),
+		WithDeviceAKTrust(caHolder),
+		WithDeviceVerdictSink(deviceVerdictSink(config)),
+		WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger)),
+		WithDeviceLifecycle(config.DeviceLifecycle),
+		WithDeviceTemplateService(config.DeviceTemplateService),
+		WithDeviceBootCA(caHolder),
+	}
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

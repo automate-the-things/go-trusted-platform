@@ -187,7 +187,7 @@ func init() {
 	rootCmd.AddCommand(NewVersionCommand(getCommonFlags))
 	rootCmd.AddCommand(NewServiceCommand(getCommonFlags))
 	rootCmd.AddCommand(NewConfigCommand(getCommonFlags))
-	rootCmd.AddCommand(NewContextCommand(getContextConfig))
+	rootCmd.AddCommand(NewContextCommand(getContextConfig, getCommonFlags))
 	rootCmd.AddCommand(NewInitCommand(getCommonFlags))
 	rootCmd.AddCommand(NewAuthCommand(getCommonFlags))
 	rootCmd.AddCommand(NewCredentialCommand(getCommonFlags))

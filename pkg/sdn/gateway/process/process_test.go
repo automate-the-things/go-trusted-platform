@@ -3784,23 +3784,32 @@ func TestSupervisor_OnChildExitFailureIsRetriedEachBackoff(t *testing.T) {
 	// tick; here the relaunch fails twice too, so three ticks pass.
 	supervisor, launcher, rec := newHookedSupervisor(t, 3, func(c *Config) { c.RestartBudget = 10 })
 	ctx := testContext(t)
-	child := startWireGuard(t, ctx, supervisor, launcher)
 
+	// Health is read inside each retried hook call: the child is down and
+	// the previous call's error is still in health there. The test clock
+	// ends a backoff in about a millisecond, so a poll from this goroutine
+	// can miss every backoff.
 	var sawInHealth atomic.Bool
-	launcher.mu.Lock()
-	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
-	launcher.failCount = 2
-	launcher.mu.Unlock()
-	health := func() {
+	rec.mu.Lock()
+	rec.onCall = func(call int) {
+		if call < 2 {
+			return
+		}
 		var hookErr *ErrExitHook
 		if errors.As(supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), &hookErr) {
 			sawInHealth.Store(true)
 		}
 	}
+	rec.mu.Unlock()
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	launcher.mu.Lock()
+	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
+	launcher.failCount = 2
+	launcher.mu.Unlock()
 
 	child.exit(errors.New("signal: killed"))
 	require.Eventually(t, func() bool {
-		health()
 		return rec.callCount() >= 4
 	}, 20*time.Second, time.Millisecond, "the failed hook is called again on each backoff tick")
 	require.Eventually(t, func() bool {

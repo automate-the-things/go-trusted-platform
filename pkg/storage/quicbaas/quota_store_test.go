@@ -31,6 +31,10 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
+// quotaUpdateAttempts is how often one update starts before it reports the
+// conflict.
+const quotaUpdateAttempts = quota.UpdateAttempts
+
 // testQuotas returns limits for tenantID that no default equals.
 func testQuotas(tenantID string) *quota.TenantQuotas {
 	return &quota.TenantQuotas{
