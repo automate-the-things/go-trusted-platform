@@ -4,14 +4,20 @@ package diskimage
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bootonce"
+	pkgdiskimage "github.com/jeremyhahn/go-trusted-platform/pkg/diskimage"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/diskimage/runner"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu/harness"
@@ -105,4 +111,148 @@ func TestUBootTPMAndSecureBoot(t *testing.T) {
 			assert.True(t, found, "serial log lacks %q", needle)
 		}
 	})
+}
+
+// What U-Boot and the guest print at a start, for telling the images apart.
+const (
+	stagedStart  = "Starting the staged image once"
+	defaultStart = "Booting bootflow"
+	kernelStart  = "Linux version"
+)
+
+// stagedStartTimeout bounds one boot up to the kernel's first line.
+const stagedStartTimeout = 5 * time.Minute
+
+// bootPartition is the EFI partition of a disk image, and a directory that
+// stands for its mount point.
+type bootPartition struct {
+	fat   string // the mtools name of the partition
+	mount string
+}
+
+// put copies a file of the mount point into the partition.
+func (p bootPartition) put(t *testing.T, name string) {
+	t.Helper()
+	_, err := runner.Exec(t.Context(), "mcopy", "-o", "-i", p.fat, filepath.Join(p.mount, name), "::/"+name)
+	require.NoError(t, err)
+}
+
+// get copies a file of the partition into the mount point and returns it.
+func (p bootPartition) get(t *testing.T, name string) []byte {
+	t.Helper()
+	local := filepath.Join(p.mount, name)
+	require.NoError(t, os.MkdirAll(filepath.Dir(local), 0o755))
+	_, err := runner.Exec(t.Context(), "mcopy", "-n", "-i", p.fat, "::/"+name, local)
+	require.NoError(t, err)
+	content, err := os.ReadFile(local)
+	require.NoError(t, err)
+	return content
+}
+
+// TestUBootStartsTheStagedImageOnce boots one disk again and again and asks each
+// time which image U-Boot started. The staged image is a copy of the image's own
+// signed UKI, so both pass the same Secure Boot check. Each boot is cut at the
+// first line of its kernel, which is also what an interrupted start looks like.
+func TestUBootStartsTheStagedImageOnce(t *testing.T) {
+	in := requireInputs(t)
+	workDir := filepath.Join(in.workDir, "bootonce")
+	disk := filepath.Join(workDir, "disk.img")
+
+	// boot starts the disk, waits for needle and returns the transcript.
+	boot := func(t *testing.T, name, image, needle string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), stagedStartTimeout)
+		defer cancel()
+		serial := filepath.Join(workDir, name+".log")
+		_, err := pkgdiskimage.Boot(ctx, pkgdiskimage.BootOptions{
+			Image:     image,
+			InPlace:   image == disk,
+			Firmware:  in.uboot,
+			WorkDir:   workDir,
+			SerialLog: serial,
+			Expect:    needle,
+			Logger:    logging.DefaultLogger(),
+		})
+		require.NoError(t, err, "%s", bootLogReport(serial))
+		transcript, err := os.ReadFile(serial)
+		require.NoError(t, err)
+		return string(transcript)
+	}
+
+	first := boot(t, "as-installed", in.image, kernelStart)
+	require.Contains(t, first, defaultStart, "the image as built starts its default UKI")
+	require.NotContains(t, first, stagedStart)
+
+	report, err := pkgdiskimage.Inspect(t.Context(), disk, nil)
+	require.NoError(t, err)
+	require.NotNil(t, report.ESP, "the image has an EFI partition")
+	partition := bootPartition{
+		fat:   fmt.Sprintf("%s@@%d", disk, report.ESP.OffsetBytes()),
+		mount: t.TempDir(),
+	}
+	require.Equal(t, []byte{0xbd, 0x01, 0x00, 0x00}, partition.get(t, bootonce.UBootCountFile),
+		"the installer wrote the boot count file with nothing armed, and U-Boot left it")
+	uki := partition.get(t, report.UKIPath)
+
+	stage := func(t *testing.T, content []byte) {
+		t.Helper()
+		local := filepath.Join(partition.mount, bootonce.UBootImage)
+		require.NoError(t, os.MkdirAll(filepath.Dir(local), 0o755))
+		require.NoError(t, os.WriteFile(local, content, 0o600))
+		partition.put(t, bootonce.UBootImage)
+	}
+	if !slices.ContainsFunc(report.ESPFiles, func(name string) bool { return strings.HasPrefix(name, "EFI/Linux/") }) {
+		_, err := runner.Exec(t.Context(), "mmd", "-i", partition.fat, "::/EFI/Linux")
+		require.NoError(t, err)
+	}
+	means, err := bootonce.NewUBoot(bootonce.UBootConfig{BootPartition: partition.mount})
+	require.NoError(t, err)
+	arm := func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, means.Arm())
+		partition.put(t, bootonce.UBootCountFile)
+	}
+	startedOnce := func(t *testing.T) bool {
+		t.Helper()
+		partition.get(t, bootonce.UBootCountFile)
+		started, err := means.StartedOnce()
+		require.NoError(t, err)
+		return started
+	}
+
+	stage(t, uki)
+	out := boot(t, "staged-not-armed", disk, kernelStart)
+	assert.NotContains(t, out, stagedStart, "a staged image that is not armed is not started")
+	assert.Contains(t, out, defaultStart)
+	assert.False(t, startedOnce(t))
+
+	arm(t)
+	out = boot(t, "armed", disk, kernelStart)
+	assert.Contains(t, out, stagedStart, "the first start after Arm is the staged image")
+	assert.NotContains(t, out, defaultStart)
+	assert.True(t, startedOnce(t))
+
+	out = boot(t, "after-the-staged-start", disk, kernelStart)
+	assert.NotContains(t, out, stagedStart, "the staged image starts once")
+	assert.Contains(t, out, defaultStart)
+	assert.False(t, startedOnce(t))
+
+	// One changed byte breaks the signature of the staged image.
+	damaged := slices.Clone(uki)
+	damaged[len(damaged)/2] ^= 0xff
+	stage(t, damaged)
+	arm(t)
+	out = boot(t, "refused", disk, kernelStart)
+	assert.Contains(t, out, stagedStart)
+	assert.Contains(t, out, "Image not authenticated", "the staged image is checked against db")
+	assert.Contains(t, out, defaultStart, "a refused staged image is followed by the default one")
+	assert.False(t, startedOnce(t))
+
+	stage(t, uki)
+	arm(t)
+	require.NoError(t, means.Disarm())
+	partition.put(t, bootonce.UBootCountFile)
+	out = boot(t, "disarmed", disk, kernelStart)
+	assert.NotContains(t, out, stagedStart, "Disarm takes the request back")
+	assert.Contains(t, out, defaultStart)
 }
