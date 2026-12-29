@@ -102,6 +102,22 @@ func TestConflict_KeepsTheServerCode(t *testing.T) {
 			code:    codes.FailedPrecondition,
 			message: "channel binding is required",
 		},
+		{
+			name:    "manifests of a node without the attestation backend",
+			method:  platformv1.AttestationService_ListManifests_FullMethodName,
+			req:     &platformv1.ListManifestsRequest{},
+			resp:    &platformv1.ListManifestsResponse{},
+			code:    codes.FailedPrecondition,
+			message: "attestation service backend is not configured",
+		},
+		{
+			name:    "device identity of a node without a TPM",
+			method:  platformv1.IDevIDService_GetIDevIDInfo_FullMethodName,
+			req:     &platformv1.GetIDevIDInfoRequest{},
+			resp:    &platformv1.GetIDevIDInfoResponse{},
+			code:    codes.FailedPrecondition,
+			message: "TPM2 service not initialized",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

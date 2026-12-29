@@ -24,7 +24,7 @@ import (
 // LUKS service errors.
 
 // ErrLUKSNotConfigured indicates the LUKS backend is not available.
-var ErrLUKSNotConfigured = errors.New("luks: backend not configured")
+var ErrLUKSNotConfigured error = ErrServiceNotConfigured{Service: "luks", Detail: "luks: backend not configured"}
 
 // ErrLUKSDeviceRequired indicates the caller omitted the device path.
 var ErrLUKSDeviceRequired = errors.New("luks: device path is required")

@@ -23,7 +23,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gorilla/mux"
 	"google.golang.org/grpc/status"
@@ -32,7 +31,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
 // =============================================================================
@@ -300,15 +298,7 @@ func (p protoResponder) writeJSON(w http.ResponseWriter, status int, data interf
 
 // writeError writes an error response with the given status code.
 func (p protoResponder) writeError(w http.ResponseWriter, status int, err error) {
-	body := ErrorResponse{
-		Error:     err.Error(),
-		Code:      status,
-		Timestamp: time.Now().UTC(),
-	}
-	if service, absent := notConfiguredService(err); absent {
-		body.Reason = response.ReasonServiceNotConfigured
-		body.Service = service
-	}
+	body := newErrorResponse(status, err)
 	p.writeJSON(w, status, body)
 }
 

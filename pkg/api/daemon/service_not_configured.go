@@ -86,17 +86,8 @@ func serviceNotConfigured(service, detail string) error {
 // states, and false for any other error, a service that is down included.
 func notConfiguredService(err error) (string, bool) {
 	var absent ErrServiceNotConfigured
-	switch {
-	case errors.As(err, &absent):
+	if errors.As(err, &absent) {
 		return absent.Service, true
-	case errors.Is(err, ErrCeremonyNotConfigured):
-		return "ceremony", true
-	case errors.Is(err, ErrFIDO2NotConfigured):
-		return "fido2", true
-	case errors.Is(err, ErrLUKSNotConfigured):
-		return "luks", true
-	case errors.Is(err, ErrPIVNotConfigured):
-		return "piv", true
 	}
 	for _, detail := range status.Convert(err).Details() {
 		info, ok := detail.(*errdetails.ErrorInfo)
