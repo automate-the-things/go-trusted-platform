@@ -202,7 +202,7 @@ is the tenant administrator's own act and is recorded in the tenant's audit
 trail; it gives others a pull and nothing else. An image meant for every tenant
 is the system tenant's, published the same way. A system administrator lists,
 inspects and deletes the images of the system tenant only (the project owner's
-decision, company ruling 2387).
+decisions, company rulings 1347, 2332 and 2386).
 
 ---
 
