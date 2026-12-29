@@ -173,9 +173,9 @@ On a node that is not confidential, two tenants may have their stores open at th
 
 | Form | How it is asked for | What it keeps out |
 |---|---|---|
-| A node of its own | `dedicated_node` in the tenant's policy | other customer tenants' stores and keys |
+| A node of its own | `dedicated_node` in the tenant's policy | every other tenant's stores and keys, the system tenant's own included |
 | A container on that node | The same, with units of class `node`; the tenant's own go-quicbaas node may itself be a measured container (go-quicbaas `tenant-node-container`) | the same. The node's operator is not kept out |
-| A confidential VM of its own | The same, with `require_attestation` and a selector on the platform class | other customer tenants, the host and its operator |
+| A confidential VM of its own | The same, with `require_attestation` and a selector on the platform class | every other tenant, the host and its operator |
 | A container inside that confidential VM | The line above, with units of class `node` on it; or the class `confidential-vm` for one unit | the same, with the hardware, the confidential VM and the container in one manifest (`host-guest-linkage`) |
 
 A dedicated node still holds what every node of the cluster holds of a tenant, the residual list of [§6.5](#65-where-a-tenants-control-plane-and-datastore-run). The node names its tenant in its own measured configuration too (`tenant.dedicated_to`), so its evidence shows for whom it runs.
@@ -333,7 +333,7 @@ The platform supports the three newest upstream minors, none older than 1.36, as
 
 ### 6.5 Where a tenant's control plane and datastore run
 
-A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The tenant's policy names them with `dedicated_node`, so no other customer tenant's group, store or key rests on them. The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes.
+A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The tenant's policy names them with `dedicated_node`, so no other tenant's group, store or key rests on them. The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes.
 
 A node of the same cluster outside a tenant's serving set holds the residual list go-qrdb `serving-set-placement` states: the tenant's identifier and display name, its isolation type, plan and usage counters, the placement of its groups, its public CA certificate, and the tenant name in relayed connections. That is the shared-network isolation class. A tenant for which the residual is not acceptable takes the `dedicated-cluster` class: a cluster engine of its own with no shared system store (`tenant-isolation-class`).
 
