@@ -175,9 +175,12 @@ func TestRedfishClient_SetBootDevice_NonstandardPort(t *testing.T) {
 		t.Errorf("PATCH target = %q after the refusal, want the untouched Hdd", state.bootTarget)
 	}
 
-	if err := client.SetBootDevice(context.Background(), BootDeviceNone, false); err != nil {
-		t.Errorf("SetBootDevice(None): %v", err)
+	// The clear is patched, and the OEM disable that never ran is reported.
+	err = client.SetBootDevice(context.Background(), BootDeviceNone, false)
+	if !errors.As(err, &boot) || boot.Device != string(BootDeviceNone) {
+		t.Errorf("SetBootDevice(None) = %v, want ErrBootDevice", err)
 	}
+	assertPortRefused(t, err)
 	if state.bootTarget != "None" || state.bootEnabled != bootOverrideDisabled {
 		t.Errorf("clear = (%q, %q), want (None, Disabled)", state.bootTarget, state.bootEnabled)
 	}

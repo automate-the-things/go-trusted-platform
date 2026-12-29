@@ -131,14 +131,27 @@ func newRedfishTransport(ctx context.Context, cfg *Config, logger *slog.Logger, 
 // of the new location, whose 200 would read as the write's success, so a
 // request chain that began with anything but GET or HEAD stops at the
 // redirect, which reaches the caller as a 3xx response and is reported as
-// a Redfish error. A redirected read is followed, up to Go's limit of 10.
-func refuseWriteRedirect(_ *http.Request, via []*http.Request) error {
+// a Redfish error. A redirected read is followed as SameOriginRedirect
+// allows.
+func refuseWriteRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 {
 		switch via[0].Method {
 		case http.MethodGet, http.MethodHead:
 		default:
 			return http.ErrUseLastResponse
 		}
+	}
+	return SameOriginRedirect(req, via)
+}
+
+// SameOriginRedirect is a CheckRedirect that follows a redirect only to the
+// scheme, host and port the first request was sent to, up to Go's limit of
+// 10. Go sends the account and the session cookie along to any port of the
+// same host, where another controller can listen. Any other redirect is not
+// followed: it reaches the caller as a 3xx response.
+func SameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+		return http.ErrUseLastResponse
 	}
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")

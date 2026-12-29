@@ -739,7 +739,7 @@ func (c *redfishClient) SetBootDevice(ctx context.Context, device BootDevice, pe
 				"device", string(device),
 				"persistent", persistent)
 			return nil
-		case errors.As(err, &unsupported) && (unsupported.Cause == nil || device == BootDeviceNone):
+		case errors.As(err, &unsupported) && unsupported.Cause == nil:
 			c.logger.Debug("bmc: vendor boot strategy unsupported, falling through to Redfish PATCH",
 				"backend", quirk.BootOverrideStrategy,
 				"reason", unsupported.Reason)
