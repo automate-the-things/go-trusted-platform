@@ -676,6 +676,24 @@ export interface VMMigrationSpec {
   macAddress?: string;
   /** Source guest arch: "x86_64" | "aarch64"; empty means x86_64 */
   arch?: string;
+  /** Every network interface, the management interface first; without it, the one interface of networkMode and macAddress */
+  interfaces?: VMMigrationInterface[];
+}
+
+/** Network interface a migrating guest arrives with (proto VMMigrationInterface) */
+export interface VMMigrationInterface {
+  /** Interface id */
+  id: string;
+  /** Network name; empty means the network of the host's bridge */
+  network?: string;
+  /** MAC address */
+  macAddress?: string;
+  /** IP addresses */
+  ipAddresses?: string[];
+  /** PCIe root port the device is on; empty for the management interface */
+  rootPort?: string;
+  /** True for the management interface */
+  management?: boolean;
 }
 
 /** Ask the destination to ready a receiver for an incoming VM */

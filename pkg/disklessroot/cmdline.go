@@ -2,6 +2,7 @@ package disklessroot
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -126,7 +127,7 @@ func (p BootParams) Args() []string {
 // BootModelFromCmdline returns the boot model a kernel command line names:
 // BootModel, or "" for a node that boots from its own disk.
 func BootModelFromCmdline(cmdline string) (string, error) {
-	values, err := scanCmdline(cmdline)
+	values, err := scanCmdline(cmdline, BootModel)
 	if err != nil {
 		return "", err
 	}
@@ -138,18 +139,14 @@ func BootModelFromCmdline(cmdline string) (string, error) {
 // the diskless boot model: stray root parameters on a disk node's command line
 // select nothing. A diskless command line must carry every parameter, valid.
 func ParamsFromCmdline(cmdline string) (BootParams, bool, error) {
-	values, err := scanCmdline(cmdline)
+	values, err := scanCmdline(cmdline, BootModel)
 	if err != nil {
 		return BootParams{}, false, err
 	}
 	if values[ParamBootModel] != BootModel {
 		return BootParams{}, false, nil
 	}
-	rootfsSize, err := parseSize(ParamRootFSSize, values[ParamRootFSSize])
-	if err != nil {
-		return BootParams{}, true, err
-	}
-	veritySize, err := parseSize(ParamVeritySize, values[ParamVeritySize])
+	rootfsSize, veritySize, err := parseSizes(values)
 	if err != nil {
 		return BootParams{}, true, err
 	}
@@ -168,13 +165,25 @@ func ParamsFromCmdline(cmdline string) (BootParams, bool, error) {
 	return params, true, nil
 }
 
-// scanCmdline collects the owned parameters, refusing a repeated one and a
-// boot model or boot image this package does not know.
-func scanCmdline(cmdline string) (map[string]string, error) {
+// parseSizes reads the sizes of the root image and its hash tree.
+func parseSizes(values map[string]string) (rootfs, verity int64, err error) {
+	if rootfs, err = parseSize(ParamRootFSSize, values[ParamRootFSSize]); err != nil {
+		return 0, 0, err
+	}
+	if verity, err = parseSize(ParamVeritySize, values[ParamVeritySize]); err != nil {
+		return 0, 0, err
+	}
+	return rootfs, verity, nil
+}
+
+// scanCmdline collects the owned parameters and those of extra, refusing a
+// repeated one, a boot model other than want and a boot image this package
+// does not know.
+func scanCmdline(cmdline, want string, extra ...string) (map[string]string, error) {
 	values := map[string]string{}
 	for _, field := range strings.Fields(cmdline) {
 		key, value, _ := strings.Cut(field, "=")
-		if !ownedParams[key] {
+		if !ownedParams[key] && !slices.Contains(extra, key) {
 			continue
 		}
 		if _, seen := values[key]; seen {
@@ -182,8 +191,8 @@ func scanCmdline(cmdline string) (map[string]string, error) {
 		}
 		values[key] = value
 	}
-	if model, ok := values[ParamBootModel]; ok && model != BootModel {
-		return nil, &FieldError{Field: ParamBootModel, Reason: "must be " + BootModel + ", got " + strconv.Quote(model)}
+	if model, ok := values[ParamBootModel]; ok && model != want {
+		return nil, &FieldError{Field: ParamBootModel, Reason: "must be " + want + ", got " + strconv.Quote(model)}
 	}
 	if image, ok := values[ParamBootImage]; ok {
 		if err := validateBootImage(image); err != nil {

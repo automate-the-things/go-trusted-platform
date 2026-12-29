@@ -16,12 +16,16 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestNewPrinter_WithColor(t *testing.T) {
@@ -154,6 +158,145 @@ func TestPrinter_PrintYAML_ValidData(t *testing.T) {
 	assert.Equal(t, "test", result["name"])
 	assert.Equal(t, "1.0.0", result["version"])
 	assert.Equal(t, true, result["active"])
+}
+
+// yamlTagged has YAML tags and a field order that differ from its JSON
+// output, so a printer that reads them is caught.
+type yamlTagged struct {
+	Zone     string            `json:"zone_id" yaml:"zone"`
+	Hidden   string            `json:"-"`
+	Empty    string            `json:"empty,omitempty"`
+	Untagged int               // JSON: "Untagged"; yaml.v3 alone: "untagged"
+	Labels   map[string]string `json:"labels"`
+	Nested   []yamlTaggedItem  `json:"nested_items"`
+}
+
+type yamlTaggedItem struct {
+	ItemID string     `json:"item_id"`
+	Parts  [][]string `json:"part_lists"`
+}
+
+// printBoth prints data in both formats.
+func printBoth(t *testing.T, data interface{}) (jsonText, yamlText string) {
+	t.Helper()
+	var j, y bytes.Buffer
+	require.NoError(t, NewPrinterWithWriter(OutputFormatJSON, true, &j).Print(data))
+	require.NoError(t, NewPrinterWithWriter(OutputFormatYAML, true, &y).Print(data))
+	return j.String(), y.String()
+}
+
+func TestPrinter_YAMLHasTheJSONFieldNames(t *testing.T) {
+	tagged := yamlTagged{
+		Zone:     "z1",
+		Hidden:   "never printed",
+		Untagged: 7,
+		Labels:   map[string]string{"b": "2", "a": "1"},
+		Nested:   []yamlTaggedItem{{ItemID: "i1", Parts: [][]string{{"x", "y"}, {}}}},
+	}
+	tests := []struct {
+		name string
+		data interface{}
+		key  string
+	}{
+		{"tagged struct", tagged, "zone_id:"},
+		{"proto message", &platformv1.GetVersionResponse{WireVersion: 3}, "wire_version: 3"},
+		{"map", map[string]interface{}{"device_id": "d1", "inner": tagged}, "device_id: d1"},
+		{"nested list", [][]yamlTagged{{tagged}, {}}, "nested_items:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jsonText, yamlText := printBoth(t, tt.data)
+			assert.Contains(t, yamlText, tt.key)
+
+			var fromYAML interface{}
+			require.NoError(t, yaml.Unmarshal([]byte(yamlText), &fromYAML))
+			back, err := json.Marshal(fromYAML)
+			require.NoError(t, err)
+			assert.JSONEq(t, jsonText, string(back))
+		})
+	}
+}
+
+func TestPrinter_YAMLKeepsNumbersAndOrder(t *testing.T) {
+	_, got := printBoth(t, struct {
+		Zulu  uint64      `json:"zulu"`
+		Alpha int64       `json:"alpha"`
+		Mike  float64     `json:"mike"`
+		Raw   json.Number `json:"raw"`
+		Bravo bool        `json:"bravo"`
+		Kilo  *int        `json:"kilo"`
+		List  []int       `json:"list"`
+	}{
+		Zulu: math.MaxUint64, Alpha: math.MinInt64, Mike: 0.1,
+		Raw: "123456789012345678901234567890", Bravo: true, List: []int{3, 1, 2},
+	})
+	assert.Equal(t, `zulu: 18446744073709551615
+alpha: -9223372036854775808
+mike: 0.1
+raw: 123456789012345678901234567890
+bravo: true
+kilo: null
+list:
+  - 3
+  - 1
+  - 2
+`, got)
+}
+
+// TestPrinter_YAMLKeepsStrings: a string YAML would read as another type, or
+// that spans lines, is read back as the same string.
+func TestPrinter_YAMLKeepsStrings(t *testing.T) {
+	want := []string{"", "true", "yes", "null", "~", "0123", "1e3", "18446744073709551615", "2026-12-27", "<<", "a: b", "# c",
+		" lead", "trail ", "one\ntwo\n", "\n  indented\nless\n\n", "tab\there", "<a&b>", "\u00e9\u2028"}
+	_, text := printBoth(t, want)
+	var got []interface{}
+	require.NoError(t, yaml.Unmarshal([]byte(text), &got), text)
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.Equal(t, interface{}(want[i]), got[i], text)
+	}
+}
+
+// TestPrinter_YAMLKeepsEveryShortString prints every string of up to four
+// characters that YAML gives a meaning to, and reads each one back.
+func TestPrinter_YAMLKeepsEveryShortString(t *testing.T) {
+	alphabet := []string{" ", "\n", "\t", "\r", "a", "#", ":", "-", "<", "0"}
+	values, last := []string{""}, []string{""}
+	for length := 1; length <= 4; length++ {
+		var next []string
+		for _, prefix := range last {
+			for _, char := range alphabet {
+				next = append(next, prefix+char)
+			}
+		}
+		values, last = append(values, next...), next
+	}
+	var buf bytes.Buffer
+	require.NoError(t, NewPrinterWithWriter(OutputFormatYAML, true, &buf).Print(values))
+	var got []string
+	require.NoError(t, yaml.Unmarshal(buf.Bytes(), &got))
+	require.Len(t, got, len(values))
+	for i, want := range values {
+		if got[i] != want {
+			t.Errorf("printed %q, read back %q", want, got[i])
+		}
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestPrinter_YAMLErrors(t *testing.T) {
+	var buf bytes.Buffer
+	err := NewPrinterWithWriter(OutputFormatYAML, true, &buf).Print(map[string]interface{}{"c": make(chan int)})
+	var unsupported *json.UnsupportedTypeError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Empty(t, buf.String())
+
+	full := errors.New("disk full")
+	err = NewPrinterWithWriter(OutputFormatYAML, true, failingWriter{full}).Print(map[string]string{"a": "b"})
+	assert.ErrorIs(t, err, full)
 }
 
 func TestPrinter_PrintYAML_EmptyData(t *testing.T) {

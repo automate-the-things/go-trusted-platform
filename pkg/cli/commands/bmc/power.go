@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -227,8 +226,8 @@ func runPowerAction(flags *bmcFlags, action PowerAction, getFlags func() *cli.Co
 	resp.ProfileID = flags.profileID
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nAction:  %s\nStatus:  %s\n", resp.ProfileID, resp.Action, resp.Status)
@@ -256,8 +255,8 @@ func runPowerStatus(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	resp := powerStatusResponse{ProfileID: flags.profileID, PowerState: payload.State}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile:     %s\nPower State: %s\n", resp.ProfileID, resp.PowerState)
