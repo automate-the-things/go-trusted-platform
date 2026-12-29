@@ -30,4 +30,8 @@ func init() {
 		grpcMethodToMCPToolMap[method] = tool
 		mcpReplyDecoders[method] = protoJSONReply(method)
 	}
+
+	// The version tool also names its fields as proto3 JSON does (buildTime).
+	version := platformv1.PlatformDaemon_GetVersion_FullMethodName
+	mcpReplyDecoders[version] = protoJSONReply(version)
 }

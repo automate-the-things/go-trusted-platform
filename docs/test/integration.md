@@ -268,6 +268,11 @@ protocols (CLI, REST, gRPC, QUIC, MCP and Unix socket):
 
 `acme`, `authenticode`, `cli` and `iso` drive the CLI only.
 
+`conformance` runs the provider suite ([docs/public-surface/provider-suite.md](../public-surface/provider-suite.md))
+on the shared `platformd`, which is its reference node: with the SDK over gRPC,
+and as `platformctl conformance provider` over REST, gRPC, QUIC, MCP and the
+Unix socket. It needs every service of `provider.HostingServices` configured.
+
 ## Directory Structure
 
 ```
@@ -425,7 +430,7 @@ without colliding.
 |-----|------|
 | 1 | `iso-vm` |
 | 2 | `compute` |
-| 3 | `acme`, `authenticode`, `ca`, `compute-vm` |
+| 3 | `acme`, `authenticode`, `ca`, `conformance`, `compute-vm` |
 | 4 | `compute-vm-power`, `daemon`, `device`, `dns`, `pxe` |
 | 5 | `ceremony`, `cli`, `container`, `sdn`, `vtpm`, `tpm` |
 | 6 | `iso`, `piv`, `provision`, `proxy`, `registry`, `secrets`, `tenant`, `vpn` |

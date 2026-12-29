@@ -28,9 +28,10 @@ func (ErrIDevIDServiceNotConfigured) Error() string {
 	return "idevid: IDevID service not configured for this transport"
 }
 
-// GRPCStatus classifies the error as Unavailable.
+// GRPCStatus classifies the error as Unavailable with the reason
+// SERVICE_NOT_CONFIGURED for service "idevid".
 func (e ErrIDevIDServiceNotConfigured) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "idevid", Detail: e.Error()}.GRPCStatus()
 }
 
 // ErrDevicePublicKeyUnavailable is returned when a device identity key's

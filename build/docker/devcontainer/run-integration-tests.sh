@@ -91,6 +91,7 @@ declare -A TARGET_PACKAGES=(
     [compute]="./test/integration/compute/..."
     [compute-vm]="./test/integration/compute/..."
     [compute-vm-power]="./test/integration/compute/..."
+    [conformance]="./test/integration/conformance/..."
     [container]="./test/integration/container/..."
     [daemon]="./test/integration/daemon/..."
     [dns]="./test/integration/dns/..."
@@ -256,7 +257,7 @@ declare -A TARGET_NO_DAEMON=(
 ALL_TARGETS=(
     helpers ipxe installer e2e p2p-legacy-removal
     root acme attestation authenticode ca ceremony cli
-    container compute-vm compute-vm-power daemon device dns fido2 iam iso
+    conformance container compute-vm compute-vm-power daemon device dns fido2 iam iso
     iso-vm kms luks
     ntp objectstorage piv provision proxy registry sdn
     sdn-stress secrets tenant vpn vtpm tpm pxe
@@ -283,7 +284,7 @@ declare -A TARGET_OWN_DAEMON=(
 INTEGRATION_LEGS=(
     "iso-vm"
     "compute"
-    "acme authenticode ca compute-vm"
+    "acme authenticode ca conformance compute-vm"
     "compute-vm-power daemon device dns pxe"
     "ceremony cli container sdn vtpm tpm"
     "iso piv provision proxy registry secrets tenant vpn"

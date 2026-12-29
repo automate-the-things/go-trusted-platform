@@ -18,7 +18,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -295,11 +294,7 @@ func (h *VPNHandlers) respond(w http.ResponseWriter, successCode int, msg proto.
 func (h *VPNHandlers) writeError(w http.ResponseWriter, statusCode int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	body := ErrorResponse{
-		Error:     err.Error(),
-		Code:      statusCode,
-		Timestamp: time.Now().UTC(),
-	}
+	body := newErrorResponse(statusCode, err)
 	if encodeErr := json.NewEncoder(w).Encode(body); encodeErr != nil {
 		h.logger.Error("Failed to write VPN error response", "error", encodeErr)
 	}

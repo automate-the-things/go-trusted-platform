@@ -26,7 +26,7 @@ import (
 
 // ErrPIVNotConfigured indicates the PIV backend is not available on this
 // server (no PIV manager wired).
-var ErrPIVNotConfigured = errors.New("piv: backend not configured")
+var ErrPIVNotConfigured error = ErrServiceNotConfigured{Service: "piv", Detail: "piv: backend not configured"}
 
 // ErrPIVSlotRequired indicates the caller failed to provide a slot id.
 var ErrPIVSlotRequired = errors.New("piv: slot id is required")

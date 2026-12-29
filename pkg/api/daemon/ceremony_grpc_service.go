@@ -70,7 +70,7 @@ func ceremonyErrorToGRPC(err error) error {
 	}
 	switch {
 	case errors.Is(err, ErrCeremonyNotConfigured):
-		return status.Error(codes.Unavailable, err.Error())
+		return serviceNotConfigured("ceremony", err.Error())
 	case errors.Is(err, ErrCeremonyOfficerRequired),
 		errors.Is(err, ErrCeremonyChallengeRequired),
 		errors.Is(err, ErrCeremonyCSRRequired),

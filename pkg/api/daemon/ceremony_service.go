@@ -27,7 +27,7 @@ import (
 
 // ErrCeremonyNotConfigured indicates the ceremony backend is not available
 // on this server (for example the node is not a control plane).
-var ErrCeremonyNotConfigured = errors.New("ceremony: backend not configured")
+var ErrCeremonyNotConfigured error = ErrServiceNotConfigured{Service: "ceremony", Detail: "ceremony: backend not configured"}
 
 // ErrCeremonyOfficerRequired indicates the username was missing.
 var ErrCeremonyOfficerRequired = errors.New("ceremony: username is required")

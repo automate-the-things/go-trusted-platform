@@ -898,7 +898,7 @@ type ServiceProvider interface {
 	KMSCreateKey(ctx context.Context, req *KMSCreateKeyRequest) (interface{}, error)
 	KMSDeleteKey(ctx context.Context, keyID string) error
 	KMSGetKey(ctx context.Context, keyID string, version uint64) (interface{}, error)
-	KMSListKeys(ctx context.Context, limit int, offset int) (interface{}, error)
+	KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error)
 	KMSRotateKey(ctx context.Context, keyID string) (interface{}, error)
 	KMSExportPublicKey(ctx context.Context, req *KMSExportPublicKeyRequest) (interface{}, error)
 
