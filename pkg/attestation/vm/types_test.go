@@ -130,124 +130,6 @@ func TestVerificationStatus_IsValid(t *testing.T) {
 	}
 }
 
-func TestVMIdentity_FormatCN(t *testing.T) {
-	tests := []struct {
-		name     string
-		identity VMIdentity
-		expected string
-	}{
-		{
-			name: "basic",
-			identity: VMIdentity{
-				VMID:   "vm-123",
-				HostID: "host-456",
-			},
-			expected: "vm:vm-123@host:host-456",
-		},
-		{
-			name: "uuid format",
-			identity: VMIdentity{
-				VMID:   "550e8400-e29b-41d4-a716-446655440000",
-				HostID: "host-abc-def-123",
-			},
-			expected: "vm:550e8400-e29b-41d4-a716-446655440000@host:host-abc-def-123",
-		},
-		{
-			name: "empty values",
-			identity: VMIdentity{
-				VMID:   "",
-				HostID: "",
-			},
-			expected: "vm:@host:",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.identity.FormatCN(); got != tt.expected {
-				t.Errorf("FormatCN() = %s, want %s", got, tt.expected)
-			}
-		})
-	}
-}
-
-func TestParseCN(t *testing.T) {
-	tests := []struct {
-		name      string
-		cn        string
-		wantVMID  string
-		wantHost  string
-		wantError bool
-	}{
-		{
-			name:      "valid CN",
-			cn:        "vm:vm-123@host:host-456",
-			wantVMID:  "vm-123",
-			wantHost:  "host-456",
-			wantError: false,
-		},
-		{
-			name:      "UUID format",
-			cn:        "vm:550e8400-e29b-41d4-a716-446655440000@host:host-abc",
-			wantVMID:  "550e8400-e29b-41d4-a716-446655440000",
-			wantHost:  "host-abc",
-			wantError: false,
-		},
-		{
-			name:      "invalid format - missing prefix",
-			cn:        "vm-123@host:host-456",
-			wantError: true,
-		},
-		{
-			name:      "invalid format - missing @",
-			cn:        "vm:vm-123host:host-456",
-			wantError: true,
-		},
-		{
-			name:      "invalid format - empty",
-			cn:        "",
-			wantError: true,
-		},
-		{
-			name:      "invalid format - wrong separator",
-			cn:        "vm:vm-123|host:host-456",
-			wantError: true,
-		},
-		{
-			name:      "empty vmID",
-			cn:        "vm:@host:host-456",
-			wantError: true,
-		},
-		{
-			name:      "empty hostID",
-			cn:        "vm:vm-123@host:",
-			wantError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseCN(tt.cn)
-			if tt.wantError {
-				if err == nil {
-					t.Errorf("ParseCN() expected error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Errorf("ParseCN() unexpected error: %v", err)
-				return
-			}
-			if got.VMID != tt.wantVMID {
-				t.Errorf("VMID = %s, want %s", got.VMID, tt.wantVMID)
-			}
-			if got.HostID != tt.wantHost {
-				t.Errorf("HostID = %s, want %s", got.HostID, tt.wantHost)
-			}
-		})
-	}
-}
-
 func TestVMIdentity_Validate(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -257,32 +139,14 @@ func TestVMIdentity_Validate(t *testing.T) {
 		{
 			name: "valid identity",
 			identity: VMIdentity{
-				VMID:   "vm-123",
-				HostID: "host-456",
+				VMID: "vm-123",
 			},
 			wantError: false,
 		},
 		{
 			name: "empty VMID",
 			identity: VMIdentity{
-				VMID:   "",
-				HostID: "host-456",
-			},
-			wantError: true,
-		},
-		{
-			name: "empty HostID",
-			identity: VMIdentity{
-				VMID:   "vm-123",
-				HostID: "",
-			},
-			wantError: true,
-		},
-		{
-			name: "both empty",
-			identity: VMIdentity{
-				VMID:   "",
-				HostID: "",
+				VMID: "",
 			},
 			wantError: true,
 		},
@@ -399,7 +263,7 @@ func TestVMQuote_Validate(t *testing.T) {
 }
 
 func TestVMAttestation_Validate(t *testing.T) {
-	validIdentity := &VMIdentity{VMID: "vm-123", HostID: "host-456"}
+	validIdentity := &VMIdentity{VMID: "vm-123"}
 	validQuote := &VMQuote{
 		QuoteData:     []byte{0x01, 0x02, 0x03},
 		Signature:     []byte{0x04, 0x05, 0x06},
@@ -440,7 +304,7 @@ func TestVMAttestation_Validate(t *testing.T) {
 		{
 			name: "invalid identity",
 			attestation: VMAttestation{
-				Identity: &VMIdentity{VMID: "", HostID: "host-456"},
+				Identity: &VMIdentity{VMID: ""},
 				Quote:    validQuote,
 			},
 			wantError: true,
@@ -660,7 +524,7 @@ func TestVerifyRequest_Validate(t *testing.T) {
 		Nonce:         []byte{0x03},
 		HashAlgorithm: HashAlgorithmSHA256,
 	}
-	validIdentity := &VMIdentity{VMID: "vm-123", HostID: "host-456"}
+	validIdentity := &VMIdentity{VMID: "vm-123"}
 
 	tests := []struct {
 		name      string
@@ -692,6 +556,16 @@ func TestVerifyRequest_Validate(t *testing.T) {
 			request: VerifyRequest{
 				Quote:          validQuote,
 				Identity:       nil,
+				ExpectedNonce:  []byte{0x01, 0x02, 0x03},
+				PlatformCACert: caCert,
+			},
+			wantError: true,
+		},
+		{
+			name: "identity without a VM ID",
+			request: VerifyRequest{
+				Quote:          validQuote,
+				Identity:       &VMIdentity{},
 				ExpectedNonce:  []byte{0x01, 0x02, 0x03},
 				PlatformCACert: caCert,
 			},

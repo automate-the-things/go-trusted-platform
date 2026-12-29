@@ -60,6 +60,10 @@ type Client interface {
 // assignment and every tenant's record is in one place.
 type ClientStore struct {
 	client Client
+
+	// lowestL3VNI and highestL3VNI bound the tenant L3VNIs of every
+	// environment: number 1 of the first and the last number of the last.
+	lowestL3VNI, highestL3VNI uint32
 }
 
 // NewStore returns the Store kept through client, a client of the system
@@ -68,12 +72,30 @@ func NewStore(client Client) (*ClientStore, error) {
 	if client == nil {
 		return nil, ErrConfig{Reason: "store client is nil"}
 	}
-	return &ClientStore{client: client}, nil
+	lowest, err := tenantL3VNI(netplan.MinEnvironment, 1)
+	if err != nil {
+		return nil, err
+	}
+	highest, err := tenantL3VNI(netplan.MaxEnvironment, netplan.MaxTenantVRF)
+	if err != nil {
+		return nil, err
+	}
+	return &ClientStore{client: client, lowestL3VNI: lowest, highestL3VNI: highest}, nil
+}
+
+// tenantL3VNI returns the L3VNI the plan of environment e gives tenant VRF
+// number n.
+func tenantL3VNI(e uint16, n uint32) (uint32, error) {
+	p, err := netplan.New(netplan.Environment{ID: e}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("vrf: plan of environment %d: %w", e, err)
+	}
+	return p.TenantL3VNI(n)
 }
 
 // Put writes v under its L3VNI.
 func (s *ClientStore) Put(ctx context.Context, v VRF) error {
-	if err := checkRecord(uint64(v.L3VNI), v); err != nil {
+	if err := s.checkRecord(uint64(v.L3VNI), v); err != nil {
 		return err
 	}
 	data, err := json.Marshal(v)
@@ -111,7 +133,7 @@ func (s *ClientStore) List(ctx context.Context) ([]VRF, error) {
 			if err := json.Unmarshal(e.Data, &v); err != nil {
 				return nil, ErrRecord{ID: e.ID, Reason: "does not decode: " + err.Error()}
 			}
-			if err := checkRecord(e.ID, v); err != nil {
+			if err := s.checkRecord(e.ID, v); err != nil {
 				return nil, err
 			}
 			out = append(out, v)
@@ -124,9 +146,10 @@ func (s *ClientStore) List(ctx context.Context) ([]VRF, error) {
 }
 
 // checkRecord refuses a record whose id, number, L3VNI and name disagree,
-// or which names no tenant. The L3VNI of tenant VRF number t in any
-// environment is a multiple of netplan.VNIBlock plus t.
-func checkRecord(id uint64, v VRF) error {
+// or which names no tenant. An L3VNI is a multiple of netplan.VNIBlock plus
+// the VRF number, inside the tenant L3VNIs of the environments: an overlay
+// VNI, or an L3VNI of a block no environment has, is refused.
+func (s *ClientStore) checkRecord(id uint64, v VRF) error {
 	switch {
 	case v.TenantID == "":
 		return ErrRecord{ID: id, Reason: "names no tenant"}
@@ -134,7 +157,10 @@ func checkRecord(id uint64, v VRF) error {
 		return ErrRecord{ID: id, Reason: fmt.Sprintf("id is not its L3VNI %d", v.L3VNI)}
 	case v.Number < 1 || v.Number > netplan.MaxTenantVRF:
 		return ErrRecord{ID: id, Reason: fmt.Sprintf("number %d is outside 1-%d", v.Number, netplan.MaxTenantVRF)}
-	case v.L3VNI <= v.Number || (v.L3VNI-v.Number)%netplan.VNIBlock != 0:
+	case v.L3VNI < s.lowestL3VNI || v.L3VNI > s.highestL3VNI:
+		return ErrRecord{ID: id, Reason: fmt.Sprintf("L3VNI %d is outside every environment's tenant VRFs, %d-%d",
+			v.L3VNI, s.lowestL3VNI, s.highestL3VNI)}
+	case v.L3VNI%netplan.VNIBlock != v.Number:
 		return ErrRecord{ID: id, Reason: fmt.Sprintf("L3VNI %d does not carry number %d", v.L3VNI, v.Number)}
 	case v.Name != Name(v.Number):
 		return ErrRecord{ID: id, Reason: fmt.Sprintf("name %q is not %q", v.Name, Name(v.Number))}

@@ -54,9 +54,9 @@ func (h *QUICServiceHandler) SetIAMGRPCService(s *IAMGRPCService) {
 
 // grpcDelegateCodeToQUICStatus maps the gRPC status codes produced by the
 // shared Tenant/IAM gRPC delegates onto QUIC status bytes. FailedPrecondition
-// maps to StatusInvalidRequest (the QUIC status set has no precondition code);
-// Unimplemented maps to StatusNotImplemented for OIDC token parity; unknown
-// codes fall back to StatusInternalError.
+// maps to StatusFailedPrecondition, which the SDK decodes back to the same
+// code; Unimplemented maps to StatusNotImplemented for OIDC token parity;
+// unknown codes fall back to StatusInternalError.
 var grpcDelegateCodeToQUICStatus = map[codes.Code]byte{
 	codes.OK:                 quicwire.StatusOK,
 	codes.InvalidArgument:    quicwire.StatusInvalidArgument,
@@ -64,7 +64,7 @@ var grpcDelegateCodeToQUICStatus = map[codes.Code]byte{
 	codes.AlreadyExists:      quicwire.StatusAlreadyExists,
 	codes.PermissionDenied:   quicwire.StatusPermissionDenied,
 	codes.Unauthenticated:    quicwire.StatusUnauthorized,
-	codes.FailedPrecondition: quicwire.StatusInvalidRequest,
+	codes.FailedPrecondition: quicwire.StatusFailedPrecondition,
 	codes.ResourceExhausted:  quicwire.StatusResourceExhausted,
 	codes.Unavailable:        quicwire.StatusUnavailable,
 	codes.Unimplemented:      quicwire.StatusNotImplemented,

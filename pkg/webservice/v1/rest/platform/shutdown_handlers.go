@@ -14,7 +14,10 @@
 package platform
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/internal/protorest"
@@ -27,11 +30,11 @@ type Shutdowner interface {
 	Shutdown(ctx context.Context, req *platformv1.ShutdownRequest) (*platformv1.ShutdownResponse, error)
 }
 
-// ShutdownValidator is an optional interface a Shutdowner implements when
+// shutdownValidator is an optional interface a Shutdowner implements when
 // it cannot honour every ShutdownRequest option. The handler calls
 // ValidateShutdown before it writes the 202, and answers 400 with the
 // error instead of starting a shutdown it would not perform as asked.
-type ShutdownValidator interface {
+type shutdownValidator interface {
 	ValidateShutdown(req *platformv1.ShutdownRequest) error
 }
 
@@ -49,9 +52,10 @@ func (h *PlatformHandlers) SetShutdowner(s Shutdowner) {
 }
 
 // Shutdown handles POST /api/v1/platform/shutdown. The body is an
-// optional ShutdownRequest ({graceful, timeoutSeconds}); an empty body
-// asks for a graceful shutdown. When the Shutdowner is a
-// ShutdownValidator, options it cannot honour get 400 and no shutdown
+// optional ShutdownRequest ({graceful, timeoutSeconds}); an empty body,
+// or an object with no graceful key (or graceful: null), asks for a
+// graceful shutdown. When the Shutdowner is a
+// shutdownValidator, options it cannot honour get 400 and no shutdown
 // starts. The 202 reply is written before the
 // daemon's Shutdown runs, because Shutdown can stop the listener that
 // would carry the reply.
@@ -60,12 +64,12 @@ func (h *PlatformHandlers) Shutdown(w http.ResponseWriter, r *http.Request) {
 		h.respWriter.Error503(w, r, ErrShutdownUnavailable{})
 		return
 	}
-	req := &platformv1.ShutdownRequest{Graceful: true}
-	if err := protorest.DecodeRequest(r, req); err != nil {
+	req, err := decodeShutdownRequest(r)
+	if err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
-	if v, ok := h.shutdowner.(ShutdownValidator); ok {
+	if v, ok := h.shutdowner.(shutdownValidator); ok {
 		if err := v.ValidateShutdown(req); err != nil {
 			h.respWriter.Error400(w, r, err)
 			return
@@ -80,4 +84,34 @@ func (h *PlatformHandlers) Shutdown(w http.ResponseWriter, r *http.Request) {
 			h.logger.Errorf("platform shutdown: %v", err)
 		}
 	}()
+}
+
+// decodeShutdownRequest decodes the optional ShutdownRequest body. graceful
+// defaults to true: the proto decode resets the message, so a body whose
+// JSON object has no graceful key, or a null one, is set back to graceful.
+func decodeShutdownRequest(r *http.Request) (*platformv1.ShutdownRequest, error) {
+	req := &platformv1.ShutdownRequest{Graceful: true}
+	if r.Body == nil {
+		return req, nil
+	}
+	data, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		return nil, &protorest.ErrReadBodyFailed{Cause: err}
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	if err := protorest.DecodeRequest(r, req); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return req, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, &protorest.ErrInvalidJSON{Cause: err}
+	}
+	if raw, ok := fields["graceful"]; !ok || string(bytes.TrimSpace(raw)) == "null" {
+		req.Graceful = true
+	}
+	return req, nil
 }

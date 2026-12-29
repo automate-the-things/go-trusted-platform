@@ -1,12 +1,8 @@
 # Bootstrap — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/bootstrap/`, `pkg/firstboot/`, `pkg/boot/`, `pkg/barrier/`, `pkg/api/rest/init_handlers.go` · Last verified: 2026-10-19
+> **Status: NORMATIVE** · Scope: `pkg/bootstrap/`, `pkg/firstboot/`, `pkg/boot/`, `pkg/barrier/`, `pkg/api/rest/init_handlers.go` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
->
-> Every identifier below was read out of the packages named above on 2026-10-19.
-> Where the legacy files in this folder disagree with the code, the code wins and
-> the correction is recorded in §12.
 
 ---
 
@@ -41,6 +37,7 @@
 | `config.go` | `Config`, `NoiseServerConfig`, `DefaultConfig` |
 | `network_plan.go` | `BootstrapConfig.NetworkPlan`, the switch config, the retired-key check (`ErrRetiredKey`, `ErrSwitchPortClass`) |
 | `node_platform.go` | Node platform, architecture and Pi boot model (`PlatformRaspberryPi`, `BootModelDiskless`, `BootModelDisklessNBD`), netboot-media validation |
+| `node_state_volume.go` | `nodes[].storage.state_volume` (`NodeStorageConfig`, `StateVolumeConfig`) and its checks |
 | `node_resolve_rules.go` | Per-node config checks: merged addresses and IDevID, the diskless install-target refusal |
 | `control_plane_identity.go` | `ControlPlaneTLSName`, `ControlPlaneAddresses`, the control-plane port and per-node TLS names |
 | `bmc_trust.go` | `NewBootstrapBMCTLSProvider`, the per-node BMC trust config |
@@ -157,6 +154,11 @@ func ApplyNodeIdentity(m map[string]interface{}, node *NodeConfig) error
 func ApplyNetworkIdentity(global *PlatformGlobalConfig, target *DeviceIdentity) *DeviceIdentity
 ```
 
+The seeder and the config resolver call `ApplyNodeIdentity`. Nothing in
+production calls `ApplyNetworkIdentity`: both write the platform globals into
+the merged map themselves (`applyGlobalIdentity`,
+`applyGlobalIdentitySeeder`).
+
 ### Trust surface
 
 ```go
@@ -185,7 +187,7 @@ func NewBootstrapBMCTLSProvider(trustCfg *trust.Config, logger *slog.Logger) (bm
 `RolloverPhase` values: `RolloverIdle`, `RolloverPrePublish`, `RolloverActivated`,
 `RolloverComplete`.
 
-**Wiring status, verified on 2026-10-19.** `DANEPublisher` is
+**Wiring status.** `DANEPublisher` is
 constructed in production (`app.ensureDANEPublisher`, shared with the
 SDK-registered publisher adapter so there is exactly one DNS-write path).
 `CertReloader` is constructed in production (`pkg/webservice/webserver_v1.go`)
@@ -276,7 +278,7 @@ and [§3](../barrier/engineering.md#3-configuration).
 
 ### NBD export server (`pkg/bootstrap/nbd`)
 
-This is the boot-server half of `boot_model: diskless-nbd` (#689). The design
+This is the boot-server half of `boot_model: diskless-nbd`. The design
 is in [architecture.md](architecture.md#nbd-export-server-diskless-nbd).
 
 ```go
@@ -301,12 +303,11 @@ func NewLocalVolumes(dir string) (*LocalVolumes, error)
 
 `Attach` is a TLS client for the negotiation below (STARTTLS, TLS 1.3 with the
 IDevID, then `NBD_OPT_GO`); its refusals are `ErrServerRefused`,
-`ErrTLSHandshake` and `ErrProtocol`. The node does not use it: since row #1695
+`ErrTLSHandshake` and `ErrProtocol`. The node does not use it:
 a `diskless-nbd` node attaches plain kernel NBD inside the WireGuard overlay
 (`initrd.AttachNBDOverlay` and `initrd.KernelNBDAttacher`,
-[installer engineering](../installer/engineering.md#the-overlay-attach)), and
-this server serving plain NBD on its overlay address is this row's open
-half.
+[installer engineering](../installer/engineering.md#the-overlay-attach)). This
+server does not serve plain NBD on an overlay address yet.
 `ServerFromCmdline` reads `platform_nbd_server`
 ([kernel-cmdline §4](../reference/kernel-cmdline.md#nbd-root-parameter)) and
 refuses with `ErrCmdline`; the installer's `nbd` target calls it.
@@ -326,7 +327,9 @@ refuses with `ErrCmdline`; the installer's `nbd` target calls it.
 
 `Serve` returns `nil` when its context is cancelled or `Close` is called. In
 either case it first closes the listener and every open connection, then
-waits for their goroutines.
+waits for their goroutines. If the listener fails for any other reason,
+`Serve` ends the open connections the same way and returns
+`ErrServeFailed{Cause}`.
 
 **Negotiation.** Only fixed newstyle is accepted. The server greets with
 `NBD_FLAG_FIXED_NEWSTYLE | NBD_FLAG_NO_ZEROES`. A client whose flags lack
@@ -348,8 +351,11 @@ and the presented intermediates. This is the same check attestation caller
 admission makes, and there is no second trust store. A CA rotation on disk
 applies to the next handshake.
 
-**Refusals.** Each one ends the connection, or refuses the option, with the
-typed error that `serveConn` returns and `Serve` logs:
+**Refusals.** Each one ends the connection or refuses the option. After a
+refused option the client may send another one; the refusal becomes the
+session's error if the client then leaves. `serveConn` returns the typed error
+and `Serve` logs it. Identities and export names are compared without regard
+to case.
 
 | Condition | On the wire | Typed error |
 |---|---|---|
@@ -361,6 +367,8 @@ typed error that `serveConn` returns and `Serve` logs:
 | verified identity not a `diskless-nbd` node | TLS alert | `ErrUnknownIdentity` |
 | export name neither empty nor the identity | `NBD_REP_ERR_POLICY`; `EXPORT_NAME` closes | `ErrExportNotPermitted` |
 | volume cannot be created or opened | `NBD_REP_ERR_PLATFORM`; `EXPORT_NAME` closes | `ErrVolume` |
+| `STARTTLS` sent twice or with data, malformed `INFO`/`GO` data | `NBD_REP_ERR_INVALID` | `ErrProtocol` |
+| after TLS, an option the server does not know | `NBD_REP_ERR_UNSUP` | `ErrProtocol` |
 | bad magic, oversized option, truncated message, `HandshakeTimeout` passed | closed | `ErrProtocol` |
 | any other handshake failure | closed | `ErrTLSHandshake` |
 
@@ -372,8 +380,8 @@ SEND_FUA | SEND_TRIM`. The largest payload is 32 MiB.
 |---|---|---|
 | `READ` | reads the range | `EINVAL` out of range, over 32 MiB or unknown flags; `EIO` on a read failure |
 | `WRITE` | writes the payload; with `FUA`, fsyncs before replying | `ENOSPC` past the end; `EINVAL` over 32 MiB (payload discarded) or unknown flags; `EIO` |
-| `FLUSH` | fsyncs the volume | `EIO` |
-| `TRIM` | punches a hole (`FALLOC_FL_PUNCH_HOLE`), or writes zeros where the filesystem cannot, so a trimmed range reads back as zeros | `EINVAL` out of range; `EIO` |
+| `FLUSH` | fsyncs the volume | `EINVAL` unknown flags; `EIO` |
+| `TRIM` | punches a hole (`FALLOC_FL_PUNCH_HOLE`), or writes zeros where the filesystem cannot, so a trimmed range reads back as zeros; with `FUA`, fsyncs before replying | `EINVAL` out of range or unknown flags; `EIO` |
 | `DISC` | fsyncs, closes the volume and the connection; no reply | — (a failed fsync ends the session with `ErrVolume`) |
 | any other | — | `EINVAL` |
 
@@ -492,11 +500,14 @@ manifest MAC's own export is read, and only that path in it.
 The UKI's command line is the signed one the installer embedded
 (`platform_nbd_server` and the root parameters,
 [kernel-cmdline](../reference/kernel-cmdline.md)); the script passes none,
-and under Secure Boot systemd-stub ignores load options anyway. The boot after
-this needs the initrd half, which is **Planned** (`pkg/initrd`): attach
-`/dev/nbd0`, unlock the LUKS2 root on `/dev/nbd0p2` from the seal in
-`/dev/nbd0p1`, and activate the volume group inside it, since the UKI carries
-no `rd.luks.*` or `rd.lvm.*`.
+and under Secure Boot systemd-stub ignores load options anyway.
+
+**The boot of the installed UKI is not available yet.** `platform-initrd boot`
+without `--device` recognises `platform_boot_model=diskless-nbd` and calls
+`initrd.AttachNBDOverlay` before the unlock chain. The attach brings the
+provisioning network up and then stops at the enroll-01 step, whose client is
+not wired, so the boot fails rather than continue without the overlay. In a
+FIPS build it refuses with `ErrNBDOverlayUnavailable` before any step runs.
 
 ## 3. Invariants
 
@@ -573,12 +584,12 @@ no `rd.luks.*` or `rd.lvm.*`.
     absolute path as written. Five readers share it: `resolveNodeConfig`
     (the `--dry-run` plan, the virtual-media per-node config, and the
     control-plane TLS name) and the seeder's `uploadTemplates` and
-    `buildMergedConfig`. Before #172 the seeder's two readers indexed
-    `config.Templates` directly and read relative paths against the process
-    working directory, so the same entry could name one file in the staged
-    config and a different one in the uploaded template and seeded profile,
-    and `--dry-run` validated a resolution the real run did not use. Do not
-    reintroduce a direct `config.Templates[role]` read.
+    `buildMergedConfig`. A reader that indexes `config.Templates` directly
+    resolves a relative path against the process working directory, so the same
+    entry could name one file in the staged config and a different one in the
+    uploaded template and seeded profile, and `--dry-run` would validate a
+    resolution the real run does not use. Do not add a direct
+    `config.Templates[role]` read.
 
 8c. **An incomplete identity is propagated and logged at WARN, never
     silently dropped.** The IPMI path returns a vendor-only identity with a
@@ -600,9 +611,9 @@ no `rd.luks.*` or `rd.lvm.*`.
     `bmc.NewDefaultClientFactory`), the same seam every other BMC call site
     in the package uses. The order matters: `HardwareIdentity` re-runs
     Redfish discovery fresh, while `GetSystemInfo` is served the client's
-    negative cache. Read the other way round, a discovery blip failed
-    `GetSystemInfo`, the identity retry recovered discovery, and the node
-    kept no system info (#206). Read identity-first, system info rides the
+    negative cache. Read the other way round, a discovery blip fails
+    `GetSystemInfo`, the identity retry recovers discovery, and the node
+    keeps no system info. Read identity-first, system info rides the
     recovered discovery; when discovery never recovers, `GetSystemInfo`
     returns the cached failure at once. Both stay best effort — a client the
     factory cannot build costs the node its system info and identity, not its
@@ -627,7 +638,7 @@ no `rd.luks.*` or `rd.lvm.*`.
     global. Both produce `ErrForbiddenOverrideKey` carrying file and line.
 
 11. **Merge precedence is fixed**: role template → platform global identity →
-    external `overrides_file` → inline `overrides` → `ApplyNodeIdentity`.
+    discovered hardware identity (8a) → external `overrides_file` → inline `overrides` → `ApplyNodeIdentity`.
     Platform globals overwrite unconditionally (templates ship non-empty example
     placeholders); node identity overwrites unconditionally (validation
     guarantees overrides never carry those keys).
@@ -688,13 +699,13 @@ no `rd.luks.*` or `rd.lvm.*`.
     pre-teardown gate and `bootstrap status` through `controlPlaneDialCandidates`
     (`registration.json` IP, declared static IPv4s, hostname), the post-install
     probe through `candidateHealthAddresses` (the same order, plus the BMC and
-    install-log addresses), the seeder at the first of registration IP, static
-    IPv4, hostname that resolves: every one of those verifies against the pinned
+    install-log addresses), the seeder at the registration IP, or at the first
+    static IPv4 when there is none: every one of those verifies against the pinned
     pool for the control plane's TLS name, so a redirected registration produces
     a TLS failure (and, where candidates are tried, the next candidate), never
     trust.
 
-13c. **Gateways and workers are verified by name too (#655).** A node's platform
+13c. **Gateways and workers are verified by name too.** A node's platform
     listener (`nodeWebserviceTLSPort`, 9443) serves a leaf the control-plane CA
     issued through `device-attest-01`, with DNS SANs only. `postInstallTLSName`
     gives the post-install probe the control plane's name for the control plane
@@ -712,16 +723,19 @@ no `rd.luks.*` or `rd.lvm.*`.
     `nodeTLSName` and requires the challenge, and fails on any template file it
     cannot classify by role.
 
-14. **Teardown is gated on control-plane health.** A failed gate skips teardown.
-    A failed teardown is a warning.
+14. **Teardown is gated on control-plane health.** A failed gate is a warning
+    and skips teardown. A failed teardown is a warning. A boot node
+    (`deployer.boot_node`) runs neither: `Run` leaves its container serving.
 
 15. **BMC enrollment never aborts a run.** Every attempt appends a
     `BMCEnrollOutcome`, success or failure.
 
 16. **First boot is idempotent by artefact, not by flag.** The probe is
-    `installer.luks` present **and** `seal-platform.pub` absent. A second boot
-    with seal artefacts present skips TPM provisioning and sealing and unlocks
-    from the preserved key, reporting the degraded state.
+    `installer.luks` present **and** `seal-platform.pub` absent
+    (`CanUnlock`). With the seal present, `platformctl firstboot` reports that
+    sealing is not needed and exits 0. `Unlock` checks the seal again for itself:
+    if it finds one, it skips TPM provisioning and sealing, unlocks from the
+    preserved key and returns `ErrSealingFallbackUsed`.
 
 17. **The installer container is wiped only after the seal has proven itself.**
     First boot never wipes it, even when sealing succeeds: `Unlock` keeps
@@ -750,9 +764,8 @@ no `rd.luks.*` or `rd.lvm.*`.
     aborts an attempt.** After power-on is verified, the orchestrator polls the
     bootstrap container's `/media/status` — the pxeboot media watcher's
     cumulative record, sampled every 250 ms, of descriptors on the staged ISO —
-    for `defaultMediaReadWindow` (a package constant, 7 min, set from the
-    2026-08-29 measurement on node-02: power-on → first per-MAC
-    `installer.yaml` GET ≈ 6 min 15 s, install-log upload ≈ 10 min 30 s).
+    for `defaultMediaReadWindow` (a package constant, 7 min; on the slowest board measured the first ISO read comes shortly
+    before 6 min and the install-log upload at about 10 min 30 s).
     Evidence, when it appears, is the
     ISO's `smbd` record for the node's own BMC address (`MediaReadProbe.Client`;
     Debian smbd titles each worker `smbd: client [ip]`, Alpine/musl smbd
@@ -768,16 +781,14 @@ no `rd.luks.*` or `rd.lvm.*`.
     window early, and stale or foreign-process activity never counts.
     Foreign-node activity is excluded only as far as attribution reaches: a
     truncated capture is a prefix, so BMCs sharing it (a /24 management
-    subnet) can vouch for each other — gotcha 8. **Absence of evidence is NOT evidence of a failed boot on this
-    fleet, which is why the watch cannot gate.** Measured 2026-08-30 (#126,
-    run 7): the ATEN BMC's ISO reads never appear as held smbd descriptors —
-    zero opens across three full installs at 250 ms sampling, and zero on an
-    independent 3-second `smbstatus` watch through the successful run-4
-    install — while a deliberately held descriptor on the staged ISO IS
-    recorded within one sample. The premise "smbd holds a descriptor while
-    the host reads" is false for this SMB client (rapid open/read/close
-    bursts or otherwise), not a plumbing defect; gating on it aborted and
-    power-cycled three demonstrably healthy installs mid-write. A
+    subnet) can vouch for each other (§7 item 6). **Absence of evidence is NOT
+    evidence of a failed boot, which is why the watch cannot gate.** The ISO
+    reads of an ATEN BMC never appear as held smbd descriptors, neither in the
+    250 ms samples nor in `smbstatus`, during installs that succeed, while a
+    deliberately held descriptor on the staged ISO is recorded within one
+    sample. The premise "smbd holds a descriptor while the host reads" is false
+    for that SMB client, so a gate on it power-cycles healthy installs
+    mid-write. A
     never-observed window is therefore a WARN (with a console-transcript
     snapshot) and the attempt falls through to the install-log wait — the
     authoritative signal — with the fact recorded; when the install log never
@@ -786,36 +797,39 @@ no `rd.luks.*` or `rd.lvm.*`.
     container that does not serve `/media/status` (404), or one that never
     answers it usefully within the window (outage, 5xx including the
     watcher's own "no fresh sample" 503, garbage), is the same fall-through
-    with "evidence unavailable" logged instead. Fast POST-halt detection may
-    return behind evidence that actually exists on this fleet (SMB
-    session-level read counters, network byte counters) — it must never come
-    back on held-fd evidence alone. **Every attempt records the host's serial
+    with "evidence unavailable" logged instead. So is a window whose last
+    three or more probes all failed (`mediaReadStaleProbes` allows two): its
+    end, where a slow POST shows its first read, went unobserved. Fast detection of a
+    POST halt must never rest on held-descriptor evidence alone; it needs
+    evidence such as SMB session-level read counters or network byte
+    counters. **Every virtual-media attempt records the host's serial
     console.** Before the power cycle the orchestrator opens SOL through
     `bmc.Client.Console` on a BMC client of its own (the SOL receive loop
     takes over its client's RMCP+ socket, so it can never share the client
     the power commands go through) and streams it for the whole boot window;
-    when the attempt ends — never-read, install log found, or install log
-    missing — the transcript is uploaded to the sink as
+    when the install-log wait ends, with or without a log, a transcript that
+    is not empty is uploaded to the sink as
     `/installs/<host>/console-attempt<N>.log` and its URL plus the last 40
     lines (`ConsoleTranscript`, escape sequences stripped) ride in
     `ErrInstallLogNotFound`. The upload runs on a context of its own,
     detached from the attempt's, which has typically expired by the time a
-    forensic artifact is worth uploading (#126), and it gets **three
-    attempts on three fresh connections** rather than one (#136). One
-    attempt was the defect: `net/http` will not re-dial a **PUT** once any
+    forensic artifact is worth uploading, and it gets **three
+    attempts on three fresh connections**. One attempt is not enough:
+    `net/http` will not re-dial a **PUT** once any
     request byte is on the wire (`Request.isReplayable` excludes it), so a
-    connection the far side had silently discarded consumed the whole
-    deadline and lost the transcript — while the install-log poller and the
-    media-read probe, both sitting in polling loops against the same sink,
-    never noticed and reported it reachable. The upload keeps no idle
-    connections for the same reason. Every failed attempt logs the size
-    attempted and the phase it stalled in (`stalled_in=` — connecting,
-    sending the body, or awaiting the response), so a future stall says
+    connection the far side has silently discarded consumes the whole
+    deadline and loses the transcript, while the install-log poller and the
+    media-read probe, both in polling loops against the same sink, report it
+    reachable. The upload keeps no idle
+    connections for the same reason. Only a transport failure is retried: a
+    sink that answers with an error status ends the upload. Every transport
+    failure logs the size attempted and the phase it stalled in
+    (`stalled_in=` — connecting, sending the body, awaiting the response, or
+    reading its body), so a future stall says
     where the time went instead of only that a deadline passed. A console
-    that cannot be opened is a WARN and the attempt continues without it. **BIOS POST is not
-    redirected to SOL on this fleet** (verified silent on COM1 and COM2
-    through a full POST, 2026-08-29; the OS console is live on payload
-    instance 1), so the transcript begins with the first thing an OS prints,
+    that cannot be opened is a WARN and the attempt continues without it. **A board may not
+    redirect BIOS POST to SOL** (the ATEN BMC is silent on COM1 and COM2
+    through a full POST; its OS console is live on payload instance 1), so the transcript begins with the first thing an OS prints,
     and an empty transcript with zero media reads means "the firmware halted
     before the OS, or console redirection is disabled in BIOS" — the error
     says exactly that and never "booted from disk". Output with zero media
@@ -872,12 +886,18 @@ Every error in this feature is a typed struct or a package sentinel;
 | `ErrDuplicateMAC{MAC, Hostnames}` | The same MAC on two nodes |
 | `ErrDuplicateNodeAddress{Address, Hostname, Where, OtherHostname, OtherWhere}` | Two nodes' merged configs assign the same address |
 | `ErrDuplicateIDevIDSerial{Model, Serial, Hostname, OtherHostname}` | Two nodes that keep their config's serial (not `diskless`) carry the same `tpm.idevid` model and serial |
+| `ErrEKCertConflict{Hostname}`, `ErrInvalidEKCert{Hostname, Cause}` | A node sets both `ek_cert` and `ek_cert_file`; its EK certificate cannot be read or parsed |
 | `ErrDisklessImageTarget{Hostname, BootModel}` | A diskless node's merged config keeps `install-target: image` |
+| `ErrInvalidStateVolume{Hostname, Field, Value, Reason}` | A `storage.state_volume` size that is missing, negative, out of range, not a whole number or no multiple of 512 |
+| `ErrUnknownStorageKey{Hostname, Key}` | A key under `nodes[].storage` or its `state_volume` that means nothing, such as a mistyped one |
+| `ErrStateVolumeBootModel{Hostname, BootModel}` | `storage.state_volume` on a node that is not `boot_model: diskless` |
+| `ErrStateVolumeNBDNotBuilt{Hostname}` | `storage.state_volume` in a binary built without the `nbd` tag; wraps `disklessroot.ErrNBDNotBuilt` |
+| `ErrStateVolumeNotServed{Hostname}` | A valid `storage.state_volume`: nothing serves it yet. Checked last |
 | `ErrInvalidControlPlaneCount{Count}` | Count is 0, 2, or even |
 | `ErrInvalidBootMethod{Hostname, Value}` | `boot_method` is neither `pxe` nor `virtual-media` |
 | `ErrVirtualMediaRequiresBMC{Hostname}` | `virtual-media` without `bmc_address` |
 | `ErrVirtualMediaRequiresBoardManagement{Hostname}` | `virtual-media` on a node with no management block |
-| `ErrInvalidBMCTrust{Hostname, Strategy}` | A `bmc_trust` entry outside `dane`/`spki`/`ca-file`. `tofu` gets a dedicated message explaining it cannot verify a BMC (#83) |
+| `ErrInvalidBMCTrust{Hostname, Strategy}` | A `bmc_trust` entry outside `dane`/`spki`/`ca-file`/`tofu`. The message lists the allowed strategies, read from `trust.AllowedStrategiesForClass` |
 | `ErrForbiddenOverrideKey{Source, Line, Hostname, KeyPath, UseField}` | An override duplicates an authoritative field |
 | `ErrNilConfigMap{}`, `ErrConfigKeyNotMap{Hostname, Key}`, `ErrInterfaceConvertFailed{Hostname, Cause}` | `ApplyNodeIdentity` cannot inject identity |
 
@@ -889,6 +909,7 @@ Every error in this feature is a typed struct or a package sentinel;
 `HealthWaitTimeoutError{Cause, LastProbe}` (unwraps to both — `errors.Is` on the
 context error still works, and the message carries the last probe failure, e.g.
 an `x509` verification error, instead of a bare deadline),
+`HealthProbeFailures` (a list: the last probe error of every candidate address),
 `CABundleUnavailableError{Hostname, Attempts, Cause, LastErr}` (same shape, for
 the pre-probe capture),
 `ControlPlaneStaticIPRequiredError{Hostname}`, `ControlPlaneTLSNameUnknownError{}`,
@@ -927,7 +948,8 @@ Boot and install: `ErrVirtualMediaBootFailed{Hostname, Cause}`,
 `ErrInstallLogNotFound{Hostname, URL, Cause, Console, MediaNeverObserved}`,
 `ErrMediaStatusUnavailable{URL, StatusCode}` (§3 invariant 20; `Console`
 is a `*ConsoleTranscript` — the uploaded transcript URL and its last lines,
-what silence means on this hardware, or why there is none — whose
+what silence means on a board that does not
+redirect POST, or why there is none — whose
 `Summary()` is appended to the message; `MediaNeverObserved` appends the
 advisory never-observed note),
 `ErrInstallFailed{Hostname, ExitCode, LogURL}`,
@@ -951,6 +973,30 @@ Generic shapes used where nothing else fits: `MessageError{Msg}` and
 `pkg/cli/commands/bootstrap`; `bootstrap/container` has its own
 `MessageError`), plus `CommandOutputError` and `SentinelCauseError` in
 `firstboot`.
+
+### Boot container and NBD export
+
+`pkg/bootstrap/container/errors.go`:
+
+| Error | Returned when |
+|---|---|
+| `ErrManifestNotFound{Path}` | The manifest file does not exist (`LoadManifest`) |
+| `ErrManifestRead{Path, Cause}`, `ErrManifestParse{Path, Cause}` | The manifest cannot be read, or is not valid YAML |
+| `ErrManifestWrite{Path, Cause}` | The manifest cannot be encoded or written |
+| `ErrMediaSet{Path, Reason, Err}` | A media set cannot be served: an unreadable or inconsistent descriptor, a missing file, no usable payload list, no set staged at all, or two sets that are both the default of one architecture |
+| `ErrUnknownMediaSet{MAC, MediaSet, Architecture}` | A manifest entry names a set that is not staged, or names none and its architecture has no default set |
+| `ErrNetbootMedia{Path, Reason, Err}` | The index of a netboot media build cannot be read or parsed, or names a path that is outside the build or missing |
+| `ErrPayloadList{Line, Reason, Err}` | A payload list has a malformed line, an unsafe path or a repeated destination, or a source that is missing or does not match its digest |
+| `ErrDisklessUnavailable{MAC, MediaSet}` | A `diskless` node's media set has no diskless root |
+| `ErrMACNotInManifest{MAC}`, `ErrNotDisklessNBD{MAC, BootModel}` | A request for a MAC the manifest does not carry; a UKI request for a node that is not `diskless-nbd` |
+| `ErrInvalidServerConfig{Field, Reason, Err}`, `ErrServerStartFailed{Cause}` | `NewServer` refuses its configuration; a listener does not start |
+| `ErrNBDCredentials{CertFile, KeyFile, Err}`, `ErrNBDServerAddress{ListenAddr, Err}` | The export server's certificate and key cannot be loaded; no dialable address follows from its listen address |
+
+`pkg/bootstrap/nbd/errors.go` (build tag `nbd`): `ErrServeFailed{Cause}`, when
+the listener fails for a reason other than shutdown, and
+`ErrInvalidConfig{Field, Reason}`, when `NewServer` refuses its configuration.
+The errors that end or refuse a session, and those of the volumes, the kernel
+command line and the metadata area, are in §2, *NBD export server*.
 
 ### First boot sentinels
 
@@ -984,13 +1030,11 @@ hostname; BMC enrollment failures are recorded and skipped; container teardown
 failure is a warning. Each is a convenience path that cannot grant trust — none
 of them decide whether something is trusted.
 
-Per-MAC config staging stays on that list, but it is no longer the only thing
-standing between a dead container and a wrongly-installed fleet: Phase 2 now
-refuses to report success unless the config server answers, so staging is
-reached only when the endpoint was serving at deploy time. The fall-back
-remains what it was classified as — a per-node convenience for a reachable
-server that has no config for this MAC — rather than the silent fleet-wide
-default it became when the server was down. Making the staging call itself
+Per-MAC config staging is on that list, and it is not the only thing standing
+between a dead container and a wrongly-installed fleet: Phase 2 refuses to report success unless the config server answers, so staging is
+reached only when the endpoint was serving at deploy time. The fall-back is a per-node convenience for a reachable
+server that has no config for this MAC, not a fleet-wide default for a server
+that is down. Making the staging call itself
 fatal would flip that classification and is a separate decision.
 
 ## 5. Configuration
@@ -1030,11 +1074,11 @@ rather than silently ignored.
 | `deployer.smb_host` | string | `deployer.host` | The address the BMC uses for the SMB share; also preferred for the install-log base URL |
 | `deployer.bootstrap_interface` | string | container default `eth0` | Sets `BOOTSTRAP_INTERFACE` |
 | `deployer.bootstrap_bind_host` | string | every interface | Sets `BOOTSTRAP_BIND_HOST` (pxeboot `--bind-host`): the address the container's HTTP and TFTP servers bind. Must be an IP address (`ErrInvalidConfig` at load). DHCP never binds it — see [`docs/ipxe/engineering.md`](../ipxe/engineering.md) |
-| `deployer.bootstrap_server_ip` | string | container default | Sets `BOOTSTRAP_SERVER_IP`: the address advertised as DHCP server and next server, and the one the device-script listener binds; must be an address the deployer host already holds on a first bootstrap |
+| `deployer.bootstrap_server_ip` | string | container default `192.0.2.1` | Sets `BOOTSTRAP_SERVER_IP`: the address advertised as DHCP server and next server, and the one the device-script listener binds; must be an address the deployer host already holds on a first bootstrap |
 | `deployer.bootstrap_http_port` | int | `8080` | Sets `BOOTSTRAP_HTTP_PORT`. The container's HTTP service — per-MAC config endpoint, install-log sink, `/health` — and the port the orchestrator builds its own URLs against (`installLogBaseURL`) |
 | `deployer.bootstrap_device_script_port` | int | `bootstrap_http_port` + 1 | Sets `BOOTSTRAP_DEVICE_SCRIPT_PORT`. The container's second listener, `/boot/device/{mac}.ipxe` and `/boot/uki/{mac}.efi`. Set it when something else on the deployer already owns the derived port |
-| `deployer.bootstrap_dhcp_start` / `_end` | string | container defaults | `BOOTSTRAP_DHCP_START` / `BOOTSTRAP_DHCP_END` |
-| `deployer.bootstrap_gateway`, `deployer.bootstrap_dns` | string | container defaults (gateway `192.0.2.1`) | `BOOTSTRAP_GATEWAY`, `BOOTSTRAP_DNS` |
+| `deployer.bootstrap_dhcp_start`, `deployer.bootstrap_dhcp_end` | string | container defaults `192.0.2.100`, `192.0.2.200` | `BOOTSTRAP_DHCP_START`, `BOOTSTRAP_DHCP_END`: the DHCP lease pool |
+| `deployer.bootstrap_gateway`, `deployer.bootstrap_dns` | string | container default `192.0.2.1` for both | `BOOTSTRAP_GATEWAY`, `BOOTSTRAP_DNS` |
 | `deployer.bootstrap_no_router` | bool | `false` | `BOOTSTRAP_NO_ROUTER`: the container's DHCP offers and acks carry no router option (3), for an isolated provisioning VLAN whose boot server does not route. Set together with `bootstrap_gateway` it is `deployer.ErrNoRouterWithGateway` at load, and the entrypoint refuses the same pair with exit status 2 |
 | `deployer.bootstrap_apk_mirror` | string | public mirror | `BOOTSTRAP_APK_MIRROR`; required on networks with no outbound internet |
 | `deployer.netboot_media_dir` | string | — | A netboot media build (`container.NetbootMedia`: `netboot-media.yaml`, `SHA256SUMS`, `media/<set>/…`, the Pi TFTP tree, the db-signed arm64 iPXE, and optionally `http_boot`, the Pi's signed `boot.img`/`boot.sig`/`pubkey.bin`), relative to `bootstrap.yaml`. **Required** for a Linux deployer: the image carries no installer media. `validateNetbootMedia` checks, before anything deploys, that the build carries what each PXE-installed node boots — its architecture's default set, or for a Pi the `aarch64-rpi` set, the TFTP tree and the arm64 iPXE. The deployer copies it into `data_dir` as laid out, skipping the upload when the staged `SHA256SUMS` is the build's and still verifies, and removing what the build owns first otherwise |
@@ -1045,9 +1089,13 @@ rather than silently ignored.
 | `environment.id` | int | **required** | Environment number _E_ (2–40) |
 | `environment.base`, `environment.ula`, `environment.overrides` | | `10.0.0.0/8`, none, none | `netplan.Environment` |
 | `zones[]` | list | built-ins | `zone.ZoneConfig`: policy tuning and owner-defined zones |
+| `switch.vendor` | string | **required** with `switch` | `cisco-nexus`, or `noop` or `memory`, which both configure nothing in this phase; anything else fails the switch phase with `switchmgmt.ErrUnsupportedVendor` |
+| `switch.host`, `switch.user`, `switch.ssh_key` | string | — | The switch's SSH address, user and private key; `cisco-nexus` requires all three |
+| `switch.known_hosts_path` | string | — | The pinned SSH host keys. **Required** for `cisco-nexus`: switch SSH fails closed without it |
 | `switch.port_assignments[]` | list | — | `{port, class, description}`; `class` is a `zone.PortClass` the plan can realise (`ErrSwitchPortClass` otherwise) |
 | `platform.domain` | string | **required** | |
-| `platform.internal_domain`, `hostmaster`, `tenant_id`, `environment`, `upstream_dns`, `bootstrap_strategy` | | | Injected into merged device configs. `internal_domain` also becomes `quicbaas.spiffe-trust-domain`, and the seeder creates the `quicbaas:` section when the role template has none: platformd rejects at load an embedded-server config without the key ([daemon configuration](../daemon/configuration.md#required-keys-at-load)) |
+| `platform.internal_domain`, `hostmaster`, `tenant_id`, `environment` | string | — | Injected into merged device configs, with `platform.domain`: `hostmaster`, `tenant_id` (as `tenant-id`) and `environment` replace the template's value when set. `internal_domain` joins the DNS search list and becomes `quicbaas.spiffe-trust-domain`, and the seeder creates the `quicbaas:` section when the role template has none: platformd rejects at load an embedded-server config without the key ([daemon configuration](../daemon/configuration.md#required-keys-at-load)) |
+| `platform.upstream_dns`, `platform.bootstrap_strategy` | list of strings, string | — | Parsed only: no phase reads them, so they do not reach a node's config. Set DNS servers and the trust strategy in the role template or in `nodes[].overrides` |
 | `platform.health_timeout` | duration | `25m` | How long the post-install health probe waits for a freshly installed node to answer. Omit the key to take the default; a Go duration string (`30m`, `1h`) overrides it. The key cannot be set to `0` — yaml.v3 rejects a bare `0` for a duration field, so "unset" is expressed by leaving the key out |
 | `platform.control_plane_port` | int | `8443` (`DefaultControlPlanePort`) | TLS port of the control plane's webservice — the `webservices[].tls-port` its role template declares. The orchestrator dials it to capture the CA bundle and SPKI pin and to seed templates, selects the control plane's TLS name from the webservice entry on it, and tries it first in the post-install and `bootstrap status` health probes (then `9443`, `443`). Addresses are joined with `net.JoinHostPort`, so IPv6 literals work. Outside 1-65535 is `ErrInvalidPort` at config load; omit or `0` for the default |
 | `templates` | map role→path | — | Missing role means the node is skipped at profile creation with a warning |
@@ -1057,7 +1105,7 @@ rather than silently ignored.
 | `nodes[].role` | string | **required** | |
 | `nodes[].macs` (legacy `mac`) | list/string | — | The scalar form is migrated automatically and merged into the slice |
 | `nodes[].bmc_address`, `bmc_user`, `bmc_password`, `bmc_protocol`, `bmc_encryption_key` | string | protocol `redfish` | `bmc_protocol` is `redfish`, `ipmi` or `auto`; unset or any other value is Redfish, and only `auto` probes the BMC (`bmc.DetectProtocol`), failing discovery with `ErrMACDiscoveryFailed` when nothing answers. `bmc_password` and `bmc_encryption_key` carry `secret:"true"` |
-| `nodes[].bmc_trust` | list | the platform's `trust.bmc` scope | `dane`, `spki`, `ca-file`, `tofu`: the `ClassBMC` allowlist, queried from `pkg/trust` (`StrategyAllowedForClass`); anything else is `ErrInvalidBMCTrust`. `tofu` was barred under #83 and is allowed again since go-xkms#139 made it endpoint pinning |
+| `nodes[].bmc_trust` | list | the platform's `trust.bmc` scope | `dane`, `spki`, `ca-file`, `tofu`: the `ClassBMC` allowlist, queried from `pkg/trust` (`StrategyAllowedForClass`); anything else is `ErrInvalidBMCTrust`. `tofu` pins the BMC's own certificate on first contact |
 | `nodes[].bmc_spki_pin` | string | — | Hex SHA-256 of the BMC SPKI; implies the `spki` strategy when no chain is declared |
 | `nodes[].bmc_enroll` | bool | `false` | Opts the node into the enrollment phase |
 | `nodes[].boot_method` | string | `pxe` | `pxe` or `virtual-media` |
@@ -1067,22 +1115,22 @@ rather than silently ignored.
 | `nodes[].architecture` | string | `aarch64` for a Pi, else `x86_64` | `x86_64` or `aarch64`; a Pi must be `aarch64` (`EffectiveArchitecture`) |
 | `nodes[].serial` | string | — | Pi only: up to eight hex digits, the bootloader's serial; names the node's per-device TFTP directory |
 | `nodes[].boot_model` | string | `sd` for a Pi, empty for a generic server | `sd` for Pi SD-card install, or `diskless` for a stateless node whose root comes from the media set's squashfs+verity artifacts; carried per MAC in the container manifest, and its device script adds `platform_boot_model=diskless` (`ErrDisklessUnavailable` when the set has no diskless root); or, on a Pi only, `diskless-nbd` for a root exported by the boot server over NBD-over-TLS, whose device script adds `platform_boot_model=diskless-nbd` and `platform_nbd_server` (the export server's address; `ErrNBDServerAddress` when none is dialable) to the set's installer arguments |
+| `nodes[].storage.state_volume` | object | — (no state volume) | Only with `boot_model: diskless`: the volume that keeps the node's state over a restart. `size` is **required**, in bytes, a multiple of 512; `class` is the storage class, empty for the default one. Carried per MAC in the container manifest. **Refused until volumes are served**: a valid setting is `ErrStateVolumeNotServed` |
 | `nodes[].interfaces` | list | — | Authoritative for `network.interfaces` |
 | `nodes[].overrides`, `nodes[].overrides_file` | map / path | — | File merged first, inline wins; the per-node place for addresses (`network.platform-vrf.address`, `network.vlans`, `network.bonds`), which no two nodes may share |
+| `nodes[].ek_cert`, `nodes[].ek_cert_file` | string | — | The PEM endorsement-key certificate of the node's TPM, inline or as a file path relative to `bootstrap.yaml`. Both on one node is `ErrEKCertConflict`; an inline value that does not parse is `ErrInvalidEKCert`. The seeder pins it on the node's profile (§7 item 8) |
 | `nodes[].switch_port` | string | — | Recorded for operator verification. There is no post-enrollment port move: a hypervisor trunk's native VLAN is provisioning |
 
 The container's two ports are configurable, and one setting moves both the
-server's binding and the URLs the orchestrator points at it. They were not: the
-device-script listener was hardcoded to HTTP+1 at the bind and
-`installLogBaseURL` returned a literal `:8080`. A deployer that already had
-something on 8081 — an ordinary thing on the shared jumpbox the Linux deployer
-documents — therefore killed pxeboot on bind with no way to move it.
+server's binding and the URLs the orchestrator points at it
+(`installLogBaseURL`), so a deployer that already has something on 8080 or 8081
+can move both.
 
 Both ports are validated at config load: an explicit value must be in 1-65535, the two effective ports must differ, and `bootstrap_http_port: 65535` with the device-script port unset is refused because it would derive 65536. Catching these at load rather than at bind is the same principle as the deploy gate — a port problem should not first appear as a container that came up with nothing serving.
 
 The control plane's webservice port is `platform.control_plane_port`, the same
 setting for seeding, CA-bundle and SPKI capture, TLS-name selection and both
-health probes; before #93 it was a package variable fixed at `8443`. The other
+health probes. The other
 probe candidates, `9443` (compute) and `443` (gateway), are the role templates'
 webservice ports and stay constants: the discovered node does not carry its
 port, so the probe tries each (`BootstrapConfig.HealthProbePorts`).
@@ -1091,8 +1139,7 @@ Each node's dnsmasq forwards to the control plane's internal DNS zone
 (`network.dns.upstream-dns`: `<cp-ip>#<port>` on other roles, `127.0.0.1#<port>`
 on the control plane itself). The port is the control plane's own
 `dns.internal.port`, read from its merged config — the setting platformd's DNS
-service binds — so the forwarder and the listener cannot disagree; before #93 it
-was a literal `9053`. A control-plane config that leaves it unset gets
+service binds — so the forwarder and the listener cannot disagree. A control-plane config that leaves it unset gets
 `dns.DefaultInternalPort` (`9053`), the DNS service's own default. A value that
 is not a port in 1-65535 fails node-config resolution with `ErrInvalidPort`
 (field `dns.internal.port`), not a silent default.
@@ -1118,7 +1165,7 @@ Trust configuration (`trust.bootstrap` / `trust.bmc`, and the unconfigured
 platform anchor) and DANE
 publication (`dns.dane.*`) are owned elsewhere — see
 [`docs/trust/engineering.md`](../trust/engineering.md#4-configuration) for the full key list and
-[`docs/dns/dane.md`](../dns/dane.md) for the record semantics. The keys this
+[`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) for the record semantics. The keys this
 feature depends on are `strategies`, `server-url`, `hostname`, `bundle-path`,
 `per-method-timeout`, `install-to-system-trust`, and the `dane`/`noise`/`spki`
 sub-blocks.
@@ -1129,9 +1176,9 @@ entrypoint consumes `BOOTSTRAP_INTERFACE`, `BOOTSTRAP_SERVER_IP`,
 `BOOTSTRAP_DHCP_START`, `BOOTSTRAP_DHCP_END`, `BOOTSTRAP_GATEWAY`,
 `BOOTSTRAP_NO_ROUTER`, `BOOTSTRAP_DNS`, `BOOTSTRAP_APK_MIRROR`, the optional
 `BOOTSTRAP_BIND_HOST`, and — for a netboot media build — `BOOTSTRAP_TFTP_DIR`,
-`BOOTSTRAP_ARM64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
-block. The image's `pxeboot-env.sh`, sourced by the entrypoint, applies the
-defaults and assembles the gateway and the optional four into one
+`BOOTSTRAP_ARM64_IPXE`, `BOOTSTRAP_X86_64_IPXE` and `BOOTSTRAP_PROXY_DHCP`, all set from the deployer
+block. `BOOTSTRAP_ALPINE_VERSION` (default `3.22.2`) has no `bootstrap.yaml` key. The image's `pxeboot-env.sh`, sourced by the entrypoint, applies the
+defaults and assembles the gateway and the optional five into one
 `BOOTSTRAP_PXEBOOT_ARGS`, since an unset supervisord `%(ENV_*)s` would leave a
 bare flag; under `BOOTSTRAP_NO_ROUTER=true` it passes no `--dhcp-gateway`, and
 pxeboot then sends no router option. The NBD export server's `BOOTSTRAP_NBD_*` variables join
@@ -1171,15 +1218,15 @@ that selection. At every later boot `platform-initrd` takes `--pcrs` >
 │                               #   the build had --fleet-key
 ├── <platform>.iso              # staged for virtual-media, served over SMB
 └── installs/                   # pxeboot's InstallsDir
-    ├── <key>/install.log       # forensic sink, key is a MAC or a hostname
+    ├── <key>/install.log       # forensic sink, key is mac/<mac> or a hostname
     ├── <key>/registration.json # PUT by platformd, MAC- or hostname-keyed
     └── config/mac/<mac>/{hostname,installer.yaml,ca-bundle.pem,bootstrap-spki-pin}
 ```
 
 The per-MAC config sits under `installs/` (`pkg/ipxe/http_server.go`
-`handleConfig`), though its URL is `/config/mac/<mac>/<key>`. An upload to
-`/installs/mac/<mac>/<file>` and one to `/installs/<host>/<file>` both land in
-`installs/<key>/<file>`.
+`handleConfig`), though its URL is `/config/mac/<mac>/<key>`. An upload lands at
+the path of its URL: `/installs/mac/<mac>/<file>` in `installs/mac/<mac>/`, and
+`/installs/<host>/<file>` in `installs/<host>/`.
 
 The MAC in a path is dash-separated and lower-cased. Staging is a PUT; reading is
 a GET. Nothing here is encrypted — see [architecture.md](architecture.md) trust
@@ -1191,27 +1238,30 @@ boundary 4.
 |---|---|---|
 | `<efi>/tpm2/installer.luks` | installer | Encrypted container: LUKS key, recovery key, config |
 | `<efi>/tpm2/seal-platform.pub` / `.priv` | first boot | The production seal. **Presence is the "already provisioned" marker.** |
-| `<efi>/tpm2/seal-upgrade.pub` / `.priv` | nothing in production | Read by the `TPM-Upgrade` strategy every boot, which declines when the files are absent (`pkg/initrd/strategy_tpm_upgrade.go:117-118`). Both writers are unreached: `writeUpgradeSealedObjects` (`pkg/firstboot/executor.go:763-774`) is called only from `Executor.Run`, which nothing calls, and nothing calls `TPMUpgradeStrategy.CreateUpgradeSeal` (`pkg/initrd/strategy_tpm_upgrade.go:304`). First boot deletes any it finds (`deleteUpgradeSeals`, called at `pkg/firstboot/strategy.go:1387`). No device has one today. |
-| `<efi>/tpm2/pcr-banks` | first boot | `seal-pcrs` (recorded only, `formatPCRBanksContent`, `pkg/firstboot/strategy.go:1399`; never applied to the seal, which uses the platform policy, `strategy.go:1328`), `platform-pcr`, `platform-pcr-bank`, `golden-pcrs`, `keystore-srk-handle` (the seal parent — the **Platform KeyStore SRK**, default `0x81000002`; never the SSRK, whose absence-of-platform-binding made platformd re-provision destructively, #61), `keystore-platform-policy` (HOW the seal authorized the parent SRK — the unseal replays this mode instead of assuming; absent defaults to `false`, the seal side's default), `ssrk-handle` |
-| `<efi>/tpm2/pcr-seal-values.txt` | first boot | PCR values at seal time, for debugging |
-| `<efi>/tpm2/swtpm-state/` | first boot | Software-TPM state, when a software TPM is in use |
-| `<efi>/tpm2/ppi-clear-attempted` | first boot | Loop guard for firmware-level TPM clear escalation |
+| `<efi>/tpm2/seal-upgrade.pub` / `.priv` | nothing in production | Read by the `TPM-Upgrade` strategy every boot, which declines when the files are absent (`TPMUpgradeStrategy.CanUnlock`, `pkg/initrd/strategy_tpm_upgrade.go`). Both writers are unreached: `writeUpgradeSealedObjects` (`pkg/firstboot/executor.go`) is called only from `Executor.Run`, which nothing calls, and nothing calls `TPMUpgradeStrategy.CreateUpgradeSeal`. First boot deletes any it finds (`FirstbootSealStrategy.deleteUpgradeSeals`). |
+| `<efi>/tpm2/pcr-banks` | installer, then first boot | The installer writes a minimal file when `seal-pcrs` is configured; first boot replaces it with the full one after it seals. Keys: `seal-pcrs` (recorded only, by `formatPCRBanksContent` in `pkg/firstboot/strategy.go`; never applied to the seal, which uses the platform policy), `platform-pcr`, `platform-pcr-bank`, `golden-pcrs`, `keystore-srk-handle` (the seal parent — the **Platform KeyStore SRK**, default `0x81000002`; never the SSRK, which carries no platform binding: a seal under it makes platformd provision again destructively), `keystore-platform-policy` (HOW the seal authorized the parent SRK — the unseal replays this mode instead of assuming; absent defaults to `false`, the seal side's default), `ssrk-handle` |
+| `<efi>/tpm2/pcr-seal-values.txt` | nothing in production | PCR values at seal time, for debugging. Written only by `Executor.Run`, which nothing calls |
+| `<efi>/tpm2/swtpm-state/` | nothing in production | Software-TPM state. Written only by `Executor.Run` |
+| `<efi>/tpm2/ppi-clear-attempted` | first boot | Loop guard for firmware-level TPM clear escalation. The daemon keeps its own guard at `/var/lib/tpm2/ppi-clear-attempted` on the root filesystem |
 
 So a kernel or firmware change that moves the bound PCRs ends at the
 `Password` prompt, then `ErrTPMSealPolicyDrift` from platformd — see
 [architecture.md](architecture.md) trust boundary 5. *Planned, not
-implemented (go-xkms #1443):* `TPM-Upgrade` stays; upgraded images are built
+implemented:* `TPM-Upgrade` stays; upgraded images are built
 and signed centrally and staged, not rebuilt on the device; the bound PCR set
 becomes configurable per board, default 7 and 11; the upgrade seal gets a
 named policy approved for the predicted PCR values.
 
-Seal blobs are written `0600`; the metadata files are `0644`. On the root
-filesystem, `/var/lib/trusted-platform/.initialized` is the platform-initialized
-marker and `/var/lib/trusted-platform/.seal-retry-needed` records a degraded
-first boot. `firstboot.RecoveryKeyPath` (`/root/luks-recovery.txt`) is where the
-executor writes the recovery key when it extracted one; the `escrow` strategy
-instead stages the passphrase at a tmpfs handoff path for the daemon to move
-into the tenant secret store, and shreds the tmpfs copy afterwards.
+Seal blobs are written `0600`, `pcr-banks` `0644`. On the root filesystem,
+`/var/lib/trusted-platform/.initialized` is the platform-initialized marker,
+which the installed `tpm-firstboot-seal` service creates, and
+`/var/lib/trusted-platform/.seal-retry-needed` records a degraded first boot.
+First boot never writes the recovery key to the root filesystem: the `destroy`
+strategy removes its LUKS key slot, and the `escrow` strategy stages the
+passphrase at `/run/platform/firstboot-handoff/recovery.key` (tmpfs). The daemon
+reads that file, stores the passphrase in the tenant secret store and shreds the
+file, also when the store failed. `firstboot.RecoveryKeyPath` (`/root/luks-recovery.txt`) is written only by
+code that nothing in production calls.
 
 ### Compatibility rules
 
@@ -1239,60 +1289,59 @@ Recorded because a reader will otherwise assume they are covered.
    stays inside the container.
 2. **`RolloverManager` is unwired** (§2). RFC 7671 pre-publication rollover is
    implemented and reachable only from tests.
-3. *Closed.* `CertReloader.Reload` is reached in production: a reissued
-   webservice certificate is swapped into the live listener (§2, *Wiring
-   status*).
-4. **BMC TOFU pins are process-lifetime only.** A certificate change between runs
+3. **BMC TOFU pins are process-lifetime only.** A certificate change between runs
    is invisible. Publish BMC TLSA records instead of relying on TOFU.
-5. **The install-log poller has no internal deadline.** Callers pass a bounded
-   context (`bootProbeTimeout`, 15 minutes per node); unit tests that reach the
+4. **The install-log poller has no internal deadline.** Callers pass a bounded
+   context (`bootProbeTimeout`, 15 minutes for each virtual-media attempt, of
+   which there are at most three, and once for a node on the PXE or unmanaged
+   path); unit tests that reach the
    poller must serve the install log from a fake sink (§9) or they wait that
    long. The poller is reached on every attempt — the media-read watch ahead
-   of it is advisory (§3 invariant 20, #126) — so a host that never boots the
+   of it is advisory (§3 invariant 20) — so a host that never boots the
    media spends the advisory window plus the poll window before the retry
    loop moves on.
-6. **Four of the canonical trust modes are stubs.** `bootstrap auto|dane|noise|spki`
-   return `PendingBootstrapBackendError`. `direct` is no longer part of this
-   gap: it decodes the `--bundle` PEM, requires an X.509 CA certificate, and
+5. **Four of the canonical trust modes are stubs.** `bootstrap auto|dane|noise|spki`
+   return `PendingBootstrapBackendError`. `direct` works: it decodes the `--bundle` PEM, requires an X.509 CA certificate, and
    installs the bundle with `--install-to-system-trust`
    (`pkg/cli/commands/bootstrap/canonical_modes.go`).
-7. **Media-read attribution assumes the BMC's SMB source address is its
+6. **Media-read attribution assumes the BMC's SMB source address is its
    `bmc_address`, and that smbd retitles its workers.** `MediaReadProbe.Client`
    is matched against the worker title pkg/ipxe reads from `/proc` — Debian's
    `smbd: client [ip]`, or Alpine/musl's `smbd[ip]` carried in the 15-byte
-   comm, where a truncated capture (`smbd[198.51.100`, measured live) is an IP
+   comm, where a truncated capture (`smbd[198.51.100`) is an IP
    prefix and is matched as one, so on a /24 management subnet several BMCs
    can share a truncated prefix and vouch for each other. A BMC reading the
    share from another address is never attributed (harmless now that the
    watch is advisory; a per-node override would fix it and the config does
    not carry one). A Samba that does not retitle leaves every worker untagged
    and the watch degrades to counting all smbd activity.
-8. **The console transcript cannot see POST.** SOL on the mini fleet carries
+7. **The console transcript may not show POST.** SOL on an ATEN BMC carries
    nothing until an OS starts printing (§3 invariant 20), so a host that halts
-   in firmware — the failing-DIMM case the media-read watch was built for — leaves
+   in firmware (a failing DIMM, for example) leaves
    an empty transcript, and the diagnosis stops at "halted before the OS, or
    console redirection disabled in BIOS". Reading the POST screen itself would
-   need the board controller's console image; the ATEN preview was tried and
-   rejected (it is a stored frame that does not refresh without an iKVM
-   session, and produced a false diagnosis), so there is no screen capture in
-   the tree. The transcript is also bounded at 1 MiB per attempt (the oldest
+   need the board controller's console image. The ATEN preview is a stored frame
+   that does not refresh without an iKVM session, so it cannot be trusted, and
+   there is no screen capture in the tree. The transcript is also bounded at 1 MiB per attempt (the oldest
    half is dropped past that) and is only as trustworthy as the BMC's SOL
    routing: a quirk entry with the wrong `SOLPayloadInstance` yields a silent
    transcript that looks exactly like a halted host.
-9. **The seed needs the admin route's scope** (#2608). The seeder creates
+8. **The seed needs the admin route's scope.** The seeder creates
    each profile through the admin-gated
    `POST /api/v1/device/templates/{id}/create-profile`, sending the EK
    discovery read (`DiscoveredNode.DiscoveredEK`, from `ek_cert`/
    `ek_cert_file` or the BMC) as `ek_cert`, or `ek_first_use` when there is
    none (`TestSeeder_SetsEKFirstUse`, `TestSeeder_NodeWithEK_NoFirstUse`).
-   The ungated `/api/v1/devices/templates/{id}/create-profile` still refuses
-   `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
+   The provisioning client's `/api/v1/platform/devices/templates/{id}/create-profile`
+   refuses `ek_cert` (`TestSeederContract_CreateProfile_EKCertRefused`). The seed
    therefore needs the admin client certificate
-   (`SeederParams.ClientCertificate`) to carry the `device:write` scope.
-10. **No BMC returns the host TPM's EK.** The Redfish and IPMI clients answer
+   (`SeederParams.ClientCertificate`) to carry the `device:write` scope. The
+   orchestrator does not set that field yet (`seedTemplatesWithSeeder`), so
+   the seeder it builds presents no client certificate.
+9. **No BMC returns the host TPM's EK.** The Redfish and IPMI clients answer
     `bmc.ErrEKNotExposed` without a request (Redfish `TrustedModules` has no
     certificate); only `ek_cert` / `ek_cert_file` supply one.
-11. **NBD is behind the `nbd` build tag.** Without it `pkg/bootstrap/nbd`
+10. **NBD is behind the `nbd` build tag.** Without it `pkg/bootstrap/nbd`
     holds only `doc.go`, the container and installer refuse `diskless-nbd`
     with `disklessroot.ErrNBDNotBuilt`, and `TestNoNBDImportWithoutTag`
     (`go list -deps` of `platformctl`, `pxeboot`, `platformd`,
@@ -1302,13 +1351,13 @@ Recorded because a reader will otherwise assume they are covered.
 ## 8. Observability
 
 **Log events.** Every orchestrator step logs under the `bootstrap:` prefix with
-`slog` attributes — `hostname`, `role`, `boot_method`, `phase`, `error`, plus
+`slog` attributes — `hostname`, `role`, `boot_method`, `error`, plus
 per-phase specifics (`smb_url`, `exit_code`, `profile_id`, `macs_total`,
 `config_bytes`, `spki_captured`). First boot writes a fixed `[FIRSTBOOT-SEAL]`
 banner sequence to stderr because in the initramfs the kernel console is often
 the only channel; `platform-initrd boot` additionally mirrors numbered
-breadcrumbs (`step01` … `step08`, with `step04a`/`step04b` for the PCR-selection
-fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
+breadcrumbs (`step01` … `step08`, with `step01a` for the `diskless-nbd` attach
+and `step04a`/`step04b` for the PCR-selection fallbacks) to `/run/platform-initrd-boot.log` so a hang before the pivot can be
 localised afterwards.
 
 **Forensics.** `dumpFirstbootForensics` runs deferred on every return from first
@@ -1329,16 +1378,14 @@ doc comment exists to prevent.
 TLS with ordinary chain validation and starts on the system pool; the control
 plane's CA is captured into it by `propagateCAPool`. Probing a freshly installed
 control plane before that capture fails every probe with `x509: certificate
-signed by unknown authority` for the whole post-install health window and, until
-#107, reported only `context deadline exceeded`. The wait now captures first, then probes, and
-the error carries the last failure of every candidate address
+signed by unknown authority` for the whole post-install health window. The wait therefore captures first, then
+probes, and the error carries the last failure of every candidate address
 (`HealthProbeFailures` when there is more than one). Within one address, a port
 that answered and failed TLS or returned a bad status is reported over a port
 that refused the dial, and a probe cut off by the deadline keeps the previous
-round's failure. Until #655 a gateway or worker was probed by address with no
-expected name, so its DNS-only leaf never verified and every healthy node timed
-out reporting `x509: cannot validate certificate for <ip> because it doesn't
-contain any IP SANs`.
+round's failure. A probe that fails with `x509: cannot validate certificate for
+<ip> because it doesn't contain any IP SANs` was dialed by address with no
+expected name: a node's leaf carries DNS SANs only.
 
 **No metric names are defined by this feature.** Progress is the phase name in
 `BootstrapResult`; there is no counter or gauge to scrape.
@@ -1354,15 +1401,14 @@ code logs only the first bytes of a key hash, never the key.
 |---|---|---|
 | Unit | `pkg/bootstrap/*_test.go` | Config load and validation, forbidden-override detection with line numbers, MAC union, merge precedence, dry-run planning and SEL pre-flight warnings, seeder profile-ID parsing, DANE record derivation, rollover phases, cert reloader, virtual-media retry, advisory media-read watch and console transcript (`virtual_media_never_read_test.go`, against a scripted sink, `bmc.MockClient` and a scripted console), trust capture, post-install health of a gateway and worker against an `httptest` server on `127.0.0.1:0` serving a DNS-only leaf from a test CA (`post_install_health_noncp_test.go`) |
 | Unit | `pkg/firstboot/*_test.go`, `pkg/boot/commands/*_test.go` | Types, executor helpers, PCR-bank and PCR-list parsing, the seal parent, the event log, closing the installer mapping, seal confirmation, TPM manager retry, the diskless boot path |
-| Integration | `test/integration/`, `make integration-test-bootstrap` | Real deploy host, real container, real BMC paths |
+| Integration | none | No suite under `test/integration/` drives the orchestrator, so a real deploy host, container and BMC are covered by no test. `make integration-test-bootstrap` exists, but the runner has no `bootstrap` target: it reads the word as a build tag and starts the whole integration run |
 
-**`pkg/bootstrap` runs in `make test`, `make test-race` and `make coverage`**
-(measured 2026-08-29: 3.3s plain, 4.5s under `-race`, full tag set). It was in
-`TEST_EXCLUDE` from 2026-08-14 to 2026-08-29 (#88) because every `Run()` test
-reached the unmanaged-node path, which talks to the bootstrap container's HTTP
-sink at `http://<deployer host>:<bootstrap_http_port>` — 30s of config-server
-readiness probing and then `bootProbeTimeout` (15 minutes) of install-log
-polling per node with nothing listening. The `Run()` tests now build the
+**`pkg/bootstrap` runs in `make test`, `make test-race` and `make coverage`.**
+A `Run()` test reaches the unmanaged-node path, which talks to the bootstrap
+container's HTTP sink at `http://<deployer host>:<bootstrap_http_port>`: with
+nothing listening that is 30s of config-server readiness probing and then
+`bootProbeTimeout` (15 minutes) of install-log polling per node. The `Run()`
+tests therefore build the
 orchestrator through `newRunOrchestrator`, which starts an `httptest` sink
 (`newFakePxebootSink`) answering `/health`, the per-MAC config `PUT`s and a
 successful `install.log`, and points the fixture's `deployer.host` and
@@ -1370,11 +1416,13 @@ successful `install.log`, and points the fixture's `deployer.host` and
 health checker and the deploy-phase serving gate all derive the same URL
 through the real config path. The sink is strict: unsanitized MACs, unknown
 config keys, or an `install.log` for a node the config does not declare fail
-the test, and so does any other request.
-`pkg/firstboot`, `pkg/boot/commands` and the root `pkg/cli/commands` package
-remain in `TEST_EXCLUDE`, so their tests run in no unit stage. The entries are
-end-anchored, so `pkg/cli/commands/bootstrap` is discovered by `make test`; it
-is also named in `TEST_UNIT_PKGS` (#134).
+the test, and so does any other request except one for `registration.json`,
+which gets a 404.
+`TEST_EXCLUDE` drops `pkg/firstboot`, `pkg/boot/commands` and the root
+`pkg/cli/commands` package from discovery. `TEST_UNIT_PKGS` adds `pkg/firstboot`
+back, so its tests run in `make test`; the tests of the other two do not. The
+entries are end-anchored, so `make test` discovers `pkg/cli/commands/bootstrap`,
+which `TEST_UNIT_PKGS` also names.
 
 **Fault-injection seams.** `OrchestratorParams.Deployer` and `.HealthChecker` are
 interfaces; `BMCFactory` is injectable; `ISOStager` is an interface;
@@ -1393,27 +1441,25 @@ must size them separately: shrinking `mediaReadWindow` makes the watch expire,
 which is the scenario in several tests, but a test whose install log IS served
 must leave `bootProbeWindow` wide, because there the window expiring is not the
 behaviour under test — it is a scheduling accident that costs a boot retry and
-an extra console session (issue #214). A shrunk `mediaReadWindow` has a second
+an extra console session. A shrunk `mediaReadWindow` has a second
 hazard: the probe's first `/media/status` sample runs inside it, and on a loaded
 runner a loopback round trip can outlive a 20 ms window, so the sample is cut
-short and the probe reports evidence *unavailable* (the #197 rule) rather than
+short and the probe reports evidence *unavailable* rather than
 *never observed*. `mediaReadHTTPClient` exists so a test can hand the probe a
 client whose exchanges the window cannot cut short — the never-observed tests
 use a transport that detaches each request from its context, which makes "the
-window closed with evidence" true by construction instead of by scheduler luck
-(issue #262, third instance). `SkipVirtualMediaMount` is an operational escape
+window closed with evidence" true by construction instead of by scheduler luck. `SkipVirtualMediaMount` is an operational escape
 hatch that doubles as a test seam.
 
-**Parity gap.** `../handbook/software/conventions/feature-docs.md` §4 requires every `cli.md` verb to
-have a matching `CommandDefinition` in the integration parity suite. **No
-`CommandDefinition` type exists in this repository** (searched again 2026-10-19), so the
-requirement is unmet repo-wide, not only here.
+**Parity gap.** No integration suite checks that every verb in `cli.md` has a
+matching command definition; this repository has no `CommandDefinition` type.
 
 ## 10. Concurrency
 
 Discovery, node provisioning and the control-plane health gate each fan out one
-goroutine per node and write results by index or over a buffered channel, so
-completion order never reorders them. Discovery (`discovery.go`) and the health
+goroutine per node (discovery only for a node whose BMC it queries). Discovery
+and provisioning keep their results in node order; the health gate waits for
+every node and returns the first failure to arrive. Discovery (`discovery.go`) and the health
 gate (`controlPlaneHealthGate`) send into a channel sized to the node count,
 close it from a waiter goroutine, and drain; discovery stores each result into a
 pre-sized slice by index. `provisionNodes`, which provisions both the control
@@ -1446,24 +1492,6 @@ never reconfigured underneath a probe.
 - [`docs/provisioning/`](../provisioning/) — the ISO, the iPXE server and the installer this feature drives
 - [`docs/bmc/`](../bmc/) — the `BoardController` implementation and the enrollment ceremony
 - [`docs/ca/`](../ca/) — CA issuance and the authenticated bundle route
-- [`docs/dns/dane.md`](../dns/dane.md) — TLSA record semantics
+- [`docs/dns/engineering.md`](../dns/engineering.md#dane-and-tlsa-records) — TLSA record semantics
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, opcodes, status bytes, authorization
 - [`docs/barrier/`](../barrier/) — the barrier lifecycle, the gate and `platformctl barrier`
-- The legacy files this folder held (overview.md, pxe-bootstrap.md, config-reference.md, config-delivery.md, deployer.md, dane.md, configuration.md, day-zero.md, manual-nodes.md, switch-management.md, api-reference-rest.md, README.md) are deleted. These five files hold their content.
-
-## 12. Corrections to the legacy documents in this folder
-
-The legacy files are deleted. This table records what they got wrong, so a
-reader who has an old copy open knows which statement to distrust.
-
-| Legacy statement | Code says |
-|---|---|
-| configuration.md, overview.md: the Noise server listens on `:9446` | `bootstrap.DefaultConfig()` sets `listen-addr: ":9999"`. In the Go code `9446` is the barrier gate's loopback port (`apidaemon.DefaultInitOnlyHTTPAddr`), not the Noise server's. |
-| day-zero.md (before #708): the provisioning network is configured under a `provisioning_network:` key | `BootstrapConfig` has no such field (day-zero.md later showed `environment:`). The provisioning zone is derived from the top-level `environment:` (offset 5), and `Validate` fails without an environment. |
-| day-zero.md: "Add new entries and re-run. Existing nodes are skipped." | Nothing skips an already-installed node automatically. `skip_install: true` is the explicit opt-out; without it the node is reprovisioned. |
-| pxe-bootstrap.md: phases numbered 0–7 with "Watch" as phase 6 | The phase constants are `discovery`, `switch`, `deploy`, `control-plane`, `seed`, `remaining-nodes`, `bmc-enroll`, `health-gate`, `teardown`. Install-log watching is part of per-node provisioning, not a separate phase. |
-| pxe-bootstrap.md: per-MAC staging publishes `hostname` and `installer.yaml` | Client (non-control-plane) nodes additionally receive `ca-bundle.pem` and `bootstrap-spki-pin`. |
-| api-reference-rest.md: the bootstrap endpoint's errors are 404 and 500 | The handler also returns **503** when the CA is not initialised, and **400** for an unparseable `algorithm` value. |
-| README.md, overview.md: four strategies (DANE, Noise, SPKI, Embedded) | The `bootstrap` class allows five — `dane`, `noise`, `spki`, `embedded`, `tofu` — and the `bmc` class allows `dane`, `spki`, `ca-file`, `tofu` (`tofu` was removed from `bmc` in #83 and restored after go-xkms#139 made it endpoint pinning). |
-| overview.md: "Rollover Manager: orchestrates RFC 7671 pre-publication rollover" | Implemented, but with no production caller (§7.2). The live path calls the publisher directly. |
-| config-reference.md and others: examples use RFC 1918 addresses and site-specific hosts | The five files in this folder use `example.com` / `<install-dir>` placeholders only. |

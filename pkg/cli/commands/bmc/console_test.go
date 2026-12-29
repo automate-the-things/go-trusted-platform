@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -191,6 +192,32 @@ type fakeSOL struct {
 	writeErr      error
 	bytesReceived uint64
 	instance      byte
+}
+
+// A capture whose bytes do not reach the disk must not end as a success.
+func TestCopySOLLog_ReportsFlushFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		sync error
+		want error
+	}{
+		{"disk full", syscall.ENOSPC, syscall.ENOSPC},
+		{"disk error", syscall.EIO, syscall.EIO},
+		{"pipe has nothing to flush", syscall.EINVAL, io.EOF},
+		{"terminal has nothing to flush", syscall.ENOTSUP, io.EOF},
+		{"flushed", nil, io.EOF},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var dst strings.Builder
+			sol := &fakeSOL{chunks: []string{"boot"}, readErr: io.EOF}
+
+			err := copySOLLog(sol, &dst, func() error { return tt.sync })
+
+			require.ErrorIs(t, err, tt.want)
+			assert.Equal(t, "boot", dst.String())
+		})
+	}
 }
 
 func (f *fakeSOL) Read(p []byte) (int, error) {

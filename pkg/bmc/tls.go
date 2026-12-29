@@ -22,11 +22,13 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// ipmiBMCPort is the standard IPMI over LAN port. When a Config carries
-// this port number (or zero) in a context where HTTPS connectivity is
-// needed, httpsEndpoint falls back to port 443.
+// ipmiBMCPort is the standard IPMI over LAN port. When a Config whose
+// protocol is not Redfish carries this port number in a context where
+// HTTPS connectivity is needed, httpsEndpoint falls back to port 443. A
+// Redfish config is dialled on its own port, 623 included.
 const ipmiBMCPort = 623
 
 // TLSProvider produces a *tls.Config for a specific BMC endpoint.
@@ -55,20 +57,22 @@ func (e ErrTLSProvider) Error() string {
 func (e ErrTLSProvider) Unwrap() error { return e.Err }
 
 // httpsEndpoint derives the host:port string used when building a TLS
-// connection to a BMC. If cfg.Port is the standard IPMI port (623) or
-// zero — both indicate the config was originally created for IPMI and
-// was not updated for HTTPS use — the port is overridden to 443.
-// Otherwise cfg.Port is preserved as-is.
+// connection to a BMC. A zero port becomes 443 for every protocol. Port
+// 623, the standard IPMI port, becomes 443 unless cfg.Protocol is
+// ProtocolRedfish: such a config was made for IPMI and its HTTPS service
+// is on 443, while the Redfish transport dials cfg.Port, so trust is
+// resolved for the port it connects to. Any other port is kept.
 func httpsEndpoint(cfg *Config) string {
 	port := cfg.Port
-	if port == ipmiBMCPort || port == 0 {
+	if port == 0 || (port == ipmiBMCPort && cfg.Protocol != ProtocolRedfish) {
 		port = 443
 	}
 	return net.JoinHostPort(cfg.Address, strconv.Itoa(port))
 }
 
 // HTTPSEndpoint returns the host:port string suitable for HTTPS connections
-// to the BMC described by cfg. It is the exported form of httpsEndpoint for
+// to the BMC described by cfg, with the port rule of httpsEndpoint (623
+// becomes 443 unless the protocol is Redfish). It is the exported form of httpsEndpoint for
 // callers outside the bmc package (e.g. pkg/app).
 func HTTPSEndpoint(cfg *Config) string {
 	return httpsEndpoint(cfg)
@@ -166,15 +170,50 @@ func isVersionRefusal(err error) bool {
 		strings.Contains(msg, "unsupported protocol version")
 }
 
+// tcpDialTimeout, tcpKeepAlive and tlsHandshakeTimeout bound a TLS 1.3 dial.
+// They are the values of http.DefaultTransport, which does not apply its own
+// to a custom DialTLSContext.
+const (
+	tcpDialTimeout      = 30 * time.Second
+	tcpKeepAlive        = 30 * time.Second
+	tlsHandshakeTimeout = 10 * time.Second
+)
+
+// tcpDialer returns the dialer of every connection of a TLS 1.3 transport.
+func tcpDialer() *net.Dialer {
+	return &net.Dialer{Timeout: tcpDialTimeout, KeepAlive: tcpKeepAlive}
+}
+
 // DialTLS13 returns a DialTLSContext function that offers TLS 1.3 only
 // and turns a refused version into ErrTLS13Required for the dialled
-// address.
+// address. A peer that does not answer fails the dial after the timeouts of
+// http.DefaultTransport.
 func DialTLS13(cfg *tls.Config) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return dialTLS13(cfg, tlsHandshakeTimeout)
+}
+
+func dialTLS13(cfg *tls.Config, handshakeTimeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	cfg = TLS13Only(cfg)
+	dialer := tcpDialer()
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		d := &tls.Dialer{Config: cfg}
-		conn, err := d.DialContext(ctx, network, addr)
+		raw, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
+			return nil, err
+		}
+		connCfg := cfg
+		if connCfg.ServerName == "" {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, errors.Join(err, raw.Close())
+			}
+			connCfg = cfg.Clone()
+			connCfg.ServerName = host
+		}
+		handshakeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+		defer cancel()
+		conn := tls.Client(raw, connCfg)
+		if err := conn.HandshakeContext(handshakeCtx); err != nil {
+			_ = raw.Close() // the handshake error is the one to report
 			return nil, TLS13Refusal(addr, err)
 		}
 		return conn, nil
@@ -183,11 +222,16 @@ func DialTLS13(cfg *tls.Config) func(ctx context.Context, network, addr string) 
 
 // NewTLS13Transport returns an *http.Transport whose HTTPS connections
 // offer TLS 1.3 only (cfg is copied, not modified). A peer that does not
-// speak TLS 1.3 fails the request with ErrTLS13Required.
+// speak TLS 1.3 fails the request with ErrTLS13Required. Behind an HTTP
+// CONNECT proxy the transport makes the peer's handshake itself, with the
+// same configuration: a caller that sets Proxy passes the request's error
+// through TLS13Refusal.
 func NewTLS13Transport(cfg *tls.Config) *http.Transport {
 	cfg = TLS13Only(cfg)
 	return &http.Transport{
-		TLSClientConfig: cfg,
-		DialTLSContext:  DialTLS13(cfg),
+		TLSClientConfig:     cfg,
+		DialContext:         tcpDialer().DialContext,
+		DialTLSContext:      DialTLS13(cfg),
+		TLSHandshakeTimeout: tlsHandshakeTimeout,
 	}
 }

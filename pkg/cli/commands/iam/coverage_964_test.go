@@ -611,7 +611,7 @@ func iamRunCases(policyFile string) []iamRunCase {
 		{
 			name: "TenantUpdate", failMsg: "failed to get tenant for update",
 			run: func(f *cli.CommonFlags) error {
-				return runTenantUpdate(f, "t1", "Acme Corp", 50, false, true)
+				return runTenantUpdate(f, "t1", "Acme Corp", 50, true, false, true)
 			},
 			want: iamWant{tenant, []string{"[SUCCESS] Tenant updated successfully: t1"}},
 		},
@@ -730,7 +730,8 @@ func writePolicyFile(t *testing.T) string {
 }
 
 // TestRunCommands964_Success runs every command against a healthy service in
-// every output format, and again with empty lists and rejected operations.
+// every output format, and again with rejected operations: a refused one prints
+// the refusal and returns an error.
 func TestRunCommands964_Success(t *testing.T) {
 	policyFile := writePolicyFile(t)
 	servers := map[string]*fakeIAMServer{
@@ -745,8 +746,18 @@ func TestRunCommands964_Success(t *testing.T) {
 			for _, tc := range iamRunCases(policyFile) {
 				t.Run(srvName+"/"+string(format)+"/"+tc.name, func(t *testing.T) {
 					out, err := captureStdout(t, func() error { return tc.run(flags(format)) })
-					require.NoError(t, err)
-					assertIAMOutput(t, format, out, tc.wantFor(srvName))
+					want := tc.wantFor(srvName)
+					if want.fields["success"] == "false" {
+						var wrapped *WrappedError
+						require.ErrorAs(t, err, &wrapped)
+						require.Equal(t, tc.failMsg, wrapped.Msg)
+						var reason *MessageError
+						require.ErrorAs(t, err, &reason)
+						require.Equal(t, "done", reason.Msg)
+					} else {
+						require.NoError(t, err)
+					}
+					assertIAMOutput(t, format, out, want)
 				})
 			}
 		}
@@ -809,14 +820,14 @@ func TestRunTenantUpdate964_PreservesCurrentSettings(t *testing.T) {
 	srv := &fakeIAMServer{}
 	flags := startFakeIAM(t, srv)
 
-	require.NoError(t, runTenantUpdate(flags(cli.OutputFormatJSON), "t1", "", 0, false, false))
+	require.NoError(t, runTenantUpdate(flags(cli.OutputFormatJSON), "t1", "", 0, false, false, false))
 	req := srv.lastTenantUpdate.Load()
 	require.NotNil(t, req)
 	require.Equal(t, "Acme", req.GetName())
 	require.Equal(t, int32(25), req.GetSettings().GetMaxUsers())
 	require.True(t, req.GetSettings().GetMfaRequired())
 
-	require.NoError(t, runTenantUpdate(flags(cli.OutputFormatJSON), "t1", "Acme Corp", 50, false, true))
+	require.NoError(t, runTenantUpdate(flags(cli.OutputFormatJSON), "t1", "Acme Corp", 50, true, false, true))
 	req = srv.lastTenantUpdate.Load()
 	require.Equal(t, "Acme Corp", req.GetName())
 	require.Equal(t, int32(50), req.GetSettings().GetMaxUsers())
@@ -829,7 +840,7 @@ func TestRunTenantUpdate964_TenantNotFound(t *testing.T) {
 	srv := &fakeIAMServer{empty: true}
 	flags := startFakeIAM(t, srv)
 
-	err := runTenantUpdate(flags(cli.OutputFormatJSON), "t9", "x", 0, false, false)
+	err := runTenantUpdate(flags(cli.OutputFormatJSON), "t9", "x", 0, false, false, false)
 	var msgErr *MessageError
 	require.ErrorAs(t, err, &msgErr)
 	require.Equal(t, "tenant not found: t9", msgErr.Msg)

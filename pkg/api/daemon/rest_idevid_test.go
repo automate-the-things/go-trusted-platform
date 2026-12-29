@@ -76,13 +76,18 @@ func (m *mockTPM2RESTService) EKAttributes() (*xkmssdk.KeyAttributes, error) {
 	}, nil
 }
 
+func (m *mockTPM2RESTService) EKCertificate() (*x509.Certificate, error) {
+	return &x509.Certificate{}, nil
+}
+
 func (m *mockTPM2RESTService) CreateIAK(ekAttrs *xkmssdk.KeyAttributes, qualifyingData []byte) (*xkmssdk.KeyAttributes, error) {
 	if m.createIAKErr != nil {
 		return nil, m.createIAKErr
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81020001,
+			Handle:         0x81020001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, nil
@@ -92,9 +97,13 @@ func (m *mockTPM2RESTService) CreateIDevID(akAttrs *xkmssdk.KeyAttributes, ekCer
 	if m.createIDevIDErr != nil {
 		return nil, nil, m.createIDevIDErr
 	}
+	if ekCert == nil {
+		return nil, nil, errors.New("CreateIDevID was given no EK certificate")
+	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81030001,
+			Handle:         0x81030001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, &xkmssdk.TCG_CSR_IDEVID{}, nil
@@ -109,7 +118,8 @@ func (m *mockTPM2RESTService) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81020001,
+			Handle:         0x81020001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, nil
@@ -124,7 +134,8 @@ func (m *mockTPM2RESTService) IDevIDAttributes() (*xkmssdk.KeyAttributes, error)
 	}
 	return &xkmssdk.KeyAttributes{
 		TPMAttributes: &xkmssdk.TPMAttributes{
-			Handle: 0x81030001,
+			Handle:         0x81030001,
+			PublicKeyBytes: testDeviceKeyDER(),
 		},
 		KeyAlgorithm: x509.ECDSA,
 	}, nil

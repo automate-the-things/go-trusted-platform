@@ -267,6 +267,19 @@ var definitions = []Definition{
 		Supervised: true,
 	},
 	{
+		Name:            gateway.ServiceInspection,
+		Class:           ClassParser,
+		Services:        []string{gateway.ServiceInspection},
+		AddressFamilies: serviceFamilies,
+		MemoryMax:       1 << 30,
+		CPUMax:          "200000 100000",
+		Unprivileged:    true,
+		// It parses what a workload and an outside host send, inside TLS,
+		// so it holds no capability. Its limits are the proxy's, the other
+		// process that terminates TLS.
+		Supervised: true,
+	},
+	{
 		Name:            "vpn",
 		Class:           ClassParser,
 		Services:        []string{gateway.ServiceManagementVPN},
