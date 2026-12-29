@@ -93,6 +93,7 @@ GET /api/v1/cluster/nodes
 GET /api/v1/cluster/status
 GET /api/v1/compute/containers
 GET /api/v1/compute/containers/{id}
+GET /api/v1/compute/containers/{id}/logs
 GET /api/v1/compute/containers/{id}/metrics
 GET /api/v1/compute/images
 GET /api/v1/compute/images/
@@ -100,6 +101,7 @@ GET /api/v1/compute/images/status
 GET /api/v1/compute/images/{repository:.+}
 GET /api/v1/compute/vms
 GET /api/v1/compute/vms/{id}
+GET /api/v1/compute/vms/{id}/logs
 GET /api/v1/compute/vms/{id}/metrics
 GET /api/v1/compute/vms/{vmId}/snapshots
 GET /api/v1/compute/vms/{vmId}/snapshots/{snapshotId}

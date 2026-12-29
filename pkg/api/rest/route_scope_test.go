@@ -239,6 +239,8 @@ var computeRouteScopes = []guardedRoute{
 	{http.MethodPost, "/api/v1/compute/containers/ctr-1/exec", "container:write"},
 	{http.MethodPost, "/api/v1/compute/containers/ctr-1/attest", "container:read"},
 	{http.MethodGet, "/api/v1/compute/containers/ctr-1/metrics", "container:read"},
+	{http.MethodGet, "/api/v1/compute/vms/vm-1/logs", "vm:read"},
+	{http.MethodGet, "/api/v1/compute/containers/ctr-1/logs", "container:read"},
 }
 
 // guardedRouter mounts the VPN, NTP, application service and compute routes
