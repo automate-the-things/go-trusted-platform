@@ -223,7 +223,7 @@ func TestRunTenantList_NoContext(t *testing.T) {
 }
 
 func TestRunTenantUpdate_NoContext(t *testing.T) {
-	err := runTenantUpdate(noCtxFlags(), "t-1", "Updated", 200, false, false)
+	err := runTenantUpdate(noCtxFlags(), "t-1", "Updated", 200, true, false, false)
 	assertNoCtxErr(t, err)
 }
 

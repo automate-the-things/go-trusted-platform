@@ -133,8 +133,8 @@ func TestGatewayToolExecution(t *testing.T) {
 		registry := NewToolRegistry(svc, log)
 
 		result, err := registry.ExecuteTool(ctx, "gateway_bgp_announce", map[string]interface{}{
-			"prefix":   "10.0.0.0/24",
-			"next_hop": "192.168.1.1",
+			"prefix":   "192.0.2.0/24",
+			"next_hop": "198.51.100.1",
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -166,7 +166,7 @@ func TestGatewayToolExecution(t *testing.T) {
 		registry := NewToolRegistry(svc, log)
 
 		result, err := registry.ExecuteTool(ctx, "gateway_bgp_withdraw", map[string]interface{}{
-			"prefix": "10.0.0.0/24",
+			"prefix": "192.0.2.0/24",
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -233,8 +233,8 @@ func TestGatewayToolExecution(t *testing.T) {
 
 		result, err := registry.ExecuteTool(ctx, "gateway_ipam_pool_create", map[string]interface{}{
 			"name":    "test-pool",
-			"cidr":    "10.0.0.0/24",
-			"gateway": "10.0.0.1",
+			"cidr":    "192.0.2.0/24",
+			"gateway": "192.0.2.1",
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -249,7 +249,7 @@ func TestGatewayToolExecution(t *testing.T) {
 		registry := NewToolRegistry(svc, log)
 
 		_, err := registry.ExecuteTool(ctx, "gateway_ipam_pool_create", map[string]interface{}{
-			"cidr": "10.0.0.0/24",
+			"cidr": "192.0.2.0/24",
 		})
 		if err == nil {
 			t.Fatal("expected error for missing name")
@@ -358,7 +358,7 @@ func TestGatewayToolExecution(t *testing.T) {
 		registry := NewToolRegistry(svc, log)
 
 		result, err := registry.ExecuteTool(ctx, "gateway_ipam_release", map[string]interface{}{
-			"ip": "10.0.0.5",
+			"ip": "192.0.2.5",
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)

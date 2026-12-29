@@ -233,6 +233,7 @@ export {
   getErrorCodeFromStatus,
   SERVICE_NOT_CONFIGURED,
   isServiceNotConfigured,
+  UnsafeIntegerError,
 } from './errors/index.js';
 
 // =============================================================================
@@ -371,6 +372,8 @@ export type {
   RevokeCertificateRequest,
   RenewCertificateRequest,
   VerifyCertificateRequest,
+  SignCSRRequest,
+  SignCSRResponse,
   ListCertificatesOptions,
   GetCAInfoResponse,
   IssueCertificateResponse,
@@ -623,6 +626,7 @@ export type {
   GetKeyVersionsRequest,
   EncryptRequest,
   DecryptRequest,
+  RewrapRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -643,6 +647,7 @@ export type {
   GetKeyVersionsResponse,
   EncryptResponse,
   DecryptResponse,
+  RewrapResponse,
   SignResponse,
   VerifyResponse as KMSVerifyResponse,
   HashResponse,
@@ -779,10 +784,6 @@ export type {
   AuthenticateIAMResponse,
   CheckIAMPermissionRequest,
   CheckIAMPermissionResponse,
-  CreateIAMTokenRequest,
-  CreateIAMTokenResponse,
-  RevokeIAMTokenRequest,
-  RevokeIAMTokenResponse,
   VerifyIAMTokenRequest,
   VerifyIAMTokenResponse,
   IAMTenant,
@@ -884,6 +885,36 @@ export type {
   GatewaySnapshotPipeline,
   ListGatewayStateResponse,
 } from './types/gateway.js';
+
+// Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
+export type {
+  IPAMPoolRecord,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
+  IPAMPoolActionResponse,
+} from './types/gateway.js';
+
+// Gateway load balancer and datapath counter types
+// (/api/v1/sdn/gateway/lb and /api/v1/sdn/gateway/perf).
+export type {
+  LBBackend,
+  AddVIPRequest,
+  LBBackendStatus,
+  LBVIP,
+  ListVIPsResponse,
+  LBStatus,
+  PerfDatapath,
+  PerfConntrack,
+} from './types/gateway.js';
+
+// Tenant barrier types: the three barrier calls of TenantService.
+export type {
+  InitTenantBarrierRequest,
+  InitTenantBarrierResponse,
+  UnsealTenantBarrierRequest,
+  UnsealTenantBarrierResponse,
+  SealTenantBarrierResponse,
+} from './types/tenant.js';
 
 // SDN types
 export type {

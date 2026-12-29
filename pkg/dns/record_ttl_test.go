@@ -19,6 +19,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/mocks"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,8 +75,9 @@ func TestCreateZone_DefaultTTL(t *testing.T) {
 				return nil
 			}
 			svc := &Service{
-				params:  &Params{TenantID: "tenant-1", Config: &Config{DefaultTTL: tc.defaultTTL}},
-				zoneDAO: mockDAO,
+				params:     &Params{TenantID: "tenant-1", Config: &Config{DefaultTTL: tc.defaultTTL}},
+				zoneDAO:    mockDAO,
+				zoneClaims: quicbaas.NewMockStorage(),
 			}
 
 			require.NoError(t, svc.CreateZone(context.Background(), "newzone.com."))

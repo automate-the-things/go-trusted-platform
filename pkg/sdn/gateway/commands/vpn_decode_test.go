@@ -48,11 +48,11 @@ func TestLoadServeConfig_ManagementVPNMASQUEKeysDecode(t *testing.T) {
     allow-to: [management]
     masque:
       template: https://gw.example:4433/.well-known/masque/ip/
-      routes: [10.0.0.0/8, "fd00::/8"]
+      routes: [198.18.0.0/15, "2001:db8::/32"]
 `)
 	section := cfg.Gateway.ManagementVPN
 	assert.Equal(t, "https://gw.example:4433/.well-known/masque/ip/", section.MASQUE.Template)
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}, section.MASQUE.Routes)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("2001:db8::/32")}, section.MASQUE.Routes)
 	require.NoError(t, section.Validate())
 }
 

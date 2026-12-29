@@ -588,7 +588,7 @@ func TestCIDRValidator(t *testing.T) {
 		expectError bool
 	}{
 		{"198.51.100.0/24", false},
-		{"10.0.0.0/8", false},
+		{"198.18.0.0/15", false},
 		{"2001:db8::/32", false},
 		{"198.51.100.1", true},    // not CIDR
 		{"198.51.100.0/33", true}, // invalid prefix

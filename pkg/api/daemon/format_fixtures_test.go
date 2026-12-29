@@ -126,17 +126,30 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A future store whose fields have another shape.
+	future := []byte(`{"version":2,"policies":{"p1":{"rules":"allow"}}}`)
 
-	svc := &SDNService{policyStorePath: copyPolicyStoreFixture(t, changed)}
-	err = svc.loadPolicyStore()
-	var verr *ErrPolicyStoreVersion
-	if !errors.As(err, &verr) {
-		t.Fatalf("want *ErrPolicyStoreVersion, got %T: %v", err, err)
-	}
-	if verr.Found != 99 || verr.Want != policyStoreVersion {
-		t.Errorf("Found, Want = %d, %d, want 99, %d", verr.Found, verr.Want, policyStoreVersion)
-	}
-	if len(svc.policies) != 0 {
-		t.Errorf("a refused store restored %d policies", len(svc.policies))
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		version int
+	}{
+		{name: "version 99", data: changed, version: 99},
+		{name: "future shape", data: future, version: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &SDNService{policyStorePath: copyPolicyStoreFixture(t, tc.data)}
+			err := svc.loadPolicyStore()
+			var verr *ErrPolicyStoreVersion
+			if !errors.As(err, &verr) {
+				t.Fatalf("want *ErrPolicyStoreVersion, got %T: %v", err, err)
+			}
+			if verr.Found != tc.version || verr.Want != policyStoreVersion {
+				t.Errorf("Found, Want = %d, %d, want %d, %d", verr.Found, verr.Want, tc.version, policyStoreVersion)
+			}
+			if len(svc.policies) != 0 {
+				t.Errorf("a refused store restored %d policies", len(svc.policies))
+			}
+		})
 	}
 }

@@ -90,12 +90,12 @@ func TestVPNHubZone_AdmitsOnlyTheLeasesAllowToThroughTheMatrix(t *testing.T) {
 
 func TestVPNHubZone_InstallPeerRefusesALeaseZoneTheMatrixDoesNotOpen(t *testing.T) {
 	plane := hubNetworkPlane{
-		network: netip.MustParsePrefix("10.99.0.0/24"),
-		hub:     netip.MustParseAddr("10.99.0.1"),
+		network: netip.MustParsePrefix("192.0.2.0/24"),
+		hub:     netip.MustParseAddr("192.0.2.1"),
 		zones:   newVPNHubZoneEnforcement(hubZoneMatrix()),
 	}
 	lease := &vpn.Lease{
-		Address: netip.MustParsePrefix("10.99.0.7/32"),
+		Address: netip.MustParsePrefix("192.0.2.7/32"),
 		Zones:   []string{string(zone.ZoneManagement), string(zone.ZoneStorage)},
 	}
 	err := plane.InstallPeer(context.Background(), lease)

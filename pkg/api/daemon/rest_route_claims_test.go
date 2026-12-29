@@ -22,11 +22,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	grpccreds "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/reporting"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
@@ -44,16 +46,14 @@ type (
 	routeTableProfiles       struct {
 		restapi.ProfileServiceInterface
 	}
-	routeTableTenants struct{ restapi.TenantManagerInterface }
-	routeTableKMS     struct{ restapi.KMSService }
 	routeTableOverlay struct {
 		restapi.OverlayServiceInterface
 	}
-	routeTableCA struct {
+	routeTableOverlayController struct{ OverlayControllerInterface }
+	routeTableCA                struct {
 		quicbaasca.CACertificateAuthority
 	}
 	routeTableVTPM             struct{ vtpm.VTPMService }
-	routeTableProxy            struct{ restapi.ProxyServiceBackend }
 	routeTableDeviceService    struct{ device.DeviceService }
 	routeTableDeviceProfiles   struct{ device.DeviceProfileService }
 	routeTableDeviceTemplates  struct{ device.DeviceTemplateService }
@@ -65,7 +65,7 @@ type (
 func daemonRouteTable(t *testing.T, guard *restapi.ScopeGuard) (*RESTServer, []string) {
 	t.Helper()
 	s := daemonRouteServer(t)
-	require.NoError(t, MountRESTRoutes(s, daemonRESTRoutes(t), guard))
+	require.NoError(t, MountRESTRoutes(s, daemonRESTRoutes(daemonRESTCoreSources(t)), guard))
 	return s, testutil.WalkRoutes(t, s.Router())
 }
 
@@ -83,47 +83,53 @@ func daemonRouteServer(t *testing.T) *RESTServer {
 
 // daemonRESTRoutes sets every route group the daemon constructor, config
 // delivery and BMC mount through MountRESTRoutes, each with a fake service,
-// so the table holds every route those groups serve.
-func daemonRESTRoutes(t *testing.T) RESTRoutes {
-	t.Helper()
-	log := logging.DefaultLogger()
+// so the table holds every route those groups serve. The core groups are
+// assembled from src by the builder New calls.
+func daemonRESTRoutes(src restCoreSources) RESTRoutes {
 	return RESTRoutes{
 		ConfigDelivery: routeTableConfigDelivery{},
 		BMC:            routeTableBMC{},
-		Core: &RESTCoreRoutes{
-			Logger:          log,
-			NTP:             platformv1.UnimplementedNTPServiceServer{},
-			VPN:             platformv1.UnimplementedVPNServiceServer{},
-			AppServices:     restapi.AppServiceServers{},
-			Compute:         platformv1.UnimplementedComputeServiceServer{},
-			Registry:        statusOnlyRegistry{},
-			Attestation:     platformv1.UnimplementedAttestationServiceServer{},
-			Reporting:       ReportingHandles{Reports: routeTableAttestationCache{}},
-			DeviceService:   routeTableDeviceService{},
-			DeviceProfiles:  routeTableDeviceProfiles{},
-			DeviceTemplates: routeTableDeviceTemplates{},
-			Devices:         routeTableDevices{},
-			Profiles:        routeTableProfiles{},
-			DeviceAttest:    platformv1.UnimplementedDeviceServiceServer{},
-			DNS:             platformv1.UnimplementedDNSServiceServer{},
-			PXE:             platformv1.UnimplementedPXEServiceServer{},
-			CA:              NewCAHolder(routeTableCA{}),
-			// The daemon mounts the CA lifecycle routes on every transport, so the SDK's three lifecycle claims resolve.
-			CALifecycle:   platformv1.UnimplementedCAServiceServer{},
-			TPM:           platformv1.UnimplementedTPMServiceServer{},
-			KMS:           routeTableKMS{},
-			TenantManager: routeTableTenants{},
-			// Mounting only stores the service; the routes never call it here.
-			SDN:      &SDNService{},
-			Overlay:  routeTableOverlay{},
-			Gateway:  NewGatewayService(),
-			VTPM:     routeTableVTPM{},
-			Proxy:    routeTableProxy{},
-			Ceremony: NewCeremonyService(log, nil),
-			PIV:      NewPIVService(log, nil),
-			LUKS:     NewLUKSService(log, nil, RootCheckerFunc(func() bool { return true })),
-			FIDO2:    NewFIDO2Service(log, nil),
-		},
+		Core:           newRESTCoreRoutes(src),
+	}
+}
+
+// daemonRESTCoreSources are the sources of every core group the constructor
+// can mount, less IAM (goldenRESTCoreSources adds it), zones, cluster and the
+// tenant owner-invitation server.
+func daemonRESTCoreSources(t *testing.T) restCoreSources {
+	t.Helper()
+	log := logging.DefaultLogger()
+	return restCoreSources{
+		Logger:          log,
+		NTP:             NewNTPGRPCService(log, nil),
+		VPN:             platformv1.UnimplementedVPNServiceServer{},
+		AppServices:     restapi.AppServiceServers{},
+		Compute:         &ComputeGRPCService{},
+		Registry:        statusOnlyRegistry{},
+		Attestation:     platformv1.UnimplementedAttestationServiceServer{},
+		Reporting:       &ReportingHandles{Reports: routeTableAttestationCache{}},
+		DeviceService:   routeTableDeviceService{},
+		DeviceProfiles:  routeTableDeviceProfiles{},
+		DeviceTemplates: routeTableDeviceTemplates{},
+		DeviceAttest:    &DeviceGRPCService{},
+		DNS:             platformv1.UnimplementedDNSServiceServer{},
+		PXE:             platformv1.UnimplementedPXEServiceServer{},
+		CA:              NewCAHolder(routeTableCA{}),
+		// The daemon mounts the CA lifecycle routes on every transport, so the SDK's three lifecycle claims resolve.
+		CALifecycle:   platformv1.UnimplementedCAServiceServer{},
+		TPM:           platformv1.UnimplementedTPMServiceServer{},
+		KMS:           &PlatformKMSBackend{},
+		TenantManager: &tenant.Manager{},
+		// Mounting only stores the service; the routes never call it here.
+		SDN:      &SDNService{},
+		Overlay:  routeTableOverlayController{},
+		Gateway:  NewGatewayService(),
+		VTPM:     routeTableVTPM{},
+		Proxy:    &grpccreds.ProxyGRPCService{},
+		Ceremony: NewCeremonyGRPCService(log, NewCeremonyService(log, nil)),
+		PIV:      NewPIVGRPCService(log, NewPIVService(log, nil)),
+		LUKS:     NewLUKSGRPCService(log, NewLUKSService(log, nil, RootCheckerFunc(func() bool { return true }))),
+		FIDO2:    NewFIDO2GRPCService(log, NewFIDO2Service(log, nil)),
 	}
 }
 

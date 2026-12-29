@@ -37,8 +37,7 @@ certificate-authority:
   auto-import-issuing-ca: true
   default-validity: 10
   identity:
-  - max-path-length: 1  # one CA, the intermediate, may follow the root
-    keystores:
+  - keystores:
       software:
         platform-policy: true
       pkcs11:
@@ -53,6 +52,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
+    max-path-length: 1  # one CA, the intermediate, may follow the root
     keys:
     - debug: true
       default: false
@@ -135,8 +135,7 @@ certificate-authority:
       address: 123 acme street
       postal-code: "012345"
     valid: 1
-  - max-path-length-zero: true  # pathlen 0: this CA issues leaves only
-    keystores:
+  - keystores:
       software:
         platform-policy: true
       pkcs11:
@@ -151,6 +150,7 @@ certificate-authority:
         srk-auth: "123456"
         srk-handle: 2164260867
         platform-policy: true
+    max-path-length-zero: true  # pathlen 0: this CA issues leaves only
     keys:
     - debug: true
       default: false

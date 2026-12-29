@@ -40,6 +40,8 @@ type inProcTenantServer struct {
 	mu      sync.Mutex
 	tenants map[string]*platformv1.Tenant // by id
 	fail    error
+
+	syncFailure string // when set, Sync answers without success and with this message
 }
 
 func (s *inProcTenantServer) byName(name string) (*platformv1.Tenant, error) {
@@ -192,7 +194,7 @@ func (s *inProcTenantServer) Sync(context.Context, *platformv1.SyncTenantsReques
 	if s.fail != nil {
 		return nil, s.fail
 	}
-	return &platformv1.SyncTenantsResponse{Status: &platformv1.Status{Success: true}}, nil
+	return &platformv1.SyncTenantsResponse{Status: &platformv1.Status{Success: s.syncFailure == "", Message: s.syncFailure}}, nil
 }
 
 // GetUsage reports every known tenant as using the same fixed amounts.

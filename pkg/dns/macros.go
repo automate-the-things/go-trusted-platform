@@ -46,6 +46,9 @@ var (
 
 	// lookupHostname reads the local hostname; tests replace it.
 	lookupHostname = os.Hostname
+
+	// preferredIPv4 reads the host's preferred address; tests replace it.
+	preferredIPv4 = util.PreferredIPv4
 )
 
 func setupMacros() error {
@@ -59,7 +62,12 @@ func setupMacros() error {
 	macros["PRIVATE_IPv6"] = Configuration.PrivateIPv6
 	macros["PUBLIC_IPv4"] = Configuration.PublicIPv4
 	macros["PUBLIC_IPv6"] = Configuration.PublicIPv6
-	macros["PREFERRED_IP"] = util.PreferredIPv4().String()
+	// Without a route there is no preferred address, and the macro expands to
+	// "" like every address that is not configured.
+	macros["PREFERRED_IP"] = ""
+	if ip := preferredIPv4(); ip != nil {
+		macros["PREFERRED_IP"] = ip.String()
+	}
 	macros["HOSTNAME"] = hostname
 
 	if Configuration.PublicServer != nil {

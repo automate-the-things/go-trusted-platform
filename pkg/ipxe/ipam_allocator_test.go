@@ -77,6 +77,10 @@ func (m *mockIPAMAllocator) UpdatePool(ctx context.Context, pool *ipam.Pool) err
 	return nil
 }
 
+func (m *mockIPAMAllocator) ModifyPool(ctx context.Context, poolID string, change func(*ipam.Pool) error) (*ipam.Pool, error) {
+	return nil, ipam.ErrPoolNotFound
+}
+
 func (m *mockIPAMAllocator) DeletePool(ctx context.Context, poolID string) error {
 	return nil
 }

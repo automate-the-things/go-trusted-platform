@@ -154,6 +154,18 @@ func (e ErrEnrollmentUnavailable) Error() string {
 	return "app: device enrollment is unavailable: " + e.Missing + " is missing"
 }
 
+// ErrNoPreferredIPv4 is returned when a setting asks for the host's preferred
+// IPv4 address (${PREFERRED_IP}) and the host has none. Setting names it.
+type ErrNoPreferredIPv4 struct {
+	Setting string
+}
+
+// Error returns the error message.
+func (e ErrNoPreferredIPv4) Error() string {
+	return "app: no preferred IPv4 address was found for " + e.Setting +
+		": the host has no IPv4 route; add one or set an address"
+}
+
 // ErrCAPINs is returned by LoadOrInitCA when the CA's PINs cannot be read.
 type ErrCAPINs struct {
 	Cause error
@@ -166,18 +178,6 @@ func (e ErrCAPINs) Error() string {
 
 // Unwrap returns the underlying cause.
 func (e ErrCAPINs) Unwrap() error { return e.Cause }
-
-// ErrCAIssuerIndex is returned when the selected-ca key, or --intermediate,
-// names no CA the platform can issue from.
-type ErrCAIssuerIndex struct {
-	Index      int
-	Identities int
-}
-
-// Error returns the error message.
-func (e ErrCAIssuerIndex) Error() string {
-	return fmt.Sprintf("app: certificate-authority.selected-ca %d names no issuing CA: %d identities are configured, and the issuer is the root (0) or the first intermediate (1)", e.Index, e.Identities)
-}
 
 // ErrCALoadOrInit is returned by LoadOrInitCA when the CA can neither be
 // loaded nor initialized.

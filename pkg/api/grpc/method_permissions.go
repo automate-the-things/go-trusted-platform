@@ -13,6 +13,8 @@
 
 package grpc
 
+import "strings"
+
 // =============================================================================
 // gRPC Method -> Scope Permission Catalog
 // =============================================================================
@@ -98,6 +100,30 @@ var preAuthMethods = map[string]struct{}{
 // method as pre-auth. The lookup is constant time.
 func ScopeForMethod(fullMethod string) string {
 	return grpcMethodPermissions[fullMethod]
+}
+
+// splitScope splits a "resource:action" scope at its first colon. ok is false
+// when the scope has no colon or either half is empty.
+func splitScope(scope string) (resource, action string, ok bool) {
+	resource, action, found := strings.Cut(scope, ":")
+	if !found || resource == "" || action == "" {
+		return "", "", false
+	}
+	return resource, action, true
+}
+
+// PermissionForMethod returns the resource and action a gRPC method requires,
+// read from the method catalog. ok is false, with two empty strings, for a
+// method with no catalog entry (pre-auth or unclassified) and for a scope that
+// does not split. A caller must deny the request when ok is false and the
+// method is not pre-auth (IsPreAuthMethod).
+func PermissionForMethod(fullMethod string) (resource, action string, ok bool) {
+	return splitScope(ScopeForMethod(fullMethod))
+}
+
+// IsPreAuthMethod reports whether a gRPC method is served without a token.
+func IsPreAuthMethod(fullMethod string) bool {
+	return isPreAuthMethod(fullMethod)
 }
 
 // isPreAuthMethod reports whether a gRPC method is served without a token.
@@ -412,36 +438,37 @@ func buildGRPCMethodPermissions() map[string]string {
 		// ---------------------------------------------------------------------
 		// SDN (SDNService). Network zones match the MCP gateway_zone_* tools.
 		// ---------------------------------------------------------------------
-		"/platform.v1.SDNService/CreateBridge":      scope(sdn, write),
-		"/platform.v1.SDNService/DeleteBridge":      scope(sdn, del),
-		"/platform.v1.SDNService/GetBridge":         scope(sdn, read),
-		"/platform.v1.SDNService/ListBridges":       scope(sdn, read),
-		"/platform.v1.SDNService/AddPort":           scope(sdn, write),
-		"/platform.v1.SDNService/DeletePort":        scope(sdn, del),
-		"/platform.v1.SDNService/GetPort":           scope(sdn, read),
-		"/platform.v1.SDNService/ListPorts":         scope(sdn, read),
-		"/platform.v1.SDNService/SetPortState":      scope(sdn, write),
-		"/platform.v1.SDNService/GetPortStats":      scope(sdn, read),
-		"/platform.v1.SDNService/AuthenticatePort":  scope(sdn, write),
-		"/platform.v1.SDNService/RevokePortAuth":    scope(sdn, write),
-		"/platform.v1.SDNService/ApplyPolicy":       scope(sdn, write),
-		"/platform.v1.SDNService/CreatePolicy":      scope(sdn, write),
-		"/platform.v1.SDNService/GetPolicy":         scope(sdn, read),
-		"/platform.v1.SDNService/ListPolicies":      scope(sdn, read),
-		"/platform.v1.SDNService/DeletePolicy":      scope(sdn, del),
-		"/platform.v1.SDNService/AddFlow":           scope(sdn, write),
-		"/platform.v1.SDNService/DeleteFlow":        scope(sdn, del),
-		"/platform.v1.SDNService/FlushFlows":        scope(sdn, write),
-		"/platform.v1.SDNService/ListFlows":         scope(sdn, read),
-		"/platform.v1.SDNService/GetFlowStats":      scope(sdn, read),
-		"/platform.v1.SDNService/StreamFlowLogs":    scope(sdn, read),
-		"/platform.v1.SDNService/CreateVLAN":        scope(sdn, write),
-		"/platform.v1.SDNService/DeleteVLAN":        scope(sdn, del),
-		"/platform.v1.SDNService/ListVLANs":         scope(sdn, read),
-		"/platform.v1.SDNService/CreateNetworkZone": scope(sdn, write),
-		"/platform.v1.SDNService/UpdateNetworkZone": scope(sdn, write),
-		"/platform.v1.SDNService/DeleteNetworkZone": scope(sdn, del),
-		"/platform.v1.SDNService/ListNetworkZones":  scope(sdn, read),
+		"/platform.v1.SDNService/CreateBridge":       scope(sdn, write),
+		"/platform.v1.SDNService/DeleteBridge":       scope(sdn, del),
+		"/platform.v1.SDNService/GetBridge":          scope(sdn, read),
+		"/platform.v1.SDNService/ListBridges":        scope(sdn, read),
+		"/platform.v1.SDNService/AddPort":            scope(sdn, write),
+		"/platform.v1.SDNService/DeletePort":         scope(sdn, del),
+		"/platform.v1.SDNService/GetPort":            scope(sdn, read),
+		"/platform.v1.SDNService/ListPorts":          scope(sdn, read),
+		"/platform.v1.SDNService/SetPortState":       scope(sdn, write),
+		"/platform.v1.SDNService/GetPortStats":       scope(sdn, read),
+		"/platform.v1.SDNService/AuthenticatePort":   scope(sdn, write),
+		"/platform.v1.SDNService/RevokePortAuth":     scope(sdn, write),
+		"/platform.v1.SDNService/ApplyPolicy":        scope(sdn, write),
+		"/platform.v1.SDNService/CreatePolicy":       scope(sdn, write),
+		"/platform.v1.SDNService/GetPolicy":          scope(sdn, read),
+		"/platform.v1.SDNService/ListPolicies":       scope(sdn, read),
+		"/platform.v1.SDNService/DeletePolicy":       scope(sdn, del),
+		"/platform.v1.SDNService/AddFlow":            scope(sdn, write),
+		"/platform.v1.SDNService/DeleteFlow":         scope(sdn, del),
+		"/platform.v1.SDNService/FlushFlows":         scope(sdn, write),
+		"/platform.v1.SDNService/ListFlows":          scope(sdn, read),
+		"/platform.v1.SDNService/GetFlowStats":       scope(sdn, read),
+		"/platform.v1.SDNService/StreamFlowLogs":     scope(sdn, read),
+		"/platform.v1.SDNService/CreateVLAN":         scope(sdn, write),
+		"/platform.v1.SDNService/DeleteVLAN":         scope(sdn, del),
+		"/platform.v1.SDNService/ListVLANs":          scope(sdn, read),
+		"/platform.v1.SDNService/CreateNetworkZone":  scope(sdn, write),
+		"/platform.v1.SDNService/UpdateNetworkZone":  scope(sdn, write),
+		"/platform.v1.SDNService/DeleteNetworkZone":  scope(sdn, del),
+		"/platform.v1.SDNService/ListNetworkZones":   scope(sdn, read),
+		"/platform.v1.SDNService/GetNetworkTopology": scope(sdn, read),
 
 		// ---------------------------------------------------------------------
 		// Overlay (OverlayService) — EVPN/VXLAN, part of the SDN surface

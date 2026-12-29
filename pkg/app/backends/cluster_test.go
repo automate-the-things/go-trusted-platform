@@ -71,9 +71,9 @@ const clusterTestTimestamp int64 = 1_700_000_000_123_456_789
 func threeNodeStatus() *quicbaasservice.ClusterStatusResponse {
 	return &quicbaasservice.ClusterStatusResponse{
 		Nodes: []*quicbaasservice.NodeInfo{
-			{NodeID: 3, Address: "10.0.0.3:7000", HealthStatus: quicbaasservice.HealthStatusHealthy},
-			{NodeID: 1, Address: "10.0.0.1:7000", IsLeader: true, HealthStatus: quicbaasservice.HealthStatusHealthy},
-			{NodeID: 2, Address: "10.0.0.2:7000", HealthStatus: quicbaasservice.HealthStatusUnhealthy},
+			{NodeID: 3, Address: "192.0.2.3:7000", HealthStatus: quicbaasservice.HealthStatusHealthy},
+			{NodeID: 1, Address: "192.0.2.1:7000", IsLeader: true, HealthStatus: quicbaasservice.HealthStatusHealthy},
+			{NodeID: 2, Address: "192.0.2.2:7000", HealthStatus: quicbaasservice.HealthStatusUnhealthy},
 		},
 		Shards:    []*quicbaasservice.ShardInfo{{ShardID: 1, LeaderID: 1, Replicas: []uint64{1, 2, 3}}},
 		Timestamp: clusterTestTimestamp,

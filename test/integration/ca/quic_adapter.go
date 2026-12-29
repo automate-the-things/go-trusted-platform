@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-codec"
 	"github.com/jeremyhahn/go-codec/pkg/factory"
+	pb "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
@@ -217,19 +218,6 @@ type quicCAGetReq struct {
 type quicCAGetResp struct {
 	Certificate *quicCACert `codec:"certificate"`
 	Timestamp   int64       `codec:"timestamp"`
-}
-
-type quicCAListReq struct {
-	Limit  int32  `codec:"limit"`
-	Cursor string `codec:"cursor"`
-}
-
-type quicCAListResp struct {
-	Certificates []*quicCACertSummary `codec:"certificates"`
-	NextCursor   string               `codec:"next_cursor"`
-	HasMore      bool                 `codec:"has_more"`
-	TotalCount   int32                `codec:"total_count"`
-	Timestamp    int64                `codec:"timestamp"`
 }
 
 type quicCARevokeReq struct {
@@ -735,32 +723,16 @@ func (q *QUICAdapter) GetCertificate(ctx context.Context, opts GetCertificateOpt
 
 // ListCertificates lists certificates via QUIC.
 func (q *QUICAdapter) ListCertificates(ctx context.Context, opts ListCertificatesOptions) (*ListCertificatesResult, error) {
-	req := &quicCAListReq{
-		Limit: opts.Limit,
-	}
-
-	resp, err := q.sendRequest(ctx, quicwire.OpCAList, req)
+	resp, err := q.sendRequest(ctx, quicwire.OpCAList, listRequest(opts))
 	if err != nil {
 		return nil, ErrCallFailed{Protocol: "QUIC", Method: "CAList", Err: err}
 	}
 
-	var listResp quicCAListResp
+	var listResp pb.ListCertificatesResponse
 	if err := decodeCAPayload(resp.Payload, &listResp); err != nil {
 		return nil, ErrQUICCADecodeFailed{Operation: "CAList", Err: err}
 	}
-
-	result := &ListCertificatesResult{
-		Certificates: make([]CertificateSummary, 0, len(listResp.Certificates)),
-		Total:        listResp.TotalCount,
-	}
-
-	for _, cert := range listResp.Certificates {
-		if cert != nil {
-			result.Certificates = append(result.Certificates, *convertQUICCertSummary(cert))
-		}
-	}
-
-	return result, nil
+	return listResult(&listResp), nil
 }
 
 // =============================================================================

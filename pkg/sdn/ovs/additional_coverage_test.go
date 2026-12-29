@@ -383,14 +383,14 @@ func TestParseBridgeFailModeFormats(t *testing.T) {
 func TestParseMatchStringInvalidFormats(t *testing.T) {
 	t.Run("parseMatchString with invalid nw_src CIDR", func(t *testing.T) {
 		match := openflow.NewMatch()
-		err := parseMatchString(match, "nw_src=192.168.1.0/invalid")
+		err := parseMatchString(match, "nw_src=198.51.100.0/invalid")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid nw_src CIDR")
 	})
 
 	t.Run("parseMatchString with invalid nw_dst CIDR", func(t *testing.T) {
 		match := openflow.NewMatch()
-		err := parseMatchString(match, "nw_dst=10.0.0.0/invalid")
+		err := parseMatchString(match, "nw_dst=192.0.2.0/invalid")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid nw_dst CIDR")
 	})

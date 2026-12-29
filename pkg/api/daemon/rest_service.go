@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"slices"
 	"strconv"
@@ -82,7 +83,11 @@ func serviceStatusToString(rawStatus int32) string {
 
 // RESTServer wraps the http.Server with daemon-specific functionality
 type RESTServer struct {
+	// lifecycleMu guards server and listener: Start replaces both, and holds
+	// it throughout, so a Stop during a Start stops the server Start made.
+	lifecycleMu           sync.Mutex
 	server                *http.Server
+	listener              net.Listener
 	router                *mux.Router
 	service               *Service
 	logger                *slog.Logger
@@ -147,6 +152,9 @@ func NewRESTServer(config *Config, service *Service, logger *slog.Logger) (*REST
 
 // Start starts the REST server
 func (s *RESTServer) Start() error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
 	if s.running.Load() {
 		return ErrRESTServerAlreadyRunning{}
 	}
@@ -193,8 +201,6 @@ func (s *RESTServer) Start() error {
 			s.logger.Info("REST server mTLS enabled", "addr", s.config.RESTListenAddr)
 		}
 
-		s.server.TLSConfig = tlsConfig
-
 		// Bind synchronously so listener failures (address in use, bad
 		// address) surface as the typed startup error instead of being
 		// logged from a goroutine after Start has already reported
@@ -206,11 +212,25 @@ func (s *RESTServer) Start() error {
 			return ErrRESTServerStartFailed{Reason: "failed to bind " + s.config.RESTListenAddr + ": " + lnErr.Error()}
 		}
 
+		// An http.Server never serves again after Shutdown, so a Start that
+		// follows a Stop or a rolled-back daemon start needs a new one.
+		server := &http.Server{
+			Addr:           s.server.Addr,
+			Handler:        s.server.Handler,
+			TLSConfig:      tlsConfig,
+			ReadTimeout:    s.server.ReadTimeout,
+			WriteTimeout:   s.server.WriteTimeout,
+			IdleTimeout:    s.server.IdleTimeout,
+			MaxHeaderBytes: s.server.MaxHeaderBytes,
+		}
+		s.server = server
+		s.listener = listener
+
 		s.logger.Info("REST server starting with TLS", "addr", s.config.RESTListenAddr)
 		go func() {
-			if err := s.server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
+			if err := server.ServeTLS(listener, "", ""); err != nil && err != http.ErrServerClosed {
 				s.logger.Error("REST server error", "error", err)
-				s.running.Store(false)
+				s.markStopped(server)
 			}
 		}()
 	} else {
@@ -229,34 +249,65 @@ func (s *RESTServer) Start() error {
 
 // Stop gracefully stops the REST server
 func (s *RESTServer) Stop(ctx context.Context) error {
-	if !s.running.Load() {
-		return ErrRESTServerNotRunning{}
+	server, err := s.runningServer()
+	if err != nil {
+		return err
 	}
 
 	s.logger.Info("Stopping REST server...")
-	if err := s.server.Shutdown(ctx); err != nil {
+	if err := server.Shutdown(ctx); err != nil {
 		s.logger.Error("REST server shutdown error", "error", err)
 		return ErrRESTServerStopFailed{Reason: err.Error()}
 	}
 
-	s.running.Store(false)
+	s.markStopped(server)
 	s.logger.Info("REST server stopped")
 	return nil
 }
 
 // ForceStop immediately stops the REST server
 func (s *RESTServer) ForceStop() error {
-	if !s.running.Load() {
-		return ErrRESTServerNotRunning{}
+	server, err := s.runningServer()
+	if err != nil {
+		return err
 	}
 
 	s.logger.Info("Force stopping REST server...")
-	if err := s.server.Close(); err != nil {
+	if err := server.Close(); err != nil {
 		return ErrRESTServerStopFailed{Reason: err.Error()}
 	}
 
-	s.running.Store(false)
+	s.markStopped(server)
 	return nil
+}
+
+// runningServer returns the http.Server of the current run. It waits for a
+// Start in flight. The lock is not held while the server drains, so ForceStop
+// can end a Stop that waits for its connections.
+func (s *RESTServer) runningServer() (*http.Server, error) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if !s.running.Load() {
+		return nil, ErrRESTServerNotRunning{}
+	}
+	return s.server, nil
+}
+
+// markStopped records that server no longer serves, unless a later Start
+// already replaced it. It closes the listener too: a server stopped before
+// its goroutine reached Serve does not know the listener, and the address
+// must be free for the next Start.
+func (s *RESTServer) markStopped(server *http.Server) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.server != server {
+		return
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+		s.listener = nil
+	}
+	s.running.Store(false)
 }
 
 // IsRunning returns whether the REST server is running
@@ -404,7 +455,7 @@ func (s *RESTServer) SetAppServiceHandlers(servers restapi.AppServiceServers, gu
 //
 // attestSvc is the in-process DeviceService gRPC implementation, which owns
 // the platform's single DeviceQuoteVerifier. Passing it is what makes
-// POST /api/v1/devices/{id}/attest verify a quote; without it the route is
+// POST /api/v1/platform/devices/{id}/attest verify a quote; without it the route is
 // not registered at all. Before #403 the REST package carried its own
 // "verifier" that returned true for any input, so this route reported every
 // device attested.
@@ -868,9 +919,15 @@ func (s *RESTServer) handleVersion(w http.ResponseWriter, r *http.Request) {
 // query parameters (repeated or comma-separated service names, "tpm", and
 // lower-case status names, "running") filter the list the way the QUIC and
 // MCP handlers' filters do; a value naming no service type or status is
-// 400 (#3429).
+// 400 (#3429), and so is a query string that does not parse: r.URL.Query
+// drops what it cannot parse, which widened ?types=%ZZ to every service
+// (#3463).
 func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, errServiceListQuery{err: err})
+		return
+	}
 	filter, err := newServiceListFilter(&platformv1.ListServicesRequest{
 		Types:    serviceTypesFromNames(restListFilterNames(query["types"])),
 		Statuses: serviceStatusesFromNames(restListFilterNames(query["statuses"])),
@@ -921,6 +978,20 @@ func (s *RESTServer) handleListServices(w http.ResponseWriter, r *http.Request) 
 // restListFilterNames splits a list filter's query values, each repeated or
 // comma-separated, into names. An empty name is kept: it names no service
 // type or status, so the filter refuses it rather than widening the list.
+// errServiceListQuery is a GET /api/v1/services query string that does not
+// parse.
+type errServiceListQuery struct {
+	err error
+}
+
+// Error implements the error interface.
+func (e errServiceListQuery) Error() string {
+	return "list services: query: " + e.err.Error()
+}
+
+// Unwrap returns the parse error.
+func (e errServiceListQuery) Unwrap() error { return e.err }
+
 func restListFilterNames(values []string) []string {
 	var names []string
 	for _, v := range values {

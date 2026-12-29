@@ -159,7 +159,7 @@ func TestLoadServeConfig_ShippedGatewaydTemplateDecodes(t *testing.T) {
 	require.NotNil(t, cfg.SDN.Plan())
 	assert.Equal(t, uint16(18), cfg.SDN.Plan().Environment().ID, "the template's example environment")
 	// The effective base, not the literal: without `base:` netplan falls back
-	// to 10.0.0.0/8 and gatewayd would derive zones beside the 198.18 settings.
+	// to netplan.DefaultBase and gatewayd would derive zones beside the 198.18 settings.
 	assert.Equal(t, "198.0.0.0/8", cfg.SDN.Plan().Environment().Base.String(),
 		"the template numbers on the 198.0.0.0/8 base (RFC 2544 198.18/16)")
 	cp, ok := cfg.SDN.Plan().Zone(zone.ZoneControlPlane)

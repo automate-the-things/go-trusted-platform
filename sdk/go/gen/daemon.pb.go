@@ -1586,6 +1586,7 @@ type GetVersionResponse struct {
 	GitCommit     string                 `protobuf:"bytes,3,opt,name=git_commit,json=gitCommit,proto3" json:"git_commit,omitempty"`
 	GoVersion     string                 `protobuf:"bytes,4,opt,name=go_version,json=goVersion,proto3" json:"go_version,omitempty"`
 	Components    map[string]string      `protobuf:"bytes,5,rep,name=components,proto3" json:"components,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	WireVersion   uint32                 `protobuf:"varint,6,opt,name=wire_version,json=wireVersion,proto3" json:"wire_version,omitempty"` // gRPC contract number, not the release version; 0 = not sent
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1653,6 +1654,13 @@ func (x *GetVersionResponse) GetComponents() map[string]string {
 		return x.Components
 	}
 	return nil
+}
+
+func (x *GetVersionResponse) GetWireVersion() uint32 {
+	if x != nil {
+		return x.WireVersion
+	}
+	return 0
 }
 
 // Configuration request/response
@@ -2710,7 +2718,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0ftimeout_seconds\x18\x02 \x01(\rR\x0etimeoutSeconds\"?\n" +
 	"\x10ShutdownResponse\x12+\n" +
 	"\x06status\x18\x01 \x01(\v2\x13.platform.v1.StatusR\x06status\"\x13\n" +
-	"\x11GetVersionRequest\"\x9b\x02\n" +
+	"\x11GetVersionRequest\"\xbe\x02\n" +
 	"\x12GetVersionResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x1d\n" +
 	"\n" +
@@ -2721,7 +2729,8 @@ const file_daemon_proto_rawDesc = "" +
 	"go_version\x18\x04 \x01(\tR\tgoVersion\x12O\n" +
 	"\n" +
 	"components\x18\x05 \x03(\v2/.platform.v1.GetVersionResponse.ComponentsEntryR\n" +
-	"components\x1a=\n" +
+	"components\x12!\n" +
+	"\fwire_version\x18\x06 \x01(\rR\vwireVersion\x1a=\n" +
 	"\x0fComponentsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\",\n" +

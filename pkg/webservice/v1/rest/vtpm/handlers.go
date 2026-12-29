@@ -16,6 +16,7 @@ package vtpm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -106,6 +107,14 @@ func (h *VTPMHandlers) getPaginationParams(r *http.Request) (int, int) {
 }
 
 func (h *VTPMHandlers) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	// The typed error decides before any text match: its message holds none
+	// of the words below, and a wrapping message may hold the wrong ones.
+	var unsupported vtpm.ErrUnsupportedManifestVersion
+	if errors.As(err, &unsupported) {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+
 	errMsg := err.Error()
 
 	if containsAny(errMsg, "not found", "does not exist", "no such") {
@@ -422,12 +431,30 @@ func (h *VTPMHandlers) ExportBundle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+id+".tar.gz\"")
 
-	err := h.service.ExportBundle(ctx, id, w)
-	if err != nil {
-		// If we haven't written anything yet, we can send an error response
+	body := &startedWriter{ResponseWriter: w}
+	if err := h.service.ExportBundle(ctx, id, body); err != nil {
+		if body.started {
+			h.logger.Errorf("vtpm: export of bundle %s failed after the first byte: %v", id, err)
+			// The 200 is sent: only a broken connection tells the client
+			// that the archive is incomplete.
+			panic(http.ErrAbortHandler)
+		}
+		w.Header().Del("Content-Disposition")
 		h.handleServiceError(w, r, err)
 		return
 	}
+}
+
+// startedWriter records whether a write reached the response, which commits
+// its status and headers.
+type startedWriter struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *startedWriter) Write(p []byte) (int, error) {
+	w.started = true
+	return w.ResponseWriter.Write(p)
 }
 
 // ImportBundle handles POST /api/v1/vtpm/bundles/import

@@ -622,8 +622,8 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
-      is-root: true
       max-path-length: 1  # one CA, the intermediate, may follow the root
+      is-root: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
