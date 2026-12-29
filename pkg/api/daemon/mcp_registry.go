@@ -49,10 +49,10 @@ func (ErrRegistryNotConfigured) Error() string {
 	return "registry service not configured"
 }
 
-// GRPCStatus classifies the error as Unavailable, the class every other
-// MCP tool answers with while its backing service is not wired.
+// GRPCStatus classifies the error as Unavailable with the reason
+// SERVICE_NOT_CONFIGURED for service "registry".
 func (e ErrRegistryNotConfigured) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "registry", Detail: e.Error()}.GRPCStatus()
 }
 
 // ErrRegistryRepositoryRequired indicates that an MCP request was missing

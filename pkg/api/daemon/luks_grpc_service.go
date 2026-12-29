@@ -51,8 +51,9 @@ func luksErrorToGRPC(err error) error {
 		return nil
 	}
 	switch {
-	case errors.Is(err, ErrLUKSNotConfigured),
-		errors.Is(err, ErrLUKSFIDO2NotWired),
+	case errors.Is(err, ErrLUKSNotConfigured):
+		return serviceNotConfigured("luks", err.Error())
+	case errors.Is(err, ErrLUKSFIDO2NotWired),
 		errors.Is(err, ErrLUKSTPMNotWired),
 		errors.Is(err, ErrLUKSHardwareUnavailable):
 		return status.Error(codes.Unavailable, err.Error())

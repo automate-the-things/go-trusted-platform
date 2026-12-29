@@ -78,6 +78,12 @@ func mcpVersionResponseMap(resp *platformv1.GetVersionResponse) map[string]inter
 		"gitCommit":   resp.GetGitCommit(),
 		"goVersion":   resp.GetGoVersion(),
 		"wireVersion": resp.GetWireVersion(),
+
+		// The names of the contract, by which the SDK decodes the answer.
+		"build_time":   resp.GetBuildTime(),
+		"git_commit":   resp.GetGitCommit(),
+		"go_version":   resp.GetGoVersion(),
+		"wire_version": resp.GetWireVersion(),
 	}
 }
 

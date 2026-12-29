@@ -56,7 +56,7 @@ func fido2ErrorToHTTP(err error) int {
 func (h *fido2RESTHandlers) listDevices(w http.ResponseWriter, r *http.Request) {
 	devices, err := h.service.ListDevices(r.Context())
 	if err != nil {
-		writeRESTJSON(w, fido2ErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, fido2ErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]interface{}{"devices": devices})
@@ -71,7 +71,7 @@ func (h *fido2RESTHandlers) waitDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	dev, err := h.service.WaitDevice(r.Context(), timeout)
 	if err != nil {
-		writeRESTJSON(w, fido2ErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, fido2ErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, dev)
@@ -80,7 +80,7 @@ func (h *fido2RESTHandlers) waitDevice(w http.ResponseWriter, r *http.Request) {
 func (h *fido2RESTHandlers) info(w http.ResponseWriter, r *http.Request) {
 	out, err := h.service.Info(r.Context(), mux.Vars(r)["device"])
 	if err != nil {
-		writeRESTJSON(w, fido2ErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, fido2ErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, out)
@@ -103,7 +103,7 @@ func (h *fido2RESTHandlers) register(w http.ResponseWriter, r *http.Request) {
 		RequirePIN: in.RequirePIN, RequireUV: in.RequireUV, RPID: in.RPID,
 	})
 	if err != nil {
-		writeRESTJSON(w, fido2ErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, fido2ErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, out)
@@ -119,7 +119,7 @@ func (h *fido2RESTHandlers) authenticate(w http.ResponseWriter, r *http.Request)
 	}
 	out, err := h.service.Authenticate(r.Context(), in.CredentialID)
 	if err != nil {
-		writeRESTJSON(w, fido2ErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, fido2ErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, out)

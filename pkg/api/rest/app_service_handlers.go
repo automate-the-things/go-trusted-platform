@@ -26,12 +26,14 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/appservices"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -594,6 +596,23 @@ func (h *AppServiceHandlers) respond(w http.ResponseWriter, successCode int, msg
 	}
 }
 
+// notConfiguredService returns the service that err says is not configured on
+// this node: one the daemon has no server for, or one whose status carries the
+// reason response.ReasonServiceNotConfigured.
+func notConfiguredService(err error) (string, bool) {
+	var unavailable ErrAppServiceUnavailable
+	if errors.As(err, &unavailable) {
+		return unavailable.Service, true
+	}
+	for _, detail := range status.Convert(err).Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if ok && info.GetReason() == response.ReasonServiceNotConfigured && info.GetDomain() == response.ErrorInfoDomain {
+			return info.GetMetadata()["service"], true
+		}
+	}
+	return "", false
+}
+
 // writeError writes the standard REST error envelope.
 func (h *AppServiceHandlers) writeError(w http.ResponseWriter, statusCode int, err error) {
 	w.Header().Set("Content-Type", "application/json")
@@ -602,6 +621,10 @@ func (h *AppServiceHandlers) writeError(w http.ResponseWriter, statusCode int, e
 		Error:     err.Error(),
 		Code:      statusCode,
 		Timestamp: time.Now().UTC(),
+	}
+	if service, absent := notConfiguredService(err); absent {
+		body.Reason = response.ReasonServiceNotConfigured
+		body.Service = service
 	}
 	if encodeErr := json.NewEncoder(w).Encode(body); encodeErr != nil {
 		h.logger.Error("Failed to write application service error response", "error", encodeErr)

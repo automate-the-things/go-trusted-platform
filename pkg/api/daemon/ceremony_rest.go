@@ -99,7 +99,7 @@ func (h *ceremonyRESTHandlers) init(w http.ResponseWriter, r *http.Request) {
 		CredentialSealStrategy: in.CredentialSealStrategy,
 	})
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	payload := map[string]interface{}{
@@ -118,7 +118,7 @@ func (h *ceremonyRESTHandlers) init(w http.ResponseWriter, r *http.Request) {
 func (h *ceremonyRESTHandlers) status(w http.ResponseWriter, r *http.Request) {
 	out, err := h.service.Status(r.Context())
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	payload := map[string]interface{}{
@@ -152,7 +152,7 @@ func (h *ceremonyRESTHandlers) claimCertBegin(w http.ResponseWriter, r *http.Req
 		CredentialID:      in.CredentialID,
 	})
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	payload := map[string]interface{}{"nonce": out.Nonce, "challenge_id": out.ChallengeID}
@@ -176,7 +176,7 @@ func (h *ceremonyRESTHandlers) claimCertComplete(w http.ResponseWriter, r *http.
 		Username: in.Username, Nonce: in.Nonce, Signature: in.Signature,
 	})
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]string{
@@ -196,7 +196,7 @@ func (h *ceremonyRESTHandlers) claimShareBegin(w http.ResponseWriter, r *http.Re
 		Username: in.Username,
 	})
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	payload := map[string]interface{}{"nonce": out.Nonce}
@@ -220,7 +220,7 @@ func (h *ceremonyRESTHandlers) claimShareComplete(w http.ResponseWriter, r *http
 		Username: in.Username, Nonce: in.Nonce, Signature: in.Signature,
 	})
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]interface{}{"share": out.Share, "index": out.Index})
@@ -241,7 +241,7 @@ func (h *ceremonyRESTHandlers) signCSR(w http.ResponseWriter, r *http.Request) {
 		Username: in.Username, SOPIN: in.SOPIN, CSRPEM: in.CSRPEM, Role: CeremonyOfficerRole(in.Role),
 	})
 	if err != nil {
-		writeRESTJSON(w, ceremonyErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, ceremonyErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]string{

@@ -17,7 +17,6 @@ import (
 	"context"
 	"time"
 
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -47,10 +46,10 @@ func (ErrClusterNotConfigured) Error() string {
 	return "cluster service not configured"
 }
 
-// GRPCStatus classifies the error as Unavailable, the class the gRPC
-// ClusterService answers with while no servicer is set.
+// GRPCStatus classifies the error as Unavailable with the reason
+// SERVICE_NOT_CONFIGURED for service "cluster".
 func (e ErrClusterNotConfigured) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "cluster", Detail: e.Error()}.GRPCStatus()
 }
 
 // =============================================================================
