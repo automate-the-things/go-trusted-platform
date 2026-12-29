@@ -628,7 +628,7 @@ type ribBackend struct {
 
 func (b *ribBackend) Start(context.Context) error {
 	if err := b.RIB.Start(); err != nil {
-		b.RIB.Close()
+		b.Close()
 		return err
 	}
 	b.active.Store(true)
@@ -638,7 +638,7 @@ func (b *ribBackend) Start(context.Context) error {
 // Stop leaves the routes in the kernel, where the next start adopts them.
 func (b *ribBackend) Stop(context.Context) error {
 	b.active.Store(false)
-	b.RIB.Close()
+	b.Close()
 	return nil
 }
 
