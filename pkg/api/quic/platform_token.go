@@ -66,20 +66,28 @@ type TenantAuthorizationChecker interface {
 	CheckTenantPermission(ctx context.Context, token, resource, action string) (tenantID string, allowed bool, err error)
 }
 
-// pepTenantKey is the context key of ContextWithPEPTenant.
-type pepTenantKey struct{}
+// pepDecision is what the IAM PEP allowed a token: scope in the tenant
+// tenantID.
+type pepDecision struct{ tenantID, scope string }
 
-// ContextWithPEPTenant records the tenant in which the IAM PEP admitted a
-// token to the operation of this request.
-func ContextWithPEPTenant(ctx context.Context, tenantID string) context.Context {
-	return context.WithValue(ctx, pepTenantKey{}, tenantID)
+// pepDecisionKey is the context key of a pepDecision.
+type pepDecisionKey struct{}
+
+// contextWithPEPDecision records that the IAM PEP allowed this request's token
+// scope in tenantID. Only the middleware that asked the PEP writes it.
+func contextWithPEPDecision(ctx context.Context, tenantID, scope string) context.Context {
+	return context.WithValue(ctx, pepDecisionKey{}, pepDecision{tenantID: tenantID, scope: scope})
 }
 
-// PEPTenantFromContext returns the tenant ContextWithPEPTenant recorded; ok
-// is false when the PEP admitted no token in a named tenant.
-func PEPTenantFromContext(ctx context.Context) (string, bool) {
-	tenantID, ok := ctx.Value(pepTenantKey{}).(string)
-	return tenantID, ok && tenantID != ""
+// PEPTenantForScope returns the tenant in which the IAM PEP allowed this
+// request's token scope; ok is false when it allowed another scope, or none,
+// or named no tenant.
+func PEPTenantForScope(ctx context.Context, scope string) (string, bool) {
+	decision, ok := ctx.Value(pepDecisionKey{}).(pepDecision)
+	if !ok || scope == "" || decision.scope != scope || decision.tenantID == "" {
+		return "", false
+	}
+	return decision.tenantID, true
 }
 
 // tokenAuthorizedContext returns the AuthorizedContext only when a platform

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"time"
 
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -167,13 +168,14 @@ const topologyScope = "sdn:read"
 
 // topologyCaller is callerTenant for the topology. A token without scopes has
 // no grant on the context, only the tenant in which the IAM policy enforcement
-// point allowed it this operation, sdn:read: decided reports such a caller.
+// point allowed it one permission: decided reports a caller it allowed
+// sdn:read. A caller it allowed another permission is not bound.
 func topologyCaller(ctx context.Context) (tenantID string, bound, decided bool) {
 	if tenantID, bound = callerTenant(ctx); bound {
 		return tenantID, true, false
 	}
-	for _, pepTenant := range []func(context.Context) (string, bool){quic.PEPTenantFromContext, mcp.PEPTenantFromContext} {
-		if tenantID, ok := pepTenant(ctx); ok && tenantID != "" {
+	for _, pepTenant := range []func(context.Context, string) (string, bool){quic.PEPTenantForScope, mcp.PEPTenantForScope} {
+		if tenantID, ok := pepTenant(ctx, topologyScope); ok {
 			return tenantID, true, true
 		}
 	}
@@ -190,27 +192,27 @@ func topologyCaller(ctx context.Context) (tenantID string, bound, decided bool) 
 func (src topologySource) authorizeWhole(ctx context.Context, systemTenantID string) error {
 	if grant, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && grant != nil {
 		if leaf, ok := restCertificate(ctx); ok {
-			return src.authorizeCertificate(ctx, systemTenantID, grant.Subject, certificateHasEmail(leaf, grant.Subject))
+			return src.authorizeCertificate(ctx, systemTenantID, leafUserMatcher(leaf, grant.Subject))
 		}
 		return nil
 	}
 	if grant, ok := quic.AuthorizedContextFromContext(ctx); ok && grant != nil {
 		if token, _ := quic.TokenFromContext(ctx); token == "" {
-			return src.authorizeCertificate(ctx, systemTenantID, grant.Subject,
-				certificateHasEmail(verifiedLeaf(quic.ConnectionTLS(ctx)), grant.Subject))
+			return src.authorizeCertificate(ctx, systemTenantID,
+				leafUserMatcher(verifiedLeaf(quic.ConnectionTLS(ctx)), grant.Subject))
 		}
 		return requireTopologyScope(grant)
 	}
 	if grant, ok := mcp.AuthorizedContextFromContext(ctx); ok && grant != nil {
 		if mcp.TokenFromContext(ctx) == "" {
 			state, _, _ := channelbind.ConnectionTLS(ctx)
-			return src.authorizeCertificate(ctx, systemTenantID, grant.Subject,
-				certificateHasEmail(verifiedLeaf(state), grant.Subject))
+			return src.authorizeCertificate(ctx, systemTenantID, leafUserMatcher(verifiedLeaf(state), grant.Subject))
 		}
 		return requireTopologyScope(grant)
 	}
 	if identity := IdentityFromContext(ctx); identity != nil {
-		return src.authorizeCertificate(ctx, systemTenantID, identity.ID, certificateSubjectIsEmail(identity))
+		return src.authorizeCertificate(ctx, systemTenantID,
+			subjectUserMatcher(identity.ID, identity.Name, certificateSubjectIsEmail(identity)))
 	}
 	if grant, ok := webiam.AuthorizedContextFromContext(ctx); ok && grant != nil {
 		return requireTopologyScope(grant)
@@ -227,13 +229,13 @@ func requireTopologyScope(grant *platformtoken.AuthorizedContext) error {
 }
 
 // authorizeCertificate admits a client certificate whose stored user in the
-// system tenant has sdn:read. fromEmail says that subject is an email of the
-// certificate and not its common name.
-func (src topologySource) authorizeCertificate(ctx context.Context, systemTenantID, subject string, fromEmail bool) error {
-	if subject == "" || src.peers == nil {
+// system tenant has sdn:read. match finds that user; nil is a certificate that
+// names none, and a refusal.
+func (src topologySource) authorizeCertificate(ctx context.Context, systemTenantID string, match func(*sdkiam.User) bool) error {
+	if match == nil || src.peers == nil {
 		return errWholeTopologyDenied
 	}
-	user, ok := lookupCertificateUser(ctx, src.peers.iam, systemTenantID, certificateUserMatcher(subject, fromEmail))
+	user, ok := lookupCertificateUser(ctx, src.peers.iam, systemTenantID, match)
 	if !ok {
 		return errWholeTopologyDenied
 	}
@@ -257,9 +259,24 @@ func verifiedLeaf(state *tls.ConnectionState) *x509.Certificate {
 	return state.VerifiedChains[0][0]
 }
 
-// certificateHasEmail reports whether subject is an email of leaf.
-func certificateHasEmail(leaf *x509.Certificate, subject string) bool {
-	return leaf != nil && slices.Contains(leaf.EmailAddresses, subject)
+// leafUserMatcher is subjectUserMatcher for the certificate leaf; it is nil
+// without one.
+func leafUserMatcher(leaf *x509.Certificate, subject string) func(*sdkiam.User) bool {
+	if leaf == nil {
+		return nil
+	}
+	return subjectUserMatcher(subject, leaf.Subject.CommonName, slices.Contains(leaf.EmailAddresses, subject))
+}
+
+// subjectUserMatcher matches the stored user a certificate's subject names: by
+// email when it is an email of the certificate, by username when it is its
+// common name. The mTLS adapter also takes a subject from the serial number or
+// a DNS name. Those name no user, so the matcher is nil.
+func subjectUserMatcher(subject, commonName string, isEmail bool) func(*sdkiam.User) bool {
+	if subject == "" || (!isEmail && subject != commonName) {
+		return nil
+	}
+	return certificateUserMatcher(subject, isEmail)
 }
 
 // setTopologySource sets what GetNetworkTopology reads beside the switch.

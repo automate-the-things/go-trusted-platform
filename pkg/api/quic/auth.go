@@ -282,7 +282,7 @@ func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action 
 
 // authorizeRequest is AuthorizeRequest that also returns the context to
 // dispatch with: when a TenantAuthorizationChecker allowed the operation, it
-// carries the tenant that was decided in (ContextWithPEPTenant).
+// carries that permission and the tenant it was decided in (PEPTenantForScope).
 func (m *AuthMiddleware) authorizeRequest(ctx context.Context, resource, action string) (context.Context, *quicwire.Response) {
 	// The explicit testing opt-out (WithQUICRequireAuth(false), the daemon's
 	// SkipIAMValidation) disables authentication and authorization together.
@@ -332,7 +332,7 @@ func (m *AuthMiddleware) authorizeRequest(ctx context.Context, resource, action 
 		var tenantID string
 		tenantID, allowed, err = checker.CheckTenantPermission(ctx, token, resource, action)
 		if err == nil && allowed && tenantID != "" {
-			ctx = ContextWithPEPTenant(ctx, tenantID)
+			ctx = contextWithPEPDecision(ctx, tenantID, scope)
 		}
 	} else {
 		allowed, err = m.authzChecker.CheckPermission(ctx, token, resource, action)
