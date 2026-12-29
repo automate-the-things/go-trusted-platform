@@ -42,11 +42,11 @@ func TestMissingRoute_IsNotTheNotFoundOfAService(t *testing.T) {
 		want    codes.Code
 		message string
 	}{
-		"no route":              {http.NotFound, codes.Unimplemented, ErrRouteNotServed{StatusCode: 404}.Error()},
-		"route of another verb": {otherMethod.ServeHTTP, codes.Unimplemented, ErrRouteNotServed{StatusCode: 405}.Error()},
+		"no route":              {http.NotFound, codes.Unimplemented, "the server has no REST route for this method (HTTP 404)"},
+		"route of another verb": {otherMethod.ServeHTTP, codes.Unimplemented, "the server has no REST route for this method (HTTP 405)"},
 		"no route in the web service": {
 			answer(http.StatusNotFound, `{"error":"not found","path":"`+path+`","message":"the requested API endpoint does not exist"}`),
-			codes.Unimplemented, ErrRouteNotServed{StatusCode: 404}.Error(),
+			codes.Unimplemented, "the server has no REST route for this method (HTTP 404)",
 		},
 		"the service's answer":      {answer(http.StatusNotFound, `{"error":"IDevID not found"}`), codes.NotFound, "IDevID not found"},
 		"a plain answer of a route": {answer(http.StatusNotFound, "no such device"), codes.NotFound, "no such device"},

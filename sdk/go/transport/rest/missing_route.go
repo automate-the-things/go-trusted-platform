@@ -28,14 +28,11 @@ const (
 	webServiceNotFoundText = "the requested API endpoint does not exist"
 )
 
-// ErrRouteNotServed is returned when the server has no route for a request:
-// it is older or newer than this SDK, or does not serve the method over REST.
-type ErrRouteNotServed struct {
-	StatusCode int
-}
-
-func (e ErrRouteNotServed) Error() string {
-	return fmt.Sprintf("the server has no REST route for this method (HTTP %d)", e.StatusCode)
+// missingRouteMessage is the text of the Unimplemented status a caller gets
+// when the server has no route for a request: it is older or newer than this
+// SDK, or does not serve the method over REST.
+func missingRouteMessage(statusCode int) string {
+	return fmt.Sprintf("the server has no REST route for this method (HTTP %d)", statusCode)
 }
 
 // isMissingRoute reports whether the server's router gave the answer, not a
