@@ -1287,7 +1287,7 @@ func TestExecuteKMSGetKey_ServiceError(t *testing.T) {
 func TestExecuteKMSListKeys_ServiceError(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
-	svc.kmsListKeysFunc = func(ctx context.Context, limit, offset int) (interface{}, error) {
+	svc.kmsListKeysFunc = func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 		return nil, ErrMockServiceError
 	}
 	registry := NewToolRegistry(svc, newTestLogger())
