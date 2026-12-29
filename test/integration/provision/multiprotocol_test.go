@@ -39,15 +39,31 @@
 package provision
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	devicews "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/router"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -117,6 +133,139 @@ func TestProvisionMultiProtocol(t *testing.T) {
 }
 
 // fetchNonce issues a nonce, failing the test on error.
+// oneProfile resolves one profile by its ID and knows no device, so every
+// device that asks opens a session.
+type oneProfile struct{ profile *entities.DeviceProfile }
+
+func (o oneProfile) FindConfigForDevice(_ context.Context, ekSerial, mac string) (*entities.DeviceProfile, error) {
+	return nil, device.ErrNoMatchingConfig{EKSerial: ekSerial, MAC: mac}
+}
+
+func (o oneProfile) Get(_ context.Context, id uint64) (*entities.DeviceProfile, error) {
+	if id != o.profile.ID {
+		return nil, configdelivery.ErrProfileNotFound{ProfileID: id}
+	}
+	return o.profile, nil
+}
+
+// serveSessions serves the platform's config-delivery routes, for devices and
+// for operators, without an EAB credential service. The daemon of this suite
+// has one, and it refuses an unknown device instead of opening a session.
+func serveSessions(t *testing.T, profile *entities.DeviceProfile) string {
+	t.Helper()
+	logger := logging.DefaultLogger()
+	service, err := configdelivery.NewService(configdelivery.ServiceParams{
+		ProfileService: oneProfile{profile},
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("config-delivery service: %v", err)
+	}
+	handler, err := configdelivery.NewHandler(configdelivery.HandlerParams{
+		Service:        service,
+		ResponseWriter: response.NewResponseWriter(logger, nil),
+		Logger:         logger,
+	})
+	if err != nil {
+		t.Fatalf("config-delivery handler: %v", err)
+	}
+	// The router requires the two CRUD handlers; this test calls none of
+	// their routes.
+	routes, err := router.NewDeviceRouter(nil, nil,
+		struct{ devicews.DeviceCRUDHandler }{}, struct{ devicews.TemplateCRUDHandler }{}, handler, nil)
+	if err != nil {
+		t.Fatalf("device router: %v", err)
+	}
+	root := mux.NewRouter()
+	api := root.PathPrefix("/api/v1").Subrouter()
+	routes.RegisterMachineFacingRoutes(api)
+	routes.RegisterRoutes(api)
+	server := httptest.NewServer(root)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// TestProvisionInteractive_FulfilledSessionDelivers runs platformctl on an
+// unknown device, fulfils the session whose URL the command prints as an
+// operator does, and reads the configuration the waiting command wrote.
+func TestProvisionInteractive_FulfilledSessionDelivers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	t.Cleanup(cancel)
+
+	server := serveSessions(t, &entities.DeviceProfile{
+		ID:     42,
+		Config: map[string]any{"platform": map[string]any{"hostname": "node-1095", "mtu": 9000}},
+	})
+	output := filepath.Join(t.TempDir(), "config.yaml")
+
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, platformctlPath(), "provision", "interactive",
+		"--server-url", server,
+		"--ek-serial", uniqueID("provision-interactive"),
+		"--mac", uniqueMAC(),
+		"--eab-kid", testEABKeyID,
+		"--eab-hmac", testEABHMAC,
+		"--output", output,
+		"--timeout", "25")
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start platformctl: %v", err)
+	}
+
+	var printed strings.Builder
+	fulfilled := false
+	lines := bufio.NewScanner(stdout)
+	for lines.Scan() {
+		printed.WriteString(lines.Text() + "\n")
+		sessionURL := strings.TrimSpace(lines.Text())
+		if fulfilled || !strings.HasPrefix(sessionURL, server+"/") {
+			continue
+		}
+		fulfilled = true
+		fulfilSession(t, ctx, sessionURL)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("provision interactive: %v\nstdout: %s\nstderr: %s", err, printed.String(), stderr.String())
+	}
+	if !fulfilled {
+		t.Fatalf("the command printed no session URL:\n%s", printed.String())
+	}
+	if !strings.Contains(printed.String(), "█") {
+		t.Errorf("the command drew no QR code:\n%s", printed.String())
+	}
+
+	written, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read the delivered configuration: %v", err)
+	}
+	const want = "platform:\n    hostname: node-1095\n    mtu: 9000\n"
+	if string(written) != want {
+		t.Errorf("delivered configuration = %q, want %q", written, want)
+	}
+}
+
+// fulfilSession links profile 42 to the session at sessionURL.
+func fulfilSession(t *testing.T, ctx context.Context, sessionURL string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sessionURL+"/fulfill",
+		strings.NewReader(`{"profile_id":"42"}`))
+	if err != nil {
+		t.Fatalf("fulfil request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("fulfil the session: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fulfil the session: status %d", resp.StatusCode)
+	}
+}
+
 func fetchNonce(t *testing.T, ctx context.Context, cmd ProvisionCommands) string {
 	t.Helper()
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)

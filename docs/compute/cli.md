@@ -55,6 +55,8 @@ The persistent flags of the root command (`pkg/cli/commands/root.go`), precedenc
 | `resume` | `<vm-id>` | Continue a suspended VM |
 | `delete` | `<vm-id>` | Delete a VM |
 | `migrate` | `<vm-id> --destination <host:port>` | Migrate to another host |
+| `attest` | `<vm-id>` | Write the attestation evidence of a running VM |
+| `verify-attestation` | `<vm-id> --evidence <file> --nonce <hex>` | Verify that evidence |
 
 `list` is also `ls`; `get` is also `inspect` and `describe`; `delete` is also
 `rm` and `remove`. **`<vm-id>` is the ID that `create` and `list` print, not the
@@ -198,6 +200,39 @@ configuration.
 platformctl compute migrate "$VM_ID" --destination worker-02.example.com:10443 --live
 ```
 
+### `compute attest`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--nonce` | | string | generated | Hex-encoded nonce the evidence answers |
+| `--pcrs` | | string | | Comma-separated PCR indices, 0 to 23; without it the daemon quotes 0 to 7 |
+
+Writes a quote of the VM's virtual TPM to standard output as JSON, with either
+`--output table` or `--output json`; `yaml` is refused. The VM must be running
+and have a virtual TPM. A nonce the command generates is printed on standard
+error as `nonce: <hex>`. Keep it: `verify-attestation` needs it.
+
+```bash
+platformctl compute attest "$VM_ID" --nonce "$NONCE" --pcrs 0,7 > evidence.json
+```
+
+### `compute verify-attestation`
+
+| Flag | Short | Type | Default | Meaning |
+|---|---|---|---|---|
+| `--evidence` | | string | | File `compute attest` wrote (**required**) |
+| `--nonce` | | string | | Hex-encoded nonce the evidence was asked for with (**required**) |
+
+Sends the evidence to the daemon, which checks it against the VM's own virtual
+TPM, so the VM must be running. **The command exits non-zero when the evidence
+is not verified**, in every output format. A file that is not whole, or that has
+a field this version of `platformctl` does not know, is refused before anything
+is sent.
+
+```bash
+platformctl compute verify-attestation "$VM_ID" --evidence evidence.json --nonce "$NONCE"
+```
+
 ---
 
 ## 3. `platformctl container`
@@ -334,7 +369,6 @@ platformctl container attest "$CONTAINER_ID" --pcrs 0,7
 | VM metrics, container metrics | REST, gRPC, QUIC, MCP |
 | VM logs | gRPC, MCP |
 | Exec in a container | REST, gRPC, QUIC, MCP |
-| Attest a VM, and verify the evidence | REST, gRPC, QUIC, MCP |
 | Attest a container (quote and PCR values) | REST, gRPC, QUIC, MCP |
 | Console attach | gRPC streaming only |
 | Two-phase migration (`Prepare` / `Finalize`) | REST, gRPC, QUIC, MCP |
