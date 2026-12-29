@@ -450,6 +450,24 @@ func TestGenerateKeyMetadataStoreFailure(t *testing.T) {
 		}
 	})
 
+	t.Run("an update that returns no metadata is a failure too", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		var updates int
+		client := newRecordingKMSClient(&updates)
+		client.updateKeyMetadataFn = func(context.Context, *kms.UpdateKeyMetadataRequest) (*kms.KeyMetadataResponse, error) {
+			return nil, nil
+		}
+
+		err := generates["gRPC"](ctx, client)
+		if !errors.As(err, new(ErrKMSNilMetadata)) || status.Code(err) != codes.Internal {
+			t.Fatalf("err = %v (code %v), want ErrKMSNilMetadata, Internal", err, status.Code(err))
+		}
+		if _, err := client.GetKeyMetadata(ctx, keyID); !sdkerrors.IsNotFound(err) {
+			t.Errorf("lookup after the failed generate = %v, want not found", err)
+		}
+	})
+
 	t.Run("a key that cannot be deleted is named in the error", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
