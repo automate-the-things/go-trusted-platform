@@ -37,10 +37,17 @@
 # shared runner host. Unbounded, `make test test-sdk-go` reached 24.2 GB and
 # `make security` 17.0 GB on a runner host, which then swapped (#1178). The
 # /tmp tmpfs is charged to the same limit. Each ci.yml step sets its own
-# size. IN_IMAGE_GOMAXPROCS (default 16) caps Go's parallelism in the
-# container: GOMAXPROCS is the default of `go build -p` and `go test -p`, so
-# it bounds how many packages compile, link and test at once, which on an
-# 80-thread host is otherwise 80. It changes no package set and no test.
+# size.
+#
+# IN_IMAGE_CPUS_MAX (default 8) is the most CPUs a stage takes: it caps the
+# container's --cpus, so one job cannot take every core of a runner host. The
+# number itself is the job's own CPU quota, rounded up, or nproc when the job
+# has none; IN_IMAGE_CPUS overrides it, and the cap holds for that too.
+# IN_IMAGE_GOMAXPROCS (default: that number) lowers Go's parallelism in the
+# container further and never raises it above --cpus: GOMAXPROCS is the
+# default of `go build -p` and `go test -p`, so it bounds how many packages
+# compile, link and test at once. None of these changes a package set or a
+# test.
 # IN_IMAGE_GOMEMLIMIT (default unset) sets GOMEMLIMIT in the container, so the
 # Go GC works hard before the cgroup limit kills a large process; govulncheck's
 # symbol scan reached 16.7 GB under 16g (#1425).
@@ -150,11 +157,30 @@ case $scratch in
   /*) ;;
   *) echo "IN_IMAGE_SCRATCH must be an absolute path: $scratch" >&2; exit 2 ;;
 esac
-gomaxprocs=${IN_IMAGE_GOMAXPROCS:-16}
-if ! [[ $gomaxprocs =~ ^[1-9][0-9]*$ ]]; then
-  echo "IN_IMAGE_GOMAXPROCS must be a positive integer: $gomaxprocs" >&2
-  exit 2
+# require_cpu_count exits 2 unless $2, the value of $1, is a decimal integer
+# from 1 to 999999: a leading zero would read as octal in the arithmetic below.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer: $2" >&2
+    exit 2
+  fi
+}
+cpus=${IN_IMAGE_CPUS:-}
+if [ -z "$cpus" ]; then
+  quota=max period=100000
+  if [ -r /sys/fs/cgroup/cpu.max ]; then read -r quota period < /sys/fs/cgroup/cpu.max; fi
+  case $quota in
+    max | "" | *[!0-9]*) cpus=$(nproc) ;;
+    *) cpus=$(((quota + period - 1) / period)) ;;
+  esac
 fi
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
+gomaxprocs=${IN_IMAGE_GOMAXPROCS:-$cpus}
+require_cpu_count IN_IMAGE_GOMAXPROCS "$gomaxprocs"
+if [ "$gomaxprocs" -gt "$cpus" ]; then gomaxprocs=$cpus; fi
 gomemlimit=${IN_IMAGE_GOMEMLIMIT:-}
 if [ -n "$gomemlimit" ] && ! [[ $gomemlimit =~ ^[1-9][0-9]*(B|KiB|MiB|GiB|TiB)$ ]]; then
   echo "IN_IMAGE_GOMEMLIMIT must be a Go memory limit such as 18GiB, or empty: $gomemlimit" >&2
@@ -186,6 +212,7 @@ args=(
   --cap-drop ALL
   --security-opt no-new-privileges:true
   --pids-limit 16384
+  --cpus "$cpus"
   --memory "$memory"
   --memory-swap "$memory"
   --ulimit memlock=67108864:67108864
@@ -345,6 +372,7 @@ modcache_populate() {
     --cap-drop ALL
     --security-opt no-new-privileges:true
     --pids-limit 16384
+    --cpus "$cpus"
     --memory "$memory"
     --memory-swap "$memory"
     --ulimit nofile=65536:65536
