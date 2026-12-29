@@ -24,12 +24,19 @@ import (
 // shapingTest is a client on a mock OVSDB with port eth-shape on a bridge.
 func shapingTest(t *testing.T) *Client {
 	t.Helper()
+	client, _ := ratesTest(t)
+	return client
+}
+
+// ratesTest is shapingTest with the mock OVSDB beside the client.
+func ratesTest(t *testing.T) (*Client, *mockOVSDBServer) {
+	t.Helper()
 	client, server := setupPortTest(t)
 	t.Cleanup(func() { _ = server.Close() })
 	t.Cleanup(func() { _ = client.Close() })
 	_, err := client.AddPort(context.Background(), "br-port-test", "eth-shape")
 	require.NoError(t, err)
-	return client
+	return client, server
 }
 
 // rowsOf selects every row of table.
@@ -140,6 +147,106 @@ func TestClient_SetEgressShapingRefusals(t *testing.T) {
 		var shaping *ErrInvalidShaping
 		require.ErrorAs(t, client.SetEgressShaping(ctx, "eth-shape", 0, 1000), &shaping)
 		assert.Empty(t, rowsOf(t, client, qosTable), "a refused pair reached the database")
+	})
+}
+
+func TestClient_SetPortRates(t *testing.T) {
+	ctx := context.Background()
+	both := PortRates{
+		IngressRate: 10_000_000, IngressBurst: 1_000_000,
+		EgressRate: 20_000_000, EgressBurst: 2_000_000,
+	}
+	policing := func(t *testing.T, client *Client) interface{} {
+		t.Helper()
+		rows, err := client.Select(ctx, interfaceTable, []Condition{NewCondition("name", "==", "eth-shape")}, nil)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0]["ingress_policing_rate"]
+	}
+
+	t.Run("both rates in one transaction", func(t *testing.T) {
+		client, server := ratesTest(t)
+		before := server.transactions.Load()
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", both))
+		// One select of the port, then the one transaction that writes.
+		assert.Equal(t, int64(2), server.transactions.Load()-before)
+
+		assert.EqualValues(t, 10_000, policing(t, client))
+		assert.NotEmpty(t, attachedQoS(t, client, "eth-shape"))
+		queues := rowsOf(t, client, queueTable)
+		require.Len(t, queues, 1)
+		assert.Equal(t, "20000000", parseMap(queues[0]["other_config"])["max-rate"])
+	})
+
+	t.Run("earlier shaping is replaced", func(t *testing.T) {
+		client, _ := ratesTest(t)
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", both))
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", both))
+		assert.Len(t, rowsOf(t, client, qosTable), 1)
+		assert.Len(t, rowsOf(t, client, queueTable), 1)
+	})
+
+	t.Run("a zero rate leaves that limit", func(t *testing.T) {
+		client, server := ratesTest(t)
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", both))
+		qos := attachedQoS(t, client, "eth-shape")
+
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", PortRates{IngressRate: 5_000_000}))
+		assert.EqualValues(t, 5_000, policing(t, client))
+		assert.Equal(t, qos, attachedQoS(t, client, "eth-shape"))
+
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", PortRates{EgressRate: 5_000_000}))
+		assert.EqualValues(t, 5_000, policing(t, client))
+		assert.NotEqual(t, qos, attachedQoS(t, client, "eth-shape"))
+
+		server.ResetTransactOps()
+		require.NoError(t, client.SetPortRates(ctx, "eth-shape", PortRates{}))
+		assert.Empty(t, server.TransactOps())
+	})
+
+	t.Run("a missing interface leaves neither rate", func(t *testing.T) {
+		client, _ := ratesTest(t)
+		_, err := client.Transact(ctx, NewDeleteOperation(interfaceTable,
+			[]Condition{NewCondition("name", "==", "eth-shape")}))
+		require.NoError(t, err)
+
+		assert.ErrorIs(t, client.SetPortRates(ctx, "eth-shape", both), ErrInterfaceNotFound)
+		assert.Empty(t, attachedQoS(t, client, "eth-shape"), "the egress rate was written alone")
+		assert.Empty(t, rowsOf(t, client, qosTable))
+		assert.Empty(t, rowsOf(t, client, queueTable))
+	})
+
+	t.Run("a missing port leaves neither rate", func(t *testing.T) {
+		client, _ := ratesTest(t)
+		_, err := client.Transact(ctx, NewDeleteOperation(portTable,
+			[]Condition{NewCondition("name", "==", "eth-shape")}))
+		require.NoError(t, err)
+
+		assert.ErrorIs(t, client.SetPortRates(ctx, "eth-shape", both), ErrPortNotFound)
+		assert.Nil(t, policing(t, client), "the ingress rate was written alone")
+	})
+
+	t.Run("a port deleted after it was read leaves neither rate", func(t *testing.T) {
+		client, server := ratesTest(t)
+		server.beforeWait = func(db *mockDatabase) {
+			server.handleDelete(db, &Operation{Table: portTable}, nil)
+		}
+
+		assert.ErrorIs(t, client.SetPortRates(ctx, "eth-shape", both), ErrPortNotFound)
+		assert.Nil(t, policing(t, client), "the ingress rate was written alone")
+		assert.Empty(t, rowsOf(t, client, qosTable))
+	})
+
+	t.Run("refused before anything is written", func(t *testing.T) {
+		client, server := ratesTest(t)
+		server.ResetTransactOps()
+
+		assert.ErrorIs(t, client.SetPortRates(ctx, "", both), ErrInvalidPortName)
+		var policingErr *ErrInvalidPolicing
+		assert.ErrorAs(t, client.SetPortRates(ctx, "eth-shape", PortRates{IngressRate: 1500, EgressRate: 1000}), &policingErr)
+		var shapingErr *ErrInvalidShaping
+		assert.ErrorAs(t, client.SetPortRates(ctx, "eth-shape", PortRates{IngressRate: 1000, EgressBurst: 1}), &shapingErr)
+		assert.Empty(t, server.TransactOps())
 	})
 }
 

@@ -108,15 +108,17 @@ stats act on exactly the flow carrying that cookie (`ovs.ParseFlowID`,
 
 **Set port state applies ingress policing and egress shaping, on every
 transport.** All of them, and the CLI's `--ingress-rate`, `--ingress-burst`,
-`--egress-rate` and `--egress-burst`, go through `SDNService.SetPortState`.
+`--egress-rate` and `--egress-burst`, go through `SDNService.SetPortState`,
+which writes both rates in one transaction (`ovs.Client.SetPortRates`): before
+the state of a port going up, after the state of a port going down.
 
 - `ingress_rate` (bps) and `ingress_burst` (bits) set the interface's Open
-  vSwitch ingress policing (`ovs.Client.SetIngressPolicing`). A zero rate leaves
+  vSwitch ingress policing. A zero rate leaves
   it unchanged. Each must be 0 or a whole multiple of 1000, and a burst needs a
   rate; otherwise the request is refused before anything changes (`400` /
   `InvalidArgument`, `ovs.ErrInvalidPolicing`).
-- `egress_rate` (bps) and `egress_burst` (bits) set the port's egress shaping
-  (`ovs.Client.SetEgressShaping`): a `linux-htb` QoS whose queue 0 carries the
+- `egress_rate` (bps) and `egress_burst` (bits) set the port's egress
+  shaping: a `linux-htb` QoS whose queue 0 carries the
   rate and burst. A zero rate leaves it unchanged; a burst without a rate is
   refused before anything changes (`400` / `InvalidArgument`,
   `ovs.ErrInvalidShaping`).

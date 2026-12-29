@@ -52,6 +52,7 @@ type ClientInterface interface {
 	SetPortState(ctx context.Context, portName string, state PortState) error
 	SetIngressPolicing(ctx context.Context, name string, rateBps, burstBits uint64) error
 	SetEgressShaping(ctx context.Context, name string, rateBps, burstBits uint64) error
+	SetPortRates(ctx context.Context, name string, rates PortRates) error
 
 	// Interface operations
 	GetInterface(ctx context.Context, name string) (*Interface, error)

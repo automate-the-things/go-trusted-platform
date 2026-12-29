@@ -422,9 +422,22 @@ func (c *Client) SetIngressPolicing(ctx context.Context, name string, rateBps, b
 		return err
 	}
 
+	results, err := c.Transact(ctx, ingressPolicingOp(name, rateBps, burstBits))
+	if err != nil {
+		return &WrappedError{Msg: "failed to set interface ingress policing", Err: err}
+	}
+	if !updatedRow(results, 0) {
+		return ErrInterfaceNotFound
+	}
+
+	return nil
+}
+
+// ingressPolicingOp writes the policing of the named interface.
+func ingressPolicingOp(name string, rateBps, burstBits uint64) Operation {
 	// bps / 1000 is at most 1.8e16, so the kbps value always fits the
 	// signed OVSDB integer column.
-	updateOp := NewUpdateOperation(
+	return NewUpdateOperation(
 		interfaceTable,
 		[]Condition{NewCondition("name", "==", name)},
 		map[string]interface{}{
@@ -432,16 +445,6 @@ func (c *Client) SetIngressPolicing(ctx context.Context, name string, rateBps, b
 			"ingress_policing_burst": int64(burstBits / 1000),
 		},
 	)
-
-	results, err := c.Transact(ctx, updateOp)
-	if err != nil {
-		return &WrappedError{Msg: "failed to set interface ingress policing", Err: err}
-	}
-	if len(results) == 0 || results[0].Count == nil || *results[0].Count == 0 {
-		return ErrInterfaceNotFound
-	}
-
-	return nil
 }
 
 // ValidateIngressPolicing checks an ingress policing rate (bps) and burst

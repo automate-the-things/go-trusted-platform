@@ -306,6 +306,14 @@ resolution — and `TestSDNEnrollmentHookWiring_ZoneMismatchQuarantines`
 proves through that exact config that a mismatched certificate zone
 quarantines instead of being silently accepted.
 
+**Set port state with rates.** `SDNService.SetPortState` changes the switch in
+two steps, because the admin state is an OpenFlow port change and the rates are
+an OVSDB transaction. A port coming up gets its rates before its state; a port
+going down gets its state before its rates. `ovs.Client.SetPortRates` writes
+both rates in one transaction that starts with an OVSDB `wait` for each row it
+updates, so a port or interface that is gone leaves neither rate written. The
+error of a failed step says which step was applied.
+
 ## 6. Physical switches
 
 `pkg/switch/` manages real hardware over SSH. `factory.go` and
