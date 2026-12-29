@@ -952,6 +952,12 @@ command platformctl config set
   flag --help -h bool default="false"
   flag --persist -p bool default="false"
 
+command platformctl conformance
+  flag --help -h bool default="false"
+
+command platformctl conformance provider
+  flag --help -h bool default="false"
+
 command platformctl container
   flag --help -h bool default="false"
 
