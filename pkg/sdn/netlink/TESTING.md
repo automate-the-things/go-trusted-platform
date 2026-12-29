@@ -146,7 +146,7 @@ defer ResetNetlinkOps()
 
 ### Quick Test (No Root)
 ```bash
-make test-netlink
+make test-pkg PKG=./pkg/sdn/netlink/
 # or
 go test ./pkg/sdn/netlink
 ```
@@ -159,8 +159,6 @@ go tool cover -html=coverage.out -o coverage.html
 
 ### Integration Tests (Root Required)
 ```bash
-sudo make integration-test-netlink
-# or
 sudo go test ./pkg/sdn/netlink -v
 ```
 

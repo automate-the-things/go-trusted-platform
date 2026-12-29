@@ -16,6 +16,8 @@ package jsonfile
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -266,5 +268,133 @@ func TestHandler_WithAttrs_Propagates(t *testing.T) {
 	}
 	if e.Attrs["tenant"] != "default" {
 		t.Errorf("attrs.tenant = %v, want default", e.Attrs["tenant"])
+	}
+}
+
+// TestHandler_WritesTheTextOfErrorAttrs proves an error attribute reaches the
+// file and the live subscribers as its message. encoding/json writes most
+// error values as {}, which hides the cause of a failure.
+func TestHandler_WritesTheTextOfErrorAttrs(t *testing.T) {
+	h, dir := newTestHandler(t, Options{Service: "errs"})
+	ch, unsub := h.Subscribe()
+	defer unsub()
+
+	cause := errors.New("disk full")
+	slog.New(h).With("base", cause).Warn("write failed",
+		"error", fmt.Errorf("flush: %w", cause),
+		"io", ErrIO{Op: "open", Path: "/x", Err: cause},
+		slog.Group("g", slog.Any("error", cause)),
+	)
+
+	data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	for name, line := range map[string][]byte{"file": data, "subscriber": <-ch} {
+		var e Entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatalf("%s: unmarshal: %v\nline: %s", name, err, line)
+		}
+		want := map[string]string{
+			"base":  "disk full",
+			"error": "flush: disk full",
+			"io":    ErrIO{Op: "open", Path: "/x", Err: cause}.Error(),
+		}
+		for key, text := range want {
+			if e.Attrs[key] != text {
+				t.Errorf("%s: attrs.%s = %v, want %q", name, key, e.Attrs[key], text)
+			}
+		}
+		group, ok := e.Attrs["g"].(map[string]any)
+		if !ok || group["g.error"] != "disk full" {
+			t.Errorf("%s: attrs.g = %v, want g.error = %q", name, e.Attrs["g"], "disk full")
+		}
+	}
+}
+
+// ptrError reads its receiver, so Error panics on a nil *ptrError.
+type ptrError struct{ msg string }
+
+func (e *ptrError) Error() string { return e.msg }
+
+// panicError always panics in Error.
+type panicError struct{}
+
+func (panicError) Error() string { panic("broken error") }
+
+// TestHandler_ErrorAttrThatPanics proves an error attribute whose Error method
+// panics does not take down the caller, and the record is still written.
+func TestHandler_ErrorAttrThatPanics(t *testing.T) {
+	h, dir := newTestHandler(t, Options{Service: "errs"})
+
+	var nilErr *ptrError
+	slog.New(h).Warn("write failed", "nil", nilErr, "panic", panicError{}, "after", "kept")
+
+	data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var e Entry
+	if err := json.Unmarshal(data, &e); err != nil {
+		t.Fatalf("unmarshal: %v\nline: %s", err, data)
+	}
+	for key, want := range map[string]string{
+		"nil":   "<nil>",
+		"panic": "!PANIC: broken error",
+		"after": "kept",
+	} {
+		if e.Attrs[key] != want {
+			t.Errorf("attrs.%s = %v, want %q", key, e.Attrs[key], want)
+		}
+	}
+}
+
+// TestHandler_ErrorUnderReservedKey proves an error logged as "service" or
+// "source" stays an attribute: the record keeps its own service and source, so
+// a view filtered to that service still shows the failure.
+func TestHandler_ErrorUnderReservedKey(t *testing.T) {
+	cause := errors.New("disk full")
+	for name, tc := range map[string]struct {
+		with        []any
+		wantService string
+		wantSource  string
+	}{
+		"handler default": {wantService: "errs"},
+		"set by With": {
+			with:        []any{"service", "ca", "source", "ca.go:1"},
+			wantService: "ca",
+			wantSource:  "ca.go:1",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := newTestHandler(t, Options{Service: "errs"})
+			ch, unsub := h.Subscribe()
+			defer unsub()
+
+			slog.New(h).With(tc.with...).Error("write failed",
+				slog.Any("service", cause), slog.Any("source", cause))
+
+			data, err := os.ReadFile(filepath.Join(dir, "errs.jsonl"))
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			for out, line := range map[string][]byte{"file": data, "subscriber": <-ch} {
+				var e Entry
+				if err := json.Unmarshal(line, &e); err != nil {
+					t.Fatalf("%s: unmarshal: %v\nline: %s", out, err, line)
+				}
+				if e.Service != tc.wantService {
+					t.Errorf("%s: Service = %q, want %q", out, e.Service, tc.wantService)
+				}
+				if e.Source != tc.wantSource {
+					t.Errorf("%s: Source = %q, want %q", out, e.Source, tc.wantSource)
+				}
+				for _, key := range []string{"service", "source"} {
+					if e.Attrs[key] != "disk full" {
+						t.Errorf("%s: attrs.%s = %v, want %q", out, key, e.Attrs[key], "disk full")
+					}
+				}
+			}
+		})
 	}
 }

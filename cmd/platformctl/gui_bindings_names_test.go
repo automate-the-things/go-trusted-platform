@@ -32,7 +32,7 @@ func TestGUIBindingNamesMatchFrontendE2E(t *testing.T) {
 	for _, b := range bindings {
 		names = append(names, reflect.TypeOf(b).Elem().Name())
 	}
-	want := []string{"ConnectionBinding", "DaemonBinding", "CABinding", "BMCBinding", "IDevIDBinding", "InvitationBinding", "EABBinding", "RegistryBinding"}
+	want := []string{"ConnectionBinding", "DaemonBinding", "CABinding", "BMCBinding", "IDevIDBinding", "InvitationBinding", "EABBinding", "RegistryBinding", "ProxyBinding"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("newGUIBindings binds %v, the frontend calls %v", names, want)
 	}

@@ -16,50 +16,18 @@ package ipsec
 import (
 	"crypto/x509"
 	"encoding/pem"
-	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 )
 
-const (
-	// connPrefix starts the name of every connection the controller loads.
-	// A connection without it belongs to someone else and is left alone.
-	connPrefix = "vtep-"
+// dpdDelay is how long an idle IKE_SA waits before probing its peer.
+const dpdDelay = 30 * time.Second
 
-	// childName names the one CHILD_SA of a peer connection.
-	childName = "overlay"
-
-	// dpdDelay is how long an idle IKE_SA waits before probing its peer.
-	dpdDelay = 30 * time.Second
-)
-
-// connName names the connection to peer.
-func connName(peer netip.Addr) string {
-	return connPrefix + peer.String()
-}
-
-// connPeer recovers the peer from a connection name, or reports false for
-// a name the controller did not give.
-func connPeer(name string) (netip.Addr, bool) {
-	rest, ok := strings.CutPrefix(name, connPrefix)
-	if !ok {
-		return netip.Addr{}, false
-	}
-	peer, err := netip.ParseAddr(rest)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	return peer, true
-}
-
-// connection renders the load-conn section for peer: one IKEv2 connection
-// between the two VTEP addresses, both sides authenticated by certificate
-// with the identity pinned to the address, and one transport-mode
-// CHILD_SA covering every packet between them — VXLAN and the BGP session
-// alike. The CHILD_SA is trapped, so it is negotiated by the first packet
-// and falls back to the trap, never to cleartext, when it closes or its
-// peer goes quiet.
+// connection renders the load-conn section for pair: one IKEv2 connection
+// between the two addresses, both sides authenticated by certificate with
+// the identity pinned to the address, and the profile's CHILD_SA. The
+// overlay's covers every packet between the two VTEPs, VXLAN and the BGP
+// session alike, and is trapped, so the first packet negotiates it.
 //
 // The local certificate and key are not named here: charon picks the
 // certificate loaded with load-cert whose subject alternative name is the
@@ -68,33 +36,29 @@ func connPeer(name string) (netip.Addr, bool) {
 // The peer's chain must contain root, the root of the tunnel identity
 // loaded: charon refuses a peer certificate that chains only to another
 // CA it happens to hold.
-func (s *settings) connection(peer netip.Addr, root *x509.Certificate) *Connection {
+func (s *settings) connection(pair endpointPair, root *x509.Certificate) *Connection {
+	local, remote := pair.local.String(), pair.remote.String()
 	return &Connection{
 		Version:     "2",
-		LocalAddrs:  []string{s.local.String()},
-		RemoteAddrs: []string{peer.String()},
+		LocalAddrs:  []string{local},
+		RemoteAddrs: []string{remote},
 		Proposals:   []string{ikeProposal},
 		Mobike:      false,
 		Unique:      "replace",
 		ReauthTime:  seconds(s.reauthTime),
 		DPDDelay:    seconds(dpdDelay),
-		Local:       ConnAuth{Auth: "pubkey", ID: s.local.String()},
+		Local:       ConnAuth{Auth: "pubkey", ID: local},
 		Remote: ConnAuth{
 			Auth:       "pubkey",
-			ID:         peer.String(),
+			ID:         remote,
 			Revocation: "strict",
 			CACerts:    []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))},
 		},
-		Children: map[string]ChildSA{childName: {
-			Mode:         "transport",
-			StartAction:  "trap",
-			DPDAction:    "trap",
-			CloseAction:  "trap",
-			ESPProposals: []string{espProposal},
-			ReplayWindow: s.replayWindow,
-			LocalTS:      []string{"dynamic"},
-			RemoteTS:     []string{"dynamic"},
-		}},
+		Children: s.profile.children(childSettings{
+			replayWindow: s.replayWindow,
+			rekeyTime:    s.rekeyTime,
+			protocols:    s.protocols,
+		}),
 	}
 }
 

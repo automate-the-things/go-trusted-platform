@@ -31,9 +31,9 @@ import (
 func TestCheckTenantSubnet_Accepts(t *testing.T) {
 	p := referencePlan(t)
 	for _, s := range []string{
-		"172.16.0.0/24",
+		"203.0.113.0/24",
 		"10.4.192.0/24",
-		"10.4.200.0/30",
+		"198.18.0.0/30",
 		"fd00:1::/64",
 		"fd00:1::/56",
 	} {
@@ -52,9 +52,9 @@ func TestCheckTenantSubnet_Refuses(t *testing.T) {
 		reason string
 	}{
 		{"zero", netip.Prefix{}, "not a valid prefix"},
-		{"host bits set", netip.MustParsePrefix("10.4.200.1/24"), "not a network prefix"},
-		{"ipv4 /31", netip.MustParsePrefix("10.4.200.0/31"), "anycast gateway"},
-		{"ipv4 /32", netip.MustParsePrefix("10.4.200.0/32"), "anycast gateway"},
+		{"host bits set", netip.MustParsePrefix("198.18.0.1/24"), "not a network prefix"},
+		{"ipv4 /31", netip.MustParsePrefix("198.18.0.0/31"), "anycast gateway"},
+		{"ipv4 /32", netip.MustParsePrefix("198.18.0.0/32"), "anycast gateway"},
 		{"ipv6 /80", netip.MustParsePrefix("fd00:1::/80"), "anycast gateway"},
 		{"loopback", netip.MustParsePrefix("127.0.0.0/8"), "not a unicast"},
 		{"multicast", netip.MustParsePrefix("224.0.0.0/24"), "not a unicast"},

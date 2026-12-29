@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -215,4 +216,192 @@ func TestPlatformdDisklessRootShell_SeedsBeforeTheRootIsReleased(t *testing.T) {
 	done := strings.Index(platformdDisklessRootShell, "touch /tmp/platformd-unlock-done")
 	require.NotEqual(t, -1, seed)
 	assert.Less(t, seed, done)
+}
+
+// servedCmdline is the command line of an image the boot server serves.
+const servedCmdline = disklessCmdline + " platform_boot_image=network"
+
+// hookPath matches an absolute path of the initramfs in a generated hook.
+var hookPath = regexp.MustCompile("(^|[\\s\"'=(<>])(/(?:proc|etc|tmp|boot|dev|sys|run|usr)/)")
+
+// hookNode is a machine the generated unlock hook runs on: a directory that
+// stands for the root of its initramfs.
+type hookNode struct {
+	t   *testing.T
+	dir string
+}
+
+// newHookNode is a machine whose disk carries an installer's network.conf and
+// whose kernel was started with cmdline. The initramfs names the boot model
+// alone, as the one of a served image does.
+func newHookNode(t *testing.T, cmdline string) *hookNode {
+	t.Helper()
+	n := &hookNode{t: t, dir: t.TempDir()}
+	n.write("proc/cmdline", cmdline+"\n", 0o600)
+	n.write("etc/kernel/cmdline", "platform_boot_model=diskless\n", 0o600)
+	n.write("dev/sda1", "", 0o600)
+	n.write("esp/tpm2/network.conf", "INTERFACE=eth7\nTYPE=static\nIPV4_ADDRESS=198.51.100.10\n"+
+		"IPV4_PREFIX=24\nIPV4_GATEWAY=198.51.100.1\nHOSTNAME=from-the-disk\n", 0o600)
+	for _, dir := range []string{"tmp", "run", "boot", "leases", "sys/class/net", "sysroot"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(n.dir, dir), 0o755))
+	}
+	n.write("usr/share/udhcpc/default.script", `#!/bin/sh
+echo "default.script $1 $interface hostname=${hostname-unset}" >> "$NODE/calls"
+echo "nameserver 192.0.2.53" > "$NODE/etc/resolv.conf"
+`, 0o700)
+	n.write("usr/bin/platform-initrd", `#!/bin/sh
+echo "platform-initrd $*" >> "$NODE/calls"
+[ "$(cat "$NODE/leased" 2>/dev/null)" = "$(cat "$NODE/root-iface")" ] && : > "$NODE/mounted"
+`, 0o700)
+	n.write("root-iface", "eth0\n", 0o600)
+	return n
+}
+
+func (n *hookNode) write(name, content string, mode os.FileMode) {
+	n.t.Helper()
+	path := filepath.Join(n.dir, name)
+	require.NoError(n.t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(n.t, os.WriteFile(path, []byte(content), mode))
+}
+
+// read returns a file's content, "" for one that is not there.
+func (n *hookNode) read(name string) string {
+	n.t.Helper()
+	raw, err := os.ReadFile(filepath.Join(n.dir, name))
+	if !os.IsNotExist(err) {
+		require.NoError(n.t, err)
+	}
+	return string(raw)
+}
+
+// iface gives the machine a network interface, with or without a link.
+func (n *hookNode) iface(name, mac string, link bool) {
+	n.t.Helper()
+	carrier := "0\n"
+	if link {
+		carrier = "1\n"
+	}
+	n.write("sys/class/net/"+name+"/type", "1\n", 0o600)
+	n.write("sys/class/net/"+name+"/address", mac+"\n", 0o600)
+	n.write("sys/class/net/"+name+"/carrier", carrier, 0o600)
+}
+
+// lease puts a DHCP server behind an interface, sending hostname as option 12
+// unless it is empty.
+func (n *hookNode) lease(iface, hostname string) {
+	n.t.Helper()
+	n.write("leases/"+iface, hostname, 0o600)
+}
+
+// boot runs the generated unlock hook once and returns the commands it ran,
+// one per line, and its console output.
+func (n *hookNode) boot() (calls, console string) {
+	n.t.Helper()
+	isoDir := filepath.Join(n.t.TempDir(), "iso")
+	require.NoError(n.t, os.MkdirAll(isoDir, 0o755))
+	customizer := NewCustomizer(&PlatformISOConfig{
+		Directories: DirectoryConfig{ISO: isoDir, Overlay: filepath.Join(filepath.Dir(isoDir), "overlay")},
+	}, logging.DefaultLogger())
+	require.NoError(n.t, customizer.CopyDracutModule(context.Background()))
+	raw, err := os.ReadFile(filepath.Join(isoDir, "dracut-platformd", "90platformd", "platformd-unlock.sh"))
+	require.NoError(n.t, err)
+
+	hook := hookPath.ReplaceAllString(string(raw), "${1}"+n.dir+"${2}")
+	hook = strings.ReplaceAll(hook, n.dir+"/dev/null", "/dev/null")
+	hook = strings.ReplaceAll(hook, "[ -b ", "[ -e ")
+	n.write("hook.sh", hook, 0o600)
+	n.write("stubs.sh", `call() { echo "$*" >> "$NODE/calls"; }
+getarg() { return 1; }
+info() { echo "info: $*"; }
+warn() { echo "warn: $*"; }
+modprobe() { :; }
+sleep() { :; }
+ping() { return 1; }
+hostname() { call "hostname $*"; }
+umount() { call "umount $*"; }
+mountpoint() { [ -e "$NODE/mounted" ]; }
+mount() { call "mount $*"; cp -r "$NODE/esp/." "$NODE/boot/efi/"; }
+ip() { call "ip $*"; }
+udhcpc() {
+    call "udhcpc $*"
+    _script="$NODE/usr/share/udhcpc/default.script"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -i) _on="$2" ;;
+            -s) _script="$2" ;;
+        esac
+        shift
+    done
+    [ -f "$NODE/leases/$_on" ] || return 1
+    echo "$_on" > "$NODE/leased"
+    if [ -s "$NODE/leases/$_on" ]; then
+        interface="$_on" hostname="$(cat "$NODE/leases/$_on")" "$_script" bound
+    else
+        interface="$_on" "$_script" bound
+    fi
+}
+`, 0o600)
+	cmd := exec.Command("/bin/sh", "-c", `. "$NODE/stubs.sh"; . "$NODE/hook.sh"`)
+	cmd.Dir = n.dir
+	cmd.Env = append(os.Environ(), "NODE="+n.dir, "NEWROOT="+filepath.Join(n.dir, "sysroot"))
+	out, err := cmd.CombinedOutput()
+	require.NoError(n.t, err, "unlock hook: %s", out)
+	return n.read("calls"), string(out)
+}
+
+// booted reports whether the hook left the marker of a mounted root, and
+// checks that it left exactly one of the two.
+func (n *hookNode) booted() bool {
+	n.t.Helper()
+	_, done := os.Stat(filepath.Join(n.dir, "tmp", "platformd-unlock-done"))
+	_, failed := os.Stat(filepath.Join(n.dir, "tmp", "platformd-unlock-failed"))
+	require.NotEqual(n.t, done == nil, failed == nil, "the hook leaves one marker")
+	return done == nil
+}
+
+// TestDisklessRoot_ServedImageMountsNoLocalPartition: a disk with an
+// installer's settings on it has no say in the boot of a served image.
+func TestDisklessRoot_ServedImageMountsNoLocalPartition(t *testing.T) {
+	node := newHookNode(t, servedCmdline)
+	node.iface("eth0", "02:00:00:00:00:01", true)
+	node.lease("eth0", "")
+	calls, console := node.boot()
+
+	require.True(t, node.booted(), console)
+	assert.NotRegexp(t, `(?m)^u?mount `, calls)
+	assert.NoDirExists(t, filepath.Join(node.dir, "boot", "efi"))
+	assert.NotContains(t, console, "Reading network config")
+	for _, text := range []string{calls, console, node.read("sysroot/etc/network/interfaces")} {
+		assert.NotContains(t, text, "198.51.100.")
+		assert.NotContains(t, text, "eth7")
+		assert.NotContains(t, text, "from-the-disk")
+	}
+	assert.Empty(t, node.read("sysroot/etc/hostname"))
+	assert.Contains(t, node.read("sysroot/etc/network/interfaces"), "iface eth0 inet dhcp")
+}
+
+// TestDisklessRoot_UnknownBootImageStopsTheBoot: a word the hook does not know
+// never falls back to the machine's disk.
+func TestDisklessRoot_UnknownBootImageStopsTheBoot(t *testing.T) {
+	node := newHookNode(t, disklessCmdline+" platform_boot_image=disk")
+	node.iface("eth0", "02:00:00:00:00:01", true)
+	node.lease("eth0", "")
+	calls, console := node.boot()
+
+	require.False(t, node.booted())
+	assert.Empty(t, calls)
+	assert.Contains(t, console, "warn: PLATFORMD: platform_boot_image")
+}
+
+func TestDisklessRoot_InstalledImageReadsNetworkConf(t *testing.T) {
+	node := newHookNode(t, disklessCmdline)
+	node.write("leased", "eth0\n", 0o600)
+	calls, console := node.boot()
+
+	require.True(t, node.booted(), console)
+	assert.Contains(t, calls, "mount -t vfat -o ro "+node.dir+"/dev/sda1 "+node.dir+"/boot/efi")
+	assert.Contains(t, calls, "ip addr add 198.51.100.10/24 dev eth7")
+	assert.NotContains(t, calls, "udhcpc")
+	assert.Equal(t, "from-the-disk\n", node.read("sysroot/etc/hostname"))
+	assert.Contains(t, node.read("sysroot/etc/network/interfaces"), "address 198.51.100.10/24")
 }

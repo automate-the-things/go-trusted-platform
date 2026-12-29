@@ -14,6 +14,7 @@
 package openflow
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -46,6 +47,11 @@ type mockOFServer struct {
 	receivedBarriers  int
 	receivedGroupMods []GroupMod
 	receivedEchoReply int
+
+	// receivedExperimenters are the bodies of the experimenter messages;
+	// sendErrorOnExperimenter refuses them.
+	receivedExperimenters   [][]byte
+	sendErrorOnExperimenter bool
 
 	// injected counts faults actually written to the wire. A test that
 	// asserts "the client survived X" is vacuous unless X was delivered, so
@@ -330,6 +336,9 @@ func (s *mockOFServer) handleMessage(header *Header, body []byte) {
 	case OFPTGroupMod:
 		s.handleGroupMod(header, body)
 
+	case OFPTExperimenter:
+		s.handleExperimenter(header, body)
+
 	case OFPTMultipartRequest:
 		s.handleMultipartRequest(header, body)
 
@@ -603,6 +612,17 @@ func (s *mockOFServer) handleGroupMod(header *Header, body []byte) {
 	s.receivedGroupMods = append(s.receivedGroupMods, groupMod)
 
 	if s.sendErrorOnGroupMod {
+		s.sendErrorMessage(header.Xid, s.errorType, s.errorCode)
+	}
+}
+
+// handleExperimenter handles EXPERIMENTER messages
+func (s *mockOFServer) handleExperimenter(header *Header, body []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.receivedExperimenters = append(s.receivedExperimenters, bytes.Clone(body))
+	if s.sendErrorOnExperimenter {
 		s.sendErrorMessage(header.Xid, s.errorType, s.errorCode)
 	}
 }

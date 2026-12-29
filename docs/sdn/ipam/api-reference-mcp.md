@@ -1,6 +1,6 @@
 # IPAM MCP API Reference
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > IPAM as gateway MCP tools.
 
 IPAM operations are exposed as gateway MCP tools
@@ -21,10 +21,11 @@ JSON output ([daemon api.md](../../daemon/api.md) §1 "MCP tool results").
 | `gateway_ipam_release` | Release an allocated IP (`ip`) |
 | `gateway_ipam_allocations` | List allocations (optional `pool_id`) |
 
-Input schemas are declared per tool in `pkg/api/mcp/gateway_tools.go`
-(from line 314). Arguments are the CLI flags in snake case (`--pool-id` is
-`pool_id`); `lease_duration_seconds` has no CLI flag. `gateway_ipam_pools`
-takes an optional `zone`.
+Input schemas are declared per tool in `pkg/api/mcp/gateway_tools.go`.
+`gateway_ipam_pools` takes an optional `zone`. Most arguments are the CLI flag
+in snake case (`--device-id` is `device_id`). Two differ: the `pool_id` of the
+pool tools is the CLI's `--id`, and `lease_duration_seconds` is
+`--lease-seconds`.
 
 ## See Also
 

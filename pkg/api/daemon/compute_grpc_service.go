@@ -382,6 +382,7 @@ func vmOpsErrToStatus(err error) error {
 	case errors.Is(err, compute.ErrInvalidInstanceID),
 		errors.Is(err, compute.ErrInvalidDiskRequest),
 		errors.Is(err, compute.ErrInvalidStopOptions),
+		errors.Is(err, compute.ErrSharedFolderRefused),
 		errors.Is(err, compute.ErrInvalidVMSpec):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrDiskAlreadyAttached):
@@ -871,6 +872,8 @@ func migrateVMErrToStatus(err error) error {
 	switch {
 	case errors.Is(err, compute.ErrLiveMigrationRequiresSharedStorage),
 		errors.Is(err, compute.ErrMigrationVTPMUnsupported),
+		errors.Is(err, compute.ErrMigrationDestinationNotAppraised),
+		errors.Is(err, compute.ErrMigrationDestinationClassLower),
 		errors.Is(err, compute.ErrLiveMigrationDiskLayout),
 		errors.Is(err, compute.ErrMigrationNotConfigured),
 		errors.Is(err, compute.ErrMigrationTLSNotConfigured):
