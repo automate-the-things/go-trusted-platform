@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"syscall"
@@ -199,12 +200,13 @@ type identifiedChild interface {
 }
 
 // peersOfLocked returns the services proc admits by registered identity:
-// the live processes that follow it, by their children's pidfs identity.
+// the live processes its definition admits, by their children's pidfs
+// identity.
 // s.mu must be held.
 func (s *Supervisor) peersOfLocked(proc *supervised) map[string]peercred.PidfdIdentity {
 	peers := make(map[string]peercred.PidfdIdentity)
 	for _, other := range s.processes {
-		if other.def.Follows != proc.def.Name || other.child == nil {
+		if other.child == nil || !slices.Contains(proc.def.Admits, other.def.Name) {
 			continue
 		}
 		ic, ok := other.child.(identifiedChild)

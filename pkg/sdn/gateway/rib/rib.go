@@ -164,8 +164,13 @@ func newRIB(configured []Producer, nl netlinkOps, logger *slog.Logger) (*RIB, er
 	return r, nil
 }
 
-// Close releases the netlink socket. The routes stay in the kernel.
+// Close ends every session and releases the netlink socket. The routes stay
+// in the kernel, and every later call returns ErrNotStarted.
 func (r *RIB) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.started = false
+	clear(r.registered)
 	if h, ok := r.nl.(*netlink.Handle); ok {
 		h.Close()
 	}

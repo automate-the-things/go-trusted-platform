@@ -1,0 +1,440 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package ipc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/netip"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
+)
+
+// listRoutesMaxBytes is the largest ListRoutes answer the client reads: it
+// holds the routes of every producer, more than gRPC's default 4 MiB.
+const listRoutesMaxBytes = 64 << 20
+
+// RouteOwner is the route owner RouteService drives; *rib.RIB implements it.
+type RouteOwner interface {
+	Register(p rib.Producer) error
+	SyncRoutes(p rib.Producer, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
+	AddRoutes(p rib.Producer, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error)
+	WithdrawRoutes(p rib.Producer, keys []rib.RouteKey, rules []rib.Rule) error
+	EndOfSync(p rib.Producer) error
+	ListRoutes() ([]rib.RouteStatus, error)
+}
+
+// routeOwner is the process's running route owner.
+func (s *Server) routeOwner() (RouteOwner, error) {
+	routes := s.loadServices().Routes
+	if routes == nil {
+		return nil, routeError(&gateway.ErrServiceNotActive{Service: gateway.ServiceRIB, NotConfigured: true})
+	}
+	owner, err := routes()
+	if err != nil {
+		return nil, routeError(err)
+	}
+	return owner, nil
+}
+
+// producerCall is the route owner and the producer a call is for. The
+// producer comes from the connection's binding, never from the request.
+func (s *Server) producerCall(ctx context.Context) (RouteOwner, rib.Producer, error) {
+	bound := s.policy.boundCaller(ctx)
+	producer, ok := s.policy.routeProducer(bound)
+	if !ok {
+		return nil, "", status.Errorf(codes.PermissionDenied, "%s is not a route producer", bound)
+	}
+	owner, err := s.routeOwner()
+	return owner, producer, err
+}
+
+// routeError is a route owner's error as a gRPC status.
+func routeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var (
+		inactive   *gateway.ErrServiceNotActive
+		invalid    *rib.ErrInvalidRoute
+		unknown    *rib.ErrUnknownProducer
+		unregister *rib.ErrNotRegistered
+	)
+	code := codes.Internal
+	switch {
+	case errors.As(err, &invalid):
+		code = codes.InvalidArgument
+	case errors.As(err, &unknown), errors.As(err, &unregister):
+		code = codes.FailedPrecondition
+	case errors.As(err, &inactive):
+		code = codes.Unavailable
+		if inactive.NotConfigured {
+			code = codes.FailedPrecondition
+		}
+	case errors.Is(err, rib.ErrNotStarted):
+		code = codes.Unavailable
+	}
+	return status.Error(code, err.Error())
+}
+
+// Register implements RouteService.
+func (s *Server) Register(ctx context.Context, _ *ipcv1.RegisterRequest) (*ipcv1.RegisterResponse, error) {
+	owner, producer, err := s.producerCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.Register(producer); err != nil {
+		return nil, routeError(err)
+	}
+	return &ipcv1.RegisterResponse{}, nil
+}
+
+// SyncRoutes implements RouteService.
+func (s *Server) SyncRoutes(ctx context.Context, req *ipcv1.SyncRoutesRequest) (*ipcv1.SyncRoutesResponse, error) {
+	owner, producer, err := s.producerCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	routes, rules, err := changeFromWire(req.GetRoutes(), req.GetRules())
+	if err != nil {
+		return nil, routeError(err)
+	}
+	missing, err := owner.SyncRoutes(producer, int(req.GetTable()), routes, rules)
+	if err != nil {
+		return nil, routeError(err)
+	}
+	states, err := statesToWire(missing)
+	if err != nil {
+		return nil, routeError(err)
+	}
+	return &ipcv1.SyncRoutesResponse{NotInstalled: states}, nil
+}
+
+// AddRoutes implements RouteService.
+func (s *Server) AddRoutes(ctx context.Context, req *ipcv1.AddRoutesRequest) (*ipcv1.AddRoutesResponse, error) {
+	owner, producer, err := s.producerCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	routes, rules, err := changeFromWire(req.GetRoutes(), req.GetRules())
+	if err != nil {
+		return nil, routeError(err)
+	}
+	missing, err := owner.AddRoutes(producer, routes, rules)
+	if err != nil {
+		return nil, routeError(err)
+	}
+	states, err := statesToWire(missing)
+	if err != nil {
+		return nil, routeError(err)
+	}
+	return &ipcv1.AddRoutesResponse{NotInstalled: states}, nil
+}
+
+// WithdrawRoutes implements RouteService.
+func (s *Server) WithdrawRoutes(ctx context.Context, req *ipcv1.WithdrawRoutesRequest) (*ipcv1.WithdrawRoutesResponse, error) {
+	owner, producer, err := s.producerCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]rib.RouteKey, 0, len(req.GetRoutes()))
+	for _, key := range req.GetRoutes() {
+		prefix, err := prefixFromWire(key.GetFamily(), key.GetPrefix())
+		if err != nil {
+			return nil, routeError(err)
+		}
+		keys = append(keys, rib.RouteKey{Table: int(key.GetTable()), Prefix: prefix})
+	}
+	rules, err := rulesFromWire(req.GetRules())
+	if err != nil {
+		return nil, routeError(err)
+	}
+	if err := owner.WithdrawRoutes(producer, keys, rules); err != nil {
+		return nil, routeError(err)
+	}
+	return &ipcv1.WithdrawRoutesResponse{}, nil
+}
+
+// EndOfSync implements RouteService.
+func (s *Server) EndOfSync(ctx context.Context, _ *ipcv1.EndOfSyncRequest) (*ipcv1.EndOfSyncResponse, error) {
+	owner, producer, err := s.producerCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.EndOfSync(producer); err != nil {
+		return nil, routeError(err)
+	}
+	return &ipcv1.EndOfSyncResponse{}, nil
+}
+
+// ListRoutes implements RouteService: the routes of every producer.
+func (s *Server) ListRoutes(context.Context, *ipcv1.ListRoutesRequest) (*ipcv1.ListRoutesResponse, error) {
+	owner, err := s.routeOwner()
+	if err != nil {
+		return nil, err
+	}
+	held, err := owner.ListRoutes()
+	if err != nil {
+		return nil, routeError(err)
+	}
+	states, err := statesToWire(held)
+	if err != nil {
+		return nil, routeError(err)
+	}
+	return &ipcv1.ListRoutesResponse{Routes: states}, nil
+}
+
+// RegisterRoutes opens the caller's session as a route producer. The `rib`
+// process takes the producer from the connection.
+func (c *Client) RegisterRoutes(ctx context.Context) error {
+	_, err := c.routes.Register(ctx, &ipcv1.RegisterRequest{})
+	return err
+}
+
+// SyncRoutes makes routes and rules the caller's whole set of one table. It
+// returns the routes of the request that are not installed.
+func (c *Client) SyncRoutes(ctx context.Context, table int, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
+	number, err := numberToWire("table", table)
+	if err != nil {
+		return nil, err
+	}
+	wireRoutes, wireRules, err := changeToWire(routes, rules)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.routes.SyncRoutes(ctx, &ipcv1.SyncRoutesRequest{Table: number, Routes: wireRoutes, Rules: wireRules})
+	if err != nil {
+		return nil, err
+	}
+	return statesFromWire(resp.GetNotInstalled())
+}
+
+// AddRoutes adds or changes routes and rules of the caller. It returns the
+// routes of the request that are not installed.
+func (c *Client) AddRoutes(ctx context.Context, routes []rib.Route, rules []rib.Rule) ([]rib.RouteStatus, error) {
+	wireRoutes, wireRules, err := changeToWire(routes, rules)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.routes.AddRoutes(ctx, &ipcv1.AddRoutesRequest{Routes: wireRoutes, Rules: wireRules})
+	if err != nil {
+		return nil, err
+	}
+	return statesFromWire(resp.GetNotInstalled())
+}
+
+// WithdrawRoutes removes routes and rules of the caller. One it does not
+// hold is left alone.
+func (c *Client) WithdrawRoutes(ctx context.Context, keys []rib.RouteKey, rules []rib.Rule) error {
+	req := &ipcv1.WithdrawRoutesRequest{Routes: make([]*ipcv1.RouteKey, 0, len(keys))}
+	for _, key := range keys {
+		table, err := numberToWire("table", key.Table)
+		if err != nil {
+			return err
+		}
+		req.Routes = append(req.Routes, &ipcv1.RouteKey{
+			Family: familyOf(key.Prefix), Table: table, Prefix: key.Prefix.String(),
+		})
+	}
+	var err error
+	if req.Rules, err = rulesToWire(rules); err != nil {
+		return err
+	}
+	_, err = c.routes.WithdrawRoutes(ctx, req)
+	return err
+}
+
+// EndOfSync removes the caller's routes and rules that it has not sent since
+// it registered.
+func (c *Client) EndOfSync(ctx context.Context) error {
+	_, err := c.routes.EndOfSync(ctx, &ipcv1.EndOfSyncRequest{})
+	return err
+}
+
+// ListRoutes returns the routes of every producer. Only the supervisor may
+// call it.
+func (c *Client) ListRoutes(ctx context.Context) ([]rib.RouteStatus, error) {
+	resp, err := c.routes.ListRoutes(ctx, &ipcv1.ListRoutesRequest{}, grpc.MaxCallRecvMsgSize(listRoutesMaxBytes))
+	if err != nil {
+		return nil, err
+	}
+	return statesFromWire(resp.GetRoutes())
+}
+
+func familyOf(prefix netip.Prefix) ipcv1.AddressFamily {
+	if prefix.Addr().Is4() {
+		return ipcv1.AddressFamily_ADDRESS_FAMILY_IPV4
+	}
+	return ipcv1.AddressFamily_ADDRESS_FAMILY_IPV6
+}
+
+// prefixFromWire parses a prefix and checks it is of the family named.
+func prefixFromWire(family ipcv1.AddressFamily, text string) (netip.Prefix, error) {
+	subject := fmt.Sprintf("prefix %q", text)
+	prefix, err := netip.ParsePrefix(text)
+	if err != nil {
+		return netip.Prefix{}, &rib.ErrInvalidRoute{Subject: subject, Reason: err.Error()}
+	}
+	if familyOf(prefix) != family {
+		return netip.Prefix{}, &rib.ErrInvalidRoute{Subject: subject, Reason: "not of the family " + family.String()}
+	}
+	return prefix, nil
+}
+
+// numberToWire is a table or a priority on the wire.
+func numberToWire(what string, n int) (uint32, error) {
+	if n < 0 || int64(n) > math.MaxUint32 {
+		return 0, &rib.ErrInvalidRoute{Subject: fmt.Sprintf("%s %d", what, n), Reason: "out of range"}
+	}
+	return uint32(n), nil
+}
+
+func changeFromWire(wireRoutes []*ipcv1.Route, wireRules []*ipcv1.RouteRule) ([]rib.Route, []rib.Rule, error) {
+	routes := make([]rib.Route, 0, len(wireRoutes))
+	for _, w := range wireRoutes {
+		route, err := routeFromWire(w)
+		if err != nil {
+			return nil, nil, err
+		}
+		routes = append(routes, route)
+	}
+	rules, err := rulesFromWire(wireRules)
+	return routes, rules, err
+}
+
+func changeToWire(routes []rib.Route, rules []rib.Rule) ([]*ipcv1.Route, []*ipcv1.RouteRule, error) {
+	wireRoutes := make([]*ipcv1.Route, 0, len(routes))
+	for _, route := range routes {
+		w, err := routeToWire(route)
+		if err != nil {
+			return nil, nil, err
+		}
+		wireRoutes = append(wireRoutes, w)
+	}
+	wireRules, err := rulesToWire(rules)
+	return wireRoutes, wireRules, err
+}
+
+func routeFromWire(w *ipcv1.Route) (rib.Route, error) {
+	prefix, err := prefixFromWire(w.GetFamily(), w.GetPrefix())
+	if err != nil {
+		return rib.Route{}, err
+	}
+	route := rib.Route{Table: int(w.GetTable()), Prefix: prefix, Internal: w.GetInternal()}
+	for _, hop := range w.GetNextHops() {
+		next := rib.NextHop{Interface: hop.GetInterface()}
+		if text := hop.GetGateway(); text != "" {
+			if next.Gateway, err = netip.ParseAddr(text); err != nil {
+				return rib.Route{}, &rib.ErrInvalidRoute{
+					Subject: "route " + prefix.String(), Reason: fmt.Sprintf("next hop %q: %v", text, err),
+				}
+			}
+		}
+		route.NextHops = append(route.NextHops, next)
+	}
+	return route, nil
+}
+
+func routeToWire(route rib.Route) (*ipcv1.Route, error) {
+	table, err := numberToWire("table", route.Table)
+	if err != nil {
+		return nil, err
+	}
+	w := &ipcv1.Route{
+		Family: familyOf(route.Prefix), Table: table, Prefix: route.Prefix.String(), Internal: route.Internal,
+	}
+	for _, hop := range route.NextHops {
+		wireHop := &ipcv1.NextHop{Interface: hop.Interface}
+		if hop.Gateway.IsValid() {
+			wireHop.Gateway = hop.Gateway.String()
+		}
+		w.NextHops = append(w.NextHops, wireHop)
+	}
+	return w, nil
+}
+
+func rulesFromWire(wireRules []*ipcv1.RouteRule) ([]rib.Rule, error) {
+	rules := make([]rib.Rule, 0, len(wireRules))
+	for _, w := range wireRules {
+		rule := rib.Rule{Priority: int(w.GetPriority()), Table: int(w.GetTable())}
+		var err error
+		if rule.Src, err = netip.ParsePrefix(w.GetSource()); err != nil {
+			return nil, &rib.ErrInvalidRoute{Subject: "rule", Reason: "source: " + err.Error()}
+		}
+		if text := w.GetDestination(); text != "" {
+			if rule.Dst, err = netip.ParsePrefix(text); err != nil {
+				return nil, &rib.ErrInvalidRoute{Subject: "rule", Reason: "destination: " + err.Error()}
+			}
+		}
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+func rulesToWire(rules []rib.Rule) ([]*ipcv1.RouteRule, error) {
+	wireRules := make([]*ipcv1.RouteRule, 0, len(rules))
+	for _, rule := range rules {
+		priority, err := numberToWire("priority", rule.Priority)
+		if err != nil {
+			return nil, err
+		}
+		table, err := numberToWire("table", rule.Table)
+		if err != nil {
+			return nil, err
+		}
+		w := &ipcv1.RouteRule{Priority: priority, Table: table, Source: rule.Src.String()}
+		if rule.Dst.IsValid() {
+			w.Destination = rule.Dst.String()
+		}
+		wireRules = append(wireRules, w)
+	}
+	return wireRules, nil
+}
+
+func statesToWire(states []rib.RouteStatus) ([]*ipcv1.RouteState, error) {
+	out := make([]*ipcv1.RouteState, 0, len(states))
+	for _, st := range states {
+		route, err := routeToWire(st.Route)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &ipcv1.RouteState{
+			Producer: string(st.Producer), Route: route, Installed: st.Installed, Stale: st.Stale, Reason: st.Reason,
+		})
+	}
+	return out, nil
+}
+
+func statesFromWire(states []*ipcv1.RouteState) ([]rib.RouteStatus, error) {
+	out := make([]rib.RouteStatus, 0, len(states))
+	for _, w := range states {
+		route, err := routeFromWire(w.GetRoute())
+		if err != nil {
+			return nil, &ErrDocument{Document: "route state", Cause: err}
+		}
+		out = append(out, rib.RouteStatus{
+			Producer: rib.Producer(w.GetProducer()), Route: route,
+			Installed: w.GetInstalled(), Stale: w.GetStale(), Reason: w.GetReason(),
+		})
+	}
+	return out, nil
+}

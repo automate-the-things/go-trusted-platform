@@ -304,6 +304,31 @@ func TestRib_SyncReplacesOneTableOfOneProducer(t *testing.T) {
 	assert.Equal(t, uint8(protocolTunnels), nl.rules[0].Protocol)
 }
 
+// TestRib_CloseLeavesTheRoutesAndRefuses proves a closed rib leaves its
+// routes in the kernel for the next start and refuses every later call.
+func TestRib_CloseLeavesTheRoutesAndRefuses(t *testing.T) {
+	nl := &fakeNetlink{}
+	r := started(t, nl, Tunnels)
+	route := Route{Table: MainTable, Prefix: netip.MustParsePrefix(dest), NextHops: []NextHop{{Gateway: netip.MustParseAddr("192.0.2.1")}}}
+	_, err := r.AddRoutes(Tunnels, []Route{route}, nil)
+	require.NoError(t, err)
+	before := len(nl.routes)
+	require.NotZero(t, before)
+
+	r.Close()
+	require.Len(t, nl.routes, before)
+	require.ErrorIs(t, r.Register(Tunnels), ErrNotStarted)
+	_, err = r.SyncRoutes(Tunnels, MainTable, nil, nil)
+	require.ErrorIs(t, err, ErrNotStarted)
+	_, err = r.AddRoutes(Tunnels, []Route{route}, nil)
+	require.ErrorIs(t, err, ErrNotStarted)
+	require.ErrorIs(t, r.WithdrawRoutes(Tunnels, []RouteKey{{Table: MainTable, Prefix: route.Prefix}}, nil), ErrNotStarted)
+	require.ErrorIs(t, r.EndOfSync(Tunnels), ErrNotStarted)
+	_, err = r.ListRoutes()
+	require.ErrorIs(t, err, ErrNotStarted)
+	require.Len(t, nl.routes, before, "a refused call wrote nothing")
+}
+
 func TestRib_RefusesBeforeStartAndRegister(t *testing.T) {
 	r, err := newRIB([]Producer{BGP}, &fakeNetlink{}, nil)
 	require.NoError(t, err)
