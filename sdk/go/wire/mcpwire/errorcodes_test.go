@@ -33,6 +33,7 @@ func TestCodeForClass_EveryClassHasItsOwnCode(t *testing.T) {
 		codes.FailedPrecondition: FailedPrecondition,
 		codes.Unimplemented:      MethodNotFound,
 		codes.DeadlineExceeded:   DeadlineExceeded,
+		codes.ResourceExhausted:  resourceExhausted,
 	}
 	seen := make(map[int]codes.Code, len(want))
 	for class, code := range want {

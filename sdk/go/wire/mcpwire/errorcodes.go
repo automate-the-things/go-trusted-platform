@@ -31,6 +31,7 @@ var codeForClass = map[codes.Code]int{
 	codes.DeadlineExceeded:   DeadlineExceeded,
 	codes.AlreadyExists:      AlreadyExists,
 	codes.FailedPrecondition: FailedPrecondition,
+	codes.ResourceExhausted:  resourceExhausted,
 	// A server that does not serve a service answers its tools as JSON-RPC
 	// answers a method it does not know.
 	codes.Unimplemented: MethodNotFound,
@@ -53,6 +54,7 @@ var classForCode = map[int]codes.Code{
 	DeadlineExceeded:       codes.DeadlineExceeded,
 	AlreadyExists:          codes.AlreadyExists,
 	FailedPrecondition:     codes.FailedPrecondition,
+	resourceExhausted:      codes.ResourceExhausted,
 }
 
 // classForHTTPStatus decodes the HTTP status of a non-2xx answer, so a

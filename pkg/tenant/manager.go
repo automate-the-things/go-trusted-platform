@@ -970,20 +970,35 @@ func (m *Manager) UpdateQuotas(ctx context.Context, tenantID string, quotas *Ten
 	return nil
 }
 
-// GetUsage returns tenant resource usage. When the usage tracker is not
-// configured (e.g. on a daemon wired with IAM-only tenant management),
-// the manager returns a zero-valued TenantUsage for an existing tenant
-// rather than an error so dashboards and admin tools can still render
-// the page without the optional quota subsystem online.
+// GetUsage returns tenant resource usage. With a quota store it is the use the
+// tenant's quota record counts, which the creates and deletes on every node
+// settle. A tenant nothing was recorded for uses nothing. Without a quota store
+// and a usage tracker the manager returns a zero-valued TenantUsage for an
+// existing tenant.
 func (m *Manager) GetUsage(ctx context.Context, tenantID string) (*quota.TenantUsage, error) {
-	if m.usageTracker == nil {
-		if _, err := m.GetTenant(ctx, tenantID); err != nil {
-			return nil, err
-		}
-		return &quota.TenantUsage{TenantID: tenantID, Timestamp: time.Now()}, nil
+	if m.quotaStore == nil && m.usageTracker != nil {
+		return m.usageTracker.GetAllUsage(ctx, tenantID)
 	}
-
-	return m.usageTracker.GetAllUsage(ctx, tenantID)
+	if _, err := m.GetTenant(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	unused := &quota.TenantUsage{TenantID: tenantID, Timestamp: time.Now()}
+	if m.quotaStore == nil {
+		return unused, nil
+	}
+	record, err := m.quotaStore.GetRecord(ctx, tenantID)
+	if errors.As(err, new(quota.ErrTenantNotFound)) {
+		return unused, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if record.Usage == nil {
+		return unused, nil
+	}
+	usage := *record.Usage
+	usage.TenantID = tenantID
+	return &usage, nil
 }
 
 // entityAvailable maps a quota resource to the capacity a tenant entity
@@ -1035,12 +1050,6 @@ func (m *Manager) CheckQuota(ctx context.Context, tenantID string, resource quot
 		}
 	}
 	return nil
-}
-
-// QuotaEnforcer returns the enforcer the manager checks quotas with, or nil
-// when it has none.
-func (m *Manager) QuotaEnforcer() *quota.Enforcer {
-	return m.quotaEnforcer
 }
 
 // ReserveQuota reserves quota for a pending resource creation.

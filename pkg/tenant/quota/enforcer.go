@@ -416,9 +416,9 @@ func (e *Enforcer) reserveStored(ctx context.Context, reservation *Reservation) 
 // against the limit and is asked about again the next time.
 //
 // A reservation that became use this way stays in the record, marked committed,
-// for one more time limit. A create that is still running then gets
-// ErrReservationAlreadyCommitted from Commit and Release, and gives the amount
-// back with ReleaseUsage if it fails.
+// as the one a create committed does: it says what the resource takes until the
+// resource is gone. A create that is still running then gets
+// ErrReservationAlreadyCommitted from Commit and Release.
 //
 // With a store that keeps no records it does nothing.
 func (e *Enforcer) SettleExpired(ctx context.Context, tenantID string) (int, error) {
@@ -436,11 +436,11 @@ func (e *Enforcer) SettleExpired(ctx context.Context, tenantID string) (int, err
 		if !e.expired(held) {
 			continue
 		}
-		if held.Committed || held.Purpose == (Purpose{}) {
+		if held.Purpose == (Purpose{}) {
 			inUse[held.ID] = false
 			continue
 		}
-		if e.exists == nil {
+		if held.Committed || e.exists == nil {
 			continue
 		}
 		exists, err := e.exists(ctx, tenantID, held.Purpose)
@@ -464,19 +464,16 @@ func (e *Enforcer) SettleExpired(ctx context.Context, tenantID string) (int, err
 		now := e.clk.Now()
 		for _, held := range slices.Clone(record.Reservations) {
 			exists, decided := inUse[held.ID]
-			if !decided || !e.expired(held) {
+			if !decided || held.Committed || !e.expired(held) {
 				continue
 			}
-			if !held.Committed {
-				settled++
-			}
-			if held.Committed || !exists {
+			settled++
+			if !exists {
 				record.drop(held.ID)
 				continue
 			}
 			record.use(held.Resource, held.Amount, now)
 			held.Committed = true
-			held.ExpiresAt = now.Add(e.reservationTTL)
 		}
 		return nil
 	})
@@ -509,7 +506,9 @@ func (e *Enforcer) Commit(ctx context.Context, reservationID string) error {
 }
 
 // endStored takes the reservation out of its record in one guarded write and,
-// when commit is set, adds its amount to the use. It returns the reservation.
+// when commit is set, adds its amount to the use. A committed reservation that
+// names a resource stays, marked committed: it says what the resource takes.
+// It returns the reservation.
 func (e *Enforcer) endStored(ctx context.Context, reservationID string, commit bool) (*Reservation, error) {
 	tenantID, ok := reservationTenant(reservationID)
 	if !ok {
@@ -527,6 +526,10 @@ func (e *Enforcer) endStored(ctx context.Context, reservationID string, commit b
 		ended = *held
 		if commit {
 			record.use(held.Resource, held.Amount, e.clk.Now())
+			if held.Purpose != (Purpose{}) {
+				held.Committed = true
+				return nil
+			}
 		}
 		record.drop(reservationID)
 		return nil

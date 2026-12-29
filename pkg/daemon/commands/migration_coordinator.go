@@ -23,6 +23,7 @@ import (
 
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -129,7 +130,11 @@ func (c *grpcMigrationCoordinator) PrepareIncoming(ctx context.Context, destinat
 	}
 	defer func() { _ = closePeer() }()
 
-	resp, err := peer.PrepareMigration(ctx, &platformv1.PrepareMigrationRequest{
+	callCtx := ctx
+	if spec.Config != nil {
+		callCtx = computequota.SendRef(ctx, spec.Config.Metadata[computequota.RefKey])
+	}
+	resp, err := peer.PrepareMigration(callCtx, &platformv1.PrepareMigrationRequest{
 		VmId:   spec.InstanceID,
 		VmName: spec.VMName,
 		Mode:   string(spec.Mode),

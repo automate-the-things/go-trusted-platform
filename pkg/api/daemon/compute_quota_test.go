@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -49,7 +50,7 @@ func TestCompute_QuotaRefusalHasOneClass(t *testing.T) {
 	}{
 		"at the limit": {quota.ErrQuotaExceeded{TenantID: "tenant-a", Resource: quota.ResourceVMs, Requested: 1}, codes.ResourceExhausted, quicwire.StatusResourceExhausted},
 		"store down":   {quota.ErrStoreFailed{Operation: "read", Err: errors.New("down")}, codes.Unavailable, quicwire.StatusUnavailable},
-		"no tenant":    {ErrComputeTenantUnknown{}, codes.PermissionDenied, quicwire.StatusPermissionDenied},
+		"no tenant":    {computequota.ErrNoTenant{}, codes.PermissionDenied, quicwire.StatusPermissionDenied},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -71,14 +72,15 @@ func TestCompute_QuotaRefusalHasOneClass(t *testing.T) {
 }
 
 func TestComputeTenant(t *testing.T) {
-	got, err := ComputeTenant(context.Background(), "platform")
-	require.NoError(t, err)
-	assert.Equal(t, "platform", got, "the platform itself")
-
-	got, err = ComputeTenant(tokenCallerContext("tenant-a"), "platform")
+	payer := func(ctx context.Context) (string, error) {
+		return computequota.CallerTenant("platform")(withComputeCaller(ctx))
+	}
+	got, err := payer(tokenCallerContext("tenant-a"))
 	require.NoError(t, err)
 	assert.Equal(t, "tenant-a", got)
 
-	_, err = ComputeTenant(tokenCallerContext(""), "platform")
-	require.ErrorAs(t, err, new(ErrComputeTenantUnknown))
+	_, err = payer(tokenCallerContext(""))
+	require.ErrorAs(t, err, new(computequota.ErrNoTenant), "a caller without a tenant")
+	_, err = payer(context.Background())
+	require.ErrorAs(t, err, new(computequota.ErrNoTenant), "a caller nobody identified")
 }

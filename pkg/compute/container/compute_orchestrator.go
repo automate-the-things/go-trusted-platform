@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/podman"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
@@ -340,7 +342,7 @@ func (o *ComputeOrchestrator) Engine() *Orchestrator {
 
 // SetQuotaGuard makes every create reserve through guard. Set it once, before
 // the orchestrator handles requests.
-func (o *ComputeOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+func (o *ComputeOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
 	o.engine.SetQuotaGuard(guard)
 }
 
@@ -435,6 +437,21 @@ func mapEngineState(state ContainerState) compute.InstanceState {
 	return compute.StateUnknown
 }
 
+// containerResources are the limits the caller asked for, with the configured
+// defaults for the CPU and memory limits it left out: every container is bounded
+// by what its tenant's quota is charged for.
+func (o *ComputeOrchestrator) containerResources(ctx context.Context) ResourceConfig {
+	asked := computequota.ContainerLimitsOf(ctx)
+	resources := ResourceConfig{CPULimit: asked.CPUs, MemoryLimit: asked.Memory, PidsLimit: asked.Pids}
+	if resources.CPULimit == "" {
+		resources.CPULimit = strconv.Itoa(o.config.DefaultCPUs)
+	}
+	if resources.MemoryLimit == "" {
+		resources.MemoryLimit = strconv.Itoa(o.config.DefaultMemory) + "M"
+	}
+	return resources
+}
+
 // Create creates a new container instance from a device profile. The rich
 // engine performs OPA policy evaluation, image pull, and TPM workload
 // measurement as part of creation.
@@ -457,6 +474,11 @@ func (o *ComputeOrchestrator) Create(ctx context.Context, profile *entities.Devi
 	}
 
 	spec := o.buildContainerSpec(profile, suffix)
+	spec.Resources = o.containerResources(ctx)
+	limits, err := backendResources(spec.Resources)
+	if err != nil {
+		return nil, err
+	}
 
 	created, err := o.engine.Create(ctx, spec)
 	if err != nil {
@@ -470,8 +492,8 @@ func (o *ComputeOrchestrator) Create(ctx context.Context, profile *entities.Devi
 		State:   compute.StateStopped,
 		Profile: profile,
 		Config: &compute.InstanceConfig{
-			Memory:      o.config.DefaultMemory,
-			CPUs:        o.config.DefaultCPUs,
+			Memory:      int(limits.MemoryLimit >> 20),
+			CPUs:        int(math.Ceil(limits.CPUs)),
 			WorkDir:     o.podmanConfig.StorageRoot,
 			NetworkMode: o.podmanConfig.DefaultNetworkMode,
 			Environment: spec.Env,

@@ -531,7 +531,7 @@ func (h *TenantHandlers) RegisterRoutes(router *mux.Router) {
 
 	// Quota operations
 	router.HandleFunc("/api/v1/tenants/{id}/quotas", h.ownOrSystem(scopeTenantRead, h.handleGetQuotas)).Methods(http.MethodGet)
-	router.HandleFunc("/api/v1/tenants/{id}/quotas", h.ownOrSystem(scopeTenantWrite, h.handleUpdateQuotas)).Methods(http.MethodPut)
+	router.HandleFunc("/api/v1/tenants/{id}/quotas", h.systemOnly(scopeTenantWrite, "UpdateQuotas", h.handleUpdateQuotas)).Methods(http.MethodPut)
 	router.HandleFunc("/api/v1/tenants/{id}/usage", h.ownOrSystem(scopeTenantRead, h.handleGetUsage)).Methods(http.MethodGet)
 	router.HandleFunc("/api/v1/tenants/{id}/check-quota", h.ownOrSystem(scopeTenantRead, h.handleCheckQuota)).Methods(http.MethodPost)
 

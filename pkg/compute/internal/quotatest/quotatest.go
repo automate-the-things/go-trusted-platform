@@ -15,13 +15,15 @@ package quotatest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
@@ -29,74 +31,174 @@ import (
 // Tenant is the tenant of every caller.
 const Tenant = "tenant-a"
 
-// Store holds the limits and the usage of Tenant. Set the error fields before
-// the call that should fail.
+// Store holds the quota records of the tenants. It outlives the guards and
+// enforcers over it, as the store of a daemon that restarts does. Set the error
+// fields before the call that should fail.
 type Store struct {
-	// Unavailable is the answer to every read.
+	// Unavailable is the answer to every read and change.
 	Unavailable error
 	// RefuseUsage is the answer to every change of the usage.
 	RefuseUsage error
+	// FailUpdate is the answer to the change with that number, counted from
+	// one.
+	FailUpdate map[int]error
 
-	mu       sync.Mutex
-	limits   quota.TenantQuotas
-	usage    quota.TenantUsage
-	enforcer *quota.Enforcer
+	mu      sync.Mutex
+	updates int
+	// records are encoded, so no caller shares memory with a kept record.
+	records map[string][]byte
+}
+
+// enforcerRecords is the store as quota.NewEnforcer takes it. An enforcer with
+// a record store uses no method of the nil QuotaStore.
+type enforcerRecords struct {
+	quota.QuotaStore
+	quota.RecordStore
 }
 
 // New returns the store of a tenant with the given limits, and a guard over it.
-func New(t *testing.T, limits map[quota.ResourceType]int64) (*Store, *compute.QuotaGuard) {
+func New(t *testing.T, limits map[quota.ResourceType]int64) (*Store, *computequota.Guard) {
 	t.Helper()
-	s := &Store{}
+	s := &Store{records: map[string][]byte{}}
+	quotas := &quota.TenantQuotas{TenantID: Tenant}
 	for resource, limit := range limits {
-		s.limits.SetLimit(resource, limit)
+		quotas.SetLimit(resource, limit)
 	}
-	logger := logging.DefaultLogger()
-	var err error
-	s.enforcer, err = quota.NewEnforcer(s, logger.Slog())
-	require.NoError(t, err)
-	return s, compute.NewQuotaGuard(s.enforcer, func(context.Context) (string, error) { return Tenant, nil }, logger)
+	s.keep(t, &quota.Record{TenantID: Tenant, Limits: quotas})
+	return s, s.Guard(t, Caller)
 }
 
-// RequireTaken fails unless the tenant has exactly want of the resource in use
-// and nothing of it reserved.
+// Caller names Tenant for every request.
+func Caller(context.Context) (string, error) { return Tenant, nil }
+
+// Guard returns a new guard with a new enforcer over the store, as another
+// daemon or the same one after a restart has it.
+func (s *Store) Guard(t *testing.T, tenantOf func(context.Context) (string, error)) *computequota.Guard {
+	t.Helper()
+	logger := logging.DefaultLogger()
+	enforcer, err := quota.NewEnforcer(enforcerRecords{RecordStore: s}, logger.Slog())
+	require.NoError(t, err)
+	return computequota.New(computequota.Quotas{Enforcer: enforcer, Records: s}, tenantOf, logger)
+}
+
+// Expire makes every reservation in the store older than its time-to-live.
+func (s *Store) Expire(t *testing.T) {
+	t.Helper()
+	record := s.Record(t)
+	for _, held := range record.Reservations {
+		held.ExpiresAt = time.Now().Add(-time.Second)
+	}
+	s.keep(t, record)
+}
+
+// Record is the stored record of Tenant.
+func (s *Store) Record(t *testing.T) *quota.Record {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record := &quota.Record{}
+	require.NoError(t, json.Unmarshal(s.records[Tenant], record))
+	return record
+}
+
+func (s *Store) keep(t *testing.T, record *quota.Record) {
+	t.Helper()
+	encoded, err := json.Marshal(record)
+	require.NoError(t, err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records[record.TenantID] = encoded
+}
+
+// RequireTaken fails unless the tenant has exactly want of the resource in use,
+// allocations of existing resources account for all of it, and nothing of it is
+// reserved.
 func (s *Store) RequireTaken(t *testing.T, resource quota.ResourceType, want int64) {
 	t.Helper()
-	s.mu.Lock()
-	used, limit := s.usage.GetUsage(resource), s.limits.GetLimit(resource)
-	s.mu.Unlock()
+	record := s.Record(t)
+	var used, allocated int64
+	if record.Usage != nil {
+		used = record.Usage.GetUsage(resource)
+	}
+	for _, held := range record.Reservations {
+		if held.Resource == resource {
+			require.True(t, held.Committed, "%s stays reserved", resource)
+			allocated += held.Amount
+		}
+	}
 	require.Equal(t, want, used, "%s in use", resource)
-	require.NoError(t, s.enforcer.CheckQuota(context.Background(), Tenant, resource, limit-want),
-		"nothing of %s stays reserved", resource)
+	require.Equal(t, want, allocated, "%s of allocations", resource)
 }
 
-// GetQuota implements quota.QuotaStore.
-func (s *Store) GetQuota(context.Context, string) (*quota.TenantQuotas, error) {
+// RequireHeld fails unless allocations take exactly want of the resource,
+// whether it is in use or still reserved.
+func (s *Store) RequireHeld(t *testing.T, resource quota.ResourceType, want int64) {
+	t.Helper()
+	var held int64
+	for _, r := range s.Record(t).Reservations {
+		if r.Resource == resource {
+			held += r.Amount
+		}
+	}
+	require.Equal(t, want, held, "%s held", resource)
+}
+
+// GetRecord implements quota.RecordStore.
+func (s *Store) GetRecord(_ context.Context, tenantID string) (*quota.Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	limits := s.limits
-	return &limits, s.Unavailable
+	if s.Unavailable != nil {
+		return nil, s.Unavailable
+	}
+	return s.record(tenantID)
 }
 
-// UpdateQuota implements quota.QuotaStore.
-func (s *Store) UpdateQuota(context.Context, string, *quota.TenantQuotas) error {
-	return errors.New("the limits are fixed")
+func (s *Store) record(tenantID string) (*quota.Record, error) {
+	kept, ok := s.records[tenantID]
+	if !ok {
+		return nil, quota.ErrTenantNotFound{TenantID: tenantID}
+	}
+	record := &quota.Record{}
+	return record, json.Unmarshal(kept, record)
 }
 
-// GetUsage implements quota.QuotaStore.
-func (s *Store) GetUsage(context.Context, string) (*quota.TenantUsage, error) {
+// UpdateRecord implements quota.RecordStore.
+func (s *Store) UpdateRecord(ctx context.Context, tenantID string, change func(*quota.Record) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	usage := s.usage
-	return &usage, s.Unavailable
-}
-
-// UpdateUsage implements quota.QuotaStore.
-func (s *Store) UpdateUsage(ctx context.Context, _ string, usage *quota.TenantUsage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := errors.Join(ctx.Err(), s.RefuseUsage); err != nil {
+	s.updates++
+	if err := errors.Join(ctx.Err(), s.Unavailable, s.FailUpdate[s.updates]); err != nil {
 		return err
 	}
-	s.usage = *usage
+	record, err := s.record(tenantID)
+	if err != nil {
+		return err
+	}
+	before := usageOf(record)
+	if err := change(record); err != nil {
+		return err
+	}
+	if s.RefuseUsage != nil && usageOf(record) != before {
+		return s.RefuseUsage
+	}
+	record.Revision++
+	next, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	s.records[tenantID] = next
 	return nil
+}
+
+// usageOf is what the record has in use of each compute resource.
+func usageOf(record *quota.Record) (used [5]int64) {
+	if record.Usage == nil {
+		return used
+	}
+	for i, resource := range []quota.ResourceType{
+		quota.ResourceVMs, quota.ResourceContainers, quota.ResourceVCPUs, quota.ResourceMemory, quota.ResourceDisk,
+	} {
+		used[i] = record.Usage.GetUsage(resource)
+	}
+	return used
 }

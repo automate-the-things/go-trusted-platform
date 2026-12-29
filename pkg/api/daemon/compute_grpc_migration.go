@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 
@@ -75,6 +76,10 @@ func (s *ComputeGRPCService) PrepareMigration(ctx context.Context, req *platform
 		Mode:       compute.MigrateMode(req.GetMode()),
 		Arch:       qemu.Arch(protoSpec.GetArch()),
 		Config:     fromProtoMigrationSpec(protoSpec),
+	}
+
+	if ref := computequota.ReceivedRef(ctx); ref != "" {
+		spec.Config.Metadata = map[string]string{computequota.RefKey: ref}
 	}
 
 	handle, err := receiver.ReceiveIncoming(ctx, spec)

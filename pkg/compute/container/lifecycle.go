@@ -19,7 +19,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,8 +29,12 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 )
+
+// quotaLabel is the container label that names what the container holds of its
+// tenant's quota, so that a later process can still give it back.
+const quotaLabel = "trusted-platform.quota"
 
 // PodmanBackend defines the interface for Podman container operations.
 // This interface allows for dependency injection and mocking in tests.
@@ -305,10 +311,8 @@ type Orchestrator struct {
 	// containersByName maps container names to IDs for fast lookup.
 	containersByName sync.Map
 
-	// quotaGuard reserves every create from its tenant's quota, and
-	// quotaHolds keeps by container ID what each container holds of it.
-	quotaGuard *compute.QuotaGuard
-	quotaHolds sync.Map
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *computequota.Guard
 
 	// closed indicates if the orchestrator has been closed.
 	closed atomic.Bool
@@ -385,6 +389,20 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		}
 	}
 
+	// The container's share of the tenant's quota is taken before an image is
+	// pulled or anything is created. It goes back when the create fails and
+	// leaves no container.
+	hold, err := o.reserveContainer(ctx, spec)
+	if err != nil {
+		return nil, NewContainerError("", spec.Name, "reserve_quota", err)
+	}
+	created, gone := false, true
+	defer func() {
+		if !created {
+			hold.End(ctx, gone)
+		}
+	}()
+
 	// Step 3: Pull image if needed
 	if o.imageManager != nil {
 		if err := o.imageManager.PullImage(ctx, spec.Image, PullOptions{}); err != nil {
@@ -392,26 +410,18 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		}
 	}
 
-	// The container's share of the tenant's quota is taken before anything is
-	// created, and given back unless the create succeeds.
-	hold, err := o.reserveContainer(ctx, spec)
-	if err != nil {
-		return nil, NewContainerError("", spec.Name, "reserve_quota", err)
-	}
-	created := false
-	defer func() {
-		if !created {
-			hold.GiveBack(ctx)
-		}
-	}()
-
 	// Step 4: Derive the container's effective launch configuration ONCE.
 	// This value is what the backend applies and what step 5 measures, so
 	// nothing can reach the container without passing through the
 	// measurement. See launch_config.go.
 	launchConfig := newLaunchConfig(spec)
+	launchConfig.Labels = quotaLabels(spec.Labels, hold.Ref())
 	podmanContainer, err := o.podman.CreateContainer(ctx, launchConfig)
 	if err != nil {
+		if hold != nil {
+			exists, lookupErr := o.quotaRefExists(context.WithoutCancel(ctx), spec.Name, hold.Ref())
+			gone = lookupErr == nil && !exists
+		}
 		return nil, NewContainerError("", spec.Name, "podman_create", err)
 	}
 
@@ -421,17 +431,16 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 	// verifier, exactly like one that was never approved.
 	if o.measurementRequired() {
 		if err := o.measureCreate(ctx, podmanContainer.ID, launchConfig); err != nil {
-			o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
+			gone = o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
 			return nil, err
 		}
 	}
 
 	if err := hold.Commit(ctx); err != nil {
-		o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
+		gone = o.rollbackCreate(ctx, podmanContainer.ID, spec.Name)
 		return nil, NewContainerError(podmanContainer.ID, spec.Name, "commit_quota", err)
 	}
 	created = true
-	o.quotaHolds.Store(podmanContainer.ID, hold)
 
 	// Step 6: Create Container struct
 	container := &Container{
@@ -442,7 +451,7 @@ func (o *Orchestrator) Create(ctx context.Context, spec *OrchestratorContainerSp
 		State:     StateCreated,
 		Spec:      spec,
 		CreatedAt: time.Now(),
-		Labels:    spec.Labels,
+		Labels:    launchConfig.Labels,
 	}
 
 	// Store container in maps
@@ -542,13 +551,48 @@ func (o *Orchestrator) measureCreate(ctx context.Context, containerID string, la
 
 // SetQuotaGuard makes every create reserve through guard. Set it once, before
 // the orchestrator handles requests.
-func (o *Orchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+func (o *Orchestrator) SetQuotaGuard(guard *computequota.Guard) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		o.logger.Warn("quota allocations are kept without the host's name", "error", err)
+	}
+	guard.Bind("container:"+hostname, o.quotaRefExists)
 	o.quotaGuard = guard
 }
 
+// quotaRefExists reports whether a container carries ref.
+func (o *Orchestrator) quotaRefExists(ctx context.Context, _, ref string) (bool, error) {
+	containers, err := o.podman.ListContainers(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range containers {
+		if c.Labels[quotaLabel] == ref {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// quotaLabels are a container's labels with ref as its quota allocation. Only
+// the orchestrator sets that label: a caller's own value is dropped.
+func quotaLabels(labels map[string]string, ref string) map[string]string {
+	out := maps.Clone(labels)
+	delete(out, quotaLabel)
+	if ref == "" {
+		return out
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	out[quotaLabel] = ref
+	return out
+}
+
 // reserveContainer reserves one container and the CPU and memory limits spec
-// declares, rounded up to whole CPUs and megabytes.
-func (o *Orchestrator) reserveContainer(ctx context.Context, spec *OrchestratorContainerSpec) (*compute.QuotaHold, error) {
+// declares, rounded up to whole CPUs and megabytes. A container without a limit
+// could use the whole host, so no reservation covers it and it is refused.
+func (o *Orchestrator) reserveContainer(ctx context.Context, spec *OrchestratorContainerSpec) (*computequota.Hold, error) {
 	if o.quotaGuard == nil {
 		return nil, nil
 	}
@@ -564,17 +608,23 @@ func (o *Orchestrator) reserveContainer(ctx context.Context, spec *OrchestratorC
 		cpus = int(math.Ceil(limits.CPUs))
 		memoryMB = int((limits.MemoryLimit + 1<<20 - 1) >> 20)
 	}
-	return o.quotaGuard.Reserve(ctx, compute.QuotaKindContainer, spec.Name, cpus, memoryMB, 0)
+	if cpus <= 0 || memoryMB <= 0 {
+		return nil, computequota.ErrAmountUnknown{What: "CPU and memory limits of container " + spec.Name}
+	}
+	return o.quotaGuard.Reserve(ctx, computequota.KindContainer, spec.Name, cpus, memoryMB, 0)
 }
 
 // rollbackCreate removes a container whose create did not complete, so that
 // nothing unmeasured or unreserved is left behind for a later Start to run. It
-// also runs when the request is already cancelled.
-func (o *Orchestrator) rollbackCreate(ctx context.Context, containerID, name string) {
+// also runs when the request is already cancelled, and reports whether the
+// container is gone.
+func (o *Orchestrator) rollbackCreate(ctx context.Context, containerID, name string) bool {
 	if err := o.podman.RemoveContainer(context.WithoutCancel(ctx), containerID, true); err != nil {
 		o.logger.Error("failed to remove container of a failed create",
 			"id", containerID, "name", name, "error", err)
+		return false
 	}
+	return true
 }
 
 // Start starts a stopped container.
@@ -734,6 +784,8 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 
 	o.logger.Info("removing container", "id", id, "name", container.Name, "force", force)
 
+	id = container.ID // a caller may name the container
+
 	// Stop if running and force is true
 	if container.State.IsRunning() && force {
 		if err := o.Stop(ctx, id, o.config.DefaultStopTimeout); err != nil {
@@ -764,8 +816,12 @@ func (o *Orchestrator) Remove(ctx context.Context, id string, force bool) error 
 	// Remove from maps
 	o.containers.Delete(id)
 	o.containersByName.Delete(container.Name)
-	if hold, ok := o.quotaHolds.LoadAndDelete(id); ok {
-		hold.(*compute.QuotaHold).GiveBack(ctx)
+	if o.quotaGuard != nil {
+		hold, err := o.quotaGuard.HoldOf(computequota.KindContainer, container.Name, container.Labels[quotaLabel])
+		if err != nil {
+			o.logger.Warn("removed container has no quota to give back", "id", id, "error", err)
+		}
+		hold.GiveBack(ctx)
 	}
 
 	o.logger.Info("removed container", "id", id, "name", container.Name)

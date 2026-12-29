@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"time"
@@ -254,6 +255,25 @@ func (o *QEMUOrchestrator) DetachDisk(ctx context.Context, instanceID, diskID st
 	return nil
 }
 
+// reserveGrowth reserves what disk grows by to newSizeGB for the VM's tenant.
+// disk is the index of an attached disk, or negative for the boot disk. The
+// caller holds inst.mu.
+func (o *QEMUOrchestrator) reserveGrowth(ctx context.Context, inst *qemuInstance, disk int, newSizeGB uint64) (settle func(grown bool) error, err error) {
+	if inst.hold == nil {
+		return func(bool) error { return nil }, nil
+	}
+	if newSizeGB > math.MaxInt32 {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidDiskRequest, Cause: &MessageError{Msg: "new size is too large"}}
+	}
+	var oldSizeGB int
+	if disk >= 0 {
+		oldSizeGB = int(min(inst.instance.Disks[disk].SizeGB, math.MaxInt32))
+	} else if oldSizeGB, err = diskSizeGB(inst.instance.Config.DiskSize); err != nil {
+		return nil, err
+	}
+	return inst.hold.Grow(ctx, int(newSizeGB)-oldSizeGB)
+}
+
 // ResizeDisk changes a disk's virtual size. On a running VM the resize is
 // online via QMP block_resize; on a stopped VM it is offline via qemu-img
 // resize. The boot disk (tracked through InstanceConfig.DiskPath) is addressed
@@ -305,6 +325,19 @@ func (o *QEMUOrchestrator) ResizeDisk(ctx context.Context, instanceID, diskID st
 		device = "hd0"
 	}
 
+	// What the disk grows by comes from the quota of the VM's own tenant,
+	// before it is there, and goes back when the resize fails.
+	settle, err := o.reserveGrowth(ctx, inst, trackIdx, newSizeGB)
+	if err != nil {
+		return err
+	}
+	grown := false
+	defer func() {
+		if err := settle(grown); err != nil {
+			o.logger.Errorf("Quota of the resized disk %s of VM %s is not settled: %v", diskID, instanceID, err)
+		}
+	}()
+
 	if state == StateRunning {
 		mon, monErr := vmDiskMonitorFor(ctx, o, inst)
 		if monErr != nil {
@@ -318,6 +351,7 @@ func (o *QEMUOrchestrator) ResizeDisk(ctx context.Context, instanceID, diskID st
 			return &WrappedError{Msg: "offline qemu-img resize failed", Err: err}
 		}
 	}
+	grown = true
 
 	if trackIdx >= 0 {
 		inst.instance.Disks[trackIdx].SizeGB = newSizeGB

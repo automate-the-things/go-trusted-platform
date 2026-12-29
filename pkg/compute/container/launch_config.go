@@ -192,6 +192,9 @@ func (m PodmanMount) grantsTPMDevice() bool {
 // a per-instance identifier: two identically configured containers with
 // different names measure identically.
 //
+// The quota label is left out for the same reason: it names one instance's
+// quota allocation and differs for every container.
+//
 // A gap is closed by adding the field to orchestration.ContainerSpec and its
 // ContainerConfigDigest upstream — never by smuggling it through a label.
 func (c *PodmanContainerConfig) AttestationSpec() *orchestration.ContainerSpec {
@@ -223,7 +226,7 @@ func (c *PodmanContainerConfig) AttestationSpec() *orchestration.ContainerSpec {
 		WorkDir:    c.WorkDir,
 		Entrypoint: c.Entrypoint,
 		Command:    c.Command,
-		Labels:     c.Labels,
+		Labels:     quotaLabels(c.Labels, ""),
 		AutoRemove: c.AutoRemove,
 		Network:    c.NetworkMode,
 		User:       c.User,
