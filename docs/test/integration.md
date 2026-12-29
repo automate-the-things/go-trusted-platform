@@ -669,14 +669,22 @@ manual dispatch and on a weekly schedule.
 | `image` | docs | `make build build-no-web rpi-binaries` |
 | `build-go` | docs | `go build ./...`, the `sdk/go` build, `make sdk-consumer-check` and `make test-sdk-go` |
 | `sdkjs` | docs | `make test-sdk-js lint-sdk-js typecheck-sdk-js` |
-| `race` | docs | `make test-race SHARD=n SHARDS=4`, in 4 shards |
-| `coverage` | docs | `make coverage-report`, which fails under 80% |
-| `template-harness` | docs | Tests of the workflow itself |
+| `race` | docs | `make test-race`, then `make test-noopa test-nokubernetes test-nonbd test-tagged`, in 4 shards; shard 0 adds `make check-insecure-tls check-go-build-tags test-kube-reader test-webui` |
+| `coverage` | docs | `make coverage-report`, which holds each package at its minimum (see [Coverage Requirements](#coverage-requirements)) |
+| `template-harness` | docs | Tests of the workflow itself, and `make test-scripts` |
 | `integration-image` | full | Provides the integration image, built with `make docker-build-it` when no image of the same content exists |
 | `integration-distribute` | full | Hands that image to the legs |
 | `integration` | full | One job per leg: `make integration-test-leg LEG=<n> IT_PREBUILT=1 IT_FOREIGN_BASELINE=1` (see [Legs](#legs)) |
 | `fips` | off a PR | `make test-fips SHARD=n SHARDS=4`, in 4 shards |
 | `soak` | schedule, dispatch | `make integration-test` in a loop for `SOAK_MINUTES` (30) |
+
+Each test suite runs in the merge queue, runs in the nightly workflow
+(`.github/workflows/nightly.yml`), or is on a list with its reason. The lists are
+`OUTSIDE_LEGS` in the integration runner, `OUTSIDE` in
+`scripts/template-suites.sh`, and `suitesOutside` in
+`pkg/arch/suiteplaces_test.go`, which fails `make test` on a suite in none of the
+three places and on a list entry that has gone stale. It judges each file, so a
+test behind a build tag no run sets is found too.
 
 The tiers:
 
@@ -1026,8 +1034,15 @@ func (g *grpcAdapter) translateError(err error) error {
 
 ## Coverage Requirements
 
-These are the targets for the suites. CI does not measure them; its own gate is
-the 80% total of `make coverage-report`.
+`make coverage-report` holds the statement coverage of each unit-tested package:
+at least `COVERAGE_PKG_MIN` (90%), or the package's floor in
+`.github/coverage-floors.tsv` when it is not there yet. A floor only rises:
+`make coverage-floors` raises it to what the last run measured and drops it once
+the package reaches the minimum. The run fails on a package below its floor and
+on a floor of a package that no longer exists. The total of all packages holds
+`COVERAGE_THRESHOLD` (80%).
+
+The table holds the targets for the suites, which CI does not measure:
 
 | Category | Target |
 |----------|--------|

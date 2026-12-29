@@ -495,8 +495,8 @@ def main():
 
     # J
     ready = ("code-review", "task:ready")
-    check(review_runs(src, context("opened", (), "false", "false")), "J1 a non-code PR runs the review job without labels")
-    check(not review_runs(src, context("opened", (), "false", "false", draft=True)), "J2 a non-code draft does not")
+    check(review_runs(src, context("synchronize", (), "false", "false")), "J1 a non-code PR runs the review job without labels")
+    check(not review_runs(src, context("synchronize", (), "false", "false", draft=True)), "J2 a non-code draft does not")
     check(not review_runs(src, context("opened", ready, "true", "false")), "J3 a code PR off a row branch does not")
     check(review_runs(src, context("synchronize", ready, "true", "true")), "J4 a labelled code row PR does")
     # v5.21.0 (Tenant): on GitHub a code head is reviewed with no label and on any branch.

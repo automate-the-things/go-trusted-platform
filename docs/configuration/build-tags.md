@@ -204,14 +204,20 @@ Some files are selected by the **absence** of a tag (`!iam`,
 `make build-check` compiles every package with the tag set and again with no
 tags, so they are still compiled.
 
-Three targets run the unit tests of a build without one default tag.
-`make test` runs each of them once:
+Three targets run the unit tests of a build without one default tag. Each runs
+every package whose test binary is built from other files without the tag, its
+own or a dependency's, and leaves out the rest, which `make test` runs already.
+`scripts/tagpasspkgs` finds them; `make print-repeat-pkgs TAG=opa` prints them.
+`make test` runs all three:
 
 | Target | Tag dropped | Tests |
 |---|---|---|
 | `make test-noopa` | `opa` | The OPA engine packages and their consumers |
-| `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub |
-| `make test-nonbd` | `nbd` | The packages that split on the tag; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without it |
+| `make test-nokubernetes` | `kubernetes` | The `platformctl kube` stub and its consumers |
+| `make test-nonbd` | `nbd` | The NBD packages and their consumers; it also compiles `platformctl`, `pxeboot`, `platformd` and `deploy-agent` without the tag |
+
+`make test-tagged` runs the packages that hold tests behind a tag no build sets
+by default (`TAGGED_PKGS` and `TAGGED_TAGS` in the Makefile).
 
 ## Build Examples
 

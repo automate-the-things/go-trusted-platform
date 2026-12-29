@@ -334,9 +334,8 @@ matters.
 | Unit | `pkg/dns/*_test.go` | Record construction, parser, config validation, Corefile generation |
 | Integration | `test/integration/dns/` | Resolution, zone transfer, DNSSEC signing against a running service |
 
-`pkg/dns/mocks/` and `NewMockKeyStore()` are the fixtures. `TEST_EXCLUDE`
-drops `pkg/dns` from package discovery, but `TEST_UNIT_PKGS` adds it back
-(`Makefile:2992`), so `make test` runs its unit tests.
+`pkg/dns/mocks/` and `NewMockKeyStore()` are the fixtures. `make test`
+discovers `pkg/dns` and the packages below it and runs their unit tests.
 
 **Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
 so the CLI parity requirement in

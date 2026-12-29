@@ -33,14 +33,16 @@ var (
 )
 
 // testPortDecider is the package tests' PortDecider: the sdn_port policy
-// of the embedded set, one engine for the whole run. The package's tests
-// run with the Makefile's tags, which carry opa.
+// of the embedded set, one engine for the whole run. A build without the opa
+// tag has no engine: the decider then refuses every question with that error,
+// so a test that needs an answer carries the tag and the rest run in both
+// builds.
 func testPortDecider() PortDecider {
 	testDeciderOnce.Do(func() {
 		testDecider, testDeciderErr = NewEmbeddedPortDecider(context.Background())
 	})
 	if testDeciderErr != nil {
-		panic("sdn/policy tests need the opa build tag: " + testDeciderErr.Error())
+		return errDecider{testDeciderErr}
 	}
 	return testDecider
 }
@@ -48,12 +50,16 @@ func testPortDecider() PortDecider {
 // PortDeciderForTest is testPortDecider for the package's external tests.
 func PortDeciderForTest() PortDecider { return testPortDecider() }
 
-// errDecider answers every question with an error.
-type errDecider struct{}
+// errDecider answers every question with its error, errDeciderFailed when it
+// has none.
+type errDecider struct{ err error }
 
 var errDeciderFailed = errors.New("decider failed")
 
-func (errDecider) DecidePort(context.Context, PortEvidence) (*PortDecision, error) {
+func (d errDecider) DecidePort(context.Context, PortEvidence) (*PortDecision, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
 	return nil, errDeciderFailed
 }
 

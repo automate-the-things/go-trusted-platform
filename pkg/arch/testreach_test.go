@@ -41,26 +41,7 @@ import (
 // review; a package that becomes reachable — a stage runs it, or TEST_UNIT_PKGS
 // re-adds it — comes off it, and the ratchet fails until it does.
 var deliberatelyUnreached = map[string]string{
-	"pkg/cli/commands":                "needs a running platformd; the SUBpackages are reached (#319)",
-	"pkg/compute":                     "needs an OCI runtime",
-	"pkg/compute/podman":              "needs an OCI runtime",
-	"pkg/dns/dao":                     "datastore harness; unrouted, see #34",
-	"pkg/initrd":                      "static initramfs build; needs a TPM, LUKS and block devices",
-	"pkg/installer/alpine":            "needs root and real block devices",
-	"pkg/ipxe":                        "needs a bound TFTP/HTTP listener",
-	"pkg/iso":                         "needs cpio/zstd/grub",
-	"pkg/platform/system":             "needs root",
-	"pkg/qemu":                        "needs QEMU",
-	"pkg/sdn/netlink":                 "needs CAP_NET_ADMIN",
-	"pkg/store/datastore":             "datastore harness; unrouted, see #34",
-	"pkg/storage/luks":                "needs cryptsetup",
-	"pkg/testenv":                     "test scaffolding, not a unit under test",
-	"pkg/uefi/firmware":               "needs a TPM",
-	"pkg/uki":                         "needs sbsign/objcopy",
-	"pkg/webservice/v1/rest/platform": "needs a running platformd",
-	"pkg/webservice/v1/test":          "test scaffolding, not a unit under test",
-	"pkg/webservice/v1/webauthn":      "needs a running platformd",
-	"pkg/boot/commands":               "needs root",
+	"pkg/webservice/v1/test": "drives a whole web service on a TPM simulator; not green yet, see its reason in suiteplaces_test.go",
 }
 
 // UnreachedPackageError reports one defect in the repository's test-execution
@@ -162,9 +143,13 @@ var (
 // reached.
 var testRoots = []string{"cmd", "internal", "pkg"}
 
-// discoveryPlaces are the Makefile rules, and the variable test-race and
-// print-race-pkgs share, that take a unit suite's packages from `go list`.
-var discoveryPlaces = []string{"test", "coverage", "coverage-full", "RACE_PKGS_DISCOVER"}
+// sharedDiscovery is the Makefile variable that holds the package discovery the
+// unit, race and coverage recipes expand.
+const sharedDiscovery = "RACE_PKGS_DISCOVER"
+
+// discoveryPlaces are the Makefile rules that take a unit suite's packages from
+// `go list`, and the variable they share.
+var discoveryPlaces = []string{"test", "coverage", "coverage-full", sharedDiscovery}
 
 // discoveryList is the package discovery of one Makefile place.
 type discoveryList struct {
@@ -182,12 +167,12 @@ type discoveryList struct {
 // Makefile text defines. A place without a `go list` over a tree is left out.
 func discoveryLists(makefile string) []discoveryList {
 	lines := strings.Split(makefile, "\n")
-	var lists []discoveryList
-	for _, place := range discoveryPlaces {
+	// block returns the text of a place and its first line's index, or -1.
+	block := func(place string) (string, int) {
 		startRe := regexp.MustCompile(`^` + regexp.QuoteMeta(place) + `\s*[:=]`)
 		start := slices.IndexFunc(lines, startRe.MatchString)
 		if start < 0 {
-			continue
+			return "", start
 		}
 		// The recipe or value runs on over tab-indented lines; make allows
 		// comment lines at column 0 between them.
@@ -195,9 +180,21 @@ func discoveryLists(makefile string) []discoveryList {
 		for end < len(lines) && (strings.HasPrefix(lines[end], "\t") || strings.HasPrefix(lines[end], "#")) {
 			end++
 		}
-		block := shellCommentRe.ReplaceAllString(strings.Join(lines[start:end], "\n"), "")
+		return shellCommentRe.ReplaceAllString(strings.Join(lines[start:end], "\n"), ""), start
+	}
+	var lists []discoveryList
+	for _, place := range discoveryPlaces {
+		text, start := block(place)
+		if start < 0 {
+			continue
+		}
+		// A recipe that expands the shared discovery has that one's roots.
+		if strings.Contains(text, "$("+sharedDiscovery+")") {
+			shared, _ := block(sharedDiscovery)
+			text += "\n" + shared
+		}
 		var roots []string
-		for _, call := range goListRe.FindAllStringSubmatch(block, -1) {
+		for _, call := range goListRe.FindAllStringSubmatch(text, -1) {
 			for _, tree := range goListTreeRe.FindAllStringSubmatch(call[1], -1) {
 				roots = append(roots, tree[1])
 			}
@@ -726,6 +723,14 @@ func TestUnreachedFindingsFailOnInternalPackageInNoList(t *testing.T) {
 	findings, err = unreachedFindings(root, acknowledged)
 	require.NoError(t, err)
 	require.Empty(t, findings)
+
+	// A recipe that expands the shared discovery has its roots, no others.
+	shared := "TEST_EXCLUDE := pkg/b$$|pkg/c$$\n\ntest:\n\t$(RACE_PKGS_DISCOVER); go test $$pkgs\n" + race
+	require.NoError(t, os.WriteFile(filepath.Join(root, makefilePath), []byte(shared), 0o644))
+	findings, err = unreachedFindings(root, acknowledged)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	require.Contains(t, findings[0].Error(), "Makefile:3: internal/d: the `go list` call of test does not name ./internal/...")
 }
 
 // TestUnreachedFindingsHonourEveryRoute is the negative control: each way a
