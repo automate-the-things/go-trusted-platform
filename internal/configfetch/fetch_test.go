@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,6 +153,35 @@ func TestGet_Bounded(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.status, status)
 			assert.Len(t, body, MaxResponse)
+		})
+	}
+}
+
+// TestGet_RefusalWithAnOpenBody proves that a refusal does not wait for its
+// body: the server sends the headers and keeps the response open, and the
+// status is there long before the deadline of the caller.
+func TestGet_RefusalWithAnOpenBody(t *testing.T) {
+	for name, text := range map[string]string{"no text": "", "a part of the text": `{"error":"no profile`} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(text))
+				_ = http.NewResponseController(w).Flush()
+				<-release
+			}))
+			defer server.Close()
+			defer close(release)
+
+			const deadline = 15 * time.Second
+			ctx, cancel := context.WithTimeout(context.Background(), deadline)
+			defer cancel()
+			start := time.Now()
+			status, body, err := Get(ctx, server.Client(), server.URL)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusNotFound, status)
+			assert.Equal(t, text, string(body))
+			assert.Less(t, time.Since(start), deadline/2)
 		})
 	}
 }

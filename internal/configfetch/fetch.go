@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
@@ -38,6 +39,9 @@ const (
 	MaxResponse = 1 << 20
 
 	maxRedirects = 10
+
+	// refusalTextWait bounds how long a refusal waits for its text.
+	refusalTextWait = time.Second
 )
 
 var (
@@ -89,8 +93,9 @@ func (e *notHTTPSError) Error() string {
 // anything else is ErrOrigin, so no answer is taken from a peer the TLS
 // configuration of client did not authenticate as the control plane. A
 // delivered configuration above MaxResponse is ErrTooLarge, and one that is
-// cut off is ErrConnection. The status alone tells a refusal: its body is
-// what arrived of it, cut at the same limit.
+// cut off is ErrConnection. The status alone decides a refusal, as
+// soon as it is there: its body is an optional text, what arrived of it within
+// refusalTextWait, cut at the same limit.
 func Get(ctx context.Context, client *http.Client, serverURL string) (int, []byte, error) {
 	origin, err := url.Parse(serverURL)
 	if err != nil {
@@ -99,6 +104,8 @@ func Get(ctx context.Context, client *http.Client, serverURL string) (int, []byt
 	if origin.Scheme != "https" || origin.Hostname() == "" {
 		return 0, nil, &Error{Kind: ErrOrigin, Cause: &notHTTPSError{server: origin.Redacted()}}
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(serverURL, "/")+Path, nil)
 	if err != nil {
 		return 0, nil, &Error{Kind: ErrRequest, Cause: err}
@@ -121,17 +128,22 @@ func Get(ctx context.Context, client *http.Client, serverURL string) (int, []byt
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode != http.StatusOK {
+		// The answer is known: the text gets a moment to arrive, and then
+		// the canceled request ends the read.
+		defer time.AfterFunc(refusalTextWait, cancel).Stop()
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, MaxResponse))
+		return resp.StatusCode, text, nil
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
-	if err != nil && resp.StatusCode == http.StatusOK {
+	if err != nil {
 		clear(body)
 		return 0, nil, &Error{Kind: ErrConnection, Cause: err}
 	}
 	if len(body) > MaxResponse {
-		if resp.StatusCode == http.StatusOK {
-			clear(body)
-			return 0, nil, ErrTooLarge
-		}
-		body = body[:MaxResponse]
+		clear(body)
+		return 0, nil, ErrTooLarge
 	}
 	return resp.StatusCode, body, nil
 }
