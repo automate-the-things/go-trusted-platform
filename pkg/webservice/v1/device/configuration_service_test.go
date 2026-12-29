@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
@@ -183,10 +185,7 @@ func TestConfiguration_ServerFaultIsNotARefusal(t *testing.T) {
 	for name, breakIt := range map[string]func(*configurationFixture){
 		"device lookup":  func(f *configurationFixture) { f.devices.err = cause },
 		"profile lookup": func(f *configurationFixture) { f.profiles.err = cause },
-		"several profiles hold the EK": func(f *configurationFixture) {
-			f.profiles.err = platformdevice.ErrAmbiguousProfileForDevice{Serial: "SN-42", ProfileIDs: []uint64{1, 2}}
-		},
-		"CA bundle": func(f *configurationFixture) { f.ca.err = cause },
+		"CA bundle":      func(f *configurationFixture) { f.ca.err = cause },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newConfigurationFixture(t)
@@ -204,4 +203,36 @@ func TestConfiguration_ServerFaultIsNotARefusal(t *testing.T) {
 		handler.GetConfiguration(rec, httptest.NewRequest(http.MethodGet, "/api/v1/device/configuration", nil))
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	})
+}
+
+// TestConfiguration_SeveralProfilesHoldTheEK proves that a device whose EK two
+// profiles hold gets a server fault, and that the server's log, not the answer,
+// names both profiles, so that an operator can settle it.
+func TestConfiguration_SeveralProfilesHoldTheEK(t *testing.T) {
+	ctx := context.Background()
+	f := newConfigurationFixture(t)
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(ctx))
+	profiles, err := platformdevice.NewProfileService(platformdevice.NewDatastore(storage, logging.DefaultLogger()))
+	require.NoError(t, err)
+	ek := newEKCertPEMForWebserviceTest(t)
+	f.devices.dev.EKCert = ek
+	ids := []uint64{4801517, 4801518}
+	for _, id := range ids {
+		require.NoError(t, profiles.Save(ctx, &entities.DeviceProfile{ID: id, Name: "p" + strconv.FormatUint(id, 10),
+			Role: entities.DeviceRoleWorker, EKCert: ek, Config: map[string]any{"hostname": configurationMarker}}))
+	}
+	_, f.profiles.err = profiles.FindBoundProfile(ctx, f.devices.dev)
+	require.Error(t, f.profiles.err)
+
+	rec := f.get(f.pki.leaf)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	for _, id := range ids {
+		assert.Contains(t, f.log.String(), strconv.FormatUint(id, 10), "the log names the profile")
+		assert.NotContains(t, rec.Body.String(), strconv.FormatUint(id, 10), "the answer does not")
+	}
+	assert.NotContains(t, rec.Body.String(), configurationMarker)
+	assert.NotContains(t, f.log.String(), configurationMarker)
 }
