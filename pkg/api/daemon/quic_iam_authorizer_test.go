@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 )
@@ -216,9 +217,51 @@ type storedUsersIAM struct {
 	// tokensSent records the PageToken of every List request.
 	tokensSent []string
 	pagesRead  int
+	// roles are the roles of every tenant; nil is storedBuiltinRoles.
+	roles []sdkiam.Role
+	// rolesErr, when set, fails every List of the roles.
+	rolesErr error
+}
+
+// The IDs the IAM store gives the built-in roles of a tenant. A stored user
+// carries these, never the names.
+const (
+	storedAdminRoleID = "0b5e3c1a-7f0d-4a53-9c57-5d2f6a1e0001"
+	storedUserRoleID  = "0b5e3c1a-7f0d-4a53-9c57-5d2f6a1e0002"
+)
+
+// storedBuiltinRoles are the roles a tenant is seeded with.
+func storedBuiltinRoles() []sdkiam.Role {
+	return []sdkiam.Role{
+		{ID: storedAdminRoleID, Name: common.ROLE_ADMIN},
+		{ID: storedUserRoleID, Name: "user"},
+	}
 }
 
 func (c *storedUsersIAM) User() sdkiam.UserClient { return storedUsers{client: c} }
+
+func (c *storedUsersIAM) Role() sdkiam.RoleClient { return storedRoleList{client: c} }
+
+type storedRoleList struct {
+	sdkiam.RoleClient
+	client *storedUsersIAM
+}
+
+func (r storedRoleList) List(_ context.Context, tenantID string, _ *sdkiam.ListRolesRequest) (*sdkiam.ListRolesResponse, error) {
+	if r.client.rolesErr != nil {
+		return nil, r.client.rolesErr
+	}
+	roles := r.client.roles
+	if roles == nil {
+		roles = storedBuiltinRoles()
+	}
+	listed := make([]sdkiam.Role, len(roles))
+	for i, role := range roles {
+		role.TenantID = tenantID
+		listed[i] = role
+	}
+	return &sdkiam.ListRolesResponse{Roles: listed}, nil
+}
 
 type storedUsers struct {
 	sdkiam.UserClient

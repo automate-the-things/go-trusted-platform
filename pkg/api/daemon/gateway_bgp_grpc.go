@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
 
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -34,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
+	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -137,34 +140,49 @@ func WithGatewayCertificateUsers(iam quicbaassdk.IAMClient) GatewayServiceOption
 // authorizeBGP refuses every caller but the platform's operator, whichever
 // listener it came in on: the routes belong to the whole deployment, not to a
 // tenant. A token caller and the holder of a client certificate both need the
-// admin role in the system tenant. A certificate carries no roles, so its
-// holder has those of its stored IAM user, and a holder that maps to no single
-// active user is refused. A caller with neither is admitted on its Unix peer
-// credentials alone (admitUnboundCaller).
+// admin role in the system tenant. A token names its roles. A certificate
+// carries none, so its holder has those of its stored IAM user
+// (certificateHolderIsAdmin), and a holder that maps to no single active user
+// is refused. A caller with neither is admitted on its Unix peer credentials
+// alone (admitUnboundCaller).
 func (s *GatewayService) authorizeBGP(ctx context.Context, method string) error {
 	if err := authorizeSystemCaller(ctx, s.systemTenantID, method); err != nil {
 		return err
 	}
-	var roles []string
+	var admin bool
 	if subject, fromEmail, isCertificate := certificateCaller(ctx); isCertificate {
 		user, ok := lookupCertificateUser(ctx, s.certificateUsers, s.systemTenantID, certificateUserMatcher(subject, fromEmail))
 		if !ok {
 			return status.Error(codes.PermissionDenied, ErrCertificateUserNotResolved{}.Error())
 		}
-		roles = user.Roles
+		admin = s.certificateHolderIsAdmin(ctx, user)
 	} else if _, isToken, tenantKnown := tokenCaller(ctx); isToken {
 		// A token whose tenant was not verified has no roles here, also when
 		// it came in over the Unix socket.
-		if tenantKnown {
-			roles = tokenCallerRoles(ctx)
-		}
+		admin = tenantKnown && slices.Contains(tokenCallerRoles(ctx), common.ROLE_ADMIN)
 	} else if _, bound := callerTenant(ctx); !bound {
 		return nil
 	}
-	if !slices.Contains(roles, common.ROLE_ADMIN) {
+	if !admin {
 		return status.Errorf(codes.PermissionDenied, "%s needs the %s role in the system tenant", method, common.ROLE_ADMIN)
 	}
 	return nil
+}
+
+// certificateHolderIsAdmin reports whether user, the stored user of a client
+// certificate, holds the admin role of the system tenant. The IAM store keeps
+// role IDs on a user, never names, so the role is resolved to its ID first. A
+// role that cannot be resolved is a refusal, and its cause is logged only.
+func (s *GatewayService) certificateHolderIsAdmin(ctx context.Context, user *sdkiam.User) bool {
+	lookupCtx, cancel := context.WithTimeout(ctx, iamRequestTimeout)
+	defer cancel()
+	adminID, err := restiam.ResolveRoleID(lookupCtx, s.certificateUsers.Role(), s.systemTenantID, common.ROLE_ADMIN)
+	if err != nil || adminID == "" {
+		slog.Warn("certificate caller refused: the admin role could not be resolved",
+			"tenant", s.systemTenantID, "user_id", user.ID, "error", err)
+		return false
+	}
+	return slices.Contains(user.Roles, adminID)
 }
 
 // tokenCallerRoles are the roles of the platform token tokenCaller classified.
