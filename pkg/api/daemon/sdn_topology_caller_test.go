@@ -120,7 +120,7 @@ var topologyCertificateTransports = map[string]func(*testing.T, *SDNService, *te
 	"MCP": func(t *testing.T, svc *SDNService, bundle *testutil.TestTLSBundle) grpc.ClientConnInterface {
 		config := mcp.DefaultConfig()
 		config.PeerAuthenticator = newTestMTLSPeerAuthenticator(t, bundle.CAPool)
-		server := newMCPTestServer(t, NewMCPServiceProvider(&MCPServiceProviderConfig{SDNService: svc}), config, bundle.ServerTLSConfig())
+		server := newMCPTestServer(t, NewMCPServiceProvider(&MCPServiceProviderConfig{SDNService: svc}), config, bundle.ServerTLSConfig(), logging.DefaultLogger())
 		return connectMCP(t, server, platform.WithTLSConfig(bundle.ClientTLSConfig())).Connection()
 	},
 }

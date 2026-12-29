@@ -97,15 +97,22 @@ func serveMCPProvider(t *testing.T, provider *MCPServiceProvider) *sdkmcp.Adapte
 // connects the SDK's MCP adapter to it with phase35MCPToken.
 func serveMCPConfig(t *testing.T, provider *MCPServiceProvider, config *mcp.Config) *sdkmcp.Adapter {
 	t.Helper()
-	server := newMCPTestServer(t, provider, config, &tls.Config{MinVersion: tls.VersionTLS13})
+	return serveMCPLogged(t, provider, config, logging.DefaultLogger())
+}
+
+// serveMCPLogged is serveMCPConfig with the server logging to logger.
+func serveMCPLogged(t *testing.T, provider *MCPServiceProvider, config *mcp.Config, logger *logging.Logger) *sdkmcp.Adapter {
+	t.Helper()
+	server := newMCPTestServer(t, provider, config, &tls.Config{MinVersion: tls.VersionTLS13}, logger)
 	return connectMCP(t, server, platform.WithTLSConfig(phase35ClientTLS(server)), platform.WithBearerToken(phase35MCPToken))
 }
 
-// newMCPTestServer serves provider on a TLS listener. The daemon serves MCP
-// over TLS 1.3 only, and the SDK sends a bearer token over https:// only.
-func newMCPTestServer(t *testing.T, provider *MCPServiceProvider, config *mcp.Config, serverTLS *tls.Config) *httptest.Server {
+// newMCPTestServer serves provider on a TLS listener, logging to logger. The
+// daemon serves MCP over TLS 1.3 only, and the SDK sends a bearer token over
+// https:// only.
+func newMCPTestServer(t *testing.T, provider *MCPServiceProvider, config *mcp.Config, serverTLS *tls.Config, logger *logging.Logger) *httptest.Server {
 	t.Helper()
-	server := httptest.NewUnstartedServer(mcp.NewServer(provider, config, logging.DefaultLogger()).Handler())
+	server := httptest.NewUnstartedServer(mcp.NewServer(provider, config, logger).Handler())
 	server.TLS = serverTLS
 	server.StartTLS()
 	t.Cleanup(server.Close)
