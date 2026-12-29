@@ -269,7 +269,7 @@ func serveProcess(ctx context.Context, name string, opts serviceOptions, deps se
 		}
 	}
 
-	services, err := datapathServices(def, gw)
+	services, err := liveServices(def, gw)
 	if err != nil {
 		return err
 	}
@@ -435,16 +435,18 @@ func vpnLeaseControl(ctx context.Context, cfg *ServeConfig, gw *gateway.Gateway,
 // servicePolicy admits the supervisor to the control service. Only the
 // datapath process also admits the service account, through which the
 // parser processes reach the kernel state they may not program themselves;
-// a parser process admits no other parser. Only the `wireguard` process
+// a parser process admits no other parser. platformd's accounts are admitted
+// by the two processes that serve it live: the datapath process and the
+// routing process, which runs the BGP speaker. Only the `wireguard` process
 // serves the VPN plane (VPNPlaneService).
 func servicePolicy(def process.Definition, opts serviceOptions, settings *process.Settings) ipc.Policy {
 	// Only the wireguard child's socket admits VPNPlaneService (ruling 942).
 	policy := ipc.Policy{ControlUIDs: []uint32{opts.supervisorUID}, VPNPlane: def.Name == process.WireGuardProcess}
 	if def.Class == process.ClassKernel {
 		policy.DatapathUIDs = []uint32{opts.uid}
-		if settings != nil {
-			policy.PlatformUIDs = settings.PlatformUIDs
-		}
+	}
+	if settings != nil && (def.Class == process.ClassKernel || hostsTransit(def)) {
+		policy.PlatformUIDs = settings.PlatformUIDs
 	}
 	// Ruling 942: VPNPlaneService is served only on the `wireguard`
 	// process's socket, the process that owns the hub device; the vpn
@@ -471,11 +473,20 @@ func withIdentity(policy ipc.Policy, def process.Definition, identity *ipc.Ident
 	return policy
 }
 
-// datapathServices is what the datapath child serves platformd live on
-// GatewayServicesService (#660): the gateway's load balancer and NAT64, and
-// a perf service on the runtime's OVS client. Every other process serves
-// none, so those calls refuse with ErrServiceNotActive.
-func datapathServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
+// hostsTransit reports whether def is the process that runs the BGP speaker.
+func hostsTransit(def process.Definition) bool {
+	return slices.Contains(def.Services, gateway.ServiceTransit)
+}
+
+// liveServices is what a child serves platformd live on
+// GatewayServicesService (#660). The datapath child serves the gateway's load
+// balancer and NAT64, and a perf service on the runtime's OVS client; the
+// routing child, and no other, serves BGP. Every other process serves none,
+// so those calls refuse with ErrServiceNotActive.
+func liveServices(def process.Definition, gw *gateway.Gateway) (ipc.Services, error) {
+	if hostsTransit(def) {
+		return ipc.Services{BGP: gw}, nil
+	}
 	if def.Class != process.ClassKernel {
 		return ipc.Services{}, nil
 	}

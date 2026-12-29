@@ -264,6 +264,16 @@ func serve(v *viper.Viper, logger *slog.Logger, signals <-chan os.Signal, sweep 
 	// release it on every exit path, after gw.Stop has removed flows.
 	defer closeGatewayRuntime(gw, logger)
 
+	// platformd asks the supervisor whether BGP is configured when no
+	// routing process answers, so the supervisor answers from the start.
+	if supervisor != nil {
+		stopConfiguration, err := supervisor.ServeConfiguration(gw, cfg.Process.PlatformUIDs)
+		if err != nil {
+			return err
+		}
+		defer stopConfiguration()
+	}
+
 	// Assemble the control-plane telemetry reporter before starting
 	// services so configuration errors surface before the datapath is
 	// touched.

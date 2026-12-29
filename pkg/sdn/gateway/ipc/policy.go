@@ -37,7 +37,7 @@ import (
 // under the same admission: it removes only what a run of RemoveVPNPeer
 // calls on the plane it names could remove, so it grants the parser uid
 // nothing the per-peer verb does not already grant. PlatformUIDs admits platformd's uid to
-// GatewayServicesService (#660), the live load-balancer, NAT64 and perf
+// GatewayServicesService (#660), the live load-balancer, NAT64, perf and BGP
 // surface, and to nothing else.
 type Policy struct {
 	// ControlUIDs may call every method. Empty means uid 0 only.
@@ -138,6 +138,12 @@ var methodAdmissions = map[string]admission{
 	ipcv1.GatewayServicesService_PerfFlows_FullMethodName:      supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfDatapath_FullMethodName:   supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfConntrack_FullMethodName:  supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPStatus_FullMethodName:      supervisorOrPlatform,
+	ipcv1.GatewayServicesService_RoutingProcess_FullMethodName: supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPPeers_FullMethodName:       supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPPrefixes_FullMethodName:    supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPAnnounce_FullMethodName:    supervisorOrPlatform,
+	ipcv1.GatewayServicesService_BGPWithdraw_FullMethodName:    supervisorOrPlatform,
 }
 
 // admits reports whether uid is in the list, treating an empty list as
@@ -182,19 +188,38 @@ func (p Policy) admitCaller(method string, creds peercred.UnixCredentials, bound
 // context or the call never reached it.
 func (p Policy) unaryInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		creds, ok := peercred.UnixCredentialsFromContext(ctx)
-		if !ok {
-			return nil, status.Error(codes.Unauthenticated, peercred.ErrCredentialsNotInContext{}.Error())
-		}
-		var bound Caller
-		if p.Identity != nil {
-			if pr, ok := peer.FromContext(ctx); ok {
-				bound, _ = callerOf(pr.AuthInfo)
-			}
-		}
-		if err := p.admitCaller(info.FullMethod, creds, bound); err != nil {
-			return nil, status.Error(codes.PermissionDenied, err.Error())
+		if err := p.admitContext(ctx, info.FullMethod); err != nil {
+			return nil, err
 		}
 		return handler(ctx, req)
 	}
+}
+
+// streamInterceptor enforces the policy on every streaming RPC, as
+// unaryInterceptor does on the unary ones.
+func (p Policy) streamInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := p.admitContext(stream.Context(), info.FullMethod); err != nil {
+			return err
+		}
+		return handler(srv, stream)
+	}
+}
+
+// admitContext applies the policy to a call of method by the peer in ctx.
+func (p Policy) admitContext(ctx context.Context, method string) error {
+	creds, ok := peercred.UnixCredentialsFromContext(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, peercred.ErrCredentialsNotInContext{}.Error())
+	}
+	var bound Caller
+	if p.Identity != nil {
+		if pr, ok := peer.FromContext(ctx); ok {
+			bound, _ = callerOf(pr.AuthInfo)
+		}
+	}
+	if err := p.admitCaller(method, creds, bound); err != nil {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+	return nil
 }

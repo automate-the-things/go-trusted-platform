@@ -598,9 +598,10 @@ type GatewayConfig struct {
 	// DatapathSocket is the control socket of gatewayd's datapath child
 	// (`<process.runtime-dir>/datapath.sock`, normally
 	// /run/gatewayd/datapath.sock). platformd serves the load-balancer,
-	// NAT64 and perf verbs from it over live IPC (#660). Empty leaves the
-	// load-balancer and NAT64 verbs unavailable and perf on platformd's
-	// local OVS connection.
+	// NAT64 and perf verbs from it over live IPC (#660), and the BGP verbs
+	// from the routing child's socket beside it, routing.sock. Empty leaves
+	// the load-balancer, NAT64 and BGP verbs unavailable and perf on
+	// platformd's local OVS connection.
 	DatapathSocket string `yaml:"datapath-socket,omitempty" json:"datapath_socket,omitempty" mapstructure:"datapath-socket"`
 }
 
