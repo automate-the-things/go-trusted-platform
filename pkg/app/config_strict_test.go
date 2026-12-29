@@ -16,6 +16,8 @@ package app
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -201,6 +203,68 @@ func TestCheckPlatformConfig_RetiredCAKeyRepresentations(t *testing.T) {
 			assert.Equal(t, tc.line, target.Keys[0].Line)
 		})
 	}
+}
+
+// fileViper reads doc from a file called name, as platformd does.
+func fileViper(t *testing.T, name, doc string) *viper.Viper {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, []byte(doc), 0o600))
+	v := viper.New()
+	v.SetConfigFile(path)
+	if filepath.Ext(name) == "" {
+		v.SetConfigType("yaml")
+	}
+	require.NoError(t, v.ReadInConfig())
+	return v
+}
+
+// TestCheckPlatformConfig_AmbiguousCASection: a file that spells the
+// certificate-authority section in several letter cases is refused on both
+// loader paths, because viper keeps one spelling and could drop the one with
+// the retired key. One spelling, in any case, is not ambiguous.
+func TestCheckPlatformConfig_AmbiguousCASection(t *testing.T) {
+	const lower, title = "certificate-authority", "Certificate-Authority"
+	for _, tc := range []struct {
+		name      string
+		doc       string
+		spellings []string // nil: accepted
+	}{
+		{name: "retired key in the lower-case section", doc: lower + ": {platform-ca: 1}\n" + title + ": {selected-ca: 1}\n", spellings: []string{title, lower}},
+		{name: "retired key in the other section", doc: title + ": {platform-ca: 1}\n" + lower + ": {selected-ca: 1}\n", spellings: []string{title, lower}},
+		{name: "no lower-case section", doc: "CERTIFICATE-AUTHORITY: {platform-ca: 1}\n" + title + ": {selected-ca: 1}\n", spellings: []string{"CERTIFICATE-AUTHORITY", title}},
+		{name: "no retired key", doc: lower + ": {selected-ca: 1}\n" + title + ": {default-validity: 1}\n", spellings: []string{title, lower}},
+		{name: "one spelling from a merge", doc: "<<: {" + title + ": {platform-ca: 1}}\n" + lower + ": {selected-ca: 1}\n", spellings: []string{title, lower}},
+		{name: "one spelling", doc: title + ": {selected-ca: 1}\n"},
+		{name: "nested section of the same name", doc: "x-ca: {" + title + ": {}}\n" + lower + ": {selected-ca: 1}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for path, err := range map[string]error{
+				"yaml":              CheckPlatformConfigYAML([]byte(tc.doc)),
+				"viper":             CheckPlatformConfigViper(fileViper(t, "config.yaml", tc.doc)),
+				"viper, plain name": CheckPlatformConfigViper(fileViper(t, "config", tc.doc)),
+			} {
+				if tc.spellings == nil {
+					assert.NoError(t, err, path)
+					continue
+				}
+				var target *ErrAmbiguousConfigSection
+				if assert.ErrorAs(t, err, &target, path) {
+					assert.Equal(t, lower, target.Section, path)
+					assert.Equal(t, tc.spellings, target.Spellings, path)
+					assert.Contains(t, err.Error(), tc.spellings[0], path)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckPlatformConfigViper_FileGone: the spellings cannot be checked
+// without the file, so its absence is an error.
+func TestCheckPlatformConfigViper_FileGone(t *testing.T) {
+	v := fileViper(t, "config.yaml", "hostname: cp-01\n")
+	require.NoError(t, os.Remove(v.ConfigFileUsed()))
+	require.ErrorIs(t, CheckPlatformConfigViper(v), os.ErrNotExist)
 }
 
 // TestCheckPlatformConfigYAML_UnreadableByViper: a document platformd could
