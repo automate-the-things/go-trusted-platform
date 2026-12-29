@@ -42,7 +42,7 @@ Kept here until the provider's repository exists. Every row is in Dev complete s
 - A resource is named after the kind it manages and an attribute after the SDK field it maps, in snake case; the provider invents no name.
 - Its licence is that of the SDK it imports: AGPL-3.0, or a commercial licence.
 - Its address in the OpenTofu registry is `automate-the-things/trustedplatform`: the namespace is the company's GitHub organization, as for terraform-provider-quicbaas (`automate-the-things/quicbaas`). A user writes the address in every configuration, so it never changes after the first publication (the project owner's decision, company ruling 2379).
-- It is published there, from a public repository, with the first release candidate. No earlier release is published. The schemas may still change until the production release of the platform's version 1.
+- It is published there, from a public repository, with the first release candidate. No earlier release is published. The schemas may still change until the production release of version 1 (the project owner's decision, company ruling 2382); the address stays as first published.
 - A release carries the OpenPGP signature the registry checks, which is classical and shown as classical (go-xkms `docs/crypto-agility/engineering.md`, section 2). The project's own signature, hybrid by default (go-xkms `release-statement`), and the SBOM ship beside it.
 - The key of the registry's signature is the provider's own, signs nothing else and can be replaced.
 
