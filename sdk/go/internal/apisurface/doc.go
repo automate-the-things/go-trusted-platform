@@ -20,6 +20,6 @@
 //
 // After the freeze (frozen: true in docs/public-surface/surfaces.yaml) the
 // API is also compared with testdata/exported_api.released.golden, the API of
-// the last release: a removed or changed name of a stable surface then fails
-// even with a rewritten golden file, and an added name passes.
+// the last release: a removed or changed name then fails even with a rewritten
+// golden file, and an added name passes.
 package apisurface

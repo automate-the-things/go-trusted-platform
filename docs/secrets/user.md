@@ -1,6 +1,6 @@
 # Configuration Secret Resolution — Using It
 
-> **Status: NORMATIVE** · Scope: secret references in the platform configuration file · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: secret references in the platform configuration file · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -186,6 +186,11 @@ platformctl bootstrap secrets status --config /etc/trusted-platform/config.yaml 
 `--show-uris` prints **masked** URIs — scheme plus two path segments, then
 `/***`. Nothing prints a value.
 
+`status` and `verify` see only `kms://`, `remote-kms://`, `env://` and
+`idevid://` references. They say nothing about a `file://`, `dynamic://` or
+`xkms://` reference, so `No secret URIs found` does not prove that the file has
+none. A reference under a nested key can be counted twice.
+
 ---
 
 ## Move existing secrets into the KMS
@@ -200,7 +205,11 @@ file on a node.
        --config /etc/trusted-platform/config.yaml --dry-run
    ```
 
-2. Store each value as raw bytes under the path shown, for example
+   The table masks the new path. Add `--output json` to see it in full, in
+   `new_uri`. It is `config/` and then the keys that lead to the field, joined
+   with `/`: `bmc.password` becomes `config/bmc/password`. A nested value can be
+   listed a second time under its last key alone; ignore that line.
+2. Store each value as raw bytes under its full path, for example
    `config/bmc/password` (see `kms://` above).
 3. Rewrite the file. A backup is taken unless you pass `--no-backup`:
 
@@ -213,6 +222,9 @@ file on a node.
 `kms://config/<path>` but **does not store the values**. Without step 2 the
 daemon refuses to start with "secret not found". Keep the old source of each
 value until the daemon has started with the new file.
+
+**References inside a YAML list are not rewritten**, although the summary can
+count them. Read the new file and change those by hand.
 
 If the rewrite fails, the backup is restored. Without `--force`, a value that
 cannot be read stops the command before anything is written.

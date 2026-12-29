@@ -5,7 +5,7 @@
 
 Master reference for how `platformctl bootstrap run` produces a working
 Trusted Platform deployment — from BMC discovery through
-virtual-media install to `platformd` serving requests.
+the network or virtual-media install to `platformd` serving requests.
 
 **Audience:** operators deploying real hardware, and developers modifying
 `pkg/bootstrap/`, `pkg/iso/`, `pkg/ipxe/`, or `pkg/cli/commands/iso/`.
@@ -180,8 +180,9 @@ installer's own defaults.
     └─────────────────────────────────────┘
 ```
 
-A missing config does not stop the installation. An installation that fails
-stops in the installer and does not reboot.
+A missing config does not stop the installation. When the
+installation fails, the installer uploads its log and powers the node off. The
+node does not reboot.
 
 **Hostname resolution runs independently** (even when PRIO 2 wins the
 config race):
@@ -189,9 +190,12 @@ config race):
 ```
 PRIO -1: GET /config/mac/<mac>/hostname   (deployment container)
 PRIO  0: platform_hostname=X kernel cmdline
-PRIO  1: installer.yaml's os.hostname key
+PRIO  1: os.hostname in the installer.yaml baked into the ISO
 PRIO  2: Alpine live-env `hostname` command (fallback)
 ```
+
+When the result is empty or a placeholder such as `localhost` or `alpine`, the
+installer uses `trusted-platform`.
 
 Having hostname as a separate fetch lets a **shared ISO** serve CP
 and GW installs simultaneously: each node gets its role's full config
@@ -250,8 +254,10 @@ sizes signed with the Secure Boot DB key. Diskless is chosen per node:
 `boot_model: diskless` in `bootstrap.yaml` reaches the container manifest, and
 only that node's device script adds `platform_boot_model=diskless`. The root
 hash is never served as mutable metadata or taken from a command line the
-network supplies: the installer verifies the signed manifest against the DB
-certificate and writes `platform_roothash=` (not systemd's `roothash=`, which
+network supplies: the installer verifies the signed manifest against the
+platform's DB certificate, read from the firmware's enrolled `db` or, with
+`resign-mode: remote`, from the control plane's KMS, never from the install
+media. It then writes `platform_roothash=` (not systemd's `roothash=`, which
 dracut's systemd-veritysetup generator would also act on), the salt, the sizes
 and `platform_rootfs_url=` / `platform_verity_url=` into the UKI command line
 it signs, so Secure Boot and measured boot bind the fetched root to the
@@ -264,14 +270,18 @@ disk node's command line carries no diskless parameter and its hooks unlock
 LUKS. `platform-initrd` fetches both files into bounded
 tmpfs, opens the root as a device-mapper verity table with the signed root
 hash and pinned parameters, mounts the squashfs read-only, and overlays it
-with tmpfs at `/sysroot`. dm-verity checks every block as it is read, so a
+with tmpfs at `/sysroot`. The hook then writes the node's own hostname,
+resolver and interface settings into that overlay, because every node of a
+media set boots the same root. dm-verity checks every block as it is read, so a
 substituted image panics the node at the squashfs mount instead of booting.
 After `switch_root` the node is stateless. There is no LUKS root to seal, so
 the `tpm-firstboot-seal` service exits before its LUKS lookup. `platformd` reads the boot model from the
 kernel command line and decides provisioning from the TPM alone: a TPM holding
 the EK, SSRK, Platform SRK, IAK and IDevID at their persistent handles is
-adopted untouched on every boot, and an unprovisioned one runs first
-provisioning once ([docs/tpm/architecture.md §4d](../tpm/architecture.md)).
+adopted untouched on every boot, and one that holds none of them runs first
+provisioning once. A TPM that holds only some of them, or another kind of key at
+one of the handles, stops startup: `platformd` does not clear it
+([docs/tpm/architecture.md §4d](../tpm/architecture.md)).
 On every later boot the identity certificates are gone with the tmpfs, so
 `platformd` fetches them back from the control plane rather than re-mint them.
 It presents its recorded IDevID over mTLS with the TPM-resident key and
@@ -302,9 +312,19 @@ container shares the ISO over SMB and serves per-node files over HTTP on port
 | 7 | Teardown | Checks that the control plane is healthy, then removes the container |
 
 Teardown is skipped when the control-plane health check fails, so the
-container stays available. A node with `boot_node: true` also keeps it.
+container stays available. With `boot_node: true` under `deployer` the
+container also stays, and keeps serving boot files.
 
-Phases 3 and 5 boot a node through virtual media like this:
+Phase 1 runs only when `bootstrap.yaml` has a `switch` section. In phases 3
+and 5 the nodes of a phase install at the same time, and a node with
+`skip_install: true` is not installed.
+
+`boot_method` on a node is `pxe` (the default) or `virtual-media`. `role` is
+`control-plane`, `gateway` or `worker`; this page calls a `worker` a compute
+node.
+
+With `pxe` the node boots from the container over the network, and no ISO is
+mounted. With `virtual-media` phases 3 and 5 boot a node like this:
 
 ```
 Operator machine              Deployment container         Target node / BMC
@@ -329,14 +349,24 @@ Operator machine              Deployment container         Target node / BMC
       │                               │          first boot: provision
       │                               │          the TPM, seal the keys,
       │                               │          start platformd
+      │                               │ registration.json          │
+      │                               │◀───────────────────────────│
       │ poll https://<node>/api/v1/status until it answers         │
       │───────────────────────────────────────────────────────────▶│
 ```
+
+When no install log arrives within 15 minutes, a virtual-media boot is tried
+again, up to three attempts in all.
 
 The per-MAC files are `/config/mac/<mac>/installer.yaml` and
 `/config/mac/<mac>/hostname`. Gateway and compute nodes also get
 `ca-bundle.pem` and `bootstrap-spki-pin`. The install log goes to
 `/installs/mac/<mac>/install.log`.
+
+The node also uploads `registration.json` below `/installs/<hostname>/` and
+`/installs/mac/<mac>/`. When the file
+gives an address, the poll goes to that address. The file is not proof of
+health: only an HTTPS 200 from the node is.
 
 The phase names are constants in `pkg/bootstrap/orchestrator.go`. See also
 [`../bootstrap/architecture.md`](../bootstrap/architecture.md).
@@ -369,10 +399,11 @@ nodes:                              /config/mac/aa-bb-cc-11-22-33/
                                       hostname        ("edge-01")
 ```
 
-At install, `autoinstall.sh` enumerates every NIC on the target node,
-tries each MAC against the config server, and the first MAC that
-matches wins. Multi-NIC hosts get their role's config regardless of
-which interface the live environment enumerates as `eth0`.
+At install, `autoinstall.sh` goes through the interfaces whose name starts
+with `eth` or `en`, tries each MAC against the config server, and the first
+MAC that matches wins. The MAC that matches need not belong to the interface
+that carries the request. When `eth0` has no IPv4 address, the installer first
+runs DHCP on it.
 
 ---
 
@@ -385,11 +416,20 @@ which interface the live environment enumerates as `eth0`.
 platform_config=http://<deployer>:8080/config/mac
 ```
 
+With `--config-server` it also adds `bootstrap_strategy`, `bootstrap_dns`,
+`bootstrap_noise_key` and `bootstrap_spki_pin`, each only when the build sets
+it.
+
 At install time, `autoinstall.sh` appends the MAC and file name:
 
 ```
 http://<deployer>:8080/config/mac/<mac-dashed>/installer.yaml
 ```
+
+When that request gives no config, it tries the older query form
+`http://<deployer>:8080/config/mac?mac=<mac-colons>` before it goes on to the
+next interface. An empty body, or one that starts with `<`, counts as no
+config.
 
 The hostname is read from `/config/mac/<mac-dashed>/hostname` on the host
 that `platform_debug_sink` names. Without that parameter the installer tries
@@ -417,7 +457,7 @@ post-bootstrap config delivery (`docs/provisioning/config-delivery.md`):
 | Authentication | None | EAB (External Account Binding) credential + nonce |
 | Config source | Template + overrides merged by orchestrator | `platformd` device-profile store |
 | Device identification | MAC address | TPM EK serial → MAC → prefix match |
-| Failure mode | Falls back to the baked config, then to installer defaults | Pending session with a QR code for the operator |
+| Failure mode | Falls back to the baked config, then to installer defaults | A device whose EAB credential does not name its own profile is refused. With no EAB service or no profile service wired, an unmatched device gets a pending session and a provisioning URL for the operator |
 
 The two flows are independent code paths.
 
@@ -429,7 +469,7 @@ The two flows are independent code paths.
 |---------|------|-----|
 | Orchestrator phases | `pkg/bootstrap/orchestrator.go` | `docs/bootstrap/architecture.md` (Data flow) |
 | Template merge | `pkg/config.DeepMergeYAMLFiles` | `docs/device-templates.md` |
-| Per-MAC publishing | `pkg/bootstrap/virtual_media.go::stagePerMACConfig` | `docs/bootstrap/architecture.md` (Phase 3 · Control plane) |
+| Per-MAC publishing | `pkg/bootstrap/virtual_media.go::stagePerMACConfig` | `docs/bootstrap/architecture.md` (Data flow) |
 | HTTP config server | `pkg/ipxe/http_server.go` | `docs/ipxe/architecture.md` |
 | ISO build (baked mode) | `pkg/iso/customize.go`, `pkg/cli/commands/iso/create.go` | `docs/installer/iso-building.md` |
 | autoinstall priority chain | `pkg/iso/customize.go` (embedded shell) | `docs/installer/autoinstall.md` |

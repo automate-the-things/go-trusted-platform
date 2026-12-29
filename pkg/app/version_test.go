@@ -15,6 +15,7 @@ package app
 
 import (
 	"encoding/json"
+	"runtime/debug"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -304,4 +305,40 @@ func TestGetVersionReflectsGlobalVariables(t *testing.T) {
 	// First version object should still have old values
 	assert.Equal(t, "dynamic-test", version.Name)
 	assert.Equal(t, "2.0.0", version.Version)
+}
+
+// buildInfo returns a reader of build information that holds the settings.
+func buildInfo(settings ...debug.BuildSetting) func() (*debug.BuildInfo, bool) {
+	return func() (*debug.BuildInfo, bool) {
+		return &debug.BuildInfo{Settings: settings}, true
+	}
+}
+
+func TestBuildTags_FromTheBuildInformation(t *testing.T) {
+	want := []string{"iam", "rest", "webui"}
+	for name, value := range map[string]string{
+		"commas":            "webui,iam,rest",
+		"spaces":            "webui iam rest",
+		"commas and spaces": " webui, iam  rest,",
+		"a tag named twice": "webui,iam,rest,iam",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := buildTags(buildInfo(
+				debug.BuildSetting{Key: "-compiler", Value: "gc"},
+				debug.BuildSetting{Key: "-tags", Value: value},
+				debug.BuildSetting{Key: "CGO_ENABLED", Value: "1"},
+			))
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestBuildTags_NoTagIsEmpty(t *testing.T) {
+	assert.Empty(t, buildTags(buildInfo()))
+	assert.Empty(t, buildTags(buildInfo(debug.BuildSetting{Key: "-compiler", Value: "gc"})))
+	assert.Empty(t, buildTags(buildInfo(debug.BuildSetting{Key: "-tags", Value: ""})))
+}
+
+func TestBuildTags_NoBuildInformationIsEmpty(t *testing.T) {
+	assert.Empty(t, buildTags(func() (*debug.BuildInfo, bool) { return nil, false }))
 }

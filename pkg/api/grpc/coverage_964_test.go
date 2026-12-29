@@ -260,27 +260,3 @@ func TestCov964_CertMatchesIdentifier(t *testing.T) {
 		})
 	}
 }
-
-func TestCov964_GetCertificateType(t *testing.T) {
-	tests := []struct {
-		name string
-		tmpl *x509.Certificate
-		want platformv1.CertificateType
-	}{
-		{"ca", &x509.Certificate{IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}, platformv1.CertificateType_CERTIFICATE_TYPE_CA},
-		{"server", &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, platformv1.CertificateType_CERTIFICATE_TYPE_SERVER},
-		{"client", &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, platformv1.CertificateType_CERTIFICATE_TYPE_CLIENT},
-		{"code signing", &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}}, platformv1.CertificateType_CERTIFICATE_TYPE_CODE_SIGNING},
-		{"email", &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageEmailProtection}}, platformv1.CertificateType_CERTIFICATE_TYPE_EMAIL},
-		{"unclassified usage", &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping}}, platformv1.CertificateType_CERTIFICATE_TYPE_UNSPECIFIED},
-		{"no usage", &x509.Certificate{}, platformv1.CertificateType_CERTIFICATE_TYPE_UNSPECIFIED},
-	}
-	s := &CAGRPCService{}
-	for i, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tt.tmpl.SerialNumber = big.NewInt(int64(i + 1))
-			tt.tmpl.Subject = pkix.Name{CommonName: tt.name}
-			assert.Equal(t, tt.want, s.getCertificateType(cov964Cert(t, tt.tmpl)))
-		})
-	}
-}

@@ -129,7 +129,14 @@ type ErrBootOverrideUnsupported struct {
 	Vendor  string
 	Device  string
 	Reason  string
+	// Cause is set when the backend was refused for a device its command
+	// does route, and nil when the command cannot route the device. The
+	// dispatch layer falls through to the PATCH only without a cause.
+	Cause error
 }
+
+// Unwrap returns the refusal that kept the backend from a device it routes.
+func (e ErrBootOverrideUnsupported) Unwrap() error { return e.Cause }
 
 func (e ErrBootOverrideUnsupported) Error() string {
 	msg := "bmc: boot override unsupported"

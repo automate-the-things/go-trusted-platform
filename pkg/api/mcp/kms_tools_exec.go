@@ -273,7 +273,7 @@ func (r *ToolRegistry) executeKMSListKeys(ctx context.Context, args map[string]i
 		limit = 50
 	}
 
-	result, err := r.service.KMSListKeys(ctx, limit, 0)
+	result, err := r.service.KMSListKeys(ctx, limit, getString(args, "cursor"))
 	if err != nil {
 		return nil, err
 	}
@@ -517,11 +517,16 @@ func (r *ToolRegistry) executeKMSVerify(ctx context.Context, args map[string]int
 		return nil, ErrKMSSignatureRequired
 	}
 
+	hashAlgorithm, err := signHashAlgorithmName(args)
+	if err != nil {
+		return nil, err
+	}
+
 	result, err := r.service.KMSVerify(ctx, &KMSVerifyRequest{
 		KeyID:         keyID,
 		Message:       message,
 		Signature:     signature,
-		HashAlgorithm: signHashAlgorithmName(args),
+		HashAlgorithm: hashAlgorithm,
 		KeyVersion:    getInt(args, "key_version"),
 	})
 	if err != nil {

@@ -34,7 +34,8 @@ in [`docs/provisioning/cli.md`](../provisioning/cli.md).
 | `--verbose` | `-v` | `false` | | Verbose output |
 | `--no-color` | | `false` | `NO_COLOR` | Disable coloured output |
 
-**All three `install` verbs rebind `-v` to their own `--verbose`,** and
+**`install system`, `install uki` and `install uki-rebuild` rebind `-v` to their
+own `--verbose`,** and
 `install`, `iso` and `wipe` each define a local `--config` or `--debug` that
 shadows nothing at the root but reads differently. `wipe` binds `-V` (capital)
 to `--verbose` and `-p` to `--path`. **Use long forms in scripts.**
@@ -43,7 +44,7 @@ to `--verbose` and `-p` to `--path`. **Use long forms in scripts.**
 
 | Verb | Needs `platformd`? |
 |---|---|
-| `install system`, `install uki`, `install uki-rebuild` | **No.** They run entirely locally — on install media, or on the node itself. |
+| `install system`, `install configured-disk`, `install uki`, `install uki-rebuild` | **No.** They run entirely locally — on install media, or on the node itself. |
 | `wipe` | **No.** |
 | `iso create`, `iso test *`, `iso module-signing-key` | **No.** They run locally. |
 | `iso download`, `iso extract`, `iso customize`, `iso build`, `iso profile *` | **No.** They run locally through `pkg/iso` and `pkg/installer`. See §4. |
@@ -54,9 +55,10 @@ to `--verbose` and `-p` to `--path`. **Use long forms in scripts.**
 ## 2. `platformctl install`
 
 ```
-platformctl install system        Install complete operating system
-platformctl install uki           Build a Unified Kernel Image
-platformctl install uki-rebuild   Rebuild and re-sign the UKI after a kernel update
+platformctl install system            Install complete operating system
+platformctl install uki               Build a Unified Kernel Image
+platformctl install uki-rebuild       Rebuild and re-sign the UKI after a kernel update
+platformctl install configured-disk   Print the target disk an installer config file names
 ```
 
 ### 2.1 `platformctl install system`
@@ -122,6 +124,11 @@ platformctl install system --config /etc/platformd/install.yaml \
 `disk.encryption.password` / `passphrase` in the config and no `--password`, the
 command fails with `ErrPasswordRequired` before touching the disk.
 
+**An unknown choice is refused.** `--os`, `--partition-table`, `--filesystem` and
+`--lockdown-mode` accept only the values listed above. Any other value, an empty
+one included, fails before the config file is read, and the error lists the
+allowed values.
+
 **Secrets on the command line are visible.** `--password`, `--root-password` and
 `--eab-hmac` land in the process table and in shell history. Put them in the
 config file (mode 0600) or an environment variable expanded by the shell, and
@@ -175,6 +182,30 @@ re-seals automatically, so it ends at the passphrase prompt
 also writes a kernel-update hook so an ordinary `apk upgrade linux-lts` triggers
 this automatically; `uki-rebuild` is the manual path when that hook failed to
 install.
+
+### 2.4 `platformctl install configured-disk`
+
+Print the `disk.device` an installer config file names, read exactly as
+`install system` reads it. Nothing is installed or changed. The autoinstall
+script chooses its target disk with it ([autoinstall.md](autoinstall.md) §1).
+
+| Flag | Type | Default | Meaning |
+|---|---|---|---|
+| `--config` | string | `/etc/platformd/install.yaml` | Installer config file |
+
+| Outcome | stdout | Exit status |
+|---|---|---|
+| The file names a device | the device | 0 |
+| The file names no device; a default is never reported | nothing | 0 |
+| The file is missing, cannot be read or is not a valid configuration | nothing | 1 |
+| The device holds a control character, such as a newline | nothing | 1 |
+
+Logs and errors go to stderr. Environment variables in the file are not
+expanded, as in `install system`.
+
+```bash
+platformctl install configured-disk --config /etc/platformd/install.yaml
+```
 
 ---
 
@@ -233,7 +264,7 @@ Build:
 | `--overlay` | string | `""` | Overlay directory to include |
 | `--output` | string | `""` | Output filename; empty = `trusted-alpine-<version>-<arch>.iso`, `-fips` before `.iso` with `--fips` |
 | `--keys-dir` | string | `""` | Secure Boot keys directory |
-| `--generate-keys` | bool | **`true`** | Generate Secure Boot keys if absent |
+| `--generate-keys` | bool | **`true`** | Generate Secure Boot keys if absent. A keys directory with a private key but not all three certificates is refused (see [Building an ISO](iso-building.md)) |
 | `--key-backend` | string | `file` | `file`, `software`, `pkcs11`, `tpm2`, `awskms`, `azurekv`, `gcpkms`, `vault` |
 | `--force` | bool | `false` | Rebuild even if files exist |
 | `--webui` | string | `""` | `public_html` directory or tarball; empty = `public_html.tar.gz`, else a non-empty `public_html/`, in the current directory |
@@ -775,6 +806,10 @@ platform-initrd recovery --device /dev/sda2 --interactive
 **Recovery hard-codes its PCR selection to `0,1,2,3,7`** and its timeout to 300
 seconds with 5 retries (`pkg/boot/commands/recovery.go`). It does **not** honour
 a `--pcrs` flag — there isn't one.
+
+**Recovery does not need a TPM.** When no TPM is found, configured or opened (a
+failed TPM, a replaced board), recovery says so and goes on with the FIDO2 and
+passphrase unlocks. The menu's TPM options then answer *"no TPM available"*.
 
 **Recovery does not reseal.** The TPM-PCR unlock reads its seal from
 `tpm2/seal-platform.pub` / `.priv` on the ESP, which only first boot writes; the

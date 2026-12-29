@@ -368,6 +368,39 @@ func TestFinishEnroll_BackupsDirCreateError(t *testing.T) {
 	require.ErrorAs(t, err, &typed)
 }
 
+// The BMC is enrolled when the backup is written, so a failed backup must not
+// hide the result.
+func TestFinishEnroll_PrintsResultWhenBackupFails(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	result := goodEnrollResult()
+
+	for name, flags := range map[string]func() *cli.CommonFlags{"table": tableGetFlags(), "json": jsonGetFlags()} {
+		t.Run(name, func(t *testing.T) {
+			out, err := captureStdout(t, func() error {
+				return finishEnroll(flags, result, filepath.Join(blocker, "sub"))
+			})
+
+			var typed ErrBackupsDirCreateFailed
+			require.ErrorAs(t, err, &typed)
+			assert.Contains(t, out, result.Hostname)
+		})
+	}
+}
+
+func TestFinishEnroll_SaysWhenServerSentNoCertificate(t *testing.T) {
+	result := goodEnrollResult()
+	result.FactoryCertPEM = ""
+
+	notice, err := captureStderr(t, func() error {
+		_, writeErr := writeEnrollBackup(result, t.TempDir())
+		return writeErr
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, notice, "the server returned no factory certificate; no client-side backup was written")
+}
+
 // =============================================================================
 // writeBackupFile
 // =============================================================================

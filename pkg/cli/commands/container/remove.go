@@ -107,7 +107,7 @@ func runRemove(flags *cli.CommonFlags, containerID string, opts *removeOptions) 
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Container removed successfully: %s", containerID))
 		} else if status != nil {
-			printer.PrintError(fmt.Sprintf("Failed to remove container: %s", status.Message))
+			printer.PrintError(fmt.Sprintf("Failed to remove container: %s", cli.RefusalReason(status.Message)))
 		}
 
 	default:
@@ -119,10 +119,10 @@ func runRemove(flags *cli.CommonFlags, containerID string, opts *removeOptions) 
 
 // checkStatus returns an error when a reply reports that operation failed on
 // containerID, so the command exits non-zero in every output format. A reply
-// without a status is not a failure.
+// without a status is not a failure. The caller has printed the reply.
 func checkStatus(operation, containerID string, status *computesvc.ContainerStatus) error {
 	if status == nil || status.Success {
 		return nil
 	}
-	return ErrContainerOperationFailed{Operation: operation, ID: containerID, Err: &cli.MessageError{Msg: status.Message}}
+	return &cli.RenderedError{Err: ErrContainerOperationFailed{Operation: operation, ID: containerID, Err: &cli.MessageError{Msg: cli.RefusalReason(status.Message)}}}
 }

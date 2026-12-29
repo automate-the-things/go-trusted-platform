@@ -897,14 +897,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     rewrite:
     - pattern: "^/test.html$"
       target: /swagger/
@@ -983,14 +978,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     jwt:
       expiration: 60
       issuer: trusted-platform

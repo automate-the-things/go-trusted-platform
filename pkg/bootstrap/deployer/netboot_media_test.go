@@ -105,6 +105,38 @@ func TestStageNetbootMedia_UploadsVerifiesAndSkipsWhenCurrent(t *testing.T) {
 	assert.Empty(t, host.uploads, "an unchanged build is not uploaded again")
 }
 
+// TestStageNetbootMedia_X86_64IPXEOverridesTheDownload: pxeboot does not
+// download a firmware file it has an override for, so the signed iPXE has to
+// reach its command line as ipxe.efi.
+func TestStageNetbootMedia_X86_64IPXEOverridesTheDownload(t *testing.T) {
+	const override = "--firmware-override ipxe.efi="
+	build := writeBuild(t, map[string]string{
+		"media/x86_64-lts/" + container.MediaSetDescriptor: "name: x86_64-lts\n",
+		"firmware/ipxe.efi": "MZ signed",
+	}, "media_sets: [x86_64-lts]\nx86_64_ipxe: firmware/ipxe.efi\n")
+	remote := t.TempDir()
+	paths, err := stageNetbootMedia(t.Context(), &localHost{}, build, remote, discard())
+	require.NoError(t, err)
+	assert.Equal(t, netbootMediaPaths{x86IPXE: "/data/firmware/ipxe.efi"}, paths)
+	data, err := os.ReadFile(filepath.Join(remote, "firmware", "ipxe.efi"))
+	require.NoError(t, err)
+	assert.Equal(t, "MZ signed", string(data))
+
+	flags := bootstrapEnvFlags(&DeployConfig{netboot: paths})
+	assert.Contains(t, flags, "-e BOOTSTRAP_X86_64_IPXE='/data/firmware/ipxe.efi'")
+	args, stderr, err := pxebootArgs(t, "BOOTSTRAP_X86_64_IPXE="+paths.x86IPXE)
+	require.NoError(t, err, stderr)
+	assert.Contains(t, args, override+"/data/firmware/ipxe.efi")
+
+	paths, err = stageNetbootMedia(t.Context(), &localHost{}, piBuild(t, "kernel"), t.TempDir(), discard())
+	require.NoError(t, err)
+	assert.Empty(t, paths.x86IPXE)
+	assert.NotContains(t, bootstrapEnvFlags(&DeployConfig{netboot: paths}), "BOOTSTRAP_X86_64_IPXE")
+	args, stderr, err = pxebootArgs(t)
+	require.NoError(t, err, stderr)
+	assert.NotContains(t, args, override, "without the file the download stays")
+}
+
 func TestStageNetbootMedia_ReplacesAChangedBuildWholesale(t *testing.T) {
 	remote := t.TempDir()
 	host := &localHost{}

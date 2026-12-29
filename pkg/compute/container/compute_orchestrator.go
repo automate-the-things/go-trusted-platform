@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,10 +48,81 @@ const defaultContainerImage = "docker.io/library/alpine:latest"
 // managedInstance tracks the compute-level view of a container managed by
 // the consolidated orchestrator, including its OVS network attachment state.
 type managedInstance struct {
-	instance          *compute.Instance
+	// mu guards instance, whose fields change while other calls read them. It
+	// is never held across an engine, network or Podman call: callers read or
+	// write through snapshot, update and refresh.
+	mu       sync.Mutex
+	instance *compute.Instance
+
+	// revision counts the updates, so that a refresh which read the engine
+	// before an update does not overwrite that update.
+	revision uint64
+
 	networkAttached   atomic.Bool
 	primaryPortName   atomic.Value // string
 	primaryBridgeName atomic.Value // string
+}
+
+// snapshot returns a copy of the instance that later updates do not change.
+func (m *managedInstance) snapshot() *compute.Instance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotLocked()
+}
+
+// snapshotLocked is snapshot for a caller that holds mu.
+func (m *managedInstance) snapshotLocked() *compute.Instance {
+	instance := *m.instance
+	instance.Metadata = maps.Clone(m.instance.Metadata)
+	instance.NetworkAttachments = slices.Clone(m.instance.NetworkAttachments)
+	return &instance
+}
+
+// update changes the instance under the lock, stamps the update time and
+// returns a snapshot of the result. change must not block.
+func (m *managedInstance) update(change func(*compute.Instance)) *compute.Instance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	change(m.instance)
+	m.instance.UpdatedAt = time.Now()
+	m.revision++
+	return m.snapshotLocked()
+}
+
+// currentRevision returns the number of updates so far.
+func (m *managedInstance) currentRevision() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.revision
+}
+
+// refresh applies the engine's container state unless the instance was
+// updated after revision, and returns a snapshot of the result.
+func (m *managedInstance) refresh(engineContainer *Container, revision uint64) *compute.Instance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.revision == revision {
+		applyEngineContainer(m.instance, engineContainer)
+	}
+	return m.snapshotLocked()
+}
+
+// applyEngineContainer copies the engine's runtime state onto the instance.
+func applyEngineContainer(instance *compute.Instance, engineContainer *Container) {
+	instance.State = mapEngineState(engineContainer.State)
+	instance.PID = engineContainer.Pid
+	instance.StartedAt = engineContainer.StartedAt
+}
+
+// withoutPort returns the attachments that are not on portName, in a new slice.
+func withoutPort(attachments []compute.NetworkAttachment, portName string) []compute.NetworkAttachment {
+	kept := make([]compute.NetworkAttachment, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment.PortName != portName {
+			kept = append(kept, attachment)
+		}
+	}
+	return kept
 }
 
 // ComputeOrchestrator is the production container orchestrator. It presents
@@ -415,9 +488,9 @@ func (o *ComputeOrchestrator) Create(ctx context.Context, profile *entities.Devi
 	o.instanceCount.Add(1)
 
 	o.logger.Infof("Created container instance: %s (container: %s, profile: %s)",
-		instance.ID, spec.Name, profile.Name)
+		created.ID, spec.Name, profile.Name)
 
-	return instance, nil
+	return managed.snapshot(), nil
 }
 
 // loadManaged retrieves a managed instance by ID, validating the request.
@@ -438,14 +511,15 @@ func (o *ComputeOrchestrator) loadManaged(instanceID string) (*managedInstance, 
 }
 
 // refreshInstance synchronizes the compute-level instance view with the
-// rich engine's container state.
-func (o *ComputeOrchestrator) refreshInstance(ctx context.Context, managed *managedInstance) {
-	engineContainer, err := o.engine.Get(ctx, managed.instance.ID)
+// rich engine's container state and returns a snapshot of it. Without an
+// engine answer the snapshot is the last known view.
+func (o *ComputeOrchestrator) refreshInstance(ctx context.Context, managed *managedInstance, instanceID string) *compute.Instance {
+	revision := managed.currentRevision()
+	engineContainer, err := o.engine.Get(ctx, instanceID)
 	if err != nil {
-		return
+		return managed.snapshot()
 	}
-	managed.instance.State = mapEngineState(engineContainer.State)
-	managed.instance.PID = engineContainer.Pid
+	return managed.refresh(engineContainer, revision)
 }
 
 // Start starts a stopped container instance.
@@ -466,11 +540,15 @@ func (o *ComputeOrchestrator) Start(ctx context.Context, instanceID string) erro
 		return mapEngineError("start", err)
 	}
 
-	o.refreshInstance(ctx, managed)
-	managed.instance.State = compute.StateRunning
-	managed.instance.UpdatedAt = time.Now()
+	engineContainer, engineErr := o.engine.Get(ctx, instanceID)
+	started := managed.update(func(instance *compute.Instance) {
+		if engineErr == nil {
+			applyEngineContainer(instance, engineContainer)
+		}
+		instance.State = compute.StateRunning
+	})
 
-	o.logger.Infof("Started container instance: %s (PID: %d)", instanceID, managed.instance.PID)
+	o.logger.Infof("Started container instance: %s (PID: %d)", instanceID, started.PID)
 
 	return nil
 }
@@ -486,9 +564,10 @@ func (o *ComputeOrchestrator) Stop(ctx context.Context, instanceID string) error
 		return mapEngineError("stop", err)
 	}
 
-	managed.instance.State = compute.StateStopped
-	managed.instance.PID = 0
-	managed.instance.UpdatedAt = time.Now()
+	managed.update(func(instance *compute.Instance) {
+		instance.State = compute.StateStopped
+		instance.PID = 0
+	})
 
 	o.logger.Infof("Stopped container instance: %s", instanceID)
 
@@ -540,15 +619,13 @@ func (o *ComputeOrchestrator) List(ctx context.Context, filter *compute.Instance
 	result := make([]*compute.Instance, 0)
 
 	o.instances.Range(func(key, value interface{}) bool {
-		managed := value.(*managedInstance)
-		o.refreshInstance(ctx, managed)
+		instance := o.refreshInstance(ctx, value.(*managedInstance), key.(string))
 
-		if filter != nil && !filter.Matches(managed.instance) {
+		if filter != nil && !filter.Matches(instance) {
 			return true
 		}
 
-		instanceCopy := *managed.instance
-		result = append(result, &instanceCopy)
+		result = append(result, instance)
 		return true
 	})
 
@@ -562,10 +639,7 @@ func (o *ComputeOrchestrator) Get(ctx context.Context, instanceID string) (*comp
 		return nil, err
 	}
 
-	o.refreshInstance(ctx, managed)
-
-	instanceCopy := *managed.instance
-	return &instanceCopy, nil
+	return o.refreshInstance(ctx, managed, instanceID), nil
 }
 
 // AttachNetwork attaches a container instance to an OVS network port. When
@@ -618,13 +692,14 @@ func (o *ComputeOrchestrator) AttachNetwork(ctx context.Context, instanceID, por
 		BridgeName: o.config.NetworkBridge,
 		AttachedAt: time.Now(),
 	}
-	managed.instance.NetworkAttachments = append(managed.instance.NetworkAttachments, attachment)
-	managed.instance.UpdatedAt = time.Now()
+	attached := managed.update(func(instance *compute.Instance) {
+		instance.NetworkAttachments = append(instance.NetworkAttachments, attachment)
+	})
 
 	if o.config.PortAuthEnabled && o.config.PolicyEngine != nil {
 		macAddr := ""
-		if managed.instance.Config != nil {
-			macAddr = managed.instance.Config.MACAddress
+		if attached.Config != nil {
+			macAddr = attached.Config.MACAddress
 		}
 
 		authConfig := &compute.PortAuthConfig{
@@ -639,7 +714,9 @@ func (o *ComputeOrchestrator) AttachNetwork(ctx context.Context, instanceID, por
 			managed.networkAttached.Store(false)
 			managed.primaryPortName.Store("")
 			managed.primaryBridgeName.Store("")
-			managed.instance.NetworkAttachments = managed.instance.NetworkAttachments[:len(managed.instance.NetworkAttachments)-1]
+			managed.update(func(instance *compute.Instance) {
+				instance.NetworkAttachments = withoutPort(instance.NetworkAttachments, portName)
+			})
 			return &compute.SentinelCauseError{
 				Sentinel: compute.ErrNetworkAttachmentFailed,
 				Cause:    &compute.MessageError{Msg: fmt.Sprintf("failed to set provisioning state: %v", err)},
@@ -701,14 +778,9 @@ func (o *ComputeOrchestrator) DetachNetwork(ctx context.Context, instanceID, por
 	managed.primaryPortName.Store("")
 	managed.primaryBridgeName.Store("")
 
-	newAttachments := make([]compute.NetworkAttachment, 0)
-	for _, att := range managed.instance.NetworkAttachments {
-		if att.PortName != portName {
-			newAttachments = append(newAttachments, att)
-		}
-	}
-	managed.instance.NetworkAttachments = newAttachments
-	managed.instance.UpdatedAt = time.Now()
+	managed.update(func(instance *compute.Instance) {
+		instance.NetworkAttachments = withoutPort(instance.NetworkAttachments, portName)
+	})
 
 	o.instanceToPort.Delete(instanceID)
 
@@ -757,8 +829,8 @@ func (o *ComputeOrchestrator) ActivateInstance(ctx context.Context, instanceID s
 	}
 
 	macAddr := ""
-	if managed.instance.Config != nil {
-		macAddr = managed.instance.Config.MACAddress
+	if config := managed.snapshot().Config; config != nil {
+		macAddr = config.MACAddress
 	}
 
 	authConfig := &compute.PortAuthConfig{
@@ -772,9 +844,10 @@ func (o *ComputeOrchestrator) ActivateInstance(ctx context.Context, instanceID s
 		return &compute.WrappedError{Msg: "failed to activate instance network port", Err: err}
 	}
 
-	managed.instance.Metadata["port_state"] = "authorized"
-	managed.instance.Metadata["vlan"] = fmt.Sprintf("%d", portPolicy.VLAN)
-	managed.instance.UpdatedAt = time.Now()
+	managed.update(func(instance *compute.Instance) {
+		instance.Metadata["port_state"] = "authorized"
+		instance.Metadata["vlan"] = fmt.Sprintf("%d", portPolicy.VLAN)
+	})
 
 	o.logger.Infof("Activated container instance %s on port %s with VLAN %d", instanceID, portName, portPolicy.VLAN)
 
@@ -793,10 +866,11 @@ func (o *ComputeOrchestrator) Wait(ctx context.Context, instanceID string) error
 		return mapEngineError("wait for", err)
 	}
 
-	managed.instance.State = compute.StateStopped
-	managed.instance.PID = 0
-	managed.instance.UpdatedAt = time.Now()
-	managed.instance.Metadata["exit_code"] = strconv.Itoa(exitCode)
+	managed.update(func(instance *compute.Instance) {
+		instance.State = compute.StateStopped
+		instance.PID = 0
+		instance.Metadata["exit_code"] = strconv.Itoa(exitCode)
+	})
 
 	o.logger.Infof("Container instance %s exited with code %d", instanceID, exitCode)
 
@@ -812,7 +886,7 @@ func (o *ComputeOrchestrator) GetState(ctx context.Context, instanceID string) (
 
 	engineContainer, err := o.engine.Get(ctx, instanceID)
 	if err != nil {
-		return managed.instance.State, nil
+		return managed.snapshot().State, nil
 	}
 
 	return mapEngineState(engineContainer.State), nil
@@ -829,7 +903,7 @@ func (o *ComputeOrchestrator) Close() error {
 		instanceID := key.(string)
 		managed := value.(*managedInstance)
 
-		if managed.instance.State == compute.StateRunning {
+		if managed.snapshot().State == compute.StateRunning {
 			o.logger.Infof("Stopping container instance %s during shutdown", instanceID)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			if err := o.engine.Stop(ctx, instanceID, 0); err != nil {

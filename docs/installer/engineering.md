@@ -136,6 +136,14 @@ Profiles: `GetProfile`, `GetProfileWithDescription`, `ListProfiles`,
 
 FIDO2: `NewFIDO2Enrollment(*FIDO2EnrollmentConfig)`, `DetectFIDO2Device`,
 `IsFIDO2Available`, `NewFIDO2Unlock(luksDevice string, debug bool)`.
+Both types derive the keyslot key with the SDK's `fido2.Handler.UnlockWithKey`
+from the credential, the salt and the relying party in the header's
+`fido2-manual` token, without user verification, as `platformd` and the initrd
+do, so the initrd `FIDO2Strategy` opens a keyslot the installer enrolled.
+`fido2-token` and `fido2-cred` only find the device and create the credential.
+A token without one of the three fields is refused with
+`FIDO2TokenInvalidError`. If the token cannot be written, the new keyslot is
+removed again and the enrollment fails with `FIDO2TokenWriteError`.
 
 Network (host addressing by role, §7): `NetworkConfig.Validate(*netplan.Plan)`,
 `Config.Plan`, `HostRole` (`HostRoleGateway`, `HostRoleControlPlane`,
@@ -482,7 +490,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `os.lockdown` / `os.lockdown-mode` | bool / `integrity`\|`confidentiality` | `true` / `confidentiality` |
 | `os.tpm-auto-upgrade-seal` | bool | `true` — written to `/etc/alpine-tpm.conf` as `TPM_AUTO_UPGRADE_SEAL` (`pkg/installer/alpine.go`), which nothing reads; no upgrade seal is created either way (§5) |
 | `os.enable-fido2` | bool | `false` |
-| `os.kernel-modules` | []string | — (needed on bare metal for `igb`, `ixgbe`, …) |
+| `os.kernel-modules` | []string | — (added to the modules every node loads, §8) |
 | `os.ima.*` | `IMAConfig` | policy `tcb`\|`appraise_tcb`\|`secure_boot`\|`critical_data`; appraise `off`\|`log`\|`enforce`\|`fix` |
 | `secure-boot.enabled` / `.enforce` | bool | — |
 | `secure-boot.resign-mode` | `remote` \| `local` | `remote` (applied by `Validate`) |
@@ -634,7 +642,7 @@ carry, laid down by the installer and firstboot:
 | Path | Written by | Purpose |
 |---|---|---|
 | `/usr/bin/gatewayd`, `/usr/sbin/gatewayd` → symlink | installer (`installGatewaydBinary`, from the ISO's `platformd-bin/`) | the edge daemon |
-| `/etc/init.d/gatewayd` | firstboot (`installGatewaydService`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
+| `/etc/init.d/gatewayd` | firstboot (`installGatewaydInRoot`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
 | apk `jool-modules-lts` (`jool-modules-rpi` on `linux-rpi`), `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on `linux-lts` or `linux-rpi` adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
 | `/etc/gatewayd/config.yaml` (0600) | firstboot (`renderGatewaydConfig`) | the `gateway:`, `proxy:`, `trust:`, `sdn:`, `control-plane:` sections of the platform config |
 | `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (nothing in this repository produces them) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
@@ -664,6 +672,22 @@ so on these nodes `xkms-p11-kit` and `charon` join the default runlevel and the
 VICI socket exists after every boot. Both generated platformd scripts start
 `after charon`, and platformd runs as root, the socket's default owner
 ([sdn engineering](../sdn/engineering.md) §9.6).
+
+An installed node loads the modules its `/etc/modules` names at boot.
+`configureKernelModules` (`pkg/installer/alpine.go`) appends, each once, those
+of `os.kernel-modules` and `defaultKernelModules`, and `EnableServices` puts
+OpenRC's `modules` service, which reads the file, in the boot runlevel:
+
+| Module | Why every node loads it |
+|---|---|
+| `igb`, `ixgbe`, `e1000e`, `i40e`, `mlx5_core`, `bnxt_en` | The network drivers of common servers, modules in Alpine's kernels |
+| `fuse` | `/dev/fuse`, through which the mount client serves a share of files. A module in Alpine's kernels |
+
+`fuse` is built into the platform's own kernels (`CONFIG_FUSE_FS=y`,
+`build/docker/kernel-config/platform-required.config`). The line is no error
+there: the kernel's module tree carries `modules.builtin`, which names it, so
+`modprobe` succeeds and loads nothing. The service runs `modprobe -q` and does
+not fail on a name the kernel lacks, such as a network driver that is not built.
 
 `os.services` (`OSConfig.Services`) names more services for the default
 runlevel. They are appended after that list, under the same init-script rule.
@@ -754,6 +778,17 @@ override the per-node `network.conf`. After mounting the overlay, and before
 interface (static or DHCP) and resolver into the tmpfs upper layer, replacing
 any symlink; the shared root is never written.
 
+With `platform_boot_image=network` on the command line
+([kernel-cmdline](../reference/kernel-cmdline.md)) the image came from the boot
+server, and the same hook mounts no local partition and reads no
+`network.conf`. It asks for a DHCP lease on each Ethernet interface that has a
+link, in the order of their MAC addresses, and tries to fetch the root over
+each lease until one brings it. When none does, the boot stops with
+`No network interface brought the root`. The host name in the lease
+(option 12, which the boot server sends to the devices in its manifest) is for
+display only: it is used when it is one DNS label and otherwise ignored with
+one line on the console.
+
 **`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open.** The NBD export server is built
 (`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd));
 its listener speaks TLS inside NBD, and it does not serve plain NBD on the
@@ -822,6 +857,19 @@ Neither the enrollment client nor the device configuration fetcher's
 control-plane URL, trust roots and IDevID key is sourced at boot yet, so today
 the enroll-01 step refuses (`no enrollment client is configured`) and the
 attach stops before the overlay (**Open**, [plan](../plans/1695.md)).
+
+`ACMEIdentityClient` (`nbd_overlay_acme.go`) is the enrollment client for a
+node in its initrd. It needs the node's TPM, which must hold its EK
+certificate, the control plane's `https` address, the CA bundle and the node's
+own address; it uses no datastore and writes no file. While the TPM holds an
+IDevID certificate that is valid and is for its IDevID key, the client returns
+that one and sends nothing. Otherwise it makes an ACME account key in memory,
+orders with `enroll-01`, answers the challenge on the node's address at port
+8080, and gives the IAK and IDevID certificates to the TPM, in place of ones
+that have ended. The CA bundle is its only source of trust: an address that is
+not `https`, or a bundle with no certificate in it, is refused before any
+connection, and a server the bundle does not verify is refused in the TLS
+handshake. A failure is an `IdentityEnrollError`, which names the step.
 
 ### The installer target `nbd`
 
@@ -936,8 +984,14 @@ On this model `nbd_install_target` (`nbdInstallTargetFunction`) sets
 `INSTALL_DISK` to `/dev/nbd0`, and the local-disk scan does not run, so a node
 with no local disk does not stop at "No suitable installation disk found". It
 matches only the whole word `platform_boot_model=diskless-nbd`; every other
-node scans its disks as before. The installer validates the rest of the line
-(`checkBootModel`) and checks the attachment (`useNBDTarget`).
+node installs onto the `disk.device` of its configuration
+(`installDiskSelection`). The script reads it with `platformctl install
+configured-disk`, which loads the file as `install system` does
+(`loadUnifiedConfig`), so both name the same disk. It stops when the
+configuration cannot be read, or when the disk is not a block device the kernel
+lists under that name (`kernel_disk`), and scans its disks only when
+`disk.device` is empty. The installer validates the rest of
+the line (`checkBootModel`) and checks the attachment (`useNBDTarget`).
 
 The attach itself is `initrd.AttachNBDOverlay` ([above](#the-overlay-attach)),
 the code `platform-initrd` uses. The installer runs it inside `Install`, before

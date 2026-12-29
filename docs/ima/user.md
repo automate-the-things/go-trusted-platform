@@ -1,6 +1,6 @@
 # Linux IMA — Using It
 
-> **Status: REFERENCE** · Scope: operator tasks for runtime file integrity measurement · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: operator tasks for runtime file integrity measurement · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -64,13 +64,20 @@ Install (or reinstall) with that config. At install time the platform:
 
 - installs `ima-evm-utils`, `keyutils` and `attr` (plus `audit` and
   `audit-openrc` when `audit-enabled: true`);
-- writes `/etc/ima/ima-policy` generated from your `policy` choice;
+- writes `/etc/ima/ima-policy` generated from your `policy` choice, and
+  `/etc/ima/ima.conf`, a plain-text record of the settings;
 - writes `/etc/local.d/ima.start`, which loads that policy at boot;
 - pulls the TPM drivers and the IMA binaries into the initramfs;
 - appends `ima=on ima_policy=… ima_hash=…` (and `ima_audit=1`,
   `ima_appraise=…`, `evm=fix` as configured) to the kernel command line.
 
 **Note that `ima:` goes under `os:`, not at the top level of the config.**
+
+**An ISO built by the platform does not carry the IMA packages by itself.** Its
+offline package repository leaves them out, whatever `os.ima` says. If you
+install from such an ISO, name `ima-evm-utils`, `keyutils` and `attr` (and
+`audit` and `audit-openrc` for auditing) under `installer.extra_packages` in the
+ISO build configuration.
 
 ### Why it is not a runtime switch
 
@@ -95,8 +102,9 @@ Any other value writes a three-rule policy: executables, libraries mapped for
 execution, and kernel modules.
 
 Every generated policy ends with `dont_measure` rules for procfs, sysfs,
-debugfs, tmpfs, ramfs and securityfs, which is what keeps the log from filling
-with pseudo-filesystem noise.
+debugfs, tmpfs, ramfs and securityfs. They stand after the `measure` rules, and
+the kernel takes the first rule that matches, so a file that a `measure` rule
+above already matches is still measured.
 
 ### About `monitor-paths`
 
@@ -106,8 +114,9 @@ Each entry of `os.ima.monitor-paths` adds one rule to the generated policy:
 measure func=FILE_CHECK mask=MAY_READ uid=0 pcr=10 obj_type=<path>
 ```
 
-No path is monitored by default: what you configure is what you get. After the
-first boot, read `/sys/kernel/security/ima/policy` to confirm that the kernel
+No path is monitored by default. The kernel reads `obj_type` as a security
+module label, not as a file path, so do not count on such a rule to measure the
+path you named. After the first boot, read `/sys/kernel/security/ima/policy` to confirm that the kernel
 accepted the rules.
 
 ---
@@ -116,7 +125,7 @@ accepted the rules.
 
 | Mode | Behaviour |
 |---|---|
-| `off` | No appraisal. Measurement only. Leaving the key empty does the same |
+| `off` | The installer adds no `ima_appraise=` parameter. With a policy that has no appraisal rules this is measurement only. Leaving the key empty does the same. With `policy: appraise_tcb` the policy still carries appraisal rules, and the kernel's own default mode applies to them: set a mode explicitly |
 | `log` | Appraisal failures are logged; execution proceeds |
 | `enforce` | Appraisal failures **block execution** |
 | `fix` | Writes missing/invalid signatures as files are accessed. A provisioning mode |
@@ -283,9 +292,8 @@ informational; in `enforce` mode that file did not run. Either sign the file
 `log` while you work through the set.
 
 **The log is enormous and the machine feels slow**
-The policy is broader than it needs to be. Move to `secure_boot`, or add
-`dont_measure` rules for the noisy filesystems. Every generated policy already
-excludes procfs, sysfs, debugfs, tmpfs, ramfs and securityfs.
+The policy is broader than it needs to be. Move to `secure_boot`, which measures
+only kexec images and kernel modules.
 
 **`TPM device not available`**
 `ls /sys/class/tpm/tpm0/`. If it is absent, load the drivers
@@ -299,8 +307,10 @@ for is not allocated on this TPM.
 
 - **No `platformctl ima` command,** and no `platformctl` verb that reads a PCR.
   Use `cat /sys/class/tpm/tpm0/pcr-sha256/10`.
-- **No REST, gRPC, QUIC or MCP surface.** A control plane cannot currently ask a
-  node for its measurement log over any transport. See [api.md](api.md).
+- **No REST, gRPC, QUIC or MCP surface for IMA.** A control plane cannot
+  currently ask a node for its measurement log over any transport. The TPM
+  service does return PCR values, PCR 10 among them, at
+  `GET /api/v1/tpm/pcrs`. See [api.md](api.md).
 - **No attestation integration yet.** PCR 10 is not in the host manifest. The
   one consumer is the VPN agent, whose posture report carries the IMA flags;
   `platformctl vpn posture` prints them. Remote attestation over IMA

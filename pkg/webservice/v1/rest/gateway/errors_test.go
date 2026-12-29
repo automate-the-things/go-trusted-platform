@@ -1,45 +1,32 @@
 package gateway
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
-	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// TestGatewayRouterErrors_Unexported keeps the 400 error types of the load
-// balancer and perf routes out of the package's exported API: only the
-// answer body is the contract.
-func TestGatewayRouterErrors_Unexported(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("read package dir: %v", err)
-	}
-	fset := token.NewFileSet()
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+// The names of the 400 error types are part of the package's exported API.
+var (
+	_ error = (*ErrInvalidPort)(nil)
+	_ error = (*ErrInvalidZone)(nil)
+)
+
+// TestGatewayRouters_ExportedMethods pins the routers' exported assembly
+// API: the system tenant guard and the route registration. Scope checks are
+// composed into the guard, not set through a method of their own.
+func TestGatewayRouters_ExportedMethods(t *testing.T) {
+	want := []string{"RegisterRoutes", "SetSystemTenantGuard"}
+	for _, r := range []any{&LBRouter{}, &NAT64Router{}, &PerfRouter{}} {
+		typ := reflect.TypeOf(r)
+		var got []string
+		for i := range typ.NumMethod() {
+			got = append(got, typ.Method(i).Name)
 		}
-		file, err := parser.ParseFile(fset, name, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				ts := spec.(*ast.TypeSpec)
-				switch ts.Name.Name {
-				case "ErrInvalidPort", "ErrInvalidZone":
-					t.Errorf("%s exports %s", name, ts.Name.Name)
-				}
-			}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s exports %v, want %v", typ, got, want)
 		}
 	}
 }
