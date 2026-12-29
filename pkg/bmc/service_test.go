@@ -715,6 +715,68 @@ func TestService_Invalidate_DuringClientBuild(t *testing.T) {
 	}
 }
 
+// A client built from the old password is held in the factory until the one
+// built from the rotated password is cached. The old one is closed unused and
+// the newer one stays, with a cached client of the old password before it or
+// with none.
+func TestService_OlderBuildNeverReplacesANewerClient(t *testing.T) {
+	ctx := context.Background()
+	config := func(user, password string) *Config {
+		return &Config{Address: "198.51.100.1", Port: 623, Protocol: ProtocolIPMI, Username: user, Password: password}
+	}
+	for name, cachedFirst := range map[string]bool{"empty cache": false, "older client cached": true} {
+		t.Run(name, func(t *testing.T) {
+			factory := &recordingFactory{}
+			store := &invalidateStore{configs: map[uint64]*Config{1: config("ops", "first")}}
+			svc := newInvalidateService(t, factory, store)
+			t.Cleanup(func() { svc.Close() })
+			if cachedFirst {
+				if _, err := svc.PowerStatus(ctx, 1); err != nil {
+					t.Fatalf("PowerStatus() error: %v", err)
+				}
+			}
+
+			started, release := make(chan struct{}), make(chan struct{})
+			factory.mu.Lock()
+			factory.hook = func(cfg *Config) {
+				if cfg.Password == "old" {
+					close(started)
+					<-release
+				}
+			}
+			factory.mu.Unlock()
+			store.set(1, config("ops", "old"))
+			done := make(chan error, 1)
+			go func() {
+				_, err := svc.PowerStatus(ctx, 1)
+				done <- err
+			}()
+			<-started
+			store.set(1, config("ops", "rotated"))
+			_, rotatedErr := svc.PowerStatus(ctx, 1)
+			close(release)
+			if err := <-done; err != nil || rotatedErr != nil {
+				t.Fatalf("PowerStatus() errors: %v, %v", err, rotatedErr)
+			}
+
+			built := factory.snapshot()
+			rotated, old := built[len(built)-2].client, built[len(built)-1].client
+			if got := old.CloseCalls(); got != 1 {
+				t.Errorf("client of the old password closed %d times, want 1", got)
+			}
+			if got := old.PowerStatusCalls(); got != 0 {
+				t.Errorf("client of the old password used %d times, want 0", got)
+			}
+			if got := rotated.CloseCalls(); got != 0 {
+				t.Errorf("client of the rotated password closed %d times, want 0", got)
+			}
+			if got := rotated.PowerStatusCalls(); got != 2 {
+				t.Errorf("client of the rotated password used %d times, want 2", got)
+			}
+		})
+	}
+}
+
 func TestService_Invalidate_Concurrent(t *testing.T) {
 	ctx := context.Background()
 	factory := &recordingFactory{}

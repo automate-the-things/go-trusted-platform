@@ -118,11 +118,12 @@ func NewService(params ServiceParams) (*Service, error) {
 // takes its place and the old one is closed.
 func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, error) {
 	for {
-		// The generation is read before the configuration, so a change in it
-		// at store time means an Invalidate may have dropped a configuration
-		// this build read.
+		// The generation and the cache entry are read before the configuration,
+		// so a change in either at store time means this build may have read an
+		// older configuration than the one in use.
 		s.cacheMu.Lock()
 		generation := s.generation
+		before, _ := s.cached(profileID)
 		s.cacheMu.Unlock()
 
 		// Profiles is an optional dependency (see NewService): when no profile
@@ -159,6 +160,16 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (Client, erro
 			// Another goroutine created the client first; close ours.
 			s.closeClient(profileID, built.client, "bmc: failed to close duplicate client")
 			return previous.client, nil
+		}
+		if ok && previous != before {
+			s.cacheMu.Unlock()
+			// Another caller stored a client of other settings while this one
+			// was built: only a fresh read tells which settings are current.
+			s.closeClient(profileID, built.client, "bmc: failed to close stale client")
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		s.clients.Store(profileID, built)
 		s.cacheMu.Unlock()
