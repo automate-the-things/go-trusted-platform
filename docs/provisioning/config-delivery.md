@@ -254,7 +254,9 @@ has, as serial or hostname, changes nothing.
 The profile is the one whose EK certificate has the public key of the EK
 certificate on the device record (`ProfileService.FindBoundProfile`). Assigning
 a profile to a device, the bootstrap seeder and the first-use pin all record
-it. Match rules (serial, MAC, model) bind nothing here, and neither does an EK
+it. An assignment that names another device and brings no certificate clears the
+certificate of the device before: from then on neither device gets the
+configuration, until the certificate of the new one is recorded. Match rules (serial, MAC, model) bind nothing here, and neither does an EK
 serial without its certificate, so these answer `404`: a device record with no
 EK certificate, a profile assigned by EK serial or MAC alone, and an
 `ek_first_use` profile whose EK is not pinned yet.

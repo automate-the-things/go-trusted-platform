@@ -267,7 +267,10 @@ assertion.
    `AssignToDeviceWithEK` overwrites `EKSerial`, `MACAddress` and `EKCert` only
    when the corresponding argument is non-empty, then unconditionally sets
    `Assigned = true` and `AssignedAt = time.Now().UTC()`. Re-running it moves
-   the timestamp.
+   the timestamp. An assignment without a certificate clears a stored `EKCert`
+   that belongs to another device: one whose own serial is not the given EK
+   serial or, when only a MAC address is given, one on a profile that has
+   another address (or, with no address, a MAC rule the address is outside of).
 11. **Unassignment is total.** `UnassignFromDevice` clears `EKSerial`,
    `MACAddress`, `EKCert`, `DICEDeviceID`, `Assigned` and `AssignedAt`: every
    field that binds the profile to one device. `GoldenFWHash` and

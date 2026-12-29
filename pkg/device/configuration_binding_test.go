@@ -78,6 +78,80 @@ func TestProfileService_FindBoundProfile(t *testing.T) {
 	require.ErrorIs(t, err, ErrDeviceRequired{})
 }
 
+// TestProfileService_ReassignmentMovesTheConfiguration proves that a profile
+// moved to device B by its EK serial leaves device A at once, and that nobody
+// has it until B's certificate is recorded.
+func TestProfileService_ReassignmentMovesTheConfiguration(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewProfileService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ekA, ekB := newEKCertForTest(t, 7301), newEKCertForTest(t, 7302)
+	a := &entities.Device{ID: 31, Serial: "node-a", EKCert: ekA}
+	b := &entities.Device{ID: 32, Serial: "node-b", EKCert: ekB}
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 1, Name: "moving", Role: entities.DeviceRoleWorker}))
+	requireBound := func(dev *entities.Device) {
+		t.Helper()
+		profile, err := service.FindBoundProfile(ctx, dev)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), profile.ID)
+	}
+	requireUnbound := func(dev *entities.Device) {
+		t.Helper()
+		_, err := service.FindBoundProfile(ctx, dev)
+		require.ErrorAs(t, err, new(ErrNoProfileForDevice))
+	}
+
+	require.NoError(t, service.AssignToDeviceWithEK(ctx, 1, "7301", "", ekA))
+	require.NoError(t, service.AssignToDeviceWithEK(ctx, 1, "7301", "52:54:00:00:73:01", ""))
+	requireBound(a)
+
+	require.NoError(t, service.AssignToDeviceWithEK(ctx, 1, "7302", "", ""))
+	requireUnbound(a)
+	requireUnbound(b)
+	stored, err := service.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "7302", stored.EKSerial, "the assignment by serial stands")
+	assert.True(t, stored.Assigned)
+
+	require.NoError(t, service.AssignToDeviceWithEK(ctx, 1, "7302", "", ekB))
+	requireBound(b)
+	requireUnbound(a)
+}
+
+// TestProfileService_AssignByMACAlone proves which stored EK certificate an
+// assignment that names only a MAC address keeps.
+func TestProfileService_AssignByMACAlone(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewProfileService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ek := newEKCertForTest(t, 7401)
+	rule := &entities.ProfileMatchRules{MACPrefix: "52:54:00:00:74:01"}
+	for i, tc := range []struct {
+		name, stored string
+		rules        *entities.ProfileMatchRules
+		mac          string
+		keeps        bool
+	}{
+		{"first address", "", nil, "52:54:00:00:74:01", true},
+		{"first address inside the MAC rule", "", rule, "52-54-00-00-74-01", true},
+		{"first address outside the MAC rule", "", rule, "52:54:00:00:74:02", false},
+		{"the same address in another spelling", "52:54:00:aa:74:01", nil, "52-54-00-AA-74-01", true},
+		{"another address", "52:54:00:00:74:01", nil, "52:54:00:00:74:02", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uint64(i + 1)
+			require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: id, Name: tc.name, Role: entities.DeviceRoleWorker,
+				MACAddress: tc.stored, MatchRules: tc.rules, EKCert: ek}))
+			require.NoError(t, service.AssignToDeviceWithEK(ctx, id, "", tc.mac, ""))
+			stored, err := service.Get(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.mac, stored.MACAddress)
+			assert.Equal(t, tc.keeps, stored.EKCert == ek)
+			assert.Equal(t, tc.keeps, stored.EKCert != "")
+		})
+	}
+}
+
 // TestProfileService_FindBoundProfile_SeededShapes covers the records the
 // bootstrap seeder writes: a MAC rule with the node's EK certificate, or with
 // the first-use flag until the EK is pinned. Neither has an EK serial.
