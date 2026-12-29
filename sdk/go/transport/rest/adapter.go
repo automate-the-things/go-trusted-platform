@@ -50,6 +50,56 @@ import (
 
 func init() {
 	platform.RegisterProtocol(platform.ProtocolREST, Connect)
+
+	createTenant := platformv1.TenantService_CreateTenant_FullMethodName
+	restRequestEncoders[createTenant] = requestEncoder(createTenant, encodeCreateTenant)
+	restConflictCodes[createTenant] = createTenantConflictCode
+}
+
+// encodeCreateTenant sends the isolation class by its enum name, which every
+// REST server of the platform reads. A number that names no class travels as
+// text, and the server refuses it.
+func encodeCreateTenant(req *platformv1.CreateTenantRequest) (map[string]interface{}, error) {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	body := make(map[string]interface{}, len(fields))
+	for name, value := range fields {
+		body[name] = value
+	}
+	if class := req.GetIsolationClass(); class != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		body["isolation_class"] = class.String()
+	}
+	return body, nil
+}
+
+// isolationClassNotAvailable starts the message of every creation refused
+// because the deployment does not give the class it asks for.
+const isolationClassNotAvailable = "tenant isolation class not available"
+
+// createTenantErrorWrappers are what the daemon and the web service put before
+// the message of a refused creation.
+var createTenantErrorWrappers = []string{
+	"tenant operation create_tenant failed: ",
+	"rpc error: code = FailedPrecondition desc = ",
+}
+
+// createTenantConflictCode tells an isolation class the deployment does not
+// give from a tenant name that is taken. The message of a taken name holds the
+// name, which may be any text, so only the start of the message counts.
+func createTenantConflictCode(message string) codes.Code {
+	for _, wrapper := range createTenantErrorWrappers {
+		message = strings.TrimPrefix(message, wrapper)
+	}
+	if strings.HasPrefix(message, isolationClassNotAvailable) {
+		return codes.FailedPrecondition
+	}
+	return codes.AlreadyExists
 }
 
 // Adapter implements the transport.Adapter interface for REST over HTTP/HTTPS.

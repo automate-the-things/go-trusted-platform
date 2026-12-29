@@ -125,6 +125,15 @@
    is removed with `KillKeyslot` and the enrollment fails with
    `LUKSTokenWriteError`. A keyslot no unlock strategy can find is worse than a
    failed enrollment.
+9. **One FIDO2 derivation at a time.** An authenticator answers one touch at a
+   time, so the FIDO2 handler (`luks_fido2_handler.go`) runs one HMAC-SECRET
+   derivation at a time, for enrollment and unlock together. The turn is given
+   back when the SDK's `UnlockWithKey` returns, not when its caller gives up: a
+   cancelled request leaves the authenticator waiting for its touch, and the
+   next derivation starts only after that call has ended. A caller whose context
+   ends while it waits for its turn gets the context's error and has asked for
+   no touch. No order is guaranteed among waiting callers. The turn belongs to one
+   handler, so it does not order derivations of another process.
 
 ---
 

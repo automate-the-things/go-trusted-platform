@@ -136,7 +136,9 @@ func prepareMigrationErrToStatus(err error) error {
 	var listenErr *compute.MigrationListenAddressError
 	var archErr *compute.MigrationArchMismatchError
 	switch {
-	case errors.Is(err, compute.ErrMigrationSpecRequired):
+	case errors.Is(err, compute.ErrMigrationSpecRequired),
+		// Found at the launch it is still what the caller asked for.
+		errors.Is(err, compute.ErrSharedFolderRefused):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrMigrationServerTLSNotConfigured),
 		// A receive this host cannot complete (#2021 Codex round 2).

@@ -68,7 +68,7 @@ func (m *Monitor) AddInterface(ctx context.Context, nic NetworkInterface) error 
 	if nic.MACAddress != "" {
 		device["mac"] = nic.MACAddress
 	}
-	if _, err := m.runCommand(qmp.Command{Execute: "device_add", Args: device}); err != nil {
+	if err := m.deviceAdd(device); err != nil {
 		m.removeBackEnd(nic.ID)
 		return err
 	}

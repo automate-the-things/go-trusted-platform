@@ -17,10 +17,12 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/stretchr/testify/assert"
@@ -509,6 +511,35 @@ func TestTenantCreateSendsQuotasOnlyWhenGiven(t *testing.T) {
 	assert.Nil(t, req.GetNetworkQuota())
 	assert.Nil(t, req.GetStorageQuota())
 	assert.Equal(t, map[string]string{"env": "test"}, req.GetLabels())
+}
+
+// TestTenantCreatePassesIsolationClass: the word reaches the RPC as its enum
+// value, and an absent or empty one asks for no class.
+func TestTenantCreatePassesIsolationClass(t *testing.T) {
+	for word, want := range map[string]platformv1.TenantIsolationClass{
+		"shared-network":    platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK,
+		"dedicated-cluster": platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER,
+		"":                  platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED,
+	} {
+		server := newRecordingTenantServer()
+		_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), "tenant_create",
+			map[string]interface{}{"name": "n", "isolation_class": word})
+		require.NoError(t, err, word)
+		assert.Equal(t, want, server.requests["CreateTenant"].(*platformv1.CreateTenantRequest).GetIsolationClass(), word)
+	}
+}
+
+// TestTenantCreateRefusesUnknownIsolationClass: a value that names no class is
+// refused as the server refuses one, and is never read as no class.
+func TestTenantCreateRefusesUnknownIsolationClass(t *testing.T) {
+	for _, value := range []interface{}{"shared", float64(1), true, []interface{}{"shared-network"}} {
+		server := newRecordingTenantServer()
+		_, err := newTenantToolRegistry(server).ExecuteTool(boundContext("t1"), "tenant_create",
+			map[string]interface{}{"name": "n", "isolation_class": value})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%v: %v", value, err)
+		assert.ErrorContains(t, err, tenant.ErrInvalidIsolationClass{Value: fmt.Sprint(value)}.Error())
+		assert.NotContains(t, server.requests, "CreateTenant", "%v", value)
+	}
 }
 
 // TestTenantListPassesPagination: limit and offset reach the RPC.

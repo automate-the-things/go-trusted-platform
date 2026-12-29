@@ -138,6 +138,44 @@ func isRootPort(id string) bool {
 	return false
 }
 
+// The network modes of a guest's first interface.
+const (
+	NetworkModeNone   = "none"
+	NetworkModeUser   = "user"
+	NetworkModeBridge = "bridge"
+	NetworkModeTap    = "tap"
+)
+
+// ValidateNetwork checks the first interface of a guest: mode is one of the
+// NetworkMode names, or empty for user; tap needs its device; and mac is empty
+// or a MAC address. Each value becomes part of a QEMU option, so
+// text that could carry a further option is refused with
+// ErrInvalidConfiguration.
+func ValidateNetwork(mode, tapDevice, mac string) error {
+	var msg string
+	switch mode {
+	case "", NetworkModeNone, NetworkModeUser, NetworkModeBridge:
+	case NetworkModeTap:
+		if tapDevice == "" {
+			msg = "network mode tap needs a TAP device"
+		}
+	default:
+		msg = fmt.Sprintf("network mode %q is not one of none, user, bridge and tap", mode)
+	}
+	if msg == "" && tapDevice != "" && !tapNamePattern.MatchString(tapDevice) {
+		msg = fmt.Sprintf("%q is not a TAP device name", tapDevice)
+	}
+	if msg == "" && mac != "" {
+		if hw, err := net.ParseMAC(mac); err != nil || len(hw) != 6 {
+			msg = fmt.Sprintf("%q is not a MAC address", mac)
+		}
+	}
+	if msg != "" {
+		return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: msg}}
+	}
+	return nil
+}
+
 // validateInterfaces checks every interface and refuses an id, a TAP device or
 // a root port used twice. firstTap is the TAP device of the first interface.
 func validateInterfaces(firstTap string, nics []NetworkInterface) error {
@@ -315,9 +353,11 @@ type Config struct {
 	// BootOrder specifies the boot order (e.g., "d" for CD-ROM first)
 	BootOrder string `yaml:"boot_order" json:"boot_order" mapstructure:"boot_order"`
 
-	// NetworkMode specifies the network configuration ("user", "bridge", or "none")
+	// NetworkMode is one of these names; any other text is refused
+	// (see ValidateNetwork):
 	// "user" - QEMU's built-in user-mode networking (NAT)
 	// "bridge" - Bridge networking using a host bridge interface
+	// "tap" - The TAP device named by TapDevice
 	// "none" - No network
 	NetworkMode string `yaml:"network_mode" json:"network_mode" mapstructure:"network_mode"`
 
@@ -663,8 +703,16 @@ func (c *Config) Validate() error {
 	if err := validateVFIODevices(c.VFIODevices); err != nil {
 		return err
 	}
+	if err := ValidateNetwork(c.NetworkMode, c.TapDevice, c.MACAddress); err != nil {
+		return err
+	}
 	if err := validateInterfaces(c.TapDevice, c.Interfaces); err != nil {
 		return err
+	}
+	for _, path := range []string{c.DiskPath, c.ISO} {
+		if err := CheckDiskPath(path); err != nil {
+			return err
+		}
 	}
 
 	p, err := c.profile()

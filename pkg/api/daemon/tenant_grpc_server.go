@@ -253,15 +253,23 @@ func (s *TenantGRPCServer) CreateTenant(
 		return nil, err
 	}
 
+	// An unknown class is named before a missing name: a client learns from this
+	// order that the server reads the class (docs/tenant/api.md).
+	class, err := isolationClassFromPb(req.GetIsolationClass())
+	if err != nil {
+		return nil, s.toGRPCError(err)
+	}
+
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
 
 	createReq := &tenant.CreateTenantRequest{
-		Name:        req.GetName(),
-		DisplayName: req.GetDisplayName(),
-		Labels:      req.GetLabels(),
-		Annotations: req.GetAnnotations(),
+		Name:           req.GetName(),
+		DisplayName:    req.GetDisplayName(),
+		Labels:         req.GetLabels(),
+		Annotations:    req.GetAnnotations(),
+		IsolationClass: class,
 	}
 
 	// Set quotas if provided
@@ -1117,6 +1125,22 @@ func isolationClassToPb(class tenant.IsolationClass) platformv1.TenantIsolationC
 	}
 }
 
+// isolationClassFromPb converts protobuf TenantIsolationClass to
+// tenant.IsolationClass. Unspecified is no class; a number that names no class
+// is refused, so that it is never taken for one.
+func isolationClassFromPb(class platformv1.TenantIsolationClass) (tenant.IsolationClass, error) {
+	switch class {
+	case platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED:
+		return "", nil
+	case platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:
+		return tenant.IsolationClassSharedNetwork, nil
+	case platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER:
+		return tenant.IsolationClassDedicatedCluster, nil
+	default:
+		return "", tenant.ErrInvalidIsolationClass{Value: class.String()}
+	}
+}
+
 // tenantStateToPb converts tenant.State to protobuf TenantState.
 func (s *TenantGRPCServer) tenantStateToPb(state tenant.State) platformv1.TenantState {
 	switch state {
@@ -1155,6 +1179,16 @@ func (s *TenantGRPCServer) toGRPCError(err error) error {
 	var invalidRequest tenant.ErrInvalidRequest
 	if errors.As(err, &invalidRequest) {
 		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	var invalidClass tenant.ErrInvalidIsolationClass
+	if errors.As(err, &invalidClass) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	var classUnavailable tenant.ErrIsolationClassUnavailable
+	if errors.As(err, &classUnavailable) {
+		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 
 	var invalidState tenant.ErrInvalidState

@@ -24,6 +24,12 @@ The standards are copied verbatim and never edited; a new revision replaces its 
 |---|---|---|---|
 | [csi/spec.md](csi/spec.md) | Container Storage Interface (CSI) | v1.14.0, 17 November 2026 | planned, row `kubernetes-csi`; see [csi/README.md](csi/README.md) |
 
+## Kubernetes
+
+| File | Title | Revision | Implemented in |
+|---|---|---|---|
+| [kubernetes/client-credential-plugins.md](kubernetes/client-credential-plugins.md) | Kubernetes client credential plugins: the fields the platform uses, a description and not a copy | `client.authentication.k8s.io/v1`, Kubernetes 1.36 | `pkg/cli/commands/kube/execcredential.go` (request and answer); the command is planned, row `kubernetes-credential-plugin` |
+
 ## Remote attestation
 
 [rats/README.md](rats/README.md) gives the detail of each package's part.

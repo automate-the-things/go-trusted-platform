@@ -89,6 +89,9 @@ type luksFIDO2Handler struct {
 	logger *logging.Logger
 	xkms   fido2.Handler
 	rpID   string
+	// turn holds one element while an UnlockWithKey call runs: an
+	// authenticator answers one touch at a time.
+	turn chan struct{}
 }
 
 // Compile-time assertion against the minimum interface.
@@ -108,7 +111,7 @@ func NewLUKSFIDO2Handler(logger *logging.Logger, h fido2.Handler, rpID string) (
 	if rpID == "" {
 		rpID = fido2.DefaultConfig.RelyingPartyID
 	}
-	return &luksFIDO2Handler{logger: logger, xkms: h, rpID: rpID}, nil
+	return &luksFIDO2Handler{logger: logger, xkms: h, rpID: rpID, turn: make(chan struct{}, 1)}, nil
 }
 
 // EnrollCredential satisfies the minimal LUKSFIDO2Handler interface consumed
@@ -198,7 +201,24 @@ func (h *luksFIDO2Handler) DeriveUnlock(ctx context.Context, tokenJSON []byte) (
 // deriveWithContext runs UnlockWithKey (HMAC-SECRET derivation) inside a
 // context-aware goroutine so that context cancellation triggers an error
 // return rather than waiting for the FIDO2 retry loop to complete.
+//
+// One derivation runs at a time. The turn is given back when UnlockWithKey
+// returns, not when its caller gives up, because until then the authenticator
+// still waits for that touch. A caller whose context ends before its turn comes
+// gets the context's error and has asked for no touch.
 func (h *luksFIDO2Handler) deriveWithContext(ctx context.Context, credentialID, salt []byte, requireUV bool) ([]byte, error) {
+	select {
+	case h.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// Both cases may have been ready, and select picks either.
+	if err := ctx.Err(); err != nil {
+		<-h.turn
+		return nil, err
+	}
+
+	// The timeout is what is left of the deadline after the wait.
 	cfg := fido2.DefaultAuthenticationConfig(credentialID, salt)
 	cfg.RelyingPartyID = h.rpID
 	cfg.RequireUserVerification = requireUV
@@ -214,6 +234,7 @@ func (h *luksFIDO2Handler) deriveWithContext(ctx context.Context, credentialID, 
 	ch := make(chan derivation, 1)
 	go func() {
 		key, err := h.xkms.UnlockWithKey(cfg)
+		<-h.turn
 		if err != nil {
 			err = h.deriveError(err)
 		}

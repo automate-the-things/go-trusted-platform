@@ -96,6 +96,9 @@ func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, re
 	if bus != "virtio" {
 		return nil, &SentinelCauseError{Sentinel: ErrInvalidDiskRequest, Cause: &MessageError{Msg: "only the virtio bus supports hotplug"}}
 	}
+	if err := qemu.CheckDiskPath(req.Path); err != nil {
+		return nil, err
+	}
 
 	o.mu.RLock()
 	inst, exists := o.instances[instanceID]

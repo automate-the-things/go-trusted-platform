@@ -72,8 +72,37 @@ isolation class, `shared-network` or `dedicated-cluster`, when it has one:
 
 A stored word that is neither class is shown as no class.
 
-The class is read-only: no create or update request takes it, and no tenant is
-given one yet.
+**Asking for a class at creation.** A create request may name one class; one that
+names none makes a tenant with no class. No update takes a class.
+
+| Transport | Field | Values |
+|---|---|---|
+| gRPC / Unix, QUIC | `CreateTenantRequest.isolation_class` (field 10) | the enum values above |
+| REST, daemon server | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names |
+| REST, web service | `isolation_class` or `isolationClass` | `shared-network`, `dedicated-cluster`, or the enum names and numbers |
+| MCP | `isolation_class` of `tenant_create` | `shared-network`, `dedicated-cluster` |
+
+A request that asks for a class is refused before anything is written, in one of
+two ways (§8):
+
+- **The value names no class.** The request is invalid.
+- **The deployment does not give the class.** No deployment gives one yet, so
+  both classes are refused this way today.
+
+No server drops a value it does not know: it is refused, never read as no class.
+A REST body that gives different values under the two spellings of the field is
+invalid; the web service refuses every body that gives the field twice.
+
+**The order of the refusals.** A value that names no class is refused first, then
+a missing name, then a class the deployment does not give, then a name that is
+taken. The first two tell a client whether the server reads the field at all: a
+server that does not know the field ignores it, and would create the tenant with
+no class. So the Go SDK, `platformctl`, the desktop app and the JavaScript SDK
+first send a creation that has no name and a value that names no class. A server
+that reads the field refuses the value; an older one refuses the missing name,
+and the client then fails and sends no creation. Nothing is asked when the
+request names no class. A client that calls an endpoint directly does the same
+when it cannot be sure of the server's version.
 
 ---
 
@@ -381,6 +410,8 @@ status differs for four causes.
 | `ErrTenantNotFound` | `NotFound` | `0x02` | 404 | 404 |
 | `ErrTenantExists` | `AlreadyExists` | `0x06` | 409 | 409 |
 | `ErrInvalidRequest` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrInvalidIsolationClass` | `InvalidArgument` | `0x09` | 400 | 400 |
+| `ErrIsolationClassUnavailable` | `FailedPrecondition` | `0x0C` | 409 | 409 |
 | `ErrConfigValidation` | `InvalidArgument` | `0x09` | 400 | 500 |
 | `ErrInvalidState` | `FailedPrecondition` | `0x0C` | 409 | 400 |
 | `ErrInvalidTransition` | `FailedPrecondition` | `0x0C` | 409 | 409 |
@@ -492,7 +523,7 @@ Shared shapes:
 | `tenant_list` | `limit` (0 or less means 100), `offset` | `{tenants: [tenant], count, total}` — `count` is the page size, `total` all tenants |
 | `tenant_get` | `tenant_id` | tenant |
 | `tenant_get_by_name` | `name` | tenant |
-| `tenant_create` | `name` (required), `display_name`, `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
+| `tenant_create` | `name` (required), `display_name`, `isolation_class` (§2), `labels`, `annotations`, flat quota limits (below) | status + `{tenant}` |
 | `tenant_update` | `tenant_id` (required), `display_name`, `labels`, `annotations` | status + `{tenant}` |
 | `tenant_delete` | `tenant_id` | status + `{tenant_id}` |
 | `tenant_suspend` | `tenant_id` | status + `{tenant_id}` |
