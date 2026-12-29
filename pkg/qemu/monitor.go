@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,10 @@ import (
 	"github.com/digitalocean/go-qemu/qmp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
+
+// greetingRetryPause is the time between two connections to a QMP socket when
+// the first did not begin with a greeting.
+const greetingRetryPause = 50 * time.Millisecond
 
 // VMStatus represents the current status of a QEMU virtual machine.
 type VMStatus string
@@ -172,16 +177,9 @@ func (m *Monitor) Connect(ctx context.Context) error {
 
 	m.logger.Debugf("Connecting to QMP socket: %s", m.socketPath)
 
-	// Create socket monitor with timeout
-	mon, err := qmp.NewSocketMonitor("unix", m.socketPath, m.timeout)
+	mon, err := m.connectGreeted(ctx)
 	if err != nil {
-		return ErrMonitorConnectionFailed{SocketPath: m.socketPath, Cause: err}
-	}
-
-	// Perform QMP handshake
-	if err := mon.Connect(); err != nil {
-		_ = mon.Disconnect()
-		return ErrMonitorHandshakeFailed{Cause: err}
+		return err
 	}
 
 	m.mu.Lock()
@@ -192,6 +190,78 @@ func (m *Monitor) Connect(ctx context.Context) error {
 	m.logger.Infof("Connected to QMP socket: %s (QEMU %s)", m.socketPath, mon.Version.String())
 
 	return nil
+}
+
+// connectGreeted connects to the QMP socket until a connection begins with a
+// real greeting. go-qemu takes any first message for the greeting, so after an
+// early event every reply would be read one command late. Such a connection is
+// closed and made again, within the monitor's timeout and until ctx ends.
+func (m *Monitor) connectGreeted(ctx context.Context) (*qmp.SocketMonitor, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// As for the dial, a timeout of zero means none.
+	bounded := ctx
+	if m.timeout > 0 {
+		var cancel context.CancelFunc
+		bounded, cancel = context.WithTimeout(ctx, m.timeout)
+		defer cancel()
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		mon, err := qmp.NewSocketMonitor("unix", m.socketPath, m.timeout)
+		if err != nil {
+			return nil, ErrMonitorConnectionFailed{SocketPath: m.socketPath, Cause: err}
+		}
+
+		inTime, err := handshake(bounded, mon)
+		greeted := mon.Version != nil && mon.Version.QEMU.Major > 0
+		if inTime && err == nil && greeted {
+			return mon, nil
+		}
+
+		// Disconnect closes the socket and waits for the listener to end.
+		_ = mon.Disconnect()
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case !inTime && greeted:
+			return nil, ErrMonitorHandshakeFailed{Cause: ErrMonitorTimeout{Operation: "qmp_capabilities"}}
+		case inTime && err != nil:
+			return nil, ErrMonitorHandshakeFailed{Cause: err}
+		}
+		m.logger.Debugf("Refused connection to QMP socket %s: it did not begin with a greeting", m.socketPath)
+
+		pause := time.NewTimer(greetingRetryPause)
+		select {
+		case <-pause.C:
+		case <-bounded.Done():
+			pause.Stop()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, ErrMonitorNoGreeting{SocketPath: m.socketPath}
+		}
+	}
+}
+
+// handshake performs the QMP handshake of go-qemu, which has no deadline of
+// its own, and closes the connection when ctx ends first. It reports whether
+// the handshake returned in time; if not, the connection is of no use.
+func handshake(ctx context.Context, mon *qmp.SocketMonitor) (inTime bool, err error) {
+	// Only Disconnect closes the connection, and it reads fields that Connect
+	// writes. A copy made before Connect shares the connection, not the fields.
+	closer := reflect.New(reflect.TypeOf(mon).Elem())
+	closer.Elem().Set(reflect.ValueOf(mon).Elem())
+	conn := closer.Interface().(*qmp.SocketMonitor)
+
+	stop := context.AfterFunc(ctx, func() { _ = conn.Disconnect() })
+	err = mon.Connect()
+	return stop(), err
 }
 
 // Close disconnects from the QMP socket and cleans up resources.
