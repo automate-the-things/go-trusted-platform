@@ -21,7 +21,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **iam** — the stack's IAM, OIDC and RBAC, re-exported — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **ima** — Linux IMA provisioned on installed nodes — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **ipxe** — the first executable of an unprovisioned machine, chosen at network boot for legacy-BIOS and UEFI PXE ROMs — [docs/ipxe/](docs/ipxe/) — done
-- **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
+- **kms** — keys on TPM, PKCS#11, cloud KMS or software through the stack's key management — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, every key and secret call carries the caller's tenant — [#4427](../../issues/4427), [docs/plans/4427.md](docs/plans/4427.md) — open: slice `secret-calls-carry-the-tenant` waits on nothing
 - **ntp** — trustworthy node time — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **proxy** — an attestation-aware reverse proxy — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **secrets** — secret URIs resolved in configuration — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
