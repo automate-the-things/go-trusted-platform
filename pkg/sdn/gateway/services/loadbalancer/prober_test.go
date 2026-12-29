@@ -302,3 +302,20 @@ func TestServiceProbeTransitionRebuildsGroup(t *testing.T) {
 		backend: netip.MustParseAddrPort("198.18.1.5:8443"),
 	}, false)
 }
+
+// TestProber_DialsAnIPv6Backend: the probe dials the bracketed address, and
+// the backend goes down and comes back as an IPv4 one does.
+func TestProber_DialsAnIPv6Backend(t *testing.T) {
+	backend := testFamily{ipv6: true}.addrPort("198.18.1.5:8443")
+	h := newProberHarness(1, 1, []probeTarget{{backend: backend}})
+
+	h.prober.probeAll(context.Background())
+	if got, healthy := h.lastTransition(); h.transitionCount() != 1 || healthy || got.backend != backend {
+		t.Fatalf("after a refused dial: %d transitions, last %v healthy=%v", h.transitionCount(), got, healthy)
+	}
+	h.setReachable("[2001:db8:198:18:1::5]:8443", true)
+	h.prober.probeAll(context.Background())
+	if got, healthy := h.lastTransition(); h.transitionCount() != 2 || !healthy || got.backend != backend {
+		t.Fatalf("after an accepted dial: %d transitions, last %v healthy=%v", h.transitionCount(), got, healthy)
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/loadbalancer"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 )
 
@@ -226,4 +227,40 @@ func TestApply_EmptyDocumentTouchesNothing(t *testing.T) {
 	require.NoError(t, gw.Apply(context.Background(), &gwstate.DesiredConfig{GatewayID: "reconcile-gw", Version: "empty"}))
 	assert.Equal(t, before, vipAddrs(gw))
 	assert.Equal(t, "empty", gw.DesiredConfigState().Version)
+}
+
+// TestApply_VIPsOfBothFamilies: a service gets an address of each family, and
+// a later document that writes the same IPv6 addresses another way changes
+// neither VIP.
+func TestApply_VIPsOfBothFamilies(t *testing.T) {
+	gw := startGateway(t, reconcileGatewayConfig())
+	defer gw.Stop(context.Background())
+	doc := func(version, vip, backend string) *gwstate.DesiredConfig {
+		d := desiredDoc(version)
+		d.LoadBalancer.VIPs = append(d.LoadBalancer.VIPs[:1], gwstate.DesiredVIP{
+			Address: vip, Port: 443, Protocol: "tcp",
+			Backends: []gwstate.DesiredBackend{{Address: backend, Port: 8443}},
+		})
+		return d
+	}
+	want := map[string]int{"198.51.100.10:443": 2, "[2001:db8::10]:443": 1}
+
+	require.NoError(t, gw.Apply(context.Background(), doc("rev-1", "2001:db8::10", "2001:db8:1::5")))
+	require.Equal(t, want, vipAddrs(gw))
+	svc, ok := gw.LBService()
+	require.True(t, ok)
+	// A VIP that is removed and added again, or whose backends are replaced,
+	// loses this mark.
+	for vip, backend := range map[string]string{
+		"198.51.100.10:443":  "198.51.100.105:8443",
+		"[2001:db8::10]:443": "[2001:db8:1::5]:8443",
+	} {
+		require.NoError(t, svc.SetBackendHealth(context.Background(), loadbalancer.ProtocolTCP,
+			netip.MustParseAddrPort(vip), netip.MustParseAddrPort(backend), false))
+	}
+	before := svc.ListVIPs()
+
+	require.NoError(t, gw.Apply(context.Background(), doc("rev-2", "2001:DB8:0:0::10", "2001:0db8:0001::0005")))
+	assert.Equal(t, "rev-2", gw.DesiredConfigState().Version)
+	assert.Equal(t, before, svc.ListVIPs())
 }
