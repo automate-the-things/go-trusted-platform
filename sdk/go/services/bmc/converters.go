@@ -260,6 +260,7 @@ func systemInfoFromProto(p *platformv1.BMCGetSystemInfoResponse) *SystemInfo {
 		FirmwareVersion: p.FirmwareVersion,
 		BIOSVersion:     p.BiosVersion,
 		PowerState:      PowerStateFromProto(p.PowerState),
+		Health:          p.Health,
 	}
 }
 
