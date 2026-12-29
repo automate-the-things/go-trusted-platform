@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -361,10 +362,13 @@ func TestBGP_ListsLongerThanAMessageArriveWhole(t *testing.T) {
 		}
 	}
 	client := serveBGP(t, long, selfPolicy())
-	if got, err := client.BGPPeers(testContext(t)); err != nil || !reflect.DeepEqual(got, long.peers) {
+	// The race detector takes seconds to encode the lists on a busy host.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if got, err := client.BGPPeers(ctx); err != nil || !reflect.DeepEqual(got, long.peers) {
 		t.Errorf("BGPPeers = %d peers, %v, want %d", len(got), err, len(long.peers))
 	}
-	if got, err := client.BGPPrefixes(testContext(t)); err != nil || !reflect.DeepEqual(got, long.paths) {
+	if got, err := client.BGPPrefixes(ctx); err != nil || !reflect.DeepEqual(got, long.paths) {
 		t.Errorf("BGPPrefixes = %d paths, %v, want %d", len(got), err, len(long.paths))
 	}
 }
@@ -422,6 +426,87 @@ func TestBGP_AnOversizedListEndsWithALimitError(t *testing.T) {
 	}
 	if supervisor.calls != 0 {
 		t.Errorf("the supervisor was asked %d times", supervisor.calls)
+	}
+}
+
+// denseLists answers both lists with body.
+type denseLists struct {
+	ipcv1.UnimplementedGatewayServicesServiceServer
+	body []byte
+}
+
+func (d *denseLists) BGPPeers(_ *ipcv1.BGPPeersRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPeersResponse]) error {
+	return sendList(d.body, nil, func(part []byte, _ *ipcv1.ServiceRefusal) error {
+		return stream.Send(&ipcv1.BGPPeersResponse{PeersJson: part})
+	})
+}
+
+func (d *denseLists) BGPPrefixes(_ *ipcv1.BGPPrefixesRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPrefixesResponse]) error {
+	return sendList(d.body, nil, func(part []byte, _ *ipcv1.ServiceRefusal) error {
+		return stream.Send(&ipcv1.BGPPrefixesResponse{PathsJson: part})
+	})
+}
+
+// denseList is a JSON list of n empty entries.
+func denseList(n int) []byte {
+	return []byte("[" + strings.TrimSuffix(strings.Repeat("{},", n), ",") + "]")
+}
+
+func TestBGP_AListOfTooManyEntriesEndsWithALimitError(t *testing.T) {
+	over := denseList(maxListEntries + 1)
+	if len(over) >= maxListBytes {
+		t.Fatalf("%d bytes: the list has to stay under the byte limit", len(over))
+	}
+	srv := newServer(nil, selfPolicy())
+	ipcv1.RegisterGatewayServicesServiceServer(srv.grpc, &denseLists{body: over})
+	client := serveOn(t, srv)
+	_, peers := client.BGPPeers(testContext(t))
+	_, prefixes := client.BGPPrefixes(testContext(t))
+	for name, err := range map[string]error{"peers": peers, "prefixes": prefixes} {
+		var tooLarge *ErrListTooLarge
+		if !errors.As(err, &tooLarge) || *tooLarge != (ErrListTooLarge{Limit: maxListEntries, Entries: true}) {
+			t.Errorf("%s: %v, want *ErrListTooLarge for %d entries", name, err, maxListEntries)
+		}
+	}
+
+	if got, err := decodeList[bgp.PeerInfo](denseList(maxListEntries), nil, "BGP peers"); err != nil || len(got) != maxListEntries {
+		t.Errorf("a list at the limit = %d entries, %v", len(got), err)
+	}
+}
+
+// The entry limit takes away no list the routing process can write: the byte
+// limit ends such a list first.
+func TestBGP_TheEntryLimitIsAboveEveryRealList(t *testing.T) {
+	for name, entry := range map[string]any{"peer": bgp.PeerInfo{}, "prefix": bgp.Path{}} {
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw)*maxListEntries < maxListBytes {
+			t.Errorf("%s: an empty one takes %d bytes, so %d of them fit in %d bytes", name, len(raw), maxListEntries, maxListBytes)
+		}
+	}
+}
+
+// decodeList reads what json.Unmarshal reads and refuses what it refuses.
+func TestDecodeList_MatchesAWholeDecode(t *testing.T) {
+	for _, body := range []string{
+		`null`, `[]`, ` [ {"ASN": 1} , {"ASN": 2} ] `,
+		``, `{}`, `7`, `[`, `[{}`, `[{},`, `[{},]`, `[{} {}]`, `[{"ASN":"x"}]`, `[]]`, `[] []`, `null null`, `[{}]x`,
+	} {
+		var want []bgp.PeerInfo
+		wantErr := json.Unmarshal([]byte(body), &want)
+		got, err := decodeList[bgp.PeerInfo]([]byte(body), nil, "BGP peers")
+		if wantErr == nil {
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%q = %#v, %v, want %#v", body, got, err, want)
+			}
+			continue
+		}
+		var document *ErrDocument
+		if !errors.As(err, &document) || document.Document != "BGP peers" || got != nil {
+			t.Errorf("%q = %#v, %v, want *ErrDocument", body, got, err)
+		}
 	}
 }
 

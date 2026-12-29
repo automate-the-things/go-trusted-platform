@@ -84,11 +84,23 @@ func (e *ErrSocketUntrusted) Error() string {
 // takes.
 type ErrListTooLarge struct {
 	Limit int
+	// Entries says that Limit counts the list's entries, not its bytes.
+	Entries bool
 }
 
 func (e *ErrListTooLarge) Error() string {
-	return fmt.Sprintf("gatewayd ipc: the list is longer than %d bytes", e.Limit)
+	unit := "bytes"
+	if e.Entries {
+		unit = "entries"
+	}
+	return fmt.Sprintf("gatewayd ipc: the list is longer than %d %s", e.Limit, unit)
 }
+
+// The causes of an ErrDocument for a list that is not one JSON array.
+var (
+	errNotAList     = errors.New("it is not a JSON array")
+	errTrailingData = errors.New("data follows the JSON array")
+)
 
 // ErrSocketGroup reports a control socket that did not get the group its
 // peers reach it through. The supervisor's setgid control-socket directory
