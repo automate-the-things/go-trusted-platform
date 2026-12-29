@@ -516,10 +516,11 @@ func (s *ProfileService) FindProfileForDevice(ctx context.Context, dev *entities
 // which is unique only within one EK issuer, so the caller may release the
 // profile's configuration to dev.
 //
-// The profile the enrollment verified (Device.ProfileID) is read by its ID and
-// answers while it still holds the key. Without one that does, a single profile
-// with the key is the bound one, and several are ErrAmbiguousProfileForDevice:
-// the EK does not tell them apart. ErrNoProfileForDevice means none holds it.
+// A device that records the profile its enrollment verified (Device.ProfileID)
+// is answered by that profile while it holds the key, and by none after that:
+// ErrNoProfileForDevice, whichever other profile holds the key. For a device
+// that records none, a single profile with the key is the bound one, and
+// several are ErrAmbiguousProfileForDevice: the EK does not tell them apart.
 func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
 	if dev == nil {
 		return nil, ErrDeviceRequired{}
@@ -544,14 +545,16 @@ func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Dev
 		return certErr == nil && ek.Equal(cert.PublicKey)
 	}
 
+	unbound := ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: recorded.SerialNumber.String()}
 	if dev.ProfileID != 0 {
 		profile, getErr := s.Get(ctx, dev.ProfileID)
 		if getErr != nil && !IsProfileNotFound(getErr) {
 			return nil, getErr
 		}
-		if getErr == nil && holdsKey(profile) {
-			return profile, nil
+		if getErr != nil || !holdsKey(profile) {
+			return nil, unbound
 		}
+		return profile, nil
 	}
 
 	// The EK-serial index answers one profile and misses those that hold a
@@ -570,7 +573,7 @@ func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Dev
 	}
 	switch len(holders) {
 	case 0:
-		return nil, ErrNoProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial, EKSerial: recorded.SerialNumber.String()}
+		return nil, unbound
 	case 1:
 		return holders[0], nil
 	}
