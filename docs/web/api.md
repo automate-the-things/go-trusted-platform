@@ -99,9 +99,13 @@ given.
 `{"capabilities": [...], "total": N, "enabled": M}`. An entry has `op`, `kind`,
 `service`, `enabled` and, when it is disabled, `reason`: `not-configured: <name>`
 for a service that is not wired, `unimplemented` for a route whose backend does
-not serve the operation, or `blocked: integration`. The backend checks of one
-request have a deadline of 5 seconds. With the `debug` flag, `debugRoutes()` also
-logs the route table.
+not serve the operation, or `blocked: integration`. The tenant barrier and tenant
+key routes are listed as `not-configured: tenant-barrier` and
+`not-configured: tenant-key` on a server whose tenant manager does not have them.
+The backend checks of one request have a deadline of 5 seconds. With the
+`debug` flag, `debugRoutes()` also logs the route table. The Go SDK reads the list
+with `client.Capabilities(ctx)`
+([user guide](../sdk/user.md#what-the-server-offers)).
 
 **`/api/v1/platform/service-registry`** returns
 `{"services": [...], "total": N, "configured": M}` — one entry per service the
@@ -203,7 +207,7 @@ on an unknown host. `TestEdgeSurface_RouteSetIsAWhitelist` pins the edge
 route set, so a route added to the platform later cannot appear on a public
 listener without failing the build.
 
-`provisioning` mounts only `GET /api/v1/devices/config`, the
+`provisioning` mounts only `GET /api/v1/platform/devices/config`, the
 unauthenticated boot-time config fetch, and the plaintext→TLS redirect. Every
 other path is the JSON `404` an unknown route gets. No other surface mounts the
 route, so a `full` or `edge` listener answers it with that same `404`.
@@ -482,13 +486,13 @@ console makes against the routes the server registers.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|
-| `DeviceService.CreateDevice` | `POST /api/v1/devices` | `(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
-| `DeviceService.GetDevice` | `GET /api/v1/devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
-| `DeviceService.UpdateDevice` | `PUT /api/v1/devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/devices.spec.ts` | covered |
-| `DeviceService.DeleteDevice` | `DELETE /api/v1/devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
-| `DeviceService.ListDevices` | `GET /api/v1/devices` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts` (+2) | covered |
-| `DeviceService.FindDeviceBySerial` | `GET /api/v1/devices/serial/{serial}` | `(dashboard)/devices/page.tsx` | - | `real-server/devices.spec.ts` | covered |
-| `DeviceService.CountDevices` | `GET /api/v1/devices/count` | `(dashboard)/devices/page.tsx` | - | `real-server/devices.spec.ts` | covered |
+| `DeviceService.CreateDevice` | `POST /api/v1/platform/devices` | `(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
+| `DeviceService.GetDevice` | `GET /api/v1/platform/devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/devices-port.spec.ts` | covered |
+| `DeviceService.UpdateDevice` | `PUT /api/v1/platform/devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/devices.spec.ts` | covered |
+| `DeviceService.DeleteDevice` | `DELETE /api/v1/platform/devices/{id:[0-9]+}` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
+| `DeviceService.ListDevices` | `GET /api/v1/platform/devices` | `(dashboard)/dashboard/page.tsx`<br>`(dashboard)/devices/idevid/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attestation-reports.spec.ts`<br>`real-server/auth-port.spec.ts`<br>`real-server/dashboard.spec.ts` (+2) | covered |
+| `DeviceService.FindDeviceBySerial` | `GET /api/v1/platform/devices/serial/{serial}` | `(dashboard)/devices/page.tsx` | - | `real-server/devices.spec.ts` | covered |
+| `DeviceService.CountDevices` | `GET /api/v1/platform/devices/count` | `(dashboard)/devices/page.tsx` | - | `real-server/devices.spec.ts` | covered |
 | `DeviceService.CreateProfile` | `POST /api/v1/device/profiles` | `(dashboard)/devices/profiles/page.tsx`<br>`(dashboard)/provisioning/sessions/[sessionId]/page.tsx` | - | `real-server/device-profiles-port.spec.ts` | covered |
 | `DeviceService.GetProfile` | `GET /api/v1/device/profiles/{id:[0-9]+}` | - | - | - | missing |
 | `DeviceService.UpdateProfile` | `PUT /api/v1/device/profiles/{id:[0-9]+}` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
@@ -499,11 +503,11 @@ console makes against the routes the server registers.
 | `DeviceService.FindMatchingProfile` | `POST /api/v1/device/profiles/match` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-lookup.spec.ts` | covered |
 | `DeviceService.CountProfiles` | `GET /api/v1/device/profiles/count` | `(dashboard)/devices/profiles/page.tsx` | - | `real-server/device-profiles.spec.ts` | covered |
 | `DeviceService.ActivateDevice` | `POST /api/v1/device/activate-json` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-activate.spec.ts` | covered |
-| `DeviceService.AttestDevice` | `POST /api/v1/devices/{id}/attest` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
-| `DeviceService.IssueAttestationChallenge` | `POST /api/v1/devices/{id}/attest/challenge` | - | - | - | unmapped |
-| `DeviceService.RecordAttestationCertificate` | `POST /api/v1/devices/{id:[0-9]+}/attest-cert/record` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
-| `DeviceService.DisableDevice` | `POST /api/v1/devices/{id:[0-9]+}/disable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
-| `DeviceService.EnableDevice` | `POST /api/v1/devices/{id:[0-9]+}/enable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
+| `DeviceService.AttestDevice` | `POST /api/v1/platform/devices/{id}/attest` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
+| `DeviceService.IssueAttestationChallenge` | `POST /api/v1/platform/devices/{id}/attest/challenge` | - | - | - | unmapped |
+| `DeviceService.RecordAttestationCertificate` | `POST /api/v1/platform/devices/{id:[0-9]+}/attest-cert/record` | `(dashboard)/devices/[id]/page.tsx` | - | `real-server/device-attestation.spec.ts` | covered |
+| `DeviceService.DisableDevice` | `POST /api/v1/platform/devices/{id:[0-9]+}/disable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
+| `DeviceService.EnableDevice` | `POST /api/v1/platform/devices/{id:[0-9]+}/enable` | `(dashboard)/devices/[id]/page.tsx`<br>`(dashboard)/devices/page.tsx` | - | `real-server/attest-cert-record.spec.ts`<br>`real-server/attestation-reports.spec.ts`<br>`real-server/dashboard.spec.ts` (+1) | covered |
 | `DeviceService.BootCertificate` | `POST /api/v1/device/boot/certificate` | - | - | - | not-UI: machine-facing diskless boot route |
 | `DeviceService.BootDelivery` | `POST /api/v1/device/boot` | - | - | - | not-UI: machine-facing diskless boot route (mTLS) |
 | `DeviceService.CreateTemplate` | `POST /api/v1/device/templates` | `(dashboard)/devices/templates/page.tsx` | - | `real-server/device-templates.spec.ts` | covered |
@@ -518,8 +522,11 @@ console makes against the routes the server registers.
 
 ### EABService (`eab.proto`)
 
-The platformctl view enables each control when it is connected and does not read
-the server's capabilities, so a server-side refusal shows when the call is made.
+The platformctl binding (`EABBinding.Capabilities`, `cmd/platformctl/bindings_eab.go`)
+returns the EAB operations in the server's `GET /api/v1/capabilities` list and has
+no list of its own: a disabled operation carries the server's reason, and one the
+server lacks is absent. The list is REST only, so on any other connection the call
+returns an error and the view has no operation to offer.
 
 | Operation | REST | Web page | platformctl | Playwright spec | Status |
 |---|---|---|---|---|---|

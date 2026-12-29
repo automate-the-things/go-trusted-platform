@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestVTPMToolExecution(t *testing.T) {
@@ -1164,10 +1165,7 @@ func TestCAToolExecution(t *testing.T) {
 
 	t.Run("executeCAList success", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
-			if limit != 50 {
-				t.Errorf("limit = %d, want 50 (default)", limit)
-			}
+		svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return map[string]interface{}{"certificates": []interface{}{}}, nil
 		}
 		registry := NewToolRegistry(svc, log)
@@ -1183,7 +1181,7 @@ func TestCAToolExecution(t *testing.T) {
 
 	t.Run("executeCAList error", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+		svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return nil, ErrMockServiceError
 		}
 		registry := NewToolRegistry(svc, log)

@@ -28,11 +28,12 @@ For architectural context see:
 | `platform_apk_mirror` | `iso create --apk-mirror` (GRUB), bootstrap server `BOOTSTRAP_APK_MIRROR` (PXE) | `autoinstall.sh` | Install-time APK repository base for nodes with no `/media/cdrom` |
 | `alpine_repo` | Bootstrap server (PXE only) | Alpine initramfs `init` | Live-system (diskless root) repository; without it PXE installs 0 packages |
 | `modloop` | Bootstrap server (PXE only) | Alpine initramfs `init`, `run-autoinstall.sh` | Kernel-modules squashfs URL; `run-autoinstall.sh` fetches+mounts it over HTTP when no CD is present (dm-crypt/LUKS/ext4/TPM modules) |
-| `platform_boot_model` | Bootstrap server (per node, from `boot_model`) | installer, `platform-initrd` | `diskless` selects the diskless root; absent means the disk install. The installer copies it into the signed UKI `.cmdline`. `diskless-nbd` marks a node whose root is an NBD export: the installer requires `platform_nbd_server` with it, installs onto `/dev/nbd0` (its `nbd` target), and signs both into the UKI `.cmdline`. Any other value is refused before the TPM clear |
+| `platform_boot_model` | Bootstrap server (per node, from `boot_model`) | installer, `platform-initrd` | `diskless` selects the diskless root; absent means the disk install. The installer copies it into the signed UKI `.cmdline`. `diskless-nbd` marks a node whose root is an NBD export: the installer requires `platform_nbd_server` with it, installs onto `/dev/nbd0` (its `nbd` target), and signs both into the UKI `.cmdline`. `confidential` is for a guest that boots its root from disks (§4, Confidential root parameters); the installer refuses it. Any other value is refused before the TPM clear |
 | `platform_rootfs_url` | Installer, from the signed media-set manifest | `platform-initrd` | HTTP(S) URL of the squashfs root image for stateless boot |
 | `platform_verity_url` | Installer, from the signed media-set manifest | `platform-initrd` | HTTP(S) URL of the dm-verity hash tree for `platform_rootfs_url` |
 | `platform_roothash` | Signed UKI `.cmdline`, from the signed media-set manifest | `platform-initrd` | dm-verity SHA-256 root hash of the diskless root; Secure Boot and measured boot cover it |
 | `platform_verity_salt`, `platform_rootfs_size`, `platform_verity_size` | Signed UKI `.cmdline`, from the signed media-set manifest | `platform-initrd` | Pinned dm-verity salt and the exact byte sizes fetched; nothing is read from a superblock |
+| `platform_boot_image` | Command line of an image the boot server serves | initrd unlock hook, `platform-initrd` | `network`: the image was served, so the initrd mounts no local partition and reads no `network.conf`. Absent on an installed image. Any other value, an empty one or a repeated one stops the boot |
 | `platform_nbd_server` | Bootstrap server, on a `diskless-nbd` node's installer line; the node reads it from the signed UKI `.cmdline` only (§4, NBD root parameter) | installer (`checkBootModel`, `disklessCmdlineParams`), through `nbd.ServerFromCmdline`; `platform-initrd` does not read it: its overlay attach takes the NBD server's overlay address and the export from the node's device configuration | `host:port` of the boot server's NBD listener a `diskless-nbd` node attaches its root from |
 | `platform_server` | Nothing | Nothing | Server URL for interactive QR mode; no code sets or reads it (§3) |
 | `bootstrap_strategy` | `iso create --bootstrap-strategy`, iPXE script generator | Nothing (§3) | `dane`, `noise`, `spki`, or `auto` |
@@ -363,10 +364,37 @@ rejects a command line that names any of these keys twice.
 | `platform_roothash=<sha256-hex>` | 64-hex dm-verity root hash; a mismatch fails closed before any root mount |
 | `platform_verity_salt=<hex>` | dm-verity salt, pinned so the open does not trust on-media parameters |
 | `platform_rootfs_size=<bytes>`, `platform_verity_size=<bytes>` | Exact sizes; the fetch stops at them and the RAM spent is bounded |
+| `platform_boot_image=network` | The boot server served this image. The initrd leaves the node's disk alone and gets its network by DHCP ([installer engineering](../installer/engineering.md)). Without it the image is one the installer wrote; the installer does not write this parameter |
 
 The names carry the `platform_` prefix because systemd's
 `systemd-veritysetup-generator` claims `roothash=` and would try to open a
 verity root of its own.
+
+### Confidential root parameters
+
+A confidential guest boots the diskless image, but reads it from two read-only
+disks instead of over HTTP. The kernel command line names the boot model and
+describes the root:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `platform_boot_model=confidential` | Selects this boot model. It may appear once, and beside no other model |
+| `platform_verity_hash=sha256` | dm-verity hash; `sha256` is the only value and the default |
+| `platform_roothash=<sha256-hex>`, `platform_verity_salt=<hex>` | As for the diskless root |
+| `platform_rootfs_size=<bytes>`, `platform_verity_size=<bytes>` | Exact sizes of the two disks; a disk of another size is refused |
+
+`platform-initrd` finds the squashfs root on the disk with serial number
+`tp-root` and its hash tree on the disk with serial number `tp-verity`
+(`/sys/block/<disk>/serial`, which virtio-blk disks have). It waits up to 30
+seconds for them, and refuses two disks with the same one of these serial
+numbers. A serial number only locates a disk: the root hash decides whether its
+content is the right one, and a block that does not verify stops the guest.
+
+The initrd brings up no network, mounts no partition and unlocks no device for
+this model. `platform_rootfs_url`, `platform_verity_url`,
+`platform_nbd_server` and `platform_boot_image` are refused on the line, as are
+`--device` and `--diskless` of `platform-initrd boot`. A line that names the
+model and is not valid stops the boot; it never falls back to another root.
 
 ### NBD root parameter
 

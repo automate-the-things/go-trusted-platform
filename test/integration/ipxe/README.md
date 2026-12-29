@@ -7,7 +7,8 @@ This directory contains integration tests for the iPXE boot server components.
 The integration tests verify end-to-end functionality of:
 
 - **DHCP Server**: PXE-aware DHCP server with proper options for PXE and iPXE clients
-- **TFTP Server**: Serves iPXE firmware files (ipxe.efi, ipxe32.efi, undionly.kpxe)
+- **TFTP Server**: Serves iPXE firmware files (`ipxe.efi`, `ipxe32.efi`,
+  `undionly.kpxe`, `snponly-aarch64.efi`); this suite downloads `ipxe.efi`
 - **HTTP Server**: Serves boot scripts, menus, and proxies HTTPS resources
 
 ## Test Files
@@ -17,10 +18,10 @@ The integration tests verify end-to-end functionality of:
 | `commands.go` | Result types the protocol adapters return, and the suite's server config |
 | `helpers.go` | Test helpers, typed errors, configuration, and utilities |
 | `setup_test.go` | `TestMain`: the in-process server and its local fixture upstreams |
-| `dhcp_test.go` | DHCP protocol tests (DISCOVER/OFFER/REQUEST/ACK) |
-| `tftp_test.go` | TFTP download tests for firmware files |
-| `http_test.go` | HTTP boot script, menu, and proxy tests |
-| `multiprotocol_test.go` | Full flow and multi-protocol integration tests |
+| `dhcp_test.go` | DHCP client helpers (DISCOVER and OFFER); holds no test of its own |
+| `tftp_test.go` | TFTP client helpers and adapter; holds no test of its own |
+| `http_test.go` | HTTP client helpers and adapter; holds no test of its own |
+| `multiprotocol_test.go` | Every test of the suite: the `TestIPXE*` boot-flow tests and `TestProtocolAdapterFactory` |
 
 ## What the Suite Starts
 
@@ -33,7 +34,9 @@ The integration tests verify end-to-end functionality of:
   is deterministic (`FirmwareFixture`), so a test compares what TFTP served
   byte for byte;
 - a **proxy upstream**: an `httptest` TLS server the `/proxy/https/` route
-  fetches from, trusted through `ProxyCACertPool`.
+  fetches from, trusted through `ProxyCACertPool`. No test of this suite
+  fetches through the proxy today; `TestIPXEProxyURLGeneration` checks only
+  the proxy URLs in the boot script.
 
 No test reaches the outside network. If any of this fails to start, the whole
 run fails; nothing in the suite skips.
@@ -66,7 +69,9 @@ The DHCP, TFTP and HTTP service tests are unit tests in `pkg/ipxe`
 On a host as root, `make integration-test-ipxe-local` runs the whole package
 with `IPXE_DHCP_ENABLED=1`. The older `run-tests.sh` beside the suite, which
 no target calls, sets the variable the same way on its `all`, `dhcp` and
-`multi` paths; `dhcp` runs `.*DHCP.*` and `multi` runs `^TestIPXE`.
+`multi` paths; `dhcp` runs `.*DHCP.*` and `multi` runs `^TestIPXE`. Its
+`tftp` and `http` paths select `TestTFTP` and `TestHTTP`, which match no
+test in this package.
 
 ## Test Architecture
 
@@ -74,10 +79,10 @@ no target calls, sets the variable the same way on its `all`, `dhcp` and
 
 Instead of requiring full QEMU VM boots, these tests use lightweight protocol-level testing:
 
-1. **DHCP Testing**: Sends DISCOVER/REQUEST from `0.0.0.0:68` to the server's
-   port and reads the broadcast reply back on loopback, matched by xid
+1. **DHCP Testing**: Sends a DISCOVER from `0.0.0.0:68` to the server's
+   port and reads the broadcast OFFER back on loopback, matched by xid
 2. **TFTP Testing**: Downloads firmware and compares it with the fixture the
-   upstream served, including the `tsize` the server reports
+   upstream served
 3. **HTTP Testing**: Fetches scripts and asserts their content
 
 ### The DHCP → TFTP / HTTP Chain
@@ -95,19 +100,18 @@ test builds itself:
 
 ### Concurrent Testing
 
-Tests verify the server handles concurrent clients:
+`TestIPXEMultiClientBoot` runs five clients at the same time:
 
-- Multiple DHCP clients requesting IPs simultaneously
 - Parallel TFTP downloads, each compared with the fixture
-- Concurrent HTTP requests
+- Concurrent HTTP requests for the boot script
 
 ## Common Failures
 
 #### DHCP Server Not Started
 
 ```
---- FAIL: TestDHCPDiscoverOffer
-    helpers.go:187: DHCP server not running: set IPXE_DHCP_ENABLED=1 so TestMain starts it
+--- FAIL: TestIPXEDHCPToHTTPChain
+    multiprotocol_test.go:<line>: DHCP server not running: set IPXE_DHCP_ENABLED=1 so TestMain starts it
 ```
 
 **Solution**: Run through `make integration-test-ipxe-dhcp`, which sets the
@@ -116,7 +120,7 @@ variable.
 #### DHCP Permission Denied
 
 ```
---- FAIL: TestDHCPDiscoverOffer/PXEClientDiscover
+--- FAIL: TestIPXEDHCPToHTTPChain/NonIPXEClientFlow
     DHCP listen for OFFER: listen udp4 0.0.0.0:68: bind: permission denied
 ```
 
@@ -137,7 +141,8 @@ run exits non-zero.
 2. Use `GetTestServerConfig()` for the server address and ports
 3. Fail, never skip, when a server the test needs does not answer
 4. Compare served firmware with `FirmwareFixture(name)`
-5. Use the context helpers (`TFTPTestContext`, `HTTPTestContext`, ...) for timeouts
+5. Use the context helpers (`DefaultTestContext`, `HTTPTestContext`,
+   `LongRunningTestContext`) for timeouts
 
 ## Related Documentation
 

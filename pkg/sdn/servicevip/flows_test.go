@@ -29,10 +29,11 @@ import (
 )
 
 const (
-	testVRF   uint32 = 7
 	testZone  uint16 = 900
 	testGroup uint32 = 0x53560010
 )
+
+var testVRF = VRF{Number: 7, Zone: testZone, HairpinZone: testZone + 50}
 
 func testConfig() Config {
 	return Config{
@@ -119,7 +120,7 @@ func bucketNAT(t *testing.T, bucket openflow.Bucket, zone uint16, table uint8) *
 
 func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 	cfg, svc := testConfig(), testService()
-	rules, groups, err := Rules(cfg, testVRF, svc, testZone, testGroup)
+	rules, groups, err := Rules(cfg, testVRF, svc, testGroup)
 	require.NoError(t, err)
 	requireNoConflicts(t, rules)
 	requireInstallable(t, rules)
@@ -134,7 +135,7 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 		for j, ep := range svc.Endpoints {
 			assert.EqualValues(t, 1, group.Buckets[j].Weight)
 			nat := bucketNAT(t, group.Buckets[j], testZone, cfg.Tables.Hairpin)
-			assert.Equal(t, ep.Address, nat.IPv4Min)
+			assert.Equal(t, ep.Address, nat.AddrMin)
 			assert.Equal(t, port.TargetPort, nat.ProtoMin)
 		}
 		_, err := group.MarshalBinary()
@@ -154,12 +155,18 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 	established := findRule(t, rules, 40, tracked+"ct_state=+est+trk")
 	assert.Equal(t, "goto_table:41", established.Actions)
 
+	// A request sent again before a reply may already be translated.
+	retried := findRule(t, rules, 40, tracked+"ct_state=+new+trk+dnat")
+	assert.Equal(t, "goto_table:41", retried.Actions)
+
 	// A packet the zone tracked but nothing accepted is dropped, and never
 	// sent through the lookup again.
 	rest := findRule(t, rules, 40, tracked+"ct_state=+trk")
 	assert.Equal(t, "drop", rest.Actions)
 	assert.Greater(t, dispatch.Priority, rest.Priority)
 	assert.Greater(t, established.Priority, rest.Priority)
+	assert.Greater(t, dispatch.Priority, retried.Priority)
+	assert.Greater(t, retried.Priority, rest.Priority)
 	assert.Greater(t, rest.Priority, lookup.Priority)
 
 	// A reply is translated back from the endpoint's target port.
@@ -170,22 +177,24 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 
 	// An endpoint balanced to itself sees the service as its peer.
 	hairpin := findRule(t, rules, 41,
-		"reg5=7,ct_zone=900,dl_type=0x0800,nw_proto=6,nw_src=192.0.2.11,nw_dst=192.0.2.11,tp_dst=8080")
-	assert.Equal(t, "set_field:198.51.100.10->ip_src,goto_table:50", hairpin.Actions)
+		"reg5=7,ct_zone=900,ct_state=-inv+trk,dl_type=0x0800,nw_proto=6,nw_src=192.0.2.11,nw_dst=192.0.2.11,"+
+			"ct_nw_dst=198.51.100.10,tp_dst=8080")
+	assert.Equal(t, "ct(commit,table=50,zone=950,nat(src=198.51.100.10:1024-65535))", hairpin.Actions)
 	pass := findRule(t, rules, 41, "reg5=7,ct_zone=900")
 	assert.Equal(t, "goto_table:50", pass.Actions)
 	assert.Greater(t, hairpin.Priority, pass.Priority)
 	hairpinReply := findRule(t, rules, 40,
 		"reg5=7,dl_type=0x0800,nw_proto=6,nw_src=192.0.2.11,nw_dst=198.51.100.10,tp_src=8080")
-	assert.Equal(t, "set_field:192.0.2.11->ip_dst,ct(table=42,zone=900,nat)", hairpinReply.Actions)
-	assert.Greater(t, hairpinReply.Priority, lookup.Priority)
-	assert.Less(t, hairpinReply.Priority, rest.Priority)
+	assert.Equal(t, "ct(table=42,zone=950,nat)", hairpinReply.Actions)
+	assert.Less(t, hairpinReply.Priority, lookup.Priority)
+	assert.Greater(t, hairpinReply.Priority, reply.Priority)
+	assert.Equal(t, "ct(table=42,zone=900,nat)", findRule(t, rules, 42, "reg5=7,ct_zone=950,dl_type=0x0800").Actions)
 
 	t.Run("endpoint order does not matter", func(t *testing.T) {
 		reversed := testService()
 		slices.Reverse(reversed.Endpoints)
 		input := slices.Clone(reversed.Endpoints)
-		gotRules, gotGroups, err := Rules(cfg, testVRF, reversed, testZone, testGroup)
+		gotRules, gotGroups, err := Rules(cfg, testVRF, reversed, testGroup)
 		require.NoError(t, err)
 		assert.Equal(t, rules, gotRules)
 		require.Len(t, gotGroups, len(groups))
@@ -205,7 +214,7 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 			{Name: "http", Protocol: ProtocolTCP, Port: 80, TargetPort: 8080},
 			{Name: "alt", Protocol: ProtocolTCP, Port: 81, TargetPort: 8080},
 		}
-		gotRules, gotGroups, err := Rules(cfg, testVRF, shared, testZone, testGroup)
+		gotRules, gotGroups, err := Rules(cfg, testVRF, shared, testGroup)
 		require.NoError(t, err)
 		requireNoConflicts(t, gotRules)
 		assert.Len(t, gotGroups, 2)
@@ -221,7 +230,7 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 		for name, svc := range map[string]Service{
 			"service": noVIP, "endpoint family": otherFamily, "endpoint": noEndpointAddress,
 		} {
-			rules, groups, err := Rules(cfg, testVRF, svc, testZone, testGroup)
+			rules, groups, err := Rules(cfg, testVRF, svc, testGroup)
 			require.ErrorIs(t, err, ErrNoAddress, name)
 			assert.Empty(t, rules, name)
 			assert.Empty(t, groups, name)
@@ -231,16 +240,16 @@ func TestRules_ClusterBalancesReadyEndpoints(t *testing.T) {
 	t.Run("unknown kind", func(t *testing.T) {
 		unknown := testService()
 		unknown.Kind = "loadBalancer"
-		_, _, err := Rules(cfg, testVRF, unknown, testZone, testGroup)
+		_, _, err := Rules(cfg, testVRF, unknown, testGroup)
 		require.ErrorIs(t, err, ErrKind)
 	})
 }
 
 func TestRules_MatchCarriesVRF(t *testing.T) {
 	cfg, svc := testConfig(), testService()
-	first, _, err := Rules(cfg, 7, svc, testZone, testGroup)
+	first, _, err := Rules(cfg, testVRF, svc, testGroup)
 	require.NoError(t, err)
-	second, _, err := Rules(cfg, 8, svc, testZone+1, testGroup+16)
+	second, _, err := Rules(cfg, VRF{Number: 8, Zone: testZone + 1, HairpinZone: testZone + 51}, svc, testGroup+16)
 	require.NoError(t, err)
 	require.NotEmpty(t, first)
 	require.Len(t, second, len(first))
@@ -259,7 +268,7 @@ func TestRules_MatchCarriesVRF(t *testing.T) {
 		empty := testConfig()
 		empty.VRFMatch = func(uint32) string { return "" }
 		for _, cfg := range []Config{none, empty} {
-			rules, groups, err := Rules(cfg, testVRF, svc, testZone, testGroup)
+			rules, groups, err := Rules(cfg, testVRF, svc, testGroup)
 			require.ErrorIs(t, err, ErrUnknownVRF)
 			assert.Empty(t, rules)
 			assert.Empty(t, groups)
@@ -269,11 +278,11 @@ func TestRules_MatchCarriesVRF(t *testing.T) {
 
 func TestRules_NoEndpointDrops(t *testing.T) {
 	cfg, svc := testConfig(), testService()
-	balanced, _, err := Rules(cfg, testVRF, svc, testZone, testGroup)
+	balanced, _, err := Rules(cfg, testVRF, svc, testGroup)
 	require.NoError(t, err)
 
 	svc.Endpoints = nil
-	rules, groups, err := Rules(cfg, testVRF, svc, testZone, testGroup)
+	rules, groups, err := Rules(cfg, testVRF, svc, testGroup)
 	require.NoError(t, err)
 	assert.Empty(t, groups)
 	require.Len(t, rules, len(svc.Ports))
@@ -294,7 +303,7 @@ func TestRules_HeadlessHasNoRules(t *testing.T) {
 	svc := testService()
 	svc.Kind = KindHeadless
 	svc.Address = netip.Addr{}
-	rules, groups, err := Rules(testConfig(), testVRF, svc, testZone, testGroup)
+	rules, groups, err := Rules(testConfig(), testVRF, svc, testGroup)
 	require.NoError(t, err)
 	assert.Empty(t, rules)
 	assert.Empty(t, groups)
@@ -307,9 +316,10 @@ func TestRules_IPv6(t *testing.T) {
 		{Instance: "web-1", Node: "n1", Address: netip.MustParseAddr("2001:db8:1::11")},
 		{Instance: "web-2", Node: "n2", Address: netip.MustParseAddr("2001:db8:1::12")},
 	}
-	rules, groups, err := Rules(cfg, testVRF, svc, testZone, testGroup)
+	rules, groups, err := Rules(cfg, testVRF, svc, testGroup)
 	require.NoError(t, err)
 	requireNoConflicts(t, rules)
+	requireInstallable(t, rules)
 	for _, r := range rules {
 		assert.NotContains(t, r.Match, "0x0800")
 		assert.NotContains(t, r.Match, "nw_src")
@@ -319,17 +329,48 @@ func TestRules_IPv6(t *testing.T) {
 	lookup := findRule(t, rules, 40, "reg5=7,dl_type=0x86dd,nw_proto=6,ipv6_dst=2001:db8::10,tp_dst=80")
 	assert.Equal(t, "ct(table=40,zone=900,nat)", lookup.Actions)
 	hairpin := findRule(t, rules, 41,
-		"reg5=7,ct_zone=900,dl_type=0x86dd,nw_proto=17,ipv6_src=2001:db8:1::11,ipv6_dst=2001:db8:1::11,tp_dst=5353")
-	assert.Equal(t, "set_field:2001:db8::10->ipv6_src,goto_table:50", hairpin.Actions)
+		"reg5=7,ct_zone=900,ct_state=-inv+trk,dl_type=0x86dd,nw_proto=17,ipv6_src=2001:db8:1::11,ipv6_dst=2001:db8:1::11,"+
+			"ct_ipv6_dst=2001:db8::10,tp_dst=5353")
+	assert.Equal(t, "ct(commit,table=50,zone=950,nat(src=[2001:db8::10]:1024-65535))", hairpin.Actions)
 	hairpinReply := findRule(t, rules, 40,
 		"reg5=7,dl_type=0x86dd,nw_proto=17,ipv6_src=2001:db8:1::11,ipv6_dst=2001:db8::10,tp_src=5353")
-	assert.Equal(t, "set_field:2001:db8:1::11->ipv6_dst,ct(table=42,zone=900,nat)", hairpinReply.Actions)
+	assert.Equal(t, "ct(table=42,zone=950,nat)", hairpinReply.Actions)
 
 	require.Len(t, groups, len(svc.Ports))
+	for _, group := range groups {
+		_, err := group.MarshalBinary()
+		require.NoError(t, err)
+	}
 	for j, ep := range svc.Endpoints {
 		nat := bucketNAT(t, groups[0].Buckets[j], testZone, cfg.Tables.Hairpin)
-		assert.Equal(t, ep.Address, nat.IPv4Min)
+		assert.Equal(t, ep.Address, nat.AddrMin)
 		assert.Equal(t, uint16(8080), nat.ProtoMin)
+	}
+}
+
+// TestRules_CTActionsMatchAnIPType tests that every flow with a ct action
+// matches the Ethernet type of its service: the switch refuses it without
+// one. Each endpoint may call its own service, over TCP and UDP.
+func TestRules_CTActionsMatchAnIPType(t *testing.T) {
+	v6 := testService()
+	v6.Address = netip.MustParseAddr("2001:db8::10")
+	v6.Endpoints = []Endpoint{{Instance: "web-1", Node: "n1", Address: netip.MustParseAddr("2001:db8:1::11")}}
+	for ethType, svc := range map[string]Service{"0x0800": testService(), "0x86dd": v6} {
+		rules, _, err := Rules(testConfig(), testVRF, svc, testGroup)
+		require.NoError(t, err)
+		tracked := map[int]int{}
+		for _, r := range rules {
+			if !strings.Contains(r.Actions, "ct(") {
+				continue
+			}
+			tracked[r.Table]++
+			assert.Contains(t, strings.Split(r.Match, ","), "dl_type="+ethType, "%+v", r)
+		}
+		for _, table := range []int{40, 41, 42} {
+			assert.NotZero(t, tracked[table], "table %d of %s", table, ethType)
+		}
+		reply := findRule(t, rules, 42, "reg5=7,ct_zone=950,dl_type="+ethType)
+		assert.Equal(t, "ct(table=42,zone=900,nat)", reply.Actions)
 	}
 }
 
@@ -339,10 +380,88 @@ func TestRules_UnknownProtocolRefused(t *testing.T) {
 			svc := testService()
 			svc.Endpoints = endpoints
 			svc.Ports[1].Protocol = protocol
-			rules, groups, err := Rules(testConfig(), testVRF, svc, testZone, testGroup)
+			rules, groups, err := Rules(testConfig(), testVRF, svc, testGroup)
 			require.ErrorIs(t, err, ErrProtocol, "%q", protocol)
 			assert.Empty(t, rules, "%q", protocol)
 			assert.Empty(t, groups, "%q", protocol)
 		}
 	}
+}
+
+// TestRules_EndpointLimit checks both sides of the size a group message can
+// have: every returned group encodes, and a larger set returns nothing.
+func TestRules_EndpointLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name, vip, first string
+		most             int
+	}{
+		{name: "IPv4", vip: "198.51.100.10", first: "10.0.0.1", most: 1023},
+		{name: "IPv6", vip: "2001:db8::10", first: "2001:db8:1::1", most: 818},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := testService()
+			svc.Ports = svc.Ports[:1]
+			svc.Address = netip.MustParseAddr(tt.vip)
+			svc.Endpoints = nil
+			addr := netip.MustParseAddr(tt.first)
+			for range tt.most {
+				svc.Endpoints = append(svc.Endpoints, Endpoint{Address: addr})
+				addr = addr.Next()
+			}
+			_, groups, err := Rules(testConfig(), testVRF, svc, testGroup)
+			require.NoError(t, err)
+			require.Len(t, groups, 1)
+			data, err := groups[0].MarshalBinary()
+			require.NoError(t, err)
+			assert.EqualValues(t, len(data), openflow.ByteOrder.Uint16(data[2:4]))
+
+			svc.Endpoints = append(svc.Endpoints, Endpoint{Address: addr})
+			rules, groups, err := Rules(testConfig(), testVRF, svc, testGroup)
+			require.ErrorIs(t, err, ErrTooManyEndpoints)
+			assert.Empty(t, rules)
+			assert.Empty(t, groups)
+		})
+	}
+}
+
+func TestRules_ZonesRefused(t *testing.T) {
+	for _, vrf := range []VRF{
+		{Number: 7},
+		{Number: 7, Zone: testZone},
+		{Number: 7, HairpinZone: testZone},
+		{Number: 7, Zone: testZone, HairpinZone: testZone},
+	} {
+		rules, groups, err := Rules(testConfig(), vrf, testService(), testGroup)
+		require.ErrorIs(t, err, ErrZone, "%+v", vrf)
+		assert.Empty(t, rules)
+		assert.Empty(t, groups)
+	}
+}
+
+func TestFreeSourcePorts(t *testing.T) {
+	var all []Port
+	for port := minSourcePort; port <= maxSourcePort; port++ {
+		all = append(all, Port{Protocol: ProtocolTCP, Port: uint16(port)})
+	}
+	for _, tt := range []struct {
+		name        string
+		ports       []Port
+		first, last uint16
+	}{
+		{name: "low port", ports: []Port{{Protocol: ProtocolTCP, Port: 80}}, first: 1024, last: 65535},
+		{name: "other protocol", ports: []Port{{Protocol: ProtocolUDP, Port: 30000}}, first: 1024, last: 65535},
+		{name: "above", ports: []Port{{Protocol: ProtocolTCP, Port: 8443}, {Protocol: ProtocolTCP, Port: 8080}}, first: 8444, last: 65535},
+		{name: "below", ports: []Port{{Protocol: ProtocolTCP, Port: 65535}}, first: 1024, last: 65534},
+		{name: "between", ports: []Port{{Protocol: ProtocolTCP, Port: 60000}, {Protocol: ProtocolTCP, Port: 2000}}, first: 2001, last: 59999},
+		{name: "one left", ports: all[1:], first: 1024, last: 1024},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first, last, err := freeSourcePorts(tt.ports, ProtocolTCP)
+			require.NoError(t, err)
+			assert.Equal(t, tt.first, first)
+			assert.Equal(t, tt.last, last)
+		})
+	}
+	_, _, err := freeSourcePorts(all, ProtocolTCP)
+	require.ErrorIs(t, err, ErrNoSourcePort)
 }

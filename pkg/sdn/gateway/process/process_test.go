@@ -450,6 +450,9 @@ type fakeChild struct {
 	// seq numbers the launch, so each child has its own identity even
 	// where every child reports one pid.
 	seq uint64
+	// listening is closed once the child has bound its socket, the point
+	// from which a real child may send READY=1.
+	listening chan struct{}
 }
 
 func (c *fakeChild) PID() int { return c.pid }
@@ -652,7 +655,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	node.mu.Lock()
 	node.server = server
 	node.mu.Unlock()
-	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq}
+	child := &fakeChild{pid: pid, server: server, done: make(chan struct{}), stubborn: stubborn, launcher: l, seq: seq, listening: make(chan struct{})}
 	serve := func() {
 		if err := server.Serve(); err != nil {
 			l.t.Errorf("child %s serve: %v", spec.Definition.Name, err)
@@ -662,6 +665,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		if err := server.Listen(socket, 0o600, -1); err != nil {
 			return nil, err
 		}
+		close(child.listening)
 		go serve()
 	} else {
 		// The child is running but listens only once the test opens the
@@ -672,6 +676,7 @@ func (l *fakeLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 				l.t.Errorf("child %s late listen: %v", spec.Definition.Name, err)
 				return
 			}
+			close(child.listening)
 			serve()
 		}()
 	}
@@ -1417,7 +1422,13 @@ func TestSupervisor_AwaitProcessWakesOnReady(t *testing.T) {
 			close(listen)
 		}
 	}()
-	// The poll never fires on its own: only READY=1 can wake the wait.
+	// The polls after the wake take their real length, and only they move the
+	// clock: gRPC dials the socket again after a reconnect delay of up to
+	// 200ms of real time, so collapsed polls would run ReadyTimeout out
+	// before that dial (#4226).
+	clock.startTimer = func(fire func()) { time.AfterFunc(readyPollInterval, fire) }
+	clock.pollTimeOnly()
+	// The first poll never fires on its own: only READY=1 can wake the wait.
 	held := clock.holdDelay(readyPollInterval)
 	released := false
 	defer func() {
@@ -1431,8 +1442,14 @@ func TestSupervisor_AwaitProcessWakesOnReady(t *testing.T) {
 	go func() { result <- supervisor.StartService(ctx, gateway.ServiceLoadBalancer) }()
 	held.awaitEntered(t, ctx)
 
+	// A child sends READY=1 only once it has bound its socket.
 	close(listen)
 	listened = true
+	select {
+	case <-launcher.lastChild().listening:
+	case <-ctx.Done():
+		t.Fatal("the child never bound its socket")
+	}
 	t.Setenv(NotifySocketEnv, launcher.lastSpec(t).NotifySocket)
 	require.NoError(t, Notify("READY=1"))
 	select {
@@ -3767,23 +3784,32 @@ func TestSupervisor_OnChildExitFailureIsRetriedEachBackoff(t *testing.T) {
 	// tick; here the relaunch fails twice too, so three ticks pass.
 	supervisor, launcher, rec := newHookedSupervisor(t, 3, func(c *Config) { c.RestartBudget = 10 })
 	ctx := testContext(t)
-	child := startWireGuard(t, ctx, supervisor, launcher)
 
+	// Health is read inside each retried hook call: the child is down and
+	// the previous call's error is still in health there. The test clock
+	// ends a backoff in about a millisecond, so a poll from this goroutine
+	// can miss every backoff.
 	var sawInHealth atomic.Bool
-	launcher.mu.Lock()
-	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
-	launcher.failCount = 2
-	launcher.mu.Unlock()
-	health := func() {
+	rec.mu.Lock()
+	rec.onCall = func(call int) {
+		if call < 2 {
+			return
+		}
 		var hookErr *ErrExitHook
 		if errors.As(supervisor.ServiceHealth(gateway.ServiceVPNWireGuard), &hookErr) {
 			sawInHealth.Store(true)
 		}
 	}
+	rec.mu.Unlock()
+	child := startWireGuard(t, ctx, supervisor, launcher)
+
+	launcher.mu.Lock()
+	launcher.failWith = errors.New("fork/exec: resource temporarily unavailable")
+	launcher.failCount = 2
+	launcher.mu.Unlock()
 
 	child.exit(errors.New("signal: killed"))
 	require.Eventually(t, func() bool {
-		health()
 		return rec.callCount() >= 4
 	}, 20*time.Second, time.Millisecond, "the failed hook is called again on each backoff tick")
 	require.Eventually(t, func() bool {

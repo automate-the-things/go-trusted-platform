@@ -150,7 +150,10 @@ without TLS 1.3 gives `bmc.ErrTLS13Required` without a retry.
 1. **Nonce freshness is the replay control.** A verifier issues a nonce, the
    attestor includes it in the quote, and the verifier checks it back. A quote
    whose nonce does not match is `ErrNonceMismatch` and is never accepted —
-   there is no "close enough" comparison.
+   there is no "close enough" comparison. A device that submits its own quote
+   through `AttestDevice` must name the server-issued challenge it answers: a
+   request without a `challenge_id` gets `InvalidArgument` (400)
+   ([device API §4.4](../device/api.md)).
 2. **Evidence has an age limit.** The reporting cache marks a report stale
    once `attestation.reporting.ttl` has passed, and `Service.VerifyManifest`
    rejects a manifest older than 24 hours or without a timestamp. The VM

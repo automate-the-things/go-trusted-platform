@@ -17,7 +17,7 @@ platformctl bmc cert     Manage BMC web server certificates
 platformctl bmc user     Manage BMC user accounts
 ```
 
-Eighteen entries registered in `NewCommand` (`bmc.go`): sixteen leaf verbs plus
+Nineteen entries registered in `NewCommand` (`bmc.go`): seventeen leaf verbs plus
 the `cert` and `user` groups.
 
 | Verb | Group | Reaches the BMC via |
@@ -26,7 +26,7 @@ the `cert` and `user` groups.
 | `set-boot-device`, `get-boot-device` | — | daemon REST **or** standalone |
 | `mount-iso`, `unmount-iso`, `media-status` | — | daemon REST **or** standalone |
 | `sensors`, `system-info` | — | daemon REST **or** standalone |
-| `provision` | — | daemon REST only |
+| `provision`, `provision-status` | — | daemon REST only |
 | `mac` | — | **standalone only** |
 | `console` | — | **standalone only** |
 | `cert get`, `cert status`, `cert replace` | `cert` | daemon **gRPC SDK** or standalone |
@@ -41,9 +41,9 @@ takes is what makes its flags make sense.
 
 | Path | Verbs | Flags it needs |
 |---|---|---|
-| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
+| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
 | **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *` | `--profile-id` plus the `platformctl` persistent transport flags |
-| **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
+| **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `provision-status`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
 
 `--server-url` is **not** a `platformctl` persistent flag; it is registered
 per-verb only on the raw-HTTP path. The SDK-path verbs use the persistent
@@ -74,8 +74,8 @@ there is no daemon to host.
 
 ### Daemon-mode flags (raw-HTTP path)
 
-Registered individually on power, boot, media, sensor, system-info and
-provision verbs.
+Registered individually on power, boot, media, sensor, system-info,
+provision and provision-status verbs.
 
 | Flag | Type | Default | Environment | Meaning |
 |---|---|---|---|---|
@@ -265,7 +265,31 @@ platformctl bmc provision \
 **This returns an error on a stock daemon.** `pkg/api/daemon/daemon.go`
 constructs the BMC gRPC service with a nil baremetal orchestrator, so
 `Provision` and `ProvisionStatus` answer `Unavailable` (service not configured)
-until one is wired via `SetBaremetalService`.
+until one is wired via `SetBaremetalService`. The REST route of both verbs
+answers 503 on such a daemon.
+
+### `platformctl bmc provision-status`
+
+Prints the state of a profile's provisioning run, as `power-status` and
+`media-status` print theirs. No verb-specific flags.
+`GET /api/v1/bmc/{profileID}/provision`.
+
+```bash
+platformctl bmc provision-status \
+    --server-url https://platform.example.com:8443 --profile-id 42
+```
+
+| Field (`--output json`, `yaml`) | Meaning |
+|---|---|
+| `profile_id` | Device profile ID |
+| `provision_id` | ID of the provisioning run |
+| `status` | `pending`, `connecting`, `setting_boot`, `mounting_iso`, `powering_on`, `installing`, `finalizing`, `complete` or `failed` |
+| `message` | Text the run reports; absent when there is none |
+| `started_at`, `updated_at` | Start of the run and its last change (RFC 3339) |
+
+Daemon-only: `platformd` holds the state, so `--bmc-host` returns
+`ErrBMCRequiresDaemon{Subcommand: "provision-status"}` before any connection to
+the BMC. A profile with no run gives `ErrUnexpectedStatus` with status 404.
 
 ---
 
@@ -492,9 +516,9 @@ the error is printed.
 
 ## 13. Exit codes and output
 
-`0` on success, non-zero on failure. `--output json` is the parseable form;
-the `table` renderer is for humans and its columns are not a stable interface.
-The `bmc` verbs have no YAML renderer: `--output yaml` prints the table form.
+`0` on success, non-zero on failure. `--output json` and `--output yaml` are
+the parseable forms, with the same field names; the `table` renderer is for
+humans and its columns are not a stable interface.
 Interactive prompts (password entry, SPKI confirmation) go to **stderr**, so
 `--output json` piped to a parser stays clean.
 

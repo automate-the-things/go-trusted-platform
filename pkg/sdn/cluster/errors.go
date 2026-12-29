@@ -101,6 +101,17 @@ func (e ErrInvalidBridgeID) Error() string {
 	return fmt.Sprintf("invalid bridge ID %s: %s", e.BridgeID, e.Reason)
 }
 
+// ErrInvalidHostID is returned when the host ID of a topology record is
+// invalid.
+type ErrInvalidHostID struct {
+	HostID string
+	Reason string
+}
+
+func (e ErrInvalidHostID) Error() string {
+	return fmt.Sprintf("invalid host ID %s: %s", e.HostID, e.Reason)
+}
+
 // ErrInvalidPortID is returned when a port ID is invalid.
 type ErrInvalidPortID struct {
 	PortID string

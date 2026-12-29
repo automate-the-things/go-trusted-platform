@@ -172,6 +172,7 @@ does not change that. If quicbaasd is not at `/run/quicbaas.sock`, set
 | `platformd` never stops at the gate | No `barrier:` section in the configuration |
 | `/init` answers `500` for the configured strategy | `barrier.seal_strategy` is `none`; choose another |
 | `/unseal` answers `409` with state `uninitialized` | Run `/init` first |
+| `/healthz`, `/init` and `/unseal` answer `503` with `barrier state cannot be read` | The daemon cannot read the barrier's status. This does not mean the node is uninitialized. The `platformd` log has the reason; the gate keeps trying and recovers by itself once the status can be read |
 | `platformctl barrier ...` fails with `ErrQuicBaaSNotConfigured` | No quicbaasd address; see above |
 | `platformctl barrier init` rejects `--so-pin` | The strategy is `none`, or `--user-pin` is missing; see [cli.md §4](cli.md#4-validation) |
 

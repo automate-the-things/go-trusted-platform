@@ -87,7 +87,7 @@ var vmLifecycleTools = map[string]vmLifecycleTool{
 		binding:     grpcToolMethod(platformv1.ComputeServiceServer.ResumeVM, "id"),
 	},
 	"vm_migration_prepare": {
-		description: "Prepare this host to receive a migrating VM: spec describes the guest (memory_mb, cpus, disk_size, boot_mode, secure_boot, enable_kvm, tpm_enabled, network_mode, mac_address, arch); answers the receiver_id, port and tls_hostname the source dials",
+		description: "Prepare this host to receive a migrating VM: spec describes the guest (memory_mb, cpus, disk_size, boot_mode, secure_boot, enable_kvm, tpm_enabled, network_mode, mac_address, arch, interfaces); answers the receiver_id, port and tls_hostname the source dials",
 		binding:     grpcToolMethod(platformv1.ComputeServiceServer.PrepareMigration, "spec"),
 	},
 	"vm_migration_finalize": {
