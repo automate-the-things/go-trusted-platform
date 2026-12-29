@@ -329,9 +329,8 @@ The gateway snapshot (`Gateway.collectBGP`, `pkg/sdn/gateway/snapshot.go`) repor
 
 In supervised mode, the BGP section comes from the routing child
 (`collectSupervisedBGP`). When the child cannot be read, the section keeps the
-configured ASN and router ID and records the reason in `BGPState.Error`. The API
-does not carry that field (`snapshotBGPToProto`), so a caller sees a section
-without peers. **The overlay EVPN speaker is not in the snapshot.**
+configured ASN and router ID and records the reason in `BGPState.Error`. The
+API and `platformctl` report it as the section's `error`. **The overlay EVPN speaker is not in the snapshot.**
 
 Prometheus metrics, namespace `gatewayd` (`NewCollector`, `pkg/sdn/gateway/metrics.go`):
 

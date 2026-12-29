@@ -563,9 +563,9 @@ returns an error and the view has no operation to offer.
 | `GatewayService.GetGatewayAdmittedVTEP` | - | - | - | - | missing |
 | `GatewayService.ListGatewayAdmittedVTEPs` | - | - | - | - | missing |
 | `GatewayService.GetBGPStatus` | `GET /api/v1/gateway/bgp/status` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
-| `GatewayService.ListBGPPeers` | `GET /api/v1/gateway/bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
-| `GatewayService.AnnouncePrefix` | `POST /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
-| `GatewayService.WithdrawPrefix` | `DELETE /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | gated-off: BGP speaker not wired into platformd (docs/gateway/api.md §3) |
+| `GatewayService.ListBGPPeers` | `GET /api/v1/gateway/bgp/peers` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | partial: answers from gatewayd's routing process, or 503 with the reason (docs/bgp/api.md §2); the spec skips on a test server without a gateway |
+| `GatewayService.AnnouncePrefix` | `POST /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | partial: answers from gatewayd's routing process, or 503 with the reason, or 409 for the prefix the anycast controller owns (docs/bgp/api.md §2); the spec skips on a test server without a gateway |
+| `GatewayService.WithdrawPrefix` | `DELETE /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `real-server/gateway.spec.ts` | partial: answers from gatewayd's routing process, or 503 with the reason, or 409 for the prefix the anycast controller owns (docs/bgp/api.md §2); the spec skips on a test server without a gateway |
 | `GatewayService.ListAnnouncedPrefixes` | `GET /api/v1/gateway/bgp/prefixes` | `(dashboard)/networking/gateway/page.tsx` | - | `networking.spec.ts` | covered |
 | `GatewayService.CreateIPAMPool` | `POST /api/v1/sdn/gateway/ipam/pools` | `(dashboard)/networking/gateway/page.tsx` (read-only) | - | - | partial |
 | `GatewayService.GetIPAMPool` | `GET /api/v1/sdn/gateway/ipam/pools/{id}` | - | - | - | missing |

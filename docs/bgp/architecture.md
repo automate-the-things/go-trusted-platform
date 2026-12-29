@@ -25,7 +25,7 @@ encode BGP itself; EVPN routes are built and parsed with GoBGP's constructors
 | Role | Speakers | Evidence |
 |---|---|---|
 | Gateway (`gatewayd`) | Up to two: the **transit speaker** and the **overlay EVPN speaker** | `bgp.NewSpeaker` has exactly two production callers, both in `pkg/sdn/gateway/handlers.go`: `transitBackend.Start` and `overlayBackend.overlayEVPN` |
-| Control plane (`platformd`) | None | `GatewayService.SetBGPSpeaker` (`pkg/api/daemon/gateway_grpc_service.go`) has no production caller, so the BGP verbs answer "not configured" ([api.md](api.md)) |
+| Control plane (`platformd`) | None | The BGP verbs answer from gatewayd's `routing` process, which `gatewayBackendOptions` (`pkg/api/daemon/gateway_backends.go`) reaches over its local socket ([api.md](api.md)) |
 | Switch | None | Only gateway templates have a `bgp:` or `rr-peers:` key: `gatewayd.yaml` and `gateway.yaml` in the `supermicro/x10` and `raspberrypi/rpi4` profiles under `configs/platform/templates/dedicated/` |
 
 **The platform ships no route reflector.** A speaker reflects to a peer marked
@@ -130,7 +130,7 @@ graph LR
 | `transitBackend` | Transit speaker and anycast owner lifecycle as a gatewayd service | `pkg/sdn/gateway/handlers.go` |
 | `startAnycast` | The anycast owner: originate and withdraw for the one prefix | `pkg/sdn/gateway/anycast_service.go` |
 | `overlayBackend.overlayEVPN` | Overlay speaker construction | `pkg/sdn/gateway/handlers.go` |
-| `GatewayService` (BGP verbs) | The operator API, which has no speaker on `platformd` | `pkg/api/daemon/gateway_grpc_service.go` |
+| `GatewayService` (BGP verbs) | The operator API on `platformd`, which calls gatewayd's `routing` process | `pkg/api/daemon/gateway_bgp_grpc.go` |
 
 These are library code with no production caller:
 
@@ -167,8 +167,10 @@ These are library code with no production caller:
   allowlist, unless the peer sets `import-default-accept`. EVPN routes are
   admitted only by route target. Each session has a per-family prefix limit,
   and the session is torn down at the limit.
-- **The control-plane API.** BGP verbs need `sdn:read` or `sdn:write`
-  ([api.md](api.md)). On `platformd` they reach no speaker.
+- **The control-plane API.** BGP verbs need an `admin` of the system tenant
+  and `sdn:read` or `sdn:write` ([api.md](api.md)). `platformd` checks the caller's permission before it
+  calls the gateway. The `routing` process admits root and the user IDs in
+  `process.platform-uids`.
 
 ## 10. What it does not do
 
@@ -185,5 +187,4 @@ These are library code with no production caller:
   See [engineering.md §5](engineering.md#5-configuration).
 - It does not authenticate with TCP-AO. GoBGP v4.9.0 cannot bind a keychain to
   a neighbor, so `Speaker.AddPeer` refuses the peer.
-- It does not back the `platformd` BGP operator verbs.
 - It does not implement three-tier speakers or route signing.

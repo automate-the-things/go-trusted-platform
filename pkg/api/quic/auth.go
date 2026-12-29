@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
@@ -193,10 +195,7 @@ func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request
 		return ctx, &quicwire.Response{Status: quicwire.StatusPermissionDenied, Payload: []byte(lookupErr.Error())}
 	}
 
-	if resp := m.AuthorizeRequest(ctx, perm.Resource, perm.Action); resp != nil {
-		return ctx, resp
-	}
-	return ctx, nil
+	return m.authorize(ctx, perm.Resource, perm.Action)
 }
 
 // AuthenticateRequest validates the token in a request.
@@ -279,11 +278,20 @@ func (m *AuthMiddleware) AuthenticateRequest(ctx context.Context, req *quicwire.
 // AuthorizeRequest checks if the authenticated user has permission for the operation.
 // This should be called after AuthenticateRequest.
 func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action string) *quicwire.Response {
+	_, resp := m.authorize(ctx, resource, action)
+	return resp
+}
+
+// authorize is AuthorizeRequest that also returns the context to dispatch
+// with. A token without scope claims is decided by the authorization checker;
+// when that names the principal it admitted, the context carries it, so that
+// a handler sees the subject, tenant and roles the decision was made for.
+func (m *AuthMiddleware) authorize(ctx context.Context, resource, action string) (context.Context, *quicwire.Response) {
 	// The explicit testing opt-out (WithQUICRequireAuth(false), the daemon's
 	// SkipIAMValidation) disables authentication and authorization together.
 	if !m.requireAuth && !m.peerAuthenticated {
 		if _, ok := AuthorizedContextFromContext(ctx); !ok && m.authzChecker == nil {
-			return nil
+			return ctx, nil
 		}
 	}
 
@@ -291,7 +299,7 @@ func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action 
 	// rather than allow it by default (#1988).
 	scope := scopeForOperation(resource, action)
 	if scope == "" {
-		return permissionDenied(resource, action)
+		return ctx, permissionDenied(resource, action)
 	}
 
 	// When the request was validated via the platform-token (claims) path, an
@@ -300,39 +308,51 @@ func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action 
 	// is the canonical authorization path for broker-issued tokens.
 	if authCtx, ok := AuthorizedContextFromContext(ctx); ok {
 		if err := authCtx.RequireScope(scope); err != nil {
-			return permissionDenied(resource, action)
+			return ctx, permissionDenied(resource, action)
 		}
-		return nil
+		return ctx, nil
 	}
 
 	// No claims and no authorization checker: there is no decision point for
 	// this request, so it is refused rather than allowed by default (#1988).
 	if m.authzChecker == nil {
-		return permissionDenied(resource, action)
+		return ctx, permissionDenied(resource, action)
 	}
 
 	// Get token from context
 	token, ok := TokenFromContext(ctx)
 	if !ok {
-		return &quicwire.Response{
+		return ctx, &quicwire.Response{
 			Status:  quicwire.StatusUnauthorized,
 			Payload: []byte("no authenticated session"),
 		}
 	}
 
 	// Check permission
-	allowed, err := m.authzChecker.CheckPermission(ctx, token, resource, action)
+	var (
+		principal *platformtoken.AuthorizedContext
+		allowed   bool
+		err       error
+	)
+	checker, named := m.authzChecker.(PrincipalAuthorizationChecker)
+	if named {
+		principal, allowed, err = checker.AuthorizePrincipal(ctx, token, resource, action)
+	} else {
+		allowed, err = m.authzChecker.CheckPermission(ctx, token, resource, action)
+	}
 	if err != nil {
-		return &quicwire.Response{
+		return ctx, &quicwire.Response{
 			Status:  quicwire.StatusInternalError,
 			Payload: []byte("authorization check failed: " + err.Error()),
 		}
 	}
-	if !allowed {
-		return permissionDenied(resource, action)
+	if !allowed || (named && principal == nil) {
+		return ctx, permissionDenied(resource, action)
 	}
-
-	return nil
+	if principal != nil {
+		ctx = ContextWithAuthorizedContext(ctx, principal)
+	}
+	return ctx, nil
 }
 
 // permissionDenied is the PermissionDenied response for resource/action.

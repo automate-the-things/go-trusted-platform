@@ -286,6 +286,11 @@ func (a restScopeAuthorization) authorize(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), restCallerKey{}, caller)
 		ctx = grpcapi.ContextWithAuthorizedContext(ctx, caller)
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			if cert := leafCertificate(r.TLS); cert != nil {
+				ctx = context.WithValue(ctx, restCertificateKey{}, cert)
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

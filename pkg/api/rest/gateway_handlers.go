@@ -51,6 +51,39 @@ func (e ErrGatewayFeatureNotConfigured) Error() string {
 	return "gateway feature not configured: " + e.Feature
 }
 
+// ErrBGPUnavailable is returned by the BGP routes of a gateway that has BGP
+// and cannot answer now: its speaker is stopped, or its routing process did
+// not answer. It is answered with 503 like ErrGatewayFeatureNotConfigured,
+// and Reason tells the two, and a gateway without BGP, apart.
+type ErrBGPUnavailable struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPUnavailable) Error() string {
+	return "BGP is unavailable: " + e.Reason
+}
+
+// ErrBGPPrefixReserved is returned when an announcement or withdrawal names a
+// prefix the gateway's anycast service owns. It is answered with 409.
+type ErrBGPPrefixReserved struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPPrefixReserved) Error() string { return e.Reason }
+
+// ErrBGPForbidden is returned when the caller is not an administrator of the
+// system tenant. It is answered with 403.
+type ErrBGPForbidden struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPForbidden) Error() string { return e.Reason }
+
+// ErrBGPListTooLarge is returned when the routing process sends a longer list
+// than platformd takes. It is answered with 429, as the webservice answers the
+// same gRPC refusal.
+type ErrBGPListTooLarge struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPListTooLarge) Error() string { return e.Reason }
+
 // ErrInvalidGatewayMode is returned when a gateway mode is invalid.
 type ErrInvalidGatewayMode struct {
 	Mode uint32
@@ -1145,6 +1178,14 @@ func (h *GatewayHandlers) writeGatewayError(w http.ResponseWriter, operation str
 		statusCode = http.StatusServiceUnavailable
 	case ErrGatewayFeatureNotConfigured:
 		statusCode = http.StatusServiceUnavailable
+	case ErrBGPUnavailable:
+		statusCode = http.StatusServiceUnavailable
+	case ErrBGPForbidden:
+		statusCode = http.StatusForbidden
+	case ErrBGPListTooLarge:
+		statusCode = http.StatusTooManyRequests
+	case ErrBGPPrefixReserved:
+		statusCode = http.StatusConflict
 	case ErrNAT64NotConfigured:
 		statusCode = http.StatusServiceUnavailable
 	case ErrNAT64ModuleUnavailable:

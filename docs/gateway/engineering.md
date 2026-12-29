@@ -238,10 +238,11 @@ caller, and the gateway says so rather than treating either as a no-op.
 ### BGP operator verbs in platformd (#65)
 
 The five BGP verbs have one implementation, `GatewayService` in
-`pkg/api/daemon`, bound on every transport. `SetBGPSpeaker` has no production
-caller, so every verb answers the typed "not configured" error. Backing it
-needs the platformd→gatewayd link that [api.md](api.md) §5a leaves to a design
-decision. The bindings, validation and error mapping are in
+`pkg/api/daemon`, bound on every transport. It answers from gatewayd's
+`routing` process, over the socket beside the one
+`sdn.gateway.datapath-socket` names (`ipc.RoutingClient`). A gateway without
+BGP, a stopped speaker and a routing process that does not answer are three
+different refusals. The bindings, validation and error mapping are in
 [BGP API](../bgp/api.md).
 
 ## 3. Exported surface — the trusted reverse proxy
@@ -1747,7 +1748,13 @@ platformd dials the child's socket directly, not through the supervisor:
 (`sdn.Config.GatewayDatapathSocket`) reaches the daemon `Config`, and
 `gatewayBackendOptions` (`pkg/api/daemon/gateway_backends.go`) builds the
 gateway service with one lazy `ipc.Client` as its load balancer, NAT64 and
-perf backend. The method sets match the daemon's backend interfaces, so REST,
+perf backend. A second client, on `routing.sock` in the same directory, backs
+the BGP verbs; the `routing` child admits the same uids to them, and
+`ipc.DialRouting` refuses any listener but that child. A third, on
+the supervisor's `supervisor.sock` there, names the `routing` child that runs
+now, which `ipc.DialRouting` asks on every connection, and says whether the
+gateway has BGP when that child does not answer; `ipc.DialSupervised` refuses
+any listener there but the supervisor. The method sets match the daemon's backend interfaces, so REST,
 gRPC, Unix, QUIC and MCP all reach gatewayd through the same
 `GatewayBackendSource` getters. A call the child cannot answer returns
 `*ipc.ErrServiceUnreachable`, which reads as `gateway.ErrServiceNotActive`

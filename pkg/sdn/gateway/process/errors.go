@@ -420,6 +420,32 @@ func (e *ErrSocketDir) Error() string {
 
 func (e *ErrSocketDir) Unwrap() error { return e.Cause }
 
+// ErrSocketClaim reports a child's control socket the supervisor could not
+// take over. The child is not up: platformd refuses a socket the supervisor
+// does not own.
+type ErrSocketClaim struct {
+	Process string
+	Path    string
+	Op      string
+	Cause   error
+}
+
+func (e *ErrSocketClaim) Error() string {
+	return fmt.Sprintf("gatewayd supervisor: %s socket %q of process %s: %v", e.Op, e.Path, e.Process, e.Cause)
+}
+
+func (e *ErrSocketClaim) Unwrap() error { return e.Cause }
+
+// ErrSocketNotChild reports a control socket another process listens on.
+type ErrSocketNotChild struct {
+	PID   int
+	Child int
+}
+
+func (e *ErrSocketNotChild) Error() string {
+	return fmt.Sprintf("process %d listens on it, not the launched process %d", e.PID, e.Child)
+}
+
 // ErrStateDir reports a process's state directory under the data directory
 // that the supervisor could not create or hand to the process's credentials.
 // The process is not launched: an unprivileged child that cannot write its

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -53,19 +54,6 @@ type GatewayInterface interface {
 	SetModeBitmask(ctx context.Context, modes uint32) error
 }
 
-// BGPSpeakerInterface abstracts BGP speaker operations for testing.
-type BGPSpeakerInterface interface {
-	// Status and info
-	IsStarted() bool
-	GetStatus(ctx context.Context) (*bgp.SpeakerStatus, error)
-	ListPeers(ctx context.Context) ([]bgp.PeerInfo, error)
-
-	// Route operations
-	AnnouncePrefix(ctx context.Context, route *bgp.TransitRoute) error
-	WithdrawPrefix(ctx context.Context, prefix netip.Prefix) error
-	ListPaths(ctx context.Context, family bgp.AddressFamily, ribType bgp.RIBType) ([]bgp.Path, error)
-}
-
 // Ensure gateway.Gateway implements GatewayInterface.
 var _ GatewayInterface = (*gateway.Gateway)(nil)
 
@@ -73,12 +61,24 @@ var _ GatewayInterface = (*gateway.Gateway)(nil)
 type GatewayService struct {
 	platformv1.UnimplementedGatewayServiceServer
 
-	gateway    GatewayInterface
-	bgpSpeaker BGPSpeakerInterface
-	ipam       ipam.Allocator
-	lb         GatewayLoadBalancerInterface
-	nat64      GatewayNAT64Interface
-	perf       GatewayPerfInterface
+	gateway GatewayInterface
+	bgp     GatewayBGPInterface
+	ipam    ipam.Allocator
+	lb      GatewayLoadBalancerInterface
+	nat64   GatewayNAT64Interface
+	perf    GatewayPerfInterface
+	// systemTenantID is the tenant whose administrators may use the BGP
+	// verbs; empty admits no tenant-bound caller.
+	systemTenantID string
+	// certificateUsers resolves the holder of a client certificate to its
+	// stored user for the BGP verbs; nil refuses every such caller.
+	certificateUsers quicbaassdk.IAMClient
+	// permissions decides what that stored user may do; nil refuses it,
+	// unless embeddedIAM is set.
+	permissions quicbaassdk.IAMPEPClient
+	// embeddedIAM is true when the IAM has no policy enforcement point by
+	// design, so the stored admin role decides alone.
+	embeddedIAM bool
 	// snapshots is the control plane's telemetry store, and localSnapshot
 	// the gateway this node runs itself; either can be absent (#594).
 	snapshots     gwstate.Store
@@ -110,13 +110,6 @@ func WithGateway(gw GatewayInterface) GatewayServiceOption {
 	}
 }
 
-// WithBGPSpeaker sets the BGP speaker for the service.
-func WithBGPSpeaker(speaker BGPSpeakerInterface) GatewayServiceOption {
-	return func(s *GatewayService) {
-		s.bgpSpeaker = speaker
-	}
-}
-
 // WithIPAMAllocator sets the IPAM allocator for the service.
 func WithIPAMAllocator(allocator ipam.Allocator) GatewayServiceOption {
 	return func(s *GatewayService) {
@@ -145,18 +138,6 @@ func (s *GatewayService) SetGateway(gw GatewayInterface) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gateway = gw
-}
-
-// BGPSpeaker returns the underlying BGP speaker for testing purposes.
-func (s *GatewayService) BGPSpeaker() BGPSpeakerInterface {
-	return s.bgpSpeaker
-}
-
-// SetBGPSpeaker sets the BGP speaker (useful for testing).
-func (s *GatewayService) SetBGPSpeaker(speaker BGPSpeakerInterface) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.bgpSpeaker = speaker
 }
 
 // IPAMAllocator returns the IPAM allocator for testing purposes.
@@ -272,169 +253,6 @@ func (s *GatewayService) SetGatewayMode(ctx context.Context, req *platformv1.Set
 			StartedAt:     timestamppb.New(gwStatus.StartedAt),
 		},
 	}, nil
-}
-
-// GetBGPStatus returns the current status of the BGP speaker.
-func (s *GatewayService) GetBGPStatus(ctx context.Context, req *platformv1.GetBGPStatusRequest) (*platformv1.GetBGPStatusResponse, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.bgpSpeaker == nil {
-		return nil, serviceNotConfigured("gateway", "BGP speaker not configured on this node")
-	}
-
-	bgpStatus, err := s.bgpSpeaker.GetStatus(ctx)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to get BGP status: %v", err)
-	}
-
-	return &platformv1.GetBGPStatusResponse{
-		Status: &platformv1.BGPStatus{
-			LocalAsn:          bgpStatus.ASN,
-			RouterId:          bgpStatus.RouterID.String(),
-			PeerCount:         uint32(bgpStatus.PeerCount),
-			EstablishedPeers:  uint32(bgpStatus.EstablishedPeers),
-			PrefixesAnnounced: bgpStatus.TotalPrefixes,
-			Running:           bgpStatus.Running,
-		},
-	}, nil
-}
-
-// ListBGPPeers returns all configured BGP peers.
-func (s *GatewayService) ListBGPPeers(ctx context.Context, req *platformv1.ListBGPPeersRequest) (*platformv1.ListBGPPeersResponse, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.bgpSpeaker == nil {
-		return nil, serviceNotConfigured("gateway", "BGP speaker not configured on this node")
-	}
-
-	peers, err := s.bgpSpeaker.ListPeers(ctx)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to list BGP peers: %v", err)
-	}
-
-	result := make([]*platformv1.BGPPeer, 0, len(peers))
-	for i := range peers {
-		result = append(result, peerInfoToProto(&peers[i]))
-	}
-
-	return &platformv1.ListBGPPeersResponse{Peers: result}, nil
-}
-
-// AnnouncePrefix announces a prefix via BGP.
-func (s *GatewayService) AnnouncePrefix(ctx context.Context, req *platformv1.AnnouncePrefixRequest) (*platformv1.AnnouncePrefixResponse, error) {
-	if req.GetPrefix() == "" {
-		return nil, status.Error(codes.InvalidArgument, "prefix is required")
-	}
-
-	prefix, err := netip.ParsePrefix(req.GetPrefix())
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "invalid prefix: %v", err)
-	}
-
-	var nextHop netip.Addr
-	if req.GetNextHop() != "" {
-		nextHop, err = netip.ParseAddr(req.GetNextHop())
-		if err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "invalid next_hop: %v", err)
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.bgpSpeaker == nil {
-		return nil, serviceNotConfigured("gateway", "BGP speaker not configured on this node")
-	}
-
-	if !s.bgpSpeaker.IsStarted() {
-		return nil, status.Error(codes.Unavailable, "BGP speaker is not running")
-	}
-
-	route := &bgp.TransitRoute{
-		Prefix:  prefix,
-		NextHop: nextHop,
-		Origin:  bgp.OriginIGP,
-	}
-
-	if err := s.bgpSpeaker.AnnouncePrefix(ctx, route); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to announce prefix: %v", err)
-	}
-
-	return &platformv1.AnnouncePrefixResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "prefix announced successfully",
-		},
-	}, nil
-}
-
-// WithdrawPrefix withdraws a previously announced prefix.
-func (s *GatewayService) WithdrawPrefix(ctx context.Context, req *platformv1.WithdrawPrefixRequest) (*platformv1.WithdrawPrefixResponse, error) {
-	if req.GetPrefix() == "" {
-		return nil, status.Error(codes.InvalidArgument, "prefix is required")
-	}
-
-	prefix, err := netip.ParsePrefix(req.GetPrefix())
-	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "invalid prefix: %v", err)
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.bgpSpeaker == nil {
-		return nil, serviceNotConfigured("gateway", "BGP speaker not configured on this node")
-	}
-
-	if !s.bgpSpeaker.IsStarted() {
-		return nil, status.Error(codes.Unavailable, "BGP speaker is not running")
-	}
-
-	if err := s.bgpSpeaker.WithdrawPrefix(ctx, prefix); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to withdraw prefix: %v", err)
-	}
-
-	return &platformv1.WithdrawPrefixResponse{
-		Status: &platformv1.Status{
-			Success: true,
-			Message: "prefix withdrawn successfully",
-		},
-	}, nil
-}
-
-// ListAnnouncedPrefixes returns all prefixes being announced via BGP.
-func (s *GatewayService) ListAnnouncedPrefixes(ctx context.Context, req *platformv1.ListAnnouncedPrefixesRequest) (*platformv1.ListAnnouncedPrefixesResponse, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.bgpSpeaker == nil {
-		return nil, serviceNotConfigured("gateway", "BGP speaker not configured on this node")
-	}
-
-	// List IPv4 paths from Adj-RIB-Out
-	ipv4Paths, err := s.bgpSpeaker.ListPaths(ctx, bgp.AFamilyIPv4Unicast, bgp.RIBAdjOut)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to list IPv4 paths: %v", err)
-	}
-
-	// List IPv6 paths from Adj-RIB-Out
-	ipv6Paths, err := s.bgpSpeaker.ListPaths(ctx, bgp.AFamilyIPv6Unicast, bgp.RIBAdjOut)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to list IPv6 paths: %v", err)
-	}
-
-	result := make([]*platformv1.AnnouncedPrefix, 0, len(ipv4Paths)+len(ipv6Paths))
-
-	for i := range ipv4Paths {
-		result = append(result, pathToAnnouncedPrefix(&ipv4Paths[i]))
-	}
-	for i := range ipv6Paths {
-		result = append(result, pathToAnnouncedPrefix(&ipv6Paths[i]))
-	}
-
-	return &platformv1.ListAnnouncedPrefixesResponse{Prefixes: result}, nil
 }
 
 // =============================================================================

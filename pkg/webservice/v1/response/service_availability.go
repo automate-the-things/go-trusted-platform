@@ -35,10 +35,19 @@ import "net/http"
 // discriminator survives every transport, not just REST.
 const ReasonServiceNotConfigured = "SERVICE_NOT_CONFIGURED"
 
+const (
+	// ReasonBGPSpeakerStopped is the ErrorInfo reason of a BGP verb refused
+	// because the gateway's speaker is configured and not running.
+	ReasonBGPSpeakerStopped = "BGP_SPEAKER_STOPPED"
+	// ReasonBGPRoutingUnreachable is the ErrorInfo reason of a BGP verb the
+	// gateway's routing process did not answer.
+	ReasonBGPRoutingUnreachable = "BGP_ROUTING_UNREACHABLE"
+)
+
 // ErrorInfoDomain is the domain reported on the google.rpc.ErrorInfo
-// detail the daemon attaches to not-configured statuses. It scopes
-// ReasonServiceNotConfigured to this platform so a client never
-// confuses it with an identically named reason from another API.
+// detail the daemon attaches to a status. It scopes the reasons above to
+// this platform so a client never confuses one with an identically named
+// reason from another API.
 const ErrorInfoDomain = "go-trusted-platform"
 
 // ServiceUnavailableResponse is the body written for a request that

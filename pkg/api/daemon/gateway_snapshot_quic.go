@@ -127,6 +127,7 @@ func protoSnapshotToQUIC(snap *platformv1.GatewaySnapshot) *quic.GatewaySnapshot
 			PeerCount:        int(bgpState.GetPeerCount()),
 			EstablishedPeers: int(bgpState.GetEstablishedPeers()),
 			ReceivedPrefixes: int(bgpState.GetReceivedPrefixes()),
+			Error:            bgpState.GetError(),
 		}
 		for _, peer := range bgpState.GetPeers() {
 			entry := quic.SnapshotBGPPeerInfo{

@@ -196,6 +196,31 @@ runtime directory is `/run/gatewayd` by default. The contract is
 | `DatapathService` | `ApplyDesired` | The supervisor |
 | `VPNPlaneService` (on the `wireguard` socket only) | `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer` | The supervisor and the registered `vpn` process |
 | `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `AddVIP`, `RemoveVIP`, `SetVIPBackends`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` | The supervisor, and on kernel processes the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the `routing` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the supervisor's socket) | `BGPStatus`, `RoutingProcess` | The supervisor's user ID and the user IDs in `process.platform-uids` |
+
+The supervisor serves `<runtime-dir>/supervisor.sock` itself. It runs no BGP
+speaker: its `BGPStatus` answer tells `platformd` whether the gateway has a
+`bgp:` section, whichever processes run. `RoutingProcess` returns the identity
+of the routing process that runs now: the pidfs inode of its pidfd, or zero.
+That socket serves no other method to any caller, because the kernel processes
+share the supervisor's user ID (`ipc.NewConfigurationServer`).
+
+The supervisor also takes ownership of `routing.sock` once the kernel confirms
+that the launched process listens on it, so another process of the parsers'
+account cannot stand in for the routing process. On every connection to that
+socket `platformd` reads the listener's identity from the kernel and refuses a
+listener that `RoutingProcess` does not name at that moment. After a restart
+the next connection therefore reaches the new process and no earlier one.
+`platformd` also refuses a listener that runs under the supervisor's user ID,
+so a kernel process cannot stand in either (`ipc.DialRouting`).
+
+A kernel process could replace the name `supervisor.sock` itself, with a socket
+of its own or another gateway's. `platformd` therefore accepts a listener there
+only if the kernel reports that it bound exactly that path and holds
+`CAP_SETPCAP`, which every child gives up before it serves
+(`ipc.DialSupervised`). Spell the runtime directory the same way in both
+configurations, and run gatewayd where `platformd` can see its process ID.
 
 A method that the policy does not name fails with `ErrUnknownService`. A caller
 the policy does not admit fails with `ErrPeerDenied`.

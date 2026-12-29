@@ -54,7 +54,7 @@ type gatewayDatapathFakes struct {
 }
 
 // serveGatewayDatapath starts a real gatewayd IPC server hosting fakes on a
-// socket under t.TempDir and returns the socket path.
+// socket in a short directory and returns the socket path.
 func serveGatewayDatapath(t *testing.T) (string, *gatewayDatapathFakes) {
 	t.Helper()
 	fakes := &gatewayDatapathFakes{
@@ -69,7 +69,7 @@ func serveGatewayDatapath(t *testing.T) (string, *gatewayDatapathFakes) {
 // services.
 func serveGatewayDatapathServices(t *testing.T, services ipc.Services) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "d.sock")
+	path := filepath.Join(shortSocketDir(t), "d.sock")
 	uid := uint32(os.Getuid())
 	srv := ipc.NewServer(gatewayIPCNode{}, ipc.Policy{ControlUIDs: []uint32{uid}})
 	srv.SetServices(services)
@@ -269,7 +269,7 @@ func TestCloseGatewayIPC_ClosesTheClient(t *testing.T) {
 	path, _ := serveGatewayDatapath(t)
 	client, err := ipc.Dial(path)
 	require.NoError(t, err)
-	d := &Daemon{gatewayIPC: client}
+	d := &Daemon{gatewayIPC: &gatewayIPCClients{datapath: client, routing: client, supervisor: client}}
 
 	d.closeGatewayIPC()
 

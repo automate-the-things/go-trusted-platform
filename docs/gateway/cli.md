@@ -116,13 +116,14 @@ before the request is sent. It is retained for compatibility.
 
 **`gateway status` and `gateway mode set` answer "not configured" from
 `platformd`.** They read the gateway in the daemon's own process, and the
-control plane runs none (`gatewayd` does). The `gateway bgp` verbs answer
-the same way, because `platformd` has no BGP speaker. Configure a gateway by
+control plane runs none (`gatewayd` does). Configure a gateway by
 its service sections, not with this verb — see
 [architecture.md](architecture.md).
 
-**`gateway bgp`** verbs and flags:
-[BGP CLI](../bgp/cli.md).
+**`gateway bgp`** verbs answer from the BGP speaker in gatewayd's `routing`
+process. They fail as unavailable when the gateway has no `bgp:` section, when
+its speaker is stopped and when that process cannot be reached. The verbs,
+their flags and the errors are in the [BGP CLI](../bgp/cli.md).
 
 **`gateway snapshot`** prints what a gateway's services actually programmed.
 `--gateway-id <id>` (string, empty by default) reads the report the control plane

@@ -115,6 +115,14 @@ func TestPrintGatewaySnapshot_SparseAndAbsent(t *testing.T) {
 	assert.NotContains(t, text, "BGP")
 }
 
+func TestPrintGatewaySnapshot_SaysWhyThereAreNoBGPSessions(t *testing.T) {
+	var out bytes.Buffer
+	printGatewaySnapshot(&out, &platformv1.GatewaySnapshot{GatewayId: "gw", Bgp: &platformv1.SnapshotBGP{
+		LocalAsn: 64512, RouterId: "203.0.113.4", Error: "session table unreadable",
+	}})
+	assert.Contains(t, out.String(), "BGP  AS 64512  router-id 203.0.113.4  0/0 established\n  error: session table unreadable\n")
+}
+
 func TestRunGatewaySnapshot_ContradictoryFlags(t *testing.T) {
 	err := runGatewaySnapshot(newGatewaySnapshotCommand(func() *cli.CommonFlags { return nil }), nil, "node-01-gateway", true)
 	var args *ErrSnapshotArguments

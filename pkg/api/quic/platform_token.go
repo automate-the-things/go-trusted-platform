@@ -40,6 +40,17 @@ type ClaimsTokenValidator interface {
 	AuthorizeToken(ctx context.Context, token, requiredPerm, dpopProof, htm, htu string) (*platformtoken.AuthorizedContext, error)
 }
 
+// PrincipalAuthorizationChecker is the optional interface of an
+// AuthorizationChecker that resolves a token without scope claims to a
+// principal. AuthorizePrincipal decides as CheckPermission does and returns
+// the principal it decided for, which GuardRequest binds to the handler's
+// context: the token is not resolved again, so the handler acts for the caller
+// that was admitted. The AuthorizedContext holds no scopes.
+type PrincipalAuthorizationChecker interface {
+	AuthorizationChecker
+	AuthorizePrincipal(ctx context.Context, token, resource, action string) (principal *platformtoken.AuthorizedContext, allowed bool, err error)
+}
+
 // authorizedContextKeyType is the context key for the validated AuthorizedContext.
 type authorizedContextKeyType struct{}
 

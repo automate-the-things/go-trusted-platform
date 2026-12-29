@@ -11,10 +11,20 @@ The BGP verbs live under `platformctl sdn gateway bgp`
 `platformd` gateway service over whichever transport the CLI is using. The
 global connection flags are in [the daemon API reference](../daemon/api.md).
 
-> **On `platformd` these verbs reach no speaker.** `platformd` runs no BGP
-> speaker, so every verb returns "BGP speaker not configured on this node" after its
-> arguments are validated ([api.md §2](api.md#2-behaviour-on-main)). To see a
-> gateway's real BGP state, use `gateway snapshot` (below).
+`platformd` answers them from the transit speaker in gatewayd's `routing`
+process, which it finds through `sdn.gateway.datapath-socket`
+([gateway user guide](../gateway/user.md)). A verb that cannot be answered fails
+with one of these errors ([api.md §2](api.md#2-behaviour-on-main)):
+
+| Error | Meaning |
+|---|---|
+| "BGP speaker not configured on this node" | The gateway has no `bgp:` section, or `platformd` has no `datapath-socket` |
+| "the configured BGP speaker is not running" | The speaker is configured and stopped. The cause follows when it is known |
+| "the gateway's routing process did not answer" | `platformd` cannot reach the `routing` process |
+
+`announce` and `withdraw` check the prefix and the next hop first. `announce`
+also refuses a prefix that overlaps the gateway's `anycast:` prefix, and
+`withdraw` refuses the `anycast:` prefix itself.
 
 ## 1. `platformctl sdn gateway bgp`
 
@@ -49,9 +59,10 @@ prefix as the `prefix` query parameter, which is where the handler reads it
 `pkg/cli/commands/sdn/gateway_snapshot.go`) reads a gateway's live state. Its
 BGP section holds the local ASN, the router ID, and each transit peer's state,
 its received, accepted and sent prefix counts, and its BFD session
-([engineering.md §9](engineering.md#9-observability)). The text output leaves the
-section out when there are no peers to show. That also happens when
-the speaker's process cannot be read; no output format gives the reason.
+([engineering.md §9](engineering.md#9-observability)). When the speaker is
+stopped or its process cannot be read, the section carries the reason: an
+`error:` line in the text output, and the `error` field in JSON and YAML. The
+text output leaves the section out when there are no peers and no error.
 
 | Flag | Type | Default | Meaning | Example |
 |---|---|---|---|---|

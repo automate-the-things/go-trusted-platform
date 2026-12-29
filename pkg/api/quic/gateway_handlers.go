@@ -300,6 +300,7 @@ type SnapshotBGPInfo struct {
 	EstablishedPeers int                   `codec:"established_peers"`
 	ReceivedPrefixes int                   `codec:"received_prefixes"`
 	Peers            []SnapshotBGPPeerInfo `codec:"peers,omitempty"`
+	Error            string                `codec:"error,omitempty"`
 }
 
 // SnapshotBGPPeerInfo is one session in the snapshot's BGP section.
@@ -1046,16 +1047,9 @@ func (h *GatewayHandler) handleAnnouncePrefix(ctx context.Context, req *quicwire
 		return h.errorResponse(quicwire.StatusInvalidRequest, ErrGatewayDecodingFailed{Cause: err})
 	}
 
-	if announceReq.Prefix == "" {
-		return h.errorResponse(quicwire.StatusInvalidArgument, ErrGatewayMissingPrefix)
-	}
-
-	// Validate prefix format
-	_, _, err := net.ParseCIDR(announceReq.Prefix)
-	if err != nil {
-		return h.errorResponse(quicwire.StatusInvalidArgument, ErrGatewayInvalidPrefix)
-	}
-
+	// The service authorizes the caller before it reads the prefix, so a caller
+	// without the role is told so whatever prefix it sent, as on every other
+	// transport.
 	opts := &AnnouncePrefixOptions{
 		NextHop:     announceReq.NextHop,
 		LocalPref:   announceReq.LocalPref,
@@ -1097,16 +1091,8 @@ func (h *GatewayHandler) handleWithdrawPrefix(ctx context.Context, req *quicwire
 		return h.errorResponse(quicwire.StatusInvalidRequest, ErrGatewayDecodingFailed{Cause: err})
 	}
 
-	if withdrawReq.Prefix == "" {
-		return h.errorResponse(quicwire.StatusInvalidArgument, ErrGatewayMissingPrefix)
-	}
-
-	// Validate prefix format
-	_, _, err := net.ParseCIDR(withdrawReq.Prefix)
-	if err != nil {
-		return h.errorResponse(quicwire.StatusInvalidArgument, ErrGatewayInvalidPrefix)
-	}
-
+	// The service checks the prefix after the caller's role, see
+	// handleAnnouncePrefix.
 	if err := h.gatewayService.WithdrawPrefix(ctx, withdrawReq.Prefix); err != nil {
 		h.logger.Error(err, "failed to withdraw prefix")
 		return h.gatewayErrorResponse(err)

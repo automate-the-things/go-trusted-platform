@@ -2,13 +2,17 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
@@ -52,11 +56,6 @@ func callerTenant(ctx context.Context) (string, bool) {
 	return "", false
 }
 
-// tokenCallerTenant returns the tenant of a platform-token caller (gRPC,
-// QUIC, MCP or web session). Unlike callerTenant it ignores an mTLS
-// identity: callers authenticated by the transport alone (an operator
-// client certificate, the Unix-socket operator, the embedded host) carry
-// no token and report false.
 // tokenCaller classifies a caller for a rule that binds platform-token
 // callers only (the BMC account toggles' system-tenant rule). isToken is
 // true for a caller that presented a platform bearer token on any
@@ -102,6 +101,77 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 		return session.TenantID(), true, true
 	}
 	return "", false, false
+}
+
+// restCertificateKey is the request context key of the client certificate that
+// authenticated a daemon REST request without a bearer token.
+type restCertificateKey struct{}
+
+// certificateCaller returns the name in the client certificate of a caller
+// authenticated by it alone, whichever transport carried it: the email SAN, or
+// else the common name (certificateName). subject is empty when the
+// certificate has neither, and the caller must be refused.
+// mtlsPeerAuthenticator grants every such caller the same scope and role, so a
+// rule about the holder's own roles resolves the subject instead
+// (lookupCertificateUser).
+func certificateCaller(ctx context.Context) (subject string, fromEmail, ok bool) {
+	if identity := IdentityFromContext(ctx); identity != nil {
+		if _, isToken, _ := tokenCaller(ctx); isToken {
+			return "", false, false
+		}
+		subject, fromEmail = certificateName(identity.Email, identity.Name)
+		return subject, fromEmail, true
+	}
+	if cert, isREST := ctx.Value(restCertificateKey{}).(*x509.Certificate); isREST {
+		subject, fromEmail = leafName(cert)
+		return subject, fromEmail, true
+	}
+	if authCtx, isQUIC := quic.AuthorizedContextFromContext(ctx); isQUIC && authCtx != nil {
+		if token, _ := quic.TokenFromContext(ctx); token == "" {
+			subject, fromEmail = leafName(leafCertificate(quic.ConnectionTLS(ctx)))
+			return subject, fromEmail, true
+		}
+	}
+	if authCtx, isMCP := mcp.AuthorizedContextFromContext(ctx); isMCP && authCtx != nil && mcp.TokenFromContext(ctx) == "" {
+		state, _, _ := channelbind.ConnectionTLS(ctx)
+		subject, fromEmail = leafName(leafCertificate(state))
+		return subject, fromEmail, true
+	}
+	return "", false, false
+}
+
+// certificateName is the name a certificate gives its holder: its email SAN,
+// or else its common name. The identity's subject is not used, because the
+// certificate authenticator falls back to a serial number or a DNS name, and
+// neither names a user. Both absent is the empty name.
+func certificateName(email, commonName string) (name string, fromEmail bool) {
+	if strings.TrimSpace(email) != "" {
+		return email, true
+	}
+	if strings.TrimSpace(commonName) != "" {
+		return commonName, false
+	}
+	return "", false
+}
+
+// leafName is certificateName of cert; a missing certificate has no name.
+func leafName(cert *x509.Certificate) (name string, fromEmail bool) {
+	if cert == nil {
+		return "", false
+	}
+	email := ""
+	if len(cert.EmailAddresses) > 0 {
+		email = cert.EmailAddresses[0]
+	}
+	return certificateName(email, cert.Subject.CommonName)
+}
+
+// leafCertificate is the verified client certificate of a connection, or nil.
+func leafCertificate(state *tls.ConnectionState) *x509.Certificate {
+	if state == nil || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 {
+		return nil
+	}
+	return state.VerifiedChains[0][0]
 }
 
 // admitUnboundCaller decides a caller with no tenant-bound identity. It is

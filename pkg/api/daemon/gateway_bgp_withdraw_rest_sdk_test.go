@@ -40,26 +40,29 @@ type withdrawRecordingSpeaker struct {
 	withdrawn []netip.Prefix
 }
 
-func (s *withdrawRecordingSpeaker) WithdrawPrefix(ctx context.Context, prefix netip.Prefix) error {
+func (s *withdrawRecordingSpeaker) BGPWithdraw(ctx context.Context, prefix netip.Prefix) error {
 	s.withdrawn = append(s.withdrawn, prefix)
-	return s.mockBGPSpeaker.WithdrawPrefix(ctx, prefix)
+	return s.mockBGPSpeaker.BGPWithdraw(ctx, prefix)
 }
 
 // newBGPWithdrawRESTClient serves the webservice gateway router
 // (pkg/webservice/v1/rest/gateway/router.go) over TLS, backed by a real
 // GatewayService, and returns the SDK's REST adapter as a gateway client
 // together with that service, so a test can compare REST with gRPC.
-func newBGPWithdrawRESTClient(t *testing.T, speaker BGPSpeakerInterface) (platformv1.GatewayServiceClient, *GatewayService) {
+func newBGPWithdrawRESTClient(t *testing.T, speaker GatewayBGPInterface) (platformv1.GatewayServiceClient, *GatewayService) {
 	t.Helper()
-	svc := NewGatewayService()
-	svc.SetBGPSpeaker(speaker)
+	svc := NewGatewayService(WithBGP(speaker))
 
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent, api := newWebserviceRESTMux()
-	r := gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
-	r.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
-	r.SetScopeAuthorizer(admitGatewayScopes{})
-	r.RegisterRoutes(api)
+	router := gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
+	router.SetSystemTenantGuard(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(bgpOperatorContext()))
+		})
+	})
+	router.SetScopeAuthorizer(admitGatewayScopes{})
+	router.RegisterRoutes(api)
 
 	adapter := connectPhase35REST(t, parent)
 	return platformv1.NewGatewayServiceClient(adapter.Connection()), svc
@@ -113,7 +116,7 @@ func TestGatewayBGPWithdraw_RESTSDKRefusesBadPrefixLikeGRPC(t *testing.T) {
 			client, svc := newBGPWithdrawRESTClient(t, speaker)
 			req := &platformv1.WithdrawPrefixRequest{Prefix: tc.prefix}
 
-			_, grpcErr := svc.WithdrawPrefix(context.Background(), req)
+			_, grpcErr := svc.WithdrawPrefix(bgpOperatorContext(), req)
 			require.Error(t, grpcErr)
 			_, restErr := client.WithdrawPrefix(context.Background(), req)
 			require.Error(t, restErr)

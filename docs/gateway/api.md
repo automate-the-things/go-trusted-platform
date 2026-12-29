@@ -103,9 +103,14 @@ callable, not because it is the way to configure a gateway — see
 ## 3. BGP
 
 The five BGP methods (status, peers, announce, withdraw, announced prefixes)
-are routed on every transport but not backed: `platformd` holds no BGP
-speaker, so each answers the typed "not configured" (§11). Backing them needs
-the same control-plane link to gatewayd-resident services as §5a.
+answer on every transport from the BGP speaker in gatewayd's `routing` process,
+over `routing.sock` beside the socket that `sdn.gateway.datapath-socket` names.
+A gateway without a `bgp:` section, a stopped speaker and a `routing` process
+that does not answer are three refusals with one status, Unavailable (§11). An
+announcement that overlaps the `anycast:` prefix, and a withdrawal of that
+prefix, are refused as a failed precondition: 409 on REST and
+`StatusInvalidRequest` on QUIC. The full contract is in the
+[BGP API](../bgp/api.md).
 REST withdraw carries the prefix as the `prefix` query parameter, URL-encoded
 (`DELETE /api/v1/gateway/bgp/prefixes?prefix=203.0.113.0%2F24`), and a
 `DELETE` body is ignored. A missing or malformed prefix is refused with 400
@@ -552,6 +557,8 @@ the scope of the route's RPC:** the `GatewayService` surface
 `/sdn/gateway/ipam/**`) and the fleet-wide control-plane state surface
 (`GET /gateway/state`, `GET|DELETE /gateway/state/{id}`). An anonymous BGP
 announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
+The BGP verbs need an `admin` of the system tenant and the `sdn` scope of the
+verb on every listener, not only this one ([BGP API](../bgp/api.md)).
 
 | Route | Scope |
 |---|---|
@@ -639,7 +646,7 @@ Steps 1 to 4 share one deadline (30 s); a device that is slower is dropped.
 | QUIC byte | Name | REST | Gateway cause |
 |---|---|---|---|
 | `0x00` | `StatusOK` | 200 | — |
-| `0x01` | `StatusInvalidRequest` | 400 | Malformed prefix, pool, VIP or route; on REST a host precondition is 409 instead (the NAT64 module, §5a) |
+| `0x01` | `StatusInvalidRequest` | 400 | Malformed prefix, pool, VIP or route; on REST a failed precondition is 409 instead (the NAT64 module, §5a; a prefix the anycast controller owns, §3) |
 | `0x02` | `StatusNotFound` | 404 | Unknown pool, VIP, route or gateway ID |
 | `0x03` | `StatusUnauthorized` | 401 | Proxy auth chain rejected the request |
 | `0x04` | `StatusInternalError` | 500 | BGP speaker or datapath failure |
@@ -652,13 +659,15 @@ Steps 1 to 4 share one deadline (30 s); a device that is slower is dropped.
 gateway with `bgp` off answers BGP calls with 503, not 404 — the capability
 exists and is switched off, which is a different thing from not existing.
 
-Two conditions share that 503, and they are told apart by a
+These conditions share that 503, and they are told apart by a
 `google.rpc.ErrorInfo` detail on the status, not by the message text:
 
 | Condition | Detail | Client reads it as |
 |---|---|---|
-| No gateway service on this node (a control plane) | `ErrorInfo{reason: SERVICE_NOT_CONFIGURED, domain: go-trusted-platform, metadata.service: gateway}` | topology — render the role state |
-| Configured but stopped, or a transient backend failure | none | an error to surface |
+| No gateway service on this node (a control plane), or a gateway without BGP | `ErrorInfo{reason: SERVICE_NOT_CONFIGURED, domain: go-trusted-platform, metadata.service: gateway}` | topology — render the role state |
+| The BGP speaker is configured and stopped | the same `ErrorInfo` with `reason: BGP_SPEAKER_STOPPED` | an error to surface |
+| gatewayd's `routing` process does not answer | the same `ErrorInfo` with `reason: BGP_ROUTING_UNREACHABLE` | an error to surface |
+| Another backend is configured but stopped, or fails for a time | none | an error to surface |
 
 The load balancer, NAT64 translator and perf backends are each optional
 inside a gateway service. A call to one the service was built without,

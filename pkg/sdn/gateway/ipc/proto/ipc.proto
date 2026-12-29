@@ -66,7 +66,8 @@ service VPNPlaneService {
 }
 
 // GatewayServicesService is platformd's live read and control surface on the
-// datapath child's load-balancer, NAT64 and perf services (#660). Every API
+// datapath child's load-balancer, NAT64 and perf services (#660) and on the
+// routing child's BGP speaker. Every API
 // read and control action platformd serves for those services is one call
 // here; the Snapshot telemetry (#594) is not read for them.
 //
@@ -95,6 +96,74 @@ service GatewayServicesService {
   rpc PerfDatapath(PerfDatapathRequest) returns (PerfDatapathResponse);
   // PerfConntrack reads the conntrack entry counts.
   rpc PerfConntrack(PerfConntrackRequest) returns (PerfConntrackResponse);
+  // BGPStatus returns the transit speaker's bgp.SpeakerStatus. The routing
+  // child runs the speaker; the supervisor answers it on its own socket with
+  // the refusal that says whether the gateway has BGP configured.
+  rpc BGPStatus(BGPStatusRequest) returns (BGPStatusResponse);
+  // BGPPeers streams the speaker's peers, one list of bgp.PeerInfo cut into
+  // parts that each fit a message.
+  rpc BGPPeers(BGPPeersRequest) returns (stream BGPPeersResponse);
+  // BGPPrefixes streams the prefixes the speaker originates, one list of
+  // bgp.Path cut into parts that each fit a message.
+  rpc BGPPrefixes(BGPPrefixesRequest) returns (stream BGPPrefixesResponse);
+  // BGPAnnounce originates a prefix from the speaker.
+  rpc BGPAnnounce(BGPAnnounceRequest) returns (BGPAnnounceResponse);
+  // BGPWithdraw withdraws a prefix the speaker originates.
+  rpc BGPWithdraw(BGPWithdrawRequest) returns (BGPWithdrawResponse);
+  // RoutingProcess names the routing child that runs now. The supervisor
+  // alone answers it, on its own socket: platformd compares the answer with
+  // the process it finds listening on the routing child's socket.
+  rpc RoutingProcess(RoutingProcessRequest) returns (RoutingProcessResponse);
+}
+
+message BGPStatusRequest {}
+
+message BGPStatusResponse {
+  // status_json is a bgp.SpeakerStatus.
+  bytes status_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+message BGPPeersRequest {}
+
+message BGPPeersResponse {
+  // peers_json is the next part of the JSON list of bgp.PeerInfo; the parts
+  // of the stream joined in order are the document. A refusal is the
+  // stream's only message.
+  bytes peers_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+message BGPPrefixesRequest {}
+
+message BGPPrefixesResponse {
+  // paths_json is the next part of the JSON list of bgp.Path; the parts of
+  // the stream joined in order are the document. A refusal is the stream's
+  // only message.
+  bytes paths_json = 1;
+  ServiceRefusal refusal = 2;
+}
+
+// BGPAnnounceRequest names the prefix to originate. An empty next_hop leaves
+// the speaker to announce its own.
+message BGPAnnounceRequest {
+  string prefix = 1;
+  string next_hop = 2;
+}
+
+message BGPAnnounceResponse {
+  // refusal is absent when the prefix was announced.
+  ServiceRefusal refusal = 1;
+}
+
+message BGPWithdrawRequest {
+  // prefix is in CIDR notation.
+  string prefix = 1;
+}
+
+message BGPWithdrawResponse {
+  // refusal is absent when the prefix was withdrawn.
+  ServiceRefusal refusal = 1;
 }
 
 message StatusRequest {}
@@ -403,6 +472,14 @@ enum ServiceRefusalClass {
   SERVICE_REFUSAL_CLASS_PERF_NO_BRIDGE_AVAILABLE = 18;
   // perf.ErrAppCtlUnavailable.
   SERVICE_REFUSAL_CLASS_PERF_APPCTL_UNAVAILABLE = 19;
+  // gateway.ErrBGPNotConfigured.
+  SERVICE_REFUSAL_CLASS_BGP_NOT_CONFIGURED = 20;
+  // gateway.ErrBGPSpeakerStopped.
+  SERVICE_REFUSAL_CLASS_BGP_SPEAKER_STOPPED = 21;
+  // bgp.ErrInvalidPrefix.
+  SERVICE_REFUSAL_CLASS_BGP_INVALID_PREFIX = 22;
+  // gateway.ErrBGPPrefixReserved: prefix and anycast_prefix.
+  SERVICE_REFUSAL_CLASS_BGP_PREFIX_RESERVED = 23;
 }
 
 message ServiceRefusal {
@@ -423,4 +500,18 @@ message ServiceRefusal {
   // not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
   // have the service at all, as opposed to a service that is not running.
   bool not_configured = 9;
+  // prefix is the refused prefix and anycast_prefix the gateway's anycast
+  // prefix it conflicts with, for BGP_PREFIX_RESERVED.
+  string prefix = 10;
+  string anycast_prefix = 11;
+}
+
+message RoutingProcessRequest {}
+
+// RoutingProcessResponse is the pidfs inode of the routing child's pidfd,
+// which no other process has during the boot. Both fields are zero while no
+// routing child runs.
+message RoutingProcessResponse {
+  uint64 dev = 1;
+  uint64 ino = 2;
 }

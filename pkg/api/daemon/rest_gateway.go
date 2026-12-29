@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -254,14 +256,29 @@ func (s *gatewayRESTService) ListAnnouncedPrefixes(ctx context.Context) ([]rest.
 }
 
 // gatewayBGPRESTError maps a gateway gRPC status error to the typed REST
-// error its handler turns into an HTTP status: Unavailable (no BGP speaker,
-// or one that is not running) is not configured; InvalidArgument is an
-// invalid next hop when nextHop does not parse and an invalid prefix
-// otherwise. Any other error passes through.
+// error its handler turns into an HTTP status: Unavailable is a stopped
+// speaker or an unreachable routing process when its ErrorInfo says so, and
+// not configured otherwise; FailedPrecondition is a prefix the anycast service
+// owns; InvalidArgument is an invalid next hop when
+// nextHop does not parse and an invalid prefix otherwise. Any other error
+// passes through.
 func gatewayBGPRESTError(prefix, nextHop string, err error) error {
 	switch grpcstatus.Code(err) {
 	case codes.Unavailable:
+		st := grpcstatus.Convert(err)
+		for _, detail := range st.Details() {
+			info, ok := detail.(*errdetails.ErrorInfo)
+			if ok && (info.GetReason() == response.ReasonBGPSpeakerStopped || info.GetReason() == response.ReasonBGPRoutingUnreachable) {
+				return rest.ErrBGPUnavailable{Reason: st.Message()}
+			}
+		}
 		return rest.ErrGatewayFeatureNotConfigured{Feature: "bgp"}
+	case codes.PermissionDenied:
+		return rest.ErrBGPForbidden{Reason: grpcstatus.Convert(err).Message()}
+	case codes.ResourceExhausted:
+		return rest.ErrBGPListTooLarge{Reason: grpcstatus.Convert(err).Message()}
+	case codes.FailedPrecondition:
+		return rest.ErrBGPPrefixReserved{Reason: grpcstatus.Convert(err).Message()}
 	case codes.InvalidArgument:
 		if nextHop != "" {
 			if _, parseErr := netip.ParseAddr(nextHop); parseErr != nil {

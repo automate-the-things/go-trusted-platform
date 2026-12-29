@@ -554,6 +554,61 @@ func TestAuthMiddleware_GuardRequest_ChecksTheCatalogPermission(t *testing.T) {
 	}
 }
 
+// principalQUICAuthorizationChecker names the principal it decides for.
+type principalQUICAuthorizationChecker struct {
+	mockQUICAuthorizationChecker
+	principal *platformtoken.AuthorizedContext
+}
+
+func (c *principalQUICAuthorizationChecker) AuthorizePrincipal(ctx context.Context, token, resource, action string) (*platformtoken.AuthorizedContext, bool, error) {
+	allowed, err := c.CheckPermission(ctx, token, resource, action)
+	return c.principal, allowed, err
+}
+
+func TestAuthMiddleware_GuardRequest_BindsOnlyThePrincipalTheCheckAdmitted(t *testing.T) {
+	named := &platformtoken.AuthorizedContext{Subject: "42"}
+	for name, tc := range map[string]struct {
+		allowed   bool
+		err       error
+		principal *platformtoken.AuthorizedContext
+		refused   byte
+	}{
+		"admitted":             {allowed: true, principal: named},
+		"admitted but unnamed": {allowed: true, refused: quicwire.StatusPermissionDenied},
+		"refused":              {principal: named, refused: quicwire.StatusPermissionDenied},
+		"check failed":         {err: errors.New("pep down"), principal: named, refused: quicwire.StatusInternalError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewAuthMiddleware(
+				WithQUICTokenValidator(&mockQUICTokenValidator{valid: true}),
+				WithQUICAuthorizationChecker(&principalQUICAuthorizationChecker{
+					mockQUICAuthorizationChecker: mockQUICAuthorizationChecker{allowed: tc.allowed, err: tc.err},
+					principal:                    tc.principal,
+				}),
+			)
+
+			ctx, resp := m.GuardRequest(context.Background(), &quicwire.Request{Opcode: quicwire.OpVTPMDelete, Token: "valid-token"})
+
+			bound, ok := AuthorizedContextFromContext(ctx)
+			if tc.refused != 0 {
+				if resp == nil || resp.Status != tc.refused {
+					t.Fatalf("got %+v, want status %v", resp, tc.refused)
+				}
+				if ok {
+					t.Fatalf("a refused request carries the principal %+v", bound)
+				}
+				return
+			}
+			if resp != nil {
+				t.Fatalf("expected an allowed request to pass, got %+v", resp)
+			}
+			if !ok || bound != named {
+				t.Fatalf("bound %+v, want the principal the check named", bound)
+			}
+		})
+	}
+}
+
 func TestAuthMiddleware_GuardRequest_DeniedPermission(t *testing.T) {
 	m := NewAuthMiddleware(
 		WithQUICTokenValidator(&mockQUICTokenValidator{valid: true}),

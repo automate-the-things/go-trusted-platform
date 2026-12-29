@@ -40,7 +40,7 @@ You will find `platformctl sdn gateway mode set --modes ...`, a
 `SetGatewayMode` RPC, and a `gateway_mode_set` MCP tool. They drive a deprecated
 three-value bitmask that can express only `overlay`, `edge` and `transit`. It
 is kept for compatibility. Asked of `platformd`, it
-answers "not configured", as `gateway status` and the `gateway bgp` verbs do:
+answers "not configured", as `gateway status` does:
 those read a gateway in the daemon's own process, and the control plane runs
 none.
 
@@ -457,17 +457,19 @@ process:
   restart-budget: 5           # restarts allowed within restart-window
   restart-window: 5m
   watchdog-interval: 0s       # how often a child must report; 0 is off
-  platform-uids: []           # non-root platformd uids admitted to the
-                              # datapath child's live LB/NAT64/perf calls
+  platform-uids: []           # non-root platformd uids admitted to the live
+                              # LB/NAT64/perf calls of the datapath child
+                              # and the BGP calls of the routing child
 ```
 
 The values shown are the defaults, except `enabled`, which is `false`.
 
 platformd reads the load balancer, NAT64 and perf live from the `datapath`
-process's socket (`<runtime-dir>/datapath.sock`). A platformd that runs as root
+process's socket (`<runtime-dir>/datapath.sock`), and BGP from the `routing`
+process's socket beside it (`<runtime-dir>/routing.sock`). A platformd that runs as root
 is admitted; a platformd running as another account needs its uid in
 `platform-uids` and membership of the socket's group.
-platformd finds the socket through `datapath-socket` in the `gateway`
+platformd finds both sockets through `datapath-socket` in the `gateway`
 section of **its own** `sdn:` configuration:
 
 ```yaml
@@ -478,11 +480,11 @@ sdn:
     datapath-socket: /run/gatewayd/datapath.sock  # <runtime-dir>/datapath.sock
 ```
 
-It has no default. Unset (single-process mode), the load-balancer and NAT64
-verbs answer "unavailable" and perf is measured by platformd's own OVS
-connection. Set, platformd dials the socket lazily: it starts before
-gatewayd, and a call that cannot reach the `datapath` process answers
-"unavailable" until it does.
+It has no default. Unset (single-process mode), the load-balancer, NAT64 and
+BGP verbs answer "unavailable" and perf is measured by platformd's own OVS
+connection. Set, platformd dials the sockets lazily: it starts before
+gatewayd, and a call that cannot reach its process answers "unavailable"
+until it does.
 
 gatewayd enables the `memory` and `cpu` controllers in each `cgroup-parent`
 directory it creates; the `cgroup-root` itself must already offer them to its
@@ -604,8 +606,9 @@ sessions against the live relays, announcing nothing — is its own procedure:
 The transit speaker does not originate the prefixes in `announce:`: the section
 is the default export allowlist for peers without an `export-allow`. The one
 prefix a gateway originates itself is the `anycast:` prefix below. The
-`platformctl sdn gateway bgp` verbs answer "not configured", because
-`platformd` holds no speaker. Peering, prefix filtering, ranking one relay
+`platformctl sdn gateway bgp` verbs read this speaker and announce or withdraw
+a prefix on it through `platformd`, which needs `datapath-socket` for that (see
+[`process:`](#running-services-in-separate-processes-process)). Peering, prefix filtering, ranking one relay
 against another with `local-pref`, `med` and `prepend`, and checking session
 state are in the [BGP user guide](../bgp/user.md).
 

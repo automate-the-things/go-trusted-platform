@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -120,7 +121,7 @@ func (m *mockGateway) SetModeBitmask(ctx context.Context, modes uint32) error {
 	return nil
 }
 
-// mockBGPSpeaker implements BGPSpeakerInterface for testing.
+// mockBGPSpeaker implements GatewayBGPInterface for testing.
 type mockBGPSpeaker struct {
 	started           bool
 	status            *bgp.SpeakerStatus
@@ -156,37 +157,47 @@ func newMockBGPSpeaker() *mockBGPSpeaker {
 	}
 }
 
-func (m *mockBGPSpeaker) IsStarted() bool {
-	return m.started
-}
-
-func (m *mockBGPSpeaker) GetStatus(ctx context.Context) (*bgp.SpeakerStatus, error) {
-	if m.getStatusErr != nil {
-		return nil, m.getStatusErr
+// stopped is the routing service's refusal while the speaker is not started.
+func (m *mockBGPSpeaker) stopped() error {
+	if m.started {
+		return nil
 	}
-	return m.status, nil
+	return &gateway.ErrBGPSpeakerStopped{}
 }
 
-func (m *mockBGPSpeaker) ListPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
+func (m *mockBGPSpeaker) BGPStatus(context.Context) (bgp.SpeakerStatus, error) {
+	if m.getStatusErr != nil {
+		return bgp.SpeakerStatus{}, m.getStatusErr
+	}
+	return *m.status, nil
+}
+
+func (m *mockBGPSpeaker) BGPPeers(context.Context) ([]bgp.PeerInfo, error) {
 	if m.listPeersErr != nil {
 		return nil, m.listPeersErr
 	}
 	return m.peers, nil
 }
 
-func (m *mockBGPSpeaker) AnnouncePrefix(ctx context.Context, route *bgp.TransitRoute) error {
+func (m *mockBGPSpeaker) BGPAnnounce(context.Context, netip.Prefix, netip.Addr) error {
+	if err := m.stopped(); err != nil {
+		return err
+	}
 	return m.announcePrefixErr
 }
 
-func (m *mockBGPSpeaker) WithdrawPrefix(ctx context.Context, prefix netip.Prefix) error {
+func (m *mockBGPSpeaker) BGPWithdraw(context.Context, netip.Prefix) error {
+	if err := m.stopped(); err != nil {
+		return err
+	}
 	return m.withdrawPrefixErr
 }
 
-func (m *mockBGPSpeaker) ListPaths(ctx context.Context, family bgp.AddressFamily, ribType bgp.RIBType) ([]bgp.Path, error) {
+func (m *mockBGPSpeaker) BGPPrefixes(context.Context) ([]bgp.Path, error) {
 	if m.listPathsErr != nil {
 		return nil, m.listPathsErr
 	}
-	return m.paths[family], nil
+	return append(slices.Clone(m.paths[bgp.AFamilyIPv4Unicast]), m.paths[bgp.AFamilyIPv6Unicast]...), nil
 }
 
 // mockIPAMAllocator implements ipam.Allocator for testing.
@@ -366,7 +377,7 @@ func TestNewGatewayService(t *testing.T) {
 		svc := NewGatewayService()
 		assert.NotNil(t, svc)
 		assert.Nil(t, svc.Gateway())
-		assert.Nil(t, svc.BGPSpeaker())
+		assert.Nil(t, svc.bgp)
 		assert.Nil(t, svc.IPAMAllocator())
 	})
 
@@ -377,13 +388,13 @@ func TestNewGatewayService(t *testing.T) {
 
 		svc := NewGatewayService(
 			WithGateway(gw),
-			WithBGPSpeaker(bgpSpeaker),
+			WithBGP(bgpSpeaker),
 			WithIPAMAllocator(allocator),
 		)
 
 		assert.NotNil(t, svc)
 		assert.Equal(t, gw, svc.Gateway())
-		assert.Equal(t, bgpSpeaker, svc.BGPSpeaker())
+		assert.Equal(t, bgpSpeaker, svc.bgp)
 		assert.Equal(t, allocator, svc.IPAMAllocator())
 	})
 }
@@ -396,8 +407,8 @@ func TestGatewayService_SetDependencies(t *testing.T) {
 	assert.Equal(t, gw, svc.Gateway())
 
 	bgpSpeaker := newMockBGPSpeaker()
-	svc.SetBGPSpeaker(bgpSpeaker)
-	assert.Equal(t, bgpSpeaker, svc.BGPSpeaker())
+	WithBGP(bgpSpeaker)(svc)
+	assert.Equal(t, bgpSpeaker, svc.bgp)
 
 	allocator := newMockIPAMAllocator()
 	svc.SetIPAMAllocator(allocator)
@@ -587,11 +598,10 @@ func TestGatewayService_GetBGPStatus(t *testing.T) {
 			mock := tt.setupMock()
 			svc := NewGatewayService()
 			if mock != nil {
-				svc.SetBGPSpeaker(mock)
+				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+			resp, err := svc.GetBGPStatus(bgpOperatorContext(), &platformv1.GetBGPStatusRequest{})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -651,11 +661,10 @@ func TestGatewayService_ListBGPPeers(t *testing.T) {
 			mock := tt.setupMock()
 			svc := NewGatewayService()
 			if mock != nil {
-				svc.SetBGPSpeaker(mock)
+				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.ListBGPPeers(ctx, &platformv1.ListBGPPeersRequest{})
+			resp, err := svc.ListBGPPeers(bgpOperatorContext(), &platformv1.ListBGPPeersRequest{})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -752,11 +761,10 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 			mock := tt.setupMock()
 			svc := NewGatewayService()
 			if mock != nil {
-				svc.SetBGPSpeaker(mock)
+				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.AnnouncePrefix(ctx, &platformv1.AnnouncePrefixRequest{
+			resp, err := svc.AnnouncePrefix(bgpOperatorContext(), &platformv1.AnnouncePrefixRequest{
 				Prefix:  tt.prefix,
 				NextHop: tt.nextHop,
 			})
@@ -831,11 +839,10 @@ func TestGatewayService_WithdrawPrefix(t *testing.T) {
 			mock := tt.setupMock()
 			svc := NewGatewayService()
 			if mock != nil {
-				svc.SetBGPSpeaker(mock)
+				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.WithdrawPrefix(ctx, &platformv1.WithdrawPrefixRequest{Prefix: tt.prefix})
+			resp, err := svc.WithdrawPrefix(bgpOperatorContext(), &platformv1.WithdrawPrefixRequest{Prefix: tt.prefix})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -897,11 +904,10 @@ func TestGatewayService_ListAnnouncedPrefixes(t *testing.T) {
 			mock := tt.setupMock()
 			svc := NewGatewayService()
 			if mock != nil {
-				svc.SetBGPSpeaker(mock)
+				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.ListAnnouncedPrefixes(ctx, &platformv1.ListAnnouncedPrefixesRequest{})
+			resp, err := svc.ListAnnouncedPrefixes(bgpOperatorContext(), &platformv1.ListAnnouncedPrefixesRequest{})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -1247,6 +1253,8 @@ func TestPeerInfoToProto(t *testing.T) {
 		assert.Equal(t, "test-peer", result.Description)
 		assert.Equal(t, uint32(100), result.PrefixesReceived)
 		assert.Equal(t, uint32(50), result.PrefixesSent)
+		assert.WithinDuration(t, time.Now().Add(-info.Uptime), result.Uptime.AsTime(), 5*time.Second,
+			"the time the session was established")
 	})
 }
 
@@ -1382,7 +1390,7 @@ func TestGatewayService_NotConfiguredCarriesDiscriminator(t *testing.T) {
 	t.Run("absent BGP speaker", func(t *testing.T) {
 		svc := NewGatewayService()
 
-		_, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+		_, err := svc.GetBGPStatus(bgpOperatorContext(), &platformv1.GetBGPStatusRequest{})
 
 		require.Error(t, err)
 		st, ok := status.FromError(err)
