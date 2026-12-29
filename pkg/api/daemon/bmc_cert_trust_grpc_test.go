@@ -42,6 +42,9 @@ func TestBMCToGRPCError_CertTrust(t *testing.T) {
 		{"Unavailable", bmc.ErrCertTrustTransitionUnavailable{ProfileID: 9}, codes.FailedPrecondition, ""},
 		{"TransitionBefore", bmc.ErrCertTrustTransition{ProfileID: 9, Stage: bmc.CertTrustStageBefore, Cause: errors.New("pin store down")}, codes.Unavailable, "aborted before the BMC was changed"},
 		{"TransitionAfter", bmc.ErrCertTrustTransition{ProfileID: 9, Stage: bmc.CertTrustStageAfter, Cause: errors.New("tlsa publish failed")}, codes.Unavailable, "replaced but its trust was not moved"},
+		// A caller precondition inside the stage is not an outage, as REST's 409.
+		{"PreconditionBefore", bmc.ErrCertTrustTransition{ProfileID: 9, Stage: bmc.CertTrustStageBefore, Cause: refusedPrecondition{}}, codes.FailedPrecondition, "aborted before the BMC was changed: enroll each controller again"},
+		{"PreconditionAfter", bmc.ErrCertTrustTransition{ProfileID: 9, Stage: bmc.CertTrustStageAfter, Cause: errors.Join(refusedPrecondition{})}, codes.FailedPrecondition, "replaced but its trust was not moved: enroll each controller again"},
 		// The stage cause is itself a mapped error; the stage must win.
 		{"TransitionAfterConnCause", bmc.ErrCertTrustTransition{ProfileID: 9, Stage: bmc.CertTrustStageAfter, Cause: connCause}, codes.Unavailable, "replaced but its trust was not moved"},
 	}

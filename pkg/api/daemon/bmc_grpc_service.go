@@ -987,8 +987,19 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	if errors.As(err, &noTransition) {
 		return status.Error(codes.FailedPrecondition, noTransition.Error())
 	}
+	// A stage refused for the caller's precondition (the enrollment's
+	// controller is not known) is not an upstream failure: retrying cannot
+	// help. The message keeps the stage, which says whether the BMC changed.
+	var precondition interface {
+		error
+		BMCCallerPrecondition() bool
+	}
+	callerPrecondition := errors.As(err, &precondition) && precondition.BMCCallerPrecondition()
 	var transition bmc.ErrCertTrustTransition
 	if errors.As(err, &transition) {
+		if callerPrecondition {
+			return status.Error(codes.FailedPrecondition, transition.Error())
+		}
 		s.logger.Error("bmc grpc: operation failed",
 			slog.String("operation", operation),
 			slog.String("stage", transition.Stage),
@@ -1028,11 +1039,7 @@ func (s *BMCGRPCService) toGRPCError(operation string, err error) error {
 	}
 	// An enrollment or a stored account whose controller is not known: the
 	// message tells the operator how to settle it.
-	var precondition interface {
-		error
-		BMCCallerPrecondition() bool
-	}
-	if errors.As(err, &precondition) && precondition.BMCCallerPrecondition() {
+	if callerPrecondition {
 		return status.Error(codes.FailedPrecondition, precondition.Error())
 	}
 	var deviceLoad app.ErrBMCEnrollDeviceLoad
