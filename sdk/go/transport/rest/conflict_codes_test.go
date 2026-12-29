@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -129,15 +130,17 @@ func TestConflict_KeepsTheServerCode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the reply: %v", err)
 			}
+			var connected atomic.Bool
 			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodGet {
+				if !connected.Load() { // the health check of the connect
 					_, _ = w.Write([]byte(`{"status":"ok"}`))
 					return
 				}
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write(body)
 			})
+			connected.Store(true)
 			err = a.Connection().Invoke(context.Background(), tt.method, tt.req, tt.resp)
 			if got := status.Code(err); got != tt.code {
 				t.Fatalf("code = %s (%v), want %s", got, err, tt.code)
