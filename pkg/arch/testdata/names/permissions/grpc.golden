@@ -103,6 +103,8 @@
 /platform.v1.ComputeService/ListVMs vm:read
 /platform.v1.ComputeService/MigrateVM vm:write
 /platform.v1.ComputeService/PrepareMigration vm:write
+/platform.v1.ComputeService/ReadContainerLogs container:read
+/platform.v1.ComputeService/ReadVMLogs vm:read
 /platform.v1.ComputeService/RebootVM vm:write
 /platform.v1.ComputeService/ResizeDisk vm:write
 /platform.v1.ComputeService/RestoreSnapshot vm:write
