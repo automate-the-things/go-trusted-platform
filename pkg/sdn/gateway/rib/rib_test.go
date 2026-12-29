@@ -27,7 +27,7 @@ import (
 
 // fakeNetlink is the kernel's routing state: an exclusive add refuses a taken
 // table, prefix and metric, a replace takes it from whoever holds it, and a
-// delete matches the protocol number.
+// delete matches the protocol number and, for IPv4, the scope.
 type fakeNetlink struct {
 	routes []netlink.Route
 	rules  []netlink.Rule
@@ -80,6 +80,9 @@ func (f *fakeNetlink) RouteDel(r *netlink.Route) error {
 	}
 	i := f.at(r)
 	if i < 0 || f.routes[i].Protocol != r.Protocol {
+		return unix.ESRCH
+	}
+	if prefixOf(r).Addr().Is4() && r.Scope != netlink.SCOPE_NOWHERE && r.Scope != f.routes[i].Scope {
 		return unix.ESRCH
 	}
 	f.routes = slices.Delete(f.routes, i, i+1)
@@ -223,6 +226,19 @@ func TestRib_AdoptsByProtocol(t *testing.T) {
 	assert.Len(t, nl.held(dest), 1)
 	assert.Empty(t, nl.held(other))
 	assert.Len(t, nl.held(foreign), 1)
+}
+
+// A route without a gateway has link scope in the kernel.
+func TestRib_WithdrawsARouteWithoutAGateway(t *testing.T) {
+	nl := &fakeNetlink{links: []string{"gre-b"}}
+	r := started(t, nl, Tunnels)
+	route := Route{Table: MainTable, Prefix: netip.MustParsePrefix(dest), NextHops: []NextHop{{Interface: "gre-b"}}}
+	_, err := r.AddRoutes(Tunnels, []Route{route}, nil)
+	require.NoError(t, err)
+	require.Len(t, nl.held(dest), 1)
+
+	require.NoError(t, r.WithdrawRoutes(Tunnels, []RouteKey{destKey()}, nil))
+	assert.Empty(t, nl.held(dest))
 }
 
 func TestRib_RemovesUnconfiguredProtocolAtStart(t *testing.T) {

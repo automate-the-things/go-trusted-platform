@@ -444,11 +444,13 @@ func (r *RIB) deleteOthersLocked(key RouteKey, winner int) error {
 }
 
 // deleteRoute names the protocol number, so the kernel deletes no other
-// program's route.
+// program's route, and no scope: the kernel answers "no such route" when a
+// scope differs, and a route without a gateway has another one.
 func (r *RIB) deleteRoute(key RouteKey, metric int, p Producer) error {
 	err := r.nl.RouteDel(&netlink.Route{
 		Table: key.Table, Dst: ipNet(key.Prefix), Priority: metric,
 		Protocol: netlink.RouteProtocol(p.protocol()), Family: familyOf(key.Prefix.Addr()),
+		Scope: netlink.SCOPE_NOWHERE,
 	})
 	if err != nil && !errors.Is(err, unix.ESRCH) {
 		return &ErrKernel{Operation: "delete", Subject: "route " + key.Prefix.String(), Cause: err}
