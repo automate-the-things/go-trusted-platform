@@ -68,7 +68,7 @@ func TestBuildHandlerMap_FullRegistry(t *testing.T) {
 	registry := fullTestRegistry()
 	m := buildHandlerMap(registry)
 
-	// All 20 services registered should yield 383 handlers (320 base +
+	// All 20 services registered should yield 385 handlers (320 base +
 	// 6 gateway load balancer VIP methods + 3 gateway perf methods +
 	// 4 IPAM pool CRUD + 4 network zone CRUD - 2 retired tenant VLAN/bridge
 	// methods, #708 + gateway.GetNAT64Status, #601 + ca.SignCSR, #691 + 6 device
@@ -84,13 +84,14 @@ func TestBuildHandlerMap_FullRegistry(t *testing.T) {
 	// IssueAttestationChallenge, #2136 + 4 attestation report and caller
 	// policy methods, compute AttestContainer, sdn SetPortState and 5 sdn
 	// policy methods, 4 gateway snapshot and admitted VTEP methods, #1958 +
-	// sdn GetNetworkTopology, #4116 = 383).
+	// sdn GetNetworkTopology, #4116 + compute ReadVMLogs and
+	// ReadContainerLogs, #4117 = 385).
 	if len(m) < 300 {
 		t.Errorf("expected at least 300 handlers for full registry, got %d", len(m))
 	}
 
-	if len(m) != 383 {
-		t.Errorf("expected exactly 383 handlers for full registry, got %d", len(m))
+	if len(m) != 385 {
+		t.Errorf("expected exactly 385 handlers for full registry, got %d", len(m))
 	}
 }
 
