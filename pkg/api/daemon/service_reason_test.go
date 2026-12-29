@@ -95,7 +95,7 @@ func TestRESTErrorBody_NamesOnlyAnAbsentService(t *testing.T) {
 }
 
 // TestMCPVersion_DecodesAsTheContract decodes the MCP answer as the SDK does,
-// by the JSON names of the generated message.
+// with protojson, which refuses a field that is there twice.
 func TestMCPVersion_DecodesAsTheContract(t *testing.T) {
 	data, err := json.Marshal(mcpVersionResponseMap(&platformv1.GetVersionResponse{
 		Version: "1.2.3", BuildTime: "today", GitCommit: "abc", GoVersion: "go1", WireVersion: wireversion.WireVersion,
@@ -104,7 +104,7 @@ func TestMCPVersion_DecodesAsTheContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got platformv1.GetVersionResponse
-	if err := json.Unmarshal(data, &got); err != nil {
+	if err := protojson.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.GetWireVersion() != wireversion.WireVersion || got.GetBuildTime() != "today" ||
