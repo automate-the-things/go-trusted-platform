@@ -23,7 +23,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 )
 
 // TestProfileService_FindBoundProfile proves that only the EK key binds: of two
@@ -142,6 +144,49 @@ func TestProfileService_FindBoundProfile_ServesTheVerifiedProfile(t *testing.T) 
 			}
 		})
 	}
+}
+
+// passCountingProfiles counts the passes over the profile collection.
+type passCountingProfiles struct {
+	dao.DeviceProfileDAO
+	passes int
+}
+
+func (p *passCountingProfiles) Page(ctx context.Context, query datastore.PageQuery) (datastore.PageResult[*entities.DeviceProfile], error) {
+	p.passes++
+	return p.DeviceProfileDAO.Page(ctx, query)
+}
+
+func (p *passCountingProfiles) ForEachPage(ctx context.Context, query datastore.PageQuery, fn datastore.PagerFunc[*entities.DeviceProfile]) error {
+	p.passes++
+	return p.DeviceProfileDAO.ForEachPage(ctx, query, fn)
+}
+
+// TestProfileService_FindBoundProfile_ReadsTheRecordedProfileByID proves that
+// a device with a recorded profile costs no pass over the collection, and that
+// the read by ID still compares the key.
+func TestProfileService_FindBoundProfile_ReadsTheRecordedProfileByID(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewProfileService(testServiceDatastore(t))
+	require.NoError(t, err)
+	counting := &passCountingProfiles{DeviceProfileDAO: service.profileDAO}
+	service.profileDAO = counting
+	ek := newEKCertForTest(t, 7601)
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 1, Name: "bound", Role: entities.DeviceRoleWorker, EKCert: ek}))
+
+	counting.passes = 0
+	profile, err := service.FindBoundProfile(ctx, &entities.Device{ID: 76, EKCert: ek, ProfileID: 1})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), profile.ID)
+	assert.Zero(t, counting.passes, "passes for a recorded profile")
+
+	profile, err = service.FindBoundProfile(ctx, &entities.Device{ID: 76, EKCert: ek})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), profile.ID)
+	assert.Equal(t, 1, counting.passes, "passes without a recorded profile")
+
+	_, err = service.FindBoundProfile(ctx, &entities.Device{ID: 77, EKCert: newEKCertForTest(t, 7601), ProfileID: 1})
+	require.ErrorAs(t, err, new(ErrNoProfileForDevice))
 }
 
 // TestProfileService_ReassignmentMovesTheConfiguration proves that a profile
