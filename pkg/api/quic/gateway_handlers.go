@@ -106,6 +106,10 @@ var (
 	// not provided.
 	ErrGatewayMissingPoolID = errors.New("pool ID is required")
 
+	// ErrGatewayInvalidPoolID is returned when a pool is created with an ID
+	// that no REST path can address.
+	ErrGatewayInvalidPoolID = errors.New(`invalid pool ID: a "/"-separated part is empty, "." or ".."`)
+
 	// ErrGatewayMissingPoolName is returned when a pool name is required but
 	// not provided.
 	ErrGatewayMissingPoolName = errors.New("pool name is required")
@@ -1584,6 +1588,8 @@ func (h *GatewayHandler) gatewayErrorResponse(err error) *quicwire.Response {
 	case errors.Is(err, ErrGatewayMissingPrefix):
 		status = quicwire.StatusInvalidArgument
 	case errors.Is(err, ErrGatewayMissingPoolID):
+		status = quicwire.StatusInvalidArgument
+	case errors.Is(err, ErrGatewayInvalidPoolID):
 		status = quicwire.StatusInvalidArgument
 	case errors.Is(err, ErrGatewayMissingPoolName):
 		status = quicwire.StatusInvalidArgument

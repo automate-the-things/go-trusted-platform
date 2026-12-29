@@ -32,6 +32,24 @@ import (
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
+// unknownIsolationClass is a number that names no isolation class.
+const unknownIsolationClass = platformv1.TenantIsolationClass(99)
+
+// isolationClassToPb is the value the protobuf transports carry for a word. A
+// word that names no class travels as a number that names none either.
+func isolationClassToPb(word string) platformv1.TenantIsolationClass {
+	switch word {
+	case "":
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED
+	case "shared-network":
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK
+	case "dedicated-cluster":
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER
+	default:
+		return unknownIsolationClass
+	}
+}
+
 // =============================================================================
 // Error Types
 // =============================================================================
@@ -145,10 +163,11 @@ func (a *GRPCAdapter) Name() string {
 // CreateTenant creates a new tenant
 func (a *GRPCAdapter) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*CreateTenantResult, error) {
 	req := &platformv1.CreateTenantRequest{
-		Name:        opts.Name,
-		DisplayName: opts.DisplayName,
-		Labels:      opts.Labels,
-		Annotations: opts.Annotations,
+		Name:           opts.Name,
+		DisplayName:    opts.DisplayName,
+		IsolationClass: isolationClassToPb(opts.IsolationClass),
+		Labels:         opts.Labels,
+		Annotations:    opts.Annotations,
 	}
 
 	resp, err := a.client.CreateTenant(ctx, req)

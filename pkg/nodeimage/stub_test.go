@@ -30,6 +30,9 @@ func TestStub_NotBuilt(t *testing.T) {
 	if _, err := Lookup(OldestMinor); !errors.Is(err, ErrNotBuilt) {
 		t.Errorf("Lookup = %v, want ErrNotBuilt", err)
 	}
+	if doc, err := RenderKubeletConfig(KubeletParams{}); !errors.Is(err, ErrNotBuilt) || doc != nil {
+		t.Errorf("RenderKubeletConfig = %q, %v, want ErrNotBuilt", doc, err)
+	}
 	if !strings.Contains(ErrNotBuilt.Error(), "-tags kubernetes") {
 		t.Errorf("ErrNotBuilt does not name the build tag: %v", ErrNotBuilt)
 	}

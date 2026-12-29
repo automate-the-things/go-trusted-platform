@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !platform_web
+//go:build !webui
 
 package embed
 
@@ -22,6 +22,6 @@ import (
 )
 
 func TestStub_NoConsole(t *testing.T) {
-	assert.Nil(t, WebFS, "WebFS must be nil without the platform_web tag")
-	assert.False(t, IsEmbedded(), "IsEmbedded must be false without the platform_web tag")
+	assert.Nil(t, WebFS, "WebFS must be nil without the webui tag")
+	assert.False(t, IsEmbedded(), "IsEmbedded must be false without the webui tag")
 }

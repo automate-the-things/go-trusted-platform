@@ -42,27 +42,28 @@ func TestNewCommand(t *testing.T) {
 
 	// Verify all subcommands are registered
 	subcommands := cmd.Commands()
-	assert.Len(t, subcommands, 18)
+	assert.Len(t, subcommands, 19)
 
 	expectedCommands := map[string]bool{
-		"power-on":        false,
-		"power-off":       false,
-		"power-reset":     false,
-		"power-cycle":     false,
-		"power-status":    false,
-		"set-boot-device": false,
-		"get-boot-device": false,
-		"mount-iso":       false,
-		"unmount-iso":     false,
-		"media-status":    false,
-		"sensors":         false,
-		"system-info":     false,
-		"mac":             false,
-		"provision":       false,
-		"console":         false,
-		"cert":            false,
-		"enroll":          false,
-		"user":            false,
+		"power-on":         false,
+		"power-off":        false,
+		"power-reset":      false,
+		"power-cycle":      false,
+		"power-status":     false,
+		"set-boot-device":  false,
+		"get-boot-device":  false,
+		"mount-iso":        false,
+		"unmount-iso":      false,
+		"media-status":     false,
+		"sensors":          false,
+		"system-info":      false,
+		"mac":              false,
+		"provision":        false,
+		"provision-status": false,
+		"console":          false,
+		"cert":             false,
+		"enroll":           false,
+		"user":             false,
 	}
 	for _, sub := range subcommands {
 		if _, ok := expectedCommands[sub.Use]; ok {
