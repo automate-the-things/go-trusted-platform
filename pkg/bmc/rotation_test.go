@@ -219,6 +219,40 @@ func TestRotateOnce_HappyPath(t *testing.T) {
 	}
 }
 
+// The owner recorded with an account stays with it through a rotation and
+// through one that is rolled back.
+func TestRotateOnce_KeepsTheRecordedOwner(t *testing.T) {
+	const owner = "192.0.2.10:443"
+	for name, verifyErr := range map[string]error{"rotated": nil, "rolled back": errors.New("refused")} {
+		t.Run(name, func(t *testing.T) {
+			store := NewMemoryStore()
+			t.Cleanup(store.DestroyAll)
+			creds := NewCredentialsFromStrings("admin", "old")
+			creds.Controller = owner
+			if err := store.Put(context.Background(), "bmc01", creds); err != nil {
+				t.Fatal(err)
+			}
+			sf := &stageFactory{}
+			sf.add(&fakeUM{}, nil)
+			sf.add(&fakeUM{}, verifyErr)
+			sf.add(&fakeUM{}, nil)
+			e := mustEngine(t, store, sf.factory(), nil)
+			err := e.RotateOnce(context.Background(), "bmc01", &Config{Address: "192.0.2.10", Port: 623, Protocol: ProtocolIPMI}, 2)
+			if reverted := errors.As(err, new(ErrRotationReverted)); reverted != (verifyErr != nil) || (err != nil && !reverted) {
+				t.Fatalf("RotateOnce: %v", err)
+			}
+			got, err := store.Get(context.Background(), "bmc01")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer got.Destroy()
+			if got.Controller != owner {
+				t.Errorf("owner = %q, want %q", got.Controller, owner)
+			}
+		})
+	}
+}
+
 // --- validation ---
 
 func TestRotateOnce_EmptyName(t *testing.T) {

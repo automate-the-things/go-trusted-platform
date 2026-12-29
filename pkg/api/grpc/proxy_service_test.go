@@ -137,7 +137,7 @@ func pbTestPool(id string) *platformv1.ProxyPool {
 	return &platformv1.ProxyPool{
 		Id: id,
 		Backends: []*platformv1.ProxyBackend{
-			{Url: "https://10.0.0.10:8443", Weight: 2},
+			{Url: "https://192.0.2.10:8443", Weight: 2},
 		},
 		Balancer: "round-robin",
 		Tls: &platformv1.ProxyBackendTLS{

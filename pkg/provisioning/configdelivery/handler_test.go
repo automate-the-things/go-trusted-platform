@@ -838,3 +838,69 @@ func TestHandler_GetSession_ProfileIDIsAJSONString(t *testing.T) {
 		t.Fatalf("profile_id is not emitted as a JSON string: %s", w.Body.String())
 	}
 }
+
+// TestHandler_DeliveredConfigIsNotLogged: a delivered configuration carries
+// private keys, so the debug log of the response writer withholds the body on
+// both routes that deliver one.
+func TestHandler_DeliveredConfigIsNotLogged(t *testing.T) {
+	const secret = "overlay-private-key"
+	profile := &entities.DeviceProfile{ID: 1, Config: map[string]string{"private_key": secret}}
+	profileSvc := &mockProfileResolver{
+		findConfigFunc: func(context.Context, string, string) (*entities.DeviceProfile, error) { return profile, nil },
+		getFunc:        func(context.Context, uint64) (*entities.DeviceProfile, error) { return profile, nil },
+	}
+
+	for name, serve := range map[string]func(*testing.T, RestHandler, *Service, http.ResponseWriter){
+		"fetch": func(t *testing.T, h RestHandler, svc *Service, w http.ResponseWriter) {
+			body, err := json.Marshal(ConfigRequest{
+				EKSerial: "ek-123",
+				EABKeyID: "key-1",
+				EABHMAC:  validEABHMAC(),
+				Nonce:    issueValidNonce(t, svc),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.FetchConfig(w, httptest.NewRequest(http.MethodPost, "/api/v1/provisioning/config", bytes.NewReader(body)))
+		},
+		"poll": func(t *testing.T, h RestHandler, svc *Service, w http.ResponseWriter) {
+			session := svc.CreateSession("ek-123", "")
+			if err := svc.FulfillSession(context.Background(), session.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/provisioning/session", nil)
+			h.PollSession(w, mux.SetURLVars(req, map[string]string{"sessionID": session.ID}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			logger := logging.NewLogger(slog.LevelDebug, &log)
+			svc, err := NewService(ServiceParams{
+				ProfileService: profileSvc,
+				EABService:     &mockEABService{profileID: 1},
+				RequireEKMatch: boolPtr(false),
+				Logger:         logger,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := NewHandler(HandlerParams{Service: svc, ResponseWriter: response.NewResponseWriter(logger, nil), Logger: logger})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			w := httptest.NewRecorder()
+			serve(t, h, svc, w)
+
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), secret) {
+				t.Fatalf("status %d, body %s: want the delivered configuration", w.Code, w.Body.String())
+			}
+			if strings.Contains(log.String(), secret) {
+				t.Errorf("the log records the private key: %s", log.String())
+			}
+			if !strings.Contains(log.String(), "the response carries a credential") {
+				t.Errorf("the log does not say that it withheld the body: %s", log.String())
+			}
+		})
+	}
+}

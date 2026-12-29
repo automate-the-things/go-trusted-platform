@@ -2374,8 +2374,11 @@ type ServiceRefusal struct {
 	// cause is the wrapped error's text for the classes that carry one.
 	Cause string `protobuf:"bytes,6,opt,name=cause,proto3" json:"cause,omitempty"`
 	// count and max are PERF_INVALID_FLOW_COUNT's fields.
-	Count         int32 `protobuf:"varint,7,opt,name=count,proto3" json:"count,omitempty"`
-	Max           int32 `protobuf:"varint,8,opt,name=max,proto3" json:"max,omitempty"`
+	Count int32 `protobuf:"varint,7,opt,name=count,proto3" json:"count,omitempty"`
+	Max   int32 `protobuf:"varint,8,opt,name=max,proto3" json:"max,omitempty"`
+	// not_configured says, for SERVICE_NOT_ACTIVE, that the child does not
+	// have the service at all, as opposed to a service that is not running.
+	NotConfigured bool `protobuf:"varint,9,opt,name=not_configured,json=notConfigured,proto3" json:"not_configured,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2464,6 +2467,13 @@ func (x *ServiceRefusal) GetMax() int32 {
 		return x.Max
 	}
 	return 0
+}
+
+func (x *ServiceRefusal) GetNotConfigured() bool {
+	if x != nil {
+		return x.NotConfigured
+	}
+	return false
 }
 
 var File_ipc_proto protoreflect.FileDescriptor
@@ -2592,7 +2602,7 @@ const file_ipc_proto_rawDesc = "" +
 	"\x15PerfConntrackResponse\x12\x1f\n" +
 	"\vresult_json\x18\x01 \x01(\fR\n" +
 	"resultJson\x129\n" +
-	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\xf2\x01\n" +
+	"\arefusal\x18\x02 \x01(\v2\x1f.gatewayd.ipc.v1.ServiceRefusalR\arefusal\"\x99\x02\n" +
 	"\x0eServiceRefusal\x12:\n" +
 	"\x05class\x18\x01 \x01(\x0e2$.gatewayd.ipc.v1.ServiceRefusalClassR\x05class\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x18\n" +
@@ -2601,7 +2611,8 @@ const file_ipc_proto_rawDesc = "" +
 	"\x06bridge\x18\x05 \x01(\tR\x06bridge\x12\x14\n" +
 	"\x05cause\x18\x06 \x01(\tR\x05cause\x12\x14\n" +
 	"\x05count\x18\a \x01(\x05R\x05count\x12\x10\n" +
-	"\x03max\x18\b \x01(\x05R\x03max*\xd4\x01\n" +
+	"\x03max\x18\b \x01(\x05R\x03max\x12%\n" +
+	"\x0enot_configured\x18\t \x01(\bR\rnotConfigured*\xd4\x01\n" +
 	"\fProcessState\x12\x1d\n" +
 	"\x19PROCESS_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPROCESS_STATE_INITIALIZING\x10\x01\x12\x19\n" +

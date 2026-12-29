@@ -155,6 +155,10 @@ func builtinGroup(group string) bool {
 	switch group {
 	case "", "apps", "batch", "autoscaling", "policy", "extensions":
 		return true
+	case "gateway.networking.k8s.io", "snapshot.storage.k8s.io":
+		// Kubernetes projects that ship as CRDs; no API server serves them
+		// on its own.
+		return false
 	}
 	return strings.HasSuffix(group, ".k8s.io")
 }

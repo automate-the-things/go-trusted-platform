@@ -5,11 +5,12 @@
 //
 // go-trusted-platform is dual-licensed:
 //
-//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
-//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
 //
-//  2. Commercial License
-//     Contact licensing@automatethethings.com for commercial licensing options.
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -110,6 +111,14 @@ func TestSDN_SDKOverREST_EveryCallReachesItsRoute(t *testing.T) {
 				return err
 			},
 			method: http.MethodDelete, path: "/api/v1/sdn/bridges/br-int",
+		},
+		{
+			name: "DeleteBridge with force",
+			call: func(c platformv1.SDNServiceClient) error {
+				_, err := c.DeleteBridge(ctx, &platformv1.DeleteBridgeRequest{Id: "br-int", Force: true})
+				return err
+			},
+			method: http.MethodDelete, path: "/api/v1/sdn/bridges/br-int", query: "force=true",
 		},
 		{
 			name: "AddPort",

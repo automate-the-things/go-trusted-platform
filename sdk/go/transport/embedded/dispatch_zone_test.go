@@ -42,6 +42,7 @@ func TestBuildHandlerMap_ZoneOpsRegistered(t *testing.T) {
 		platformv1.SDNService_UpdateNetworkZone_FullMethodName,
 		platformv1.SDNService_DeleteNetworkZone_FullMethodName,
 		platformv1.SDNService_ListNetworkZones_FullMethodName,
+		platformv1.SDNService_GetNetworkTopology_FullMethodName,
 	} {
 		if _, ok := m[method]; !ok {
 			t.Errorf("handler for %s not registered", method)

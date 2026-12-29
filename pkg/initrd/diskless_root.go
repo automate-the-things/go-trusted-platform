@@ -129,16 +129,24 @@ func MountDisklessRoot(ctx context.Context, cfg DisklessRootConfig) (*DisklessRo
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 		return nil, &WrappedError{Msg: "create diskless work directory", Err: err}
 	}
+	root := verityRoot{
+		run:         cfg.Runner,
+		workDir:     cfg.WorkDir,
+		rootMount:   cfg.RootMount,
+		mapper:      cfg.Mapper,
+		overlaySize: cfg.OverlaySize,
+		hash:        disklessroot.HashAlgorithm,
+		rootHash:    params.RootHash,
+		salt:        params.Salt,
+		dataBlocks:  params.DataBlocks(),
+	}
 	result := &DisklessRootMount{
 		RootFSPath: filepath.Join(cfg.WorkDir, disklessroot.RootFSFile),
 		VerityPath: filepath.Join(cfg.WorkDir, disklessroot.VerityFile),
-		MapperPath: filepath.Join(disklessMapperDir, cfg.Mapper),
-		LowerDir:   filepath.Join(cfg.WorkDir, "lower"),
+		MapperPath: root.mapperPath(),
+		LowerDir:   root.lowerDir(),
 		RootMount:  cfg.RootMount,
 	}
-	overlay := filepath.Join(cfg.WorkDir, "overlay")
-	upper := filepath.Join(overlay, "upper")
-	overlayWork := filepath.Join(overlay, "work")
 
 	// Cleanups run on a context that outlives a cancelled boot context, or a
 	// timed-out fetch would leave its loop devices behind.
@@ -173,58 +181,12 @@ func MountDisklessRoot(ctx context.Context, cfg DisklessRootConfig) (*DisklessRo
 	}
 	undo = append(undo, func() { disklessCleanup(cleanupCtx, run, "losetup", "-d", result.HashLoop) })
 
-	// Every verity parameter is pinned here or signed: the hash tree has no
-	// superblock, so nothing fetched over the network chooses the algorithm,
-	// the block sizes, the data length or the salt. The table goes straight
-	// to device-mapper, whose dmsetup every node and its initramfs carry, so
-	// the boot needs no cryptsetup.
-	if _, err := runDiskless(ctx, run, "open dm-verity", "dmsetup", "create", cfg.Mapper, "--readonly",
-		"--table", verityTable(params, result.DataLoop, result.HashLoop)); err != nil {
-		return nil, err
-	}
-	undo = append(undo, func() { disklessCleanup(cleanupCtx, run, "dmsetup", "remove", cfg.Mapper) })
-
-	for _, dir := range []string{result.LowerDir, cfg.RootMount, overlay} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, &WrappedError{Msg: "create diskless mount directory", Err: err}
-		}
-	}
-	if _, err := runDiskless(ctx, run, "mount the verified squashfs", "mount", "-t", "squashfs", "-o", "ro", result.MapperPath, result.LowerDir); err != nil {
-		return nil, err
-	}
-	undo = append(undo, func() { disklessCleanup(cleanupCtx, run, "umount", result.LowerDir) })
-	if _, err := runDiskless(ctx, run, "mount the overlay tmpfs", "mount", "-t", "tmpfs", "-o", "mode=755,size="+cfg.OverlaySize, "tmpfs", overlay); err != nil {
-		return nil, err
-	}
-	undo = append(undo, func() { disklessCleanup(cleanupCtx, run, "umount", overlay) })
-	for _, dir := range []string{upper, overlayWork} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, &WrappedError{Msg: "create diskless overlay directory", Err: err}
-		}
-	}
-	overlayOptions := "lowerdir=" + result.LowerDir + ",upperdir=" + upper + ",workdir=" + overlayWork
-	if _, err := runDiskless(ctx, run, "mount the root overlay", "mount", "-t", "overlay", "-o", overlayOptions, "overlay", cfg.RootMount); err != nil {
+	root.dataDev, root.hashDev = result.DataLoop, result.HashLoop
+	if err := root.mount(ctx); err != nil {
 		return nil, err
 	}
 	mounted = true
 	return result, nil
-}
-
-// verityTable is the dm-verity target for the root: format version 1, the
-// pinned block sizes and hash, the hash tree from its first block (there is
-// no superblock), the signed root hash and salt, and a panic on any block
-// that does not verify.
-func verityTable(params disklessroot.BootParams, dataDev, hashDev string) string {
-	blockSize := strconv.Itoa(disklessroot.BlockSize)
-	dataBlocks := params.DataBlocks()
-	sectors := dataBlocks * (disklessroot.BlockSize / 512)
-	return strings.Join([]string{
-		"0", strconv.FormatInt(sectors, 10), "verity", "1",
-		dataDev, hashDev, blockSize, blockSize,
-		strconv.FormatInt(dataBlocks, 10), "0",
-		disklessroot.HashAlgorithm, params.RootHash, params.Salt,
-		"1", "panic_on_corruption",
-	}, " ")
 }
 
 func (c *DisklessRootConfig) withDefaults() {

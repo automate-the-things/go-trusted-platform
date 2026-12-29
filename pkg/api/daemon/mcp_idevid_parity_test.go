@@ -128,7 +128,7 @@ func runIdentityParity(t *testing.T, cases []identityParityCase) {
 
 func idevidAbsent(t *testing.T, tpm *identityRecordingTPM) {
 	t.Helper()
-	tpm.idevidAttributesErr = errors.New("IDevID key not found")
+	tpm.idevidAttributesErr = tpm2.TPMRCHandle
 }
 
 func iakAbsent(t *testing.T, tpm *identityRecordingTPM) {

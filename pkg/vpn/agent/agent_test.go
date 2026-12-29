@@ -14,9 +14,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -203,7 +205,9 @@ func (m *memState) Load() (*State, error) {
 	if m.st == nil {
 		return nil, &ErrNotConnected{}
 	}
-	return m.st, nil
+	// A copy, as the state file gives: changes last only when they are saved.
+	st := *m.st
+	return &st, nil
 }
 
 func (m *memState) Save(st *State) error {
@@ -855,9 +859,11 @@ func TestRenew_ReportsARenewalThatCannotBeSaved(t *testing.T) {
 	f.state.saveErr = &ErrStateStore{Op: "save", Cause: &errFake{"write"}}
 	f.gateway.renewQueue = []renewal{{lease: renewedLease(1)}}
 
-	_, err := f.agent(t).Renew(context.Background())
+	st, err := f.agent(t).Renew(context.Background())
 
 	assert.ErrorIs(t, err, f.state.saveErr)
+	require.NotNil(t, st, "the gateway renewed the lease")
+	assert.Equal(t, *renewedLease(1), st.Lease)
 }
 
 func TestEndsLease_OnlyARefusalThatCannotBeRetried(t *testing.T) {
@@ -936,6 +942,38 @@ func TestKeepAlive_RetriesAFailedRenewal(t *testing.T) {
 	require.Len(t, f.waits, 3)
 	assert.Equal(t, renewRetry, f.waits[1])
 	assert.Equal(t, 1, f.state.st.Lease.Renewals)
+}
+
+func TestKeepAlive_ARenewalThatCannotBeSavedStillCounts(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	f := newFixture(t)
+	f.state.st = testState()
+	f.state.saveErr = &ErrStateStore{Op: "write", Cause: &errFake{"disk"}}
+	f.gateway.renewQueue = []renewal{{lease: renewedLease(1)}, {lease: renewedLease(2)}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.onWait = func(n int) bool {
+		switch n {
+		case 2:
+			f.state.saveErr = nil
+		case 3:
+			cancel()
+			return false
+		}
+		return true
+	}
+
+	err := f.agent(t).KeepAlive(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, []time.Duration{25200 * time.Second, time.Hour, time.Hour}, f.waits,
+		"the gateway refuses a renewal before the renewed lease's window opens")
+	assert.Equal(t, 2, f.state.st.Lease.Renewals)
+	assert.Empty(t, f.masque.down)
+	assert.Equal(t, 1, bytes.Count(logged.Bytes(), []byte("vpn.lease.state.save")), "the save error is reported once")
 }
 
 func TestKeepAlive_ALeaseThatExpiresUnrenewedLapses(t *testing.T) {

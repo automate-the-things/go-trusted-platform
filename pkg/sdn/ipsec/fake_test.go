@@ -55,8 +55,10 @@ func validConfig() *config.Config {
 type fakeSession struct {
 	conns    map[string]*Connection
 	sas      map[string][]IKESA // connection → its IKE_SAs
+	children []HeldChild
 	commands []string
-	killed   []string // terminated IKE_SA unique IDs
+	onRecord func(command string) // told each command, in order; may be nil
+	killed   []string             // terminated IKE_SA unique IDs
 	certs    []Credential
 	tokens   []TokenKey
 	pins     [][]byte // the PIN each load-token logged in with; nil for none
@@ -79,6 +81,9 @@ func newFakeSession(held ...string) *fakeSession {
 }
 
 func (f *fakeSession) record(command string) error {
+	if f.onRecord != nil {
+		f.onRecord(command)
+	}
 	f.commands = append(f.commands, command)
 	return f.fail[command]
 }
@@ -120,6 +125,19 @@ func (f *fakeSession) IKESAs(_ context.Context, conn string) ([]HeldSA, error) {
 		}
 		for _, sa := range f.sas[name] {
 			out = append(out, HeldSA{Conn: name, SA: sa})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSession) ChildSAs(_ context.Context, conn string) ([]HeldChild, error) {
+	if err := f.record("list-children"); err != nil {
+		return nil, err
+	}
+	var out []HeldChild
+	for _, child := range f.children {
+		if conn == "" || child.Conn == conn {
+			out = append(out, child)
 		}
 	}
 	return out, nil
