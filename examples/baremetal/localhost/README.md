@@ -12,7 +12,7 @@ A server and a client on one machine: the server runs a CA and an ACME server, a
 > [`web-test.example.yaml`](../../../configs/platform/standalone/web-test.example.yaml)
 > to use a software TPM.
 
-The rest of this page describes what the Makefile sets up.
+The rest of this page describes what the Makefile sets up. Besides Go and Make, its targets use `curl`, `jq`, `openssl` and Firefox.
 
 ## Architecture
 
@@ -52,7 +52,7 @@ Set these on the command line, for example `make CLIENT_PORT=8082 all`:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PASSWORD` | `test` | The Security Officer and user PIN |
-| `SERVER_PORT` | `8443` | Server HTTPS port |
+| `SERVER_PORT` | `8443` | The HTTPS port where the client and `make status` look for the server. The Makefile does not write it to the server's own web configuration, so keep the default |
 | `CLIENT_PORT` | `8081` | Client HTTP port |
 | `CLIENT_TLS_PORT` | `9443` | Client HTTPS port |
 

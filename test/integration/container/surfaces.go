@@ -19,8 +19,10 @@ import "github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surfa
 
 // Container operations, named as ContainerCommands names them.
 const (
-	opLogs   = "Logs"
-	opAttest = "Attest"
+	opLogs    = "Logs"
+	opAttest  = "Attest"
+	opExec    = "Exec"
+	opMetrics = "Metrics"
 )
 
 // Why a transport has no surface for an operation.
@@ -31,14 +33,18 @@ const (
 		"the daemon's OpContainerAttest is reached only by the flat container handler"
 	reasonMCPAttest = "the SDK MCP transport maps no AttestContainer RPC (sdk/go/transport/mcp/adapter.go); " +
 		"the server's container_attest tool is not reached"
+	reasonQUICExec    = "the SDK QUIC transport maps no ExecContainer RPC (sdk/go/transport/quic/adapter.go)"
+	reasonMCPExec     = "the SDK MCP transport maps no ExecContainer RPC (sdk/go/transport/mcp/adapter.go)"
+	reasonQUICMetrics = "the SDK QUIC transport maps no GetContainerMetrics RPC (sdk/go/transport/quic/adapter.go)"
+	reasonMCPMetrics  = "the SDK MCP transport maps no GetContainerMetrics RPC (sdk/go/transport/mcp/adapter.go)"
 )
 
 // missingSurfaces lists, per transport, the operations it has no surface for
 // and why. It is the one table both the adapters and the tests read.
 var missingSurfaces = map[string]map[string]string{
 	"REST": {opLogs: reasonRESTLogs},
-	"QUIC": {opAttest: reasonQUICAttest},
-	"MCP":  {opAttest: reasonMCPAttest},
+	"QUIC": {opAttest: reasonQUICAttest, opExec: reasonQUICExec, opMetrics: reasonQUICMetrics},
+	"MCP":  {opAttest: reasonMCPAttest, opExec: reasonMCPExec, opMetrics: reasonMCPMetrics},
 }
 
 // missingSurface reports whether transport has no surface for op, and why.

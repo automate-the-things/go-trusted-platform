@@ -592,7 +592,7 @@ func (e *ErrPlaintextExposure) Error() string {
 }
 
 // Serve static files from the provided directory with optional rewrite rules.
-// If the web frontend is embedded (built with platform_web tag), serves from
+// If the web frontend is embedded (built with the webui tag), serves from
 // the embedded filesystem. Otherwise, serves from the filesystem.
 func (server *WebServerV1) serveStaticFiles(rootDir, index string, rewriteRules []*v1.RewriteRule) http.HandlerFunc {
 	// Check if we should use embedded filesystem
@@ -1279,7 +1279,8 @@ func (server *WebServerV1) trustCallerAnchors(tlsConfig *tls.Config) *tls.Config
 // Session tickets are turned off whenever the resulting ClientAuth asks for
 // a certificate, with or without ClientCAs (crypto/tls verifies against the
 // system roots when the pool is nil), so every connection that offers a
-// certificate proves it in a full handshake.
+// certificate proves it in a full handshake. A configuration selected per
+// client replaces this one for the handshake, so it gets the same ticket policy.
 func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
 	if tlsConfig == nil {
 		return nil
@@ -1292,6 +1293,17 @@ func requestOptionalClientCert(tlsConfig *tls.Config) *tls.Config {
 	// proof of its key.
 	if tlsConfig.ClientAuth != tls.NoClientCert {
 		tlsConfig.SessionTicketsDisabled = true
+	}
+	if perClient := tlsConfig.GetConfigForClient; perClient != nil {
+		tlsConfig.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			selected, err := perClient(hello)
+			if err != nil || selected == nil || selected.ClientAuth == tls.NoClientCert {
+				return selected, err
+			}
+			selected = selected.Clone()
+			selected.SessionTicketsDisabled = true
+			return selected, nil
+		}
 	}
 	return tlsConfig
 }
@@ -1425,7 +1437,7 @@ func (server *WebServerV1) buildRoutes() {
 		muxRouter.PathPrefix("/").HandlerFunc(server.misdirectedUnlessServed())
 	case v1.SurfaceProvisioning:
 		// The provisioning listener carries the unauthenticated boot-time
-		// GET /api/v1/devices/config and nothing else (#177). Every other
+		// GET /api/v1/platform/devices/config and nothing else (#177). Every other
 		// path is the same 404 an unknown route gets on any listener, and
 		// no other surface mounts the route, so a general listener answers
 		// it with that 404 too.

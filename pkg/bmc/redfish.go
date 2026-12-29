@@ -1047,13 +1047,14 @@ func (c *redfishClient) Console(_ context.Context) (*SOLSession, error) {
 	return nil, ErrUnsupportedOperation{Operation: "console"}
 }
 
-// Close releases resources held by the Redfish client.
+// Close releases resources held by the Redfish client: it closes the idle
+// connections and destroys the password. A second Close does nothing, and
+// an operation after Close returns ErrClientClosed.
 func (c *redfishClient) Close() error {
 	if c.closed.Swap(true) {
 		return nil // already closed
 	}
-	c.transport.HTTPClient().CloseIdleConnections()
-	return nil
+	return c.transport.Close()
 }
 
 // discoverVirtualMediaCD finds the CD/DVD virtual media member from the collection.

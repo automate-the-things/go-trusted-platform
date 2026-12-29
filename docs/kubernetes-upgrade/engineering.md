@@ -40,3 +40,23 @@ The versions are those the platform has on record: the release of each control-p
 The steps come from the recorded versions alone. What is at the target, or at a newer patch of its minor, is not moved again, so the steps for a cluster whose upgrade stopped are those that finish it. One case is not covered: a worker that was removed and not yet replaced is no longer on record, so no step replaces it.
 
 `Apply` gives the recorded cluster after a step. From every state the rules admit, the state after each step still passes `CheckControlPlane`, and `CheckNodes` passes before each worker is cordoned and before each is created.
+
+## Failure and resume
+
+`Runner.Run` in `pkg/kubeupgrade/run.go` does the steps. It is refused before the first step, with nothing changed, if:
+
+- the skew rules refuse the upgrade;
+- the target minor has no node image, or its image is of another minor or of an older patch than the target.
+
+Before each step the runner reads the control plane and the workers again. `CheckControlPlane` must admit the state it reads and the state the step leads to. Before a `cordon` and a `create`, `CheckNodes` must admit the new node. After a release, every instance it covers must be on record at the target.
+
+The first step that fails or is refused stops the upgrade. The error is a `StepError`, which names the step and wraps the cause. A cancelled context stops the upgrade the same way, before the next step begins. Nothing is rolled back.
+
+| Stopped at | What is left | What the next run does |
+|---|---|---|
+| `release-apiserver`, `release-controllers` | Some instances may be at the target | Applies the release again if an instance is behind |
+| `cordon`, `drain`, `remove` | The worker, cordoned unless the stop was at `cordon`. A drain that a PodDisruptionBudget blocks ends here at its time limit; no Pod is deleted by force | Starts again with this worker's `cordon` |
+| `create` | The worker was removed and has no replacement. The error says so | Goes on with the other workers. **It does not replace the removed one** |
+| `wait-ready` | The new worker, which may not be Ready | Waits for it before it takes another worker out |
+
+There is no progress record: run the upgrade to the same target again, and it computes the steps that are left. After a stop at `create` the cluster stays one worker short, because the removed worker is no longer on record. Add a worker at the target version to restore the capacity.

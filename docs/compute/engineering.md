@@ -14,7 +14,8 @@
 | Orchestration | `orchestrator.go`, `provider.go`, `provider_vm.go`, `lifecycle.go` |
 | Placement (library; nothing calls it) | `placement.go` |
 | Port authentication | `port_auth.go` |
-| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| QEMU/KVM VM backend | `qemu.go`, `qemu_create.go`, `qemu_disk.go`, `qemu_snapshot.go`, `qemu_suspend.go`, `qemu_migrate.go`, `qemu_console.go`, `qemu_logs.go`, `qemu_log_read.go`, `qemu_log_times.go`, `qemu_metrics.go`, `qemu_attest.go`, `register_qemu.go` |
+| VM command line and QMP monitor | `pkg/qemu/`: `config.go`, `arch.go`, `qemu.go`, `monitor.go`, `monitor_blockdev.go`, `monitor_netdev.go` |
 | GPU assignment and measurement | `gpu.go`, `gpu_spdm.go`, `launch_register.go` |
 | VM operations | `vm_create.go`, `vm_stop.go`, `reboot.go`, `vm_capabilities.go`, `vm_ops_capabilities.go`, `vm_migrate.go`, `vm_receive.go`, `vm_ops_errors.go` |
 | Containers | `container/`, `podman/` |
@@ -250,6 +251,66 @@ different concepts, one key name.
    takes the scheme from the IAK's key attributes (`vm.QuoteSignatureAlgorithm`),
    because the evidence type is the SDK's `orchestration.ContainerAttestation`
    and the verifier owns the IAK that signed it.
+11. **Every VM starts with eight PCIe root ports.** A PCIe root bus takes no
+   hot-plugged device, and a port cannot be added to a running VM, so
+   `buildQEMUCommand` gives both architectures `rp1` to `rp8`
+   (`qemu.RootPortCount`).
+   - **One device per port.** Each hot-plugged disk and each entry of
+     `qemu.Config.Interfaces` takes one. The first network interface, the
+     boot disk and the other devices of the VM stay on the root bus. The ports
+     follow them on the command line, so their PCI addresses do not move.
+   - **A ninth device is refused** with `qemu.ErrNoRootPort`, which gives the
+     number of ports. `AttachDisk` returns it under `ErrInvalidState`
+     (`FAILED_PRECONDITION`) before it creates an image or a block node.
+   - **QEMU says which ports are taken** (`Monitor.RootPortsInUse`). The
+     orchestrator's disk list is not enough: a detached disk leaves the list
+     when QEMU accepts the removal, but holds its port until the guest lets go.
+   - **Cost on the host**, measured with QEMU 10.0 without KVM and with 512 MiB
+     of guest memory: about 1.4 MiB of QEMU memory and 25 ms of start time on
+     x86_64, and about 0.7 MiB and 10 ms on aarch64.
+12. **A hot-plugged interface has no link until it is given one.**
+   `Monitor.AddInterface` (`pkg/qemu/monitor_netdev.go`) adds the back end and
+   the device with the link down; `SetLink` raises it. If QEMU refuses the
+   device, the back end is removed again.
+   - **A secondary interface has no open port before its verdict.** The
+     orchestrator sets `HoldDown` on every interface but the management one,
+     in `qemu.NetworkInterface` and in the `qemu.OVSConfig` of its port. The
+     order is: create the TAP device, leave it down, put it on the bridge,
+     start QEMU or hot-plug the device. `VM.Start` raises the TAP of the
+     management interface and of no held one; a migration receiver raises
+     none. A restart opens new ports by the same steps. Only the step that has
+     the verdict raises the TAP; until it exists, a secondary interface
+     carries no frame. After a start the orchestrator takes each held TAP down
+     once more and fails the start if it cannot, then takes the links down.
+   - **The first interface is the management interface.** A VM with network
+     mode `none` has no interface, so `AttachInterface` refuses it with
+     `InterfaceModeError`, which names the mode and matches `ErrInvalidState`
+     (`FAILED_PRECONDITION`).
+   - **`qemu.Config.RaiseLink` is the one place that raises a link** for
+     `VM.Start`. Tests replace it, so none of them changes a link of the host
+     they run on.
+   - **Removal waits for the guest.** `Monitor.RemoveInterface` asks for the
+     device back and removes the back end only when QEMU reports the device
+     gone. If the caller's context ends first it returns
+     `qemu.ErrInterfaceHeldByGuest`, the back end stays, and the call can be
+     repeated.
+   - **A port that could not be removed is not forgotten.** The orchestrator
+     drops its record of a port only when the bridge port and the TAP device
+     are both gone. `DetachInterface` returns the error and keeps the
+     interface as detaching, and the abort of a migration receiver returns it
+     and keeps the receiver. The next call does what is left; what an earlier
+     call removed is no error. If the VM has exited in between, a detach or the
+     next start removes the port.
+   - **A monitor connection has one event reader.** The log stream and every
+     removal share it. It runs until the connection closes, because the QMP
+     library stops answering commands when an event finds no reader.
+13. **An instance's lock comes before the orchestrator's.** Code that holds
+   `qemuInstance.mu` can take `QEMUOrchestrator.mu`, as `DetachNetwork` does.
+   No code takes an instance's lock while it holds the orchestrator's. `List`
+   and `Close` copy the instances under the orchestrator's lock, release it and
+   then lock one instance after the other. `Delete` takes the orchestrator's
+   lock only to remove the entries of the instance. So a slow guest or a slow
+   port holds up its own instance and no other one.
 
 ## 6. Streaming operations are transport-limited
 
@@ -265,6 +326,9 @@ The QUIC layer's own comment records the consequence: *"interactive console and
 log-follow remain streaming-only and daemon-native"*
 (`sdk/go/wire/quicwire/vm_ops_opcodes.go`). A console session is not available over
 REST or MCP, and will not be — it is not a gap to close by adding a route.
+
+A VM's log can be read in pages inside the package: `VMLogReader.ReadVMLogs`
+([§8](#8-observability)). No RPC or route serves it yet.
 
 ## 7. Test strategy
 
@@ -285,6 +349,27 @@ Cloud integration tests need both `cloud_integration` and the provider tag.
 `GetVMMetrics` and `GetContainerMetrics` are unary; `GetVMLogs` and
 `GetContainerLogs` stream. `qemu_metrics.go` and `qemu_logs.go` are the QEMU-side
 implementations.
+
+**A VM's log is its serial transcript**, `serial.log` in the instance's work
+directory. `StreamVMLogs` and `ReadVMLogs` use one reader, so both give the same
+lines with the same times:
+
+- **Times.** The transcript holds none. While the VM runs, the orchestrator looks
+  at it once a second and records how far it has grown in `serial.log.times`. A
+  line's time is that of the first record that covers the whole line, so it is
+  the same in every read. Lines written while nothing follows the transcript get
+  the time of the next look. The follow of a VM received by migration begins with
+  the first read of its log.
+- **Runs.** Each start empties the transcript and begins a new run.
+- **Pages.** A page holds 500 lines unless the request names 1 to 5,000, and ends
+  at 1 MiB with a whole line. A single longer line is a page of its own. A page
+  with fewer lines is not the last one: `End` says so.
+- **Cursor.** It names the run and a position. A cursor of an earlier run, or
+  past the end, is a `LogPositionGoneError` that carries the oldest cursor still
+  valid. One that is not at the start of a line is `ErrInvalidLogRequest`.
+- **Unfinished lines.** A line without its end is held back until the end arrives
+  or the VM stops.
+- **`Since` and `Until`** compare with the line's time.
 
 VM attestation results are observable through the attestation feature's event
 surface, not through compute.
@@ -1490,6 +1575,16 @@ message VMMigrationSpec {
   string network_mode = 8;
   string mac_address  = 9;
   string arch         = 10;  // source guest arch: "x86_64" | "aarch64"; empty = x86_64
+  repeated VMMigrationInterface interfaces = 11;  // every interface, the management interface first
+}
+
+message VMMigrationInterface {
+  string id                    = 1;
+  string network               = 2;
+  string mac_address           = 3;
+  repeated string ip_addresses = 4;
+  string root_port             = 5;
+  bool   management            = 6;
 }
 
 message PrepareMigrationRequest {
@@ -1555,6 +1650,11 @@ machine or the reverse, so a destination of another architecture refuses the
 spec before it issues credentials or starts a receiver. An empty `arch` is
 `x86_64`, the guest a configuration without an arch builds.
 
+The guest keeps the address of its management interface. The destination takes
+it from the first entry of `spec.interfaces`, and from `spec.mac_address` when
+the source sends no list. If both are there and differ, it refuses the spec
+before it issues credentials.
+
 If a step fails before the stream starts, the source calls
 `FinalizeMigration{commit=false}`. If the stream fails, the source first rolls
 back (cancels the migration and resumes a cold-paused guest) and then makes the
@@ -1614,6 +1714,7 @@ needs one ([Configuration](#4-configuration)).
 | Condition | gRPC status |
 |-----------|-------------|
 | Missing spec or receiver id | `INVALID_ARGUMENT` |
+| An interface list this host would not have made, or `mac_address` differs from it (`ErrInvalidInterface`) | `INVALID_ARGUMENT` |
 | Unknown receiver on finalize | `NOT_FOUND` |
 | TLS provider not configured (no CA) | `FAILED_PRECONDITION` |
 | Live migration without shared storage | `FAILED_PRECONDITION` |

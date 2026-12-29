@@ -1206,7 +1206,16 @@ func (s *DeviceGRPCService) AttestDevice(
 	if err := s.checkAttestChallenge(ctx, req); err != nil {
 		return nil, err
 	}
+	return s.attestVerdict(ctx, req)
+}
 
+// attestVerdict runs the quote verifier on req and reports its verdict. The
+// caller has already checked the evidence nonce: AttestDevice against the
+// issued challenge, AttestBootDevice against the connection's channel nonce.
+func (s *DeviceGRPCService) attestVerdict(
+	ctx context.Context,
+	req *platformv1.AttestDeviceRequest,
+) (*platformv1.AttestDeviceResponse, error) {
 	result, err := s.verifier.Verify(ctx, req.GetDeviceId(), req.GetEvidence())
 	if err != nil {
 		return nil, s.toGRPCError(err)

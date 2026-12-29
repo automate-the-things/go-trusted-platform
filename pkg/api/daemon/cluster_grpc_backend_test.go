@@ -42,8 +42,8 @@ import (
 // Registered service: what the daemon serves on gRPC and the Unix socket
 // =============================================================================
 
-// runningStatus is stockStatus in the coordinator's "running" state
-// (pkg/cluster ClusterStateRunning), which the adapter reports verbatim.
+// runningStatus is stockStatus in the "running" state, which the adapter maps
+// to a healthy cluster.
 func runningStatus() *ClusterStatusInfo {
 	st := stockStatus()
 	st.State = "running"

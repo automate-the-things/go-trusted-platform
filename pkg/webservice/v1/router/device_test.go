@@ -286,49 +286,49 @@ func TestDeviceRouter_CRUDDeviceEndpoints(t *testing.T) {
 		{
 			name:       "create device",
 			method:     http.MethodPost,
-			path:       "/devices",
+			path:       "/platform/devices",
 			handler:    "CreateDevice",
 			wantStatus: http.StatusCreated,
 		},
 		{
 			name:       "list devices",
 			method:     http.MethodGet,
-			path:       "/devices",
+			path:       "/platform/devices",
 			handler:    "ListDevices",
 			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "count devices",
 			method:     http.MethodGet,
-			path:       "/devices/count",
+			path:       "/platform/devices/count",
 			handler:    "CountDevices",
 			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "find device by serial",
 			method:     http.MethodGet,
-			path:       "/devices/serial/SN12345",
+			path:       "/platform/devices/serial/SN12345",
 			handler:    "FindDeviceBySerial",
 			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "get device",
 			method:     http.MethodGet,
-			path:       "/devices/123",
+			path:       "/platform/devices/123",
 			handler:    "GetDevice",
 			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "update device",
 			method:     http.MethodPut,
-			path:       "/devices/123",
+			path:       "/platform/devices/123",
 			handler:    "UpdateDevice",
 			wantStatus: http.StatusOK,
 		},
 		{
 			name:       "delete device",
 			method:     http.MethodDelete,
-			path:       "/devices/123",
+			path:       "/platform/devices/123",
 			handler:    "DeleteDevice",
 			wantStatus: http.StatusOK,
 		},
@@ -639,6 +639,6 @@ func TestRegisterRoutes_ExcludesEveryMachineFacingRoute(t *testing.T) {
 	assert.True(t, operator["POST /provisioning/sessions/{sessionID}/fulfill"])
 	assert.True(t, operator["GET /provisioning/sessions"])
 	assert.True(t, operator["GET /provisioning/sessions/{sessionID}"])
-	assert.True(t, operator["POST /devices"])
-	assert.True(t, operator["DELETE /devices/{id:[0-9]+}"])
+	assert.True(t, operator["POST /platform/devices"])
+	assert.True(t, operator["DELETE /platform/devices/{id:[0-9]+}"])
 }

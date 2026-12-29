@@ -55,7 +55,7 @@ func (s *GatewayService) NAT64() GatewayNAT64Interface {
 // requireNAT64 refuses the call when no translator backend is wired.
 func (s *GatewayService) requireNAT64() error {
 	if s.nat64 == nil {
-		return serviceNotConfigured("gateway", "nat64 translator not configured on this node")
+		return serviceNotConfigured("gateway", nat64NotConfiguredDetail)
 	}
 	return nil
 }
@@ -71,6 +71,8 @@ func nat64ErrToGRPC(err error) error {
 	var notActive *gateway.ErrServiceNotActive
 	var unavailable *nat64.ErrNAT64ModuleUnavailable
 	switch {
+	case gatewayBackendAbsent(err):
+		return serviceNotConfigured("gateway", nat64NotConfiguredDetail)
 	case errors.As(err, &notActive), errors.Is(err, nat64.ErrNotStarted):
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.As(err, &unavailable):

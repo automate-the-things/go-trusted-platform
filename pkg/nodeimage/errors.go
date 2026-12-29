@@ -64,3 +64,16 @@ type EndpointError struct {
 func (e *EndpointError) Error() string {
 	return fmt.Sprintf("container runtime endpoint %q: %s", e.Endpoint, e.Reason)
 }
+
+// ParamError is returned for a kubelet parameter that is empty or that the
+// kubelet must not be given.
+type ParamError struct {
+	// Field is the field of KubeletParams.
+	Field string
+	// Reason says why it is refused.
+	Reason string
+}
+
+func (e *ParamError) Error() string {
+	return "kubelet parameter " + e.Field + " " + e.Reason
+}

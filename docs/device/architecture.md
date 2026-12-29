@@ -115,7 +115,7 @@ Nothing here touches the machine. The profile is durable operator intent.
 
 ```
 booting machine ──▶ provisioning listener (bind-host in the provisioning zone)
-  on the           GET /api/v1/devices/config?mac=…  or  ?serial=…
+  on the           GET /api/v1/platform/devices/config?mac=…  or  ?serial=…
   provisioning        │
   VLAN                └─ HandleGetConfig
                            1. FindByMACAddress (MAC prefix rules)
@@ -498,7 +498,7 @@ any other control plane every transport answers `ErrLifecycleUnenforced`.
    A caller that cannot present an IDevID cannot reach either route. IDevID
    issuance itself is a separate feature.
 4. **Boot-time config lookup is cross-tenant by design.** `FindConfigForDevice`
-   and the boot fetch (`GET /api/v1/devices/config`) search every tenant.
+   and the boot fetch (`GET /api/v1/platform/devices/config`) search every tenant.
    Tenant isolation for this one path is provided by the uniqueness of the
    EK serial / MAC, not by a tenant filter.
 5. **The provisioning config-fetch routes are unauthenticated at the transport
@@ -515,7 +515,7 @@ any other control plane every transport answers `ErrLifecycleUnenforced`.
    device routes. The device feature has two such routes of its own.
    `POST /api/v1/device/boot/certificate` takes no client certificate, because
    the node needs the answer to present one; it answers only a signature by
-   the IDevID key over the connection (§4.5). `GET /api/v1/devices/config` is
+   the IDevID key over the connection (§4.5). `GET /api/v1/platform/devices/config` is
    not on that router at all: only the provisioning listener serves it (§4.2),
    and its only authentication is where that listener is reachable from.
 6. **BMC credentials live inside the profile.** `DeviceProfile.BMC` carries

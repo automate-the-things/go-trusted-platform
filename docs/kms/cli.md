@@ -736,6 +736,124 @@ flag of the `crypto` verbs, §3) shadows it instead and does not crash.
 
 ---
 
+## Machine-readable output
+
+This section lists the fields of the batch and data-key verbs. JSON and YAML
+carry the same fields under the same names. Select the format like this:
+
+- `crypto batch encrypt` and `crypto batch decrypt`: the global `-o json` or
+  `-o yaml`, or `PLATFORMCTL_OUTPUT`.
+- `crypto datakey generate` and `crypto datakey wrapped`: only
+  `PLATFORMCTL_OUTPUT=json` or `PLATFORMCTL_OUTPUT=yaml`, because their own
+  `-o, --output` names a file (§3). In JSON and YAML the key goes to stdout
+  only: `--output` is ignored and no file is written.
+
+An error prints no such object. The verb exits 1 instead (§3).
+
+### `crypto batch encrypt`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `key_id` | string | The key that encrypted the items | never |
+| `success_count` | integer | Number of items that were encrypted | never |
+| `failure_count` | integer | Number of items that failed | never |
+| `timestamp` | string | Time of the answer, in Unix seconds | never |
+| `results` | array of objects | One entry per input item, in input order | never |
+| `results[].item_id` | string | The `item_id` of the input item, or `item-<n>` when it had none; `<n>` counts from 0 | never |
+| `results[].status` | string | `success` or `failed` | never |
+| `results[].ciphertext` | string | The ciphertext, base64 | when the item failed |
+| `results[].key_version` | integer | The key version the backend reports for the batch. The embedded quicbaas always reports `1`, also after a rotation | when the item failed |
+| `results[].error` | string | Why the item failed | when the item succeeded |
+
+```json
+{
+  "key_id": "tenant-a-kek",
+  "success_count": 1,
+  "failure_count": 0,
+  "timestamp": "1767225600",
+  "results": [
+    {
+      "item_id": "item-0",
+      "status": "success",
+      "ciphertext": "ZXhhbXBsZS1jaXBoZXJ0ZXh0",
+      "key_version": 1
+    }
+  ]
+}
+```
+
+The verb exits 0 when the server answered, even if some items failed. A script
+must read `failure_count`. The embedded quicbaas does not report single items
+as failed: when it refuses a batch, the verb exits 1 and prints no results.
+Both statements hold for `crypto batch decrypt` too.
+
+### `crypto batch decrypt`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `key_id` | string | The key that decrypted the items | never |
+| `success_count` | integer | Number of items that were decrypted | never |
+| `failure_count` | integer | Number of items that failed | never |
+| `timestamp` | string | Time of the answer, in Unix seconds | never |
+| `results` | array of objects | One entry per input item, in input order | never |
+| `results[].item_id` | string | As for `crypto batch encrypt` | never |
+| `results[].status` | string | `success` or `failed` | never |
+| `results[].plaintext` | string | The plaintext as text, not base64. JSON replaces bytes that are not valid UTF-8, so use `crypto decrypt` for binary data | when the item failed or the plaintext is empty |
+| `results[].key_version` | integer | The `key_version` of the input item, repeated. It is not the version the server used | when the input item had none, or `0` |
+| `results[].error` | string | Why the item failed | when the item succeeded |
+
+```json
+{
+  "key_id": "tenant-a-kek",
+  "success_count": 1,
+  "failure_count": 0,
+  "timestamp": "1767225600",
+  "results": [
+    {
+      "item_id": "item-0",
+      "status": "success",
+      "plaintext": "example text"
+    }
+  ]
+}
+```
+
+### `crypto datakey generate`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `key_id` | string | The key that wrapped the data key (`--key-id`) | never |
+| `plaintext_key` | string | The data key itself, base64. It is secret: use it, then discard it | never |
+| `encrypted_key` | string | The same data key wrapped by `key_id`, base64. Store this one | never |
+| `timestamp` | string | Time of the answer, in Unix seconds | never |
+
+```json
+{
+  "key_id": "tenant-a-kek",
+  "plaintext_key": "<base64 text>",
+  "encrypted_key": "<base64 text>",
+  "timestamp": "1767225600"
+}
+```
+
+### `crypto datakey wrapped`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `wrapping_key_id` | string | The key that wrapped the data key (`--key-id`) | never |
+| `wrapped_key` | string | The wrapped data key, base64 | never |
+| `timestamp` | string | Time of the answer, in Unix seconds | never |
+
+```json
+{
+  "wrapping_key_id": "tenant-a-kek",
+  "wrapped_key": "<base64 text>",
+  "timestamp": "1767225600"
+}
+```
+
+---
+
 ## 10. AEAD safety limits for keys: not in any build
 
 `pkg/cli/commands/kms/key_safety.go` declares a `kms key safety` group (`set

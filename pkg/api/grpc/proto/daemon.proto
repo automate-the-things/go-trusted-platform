@@ -255,6 +255,7 @@ message GetVersionResponse {
   string git_commit = 3;
   string go_version = 4;
   map<string, string> components = 5;
+  uint32 wire_version = 6; // gRPC contract number, not the release version; 0 = not sent
 }
 
 // Configuration request/response

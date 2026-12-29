@@ -260,7 +260,7 @@ the TPM alone (`pkg/app/tpm_diskless.go`):
    4. The control plane refuses unless the presented leaf is the recorded
       IDevID, it chains to the platform CA with the client-auth usage, the
       quote's nonce is the connection's, and the device quote verifier — the
-      one `POST /api/v1/devices/{id}/attest` runs — returns a verified verdict for
+      one `POST /api/v1/platform/devices/{id}/attest` runs — returns a verified verdict for
       that device. Revoked and suspended devices are refused; a quarantined one
       may boot (quarantine is enforced on its port). It then returns that
       device's IDevID chain, IAK certificate, the platform CA bundle and its

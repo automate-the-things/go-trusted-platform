@@ -20,11 +20,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strings"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
 // bmcBasePath is the base path for BMC API endpoints.
@@ -109,6 +112,19 @@ func newBMCHTTPClient(flags *bmcFlags) (*http.Client, error) {
 	return &http.Client{Transport: transport}, nil
 }
 
+// hostPort returns the host:port u is served on, with the scheme's default
+// port when u names none.
+func hostPort(u *neturl.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 // validateBMCFlags validates that all required BMC flags are set.
 func validateBMCFlags(flags *bmcFlags) error {
 	if flags.serverURL == "" {
@@ -165,7 +181,7 @@ func doGet(ctx context.Context, client *http.Client, url string, dest interface{
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ErrRequestFailed{URL: url, Cause: err}
+		return ErrRequestFailed{URL: url, Cause: bmc.TLS13Refusal(hostPort(req.URL), err)}
 	}
 	defer resp.Body.Close()
 
@@ -202,7 +218,7 @@ func doPost(ctx context.Context, client *http.Client, url string, payload interf
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ErrRequestFailed{URL: url, Cause: err}
+		return ErrRequestFailed{URL: url, Cause: bmc.TLS13Refusal(hostPort(req.URL), err)}
 	}
 	defer resp.Body.Close()
 
@@ -233,7 +249,7 @@ func doDelete(ctx context.Context, client *http.Client, url string, dest interfa
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return ErrRequestFailed{URL: url, Cause: err}
+		return ErrRequestFailed{URL: url, Cause: bmc.TLS13Refusal(hostPort(req.URL), err)}
 	}
 	defer resp.Body.Close()
 
@@ -261,11 +277,14 @@ var validBootDevices = map[string]bool{
 	"bios":  true,
 }
 
-// encodeJSON encodes a value as JSON to the given writer.
-func encodeJSON(w io.Writer, v interface{}) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
+// wantsStructured reports whether the user asked for JSON or YAML output.
+func wantsStructured(flags *cli.CommonFlags) bool {
+	return flags != nil && (flags.OutputFormat == cli.OutputFormatJSON || flags.OutputFormat == cli.OutputFormatYAML)
+}
+
+// printStructured prints a value to stdout in the format the user asked for.
+func printStructured(flags *cli.CommonFlags, v interface{}) error {
+	if err := cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(v); err != nil {
 		return ErrOutputWriteFailed{Cause: err}
 	}
 	return nil

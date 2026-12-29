@@ -73,6 +73,7 @@ daemon's MCP tools ([api.md](api.md) §7).
 |---|---|---|---|
 | `--name` | string | required | Tenant name, unique |
 | `--display-name` | string | the name | Name shown to people |
+| `--isolation-class` | string | none | Isolation class the tenant asks for: `shared-network` or `dedicated-cluster` |
 | `--max-vms` | int64 | `0` | Maximum number of VMs |
 | `--max-containers` | int64 | `0` | Maximum number of containers |
 | `--max-vcpus` | int64 | `0` | Maximum number of vCPUs |
@@ -82,6 +83,14 @@ daemon's MCP tools ([api.md](api.md) §7).
 | `--max-bandwidth-mbps` | int64 | `0` | Maximum bandwidth in Mbps |
 | `--max-volumes-gb` | int64 | `0` | Maximum volume storage in GB |
 | `--max-snapshots` | int64 | `0` | Maximum number of snapshots |
+
+**`--isolation-class` can be refused, and then no tenant is created.** Any other
+word is refused before the call. A class the deployment does not give is refused
+by the server with `FailedPrecondition`; no deployment gives one yet, so both
+words are refused today ([api.md](api.md) §2). A server too old to know isolation
+classes would ignore the word, so the command asks first and fails with `the
+server does not support tenant isolation classes`. Without the flag the tenant
+has no class.
 
 **The quota flags work in three sections**: compute (VMs, containers, vCPUs,
 memory), network (bridges, ports, bandwidth) and storage (volumes, snapshots).
