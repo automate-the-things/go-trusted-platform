@@ -13,7 +13,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **barrier** — data at rest behind one encryption layer with init, unseal and seal — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **bootstrap** — a seed with control-plane, gateway and compute templates, the EK policy, EK certificates named in `bootstrap.yaml`, and every NBD package behind one build tag — [docs/bootstrap/](docs/bootstrap/) — done
 - **ca** — the stack's CA and ACME, re-exported through the go-quicbaas SDK — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
-- **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, cluster start with one founder: the first control-plane node founds alone and the others join, also while the cluster runs; go-qrdb's RaftOperator adds, promotes and replaces members; the platform's own membership package and its bootstrap, join and leave verbs go — [#4105](../../issues/4105), [docs/plans/4105.md](docs/plans/4105.md) — blocked: slices `membership-package-goes` and `read-only-cluster-service` wait on nothing; the rest waits on go-quicbaas `cluster` (go-quicbaas#4325)
+- **cluster** — the deployment's one go-qrdb cluster, re-exported through `sdk/go` — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done; next, cluster start with one founder: the first control-plane node founds alone and the others join, also while the cluster runs; go-qrdb's RaftOperator adds, promotes and replaces members; whether the platform's own bootstrap, join and leave calls end is the project owner's decision — [#4105](../../issues/4105), [docs/plans/4105.md](docs/plans/4105.md) — blocked: slice `read-only-cluster-service` waits on that decision; the rest waits on go-quicbaas `cluster` (go-quicbaas#4325)
 - **device** — profiles and enrolled devices, checked against each other — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **eab** — ACME External Account Binding for expected machines — [v0.1.0-alpha](../../releases/tag/v0.1.0-alpha) — done
 - **gateway** — `gatewayd`, a separate binary with independently enabled service sections — [docs/gateway/](docs/gateway/) — done
@@ -33,6 +33,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **anycast-origination** — `gatewayd` originates a configured prefix only while its health checks pass and its attestation verdict affirms — [#3010](../../issues/3010) — done
 - **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — done
 - **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — done
+- **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — done
 
 ## Now
 - **factory-image** — the Raspberry Pi factory image — [#669](../../issues/669) — open
@@ -85,7 +86,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **pq-everywhere** — the platform's keys are go-xkms keys, its certificates and signatures in the class the policy gives, hybrid by default; the policy passed on from go-quicbaas; no cipher package or algorithm list of its own — [#3955](../../issues/3955), [#3972](../../issues/3972) — blocked: waits on go-quicbaas `pq-everywhere` and go-xkms `pq-x509`
 - **plugin-host-for-agent** — a system-tenant plugin unit served through a listener the go-quicbaas host holds — [#3008](../../issues/3008) — open
 - **compute** — one driver contract over local QEMU/KVM and containers, AWS, GCP and Azure; in progress until the seam rows below are in — [#3842](../../issues/3842), [docs/compute/](docs/compute/) — open
-- **bmc** — out-of-band control over IPMI and Redfish with a pinned BMC certificate; open: enrollment that rotates the BMC credential — [#2729](../../issues/2729) — open
+- **bmc** — out-of-band control over IPMI and Redfish with a pinned BMC certificate; open: enrollment that rotates the BMC credential, a rotation that keeps both credentials until one is proven, the serial console and MAC discovery through the daemon, and the health of the machine in `system-info` — [#2729](../../issues/2729) — open
 - **vtpm-host-binding** — every VM quote returned with the host's binding quote; vTPM EK certificates only through go-xkms `vtpm-ek-issuance` — [#3074](../../issues/3074) — blocked: waits on the go-xkms `vtpm-ek-issuance` and `virtual-tpm-appraisal` tags
 - **iam-policy-read-back** — a policy read returns the YAML document the policy was created with — [#3334](../../issues/3334) — open
 - **tls13-only** — TLS 1.3 only on every link, from the stack's one constructor through the go-quicbaas SDK; no version setting, no early data, no resumption where a client certificate is checked; the scanner's TLS check back on — [#3471](../../issues/3471), [docs/plans/3471.md](docs/plans/3471.md) — blocked: slices 1 to 3 are open; the rest waits on go-quicbaas `tls13-only`
@@ -102,6 +103,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **device-endpoint-tcp** — the TCP endpoint that trusted-firmware devices on Ethernet dial to enrol and attest, through the go-quicbaas SDK — [#4253](../../issues/4253) — blocked: waits on go-quicbaas `device-sdk-seam`, its listener included
 - **platform-agents** — the infrastructure operations profile: the platform's own agents for trusted computing, provisioning, fleet monitoring and upgrades, on the go-quicbaas profile seam; not started — [#2617](../../issues/2617) — open
 - **unified-login** — the platform's own tokens, login, WebAuthn code, user store and IAM mirror deleted; go-quicbaas SDK identities, sessions and token guard used directly; sign-up admission with payment, quotas and entitlements — [#3437](../../issues/3437) — blocked: waits on #3436 and the go-quicbaas unified login release
+- **tenant-resource-metering** — the platform's part of a tenant's usage record: true counters of machines, processors, memory, disk, networks and volumes, and traffic reported once; the record is go-qrdb's and carries no price — [#4411](../../issues/4411), [docs/plans/4411.md](docs/plans/4411.md) — blocked: `tenant-quota-store`, go-qrdb `tenant-usage-record`
 - **sev-snp** — SEV-SNP guest attestation reports appraised as RFC 9334 Evidence, the report and AMD chain verified by go-xkms through the go-quicbaas SDK; accepted on a confidential VM of the class, which may be a cloud instance; not started — [#2616](../../issues/2616) — open
 - **sev-snp** — SEV-SNP guests through the compute orchestrator, on a local QEMU/KVM host or as a cloud confidential VM, with a guest-owned measurement register; not started — [#2616](../../issues/2616) — open
 - **sev-snp** — the SEV-SNP suites on a dedicated SEV-SNP host as a CI runner, after they pass on a confidential VM of the class; not started — [#2616](../../issues/2616) — blocked: waits for a dedicated SEV-SNP host
@@ -176,6 +178,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-trust-roots** — the go-xkms trust-root store verbs through `sdk/go` — [#3012](../../issues/3012) — open
 - **sdk-verifiable-log** — go-qrdb's per-tenant verifiable log through `sdk/go` — [#3013](../../issues/3013) — open
 - **sdk-manifest-policy** — the go-xkms manifest, claim registry and policy evaluator through `sdk/go` — [#3014](../../issues/3014) — open
+- **idevid-chain** — the certificate chain of a device's identity with the server's verdict, on every transport; the console shows it — [#4361](../../issues/4361), [docs/plans/4361.md](docs/plans/4361.md) — open
 - **sdk-key-release** — go-xkms attested key release with a manifest policy through `sdk/go` — [#3015](../../issues/3015) — open
 - **shared-files** — files several containers, guests and nodes use at once, from go-quicbaas's file service, behind the mount gate — DC: [#4258](../../issues/4258) — blocked: go-quicbaas `file-mount`, **volume**
 - **kubernetes-shared-files** — a claim for many writers served by a share — DC: [#4259](../../issues/4259) — blocked: **shared-files**, **kubernetes-csi**
@@ -185,7 +188,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-placement** — placement with node labels, spread and anti-affinity keys through `sdk/go` — [#3021](../../issues/3021) — open
 - **sdk-signed-envelopes** — go-xkms COSE_Sign1 and COSE_Sign envelopes through `sdk/go` — [#3005](../../issues/3005) — open
 - **sdk-transparency-log** — the go-xkms transparency-log verbs through `sdk/go` — [#3006](../../issues/3006) — open
-- **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — open
 - **iam-policy-test** — `TestPolicy` answers the decision of the stack's policy engine — [#3335](../../issues/3335) — open
 - **vm-network-attach** — attach a running or stopped virtual machine to a further network and detach it, on every transport — [#4115](../../issues/4115) — open
 - **sdn-topology** — one read call for hosts, bridges, ports, links and counts, on every transport; the console's topology view draws from it — [#4116](../../issues/4116) — open
