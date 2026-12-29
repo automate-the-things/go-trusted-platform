@@ -29,7 +29,11 @@ package surface
 // A renamed command, flag or field is then a reviewed diff of a golden
 // file. Table output is for people and is not guarded.
 //
-// Rewrite the goldens from the code, then review and commit the diff:
+// After the freeze both goldens are also compared with those of the last
+// release (released_test.go), which a rewrite does not change.
+//
+// Rewrite the goldens from the code, then review and commit the diff (make
+// update-public-surface runs this too):
 //
 //	go test -count=1 -tags "$(make -s print-build-tags)" \
 //	  -run '^(TestCommandTree_MatchesGolden|TestJSONOutput_MatchesGolden|TestJSONOutput_EveryPrintedTypeIsListed)$' \
@@ -73,12 +77,14 @@ import (
 	// Its init builds the tree and sets commandtree.Root.
 	_ "github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli/commands/internal/commandtree"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 )
 
 var updateSurface = flag.Bool("update", false, "rewrite the public-surface golden files of platformctl (testdata/commands.golden, testdata/output/) from the code")
 
 const (
 	surfaceModulePath   = "github.com/jeremyhahn/go-trusted-platform"
+	surfaceDir          = "pkg/cli/commands/surface/"
 	surfaceCLIPackage   = surfaceModulePath + "/pkg/cli/commands"
 	commandsGoldenPath  = "testdata/commands.golden"
 	jsonGoldenDir       = "testdata/output"
@@ -111,6 +117,7 @@ func TestCommandTree_MatchesGolden(t *testing.T) {
 	tags := surfaceTagGate(t, commandsGoldenPath)
 	if os.Getenv(commandTreeChildEnv) == "" {
 		runCommandTreeChild(t)
+		testutil.CheckReleasedGolden(t, "cli-command-golden", commandFacts, surfaceDir+commandsGoldenPath)
 		return
 	}
 	got, err := commandTreeText(commandtree.Root, tags)
@@ -180,7 +187,6 @@ func TestJSONOutput_MatchesGolden(t *testing.T) {
 	a := loadJSONSurface(t, tags)
 	if *updateSurface {
 		writeJSONGoldens(t, a, tags)
-		return
 	}
 	golden := readJSONGoldens(t)
 	for _, file := range sortedKeys(golden) {
@@ -191,6 +197,7 @@ func TestJSONOutput_MatchesGolden(t *testing.T) {
 			t.Errorf("%s/%s: the JSON shape of a printed result changed:\n%s\n%s", jsonGoldenDir, file, lineDiff(shapeSection(want), shapeSection(got)), surfaceRewriteUsage)
 		}
 	}
+	testutil.CheckReleasedGolden(t, "cli-json-golden", outputFactsOf, surfaceDir+jsonGoldenDir+"/*.golden")
 }
 
 // TestJSONOutput_EveryPrintedTypeIsListed fails on a result a command
@@ -3224,7 +3231,7 @@ func readJSONGoldens(t *testing.T) map[string]jsonGolden {
 	}
 	out := map[string]jsonGolden{}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".golden") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".golden") || testutil.IsReleasedGolden(e.Name()) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(jsonGoldenDir, e.Name()))
@@ -3259,7 +3266,7 @@ func writeJSONGoldens(t *testing.T, a *jsonSurface, tags []string) {
 			return
 		}
 		for _, e := range entries {
-			if _, ok := a.byFile[e.Name()]; !ok && strings.HasSuffix(e.Name(), ".golden") {
+			if _, ok := a.byFile[e.Name()]; !ok && strings.HasSuffix(e.Name(), ".golden") && !testutil.IsReleasedGolden(e.Name()) {
 				if err = os.Remove(filepath.Join(jsonGoldenDir, e.Name())); err != nil {
 					return
 				}
