@@ -17,14 +17,21 @@ package sdn
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 )
 
@@ -557,21 +564,25 @@ func testBGPOperations(t *testing.T, ctx context.Context, adapter OverlayCommand
 	t.Run("AnnouncePrefix_InvalidPrefix", func(t *testing.T) {
 		testBGPAnnounceInvalidPrefix(t, ctx, adapter)
 	})
+
+	t.Run("WithdrawPrefix_InvalidPrefix", func(t *testing.T) {
+		testBGPWithdrawInvalidPrefix(t, ctx, adapter)
+	})
 }
 
 func testBGPStatus(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	result, err := adapter.BGPStatus(ctx)
-	requireNotConfiguredOnPlatformd(t, "BGPStatus", result, err)
+	requireBGPRefusal(t, adapter, "BGPStatus", result, err)
 }
 
 func testBGPPeers(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	result, err := adapter.BGPPeers(ctx)
-	requireNotConfiguredOnPlatformd(t, "BGPPeers", result, err)
+	requireBGPRefusal(t, adapter, "BGPPeers", result, err)
 }
 
 func testBGPPrefixes(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	result, err := adapter.BGPPrefixes(ctx)
-	requireNotConfiguredOnPlatformd(t, "BGPPrefixes", result, err)
+	requireBGPRefusal(t, adapter, "BGPPrefixes", result, err)
 }
 
 func testBGPAnnounceWithdraw(t *testing.T, ctx context.Context, adapter OverlayCommands) {
@@ -583,26 +594,23 @@ func testBGPAnnounceWithdraw(t *testing.T, ctx context.Context, adapter OverlayC
 		Prefix:  testPrefix,
 		NextHop: "198.51.100.1",
 	})
-	requireNotConfiguredOnPlatformd(t, "BGPAnnounce", announced, err)
+	requireBGPRefusal(t, adapter, "BGPAnnounce", announced, err)
 
 	withdrawn, err := adapter.BGPWithdraw(ctx, testPrefix)
-	requireNotConfiguredOnPlatformd(t, "BGPWithdraw", withdrawn, err)
+	requireBGPRefusal(t, adapter, "BGPWithdraw", withdrawn, err)
 }
 
 func testBGPAnnounceInvalidPrefix(t *testing.T, ctx context.Context, adapter OverlayCommands) {
-	// The write verbs validate their arguments before they look for a
-	// speaker (docs/bgp/api.md §2), so a malformed prefix is refused as
-	// invalid, never as "not configured".
-	result, err := adapter.BGPAnnounce(ctx, BGPAnnounceOptions{
+	announced, err := adapter.BGPAnnounce(ctx, BGPAnnounceOptions{
 		Prefix:  "invalid-prefix",
 		NextHop: "198.51.100.1",
 	})
-	if err == nil {
-		t.Fatalf("BGPAnnounce with an invalid prefix succeeded: %+v", result)
-	}
-	if isNotConfiguredOnPlatformd(err) {
-		t.Fatalf("BGPAnnounce with an invalid prefix was refused as not configured, want an invalid-prefix refusal: %v", err)
-	}
+	requireInvalidBGPPrefixRefusal(t, adapter, "BGPAnnounce", announced, err)
+}
+
+func testBGPWithdrawInvalidPrefix(t *testing.T, ctx context.Context, adapter OverlayCommands) {
+	withdrawn, err := adapter.BGPWithdraw(ctx, "invalid-prefix")
+	requireInvalidBGPPrefixRefusal(t, adapter, "BGPWithdraw", withdrawn, err)
 }
 
 // =============================================================================
@@ -1106,6 +1114,127 @@ func requireNotConfiguredOnPlatformd(t *testing.T, op string, result any, err er
 	if !isNotConfiguredOnPlatformd(err) {
 		t.Fatalf("%s: want the not-configured refusal, got: %v", op, err)
 	}
+}
+
+// bgpRoleRefusal is the message every transport carries for a BGP verb of a
+// caller whose stored user lacks the admin role in the system tenant.
+const bgpRoleRefusal = "needs the admin role in the system tenant"
+
+// bgpCallerIsOperator reports whether the caller behind adapter may use the BGP
+// verbs. The CLI and Unix adapters dial platformd's Unix socket without a token
+// and are the node's operator on their peer credentials. The others present the
+// harness's admin certificate. It proves the system tenant, not the role: a
+// certificate carries no roles, and the roles of its stored user are the
+// identifiers the IAM store gave them, among which platformd finds no "admin".
+// The harness has no other system-tenant certificate and no way to mint a
+// token, so no caller of a network listener has the role here; the daemon's
+// unit tests cover one that has.
+func bgpCallerIsOperator(adapter OverlayCommands) bool {
+	switch adapter.(type) {
+	case *OverlayCLIAdapter, *OverlayUnixAdapter:
+		return true
+	default:
+		return false
+	}
+}
+
+// requireBGPRefusal fails unless the well-formed BGP verb op was refused the
+// way platformd refuses the caller behind adapter: as not configured for the
+// operator, for the missing role for anyone else.
+func requireBGPRefusal(t *testing.T, adapter OverlayCommands, op string, result any, err error) {
+	t.Helper()
+	if !bgpCallerIsOperator(adapter) {
+		requireBGPRoleRefusal(t, op, result, err)
+		return
+	}
+	requireNotConfiguredOnPlatformd(t, op, result, err)
+	requireRefusalCode(t, op, err, codes.Unavailable)
+}
+
+// requireBGPRoleRefusal fails unless op was refused for the missing admin role,
+// by status code and by message.
+func requireBGPRoleRefusal(t *testing.T, op string, result any, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s succeeded for a caller without the admin role: %+v", op, result)
+	}
+	if isNotConfiguredOnPlatformd(err) || !strings.Contains(err.Error(), bgpRoleRefusal) {
+		t.Fatalf("%s: want the refusal for the missing admin role, got: %v", op, err)
+	}
+	requireRefusalCode(t, op, err, codes.PermissionDenied)
+}
+
+// requireInvalidBGPPrefixRefusal fails unless the write verb op, sent with a
+// malformed prefix, was refused the way platformd refuses the caller behind
+// adapter. The gateway service asks for the role before it reads the prefix,
+// and reads the prefix before it looks for a speaker. The QUIC handler parses
+// the prefix before it calls the service, so over QUIC a caller without the
+// role is told of the prefix as well.
+func requireInvalidBGPPrefixRefusal(t *testing.T, adapter OverlayCommands, op string, result any, err error) {
+	t.Helper()
+	_, isQUIC := adapter.(*OverlayQUICAdapter)
+	if !bgpCallerIsOperator(adapter) && !isQUIC {
+		requireBGPRoleRefusal(t, op, result, err)
+		return
+	}
+	if err == nil {
+		t.Fatalf("%s with an invalid prefix succeeded: %+v", op, result)
+	}
+	if isNotConfiguredOnPlatformd(err) || strings.Contains(err.Error(), bgpRoleRefusal) {
+		t.Fatalf("%s with an invalid prefix: want an invalid-prefix refusal, got: %v", op, err)
+	}
+	requireRefusalCode(t, op, err, codes.InvalidArgument)
+}
+
+// requireRefusalCode fails when err carries a status code other than want. The
+// CLI carries none: its refusal is the text platformctl printed.
+func requireRefusalCode(t *testing.T, op string, err error, want codes.Code) {
+	t.Helper()
+	if got, carried := refusalCode(err); carried && got != want {
+		t.Fatalf("%s: refused with %s, want %s: %v", op, got, want, err)
+	}
+}
+
+// refusalCode is the status code the transport of err carried, as a gRPC code,
+// and whether it carried one. A transport status the BGP refusals do not use
+// is codes.Unknown.
+func refusalCode(err error) (codes.Code, bool) {
+	var (
+		restErr ErrOverlayRESTRequestFailed
+		quicErr ErrQUICOverlayRequestFailed
+		mcpErr  ErrMCPOverlayToolCallFailed
+	)
+	switch {
+	case errors.As(err, &restErr):
+		switch restErr.StatusCode {
+		case http.StatusForbidden:
+			return codes.PermissionDenied, true
+		case http.StatusBadRequest:
+			return codes.InvalidArgument, true
+		case http.StatusServiceUnavailable:
+			return codes.Unavailable, true
+		}
+		return codes.Unknown, true
+	case errors.As(err, &quicErr):
+		switch quicErr.Status {
+		case quicwire.StatusPermissionDenied:
+			return codes.PermissionDenied, true
+		case quicwire.StatusInvalidArgument:
+			return codes.InvalidArgument, true
+		case quicwire.StatusUnavailable:
+			return codes.Unavailable, true
+		}
+		return codes.Unknown, true
+	case errors.As(err, &mcpErr):
+		if mcpErr.Code == mcpwire.PermissionDenied {
+			return codes.PermissionDenied, true
+		}
+		return codes.Unknown, true
+	}
+	if st, ok := status.FromError(err); ok {
+		return st.Code(), true
+	}
+	return codes.Unknown, false
 }
 
 // generateUniqueVNI generates a unique VNI for testing.
