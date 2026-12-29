@@ -62,6 +62,7 @@ type ConfigurableMockOVSClient struct {
 	setPortStateFunc         func(ctx context.Context, portName string, state ovs.PortState) error
 	setIngressPolicingFunc   func(ctx context.Context, name string, rateBps, burstBits uint64) error
 	setEgressShapingFunc     func(ctx context.Context, name string, rateBps, burstBits uint64) error
+	setPortRatesFunc         func(ctx context.Context, name string, rates ovs.PortRates) error
 	getInterfaceFunc         func(ctx context.Context, name string) (*ovs.Interface, error)
 	getOFPortFunc            func(ctx context.Context, portName string) (int32, error)
 	getInterfaceOptionsFunc  func(ctx context.Context, name string) (map[string]string, error)
@@ -360,6 +361,24 @@ func (m *ConfigurableMockOVSClient) SetEgressShaping(ctx context.Context, name s
 	m.recordCall("SetEgressShaping", name, rateBps, burstBits)
 	if m.setEgressShapingFunc != nil {
 		return m.setEgressShapingFunc(ctx, name, rateBps, burstBits)
+	}
+	return nil
+}
+
+// SetPortRates is, unless a test replaces it, SetIngressPolicing and
+// SetEgressShaping for the rates asked for, so a test can look at one limit.
+func (m *ConfigurableMockOVSClient) SetPortRates(ctx context.Context, name string, rates ovs.PortRates) error {
+	m.recordCall("SetPortRates", name, rates)
+	if m.setPortRatesFunc != nil {
+		return m.setPortRatesFunc(ctx, name, rates)
+	}
+	if rates.IngressRate > 0 {
+		if err := m.SetIngressPolicing(ctx, name, rates.IngressRate, rates.IngressBurst); err != nil {
+			return err
+		}
+	}
+	if rates.EgressRate > 0 {
+		return m.SetEgressShaping(ctx, name, rates.EgressRate, rates.EgressBurst)
 	}
 	return nil
 }
@@ -829,6 +848,11 @@ func (m *ConfigurableMockOVSClient) OnSetIngressPolicing(fn func(ctx context.Con
 
 func (m *ConfigurableMockOVSClient) OnSetEgressShaping(fn func(ctx context.Context, name string, rateBps, burstBits uint64) error) *ConfigurableMockOVSClient {
 	m.setEgressShapingFunc = fn
+	return m
+}
+
+func (m *ConfigurableMockOVSClient) OnSetPortRates(fn func(ctx context.Context, name string, rates ovs.PortRates) error) *ConfigurableMockOVSClient {
+	m.setPortRatesFunc = fn
 	return m
 }
 

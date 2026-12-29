@@ -102,6 +102,12 @@ This prints the port's administrative state, operational state, link state,
 speed and rate limits. It does not print the authentication state: no command
 and no API response carries it.
 
+`platformctl sdn port set-state` can set rates together with the state. A port
+going `up` gets its rates first and stays as it was if they cannot be set, so
+it is never brought up without them. A port going `down` is taken down first.
+Both rates are set, or neither is. If the second step fails, the error says
+which step was applied; run the command again once the cause is repaired.
+
 The authentication state is what the port policy keeps for each port. It has
 eight values:
 

@@ -333,6 +333,10 @@ func (s *stubOVSClient) SetIngressPolicing(_ context.Context, _ string, _, _ uin
 func (s *stubOVSClient) SetEgressShaping(_ context.Context, _ string, _, _ uint64) error {
 	return nil
 }
+
+func (s *stubOVSClient) SetPortRates(_ context.Context, _ string, _ ovs.PortRates) error {
+	return nil
+}
 func (s *stubOVSClient) GetInterface(_ context.Context, name string) (*ovs.Interface, error) {
 	return &ovs.Interface{Name: name}, nil
 }

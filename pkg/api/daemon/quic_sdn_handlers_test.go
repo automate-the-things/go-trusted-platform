@@ -296,6 +296,10 @@ func (m *MockOVSClientInterface) SetEgressShaping(ctx context.Context, name stri
 	return nil
 }
 
+func (m *MockOVSClientInterface) SetPortRates(ctx context.Context, name string, rates ovs.PortRates) error {
+	return nil
+}
+
 // Interface operations
 func (m *MockOVSClientInterface) GetInterface(ctx context.Context, name string) (*ovs.Interface, error) {
 	if m.getInterfaceErr != nil {
