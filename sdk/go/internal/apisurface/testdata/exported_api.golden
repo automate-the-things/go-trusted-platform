@@ -5809,7 +5809,7 @@ sdk/go/services/tenant.Client.GetDomain method (*Client) func(context.Context, s
 sdk/go/services/tenant.Client.GetQuotas method (*Client) func(context.Context, string) (*platformv1.GetQuotasResponse, error)
 sdk/go/services/tenant.Client.GetTenantBarrierStatus method (*Client) func(context.Context, string) (*platformv1.TenantBarrierStatus, error)
 sdk/go/services/tenant.Client.GetUsage method (*Client) func(context.Context, string) (*platformv1.TenantUsage, error)
-sdk/go/services/tenant.Client.InitTenantBarrier method (*Client) func(context.Context, string, int32, int32) error
+sdk/go/services/tenant.Client.InitTenantBarrier method (*Client) func(context.Context, string, []byte, int32, int32) error
 sdk/go/services/tenant.Client.List method (*Client) func(context.Context, int32, int32, *platformv1.LabelSelector) ([]*platformv1.Tenant, int32, error)
 sdk/go/services/tenant.Client.ListDomain method (*Client) func(context.Context, int32, int32) ([]*Tenant, int32, error)
 sdk/go/services/tenant.Client.Resume method (*Client) func(context.Context, string) error
