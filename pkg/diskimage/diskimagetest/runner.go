@@ -154,6 +154,15 @@ func (r *Runner) start(name string) error {
 		if err := os.WriteFile(filepath.Join(output, "rootfs.verity"), []byte("verity"), 0o644); err != nil {
 			return err
 		}
+		parts := filepath.Join(output, "boot-parts")
+		if err := os.MkdirAll(parts, 0o755); err != nil {
+			return err
+		}
+		for _, part := range []string{"vmlinuz", "initramfs", "stub.efi", "os-release"} {
+			if err := os.WriteFile(filepath.Join(parts, part), []byte(part), 0o644); err != nil {
+				return err
+			}
+		}
 		hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
 		return os.WriteFile(filepath.Join(output, "rootfs.roothash"), []byte(hash), 0o644)
 	}

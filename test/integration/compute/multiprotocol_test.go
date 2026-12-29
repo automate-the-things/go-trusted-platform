@@ -270,12 +270,13 @@ type attestAdapter interface {
 }
 
 // TestComputeAttestationMultiProtocol drives the VM attestation verbs
-// through every API transport against the real orchestrator.
+// through the CLI and every API transport against the real orchestrator.
 func TestComputeAttestationMultiProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
 
 	adapters := []attestAdapter{
+		NewCLIAdapter(),
 		NewRESTAdapter(),
 		NewGRPCAdapter(),
 		NewQUICAdapter(),

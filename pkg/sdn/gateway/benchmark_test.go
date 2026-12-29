@@ -232,7 +232,7 @@ func BenchmarkGatewayConfig_Validate(b *testing.B) {
 func BenchmarkOverlayGatewayState_Create(b *testing.B) {
 	remoteVTEPs := make([]netip.Addr, 10)
 	for i := 0; i < 10; i++ {
-		remoteVTEPs[i] = netip.MustParseAddr(fmt.Sprintf("10.0.0.%d", i+1))
+		remoteVTEPs[i] = netip.MustParseAddr(fmt.Sprintf("198.18.0.%d", i+1))
 	}
 
 	b.ReportAllocs()

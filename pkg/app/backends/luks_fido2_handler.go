@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
@@ -44,7 +45,9 @@ var ErrLUKSFIDO2InvalidCredential = errors.New("luks fido2 handler: invalid cred
 var ErrLUKSFIDO2InvalidToken = errors.New("luks fido2 handler: invalid token payload")
 
 // ErrLUKSFIDO2DeriveFailed indicates the HMAC-SECRET derivation against the
-// authenticator failed (device missing, user cancelled, etc.).
+// authenticator failed (user cancelled, wrong credential, etc.). With no
+// authenticator present, or no hidraw support in the kernel, the error also
+// matches ErrLUKSHardwareUnavailable.
 var ErrLUKSFIDO2DeriveFailed = errors.New("luks fido2 handler: hmac-secret derivation failed")
 
 // ErrLUKSFIDO2PINUnsupported refuses a PIN-required enrolment before any
@@ -88,6 +91,9 @@ type luksFIDO2Handler struct {
 	logger *logging.Logger
 	xkms   fido2.Handler
 	rpID   string
+	// turn holds one element while an UnlockWithKey call runs: an
+	// authenticator answers one touch at a time.
+	turn chan struct{}
 }
 
 // Compile-time assertion against the minimum interface.
@@ -107,7 +113,7 @@ func NewLUKSFIDO2Handler(logger *logging.Logger, h fido2.Handler, rpID string) (
 	if rpID == "" {
 		rpID = fido2.DefaultConfig.RelyingPartyID
 	}
-	return &luksFIDO2Handler{logger: logger, xkms: h, rpID: rpID}, nil
+	return &luksFIDO2Handler{logger: logger, xkms: h, rpID: rpID, turn: make(chan struct{}, 1)}, nil
 }
 
 // EnrollCredential satisfies the minimal LUKSFIDO2Handler interface consumed
@@ -197,7 +203,24 @@ func (h *luksFIDO2Handler) DeriveUnlock(ctx context.Context, tokenJSON []byte) (
 // deriveWithContext runs UnlockWithKey (HMAC-SECRET derivation) inside a
 // context-aware goroutine so that context cancellation triggers an error
 // return rather than waiting for the FIDO2 retry loop to complete.
+//
+// One derivation runs at a time. The turn is given back when UnlockWithKey
+// returns, not when its caller gives up, because until then the authenticator
+// still waits for that touch. A caller whose context ends before its turn comes
+// gets the context's error and has asked for no touch.
 func (h *luksFIDO2Handler) deriveWithContext(ctx context.Context, credentialID, salt []byte, requireUV bool) ([]byte, error) {
+	select {
+	case h.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// Both cases may have been ready, and select picks either.
+	if err := ctx.Err(); err != nil {
+		<-h.turn
+		return nil, err
+	}
+
+	// The timeout is what is left of the deadline after the wait.
 	cfg := fido2.DefaultAuthenticationConfig(credentialID, salt)
 	cfg.RelyingPartyID = h.rpID
 	cfg.RequireUserVerification = requireUV
@@ -213,6 +236,10 @@ func (h *luksFIDO2Handler) deriveWithContext(ctx context.Context, credentialID, 
 	ch := make(chan derivation, 1)
 	go func() {
 		key, err := h.xkms.UnlockWithKey(cfg)
+		<-h.turn
+		if err != nil {
+			err = h.deriveError(err)
+		}
 		ch <- derivation{key: key, err: err}
 	}()
 
@@ -221,10 +248,34 @@ func (h *luksFIDO2Handler) deriveWithContext(ctx context.Context, credentialID, 
 		return nil, ctx.Err()
 	case r := <-ch:
 		if r.err != nil {
-			return nil, &SentinelCauseError{Sentinel: ErrLUKSFIDO2DeriveFailed, Cause: r.err}
+			return nil, r.err
 		}
 		return r.key, nil
 	}
+}
+
+// deriveError types a failed UnlockWithKey. The SDK does not export its "no
+// device" error, so the device list decides: the error also matches
+// ErrLUKSHardwareUnavailable when the list was read and is empty, or when the
+// listing failed with fs.ErrNotExist. The latter means the kernel has no
+// hidraw class directory, so no authenticator can be attached. A device that
+// goes away during the listing does not cause it: the SDK returns only the
+// error of reading the directory and skips an entry it cannot read. Any other
+// failed listing proves nothing about the hardware. It reads the hardware, so
+// callers run it off the context-aware path.
+func (h *luksFIDO2Handler) deriveError(cause error) error {
+	failed := &SentinelCauseError{Sentinel: ErrLUKSFIDO2DeriveFailed, Cause: cause}
+	devices, err := h.xkms.ListDevices()
+	if err != nil {
+		h.logger.Debug("luks fido2 handler: list devices failed", "err", err.Error())
+		if !errors.Is(err, fs.ErrNotExist) {
+			return failed
+		}
+	}
+	if len(devices) > 0 {
+		return failed
+	}
+	return &SentinelCauseError{Sentinel: ErrLUKSHardwareUnavailable, Cause: failed}
 }
 
 // decodeCredentialID accepts a credential id encoded as either hex or

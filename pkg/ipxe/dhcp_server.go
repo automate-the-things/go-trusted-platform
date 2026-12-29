@@ -198,6 +198,8 @@ type DHCPServer struct {
 	connFactory PacketConnFactory
 	allocator   IPAllocator // Optional IPAM-backed allocator
 	clk         clock
+	// hostname names the device behind a MAC address, "" for an unknown one.
+	hostname func(mac string) string
 }
 
 // now reads the current time through the server's clock, falling back to the
@@ -277,6 +279,37 @@ func (s *DHCPServer) GetAllocator() IPAllocator {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.allocator
+}
+
+// SetHostnameLookup sets the function that names the device behind a MAC
+// address, "" for one it does not know. A named device gets its name in
+// option 12 with its lease.
+func (s *DHCPServer) SetHostnameLookup(lookup func(mac string) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hostname = lookup
+}
+
+// SetDHCPHostnameLookup sets the hostname lookup of the server's DHCP server.
+// It does nothing on a server that runs none.
+func (s *Server) SetDHCPHostnameLookup(lookup func(mac string) string) {
+	if s.dhcpServer != nil {
+		s.dhcpServer.SetHostnameLookup(lookup)
+	}
+}
+
+// addHostname names a known device in option 12. The name is for display on
+// the device; nothing here or there takes it as an identity.
+func (s *DHCPServer) addHostname(reply, req *dhcpv4.DHCPv4) {
+	s.mu.RLock()
+	lookup := s.hostname
+	s.mu.RUnlock()
+	if lookup == nil {
+		return
+	}
+	if name := lookup(req.ClientHWAddr.String()); name != "" {
+		reply.UpdateOption(dhcpv4.OptHostName(name))
+	}
 }
 
 // Start starts the DHCP server.
@@ -424,6 +457,8 @@ func (s *DHCPServer) handleDiscover(conn net.PacketConn, peer net.Addr, req *dhc
 		offer.UpdateOption(dhcpv4.OptDNS(s.config.DNSServers...))
 	}
 
+	s.addHostname(offer, req)
+
 	// Add PXE-specific options
 	s.addPXEOptions(offer, req, clientArch, isIPXE)
 
@@ -493,6 +528,8 @@ func (s *DHCPServer) handleRequest(conn net.PacketConn, peer net.Addr, req *dhcp
 	if len(s.config.DNSServers) > 0 {
 		ack.UpdateOption(dhcpv4.OptDNS(s.config.DNSServers...))
 	}
+
+	s.addHostname(ack, req)
 
 	// Add PXE-specific options
 	s.addPXEOptions(ack, req, clientArch, isIPXE)

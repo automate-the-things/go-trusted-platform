@@ -186,6 +186,37 @@ func TestNewQuicBaaSBackend(t *testing.T) {
 	})
 }
 
+// TestCreatePool_ID creates pools whose ID holds a slash and refuses the IDs
+// that no REST path can address, on both backends.
+func TestCreatePool_ID(t *testing.T) {
+	quicbaas, err := NewQuicBaaSBackend(NewMockQuicBaaSClient(), nil)
+	if err != nil {
+		t.Fatalf("create backend: %v", err)
+	}
+	for name, backend := range map[string]ipam.Allocator{"memory": NewMemoryBackend(), "quicbaas": quicbaas} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			newPool := func(id string) *ipam.Pool {
+				return &ipam.Pool{ID: id, Name: "site", CIDR: netip.MustParsePrefix("198.18.1.0/24")}
+			}
+			for _, id := range []string{".", "..", "/", "/a", "a/", "a//b", "a/./b", "a/../b"} {
+				err := backend.CreatePool(ctx, newPool(id))
+				var unaddressable *ipam.ErrPoolIDUnaddressable
+				if !errors.As(err, &unaddressable) || unaddressable.ID != id || !errors.Is(err, ipam.ErrInvalidPoolID) {
+					t.Errorf("CreatePool(%q) = %v, want ErrPoolIDUnaddressable", id, err)
+				}
+			}
+			const id = "site/a..b %2F"
+			if err := backend.CreatePool(ctx, newPool(id)); err != nil {
+				t.Fatalf("CreatePool(%q): %v", id, err)
+			}
+			if _, err := backend.GetPool(ctx, id); err != nil {
+				t.Errorf("GetPool(%q): %v", id, err)
+			}
+		})
+	}
+}
+
 func TestQuicBaaSBackend_CreatePool(t *testing.T) {
 	ctx := context.Background()
 	client := NewMockQuicBaaSClient()
