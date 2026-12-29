@@ -63,9 +63,16 @@ func TestGuardRequest_PEPTenant(t *testing.T) {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			tenant, ok := PEPTenantFromContext(ctx)
+			tenant, ok := PEPTenantForScope(ctx, "sdn:read")
 			assert.Equal(t, tc.tenant, tenant)
 			assert.Equal(t, tc.tenant != "", ok)
+
+			// The decision is for the scope the PEP was asked, and no other.
+			for _, other := range []string{"sdn:write", "sdn", ""} {
+				tenant, ok = PEPTenantForScope(ctx, other)
+				assert.Empty(t, tenant, "scope %q", other)
+				assert.False(t, ok, "scope %q", other)
+			}
 		})
 	}
 }

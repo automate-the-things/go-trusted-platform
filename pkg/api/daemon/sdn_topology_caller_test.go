@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,6 +35,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -45,25 +49,36 @@ import (
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	sdksdn "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/sdn"
+	sdkgrpc "github.com/jeremyhahn/go-trusted-platform/sdk/go/transport/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // certificateBundle is a TLS bundle whose client certificate, trusted by the
 // server, names the user operator, or email when set, of tenant.
 func certificateBundle(t *testing.T, tenant, email string) *testutil.TestTLSBundle {
 	t.Helper()
+	if email != "" {
+		return subjectBundle(t, tenant, pkix.Name{CommonName: "somebody"}, []string{email}, nil)
+	}
+	return subjectBundle(t, tenant, pkix.Name{CommonName: "operator"}, nil, nil)
+}
+
+// subjectBundle is a TLS bundle whose client certificate, trusted by the
+// server, has this subject and these alternative names in tenant.
+func subjectBundle(t *testing.T, tenant string, subject pkix.Name, emails, dnsNames []string) *testutil.TestTLSBundle {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
+	subject.OrganizationalUnit = []string{tenant}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(4),
-		Subject:      pkix.Name{CommonName: "operator", OrganizationalUnit: []string{tenant}},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	if email != "" {
-		template.Subject.CommonName = "somebody"
-		template.EmailAddresses = []string{email}
+		SerialNumber:   big.NewInt(4),
+		Subject:        subject,
+		EmailAddresses: emails,
+		DNSNames:       dnsNames,
+		NotBefore:      time.Now().Add(-time.Hour),
+		NotAfter:       time.Now().Add(time.Hour),
+		KeyUsage:       x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	require.NoError(t, err)
@@ -76,8 +91,21 @@ func certificateBundle(t *testing.T, tenant, email string) *testutil.TestTLSBund
 }
 
 // topologyCertificateTransports connects, without a token, a client whose
-// certificate the transport's own authenticator turns into a wildcard grant.
+// certificate the transport's own authenticator turns into a wildcard grant or,
+// on gRPC, into an identity.
 var topologyCertificateTransports = map[string]func(*testing.T, *SDNService, *testutil.TestTLSBundle) grpc.ClientConnInterface{
+	"gRPC": func(t *testing.T, svc *SDNService, bundle *testutil.TestTLSBundle) grpc.ClientConnInterface {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		serveGRPCServices(t, lis, func(srv grpc.ServiceRegistrar) { platformv1.RegisterSDNServiceServer(srv, svc) },
+			grpc.Creds(credentials.NewTLS(bundle.ServerTLSConfig())),
+			grpc.UnaryInterceptor(MTLSUnaryInterceptor(&MTLSInterceptorConfig{
+				Authenticator: newTestMTLSPeerAuthenticator(t, bundle.CAPool).authenticator,
+			})))
+		adapter, err := sdkgrpc.Connect(context.Background(), platform.NewOptions(
+			platform.WithGRPCAddr(lis.Addr().String()), platform.WithTLSConfig(bundle.ClientTLSConfig())))
+		return connection(t, adapter, err)
+	},
 	"REST daemon": func(t *testing.T, svc *SDNService, bundle *testutil.TestTLSBundle) grpc.ClientConnInterface {
 		guard := apirest.NewScopeGuard(nil, newTestMTLSPeerAuthenticator(t, bundle.CAPool), nil)
 		return serveTopologyREST(t, bundle, daemonTopologyRoutes(t, svc, guard))
@@ -143,6 +171,52 @@ func TestNetworkTopology_SystemCertificateOverEveryTransport(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Only the common name or an e-mail SAN of a system tenant's certificate selects
+// the stored user whose sdn:read gives the whole network. The mTLS adapter names
+// a certificate without them by its subject serial number or its first DNS name:
+// such a name is refused, also when a user with sdn:read has it.
+func TestNetworkTopology_CertificateFieldThatNamesTheUser(t *testing.T) {
+	for name, connect := range topologyCertificateTransports {
+		for field, tc := range map[string]struct {
+			subject          pkix.Name
+			emails, dnsNames []string
+			admitted         bool
+		}{
+			"common name":           {subject: pkix.Name{CommonName: "operator"}, admitted: true},
+			"e-mail SAN":            {emails: []string{"operator@example.test"}, admitted: true},
+			"subject serial number": {subject: pkix.Name{SerialNumber: "operator"}},
+			"DNS name":              {dnsNames: []string{"operator"}},
+		} {
+			t.Run(name+"/"+field, func(t *testing.T) {
+				svc := newTopologyParityService(t)
+				src := svc.topologySource
+				src.peers = topologyPeers()
+				src.peers.iam = topologyUser("net-reader")
+				svc.setTopologySource(src)
+				bundle := subjectBundle(t, "system", tc.subject, tc.emails, tc.dnsNames)
+				client := sdksdn.NewClientFromGRPC(platformv1.NewSDNServiceClient(connect(t, svc, bundle)))
+
+				got, err := client.GetNetworkTopology(context.Background(), nil)
+				if !tc.admitted {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), errWholeTopologyDenied.Error())
+					assert.Nil(t, got)
+					return
+				}
+				require.NoError(t, err)
+				assert.Len(t, got.GetHosts(), 2)
+			})
+		}
+	}
+}
+
+// A grant without a token whose connection has no verified certificate names no
+// user, whatever its subject.
+func TestLeafUserMatcher_WithoutACertificate(t *testing.T) {
+	assert.Nil(t, leafUserMatcher(nil, "operator"))
+	assert.Nil(t, leafUserMatcher(&x509.Certificate{}, ""), "an empty common name is no name")
 }
 
 func assertOnlyTenantPorts(t *testing.T, topology *platformv1.NetworkTopology, tenant string) {
@@ -219,6 +293,71 @@ func TestNetworkTopology_LegacyTokenKeepsItsTenant(t *testing.T) {
 
 // The same bodyless request for the second page has the same answer from both
 // REST listeners, and that answer is the second page.
+// The IAM decision of a token without scopes is for the one permission that was
+// asked: a caller allowed sdn:delete gets no topology, one allowed sdn:read does.
+func TestGetNetworkTopology_DecisionForAnotherPermission(t *testing.T) {
+	tokens := legacyTokens{"system", "net-operator"}
+	for name, authorize := range map[string]func(t *testing.T, action string) context.Context{
+		"QUIC": func(t *testing.T, action string) context.Context {
+			var asked []*sdkiam.CheckRequest
+			guard := quic.NewAuthMiddleware(quic.WithQUICRequireAuth(true), quic.WithQUICTokenValidator(tokens),
+				quic.WithQUICAuthorizationChecker(&iamTokenAuthorizer{
+					principals: tokens, pep: pepGrantingRole("net-operator", "sdn", action, &asked),
+				}))
+			req := &quicwire.Request{Opcode: quicwire.OpSDNGetTopology, Token: "legacy"}
+			if action == "delete" {
+				req.Opcode = quicwire.OpSDNDeleteFlow
+			}
+			ctx, refused := guard.GuardRequest(context.Background(), req)
+			require.Nil(t, refused)
+			return ctx
+		},
+		"MCP": func(t *testing.T, action string) context.Context {
+			var asked []*sdkiam.CheckRequest
+			checker := mcp.NewAuthorizationChecker(nil, tokens,
+				mcp.WithPEPClient(pepGrantingRole("net-operator", "sdn", action, &asked)))
+			tool := map[string]string{"read": "sdn_get_topology", "delete": "sdn_delete_flow"}[action]
+			ctx, refused := checker.AuthorizeTool(context.Background(), tool, "legacy")
+			require.Nil(t, refused)
+			return ctx
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newTopologyParityService(t)
+			whole, err := svc.GetNetworkTopology(authorize(t, "read"), &platformv1.GetNetworkTopologyRequest{})
+			require.NoError(t, err)
+			assert.Len(t, whole.GetTopology().GetHosts(), 2)
+
+			refused, err := svc.GetNetworkTopology(authorize(t, "delete"), &platformv1.GetNetworkTopologyRequest{})
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Nil(t, refused)
+		})
+	}
+}
+
+// A query that does not parse is refused on both REST listeners: it is not
+// served as the first page of a request without parameters.
+func TestNetworkTopology_MalformedQueryOnBothRESTListeners(t *testing.T) {
+	svc := newTopologyParityService(t)
+	for name, register := range map[string]func(*mux.Router){
+		"daemon":     daemonTopologyRoutes(t, svc, apirest.NewScopeGuard(iamRESTTokens{topologyToken: *topologyGrant("system")}, nil, nil)),
+		"webservice": webserviceTopologyRoutes(t, svc, "system"),
+	} {
+		router := mux.NewRouter()
+		register(router)
+		for _, query := range []string{"pagination.page=%zz", "pagination.page=2;pagination.pageSize=1"} {
+			t.Run(name+"/"+query, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/topology", nil)
+				req.URL.RawQuery = query
+				req.Header.Set("Authorization", "Bearer "+topologyToken)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+				assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			})
+		}
+	}
+}
+
 func TestNetworkTopology_BodylessPageOnBothRESTListeners(t *testing.T) {
 	svc := newTopologyParityService(t)
 	ask := func(register func(*mux.Router), query string) []byte {
