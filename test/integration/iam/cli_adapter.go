@@ -701,7 +701,7 @@ func (a *CLIAdapter) CheckPermission(ctx context.Context, opts CheckPermissionOp
 		args = append(args, "--groups", strings.Join(opts.Groups, ","))
 	}
 	if len(opts.Context) > 0 {
-		args = append(args, "--context", formatAttributesForCLI(opts.Context))
+		args = append(args, "--request-context", formatAttributesForCLI(opts.Context))
 	}
 	if len(opts.Attributes) > 0 {
 		args = append(args, "--attributes", formatAttributesForCLI(opts.Attributes))
@@ -716,6 +716,46 @@ func (a *CLIAdapter) CheckPermission(ctx context.Context, opts CheckPermissionOp
 	if err := json.Unmarshal(output, &result); err != nil {
 		return nil, &CLIAdapterError{
 			Operation: "CheckPermission",
+			Message:   "failed to parse response",
+			Output:    string(output),
+		}
+	}
+
+	return &result, nil
+}
+
+// ============================================================================
+// Token Operations
+// ============================================================================
+
+// VerifyToken verifies the token in a file, or on standard input when the
+// options name no file. The returned error holds what the command printed.
+func (a *CLIAdapter) VerifyToken(ctx context.Context, opts VerifyTokenOptions) (*VerifyTokenResult, error) {
+	source := opts.TokenFile
+	if source == "" {
+		source = "-"
+	}
+	args := []string{"iam", "token", "verify",
+		"--token-file", source,
+		"--output", "json",
+		"--config", a.configPath,
+	}
+
+	cmd := exec.CommandContext(ctx, a.cliPath, args...)
+	cmd.Stdin = opts.Stdin
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, &CLIAdapterError{
+			Operation: "VerifyToken",
+			Message:   err.Error(),
+			Output:    string(output),
+		}
+	}
+
+	var result VerifyTokenResult
+	if err := json.Unmarshal(output, &result); err != nil {
+		return nil, &CLIAdapterError{
+			Operation: "VerifyToken",
 			Message:   "failed to parse response",
 			Output:    string(output),
 		}

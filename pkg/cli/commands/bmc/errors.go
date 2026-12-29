@@ -163,8 +163,8 @@ func (e ErrRequestEncodeFailed) Unwrap() error {
 	return e.Cause
 }
 
-// ErrOutputWriteFailed is returned when JSON output cannot be written to the
-// operator's terminal or pipe.
+// ErrOutputWriteFailed is returned when JSON or YAML output cannot be
+// written to the operator's terminal or pipe.
 type ErrOutputWriteFailed struct {
 	Cause error
 }

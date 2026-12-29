@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1309,6 +1310,70 @@ func testAttestation(t *testing.T, ctx context.Context, adapter DeviceCommands) 
 			t.Fatalf("%s: a nonce mismatch must name the nonce, got: %v", adapter.Name(), err)
 		}
 	})
+
+	t.Run("attest without challenge_id is refused", func(t *testing.T) {
+		// The device's own key signs the quote, so the missing challenge is
+		// the only reason to refuse the request.
+		key := newAttestationKey(t)
+		deviceID := registerDeviceWithTrustedKey(t, ctx, adapter, tenantID, testID+"-no-challenge", key)
+		before, err := adapter.GetDevice(ctx, GetDeviceOptions{TenantID: tenantID, DeviceID: deviceID})
+		if err != nil {
+			t.Fatalf("%s GetDevice before the attest: %v", adapter.Name(), err)
+		}
+
+		nonce := sha256.Sum256([]byte(testID + "-no-challenge"))
+		got, err := adapter.AttestDevice(ctx, AttestDeviceOptions{
+			TenantID: tenantID,
+			DeviceID: deviceID,
+			Evidence: signedQuoteEvidence(t, key, nonce[:]),
+		})
+		if err == nil {
+			t.Fatalf("%s evaluated an attest request without a challenge: %+v", adapter.Name(), got)
+		}
+		requireMissingChallengeRefusal(t, adapter, err)
+
+		after, err := adapter.GetDevice(ctx, GetDeviceOptions{TenantID: tenantID, DeviceID: deviceID})
+		if err != nil {
+			t.Fatalf("%s GetDevice after the refusal: %v", adapter.Name(), err)
+		}
+		if after.Device.State != before.Device.State || after.Device.StateReason != before.Device.StateReason {
+			t.Errorf("%s: a refused attest changed the device: state %q (%q), want %q (%q)", adapter.Name(),
+				after.Device.State, after.Device.StateReason, before.Device.State, before.Device.StateReason)
+		}
+	})
+}
+
+// requireMissingChallengeRefusal fails unless err refuses an attest request
+// for its missing challenge, with the transport's own status for an invalid
+// argument. platformctl refuses the command itself, before it connects.
+func requireMissingChallengeRefusal(t *testing.T, adapter DeviceCommands, err error) {
+	t.Helper()
+	msg := strings.ToLower(err.Error())
+	if _, isCLI := adapter.(*CLIAdapter); isCLI {
+		if !strings.Contains(msg, "challenge id is required") {
+			t.Fatalf("%s must refuse a missing --challenge-id, got: %v", adapter.Name(), err)
+		}
+		return
+	}
+
+	var restErr *RESTAdapterError
+	if errors.As(err, &restErr) {
+		if restErr.StatusCode != http.StatusBadRequest || !strings.Contains(restErr.Body, "challenge_id is required") {
+			t.Fatalf("%s must answer a missing challenge with 400, got %d: %s", adapter.Name(), restErr.StatusCode, restErr.Body)
+		}
+		return
+	}
+	var quicErr ErrQUICStatus
+	if errors.As(err, &quicErr) && quicErr.Status != quicwire.StatusInvalidArgument {
+		t.Fatalf("%s must answer a missing challenge with InvalidArgument, got status 0x%02x: %v", adapter.Name(), quicErr.Status, err)
+	}
+	var grpcErr interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &grpcErr) && grpcErr.GRPCStatus().Code() != codes.InvalidArgument {
+		t.Fatalf("%s must answer a missing challenge with InvalidArgument, got: %v", adapter.Name(), err)
+	}
+	if !strings.Contains(msg, "challenge_id is required") {
+		t.Fatalf("%s must name the missing challenge, got: %v", adapter.Name(), err)
+	}
 }
 
 // ============================================================================
