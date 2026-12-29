@@ -24,12 +24,8 @@ var (
 	ErrProfileFetchFailed = errors.New("provisioning: failed to fetch device profile")
 
 	// ErrConfigurationFetchFailed is returned when the device configuration
-	// request cannot be made
+	// request cannot be made, or would leave the configured https origin
 	ErrConfigurationFetchFailed = errors.New("provisioning: failed to fetch device configuration")
-
-	// ErrConfigurationOrigin is returned when the device configuration would
-	// come from anywhere but the configured https origin
-	ErrConfigurationOrigin = errors.New("provisioning: device configuration is fetched only from the configured https origin")
 
 	// ErrConfigurationNotBound is returned when the server holds no platform
 	// configuration for this device

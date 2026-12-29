@@ -267,13 +267,16 @@ whose enrollment recorded none gets `500` until one profile is left with the
 key or the device enrolls again through the binding; the server log names the
 profiles.
 
-Both clients (`provisioning.GetConfiguration`) refuse a server URL that is not
-`https` before they send anything, follow a redirect only within the scheme,
-host and port of that URL (`ErrConfigurationOrigin`), and refuse a response
-above 1 MiB (`ErrInvalidResponse`). Hosts are compared in their ASCII form
-(IDNA), the name the client connects to; a host that has none is refused. The
-status decides a refusal even when its body is cut off; a configuration whose
-body is cut off is a connection failure (`ErrConnectionFailed`).
+The provisioning client and the initrd share one fetch (`internal/configfetch`).
+It refuses a server URL that is not `https` before it sends anything, follows a
+redirect only within the scheme, host and port of that URL, and refuses a
+response above 1 MiB. Hosts are compared in their ASCII form (IDNA), the name
+the client connects to; a host that has none is refused. The status decides a
+refusal even when its body is cut off; a configuration whose body is cut off is
+a connection failure. `provisioning.Client.FetchConfiguration` returns these as
+`ErrConfigurationFetchFailed` (another origin), `ErrInvalidResponse` (too large
+or not decodable), `ErrConnectionFailed`, `ErrConfigurationNotBound` (`404`) and
+`ErrServerError` (any other refusal).
 
 Status codes: `401` no client certificate, or one the platform CA did not issue;
 `403` no device records the certificate as its IDevID, or the device
