@@ -354,21 +354,26 @@ message GetTenantDEKStatusResponse {
 // Per-Tenant Barrier Messages (added 2026-04-28)
 // =============================================================================
 
-// InitTenantBarrier explicitly initializes a per-tenant barrier with optional
-// Shamir threshold/shares configuration. Threshold and shares default to zero
-// (deterministic non-Shamir init); set both to non-zero to enable Shamir.
+// InitTenantBarrier initializes a per-tenant barrier with the operator's
+// passphrase. A request without a passphrase is refused, and so is one whose
+// threshold or shares is not zero. The server clears the passphrase of the
+// request it is handed once it has answered.
 message InitTenantBarrierRequest {
   string tenant_id = 1;
   int32 threshold = 2;
   int32 shares = 3;
+  // The secret that unseals the barrier, byte for byte. The platform keeps no
+  // copy: whoever loses it loses the tenant's data.
+  bytes passphrase = 4;
 }
 
 message InitTenantBarrierResponse {
   Status status = 1;
 }
 
-// UnsealTenantBarrier unseals a per-tenant barrier. An empty key falls back
-// to the deterministic init credential.
+// UnsealTenantBarrier unseals a per-tenant barrier with the passphrase it was
+// initialized with. An empty key is refused. The server clears the key of the
+// request it is handed once it has answered.
 message UnsealTenantBarrierRequest {
   string tenant_id = 1;
   bytes key = 2;
