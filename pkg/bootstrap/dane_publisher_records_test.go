@@ -16,9 +16,12 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
+	dnsconfig "github.com/jeremyhahn/go-trusted-platform/pkg/dns"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
 // PublishRecords writes pre-derived TLSA records verbatim and re-signs the zone
@@ -125,5 +128,81 @@ func TestPublishRecords_ZoneNotFound(t *testing.T) {
 	var pubErr ErrDANEPublishFailed
 	if !errors.As(err, &pubErr) {
 		t.Fatalf("expected ErrDANEPublishFailed, got %T: %v", err, err)
+	}
+}
+
+// Publishing again for a certificate renewed under the same CA leaves the zone
+// with the TLSA record it had. The records go through the platform's DNS
+// service, which holds that rule.
+func TestPublishRecords_RenewalKeepsOneRecord(t *testing.T) {
+	ctx := context.Background()
+	storage := quicbaas.NewMockStorage()
+	if err := storage.Start(ctx); err != nil {
+		t.Fatalf("start the store: %v", err)
+	}
+	svc, err := dnsconfig.NewService(&dnsconfig.Params{
+		TenantID:  "platform",
+		Config:    &dnsconfig.Config{},
+		Datastore: dnsconfig.NewDatastore(storage, daneTestLogger()),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.CreateZone(ctx, "example.com."); err != nil {
+		t.Fatalf("CreateZone: %v", err)
+	}
+	stored := func() []*entities.TLSARecord {
+		t.Helper()
+		zone, err := svc.Zone(ctx, "example.com.")
+		if err != nil {
+			t.Fatalf("Zone: %v", err)
+		}
+		return zone.RecordSet.TLSARecords
+	}
+
+	publisher := NewDANEPublisher(svc, testDANEConfig(false), daneTestLogger())
+	ca := testCert(t, "Test CA", true)
+	issue := func() {
+		t.Helper()
+		leaf := testCert(t, "host.example.com", false)
+		if err := publisher.PublishForCertificate(ctx, leaf, ca, "host.example.com", 443, "example.com."); err != nil {
+			t.Fatalf("PublishForCertificate: %v", err)
+		}
+	}
+
+	issue()
+	first := stored()
+	if len(first) != 1 {
+		t.Fatalf("expected 1 record after the first issue, got %d", len(first))
+	}
+
+	issue()
+	again := *first[0]
+	if err := publisher.PublishRecords(ctx, "example.com.", []*entities.TLSARecord{&again}); err != nil {
+		t.Fatalf("PublishRecords: %v", err)
+	}
+	if renewed := stored(); !reflect.DeepEqual(first, renewed) {
+		t.Fatalf("the renewal changed the TLSA records: had %d, now %d", len(first), len(renewed))
+	}
+}
+
+// Records are removed whichever way the zone spells their owner name.
+func TestRemoveForHostname_AnySpelling(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestDNSService()
+	svc.zones["example.com."] = &entities.Zone{Name: "example.com."}
+	svc.zones["example.com."].SetTLSARecords([]*entities.TLSARecord{
+		{Name: "_443._tcp.host", Usage: 2, Data: "aa"},
+		{Name: "_443._TCP.Host.example.com.", Usage: 3, Data: "bb"},
+		{Name: "_443._tcp.other.example.com.", Usage: 2, Data: "aa"},
+	})
+	publisher := NewDANEPublisher(svc, testDANEConfig(false), daneTestLogger())
+
+	if err := publisher.RemoveForHostname(ctx, "host.example.com", 443, "example.com."); err != nil {
+		t.Fatalf("RemoveForHostname: %v", err)
+	}
+	left := svc.zones["example.com."].RecordSet.TLSARecords
+	if len(left) != 1 || left[0].Name != "_443._tcp.other.example.com." {
+		t.Fatalf("expected only the other host's record, got %d records", len(left))
 	}
 }
