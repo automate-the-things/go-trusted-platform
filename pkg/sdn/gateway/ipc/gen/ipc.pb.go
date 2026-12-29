@@ -2970,6 +2970,97 @@ func (x *ServiceRefusal) GetAnycastPrefix() string {
 	return ""
 }
 
+type RoutingProcessRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutingProcessRequest) Reset() {
+	*x = RoutingProcessRequest{}
+	mi := &file_ipc_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingProcessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingProcessRequest) ProtoMessage() {}
+
+func (x *RoutingProcessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingProcessRequest.ProtoReflect.Descriptor instead.
+func (*RoutingProcessRequest) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{52}
+}
+
+// RoutingProcessResponse is the pidfs inode of the routing child's pidfd,
+// which no other process has during the boot. Both fields are zero while no
+// routing child runs.
+type RoutingProcessResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Dev           uint64                 `protobuf:"varint,1,opt,name=dev,proto3" json:"dev,omitempty"`
+	Ino           uint64                 `protobuf:"varint,2,opt,name=ino,proto3" json:"ino,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutingProcessResponse) Reset() {
+	*x = RoutingProcessResponse{}
+	mi := &file_ipc_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingProcessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingProcessResponse) ProtoMessage() {}
+
+func (x *RoutingProcessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ipc_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingProcessResponse.ProtoReflect.Descriptor instead.
+func (*RoutingProcessResponse) Descriptor() ([]byte, []int) {
+	return file_ipc_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *RoutingProcessResponse) GetDev() uint64 {
+	if x != nil {
+		return x.Dev
+	}
+	return 0
+}
+
+func (x *RoutingProcessResponse) GetIno() uint64 {
+	if x != nil {
+		return x.Ino
+	}
+	return 0
+}
+
 var File_ipc_proto protoreflect.FileDescriptor
 
 const file_ipc_proto_rawDesc = "" +
@@ -3133,7 +3224,11 @@ const file_ipc_proto_rawDesc = "" +
 	"\x0enot_configured\x18\t \x01(\bR\rnotConfigured\x12\x16\n" +
 	"\x06prefix\x18\n" +
 	" \x01(\tR\x06prefix\x12%\n" +
-	"\x0eanycast_prefix\x18\v \x01(\tR\ranycastPrefix*\xd4\x01\n" +
+	"\x0eanycast_prefix\x18\v \x01(\tR\ranycastPrefix\"\x17\n" +
+	"\x15RoutingProcessRequest\"<\n" +
+	"\x16RoutingProcessResponse\x12\x10\n" +
+	"\x03dev\x18\x01 \x01(\x04R\x03dev\x12\x10\n" +
+	"\x03ino\x18\x02 \x01(\x04R\x03ino*\xd4\x01\n" +
 	"\fProcessState\x12\x1d\n" +
 	"\x19PROCESS_STATE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aPROCESS_STATE_INITIALIZING\x10\x01\x12\x19\n" +
@@ -3186,8 +3281,7 @@ const file_ipc_proto_rawDesc = "" +
 	"\x0eInstallVPNPeer\x12&.gatewayd.ipc.v1.InstallVPNPeerRequest\x1a'.gatewayd.ipc.v1.InstallVPNPeerResponse\x12^\n" +
 	"\rRemoveVPNPeer\x12%.gatewayd.ipc.v1.RemoveVPNPeerRequest\x1a&.gatewayd.ipc.v1.RemoveVPNPeerResponse\x12j\n" +
 	"\x11ReconcileVPNPeers\x12).gatewayd.ipc.v1.ReconcileVPNPeersRequest\x1a*.gatewayd.ipc.v1.ReconcileVPNPeersResponse\x12[\n" +
-	"\fRenewVPNPeer\x12$.gatewayd.ipc.v1.RenewVPNPeerRequest\x1a%.gatewayd.ipc.v1.RenewVPNPeerResponse2\xa9\n" +
-	"\n" +
+	"\fRenewVPNPeer\x12$.gatewayd.ipc.v1.RenewVPNPeerRequest\x1a%.gatewayd.ipc.v1.RenewVPNPeerResponse2\x8c\v\n" +
 	"\x16GatewayServicesService\x12O\n" +
 	"\bLBStatus\x12 .gatewayd.ipc.v1.LBStatusRequest\x1a!.gatewayd.ipc.v1.LBStatusResponse\x12O\n" +
 	"\bListVIPs\x12 .gatewayd.ipc.v1.ListVIPsRequest\x1a!.gatewayd.ipc.v1.ListVIPsResponse\x12I\n" +
@@ -3203,7 +3297,8 @@ const file_ipc_proto_rawDesc = "" +
 	"\bBGPPeers\x12 .gatewayd.ipc.v1.BGPPeersRequest\x1a!.gatewayd.ipc.v1.BGPPeersResponse0\x01\x12Z\n" +
 	"\vBGPPrefixes\x12#.gatewayd.ipc.v1.BGPPrefixesRequest\x1a$.gatewayd.ipc.v1.BGPPrefixesResponse0\x01\x12X\n" +
 	"\vBGPAnnounce\x12#.gatewayd.ipc.v1.BGPAnnounceRequest\x1a$.gatewayd.ipc.v1.BGPAnnounceResponse\x12X\n" +
-	"\vBGPWithdraw\x12#.gatewayd.ipc.v1.BGPWithdrawRequest\x1a$.gatewayd.ipc.v1.BGPWithdrawResponseBIZGgithub.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen;ipcv1b\x06proto3"
+	"\vBGPWithdraw\x12#.gatewayd.ipc.v1.BGPWithdrawRequest\x1a$.gatewayd.ipc.v1.BGPWithdrawResponse\x12a\n" +
+	"\x0eRoutingProcess\x12&.gatewayd.ipc.v1.RoutingProcessRequest\x1a'.gatewayd.ipc.v1.RoutingProcessResponseBIZGgithub.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen;ipcv1b\x06proto3"
 
 var (
 	file_ipc_proto_rawDescOnce sync.Once
@@ -3218,7 +3313,7 @@ func file_ipc_proto_rawDescGZIP() []byte {
 }
 
 var file_ipc_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_ipc_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_ipc_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
 var file_ipc_proto_goTypes = []any{
 	(ProcessState)(0),                 // 0: gatewayd.ipc.v1.ProcessState
 	(VPNPeerRefusalClass)(0),          // 1: gatewayd.ipc.v1.VPNPeerRefusalClass
@@ -3275,6 +3370,8 @@ var file_ipc_proto_goTypes = []any{
 	(*PerfConntrackRequest)(nil),      // 52: gatewayd.ipc.v1.PerfConntrackRequest
 	(*PerfConntrackResponse)(nil),     // 53: gatewayd.ipc.v1.PerfConntrackResponse
 	(*ServiceRefusal)(nil),            // 54: gatewayd.ipc.v1.ServiceRefusal
+	(*RoutingProcessRequest)(nil),     // 55: gatewayd.ipc.v1.RoutingProcessRequest
+	(*RoutingProcessResponse)(nil),    // 56: gatewayd.ipc.v1.RoutingProcessResponse
 }
 var file_ipc_proto_depIdxs = []int32{
 	54, // 0: gatewayd.ipc.v1.BGPStatusResponse.refusal:type_name -> gatewayd.ipc.v1.ServiceRefusal
@@ -3328,31 +3425,33 @@ var file_ipc_proto_depIdxs = []int32{
 	7,  // 48: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:input_type -> gatewayd.ipc.v1.BGPPrefixesRequest
 	9,  // 49: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:input_type -> gatewayd.ipc.v1.BGPAnnounceRequest
 	11, // 50: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:input_type -> gatewayd.ipc.v1.BGPWithdrawRequest
-	15, // 51: gatewayd.ipc.v1.ProcessControlService.Status:output_type -> gatewayd.ipc.v1.StatusResponse
-	17, // 52: gatewayd.ipc.v1.ProcessControlService.Snapshot:output_type -> gatewayd.ipc.v1.SnapshotResponse
-	20, // 53: gatewayd.ipc.v1.ProcessControlService.SetPeers:output_type -> gatewayd.ipc.v1.SetPeersResponse
-	22, // 54: gatewayd.ipc.v1.DatapathService.ApplyDesired:output_type -> gatewayd.ipc.v1.ApplyDesiredResponse
-	25, // 55: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:output_type -> gatewayd.ipc.v1.InstallVPNPeerResponse
-	27, // 56: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:output_type -> gatewayd.ipc.v1.RemoveVPNPeerResponse
-	29, // 57: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:output_type -> gatewayd.ipc.v1.ReconcileVPNPeersResponse
-	31, // 58: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:output_type -> gatewayd.ipc.v1.RenewVPNPeerResponse
-	35, // 59: gatewayd.ipc.v1.GatewayServicesService.LBStatus:output_type -> gatewayd.ipc.v1.LBStatusResponse
-	37, // 60: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:output_type -> gatewayd.ipc.v1.ListVIPsResponse
-	39, // 61: gatewayd.ipc.v1.GatewayServicesService.GetVIP:output_type -> gatewayd.ipc.v1.GetVIPResponse
-	41, // 62: gatewayd.ipc.v1.GatewayServicesService.AddVIP:output_type -> gatewayd.ipc.v1.AddVIPResponse
-	43, // 63: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:output_type -> gatewayd.ipc.v1.RemoveVIPResponse
-	45, // 64: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:output_type -> gatewayd.ipc.v1.SetVIPBackendsResponse
-	47, // 65: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:output_type -> gatewayd.ipc.v1.NAT64StatusResponse
-	49, // 66: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:output_type -> gatewayd.ipc.v1.PerfFlowsResponse
-	51, // 67: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:output_type -> gatewayd.ipc.v1.PerfDatapathResponse
-	53, // 68: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:output_type -> gatewayd.ipc.v1.PerfConntrackResponse
-	4,  // 69: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:output_type -> gatewayd.ipc.v1.BGPStatusResponse
-	6,  // 70: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:output_type -> gatewayd.ipc.v1.BGPPeersResponse
-	8,  // 71: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:output_type -> gatewayd.ipc.v1.BGPPrefixesResponse
-	10, // 72: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:output_type -> gatewayd.ipc.v1.BGPAnnounceResponse
-	12, // 73: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:output_type -> gatewayd.ipc.v1.BGPWithdrawResponse
-	51, // [51:74] is the sub-list for method output_type
-	28, // [28:51] is the sub-list for method input_type
+	55, // 51: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:input_type -> gatewayd.ipc.v1.RoutingProcessRequest
+	15, // 52: gatewayd.ipc.v1.ProcessControlService.Status:output_type -> gatewayd.ipc.v1.StatusResponse
+	17, // 53: gatewayd.ipc.v1.ProcessControlService.Snapshot:output_type -> gatewayd.ipc.v1.SnapshotResponse
+	20, // 54: gatewayd.ipc.v1.ProcessControlService.SetPeers:output_type -> gatewayd.ipc.v1.SetPeersResponse
+	22, // 55: gatewayd.ipc.v1.DatapathService.ApplyDesired:output_type -> gatewayd.ipc.v1.ApplyDesiredResponse
+	25, // 56: gatewayd.ipc.v1.VPNPlaneService.InstallVPNPeer:output_type -> gatewayd.ipc.v1.InstallVPNPeerResponse
+	27, // 57: gatewayd.ipc.v1.VPNPlaneService.RemoveVPNPeer:output_type -> gatewayd.ipc.v1.RemoveVPNPeerResponse
+	29, // 58: gatewayd.ipc.v1.VPNPlaneService.ReconcileVPNPeers:output_type -> gatewayd.ipc.v1.ReconcileVPNPeersResponse
+	31, // 59: gatewayd.ipc.v1.VPNPlaneService.RenewVPNPeer:output_type -> gatewayd.ipc.v1.RenewVPNPeerResponse
+	35, // 60: gatewayd.ipc.v1.GatewayServicesService.LBStatus:output_type -> gatewayd.ipc.v1.LBStatusResponse
+	37, // 61: gatewayd.ipc.v1.GatewayServicesService.ListVIPs:output_type -> gatewayd.ipc.v1.ListVIPsResponse
+	39, // 62: gatewayd.ipc.v1.GatewayServicesService.GetVIP:output_type -> gatewayd.ipc.v1.GetVIPResponse
+	41, // 63: gatewayd.ipc.v1.GatewayServicesService.AddVIP:output_type -> gatewayd.ipc.v1.AddVIPResponse
+	43, // 64: gatewayd.ipc.v1.GatewayServicesService.RemoveVIP:output_type -> gatewayd.ipc.v1.RemoveVIPResponse
+	45, // 65: gatewayd.ipc.v1.GatewayServicesService.SetVIPBackends:output_type -> gatewayd.ipc.v1.SetVIPBackendsResponse
+	47, // 66: gatewayd.ipc.v1.GatewayServicesService.NAT64Status:output_type -> gatewayd.ipc.v1.NAT64StatusResponse
+	49, // 67: gatewayd.ipc.v1.GatewayServicesService.PerfFlows:output_type -> gatewayd.ipc.v1.PerfFlowsResponse
+	51, // 68: gatewayd.ipc.v1.GatewayServicesService.PerfDatapath:output_type -> gatewayd.ipc.v1.PerfDatapathResponse
+	53, // 69: gatewayd.ipc.v1.GatewayServicesService.PerfConntrack:output_type -> gatewayd.ipc.v1.PerfConntrackResponse
+	4,  // 70: gatewayd.ipc.v1.GatewayServicesService.BGPStatus:output_type -> gatewayd.ipc.v1.BGPStatusResponse
+	6,  // 71: gatewayd.ipc.v1.GatewayServicesService.BGPPeers:output_type -> gatewayd.ipc.v1.BGPPeersResponse
+	8,  // 72: gatewayd.ipc.v1.GatewayServicesService.BGPPrefixes:output_type -> gatewayd.ipc.v1.BGPPrefixesResponse
+	10, // 73: gatewayd.ipc.v1.GatewayServicesService.BGPAnnounce:output_type -> gatewayd.ipc.v1.BGPAnnounceResponse
+	12, // 74: gatewayd.ipc.v1.GatewayServicesService.BGPWithdraw:output_type -> gatewayd.ipc.v1.BGPWithdrawResponse
+	56, // 75: gatewayd.ipc.v1.GatewayServicesService.RoutingProcess:output_type -> gatewayd.ipc.v1.RoutingProcessResponse
+	52, // [52:76] is the sub-list for method output_type
+	28, // [28:52] is the sub-list for method input_type
 	28, // [28:28] is the sub-list for extension type_name
 	28, // [28:28] is the sub-list for extension extendee
 	0,  // [0:28] is the sub-list for field type_name
@@ -3369,7 +3468,7 @@ func file_ipc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ipc_proto_rawDesc), len(file_ipc_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   52,
+			NumMessages:   54,
 			NumExtensions: 0,
 			NumServices:   4,
 		},

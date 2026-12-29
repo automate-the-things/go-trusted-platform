@@ -106,16 +106,33 @@ func claimSocket(path string, pid int) (err error) {
 	return unix.Fchownat(fd, "", os.Geteuid(), -1, unix.AT_EMPTY_PATH)
 }
 
-// ServeConfiguration answers platformd's BGPStatus on ipc.SupervisorSocket
-// from bgp, the supervisor's own gateway. That gateway runs no speaker: its
-// refusal says whether the gateway has a bgp: section, whichever children
-// run. The supervisor's own account and platformUIDs may ask that, and no
-// caller may ask anything else. The returned function stops serving.
+// routingProcess returns the identity of the routing process that runs now,
+// or the zero value when none does.
+func (s *Supervisor) routingProcess() peercred.PidfdIdentity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, proc := range s.processes {
+		if !claimsSocket(proc.def) || proc.child == nil {
+			continue
+		}
+		if child, ok := proc.child.(identifiedChild); ok {
+			return child.Identity()
+		}
+	}
+	return peercred.PidfdIdentity{}
+}
+
+// ServeConfiguration answers platformd on ipc.SupervisorSocket: BGPStatus
+// from bgp, the supervisor's own gateway, and RoutingProcess with the routing
+// process that runs now. That gateway runs no speaker: its refusal says
+// whether the gateway has a bgp: section, whichever children run. The
+// supervisor's own account and platformUIDs may ask those two, and no caller
+// may ask anything else. The returned function stops serving.
 func (s *Supervisor) ServeConfiguration(bgp ipc.BGP, platformUIDs []uint32) (func(), error) {
 	if err := s.ensureRuntimeDir(); err != nil {
 		return nil, err
 	}
-	server := ipc.NewConfigurationServer(bgp, ipc.Policy{
+	server := ipc.NewConfigurationServer(bgp, s.routingProcess, ipc.Policy{
 		ControlUIDs:  []uint32{uint32(os.Getuid())},
 		PlatformUIDs: platformUIDs,
 	})

@@ -17,10 +17,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	ipcv1 "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc/gen"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
 var (
@@ -431,15 +436,20 @@ func TestBGP_TheReservedPrefixRefusalCrossesTheSocket(t *testing.T) {
 	}
 }
 
-// TestConfigurationServer_AnswersOnlyBGPStatus calls every method of every
-// service under a uid the policy admits as the supervisor.
-func TestConfigurationServer_AnswersOnlyBGPStatus(t *testing.T) {
+// TestConfigurationServer_AnswersOnlyTheConfiguration calls every method of
+// every service under a uid the policy admits as the supervisor.
+func TestConfigurationServer_AnswersOnlyTheConfiguration(t *testing.T) {
 	fake := &fakeBGP{err: &gateway.ErrBGPNotConfigured{}}
-	client := serveOn(t, NewConfigurationServer(fake, selfPolicy()))
+	routing := peercred.PidfdIdentity{Dev: 7, Ino: 9}
+	client := serveOn(t, NewConfigurationServer(fake, func() peercred.PidfdIdentity { return routing }, selfPolicy()))
 	ctx := testContext(t)
 
+	if got, err := client.RoutingProcess(ctx); err != nil || got != routing {
+		t.Errorf("RoutingProcess = %+v, %v, want %+v", got, err, routing)
+	}
 	for method := range methodAdmissions {
-		if method == ipcv1.GatewayServicesService_BGPStatus_FullMethodName {
+		if method == ipcv1.GatewayServicesService_BGPStatus_FullMethodName ||
+			method == ipcv1.GatewayServicesService_RoutingProcess_FullMethodName {
 			continue
 		}
 		// An empty message decodes as any request, and a stream's refusal
@@ -489,12 +499,24 @@ func TestDialSupervised_ReachesASocketOfTheDirectorysOwner(t *testing.T) {
 	}
 }
 
+// serveSupervisor serves a supervisor's own socket that names what routing
+// returns as the routing process.
+func serveSupervisor(t *testing.T, routing func() peercred.PidfdIdentity) *Client {
+	t.Helper()
+	return serveOn(t, NewConfigurationServer(&fakeBGP{}, routing, selfPolicy()))
+}
+
 // A kernel process runs under the supervisor's user ID, as this test's server
-// runs under the user ID that owns the directory.
+// runs under the user ID that owns the directory. It is refused even when the
+// supervisor names it.
 func TestDialRouting_RefusesAnotherProcessOfTheSupervisorsUID(t *testing.T) {
+	requirePidfs(t)
+	pidfd, self := pidfdOf(t, os.Getpid())
+	defer pidfd.Close()
+	supervisor := serveSupervisor(t, func() peercred.PidfdIdentity { return self })
 	fake := &fakeBGP{}
 	path := serveBGP(t, fake, selfPolicy()).path
-	client, err := DialRouting(path)
+	client, err := DialRouting(path, supervisor)
 	if err != nil {
 		t.Fatalf("DialRouting: %v", err)
 	}
@@ -510,11 +532,161 @@ func TestDialRouting_RefusesAnotherProcessOfTheSupervisorsUID(t *testing.T) {
 	}
 
 	var untrusted *ErrSocketUntrusted
-	if _, err := dialRouting(testContext(t), path); !errors.As(err, &untrusted) {
+	if _, err := dialRouting(testContext(t), path, supervisor); !errors.As(err, &untrusted) {
 		t.Errorf("%v, want *ErrSocketUntrusted", err)
 	}
-	if _, err := dialRouting(testContext(t), path+".absent"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := dialRouting(testContext(t), path+".absent", supervisor); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an absent socket: %v", err)
+	}
+}
+
+// routingHelperEnv makes the test binary a routing process: it serves the BGP
+// calls on the socket the variable names until it is killed.
+const routingHelperEnv = "GATEWAY_IPC_ROUTING_HELPER_SOCKET"
+
+// TestRoutingHelperProcess is not a test: it is the helper process.
+func TestRoutingHelperProcess(t *testing.T) {
+	path := os.Getenv(routingHelperEnv)
+	if path == "" {
+		t.Skip("helper process only")
+	}
+	// The status names the process that answers.
+	srv := NewServer(&fakeNode{state: gateway.GatewayStateRunning}, selfPolicy())
+	srv.SetServices(Services{BGP: &pidBGP{}})
+	if err := srv.Listen(path, 0o600, -1); err != nil {
+		os.Exit(2)
+	}
+	_ = srv.Serve()
+	os.Exit(3)
+}
+
+// pidBGP reports its process ID as the speaker's AS number.
+type pidBGP struct{ fakeBGP }
+
+func (pidBGP) BGPStatus(context.Context) (bgp.SpeakerStatus, error) {
+	return bgp.SpeakerStatus{ASN: uint32(os.Getpid())}, nil
+}
+
+// routingHelper is a running routing process of this test's account.
+type routingHelper struct {
+	pid      int
+	identity peercred.PidfdIdentity
+	kill     func()
+}
+
+// startRoutingHelper runs a routing process that serves path.
+func startRoutingHelper(t *testing.T, path string) routingHelper {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestRoutingHelperProcess$")
+	cmd.Env = append(os.Environ(), routingHelperEnv+"="+path)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	kill := sync.OnceFunc(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	t.Cleanup(kill)
+	pidfd, identity := pidfdOf(t, cmd.Process.Pid)
+	_ = pidfd.Close()
+
+	client, err := Dial(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for ctx := testContext(t); ; time.Sleep(10 * time.Millisecond) {
+		if got, err := client.BGPStatus(ctx); err == nil && got.ASN == uint32(cmd.Process.Pid) {
+			return routingHelper{pid: cmd.Process.Pid, identity: identity, kill: kill}
+		} else if ctx.Err() != nil {
+			t.Fatalf("the routing process did not serve: %v, %v", got, err)
+		}
+	}
+}
+
+// Two routing processes of one account listen, each on a socket the
+// supervisor's account owns. Only the one the supervisor names is called, and
+// after a restart only its successor.
+func TestDialRouting_AcceptsOnlyTheProcessTheSupervisorRuns(t *testing.T) {
+	requirePidfs(t)
+	// A socket path holds 107 bytes, which t.TempDir under a long TMPDIR
+	// exceeds.
+	socketPath := func() string {
+		dir, err := os.MkdirTemp("/tmp", "gwrt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return filepath.Join(dir, "routing.sock")
+	}
+	path := socketPath()
+	verified := startRoutingHelper(t, path)
+	otherPath := socketPath()
+	other := startRoutingHelper(t, otherPath)
+
+	var routing atomic.Pointer[peercred.PidfdIdentity]
+	routing.Store(&verified.identity)
+	supervisor := serveSupervisor(t, func() peercred.PidfdIdentity { return *routing.Load() })
+
+	// The helpers share this test's user ID, which owns the sockets, so
+	// DialRouting refuses both; its reason says which check did.
+	refusal := func(path string) string {
+		t.Helper()
+		var untrusted *ErrSocketUntrusted
+		if _, err := dialRouting(testContext(t), path, supervisor); !errors.As(err, &untrusted) {
+			t.Fatalf("%v, want *ErrSocketUntrusted", err)
+		}
+		return untrusted.Reason
+	}
+	const notTheProcess = "a process listens on it that is not the routing process the supervisor runs"
+	if got := refusal(otherPath); got != notTheProcess {
+		t.Errorf("another routing process: %s", got)
+	}
+	if got := refusal(path); got == notTheProcess {
+		t.Errorf("the verified routing process: %s", got)
+	}
+
+	client, err := dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		conn, _, err := dialVerified(ctx, path, supervisor)
+		return conn, err
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if got, err := client.BGPStatus(testContext(t)); err != nil || got.ASN != uint32(verified.pid) {
+		t.Fatalf("BGPStatus = %+v, %v, want the verified process %d", got, err, verified.pid)
+	}
+
+	verified.kill()
+	restarted := startRoutingHelper(t, path)
+	if _, _, err := dialVerified(testContext(t), path, supervisor); err == nil {
+		t.Error("a process the supervisor does not name yet was accepted")
+	}
+	routing.Store(&restarted.identity)
+	for ctx := testContext(t); ; time.Sleep(10 * time.Millisecond) {
+		got, err := client.BGPStatus(ctx)
+		if err == nil {
+			if got.ASN != uint32(restarted.pid) {
+				t.Errorf("process %d answered, want the restarted process %d", got.ASN, restarted.pid)
+			}
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("the restarted process was never reached: %v", err)
+		}
+	}
+
+	routing.Store(&peercred.PidfdIdentity{})
+	var untrusted *ErrSocketUntrusted
+	for _, path := range []string{path, otherPath} {
+		if _, _, err := dialVerified(testContext(t), path, supervisor); !errors.As(err, &untrusted) {
+			t.Errorf("no routing process runs: %v, want *ErrSocketUntrusted", err)
+		}
+	}
+	other.kill()
+	if _, _, err := dialVerified(testContext(t), path, closedClient(t)); err == nil {
+		t.Error("a listener was accepted without the supervisor's answer")
 	}
 }
 

@@ -85,20 +85,24 @@ func DialSupervised(path string) (*Client, error) {
 // supervisor takes over once the kernel has told it that the process it
 // launched listens there. Ownership alone does not prove that takeover: the
 // kernel processes run under the supervisor's user ID, so a socket they bind
-// is the supervisor's too. The routing process runs under the service account,
-// and a kernel process holds no capability to become it, so every connection
-// is also refused when the listener runs under the socket's owner. What is
-// left is the socket the supervisor verified and gave its ownership to.
-func DialRouting(path string) (*Client, error) {
+// is the supervisor's too, and a routing process that was replaced may still
+// listen on one. Every connection is therefore also refused unless the kernel
+// names the routing process that supervisor reports at that moment as the
+// listener. A routing process the supervisor has restarted is thus accepted
+// on the next connection, and the one before it no longer is. A listener
+// under the socket owner's user ID is refused whatever supervisor reports.
+//
+// The caller owns supervisor and keeps it open as long as the returned client.
+func DialRouting(path string, supervisor *Client) (*Client, error) {
 	return dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-		return dialRouting(ctx, path)
+		return dialRouting(ctx, path, supervisor)
 	}))
 }
 
-// dialRouting is dialOwned with the listener's identity checked before a byte
-// is sent to it.
-func dialRouting(ctx context.Context, path string) (net.Conn, error) {
-	conn, owner, err := dialOwned(ctx, path)
+// dialRouting is dialVerified with the listener's user ID checked as well,
+// before a byte is sent to it.
+func dialRouting(ctx context.Context, path string, supervisor *Client) (net.Conn, error) {
+	conn, owner, err := dialVerified(ctx, path, supervisor)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +116,51 @@ func dialRouting(ctx context.Context, path string) (net.Conn, error) {
 		return nil, errors.Join(err, conn.Close())
 	}
 	return conn, nil
+}
+
+// dialVerified is dialOwned with the listener compared with the routing
+// process supervisor reports.
+func dialVerified(ctx context.Context, path string, supervisor *Client) (net.Conn, uint32, error) {
+	conn, owner, err := dialOwned(ctx, path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := verifyListener(ctx, path, conn, supervisor); err != nil {
+		return nil, 0, errors.Join(err, conn.Close())
+	}
+	return conn, owner, nil
+}
+
+// verifyListener refuses a connection whose listener is not the routing
+// process that supervisor reports.
+func verifyListener(ctx context.Context, path string, conn net.Conn, supervisor *Client) error {
+	pidfd, listener, err := peercred.ReadPeerPidfd(conn)
+	if err != nil {
+		return &ErrSocketPath{Path: path, Op: "identify the listener of", Cause: err}
+	}
+	// The pidfd is held until the comparison is done.
+	defer func() { _ = pidfd.Close() }()
+	routing, err := supervisor.RoutingProcess(ctx)
+	if err != nil {
+		return &ErrSocketPath{Path: path, Op: "ask the supervisor for the process of", Cause: err}
+	}
+	if routing.IsZero() {
+		return &ErrSocketUntrusted{Path: path, Reason: "the supervisor runs no routing process"}
+	}
+	if listener != routing {
+		return &ErrSocketUntrusted{Path: path, Reason: "a process listens on it that is not the routing process the supervisor runs"}
+	}
+	return nil
+}
+
+// RoutingProcess returns the identity of the routing process that runs now,
+// or the zero value when none does. Only the supervisor's socket answers it.
+func (c *Client) RoutingProcess(ctx context.Context) (peercred.PidfdIdentity, error) {
+	resp, err := c.services.RoutingProcess(ctx, &ipcv1.RoutingProcessRequest{})
+	if err != nil {
+		return peercred.PidfdIdentity{}, err
+	}
+	return peercred.PidfdIdentity{Dev: resp.GetDev(), Ino: resp.GetIno()}, nil
 }
 
 // routingListener refuses a listener that runs under the user ID of the

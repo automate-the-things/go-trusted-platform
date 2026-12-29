@@ -1751,8 +1751,9 @@ gateway service with one lazy `ipc.Client` as its load balancer, NAT64 and
 perf backend. A second client, on `routing.sock` in the same directory, backs
 the BGP verbs; the `routing` child admits the same uids to them, and
 `ipc.DialRouting` refuses any listener but that child. A third, on
-the supervisor's `supervisor.sock` there, says whether the gateway has BGP when
-the `routing` child does not answer. The method sets match the daemon's backend interfaces, so REST,
+the supervisor's `supervisor.sock` there, names the `routing` child that runs
+now, which `ipc.DialRouting` asks on every connection, and says whether the
+gateway has BGP when that child does not answer. The method sets match the daemon's backend interfaces, so REST,
 gRPC, Unix, QUIC and MCP all reach gatewayd through the same
 `GatewayBackendSource` getters. A call the child cannot answer returns
 `*ipc.ErrServiceUnreachable`, which reads as `gateway.ErrServiceNotActive`
