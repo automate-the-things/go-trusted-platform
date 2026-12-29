@@ -533,8 +533,38 @@ export interface LBStatus {
 }
 
 // =============================================================================
-// Datapath counters (/api/v1/sdn/gateway/perf)
+// Flow measurement and datapath counters (/api/v1/sdn/gateway/perf)
 // =============================================================================
+
+/**
+ * Body of getPerfFlows. The server chooses the value of a field that is left
+ * out.
+ */
+export interface PerfFlowsRequest {
+  /** Number of flows to install, 1-100000; 1000 when omitted */
+  count?: number;
+  /** Install the flows as one batch, not one by one; one by one when omitted */
+  batch?: boolean;
+  /** Bridge to measure; the server's own bridge when omitted */
+  bridge?: string;
+}
+
+/**
+ * Answer to getPerfFlows: the result of one flow-programming run
+ * (pkg/api/rest/gateway_perf_handlers.go PerfFlowsResponse).
+ */
+export interface PerfFlowsResult {
+  /** Number of flows the run installed */
+  installed: number;
+  /** Time the install took, in nanoseconds */
+  durationNs: number;
+  /** Flows installed per second */
+  flowsPerSecond: number;
+  /** Whether the flows were installed as one batch */
+  batched: boolean;
+  /** The bridge that was measured */
+  bridge: string;
+}
 
 /**
  * Answer to getPerfDatapath: the flow-table counters of the datapath
