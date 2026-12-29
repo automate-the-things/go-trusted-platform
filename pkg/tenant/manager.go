@@ -990,6 +990,13 @@ var entityAvailable = map[quota.ResourceType]func(*TenantEntity) int64{
 // quotas, as set by CreateTenant and UpdateQuotas, are the limits.
 func (m *Manager) CheckQuota(ctx context.Context, tenantID string, resource quota.ResourceType, amount int64) error {
 	if m.quotaEnforcer != nil {
+		if m.quotaStore != nil {
+			// With stored records the default limits apply to a tenant
+			// that has none, so the enforcer would admit an unknown one.
+			if _, err := m.GetTenant(ctx, tenantID); err != nil {
+				return err
+			}
+		}
 		return m.quotaEnforcer.CheckQuota(ctx, tenantID, resource, amount)
 	}
 
@@ -1012,6 +1019,12 @@ func (m *Manager) CheckQuota(ctx context.Context, tenantID string, resource quot
 		}
 	}
 	return nil
+}
+
+// QuotaEnforcer returns the enforcer the manager checks quotas with, or nil
+// when it has none.
+func (m *Manager) QuotaEnforcer() *quota.Enforcer {
+	return m.quotaEnforcer
 }
 
 // ReserveQuota reserves quota for a pending resource creation.

@@ -15,6 +15,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,8 +23,11 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
@@ -80,6 +84,19 @@ func TestNewIAMOnlyTenantManager_ReadsStoredQuotas(t *testing.T) {
 	assert.Equal(t, int64(3), quotas.Compute.MaxVMs)
 }
 
+// noTenantClient knows no tenant.
+type noTenantClient struct{ iam.TenantClient }
+
+func (noTenantClient) Get(context.Context, string) (*iam.Tenant, error) {
+	return nil, errors.New("no such tenant")
+}
+
+func TestNewIAMOnlyTenantManager_CheckQuotaRefusesUnknownTenant(t *testing.T) {
+	mgr, err := newIAMOnlyTenantManager(noTenantClient{}, stubRoleClient{}, nil)
+	require.NoError(t, err)
+	require.Error(t, mgr.CheckQuota(context.Background(), "missing", quota.ResourceVMs, 1))
+}
+
 func TestPlatformTenantManager_NilAppWiresNothing(t *testing.T) {
 	assert.Nil(t, platformTenantManager(logging.NewLogger(0, nil), nil))
 }
@@ -101,4 +118,60 @@ func TestPlatformTenantID_NilAppNamesNone(t *testing.T) {
 	// No App means no system tenant, so no tenant-bound caller may act
 	// across tenants.
 	assert.Empty(t, platformTenantID(nil))
+}
+
+// guardedOrchestrator is a compute orchestrator that keeps the guard it is
+// given.
+type guardedOrchestrator struct {
+	compute.Orchestrator
+	guard *compute.QuotaGuard
+}
+
+func (o *guardedOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) { o.guard = guard }
+
+func TestGuardCompute_WithoutAManagerDefaultsHold(t *testing.T) {
+	orch := &guardedOrchestrator{}
+	require.NoError(t, guardCompute(logging.NewLogger(0, nil), &daemon.Config{ComputeOrchestrator: orch}))
+
+	allowed := tenant.DefaultConfig().DefaultComputeQuota.MaxVMs
+	for range allowed {
+		hold, err := orch.guard.Reserve(context.Background(), compute.QuotaKindVM, "vm", 0, 0, 0)
+		require.NoError(t, err)
+		require.NoError(t, hold.Commit(context.Background()))
+	}
+	_, err := orch.guard.Reserve(context.Background(), compute.QuotaKindVM, "one-more", 0, 0, 0)
+	var exceeded quota.ErrQuotaExceeded
+	require.ErrorAs(t, err, &exceeded)
+	assert.Equal(t, unnamedPlatformTenant, exceeded.TenantID)
+}
+
+func TestGuardCompute_SharesTheManagersCount(t *testing.T) {
+	ctx := context.Background()
+	mgr, err := newIAMOnlyTenantManager(knownTenantClient{}, stubRoleClient{}, nil)
+	require.NoError(t, err)
+	orch := &guardedOrchestrator{}
+	require.NoError(t, guardCompute(logging.NewLogger(0, nil), &daemon.Config{
+		ComputeOrchestrator: orch, PlatformTenantManager: mgr, PlatformTenantID: "system-tenant",
+	}))
+
+	limits, err := mgr.GetQuotas(ctx, "system-tenant")
+	require.NoError(t, err)
+	limits.Compute.MaxVMs = 1
+	require.NoError(t, mgr.UpdateQuotas(ctx, "system-tenant", limits))
+
+	hold, err := orch.guard.Reserve(ctx, compute.QuotaKindVM, "vm-1", 0, 0, 0)
+	require.NoError(t, err)
+	require.True(t, tenant.IsQuotaExceeded(mgr.CheckQuota(ctx, "system-tenant", quota.ResourceVMs, 1)))
+	_, err = orch.guard.Reserve(ctx, compute.QuotaKindVM, "vm-2", 0, 0, 0)
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+
+	hold.GiveBack(ctx)
+	require.NoError(t, mgr.CheckQuota(ctx, "system-tenant", quota.ResourceVMs, 1))
+}
+
+func TestGuardCompute_RefusesAnUnguardedOrchestrator(t *testing.T) {
+	logger := logging.NewLogger(0, nil)
+	require.NoError(t, guardCompute(logger, &daemon.Config{}))
+	err := guardCompute(logger, &daemon.Config{ComputeOrchestrator: struct{ compute.Orchestrator }{}})
+	require.ErrorAs(t, err, new(ErrComputeWithoutQuota))
 }
