@@ -1586,7 +1586,7 @@ the `vpn` child reads it as the service account when its lease store rebuilds
 `vpn/` is not enough to read a file in it, so the read failed with `EACCES` and
 the VPN did not start. A `Definition` therefore names the
 `StateFiles` it reads back (`vpn`: `gateway.VPNRevocationJournalFile`,
-`pkg/sdn/gateway/process/class.go:194`), and for an `Unprivileged` child
+`pkg/sdn/gateway/process/class.go:313`), and for an `Unprivileged` child
 `ensureStateDir` hands each one that exists to the child's uid and gid before
 every launch, while the supervisor is still root
 (`pkg/sdn/gateway/process/supervisor.go:474`, `handOverStateFiles`,
