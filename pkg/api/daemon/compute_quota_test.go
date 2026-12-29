@@ -71,6 +71,56 @@ func TestCompute_QuotaRefusalHasOneClass(t *testing.T) {
 	}
 }
 
+// payingOrchestrator records the tenant each create is charged to and the
+// limits a container is made with.
+type payingOrchestrator struct {
+	compute.Orchestrator
+	payers []string
+	limits computequota.ContainerLimits
+}
+
+func (o *payingOrchestrator) Create(ctx context.Context, profile *entities.DeviceProfile) (*compute.Instance, error) {
+	tenantID, err := computequota.CallerTenant("platform")(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o.payers = append(o.payers, tenantID)
+	o.limits = computequota.ContainerLimitsOf(ctx)
+	return &compute.Instance{ID: "i-1", Name: profile.Name}, nil
+}
+
+// computeClientOverMCP is an SDK client of the daemon's MCP tools over orch.
+func computeClientOverMCP(t *testing.T, orch compute.Orchestrator) platformv1.ComputeServiceClient {
+	t.Helper()
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{ComputeOrchestrator: orch})
+	return platformv1.NewComputeServiceClient(serveMCPProvider(t, provider).Connection())
+}
+
+func TestMCP_CreateChargesTheCaller(t *testing.T) {
+	orch := &payingOrchestrator{}
+	client := computeClientOverMCP(t, orch)
+
+	_, err := client.CreateVM(context.Background(), &platformv1.CreateVMRequest{Config: &platformv1.VMConfig{Name: "vm"}})
+	require.NoError(t, err)
+	_, err = client.CreateContainer(context.Background(), &platformv1.CreateContainerRequest{Config: &platformv1.ContainerConfig{
+		Name: "c", Image: "i", Resources: &platformv1.ResourceLimits{MaxCpus: 3, MaxMemoryMb: 256}}})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{phase35MCPTenant, phase35MCPTenant}, orch.payers)
+	assert.Equal(t, "3", orch.limits.CPUs)
+	assert.Contains(t, orch.limits.Memory, "256")
+}
+
+func TestMCP_QuotaRefusalKeepsItsClass(t *testing.T) {
+	client := computeClientOverMCP(t, refusingOrchestrator{
+		err: quota.ErrQuotaExceeded{TenantID: phase35MCPTenant, Resource: quota.ResourceVMs, Requested: 1}})
+
+	_, err := client.CreateVM(context.Background(), &platformv1.CreateVMRequest{Config: &platformv1.VMConfig{Name: "vm"}})
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err), "VM: %v", err)
+	_, err = client.CreateContainer(context.Background(), &platformv1.CreateContainerRequest{Config: &platformv1.ContainerConfig{Name: "c", Image: "i"}})
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err), "container: %v", err)
+}
+
 func TestComputeTenant(t *testing.T) {
 	payer := func(ctx context.Context) (string, error) {
 		return computequota.CallerTenant("platform")(withComputeCaller(ctx))

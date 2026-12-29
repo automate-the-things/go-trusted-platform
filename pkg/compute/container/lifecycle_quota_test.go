@@ -15,6 +15,7 @@ package container
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/internal/quotatest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
@@ -113,6 +115,103 @@ func TestCreate_FailureGivesBack(t *testing.T) {
 		require.ErrorAs(t, err, new(quota.ErrStoreFailed))
 		assert.Zero(t, f.backend.createCalled)
 	})
+}
+
+// restarted is a new daemon on the same host: it knows no container and shares
+// only the backend and the quota store.
+func (f *quotaFixture) restarted(t *testing.T) *Orchestrator {
+	t.Helper()
+	engine, err := NewOrchestrator(OrchestratorConfig{Logger: slog.Default()}, WithPodmanBackend(f.backend))
+	require.NoError(t, err)
+	engine.SetQuotaGuard(f.Guard(t, quotatest.Caller))
+	return engine
+}
+
+func boundedSpec(name string) *OrchestratorContainerSpec {
+	return &OrchestratorContainerSpec{Name: name, Image: "busybox:latest",
+		Resources: ResourceConfig{CPULimit: "1", MemoryLimit: "64M"}}
+}
+
+func TestCreate_NoPullBeforeTheReservation(t *testing.T) {
+	f := newQuotaFixture(t, 1)
+	images, err := NewImageManager(ImageManagerConfig{Logger: slog.Default()}, WithPodmanForImages(f.backend))
+	require.NoError(t, err)
+	f.engine.imageManager = images
+
+	_, err = f.engine.Create(context.Background(), boundedSpec("first"))
+	require.NoError(t, err)
+	require.Equal(t, 1, f.backend.pullCalled, "an admitted create pulls its image")
+
+	_, err = f.engine.Create(context.Background(), boundedSpec("second"))
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+	assert.Equal(t, 1, f.backend.pullCalled, "a refused create pulls nothing")
+}
+
+func TestCreate_WithoutLimitsRefused(t *testing.T) {
+	f := newQuotaFixture(t, 1)
+	_, err := f.engine.Create(context.Background(), &OrchestratorContainerSpec{Name: "web", Image: "busybox:latest"})
+	require.ErrorAs(t, err, new(computequota.ErrAmountUnknown))
+	assert.Zero(t, f.backend.createCalled)
+	f.RequireTaken(t, quota.ResourceContainers, 0)
+}
+
+func TestRemove_ByNameFrees(t *testing.T) {
+	f := newQuotaFixture(t, 1)
+	created, err := f.engine.Create(context.Background(), boundedSpec("web"))
+	require.NoError(t, err)
+
+	require.NoError(t, f.engine.Remove(context.Background(), "web", true))
+	f.RequireTaken(t, quota.ResourceContainers, 0)
+	f.RequireTaken(t, quota.ResourceVCPUs, 0)
+	_, err = f.engine.Get(context.Background(), created.ID)
+	require.ErrorIs(t, err, ErrContainerNotFound, "nothing is remembered under its ID")
+	require.ErrorIs(t, f.engine.Remove(context.Background(), created.ID, true), ErrContainerNotFound)
+	f.RequireTaken(t, quota.ResourceContainers, 0)
+
+	_, err = f.engine.Create(context.Background(), boundedSpec("web"))
+	require.NoError(t, err)
+	f.RequireTaken(t, quota.ResourceContainers, 1)
+}
+
+func TestRemove_StoreDownIsMadeGood(t *testing.T) {
+	for name, restart := range map[string]bool{"at the next create": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newQuotaFixture(t, 1)
+			engine := f.engine
+			created, err := engine.Create(context.Background(), boundedSpec("first"))
+			require.NoError(t, err)
+
+			f.Unavailable = errors.New("down")
+			require.NoError(t, engine.Remove(context.Background(), created.ID, true))
+			f.Unavailable = nil
+			f.RequireTaken(t, quota.ResourceContainers, 1)
+
+			if restart {
+				engine = f.restarted(t)
+				f.Expire(t)
+			}
+			_, err = engine.Create(context.Background(), boundedSpec("second"))
+			require.NoError(t, err, "the removed container's amounts were returned")
+			f.RequireTaken(t, quota.ResourceContainers, 1)
+		})
+	}
+}
+
+func TestRestart_ContainersKeepTheirQuota(t *testing.T) {
+	f := newQuotaFixture(t, 1)
+	created, err := f.engine.Create(context.Background(), boundedSpec("first"))
+	require.NoError(t, err)
+
+	engine := f.restarted(t)
+	f.Expire(t)
+	_, err = engine.Create(context.Background(), boundedSpec("second"))
+	require.ErrorAs(t, err, new(quota.ErrQuotaExceeded), "the container is still there")
+	f.RequireTaken(t, quota.ResourceContainers, 1)
+
+	_, err = engine.Get(context.Background(), created.ID)
+	require.NoError(t, err)
+	require.NoError(t, engine.Remove(context.Background(), created.ID, true))
+	f.RequireTaken(t, quota.ResourceContainers, 0)
 }
 
 func TestRemove_Frees(t *testing.T) {
