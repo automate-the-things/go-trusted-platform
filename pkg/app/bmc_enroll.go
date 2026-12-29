@@ -227,6 +227,7 @@ type enrollCore struct {
 	credName string
 
 	// initialCreds returns a new copy of the profile's account on each call,
+	// with the controller it is stored for as the owner,
 	// or nil when the profile has no password. May be nil. The credentials
 	// step stores it when the credential store holds no record for the BMC.
 	initialCreds func() *bmc.Credentials
@@ -395,7 +396,9 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 			if bmcCfg.Password == "" {
 				return nil
 			}
-			return bmc.NewCredentialsFromStrings(bmcCfg.Username, bmcCfg.Password)
+			creds := bmc.NewCredentialsFromStrings(bmcCfg.Username, bmcCfg.Password)
+			creds.Controller = endpoint
+			return creds
 		},
 		// Re-read the resolved device at stamp time so the stamp lands on
 		// its current record.

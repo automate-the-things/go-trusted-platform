@@ -105,12 +105,12 @@ func TestBMCControllers_ListErrorsRefuse(t *testing.T) {
 	if dev, err := noProfiles.enrolledDevice(ctx, sharedBMCHost, 443); !errors.Is(err, down) || dev != nil {
 		t.Errorf("enrolledDevice = %v, %v; want the profile error", dev, err)
 	}
-	if err := noProfiles.checkBareAccount(ctx, sharedBMCHost); !errors.Is(err, down) {
+	if err := noProfiles.checkBareAccount(ctx, sharedBMCHost, nil); !errors.Is(err, down) {
 		t.Errorf("checkBareAccount = %v, want the profile error", err)
 	}
 	noDevices := fixedControllers(nil, []*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 8443)})
 	noDevices.devices = func(context.Context) ([]*entities.Device, error) { return nil, down }
-	if err := noDevices.checkBareAccount(ctx, sharedBMCHost); !errors.Is(err, down) {
+	if err := noDevices.checkBareAccount(ctx, sharedBMCHost, nil); !errors.Is(err, down) {
 		t.Errorf("checkBareAccount = %v, want the device error", err)
 	}
 }
@@ -335,11 +335,11 @@ func TestEnrollBMC_RedfishOnTheIPMIPortHasItsOwnAccount(t *testing.T) {
 func TestBMCControllers_RedfishOnTheIPMIPortSharesTheHost(t *testing.T) {
 	ctx := context.Background()
 	redfish := fixedControllers(nil, []*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), bmcProfile(2, sharedBMCHost, 623)})
-	if err := redfish.checkBareAccount(ctx, sharedBMCHost); !errors.As(err, new(errBMCAccountOwnerUnknown)) {
+	if err := redfish.checkBareAccount(ctx, sharedBMCHost, nil); !errors.As(err, new(errBMCAccountOwnerUnknown)) {
 		t.Errorf("Redfish on 443 and 623: err = %v, want errBMCAccountOwnerUnknown", err)
 	}
 	ipmi := fixedControllers(nil, []*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), ipmiProfile(2, sharedBMCHost)})
-	if err := ipmi.checkBareAccount(ctx, sharedBMCHost); err != nil {
+	if err := ipmi.checkBareAccount(ctx, sharedBMCHost, nil); err != nil {
 		t.Errorf("Redfish on 443 and IPMI: %v", err)
 	}
 }
@@ -391,6 +391,95 @@ func TestBMCCredentialStore_AccountStoredBeforeTheUpgrade(t *testing.T) {
 	}
 	assertAccount(t, store, 443)
 	assertAccount(t, store, 8443)
+}
+
+// An enrollment whose credentials step was skipped records the port of its
+// controller and stores no account. The account that the other controller
+// stored under the bare address before is released to neither.
+func TestBMCCredentialStore_SkippedCredentialStepReleasesNothing(t *testing.T) {
+	ctx := context.Background()
+	a := sharedHostHarness(t)
+	raw, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Create(ctx, sharedBMCHost, bmc.NewCredentialsFromStrings(accountOf(8443), "old")); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runEnrollCore(ctx, 2, sharedBMCHost, sharedBMCHost+":443", "", enrollmentFlags{}, &enrollCore{
+		resolver:     &fakeResolver{},
+		deviceLoader: a.loadDeviceForEnroll,
+		deviceSaver:  a.saveDeviceForEnroll,
+	})
+	if err != nil {
+		t.Fatalf("enroll without a credential store: %v", err)
+	}
+	for _, step := range result.Steps {
+		if step.Name == "credentials" && step.Detail != "skipped (no credential store available)" {
+			t.Fatalf("credentials step = %+v, want it skipped", step)
+		}
+	}
+	dev, err := a.loadDeviceForEnroll(ctx, 2)
+	if err != nil || dev.BMCEnrollment == nil || dev.BMCEnrollment.Port != 443 {
+		t.Fatalf("device = %+v, %v; want port 443 recorded", dev, err)
+	}
+	for _, port := range []int{443, 8443} {
+		creds, err := a.BMCCredentialStore().Get(ctx, bmc.CredentialName(sharedBMCHost, port))
+		if creds != nil || !errors.As(err, new(errBMCAccountOwnerUnknown)) {
+			t.Errorf("port %d: Get = %v, %v; want errBMCAccountOwnerUnknown", port, creds, err)
+		}
+	}
+}
+
+// The owner recorded with an account settles it: a power-status poll reads
+// the account and lists no profile and no device. An account recorded for
+// another controller is refused.
+func TestBMCCredentialStore_RecordedOwnerListsNothing(t *testing.T) {
+	ctx := context.Background()
+	a := sharedHostHarness(t)
+	for port, id := range map[int]uint64{8443: 1, 443: 2} {
+		if err := enrollShared(a, port, id); err != nil {
+			t.Fatalf("enroll port %d: %v", port, err)
+		}
+	}
+	store, ok := a.BMCCredentialStore().(*ownedCredentialStore)
+	if !ok {
+		t.Fatal("the platform's store does not check the owner")
+	}
+	lists := 0
+	devices, profiles := store.controllers.devices, store.controllers.profiles
+	store.controllers = bmcControllers{
+		devices: func(ctx context.Context) ([]*entities.Device, error) { lists++; return devices(ctx) },
+		profiles: func(ctx context.Context) ([]*entities.DeviceProfile, error) {
+			lists++
+			return profiles(ctx)
+		},
+	}
+	assertAccount(t, store, 443)
+	assertAccount(t, store, 8443)
+	if _, err := store.Get(ctx, bmc.CredentialName(sharedBMCHost, 8444)); !errors.As(err, new(bmc.ErrCredentialsNotFound)) {
+		t.Errorf("a controller without an account: err = %v, want ErrCredentialsNotFound", err)
+	}
+	if lists != 0 {
+		t.Errorf("the reads listed records %d times, want 0", lists)
+	}
+
+	other := bmc.NewCredentialsFromStrings(accountOf(8443), "old")
+	other.Controller = sharedBMCHost + ":8443"
+	defer other.Destroy()
+	err := fixedControllers(nil, nil).checkBareAccount(ctx, sharedBMCHost, other)
+	if !errors.As(err, new(errBMCAccountOwnerUnknown)) {
+		t.Errorf("an account of 8443: err = %v, want errBMCAccountOwnerUnknown", err)
+	}
+}
+
+// An enrollment on another port puts another controller at the address, also
+// when its profile is gone.
+func TestBMCControllers_EnrollmentOnAnotherPortSharesTheHost(t *testing.T) {
+	controllers := fixedControllers([]*entities.Device{nil, {ID: 3}, enrolledAt(1, sharedBMCHost, 8443)}, nil)
+	if err := controllers.checkBareAccount(context.Background(), sharedBMCHost, nil); !errors.As(err, new(errBMCAccountOwnerUnknown)) {
+		t.Errorf("err = %v, want errBMCAccountOwnerUnknown", err)
+	}
 }
 
 // ipmiProfile is a profile of the IPMI service on UDP port 623 of host.

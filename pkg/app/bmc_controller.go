@@ -172,29 +172,42 @@ func (c bmcControllers) hasOtherController(ctx context.Context, host string) (bo
 }
 
 // checkBareAccount refuses the account stored under the bare address host
-// when its owner is not known. Before accounts were kept per port, every
-// controller at an address stored its account there. The owner is known when
-// the address has no controller on another port, or when a device is recorded
-// as enrolled on the standard port: such an enrollment runs only while the
-// owner is known, so it stored or confirmed the account.
-func (c bmcControllers) checkBareAccount(ctx context.Context, host string) error {
-	shared, err := c.hasOtherController(ctx, host)
-	if err != nil || !shared {
-		return err
+// when it is not known to be the account of the controller on 443. Before
+// accounts were kept per port, every controller at an address stored its
+// account there. The account's own owner record settles it, and no record is
+// listed for that. An account without one, stored before owners were
+// recorded, is the controller's only when no profile and no enrollment puts
+// another controller at the address. A device enrolled on 443 is no proof:
+// an enrollment is recorded also when its credentials step was skipped.
+func (c bmcControllers) checkBareAccount(ctx context.Context, host string, creds *bmc.Credentials) error {
+	if creds != nil && creds.Controller != "" {
+		if creds.Controller != bmc.HTTPSEndpoint(&bmc.Config{Address: host}) {
+			return errBMCAccountOwnerUnknown{host: host}
+		}
+		return nil
 	}
-	devs, err := c.devices(ctx)
+	if c.devices != nil {
+		devs, err := c.devices(ctx)
+		if err != nil {
+			return err
+		}
+		for _, dev := range devs {
+			if dev == nil || dev.BMCEnrollment == nil {
+				continue
+			}
+			if e := dev.BMCEnrollment; e.Host == host && !ownsBareAddress(e.Port) {
+				return errBMCAccountOwnerUnknown{host: host}
+			}
+		}
+	}
+	shared, err := c.hasOtherController(ctx, host)
 	if err != nil {
 		return err
 	}
-	for _, dev := range devs {
-		if dev == nil || dev.BMCEnrollment == nil {
-			continue
-		}
-		if e := dev.BMCEnrollment; e.Host == host && e.Port != 0 && ownsBareAddress(e.Port) {
-			return nil
-		}
+	if shared {
+		return errBMCAccountOwnerUnknown{host: host}
 	}
-	return errBMCAccountOwnerUnknown{host: host}
+	return nil
 }
 
 // ownedCredentialStore is a bmc.CredentialStore whose Get never answers with
@@ -217,7 +230,7 @@ func (s *ownedCredentialStore) Get(ctx context.Context, name string) (*bmc.Crede
 		if err != nil {
 			return nil, err
 		}
-		if err := s.controllers.checkBareAccount(ctx, name); err != nil {
+		if err := s.controllers.checkBareAccount(ctx, name, creds); err != nil {
 			if creds != nil {
 				creds.Destroy()
 			}
@@ -236,10 +249,11 @@ func (s *ownedCredentialStore) Get(ctx context.Context, name string) (*bmc.Crede
 		}
 		return nil, bareErr
 	}
+	ownerErr := s.controllers.checkBareAccount(ctx, host, bare)
 	if bare != nil {
 		bare.Destroy()
 	}
-	if ownerErr := s.controllers.checkBareAccount(ctx, host); ownerErr != nil {
+	if ownerErr != nil {
 		return nil, ownerErr
 	}
 	return nil, err

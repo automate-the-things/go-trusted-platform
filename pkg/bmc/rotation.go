@@ -147,7 +147,7 @@ func (e *RotationEngine) RotateOnce(ctx context.Context, name string, cfg *Confi
 	if err != nil {
 		return ErrRotationGenerate{Cause: err}
 	}
-	newCreds := &Credentials{Username: oldCreds.Username, Password: newPwd}
+	newCreds := &Credentials{Username: oldCreds.Username, Password: newPwd, Controller: oldCreds.Controller}
 
 	// Step 3: store-ahead. Persist new creds before touching the BMC
 	// so the store reflects the best-guess actual state even if the
