@@ -272,7 +272,8 @@ It refuses a server URL that is not `https` before it sends anything, follows a
 redirect only within the scheme, host and port of that URL, and refuses a
 response above 1 MiB. Hosts are compared in their ASCII form (IDNA), the name
 the client connects to; a host that has none is refused. The status decides a
-refusal even when its body is cut off; a configuration whose body is cut off is
+refusal as soon as it arrives: the client waits at most one second for the
+error text, and a body that is cut off or stays open changes nothing. A configuration whose body is cut off is
 a connection failure. `provisioning.Client.FetchConfiguration` returns these as
 `ErrConfigurationFetchFailed` (another origin), `ErrInvalidResponse` (too large
 or not decodable), `ErrConnectionFailed`, `ErrConfigurationNotBound` (`404`) and
