@@ -23,6 +23,10 @@ import (
 
 // OrchestratorConfig holds configuration for the compute orchestrator
 type OrchestratorConfig struct {
+	// raiseLink brings up a host link when a VM starts. Nil means the ip
+	// command. Overridable seam for tests.
+	raiseLink func(link string) error
+
 	// Type is the orchestrator type (vm, container)
 	Type ComputeType `json:"type" yaml:"type"`
 

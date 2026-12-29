@@ -28,10 +28,37 @@ import (
 
 const basePath = "/tenants"
 
+// Names under which the optional tenant features are reported.
+const (
+	FeatureBarrier = "tenant-barrier"
+	FeatureKey     = "tenant-key"
+)
+
+// FeatureReporter is implemented by a tenant service that can tell whether
+// its optional features are configured.
+type FeatureReporter interface {
+	// BarrierConfigured reports whether the tenant barrier operations are served.
+	BarrierConfigured() bool
+	// TenantKeyConfigured reports whether the tenant key operations are served.
+	TenantKeyConfigured() bool
+}
+
+// Feature is an optional tenant feature and the routes that need it.
+type Feature struct {
+	Name string
+	// Configured asks the tenant service, so the answer follows a service
+	// that is configured after its routes are mounted.
+	Configured func() bool
+	Routes     []*mux.Route
+}
+
 // TenantRouter wires REST endpoints onto a TenantServiceServer.
 type TenantRouter struct {
 	handlers *Handlers
 	authz    Authorization
+	features FeatureReporter
+	barrier  []*mux.Route
+	key      []*mux.Route
 	router.WebServiceRouter
 }
 
@@ -88,10 +115,29 @@ func NewTenantRouter(
 	if authz.RequireOwnTenantNameOrSystem == nil {
 		return nil, ErrAuthorizationRequired{Guard: "RequireOwnTenantNameOrSystem"}
 	}
+	features, _ := server.(FeatureReporter)
 	return &TenantRouter{
 		handlers: NewHandlers(logger, server, respWriter),
 		authz:    authz,
+		features: features,
 	}, nil
+}
+
+// Features returns the optional features with the routes RegisterRoutes
+// mounted for them. A service that is no FeatureReporter has none configured.
+func (r *TenantRouter) Features() []Feature {
+	return []Feature{
+		{
+			Name:       FeatureBarrier,
+			Configured: func() bool { return r.features != nil && r.features.BarrierConfigured() },
+			Routes:     r.barrier,
+		},
+		{
+			Name:       FeatureKey,
+			Configured: func() bool { return r.features != nil && r.features.TenantKeyConfigured() },
+			Routes:     r.key,
+		},
+	}
 }
 
 // NameResolver returns the resolver RequireOwnTenantNameOrSystem needs: the
@@ -169,12 +215,16 @@ func (r *TenantRouter) RegisterRoutes(parent *mux.Router) {
 	sr.Handle("/{id}/quotas", r.tenantScoped(r.handlers.UpdateQuotas)).Methods("PUT")
 	sr.Handle("/{id}/usage", r.tenantScoped(r.handlers.GetUsage)).Methods("GET")
 	sr.Handle("/{id}/quota-check", r.tenantScoped(r.handlers.CheckQuota)).Methods("POST")
-	sr.Handle("/{id}/dek/rotate", r.tenantScoped(r.handlers.RotateTenantDEK)).Methods("POST")
-	sr.Handle("/{id}/dek", r.tenantScoped(r.handlers.GetTenantDEKStatus)).Methods("GET")
-	sr.Handle("/{id}/barrier/init", r.tenantScoped(r.handlers.InitBarrier)).Methods("POST")
-	sr.Handle("/{id}/barrier/unseal", r.tenantScoped(r.handlers.UnsealBarrier)).Methods("POST")
-	sr.Handle("/{id}/barrier/seal", r.tenantScoped(r.handlers.SealBarrier)).Methods("POST")
-	sr.Handle("/{id}/barrier", r.tenantScoped(r.handlers.GetBarrierStatus)).Methods("GET")
+	r.key = []*mux.Route{
+		sr.Handle("/{id}/dek/rotate", r.tenantScoped(r.handlers.RotateTenantDEK)).Methods("POST"),
+		sr.Handle("/{id}/dek", r.tenantScoped(r.handlers.GetTenantDEKStatus)).Methods("GET"),
+	}
+	r.barrier = []*mux.Route{
+		sr.Handle("/{id}/barrier/init", r.tenantScoped(r.handlers.InitBarrier)).Methods("POST"),
+		sr.Handle("/{id}/barrier/unseal", r.tenantScoped(r.handlers.UnsealBarrier)).Methods("POST"),
+		sr.Handle("/{id}/barrier/seal", r.tenantScoped(r.handlers.SealBarrier)).Methods("POST"),
+		sr.Handle("/{id}/barrier", r.tenantScoped(r.handlers.GetBarrierStatus)).Methods("GET"),
+	}
 	// The owner invitation is minted by the system tenant for another tenant.
 	sr.Handle("/{id}/initial-admin-invitation", r.systemOnly(r.handlers.CreateInitialAdminInvitation)).Methods("POST")
 }

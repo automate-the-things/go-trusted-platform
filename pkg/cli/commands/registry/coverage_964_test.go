@@ -783,7 +783,7 @@ func TestRunStatus_RendersTheDaemonsStatus(t *testing.T) {
 	assert.Equal(t, float64(4), doc["image_count"])
 	assert.Equal(t, "objstore", doc["storage_backend"])
 
-	// YAML renders the same flat document through MarshalYAML.
+	// YAML renders the same flat document.
 	out = captureRegistryStdout(t, func() {
 		err = runStatus(newFlags(cli.OutputFormatYAML), false, false, false, false)
 	})

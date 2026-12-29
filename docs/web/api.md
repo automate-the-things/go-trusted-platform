@@ -99,9 +99,12 @@ given.
 `{"capabilities": [...], "total": N, "enabled": M}`. An entry has `op`, `kind`,
 `service`, `enabled` and, when it is disabled, `reason`: `not-configured: <name>`
 for a service that is not wired, `unimplemented` for a route whose backend does
-not serve the operation, or `blocked: integration`. The backend checks of one
-request have a deadline of 5 seconds. With the `debug` flag, `debugRoutes()` also
-logs the route table. The Go SDK reads the list with `client.Capabilities(ctx)`
+not serve the operation, or `blocked: integration`. The tenant barrier and tenant
+key routes are listed as `not-configured: tenant-barrier` and
+`not-configured: tenant-key` on a server whose tenant manager does not have them.
+The backend checks of one request have a deadline of 5 seconds. With the
+`debug` flag, `debugRoutes()` also logs the route table. The Go SDK reads the list
+with `client.Capabilities(ctx)`
 ([user guide](../sdk/user.md#what-the-server-offers)).
 
 **`/api/v1/platform/service-registry`** returns
