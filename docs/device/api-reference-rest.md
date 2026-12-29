@@ -381,7 +381,11 @@ EK-bound config delivery and remote UKI signing:
 `ek_cert` prestages the PEM-encoded hardware EK certificate; a non-empty
 value that does not parse as a PEM X.509 certificate is rejected with
 `400 Bad Request`. The certificate is public key material, so profile
-reads echo it back for operator auditability. See
+reads echo it back for operator auditability. A `PUT` that changes `ek_serial`
+or `mac_address` and carries the stored certificate keeps it only under the rule
+of the assignment below: its own serial is the resulting `ek_serial` or, with no
+`ek_serial`, the address is the one recorded before. Another certificate in the
+request is stored. See
 [config delivery](../provisioning/config-delivery.md) for the EK-binding
 contract.
 

@@ -266,6 +266,56 @@ func TestProfileService_AssignByMACAlone(t *testing.T) {
 	}
 }
 
+// TestProfileService_UpdateChangesTheBinding proves that an edit of a profile
+// keeps the EK certificate it sends back only for the device it belongs to. The
+// REST and MCP handlers merge a partial edit onto the stored profile, so they
+// send the certificate back with every edit.
+func TestProfileService_UpdateChangesTheBinding(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewProfileService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ekA, ekB := newEKCertForTest(t, 7801), newEKCertForTest(t, 7802)
+	const macA, macB = "52:54:00:aa:78:01", "52:54:00:aa:78:02"
+	for i, tc := range []struct {
+		name        string
+		serial, mac string
+		edit        func(p *entities.DeviceProfile)
+		want        string
+	}{
+		{"another serial alone", "7801", "", func(p *entities.DeviceProfile) { p.EKSerial = "7802" }, ""},
+		{"another serial, address kept", "7801", macA, func(p *entities.DeviceProfile) { p.EKSerial = "7802" }, ""},
+		{"another serial, the certificate with other white space", "7801", "", func(p *entities.DeviceProfile) {
+			p.EKSerial = "7802"
+			p.EKCert += "\n\n"
+		}, ""},
+		{"another address alone", "", macA, func(p *entities.DeviceProfile) { p.MACAddress = macB }, ""},
+		{"a first address without a serial", "", "", func(p *entities.DeviceProfile) { p.MACAddress = macB }, ""},
+		{"serial removed, no address", "7801", "", func(p *entities.DeviceProfile) { p.EKSerial = "" }, ""},
+		{"another serial with its own certificate", "7801", "", func(p *entities.DeviceProfile) { p.EKSerial, p.EKCert = "7802", ekB }, ekB},
+		{"another network card of the same device", "7801", macA, func(p *entities.DeviceProfile) { p.MACAddress = macB }, ekA},
+		{"the certificate's own serial, recorded late", "", "", func(p *entities.DeviceProfile) { p.EKSerial = "7801" }, ekA},
+		{"serial removed, address kept", "7801", macA, func(p *entities.DeviceProfile) { p.EKSerial = "" }, ekA},
+		{"the address in another spelling", "", macA, func(p *entities.DeviceProfile) { p.MACAddress = "52-54-00-AA-78-01" }, ekA},
+		{"a serial that is not the certificate's, unchanged", "other", "", func(p *entities.DeviceProfile) { p.Name = "renamed" }, ekA},
+		{"neither serial nor address", "", "", func(p *entities.DeviceProfile) { p.Name = "renamed" }, ekA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uint64(i + 1)
+			require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: id, Name: tc.name, Role: entities.DeviceRoleWorker,
+				EKSerial: tc.serial, MACAddress: tc.mac, EKCert: ekA}))
+			edited, err := service.Get(ctx, id)
+			require.NoError(t, err)
+			tc.edit(edited)
+			require.NoError(t, service.Update(ctx, edited))
+			stored, err := service.Get(ctx, id)
+			require.NoError(t, err)
+			assert.True(t, tc.want == stored.EKCert, "stored certificate: %q", stored.EKCert)
+			assert.Equal(t, edited.EKSerial, stored.EKSerial)
+			assert.Equal(t, edited.MACAddress, stored.MACAddress)
+		})
+	}
+}
+
 // TestProfileService_FindBoundProfile_SeededShapes covers the records the
 // bootstrap seeder writes: a MAC rule with the node's EK certificate, or with
 // the first-use flag until the EK is pinned. Neither has an EK serial.

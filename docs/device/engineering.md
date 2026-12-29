@@ -272,6 +272,10 @@ assertion.
    serial or, when only a MAC address is given, one on a profile that did not
    record exactly that address before. A profile with no recorded address loses
    the certificate even when its MAC rule fits: a rule may fit several devices.
+   `Update` applies the same rule (`certStays`) to an edit that changes the
+   serial or the address and sends the stored certificate back, as the REST and
+   MCP merges do. An edit that changes neither keeps the certificate, and one
+   that brings another certificate stores that one.
 11. **Unassignment is total.** `UnassignFromDevice` clears `EKSerial`,
    `MACAddress`, `EKCert`, `DICEDeviceID`, `Assigned` and `AssignedAt`: every
    field that binds the profile to one device. `GoldenFWHash` and
