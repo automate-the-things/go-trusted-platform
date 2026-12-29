@@ -92,6 +92,51 @@ func TestBMCMultiProtocol(t *testing.T) {
 	}
 }
 
+// TestBMCMachineHealth verifies that every transport carries the health the
+// controller reports over Redfish, and "unknown" when it reports none.
+func TestBMCMachineHealth(t *testing.T) {
+	ctx, cancel := DefaultTestContext()
+	t.Cleanup(cancel)
+
+	profileID, err := createRedfishProfile(ctx)
+	if err != nil {
+		t.Fatalf("create Redfish profile: %v", err)
+	}
+	t.Cleanup(func() {
+		resetCtx, resetCancel := DefaultTestContext()
+		defer resetCancel()
+		if err := SetMachineHealth(resetCtx, VBMCFlavorDell, ""); err != nil {
+			t.Errorf("reset the vBMC health: %v", err)
+		}
+	})
+
+	adapters := createAdapters()
+	for _, adapter := range adapters {
+		setUpAdapter(t, ctx, adapter)
+	}
+	for _, tc := range []struct{ name, reported, want string }{
+		{"Critical", "Critical", "critical"},
+		{"NoHealth", "", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := SetMachineHealth(ctx, VBMCFlavorDell, tc.reported); err != nil {
+				t.Fatalf("set the vBMC health: %v", err)
+			}
+			for _, adapter := range adapters {
+				t.Run(adapter.Name(), func(t *testing.T) {
+					info, err := adapter.GetSystemInfo(ctx, profileID)
+					if err != nil {
+						t.Fatalf("GetSystemInfo failed: %v", err)
+					}
+					if info.Health != tc.want {
+						t.Errorf("Health = %q, want %q", info.Health, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 // =============================================================================
 // Individual Protocol Tests - For Targeted Testing
 // =============================================================================
@@ -342,6 +387,12 @@ func testGetSystemInfo(t *testing.T, ctx context.Context, adapter BMCCommands) {
 
 	if !validStates[info.PowerState] {
 		t.Errorf("SystemInfo has unexpected power state: %s", info.PowerState)
+	}
+
+	// The IPMI side of the vBMC has no sensors, so it says nothing about the
+	// health of the machine.
+	if info.Health != "unknown" {
+		t.Errorf("SystemInfo health = %q, want unknown", info.Health)
 	}
 }
 

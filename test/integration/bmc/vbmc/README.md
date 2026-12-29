@@ -81,6 +81,7 @@ each advertised `@odata.id` and fails on a 404.
 | POST   | `/cgi/logout.cgi`                                                           | close session |
 | GET    | `/healthz`                                                                  | liveness |
 | GET    | `/debug/stats`                                                              | test-assertion counters |
+| PUT    | `/debug/health`                                                             | sets the `Status.Health` of `/redfish/v1/Systems/1` from `{"Health":"Critical"}`; empty (the default) means no `Status` |
 | GET    | `/tls/ca` on `VBMC_CA_ADDR` (default `:8445`, plain HTTP)                   | PEM of the startup certificate, the trust anchor for clients |
 | UDP    | `VBMC_IPMI_ADDR` (default `:6230`)                                          | IPMI 2.0 RMCP+ (RAKP handshake, Chassis + App commands) |
 
