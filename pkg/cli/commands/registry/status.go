@@ -137,14 +137,10 @@ func (r *StatusResult) document() *statusDocument {
 	return doc
 }
 
-// MarshalJSON prints the flat status document.
+// MarshalJSON prints the flat status document, in the YAML output too, which
+// is made from the JSON.
 func (r *StatusResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(r.document())
-}
-
-// MarshalYAML prints the flat status document.
-func (r *StatusResult) MarshalYAML() (interface{}, error) {
-	return r.document(), nil
 }
 
 // NewStatusCommand creates the status subcommand

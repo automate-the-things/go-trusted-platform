@@ -158,7 +158,7 @@ func runCertRestore(
 
 // finishCertRestore prints the restore result in the requested output format.
 func finishCertRestore(getFlags func() *cli.CommonFlags, result *bmcsvc.RestoreResult) error {
-	done, emitErr := emitJSON(getFlags, result)
+	done, emitErr := emitStructured(getFlags, result)
 	if emitErr != nil || done {
 		return emitErr
 	}
