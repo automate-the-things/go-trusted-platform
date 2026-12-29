@@ -322,7 +322,9 @@ func TestSDNService_DeletePort_ValidationErrors(t *testing.T) {
 	}
 }
 
-func TestSDNService_DeletePort_PortNotFound(t *testing.T) {
+// TestSDNService_DeletePort_NoOVSIsUnavailable pins that a host with no Open
+// vSwitch cannot tell a missing port from a present one and says so.
+func TestSDNService_DeletePort_NoOVSIsUnavailable(t *testing.T) {
 	svc := &SDNService{
 		bridges: make(map[string]*bridgeResource),
 		ports:   make(map[string]*portResource),
@@ -347,7 +349,7 @@ func TestSDNService_DeletePort_PortNotFound(t *testing.T) {
 	resp, err := svc.DeletePort(ctx, req)
 	assert.Error(t, err)
 	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "port not found")
+	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestSDNService_GetPort_ValidationErrors(t *testing.T) {
