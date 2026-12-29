@@ -85,3 +85,11 @@
   that merely mentions "unimplemented" does not), and the gRPC `TestPolicy`
   answers an evaluation failure with a fixed `Internal` message, logging
   the upstream's detail.
+- BREAKING (platformctl, #2993): `--output yaml` prints the field names of
+  `--output json`. A field without a `yaml` tag was printed in lower case
+  (`sizebytes`) and is now printed as in the JSON (`size_bytes`), in the same
+  order and with the same fields left out. The `bmc` and `switch` commands
+  print YAML instead of a table for it. `db list`, `context list` and
+  `context current`, `auth factor list`, `add` and `rotate`,
+  `admin claim-status`, `bootstrap discover` and `status`, and
+  `diskimage inspect` ignored `--output` and now print JSON and YAML.

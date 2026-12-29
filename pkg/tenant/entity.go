@@ -35,6 +35,9 @@ type TenantEntity struct {
 	// Platform-specific extensions
 	DEKPath string // KMS DEK path: /tenant/{tenant-id}/default
 
+	// IsolationClass is empty for a tenant that shows no class.
+	IsolationClass IsolationClass
+
 	// Quotas
 	ComputeQuota ComputeQuota
 	NetworkQuota NetworkQuota
@@ -99,16 +102,17 @@ func (e *TenantEntity) Clone() *TenantEntity {
 	}
 
 	clone := &TenantEntity{
-		ID:           e.ID,
-		Name:         e.Name,
-		DisplayName:  e.DisplayName,
-		State:        e.State,
-		DEKPath:      e.DEKPath,
-		ComputeQuota: e.ComputeQuota,
-		NetworkQuota: e.NetworkQuota,
-		StorageQuota: e.StorageQuota,
-		CreatedAt:    e.CreatedAt,
-		UpdatedAt:    e.UpdatedAt,
+		ID:             e.ID,
+		Name:           e.Name,
+		DisplayName:    e.DisplayName,
+		State:          e.State,
+		DEKPath:        e.DEKPath,
+		IsolationClass: e.IsolationClass,
+		ComputeQuota:   e.ComputeQuota,
+		NetworkQuota:   e.NetworkQuota,
+		StorageQuota:   e.StorageQuota,
+		CreatedAt:      e.CreatedAt,
+		UpdatedAt:      e.UpdatedAt,
 	}
 
 	// Deep copy Labels
@@ -148,6 +152,10 @@ func (e *TenantEntity) Validate() error {
 
 	if !e.State.IsValid() {
 		return ErrInvalidState{Current: e.State}
+	}
+
+	if e.IsolationClass != "" && !e.IsolationClass.Valid() {
+		return ErrInvalidIsolationClass{Value: string(e.IsolationClass)}
 	}
 
 	return nil

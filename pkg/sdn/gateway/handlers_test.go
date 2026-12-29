@@ -356,6 +356,7 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 		Edge:          &EdgeConfig{Enabled: true},
 		DHCP:          &DHCPServiceConfig{Enabled: true},
 		PXE:           &PXEServiceConfig{Enabled: true, Interface: "zone405", KernelPath: "/srv/boot/vmlinuz", InitrdPath: "/srv/boot/initrd.img", HTTPPort: 8069},
+		Inspection:    &InspectionServiceConfig{Enabled: true},
 		ManagementVPN: validVPNServiceConfig(),
 		NAT64: &NAT64Config{
 			Enabled:        true,
@@ -368,10 +369,10 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 		},
 	}
 	names := cfg.EnabledServices()
-	require.Len(t, names, 12)
+	require.Len(t, names, 13)
 	assert.Equal(t, []string{
 		ServiceFirewall, ServiceNAT, ServiceLoadBalancer, ServiceNAT64, ServiceHostFW, ServiceTunnels, ServiceTransit,
-		ServiceOverlay, ServiceEdge, ServiceDHCP, ServicePXE, ServiceManagementVPN,
+		ServiceOverlay, ServiceEdge, ServiceDHCP, ServicePXE, ServiceInspection, ServiceManagementVPN,
 	}, names, "datapath services first, then host services, then the edge sections")
 
 	built := map[string]bool{}
@@ -386,7 +387,7 @@ func TestEnabledServices_EveryEntryIsBuiltOrRefused(t *testing.T) {
 			refused[name] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true, ServicePXE: true, ServiceEdge: true}, built)
+	assert.Equal(t, map[string]bool{ServiceFirewall: true, ServiceNAT: true, ServiceLoadBalancer: true, ServiceNAT64: true, ServiceHostFW: true, ServiceTunnels: true, ServiceTransit: true, ServiceOverlay: true, ServiceManagementVPN: true, ServiceDHCP: true, ServicePXE: true, ServiceInspection: true, ServiceEdge: true}, built)
 	assert.Empty(t, refused, "every section the row names is a running backend")
 	assert.Empty(t, serviceRefusals, "the refusal table stays, empty")
 	for name := range refused {

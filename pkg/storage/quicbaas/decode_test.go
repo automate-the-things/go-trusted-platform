@@ -18,6 +18,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	"github.com/stretchr/testify/assert"
@@ -105,6 +107,25 @@ func TestDeviceProfileDAO_GetByModel_IntegersAbove2Pow53AreExact(t *testing.T) {
 	got, err := dao.GetByModel(ctx, "exact-numbers")
 	require.NoError(t, err)
 	requireExactNumbers(t, got)
+}
+
+// The indexed qrdb profile DAO keeps the same numbers exact
+// (docs/device/engineering.md): GetByModel and ListByTenant.
+func TestQRDBDeviceProfileDAO_IntegersAbove2Pow53AreExact(t *testing.T) {
+	ctx := context.Background()
+	dao := profileQRDBDAO(t, newIndexServingStore())
+	profile := exactNumberProfile(1)
+	profile.TenantID = "tenant-a"
+	require.NoError(t, dao.Save(ctx, profile))
+
+	got, err := dao.GetByModel(ctx, "exact-numbers")
+	require.NoError(t, err)
+	requireExactNumbers(t, got)
+
+	page, err := dao.ListByTenant(ctx, "tenant-a", quicbaassdk.QRDBPageQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Entities, 1)
+	requireExactNumbers(t, page.Entities[0])
 }
 
 // A stored document followed by trailing data surfaces from Get as a

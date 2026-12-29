@@ -14,15 +14,29 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	baasservice "github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	bmccredentials "github.com/jeremyhahn/go-trusted-platform/pkg/bmc/credentials"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
@@ -100,6 +114,13 @@ func (f *fakeCredStore) Put(ctx context.Context, name string, creds *bmc.Credent
 	return f.inner.Put(ctx, name, creds)
 }
 
+func (f *fakeCredStore) Create(ctx context.Context, name string, creds *bmc.Credentials) error {
+	if f.putErr != nil {
+		return f.putErr
+	}
+	return f.inner.Create(ctx, name, creds)
+}
+
 func (f *fakeCredStore) Delete(ctx context.Context, name string) error {
 	return f.inner.Delete(ctx, name)
 }
@@ -113,6 +134,340 @@ func (f *fakeCredStore) History(ctx context.Context, name string) ([]bmc.Credent
 }
 
 var _ bmc.CredentialStore = (*fakeCredStore)(nil)
+
+// racingWait bounds how long a create that read "absent" waits for a
+// second one. Serialized creates never bring a second one, so the first
+// spends it once; without serialization the second arrives at once.
+const racingWait = time.Second
+
+// racingSecrets is a versioned in-memory secrets service shared by many
+// QuicBaaSStores. Its GetSecret reads the record first. The first
+// preliminary reads (the enrollments' own Get calls) return at once;
+// after them an "absent" answer, which is Create's existence check, is
+// held until a second check has the same answer or racingWait has
+// passed. No create can write before the second one has checked, so
+// creates that are not serialized both write.
+type racingSecrets struct {
+	mu          sync.Mutex
+	versions    map[string][][]byte
+	preliminary int
+	reads       int
+	absent      int
+	second      chan struct{}
+}
+
+func newRacingSecrets(preliminary int) *racingSecrets {
+	return &racingSecrets{versions: map[string][][]byte{}, preliminary: preliminary, second: make(chan struct{})}
+}
+
+func (f *racingSecrets) GetSecret(_ context.Context, req *baasservice.GetSecretRequest) (*baasservice.GetSecretResponse, error) {
+	f.mu.Lock()
+	f.reads++
+	if v := f.versions[req.SecretID]; len(v) != 0 {
+		defer f.mu.Unlock()
+		return &baasservice.GetSecretResponse{
+			SecretID: req.SecretID,
+			Data:     append([]byte(nil), v[len(v)-1]...),
+			Version:  uint64(len(v)),
+		}, nil
+	}
+	hold := f.reads > f.preliminary
+	if hold {
+		f.absent++
+		if f.absent == 2 {
+			close(f.second)
+		}
+	}
+	f.mu.Unlock()
+	if hold {
+		select {
+		case <-f.second:
+		case <-time.After(racingWait):
+		}
+	}
+	return nil, status.Error(codes.NotFound, "secret not found")
+}
+
+// gatedCredStore holds the first Get answer until every enrollment sharing
+// the gate has its own, so all of them go on to Create. Each enrollment has
+// its own gatedCredStore.
+type gatedCredStore struct {
+	bmc.CredentialStore
+	gate   *sync.WaitGroup
+	passed sync.Once
+}
+
+func (g *gatedCredStore) Get(ctx context.Context, name string) (*bmc.Credentials, error) {
+	creds, err := g.CredentialStore.Get(ctx, name)
+	g.passed.Do(func() {
+		g.gate.Done()
+		g.gate.Wait()
+	})
+	return creds, err
+}
+
+// StoreSecret writes the next version over an existing path, as the
+// real service does: it never refuses an existing secret.
+func (f *racingSecrets) StoreSecret(_ context.Context, req *baasservice.StoreSecretRequest) (*baasservice.StoreSecretResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.versions[req.SecretID] = append(f.versions[req.SecretID], append([]byte(nil), req.Data...))
+	return &baasservice.StoreSecretResponse{SecretID: req.SecretID, Version: uint64(len(f.versions[req.SecretID]))}, nil
+}
+
+func (f *racingSecrets) RotateSecret(_ context.Context, req *baasservice.RotateSecretRequest) (*baasservice.RotateSecretResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v := f.versions[req.SecretID]
+	if len(v) == 0 {
+		return nil, status.Error(codes.NotFound, "secret not found")
+	}
+	f.versions[req.SecretID] = append(v, append([]byte(nil), req.NewData...))
+	return &baasservice.RotateSecretResponse{SecretID: req.SecretID, OldVersion: uint64(len(v)), NewVersion: uint64(len(v) + 1)}, nil
+}
+
+func (f *racingSecrets) DeleteSecret(_ context.Context, req *baasservice.DeleteSecretRequest) (*baasservice.DeleteSecretResponse, error) {
+	return &baasservice.DeleteSecretResponse{SecretID: req.SecretID}, nil
+}
+
+func (f *racingSecrets) ListSecrets(_ context.Context, _ *baasservice.ListSecretsRequest) (*baasservice.ListSecretsResponse, error) {
+	return &baasservice.ListSecretsResponse{}, nil
+}
+
+func (f *racingSecrets) ListSecretVersions(_ context.Context, req *baasservice.ListSecretVersionsRequest) (*baasservice.ListSecretVersionsResponse, error) {
+	return &baasservice.ListSecretVersionsResponse{}, nil
+}
+
+func (f *racingSecrets) versionCount(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.versions[path])
+}
+
+// TestEnrollBMC_StoresProfileAccountInPlatformSecrets drives App.EnrollBMC
+// with the profile's account over the embedded QuicBaaS service that
+// App.Secrets returns, then reads the account back through a second
+// QuicBaaSStore. A fake Redfish TLS server stands for the BMC.
+func TestEnrollBMC_StoresProfileAccountInPlatformSecrets(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	if a.Secrets() == nil {
+		t.Fatal("the stores harness has no secrets service")
+	}
+	a.trustResolver = &fakeResolver{}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"@odata.id":"/redfish/v1","RedfishVersion":"1.6.0"}`))
+	}))
+	defer srv.Close()
+	host, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.saveDeviceForEnroll(ctx, &entities.Device{ID: 7}); err != nil {
+		t.Fatalf("save device: %v", err)
+	}
+	cfg := &bmc.Config{
+		Address:  host,
+		Port:     port,
+		Protocol: bmc.ProtocolRedfish,
+		Username: enrollTestUser,
+		Password: enrollTestPassword,
+	}
+	// The harness's DNS service refuses zone registration; DNS and DANE
+	// are not under test here.
+	off := false
+	result, err := a.EnrollBMC(ctx, 3, cfg, &BMCEnrollOptions{DeviceID: 7, DNSRegister: &off, DANEPublish: &off})
+	if err != nil {
+		t.Fatalf("EnrollBMC: %v", err)
+	}
+	st := findStep(t, result, "credentials", true, "")
+	if st.Detail != "stored" {
+		t.Fatalf("credentials detail = %q, want %q", st.Detail, "stored")
+	}
+	assertNoPassword(t, result, err, enrollTestPassword)
+
+	reader, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.Get(ctx, bmc.CredentialName(host, port))
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	defer got.Destroy()
+	if got.Username != enrollTestUser {
+		t.Errorf("stored username = %q, want %q", got.Username, enrollTestUser)
+	}
+	if string(got.Password.Bytes()) != enrollTestPassword {
+		t.Error("stored password is not the profile's")
+	}
+}
+
+// TestEnrollBMC_AccountPerController enrolls controllers that share an
+// address on different ports, over IPv4, IPv6 and a host name. The platform's
+// secrets service keeps one account for each, under bmc.CredentialName.
+func TestEnrollBMC_AccountPerController(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	a.trustResolver = &fakeResolver{}
+
+	off := false
+	var names []string
+	for i, address := range []string{"192.0.2.10", "bmc.example.test", "2001:db8::10"} {
+		for j, port := range []int{443, 8443, 8444} {
+			deviceID := uint64(10*(i+1) + j)
+			if err := a.saveDeviceForEnroll(ctx, &entities.Device{ID: deviceID}); err != nil {
+				t.Fatalf("save device: %v", err)
+			}
+			name := bmc.CredentialName(address, port)
+			names = append(names, name)
+			cfg := &bmc.Config{
+				Address:  address,
+				Port:     port,
+				Protocol: bmc.ProtocolRedfish,
+				Username: "admin@" + name,
+				Password: enrollTestPassword,
+			}
+			result, err := a.EnrollBMC(ctx, 3, cfg, &BMCEnrollOptions{DeviceID: deviceID, DNSRegister: &off, DANEPublish: &off})
+			if err != nil {
+				t.Fatalf("EnrollBMC(%s, %d): %v", address, port, err)
+			}
+			if st := findStep(t, result, "credentials", true, ""); st.Detail != "stored" {
+				t.Errorf("EnrollBMC(%s, %d): credentials detail = %q, want %q", address, port, st.Detail, "stored")
+			}
+		}
+	}
+
+	store := a.BMCCredentialStore()
+	for _, name := range names {
+		creds, err := store.Get(ctx, name)
+		if err != nil {
+			t.Errorf("Get(%q): %v", name, err)
+			continue
+		}
+		if want := "admin@" + name; creds.Username != want {
+			t.Errorf("Get(%q) = the account of %q, want %q", name, creds.Username, want)
+		}
+		creds.Destroy()
+	}
+}
+
+// TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount: many
+// enrollments of one BMC, each with its own account and its own
+// QuicBaaSStore over one shared service. Exactly one reports "stored",
+// the others "already stored", and the stored account is the winner's.
+// The embedded secrets service's own answers for a missing record count
+// as absence for Get, Create and the rotate that Put tries first.
+func TestBMCCredentialStore_PlatformSecretsAbsence(t *testing.T) {
+	ctx := context.Background()
+	a := newStoresHarness(t)
+	store, err := bmccredentials.NewQuicBaaSStore(a.Secrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing bmc.ErrCredentialsNotFound
+	if _, err := store.Get(ctx, "absent"); !errors.As(err, &missing) {
+		t.Fatalf("Get of a missing record = %v, want ErrCredentialsNotFound", err)
+	}
+	if err := store.Create(ctx, "created", bmc.NewCredentialsFromStrings("operator", "pw-0")); err != nil {
+		t.Fatalf("Create of a missing record: %v", err)
+	}
+	// The first Put stores the first version, the second one rotates it.
+	for _, pw := range []string{"pw-1", "pw-2"} {
+		if err := store.Put(ctx, "put", bmc.NewCredentialsFromStrings("operator", pw)); err != nil {
+			t.Fatalf("Put %s: %v", pw, err)
+		}
+		got, err := store.Get(ctx, "put")
+		if err != nil {
+			t.Fatalf("read back %s: %v", pw, err)
+		}
+		if string(got.Password.Bytes()) != pw {
+			t.Errorf("stored password is not %s", pw)
+		}
+		got.Destroy()
+	}
+}
+
+func TestRunEnrollCore_ConcurrentEnrollmentsStoreOneAccount(t *testing.T) {
+	const n = 8
+	svc := newRacingSecrets(n)
+	details := make([]string, n)
+	errs := make([]error, n)
+	var wg, gate sync.WaitGroup
+	gate.Add(n)
+	for i := 0; i < n; i++ {
+		store, err := bmccredentials.NewQuicBaaSStore(svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			core := minimalCore(t)
+			core.credStore = &gatedCredStore{CredentialStore: store, gate: &gate}
+			user, pw := fmt.Sprintf("operator-%d", i), fmt.Sprintf("pw-%d", i)
+			core.initialCreds = func() *bmc.Credentials {
+				return bmc.NewCredentialsFromStrings(user, pw)
+			}
+			result, err := runDefault(context.Background(), core)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			for _, st := range result.Steps {
+				if st.Name == "credentials" {
+					details[i] = st.Detail
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	winner := -1
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("enrollment %d: %v", i, errs[i])
+		}
+		switch details[i] {
+		case "stored":
+			if winner >= 0 {
+				t.Errorf("enrollments %d and %d both report stored", winner, i)
+			}
+			winner = i
+		case "already stored":
+		default:
+			t.Errorf("enrollment %d: credentials detail = %q", i, details[i])
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no enrollment reports stored")
+	}
+	reader, err := bmccredentials.NewQuicBaaSStore(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.Get(context.Background(), enrollTestHost)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	defer got.Destroy()
+	if want := fmt.Sprintf("operator-%d", winner); got.Username != want {
+		t.Errorf("stored username = %q, want the winner's %q", got.Username, want)
+	}
+	if string(got.Password.Bytes()) != fmt.Sprintf("pw-%d", winner) {
+		t.Error("stored password is not the winner's")
+	}
+	if c := svc.versionCount(bmc.CredentialPath(enrollTestHost)); c != 1 {
+		t.Errorf("service holds %d versions, want 1", c)
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -129,6 +484,7 @@ func minimalCore(t *testing.T) *enrollCore {
 	dev := &entities.Device{ID: 1, State: entities.DeviceStateActivated}
 	return &enrollCore{
 		resolver: &fakeResolver{},
+		credName: enrollTestHost,
 		deviceLoader: func(_ context.Context, id uint64) (*entities.Device, error) {
 			return dev, nil
 		},
@@ -421,6 +777,112 @@ func TestRunEnrollCore_CredentialsNoPasswordSkips(t *testing.T) {
 			if len(names) != 0 {
 				t.Errorf("store holds %v, want nothing stored", names)
 			}
+		})
+	}
+}
+
+// The store's own text reaches neither the step detail nor the error a client
+// reads; the operator finds it in the log and code finds it in the chain.
+func TestRunEnrollCore_CredentialsStoreErrorTextIsNotExposed(t *testing.T) {
+	const storeText = "dial secrets-backend.internal.test: refused"
+	storeErr := errors.New(storeText)
+	for name, fail := range map[string]func(*fakeCredStore){
+		"read":  func(cs *fakeCredStore) { cs.getErr = storeErr },
+		"write": func(cs *fakeCredStore) { cs.putErr = storeErr },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			core := minimalCore(t)
+			cs := newFakeCredStore()
+			fail(cs)
+			core.credStore = cs
+			core.initialCreds = profileCreds()
+
+			result, err := runDefault(context.Background(), core)
+			if !errors.Is(err, storeErr) {
+				t.Fatalf("err = %v, want it to wrap the store's error", err)
+			}
+			if strings.Contains(err.Error(), storeText) {
+				t.Errorf("error holds the store's text: %q", err.Error())
+			}
+			if st := findStep(t, result, "credentials", false, ""); strings.Contains(st.Detail, storeText) {
+				t.Errorf("step detail holds the store's text: %q", st.Detail)
+			}
+			if !strings.Contains(logged.String(), storeText) {
+				t.Errorf("log lacks the store's error: %q", logged.String())
+			}
+			assertNoPassword(t, nil, errors.New(logged.String()), enrollTestPassword)
+		})
+	}
+}
+
+// A profile with a password but no user name stores nothing: such a record
+// would fail every later lookup.
+func TestRunEnrollCore_CredentialsNoUserNameSkips(t *testing.T) {
+	ctx := context.Background()
+	core := minimalCore(t)
+	cs := newFakeCredStore()
+	core.credStore = cs
+	core.initialCreds = func() *bmc.Credentials {
+		return bmc.NewCredentialsFromStrings("", enrollTestPassword)
+	}
+
+	result, err := runDefault(ctx, core)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	st := findStep(t, result, "credentials", true, "")
+	if want := "skipped (no user name on the profile)"; st.Detail != want {
+		t.Errorf("credentials detail = %q, want %q", st.Detail, want)
+	}
+	names, err := cs.inner.List(ctx)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(names) != 0 {
+		t.Errorf("store holds %v, want nothing stored", names)
+	}
+}
+
+// fixedCredStore is a CredentialStore whose Get always answers creds.
+type fixedCredStore struct {
+	bmc.MemoryStore
+	creds *bmc.Credentials
+}
+
+func (f *fixedCredStore) Get(context.Context, string) (*bmc.Credentials, error) {
+	return f.creds, nil
+}
+
+// A stored record that lacks a part of the account is reported as a failed
+// step, not as an account that is already stored.
+func TestRunEnrollCore_CredentialsIncompleteRecordFails(t *testing.T) {
+	for name, creds := range map[string]*bmc.Credentials{
+		"no record":      nil,
+		"no password":    {Username: enrollTestUser},
+		"empty password": bmc.NewCredentialsFromStrings(enrollTestUser, ""),
+		"no user name":   bmc.NewCredentialsFromStrings("", enrollTestPassword),
+	} {
+		t.Run(name, func(t *testing.T) {
+			core := minimalCore(t)
+			core.credStore = &fixedCredStore{creds: creds}
+			core.initialCreds = profileCreds()
+
+			result, err := runDefault(context.Background(), core)
+			var credErr ErrBMCEnrollCredStore
+			if !errors.As(err, &credErr) {
+				t.Fatalf("err = %v (%T), want ErrBMCEnrollCredStore", err, err)
+			}
+			if !errors.Is(err, errStoredAccountIncomplete{}) {
+				t.Errorf("err = %v, want it to wrap errStoredAccountIncomplete", err)
+			}
+			findStep(t, result, "credentials", false, "")
+			assertLaterStepsNotRun(t, result)
+			assertNoPassword(t, result, err, enrollTestPassword)
 		})
 	}
 }
@@ -804,6 +1266,7 @@ func TestRunEnrollCore_FullCeremony_HappyPath(t *testing.T) {
 		resolver:    &fakeResolver{},
 		certFetcher: &fakeCertFetcher{cert: factoryCert},
 		credStore:   newFakeCredStore(),
+		credName:    "node-01",
 		certIssuer: func(_ context.Context) (*x509.Certificate, []byte, []byte, error) {
 			return newCert, leafPEM, nil, nil
 		},
@@ -973,7 +1436,7 @@ func TestResolveEnrollDevice_RefusesDeviceEnrolledAtAnotherHost(t *testing.T) {
 	load := func(_ context.Context, id uint64) (*entities.Device, error) { return devs[id], nil }
 	list := func(context.Context) ([]*entities.Device, error) { return nil, nil }
 
-	_, err := resolveEnrollDevice(context.Background(), load, list, 1, "10.0.0.5")
+	_, err := resolveEnrollDevice(context.Background(), load, bmcControllers{devices: list}, 1, "10.0.0.5", 443)
 	var mismatch bmc.ErrEnrollDeviceHostMismatch
 	if !errors.As(err, &mismatch) || mismatch.DeviceID != 1 || mismatch.EnrolledHost != "10.0.0.9" || mismatch.Host != "10.0.0.5" {
 		t.Fatalf("err = %v, want ErrEnrollDeviceHostMismatch for device 1", err)
@@ -983,7 +1446,7 @@ func TestResolveEnrollDevice_RefusesDeviceEnrolledAtAnotherHost(t *testing.T) {
 	}
 	// The same host (re-enroll) and a device with no enrollment are allowed.
 	for _, id := range []uint64{2, 3} {
-		dev, err := resolveEnrollDevice(context.Background(), load, list, id, "10.0.0.5")
+		dev, err := resolveEnrollDevice(context.Background(), load, bmcControllers{devices: list}, id, "10.0.0.5", 443)
 		if err != nil || dev.ID != id {
 			t.Fatalf("device %d: dev=%v err=%v", id, dev, err)
 		}

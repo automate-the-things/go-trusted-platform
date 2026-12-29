@@ -1,12 +1,9 @@
 # Physical TPM 2.0 — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/app/`, `pkg/vtpm/target.go`, `pkg/api/daemon/`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/`, `pkg/tpmowner/`, the TPM ownership step of `pkg/firstboot/` · Last verified: 2026-10-22
+> **Status: NORMATIVE** · Scope: `pkg/app/`, `pkg/vtpm/target.go`, `pkg/api/daemon/`, `pkg/api/quic/tpm_handlers.go`, `pkg/api/tpmnv/`, `pkg/webservice/v1/rest/tpm/`, `pkg/api/mcp/`, `pkg/cli/commands/tpm/`, `sdk/go/services/tpm/`, `pkg/tpmowner/`, the TPM ownership step of `pkg/firstboot/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
-
-This is the file an implementing agent works from. Every identifier below was
-read out of the source on 2026-08-18.
 
 ---
 
@@ -27,6 +24,8 @@ serves:
 | `sdk/go/wire/quicwire/tpm_opcodes.go` | the `SubOpTPM2*` constants |
 | `pkg/api/tpmnv/nv.go` | `Read`, `Write`, `Define`, `Undefine`, `BuildAttributes` |
 | `pkg/api/tpmclear/clear.go` | `Clear` — the one TPM2_Clear every transport calls; resets the in-memory hierarchy auth |
+| `pkg/api/tpmattrs/`, `tpmcertify/`, `tpmek/`, `tpmpcr/`, `tpmsrk/` | the logic the transports share for capabilities and platform attributes, certify, EK, PCR and SRK operations |
+| `pkg/api/tpmlock/` | the lock that lets one TPM command run at a time across gRPC, QUIC and MCP |
 | `pkg/webservice/v1/rest/tpm/` | `TPMRouter`, `Handlers` |
 | `pkg/api/mcp/tpm_tools.go`, `tpm_tools_exec.go` | the 31 `platform_tpm_*` tools |
 | `pkg/cli/commands/tpm/` | the `platformctl tpm` tree |
@@ -37,14 +36,14 @@ serves:
 (wired at `pkg/webservice/v1/router.go`, `tpmRoutes`). platformd's own REST
 listener serves `restapi.TPMHandlers` (`pkg/api/rest/tpm_handlers.go`), mounted
 by `RESTServer.SetTPMHandlers` with the daemon's `TPMGRPCService` as its
-`TPMQuoteService` and the listener's shared `ScopeGuard` (built by
+`platformv1.TPMServiceServer` and the listener's shared `ScopeGuard` (built by
 `newRESTScopeGuard`, `pkg/api/daemon/transport_auth.go`). Each route in
 `TPMHandlers.routes` names its scope, and `ScopeGuard.Require` checks it before
 the handler runs: a bearer platform token must grant the scope, otherwise a
-verified operator client certificate is accepted. Quote and verify delegate to
-the `TPMQuoteService`; the handler set has no verifier of its own. Without a
-quote service `SetTPMHandlers` mounts nothing; without a guard every route
-answers `403`.
+verified operator client certificate is accepted. Every route delegates to that
+service; the handler set has no quote verifier of its own. With a nil service
+`SetTPMHandlers` mounts nothing; without a guard every route refuses the
+request.
 
 ## 2. The SDK edge
 
@@ -60,18 +59,29 @@ Types consumed: `TrustedPlatformModule`, `TPMConfig`, `DefaultTPMConfig`,
 `TPMParams` is constructed in `App.OpenTPM` with `Backend`, `BlobStore`,
 `CertStore`, `Config`, `DebugSecrets`, `FQDN`, `Logger`.
 
-`TrustedPlatformModule` methods this repo calls (the full set — anything else is
-not used here): `Info`, `Config`, `FixedProperties`, `EKAttributes`,
-`IAKAttributes`, `IDevIDAttributes`, `PlatformSRKAttributes`, `ReadHandle`,
-`ReadPCRs`, `IsPlatformPCRExtended`, `CreatePlatformPolicy`,
-`PlatformPolicyDigest`, `PlatformPolicyDigestHash`, `CreateIDevID`,
-`CreateTCG_CSR_IDEVID`, `FactoryResetWithClear`, `ForceClear`, `Transport`,
-`Close`.
+`TrustedPlatformModule` methods this repo calls, by purpose:
+
+- lifecycle: `Config`, `Install`, `Provision`, `ProvisionOwner`, `Clear`,
+  `FactoryResetWithClear`, `ForceClear`, `SetHierarchyAuth`, `Transport`,
+  `Close`;
+- keys: `CreateEK`, `CreateSRK`, `CreateIAK`, `CreateIDevID`,
+  `CreateTCG_CSR_IDEVID`, `EKAttributes`, `SSRKAttributes`, `IAKAttributes`,
+  `IDevIDAttributes`, `PlatformSRKAttributes`, `ReadHandle`, `CertifyKey`,
+  `MakeCredentialWithExternalEK`, `ActivateCredential`;
+- certificates: `EKCertificate`, `ProvisionEKCert`, `IAKCertificate`,
+  `ProvisionIAKCert`, `IDevIDCertificate`, `ProvisionIDevIDCert`;
+- measurement: `ReadPCRs`, `ExtendPCR`, `EventLog`, `ParsedEventLog`, `Quote`,
+  `IsPlatformPCRExtended`, `CreatePlatformPolicy`, `PlatformPolicyDigest`,
+  `PlatformPolicyDigestHash`;
+- data and information: `Seal`, `Unseal`, `RandomBytes`, `Info`,
+  `FixedProperties`, `SupportedAlgorithms`, `SupportedCommands`,
+  `SupportedECCCurves`.
 
 **Adding a TPM capability starts upstream.** If `TrustedPlatformModule` lacks
 it, it is added to go-xkms and surfaced through `go-quicbaas/sdk/go/xkms`
-first. The one sanctioned exception already taken is NV (§5), and it is an
-exception because the interface exposes the raw transport for exactly this.
+first. Two things are built here over the module's raw transport instead: the NV
+commands (§5) and the capability, ownership and `TPM2_CreatePrimary` checks of
+`pkg/tpmowner` and `pkg/app/tpm_ek_cert_placement.go` (§4 items 5 and 9).
 
 ## 3. Target resolution — `pkg/vtpm/target.go`
 
@@ -121,7 +131,8 @@ downgrade is invisible in every downstream artefact.
 ## 4. Boot invariants — `pkg/app/app.go`
 
 1. **`OpenTPM` is idempotent with respect to the handle.** It constructs
-   `App.TPM` only when nil. It always runs the platform-PCR check afterwards.
+   `App.TPM` only when nil. It returns `ErrTPMNotInitialized` when `tpm.ek` is
+   not configured, and otherwise runs the platform-PCR check.
 2. **`InitTPM` is idempotent.** It calls `OpenTPM` first and only provisions
    when the TPM is not already provisioned.
    - **The Shared SRK exists after every non-diskless start.** Only a full
@@ -187,14 +198,12 @@ downgrade is invisible in every downstream artefact.
      is shredded and logged as `SOPINHandoffRejectedError`, keeping the
      persisted PIN; a TPM that cannot be asked fails the start with
      `SOPINHandoffError` and keeps both for the next start.
-   - **The `TPM_RC_BAD_AUTH` chain this closes.** firstboot once generated a
-     random SO PIN, took ownership with it and discarded it at exit. platformd
-     then presented its own SO PIN, every owner-authorized command failed with
-     `TPM_RC_BAD_AUTH`, and so did the next firstboot's eviction pass
-     ([factory-reset.md](../installer/factory-reset.md)); only `TPM2_Clear`
-     recovered the node. firstboot and platformd now resolve one SO PIN, and
-     a mismatch surfaces as `tpmowner.OwnerAuthRejectedError` naming the
-     owner hierarchy, not a bare `TPM_RC_BAD_AUTH` from a later command.
+   - **One SO PIN for firstboot and platformd.** Both resolve the same
+     `platform.so-pin`. A mismatch surfaces as
+     `tpmowner.OwnerAuthRejectedError` naming the owner hierarchy, not as a
+     bare `TPM_RC_BAD_AUTH` from a later command. When the owner auth is
+     unknown, only `TPM2_Clear` recovers the node
+     ([factory-reset.md](../installer/factory-reset.md)).
    - **First start on an unowned TPM (owner bit clear)** — a TPM firstboot
      did not provision, or one that was cleared, has empty owner auth.
      platformd creates the SRK under that empty auth, then
@@ -214,13 +223,13 @@ downgrade is invisible in every downstream artefact.
      clear. A refused clear leaves both as they were. Without it the next
      `CreateSRK`, `CreateEK` or `Provision` fails with `TPM_RC_BAD_AUTH` until
      the daemon restarts.
-   - **Known gap: the handoff is on tmpfs.** `/run/platform/firstboot-handoff`
+   - **The handoff is on tmpfs.** `/run/platform/firstboot-handoff`
      does not survive a reboot. If the node reboots after firstboot took
      ownership with a generated SO PIN and before platformd's first start
      stored it, the PIN is lost: platformd's kms path is empty and the owner
      auth is unknown. Recovery is `TPM2_Clear` (a firstboot run with
      `factory-reset-on-firstboot: true`, or the PPI clear of item 7).
-   - **Known gap: `--raw-so-pin` against a firstboot-owned TPM.** firstboot
+   - **`--raw-so-pin` against a firstboot-owned TPM.** firstboot
      reads `platform.so-pin` from the platform config file only. A platformd
      started with `--raw-so-pin` presents that value instead, so on a TPM
      firstboot owned it fails with `tpmowner.OwnerAuthRejectedError` unless
@@ -229,94 +238,60 @@ downgrade is invisible in every downstream artefact.
    `srkAttrs.TPMAttributes.Public.AuthPolicy.Buffer` against the live
    `PlatformPolicyDigest`; a mismatch triggers re-provisioning, because
    `TPM2_Seal` under a stale policy fails at use time with an unhelpful policy
-   error.
-7. **Recovery escalates and does not loop.** `FactoryResetWithClear(nil)` →
-   on lockout/bad-auth, UEFI PPI `ForceClear` plus a warm reset written to
-   `/proc/sysrq-trigger` → on a second pass, proceed to provisioning without
-   rebooting again.
+   error. While a TPM-sealed LUKS unlock exists the start is refused instead
+   (`resolveTPMRecovery`), because re-provisioning would destroy the seal.
+7. **Recovery escalates and does not loop.** The ESP seal probe decides first.
+   A seal present → `sealPreservingTPMRepair` runs `Install` and clears nothing.
+   A probe that cannot tell → startup fails with `ErrTPMSealStateUnknown`. No
+   seal → `FactoryResetWithClear(nil)`; on `TPM_RC_LOCKOUT` or
+   `TPM_RC_BAD_AUTH`, UEFI PPI `ForceClear` plus a warm reset written to
+   `/proc/sysrq-trigger`, recorded in `/var/lib/tpm2/ppi-clear-attempted`; on a
+   second pass, provisioning proceeds without another reboot.
 8. **Both identity common names default to the hostname** — `<hostname>-iak`
    and `<hostname>-idevid` — when not configured; an operator-configured
    `tpm.iak.cn` / `tpm.idevid.cn` is preserved (`applyTPMIdentityCNs`,
-   `pkg/app/tpm_identity_cn.go`). The IAK half is the contract #78 restored:
-   go-xkms#137 (adopted with go-xkms v0.9.4-alpha) made `IAKAttributes()`
-   honour a configured CN, and the #74 interim that left the IAK CN empty
-   became the fatal it once avoided — on a fresh provision `CreateIAK`
-   caches attributes built straight from the config, so an empty CN reaches
-   the certificate store and is rejected (`certstore: invalid key
-   attributes`), which is how the Raspberry Pi stand-in found it.
+   `pkg/app/tpm_identity_cn.go`). An empty hostname leaves the common name
+   empty, and the certificate store rejects an empty one.
 
-   **Migration (#78).** A node provisioned under the interim holds its IAK
-   certificate under go-xkms's `default-device-id`. On every boot that did
-   not just provision, `migrateInterimIAKCertificate`
-   (`pkg/app/tpm_iak_migration.go`) runs before the identity-completeness
-   check: if nothing is stored under the IAK's CN and something is stored
-   under the interim name, and that certificate's public key is the
-   resident IAK's, the entry is copied to the new name. The interim entry
-   stays (inert once the new name resolves). A public-key mismatch is
-   logged and left alone; only a store read or write error is fatal. A
-   node that was never provisioned, or already migrated, does nothing.
+   A certificate stored under the name `default-device-id` is moved to the IAK
+   common name. On every boot that did not just provision,
+   `migrateInterimIAKCertificate` (`pkg/app/tpm_iak_migration.go`) runs before
+   the identity-completeness check: if nothing is stored under the IAK's common
+   name and the certificate under `default-device-id` certifies the resident
+   IAK, the entry is copied to the IAK's name. The old entry stays. A public-key
+   mismatch is logged and left alone; only a store read or write error is fatal.
 
 9. **TPM identity certificates are persisted to the certificate store, not
-   NVRAM** — `tpm.idevid.cert-handle` and `tpm.iak.cert-handle` are both
-   currently ignored, so all four of the persistence calls #62 added resolve
-   to the store.
+   NVRAM.** `tpm.idevid.cert-handle` and `tpm.iak.cert-handle` are ignored:
+   `applyCertHandleNVInterim` (`pkg/app/tpm_cert_nv.go`) sets a configured
+   handle to zero with a warning, and a zero handle sends both the write and the
+   read of that certificate to the platform certificate store. The reason is in
+   go-xkms: `writeCertToNVRAM` authorizes `TPM2_NV_DefineSpace` on the owner
+   hierarchy with an empty password, while the owner auth is the SO PIN by the
+   time the certificates are written, so the TPM would answer
+   `TPM_RC_BAD_AUTH`. The store has no `TPM_PT_NV_INDEX_MAX` ceiling
+   (`TestCertStoreHasNoNVSizeCeiling`).
 
-   > **INTERIM (#81) — a configured `idevid.cert-handle` or
-   > `iak.cert-handle` is cleared, so identity certificates are stored in the
-   > platform certificate store rather than TPM NVRAM.**
-   >
-   > go-xkms#138 (the index defined as `TPM_NT_COUNTER`) is fixed at the
-   > pinned go-xkms: `writeCertToNVRAM` defines `TPM_NT_ORDINARY` and refuses
-   > a certificate above `TPM_PT_NV_INDEX_MAX` before the define. It still
-   > cannot succeed on a platform TPM: it authorizes `TPM2_NV_DefineSpace` on
-   > the owner hierarchy with an **empty password**, and
-   > `provisionTPMHierarchies` sets the owner auth to the SO PIN before
-   > `provisionPlatformIdentity` writes the IAK and IDevID certificates.
-   > Measured against the reference simulator: with empty owner auth the
-   > IDevID certificate is written and read back; with the owner auth set the
-   > define fails with `TPM_RC_BAD_AUTH`. A second provision of the same index
-   > fails with `TPM_RC_NV_DEFINED`, because the index is never undefined
-   > first. Every cached go-xkms tag up to v0.55.0-alpha authorizes the same
-   > way.
-   >
-   > `applyCertHandleNVInterim` (`pkg/app/tpm_cert_nv.go`) clears the handle
-   > with a warning. Zero is what makes the path *work* rather than fail
-   > differently: for each identity the Provision call and the read accessor
-   > both branch on `CertHandle == 0`, so it sends the write and the read to
-   > the certificate store together.
-   >
-   > **Both identities are covered** because `writeCertToNVRAM` is shared:
-   > every shipped template sets `idevid.cert-handle`, and IAK carries the
-   > identical trap for any configuration that sets `iak.cert-handle`.
-   >
-   > The store has no `TPM_PT_NV_INDEX_MAX` ceiling
-   > (`TestCertStoreHasNoNVSizeCeiling`), so it is also where a certificate
-   > too large for an NV index belongs once NV persistence returns.
-   >
-   > Tracked as **#81**: NV persistence returns when go-xkms authorizes the
-   > identity NV writes with the owner hierarchy auth, including migrating
-   > nodes provisioned under the interim.
-   >
-   > **The EK certificate is placed by size today.**
-   > `provisionEKCertificate` (`pkg/app/tpm_ek_cert_placement.go`) reads
-   > `TPM_PT_NV_INDEX_MAX` and `TPM_PT_NV_BUFFER_MAX` through
-   > `TPM2_GetCapability` (TPM 2.0 Part 3 §30.2). With `ek.cert-handle` set, a
-   > certificate no larger than both goes to NV at `0x01C00002` (TCG EK
-   > Credential Profile v2.1 §2.2.1.4) through `ProvisionEKCert`, which
-   > authorizes with the configured hierarchy auth; a larger one goes to the
-   > TPM certificate store. The write limit counts because the pinned
-   > `ProvisionEKCert` sends the whole certificate in one `TPM2_NV_Write`
-   > without chunking: a certificate between the two limits fails with
-   > `TPM_RC_SIZE` (upstream gap: go-xkms should chunk the EK write). An NV write error is
-   > returned as `EKCertNVWriteError` and never downgraded to the store or to
-   > a CA import. `EKCertificate()` reads NV first, then the store.
-10. **`tpm.entropy` rebinds `App.Random` to the TPM.** Otherwise `rand.Reader`.
+   **The EK certificate is placed by size.** `provisionEKCertificate`
+   (`pkg/app/tpm_ek_cert_placement.go`) reads `TPM_PT_NV_INDEX_MAX` and
+   `TPM_PT_NV_BUFFER_MAX` through `TPM2_GetCapability` (TPM 2.0 Part 3 §30.2).
+   With `ek.cert-handle` set, a certificate no larger than both goes to NV at
+   `0x01C00002` (TCG EK Credential Profile v2.1 §2.2.1.4) through
+   `ProvisionEKCert`, which authorizes with the configured hierarchy auth; a
+   larger one goes to the TPM certificate store. The write limit counts because
+   `ProvisionEKCert` sends the whole certificate in one `TPM2_NV_Write`. An NV
+   write error is returned as `EKCertNVWriteError` and never downgraded to the
+   store or to a CA import. `EKCertificate()` reads NV first, then the store.
+10. **`TPMConfig.UseEntropy` rebinds `App.Random` to the TPM.** Otherwise it is
+    `rand.Reader`. The configuration loader does not read `tpm.entropy`, so the
+    key in the template has no effect.
 
 ## 5. NVRAM — `pkg/api/tpmnv`
 
-`TrustedPlatformModule` does not expose NV. Both the gRPC service and the QUIC
-handler reach NV through the module's raw go-tpm transport, and the command
-construction lives in one package so the two cannot diverge.
+The NV methods of `TrustedPlatformModule` work on key attributes, not on a
+caller's index. The gRPC service, the QUIC handler and the MCP provider reach NV
+through the module's raw go-tpm transport, and the command construction lives in
+one package so they cannot diverge.
 
 ```go
 func Read(tr transport.TPM, index uint32, size, offset uint16, password []byte) ([]byte, error)
@@ -332,7 +307,11 @@ func BuildAttributes(names []string) tpmgo.TPMANV
   with `NVReadPublic` before every operation: `AUTHREAD` authorizes against the
   index's `AuthValue`, `OWNERREAD` through the owner hierarchy, `PPREAD` through
   the platform hierarchy. This is why NV works identically against hardware and
-  swtpm.
+  swtpm. Writes choose the same way from `AUTHWRITE`, `OWNERWRITE` and
+  `PPWRITE`.
+- `Password` converts a request password to an auth value; `CheckIndex` and
+  `CheckSpan` validate an index and an offset-plus-length before a command is
+  sent.
 
 ## 6. gRPC service — `TPMGRPCService`
 
@@ -351,13 +330,17 @@ func (s *TPMGRPCService) SetTPM2Service(tpm quicbaassdk.TrustedPlatformModule)
 - The handle is guarded by `sync.RWMutex` and may be set after construction.
   **Every RPC returns `codes.Unavailable` when the handle is nil** — this is the
   fail-closed behaviour for "the daemon started without a TPM".
+- Each RPC takes the `pkg/api/tpmlock` lock of the module before it touches the
+  TPM. A caller whose context ends while it waits gets `Canceled` or
+  `DeadlineExceeded`.
 - `Info` is a pass-through: `resp.Properties["info"]` carries go-xkms's verbatim
   multi-line report, and the structured fields (`Manufacturer`, `MaxNvramSize`,
   `FipsMode`, `Capabilities`, NV index list) come from `FixedProperties`. A
   `FixedProperties` failure is soft — logged as a warning, structured fields left
   empty, text fallback still returned. **Dashboards must consume the structured
   fields, not parse the text blob.**
-- **`mapError` classifies by substring, not by type.** It matches
+- **`mapTPMError` classifies by substring, not by type.** An error that already
+  carries a gRPC status keeps it. For the rest it matches
   `"not found" | "does not exist" | "no such"` → `NotFound`,
   `"already exists" | "duplicate"` → `AlreadyExists`,
   `"invalid" | "required" | "must be" | "cannot be"` → `InvalidArgument`,
@@ -415,7 +398,8 @@ const (
 
 Fail-closed ordering in `HandleMessage`: nil request → `StatusInvalidRequest`;
 **nil TPM → `StatusUnavailable`**; empty payload → `StatusInvalidRequest`;
-unknown sub-opcode → `StatusNotImplemented`.
+unknown sub-opcode → `StatusNotImplemented`. The handler then takes the
+`pkg/api/tpmlock` lock, shared with gRPC and MCP, and runs the operation.
 
 `SubOpTPM2LDevIDCSR` is **intercepted before the handler map** by
 `QUICServiceHandler.handleTPM2Category` and routed to the IDevID service,
@@ -425,7 +409,8 @@ gRPC/Unix/embedded.
 Sentinel errors: `ErrTPM2ServiceNotAvailable`, `ErrTPM2MissingSubOpcode`,
 `ErrTPM2MissingData`, `ErrTPM2MissingCN`, `ErrTPM2MissingCertificate`,
 `ErrTPM2MissingCredentialBlob`, `ErrTPM2MissingEncryptedSecret`,
-`ErrTPM2InvalidNumBytes` (maximum 1024), `ErrTPM2InvalidPCRIndex` (0–23).
+`ErrTPM2InvalidNumBytes` (maximum 1024). A PCR index outside 0–23 on `ExtendPCR`
+is `tpmpcr.ErrInvalidIndex`.
 Typed errors: `ErrTPM2EncodingFailed`, `ErrTPM2DecodingFailed`,
 `ErrTPM2OperationFailed`, `ErrTPM2UnknownSubOpcode`.
 
@@ -448,7 +433,8 @@ Two parallel method families:
   `GetEKCertificate`, `ImportEKCertificate`, `DeleteEK`, `CreateSRK`, `GetSRK`,
   `DeleteSRK`, `CreateAK`, `GetAK`, `DeleteAK`, `Seal`, `Unseal`, `Quote`,
   `VerifyQuote`, `GetEventLog`, `GetPCRs`, `DefineNVRAM`, `WriteNVRAM`,
-  `ReadNVRAM`, `UndefineNVRAM`, `GetRandom`. Takes and returns `platformv1.*`.
+  `ReadNVRAM`, `UndefineNVRAM`, `GetRandom`, `Certify`. Takes and returns
+  `platformv1.*`.
 - **Domain family (`*Domain`)** — `InfoDomain`, `ProvisionDomain`,
   `ClearDomain`, `CreateEKDomain`, `GetEKDomain`, `GetEKCertificateDomain`,
   `DeleteEKDomain`, `CreateSRKDomain`, `GetSRKDomain`, `DeleteSRKDomain`,
@@ -457,9 +443,13 @@ Two parallel method families:
   `UndefineNVRAMDomain`, `GetRandomDomain`. Takes and returns SDK-local types.
 
 **The domain family is incomplete.** There is no `QuoteDomain`,
-`VerifyQuoteDomain`, `CreateAKDomain`, `GetAKDomain`, `DeleteAKDomain` or
-`ImportEKCertificateDomain`. A caller needing those drops to the proto family.
-This is a gap, not a design.
+`VerifyQuoteDomain`, `CreateAKDomain`, `GetAKDomain`, `DeleteAKDomain`,
+`ImportEKCertificateDomain` or `CertifyDomain`. A caller needing those uses the
+proto family.
+
+`Client` has no method for five `TPMService` RPCs: `GetCapabilities`,
+`GetPlatformAttributes`, `ExtendPCR`, `MakeCredential` and
+`ActivateCredential`. Call them on the generated `platformv1.TPMServiceClient`.
 
 Domain types: `KeyAlgorithm` (`UNSPECIFIED`, `RSA-2048`, `RSA-3072`, `RSA-4096`,
 `ECDSA-P256`, `ECDSA-P384`, `ECDSA-P521`), `PCRBank` (`sha1`, `sha256`,
@@ -475,7 +465,10 @@ Domain types: `KeyAlgorithm` (`UNSPECIFIED`, `RSA-2048`, `RSA-3072`, `RSA-4096`,
 
 Converters: `ParseKeyAlgorithm` (returns `(KeyAlgorithm, bool)`), `ParsePCRBank`,
 `ParseDeviceKeyAlgorithm`, `KeyAlgorithmToProto`, `KeyAlgorithmFromProto`,
-`PCRBankToProto`, `PCRBankFromProto`.
+`PCRBankToProto`, `PCRBankFromProto`, `TPMVersionToProto`,
+`TPMVersionFromProto`, `DeviceKeyAlgorithmToProto`,
+`DeviceKeyAlgorithmFromProto`, `StatusFromProto`, and the `*ToProto` and
+`*FromProto` converters of the request and response types.
 
 SDK errors — all carry a `Cause`, all in `sdk/go/services/tpm/errors.go`:
 `ErrInfoFailed`, `ErrProvisionFailed`, `ErrClearFailed`, `ErrCreateEKFailed`,
@@ -485,7 +478,7 @@ SDK errors — all carry a `Cause`, all in `sdk/go/services/tpm/errors.go`:
 `ErrSealFailed`, `ErrUnsealFailed`, `ErrQuoteFailed`, `ErrVerifyQuoteFailed`,
 `ErrGetEventLogFailed`, `ErrGetPCRsFailed`, `ErrDefineNVRAMFailed`,
 `ErrWriteNVRAMFailed`, `ErrReadNVRAMFailed`, `ErrUndefineNVRAMFailed`,
-`ErrGetRandomFailed`. The four NVRAM errors also carry `Index`.
+`ErrGetRandomFailed`, `ErrCertifyFailed`. The four NVRAM errors also carry `Index`.
 
 ## 9. CLI errors — `pkg/cli/commands/tpm/errors.go`
 
@@ -496,14 +489,16 @@ Device identity: `ErrInvalidAlgorithm`, `ErrIDevIDNotFound`, `ErrIAKNotFound`,
 `ErrCreateIAKCSRFailed`, `ErrInstallIDevIDCertificateFailed`,
 `ErrInstallIAKCertificateFailed`, `ErrGetIDevIDCertificateFailed`,
 `ErrGetIAKCertificateFailed`, `ErrIDevIDCertificateNotFound`,
-`ErrIAKCertificateNotFound`.
+`ErrIAKCertificateNotFound`, `ErrIdentityKeyDeleteRefused`,
+`ErrStatusCertificatePEM`.
 LDevID (`ldevid_errors.go`): `ErrCreateLDevIDFailed`, `ErrInvalidTPMHandle`.
 Device: `ErrFlushFailed`, `ErrGetDeviceAttributesFailed`.
 Service: `ErrTPMInfoFailed`, `ErrTPMProvisionFailed`, `ErrTPMClearFailed`,
 `ErrDaemonConnectionRequired`.
 Keys: `ErrEKCreateFailed`, `ErrEKNotFound`, `ErrEKCertificateNotFound`,
 `ErrEKDeleteFailed`, `ErrInvalidKeyAlgorithm`, `ErrSRKCreateFailed`,
-`ErrSRKNotFound`, `ErrSRKDeleteFailed`.
+`ErrSRKNotFound`, `ErrSRKDeleteFailed`, `ErrCertifyFailed`,
+`ErrInvalidCertifyNonce`.
 Data: `ErrSealFailed`, `ErrUnsealFailed`, `ErrEventLogFailed`,
 `ErrNVRAMDefineFailed`, `ErrNVRAMWriteFailed`, `ErrNVRAMReadFailed`,
 `ErrNVRAMDeleteFailed` (the four NVRAM errors carry `Index`).
@@ -529,17 +524,17 @@ Keys as shipped in `configs/platform/templates/single-node/default.yaml`:
 | `tpm.device` | `/dev/tpmrm0` | Device path, `auto`, or a `*.sock` swtpm socket |
 | `tpm.simulator` | `false` | In-process simulator; wins over `device` |
 | `tpm.encrypt-sessions` | `false` | Parameter encryption on the CPU↔TPM bus |
-| `tpm.entropy` | `false` | Use the TPM as `App.Random` |
+| `tpm.entropy` | `false` | **Not read.** `App.Random` stays `rand.Reader` |
 | `tpm.hash` | `SHA-256` | Default hash algorithm |
 | `tpm.ek.handle` | `0x81010001` | EK persistent handle |
-| `tpm.ek.rsa.size` | `2048` | EK RSA size |
+| `tpm.ek.rsa.size` | `2048` | **Not read.** The key that sets the EK RSA size is `tpm.ek.rsa.keysize` |
 | `tpm.ssrk.handle` | `0x81000001` | **Shared SRK** persistent handle |
-| `tpm.ssrk.platform-policy` | `false` | Bind the SSRK to the platform policy |
+| `tpm.ssrk.platform-policy` | `false` | **Not read.** Only `ek`, `iak`, `idevid` and `platform-srk` have this key |
 | `tpm.ssrk.hierarchy-auth` | (ignored; set from `TPMA_PERMANENT`, §4 item 5) | Storage (owner) hierarchy auth |
 | `tpm.iak.handle` | `0x81010002` | IAK persistent handle |
 | `tpm.iak.signature-algorithm` | `SHA256-RSA` | IAK signing algorithm |
 | `tpm.idevid.handle` | `0x81020000` | IDevID persistent handle |
-| `tpm.idevid.cert-handle` | `0x01C90000` | NV index for the IDevID certificate. **Currently IGNORED** — cleared at bring-up so the certificate store is used instead (interim, item 9 / #81). `tpm.iak.cert-handle` is cleared the same way |
+| `tpm.idevid.cert-handle` | `0x01C90000` | NV index for the IDevID certificate. **Ignored** — cleared at bring-up so the certificate store is used instead (§4 item 9). `tpm.iak.cert-handle` is cleared the same way |
 | `tpm.idevid.model`, `.serial` | per node | TCG device identity fields |
 | `tpm.platform-pcr` | `23` | The PCR the platform extends with its golden measurement |
 | `tpm.platform-pcr-bank` | `sha256` | Bank for that PCR |
@@ -568,7 +563,7 @@ unseal fail.
 | Unit | `sdk/go/services/tpm/converters_info_test.go` | Proto ⇄ domain conversion, with `fakeTPMClient` |
 | Integration | `test/integration/tpm/` | **The six-transport parity suite** |
 
-**The parity mechanism here is `TPMCommands`, not `CommandDefinition`.**
+**The parity mechanism is `TPMCommands`.**
 `test/integration/tpm/commands.go` (build tag `integration`) declares a
 `TPMCommands` interface — `Name`, `Setup`, `Teardown`, `Info`, `Provision`,
 `Clear`, `EKCreate`, `EKInfo`, `EKCertificate`, `EKDelete`, `SRKCreate`,
@@ -588,11 +583,6 @@ presenting an owner password is refused with `TPM_RC_BAD_AUTH`, and one with the
 empty auth succeeds. The suite never sends a wrong lockout auth: one refusal
 puts the lockout hierarchy into lockout and every later `Clear` fails with
 `TPM_RC_LOCKOUT`.
-
-`conventions/feature-docs.md` §4 asks for a `CommandDefinition` per verb. **No
-`CommandDefinition` type exists in this repository** (grepped 2026-08-18); the
-TPM feature satisfies the *intent* through `TPMCommands`, and the naming
-mismatch is raised for the owner rather than papered over.
 
 **Seams for fault injection:** `SetTPM2Service(nil)` on the gRPC service or the
 QUIC handler exercises every unavailable path; `TPMBaseCommandInterface` and
@@ -615,47 +605,851 @@ a temp directory with a regular file at the configured path.
 - **Never log sealed data, unsealed data, PINs or hierarchy auth values.**
   `App.DebugSecretsFlag` gates the go-xkms debug path and must stay off outside
   development.
-- There is no TPM-specific metric or audit record emitted by this repository
-  (grepped 2026-08-18). Operations are visible only through logs and through
+- There is no TPM-specific metric or audit record emitted by this repository.
+  Operations are visible only through logs and through
   `platformctl tpm status`.
 
-## 13. Known defects
+## 13. Known limits
 
-Recorded here so they are debts with a location, not discoveries:
-
-1. **`platformctl tpm enroll` advertises flags it does not register.** Its help
-   text shows `--acme-server`, `--cn`, `--ip` and `--force`; none are bound.
+1. **`platformctl tpm enroll` shows flags it does not register.** Its help
+   examples use `--acme-server`, `--cn`, `--ip` and `--force`; none are bound.
    The verb returns `ErrDaemonConnectionRequired` regardless.
-2. **`platformctl tpm destroy`, `install`, `policy`, `extend`, `xkms`** all
-   document flags in their long help (`--so-pin`, `--lockout-password`,
-   `--confirm`, `--parent`, `--password`, `--ca`, `--tls`, `--hmac`, …) that are
-   not registered, and all return `ErrDaemonConnectionRequired`.
-3. **`TPMService` and `IDevIDService` are scoped on gRPC; most of their MCP
-   tools are refused.** Every RPC of both services is in the default-deny gRPC
-   scope catalog (`pkg/api/grpc/method_permissions.go`) under `tpm:*` and
-   `idevid:*`. Of the MCP tools only `platform_tpm_quote` and
-   `platform_tpm_verify_quote` are classified (`tpm:read`, #482); the other
-   `platform_tpm_*`, `idevid_*` and `iak_*` tools are absent from
-   `pkg/api/mcp/authz.go`, which is also default-deny, so every caller is
-   refused until they are classified ([api.md](api.md) §9).
-4. **AK and IAK are the same key under two names.** gRPC and REST call it `ak`
-   (`CreateAK`, `/api/v1/tpm/ak`); QUIC and MCP call it IAK (`SubOpTPM2CreateIAK`,
-   `platform_tpm_iak_create`). A client author reading one transport will not
-   find the other.
-5. **The daemon REST listener's TPM routes are a thin protojson front for
-   `TPMService`.** Each `TPMHandlers` route decodes the RPC's request message
-   (body, then query and path parameters through `decodeProtoParams`, the
-   decoder the compute routes share in `pkg/api/rest/protorest.go`), calls the
-   RPC on the same `TPMGRPCService` gRPC serves, and writes the response
-   message; it holds no TPM logic. A field the message does not have is `400`,
-   never ignored, so a client and server that disagree on a name fail loudly
-   instead of running with a default ([api.md](api.md) §1). The LDevID CSR is
-   not a `TPMHandlers` route; `POST /tpm/activate-credential` is, calling
-   `TPMService.ActivateCredential` under `tpm:write`.
-6. **The daemon REST listener's device-identity routes carry no scope.**
-   `/api/v1/tpm/idevid*`, `/tpm/iak*` and `/tpm/device/attributes`
-   (`pkg/api/daemon/rest_idevid.go`) rely on mTLS alone, where `TPMHandlers`
-   routes need a scoped platform token.
+2. **`platformctl tpm destroy`, `install` and `xkms` do the same.** Their help
+   shows `--confirm` and `--lockout-password` (`destroy`), `--so-pin`
+   (`install`), and `--parent`, `--parent-password`, `--parent-policy`,
+   `--password`, `--ca`, `--tls`, `--hmac` and `--policy` (`xkms`); none are
+   registered. These three, `policy` and `extend` all return
+   `ErrDaemonConnectionRequired`.
+3. **AK and IAK are the same key under two names.** gRPC and REST call it `ak`
+   (`CreateAK`, `/api/v1/tpm/ak`); QUIC and MCP call it IAK
+   (`SubOpTPM2CreateIAK`, `platform_tpm_iak_create`).
+
+The daemon REST listener's TPM routes are a thin protojson front for
+`TPMService`. Each `TPMHandlers` route decodes the RPC's request message (body,
+then query and path parameters through `decodeProtoParams`, the decoder the
+compute routes share in `pkg/api/rest/protorest.go`), calls the RPC on the same
+`TPMGRPCService` gRPC serves, and writes the response message; it holds no TPM
+logic. A field the message does not have is `400`, never ignored
+([api.md](api.md) §1). The LDevID CSR is not a `TPMHandlers` route;
+`POST /tpm/activate-credential` is, calling `TPMService.ActivateCredential`
+under `tpm:write`.
+
+---
+
+## Configuration reference
+
+The `tpm:` configuration section and its flags.
+
+### Configuration Overview
+
+TPM configuration is specified in the platform configuration file (YAML format). The shipped block is
+`configs/platform/templates/single-node/default.yaml` (`tpm:`). There are no global TPM flags or
+environment variables; the `platformctl tpm` commands take the per-command flags listed below.
+
+### Configuration File
+
+#### Basic TPM Configuration
+
+The `device` and `simulator` keys express the TPM target explicitly and are
+resolved by a single platform-wide resolver (`vtpm.ResolveTPMTarget`):
+
+| Configuration | Target | Failure mode |
+|---------------|--------|--------------|
+| `device: /dev/tpmrm0` (or `/dev/tpm0`) | Real hardware TPM character device | `ErrHardwareTPMUnavailable` if the device is absent — never silently downgrades to a software TPM |
+| `device: /path/to/swtpm.sock` (any path ending in `.sock`) | swtpm software TPM over a Unix socket; any other path is treated as a hardware device | `ErrSwtpmSocketUnavailable` if the socket is absent — never silently opens a hardware device |
+| `device: auto` (or empty) | Runtime detection: swtpm socket, then `/dev/tpmrm0`, then `/dev/tpm0` | `ErrNoTPMDetected` when nothing is found |
+| `simulator: true` | In-process TPM simulator (development only) | Takes precedence over `device` |
+
+```yaml
+tpm:
+  # TPM target: /dev/tpmrm0 (hardware), /path/to/swtpm.sock (swtpm), or auto (detect)
+  device: /dev/tpmrm0
+
+  # Use the in-process TPM simulator (development only; takes precedence over device)
+  simulator: false
+
+  # Encrypt TPM command sessions
+  encrypt-sessions: false
+
+  # Default hash algorithm
+  hash: SHA-256
+```
+
+#### Key Handle Configuration
+
+Each key type is configured in its own nested section:
+
+```yaml
+tpm:
+  # Endorsement Key (EK) - manufacturer-certified identity key
+  ek:
+    handle: 0x81010001
+    rsa:
+      keysize: 2048
+
+  # Shared Storage Root Key (SSRK) - protects storage hierarchy
+  ssrk:
+    handle: 0x81000001
+    rsa:
+      keysize: 2048
+
+  # Initial Attestation Key (IAK) - for remote attestation
+  iak:
+    handle: 0x81010002
+    hash: SHA-256
+    signature-algorithm: SHA256-RSA
+    rsa:
+      keysize: 2048
+
+  # Initial Device ID (IDevID) - device identity certificate
+  idevid:
+    handle: 0x81020000
+    cert-handle: 0x01C90000   # ignored - see "Certificate handles"
+    model: control-plane
+    serial: tp-cp-01
+    hash: SHA-256
+    signature-algorithm: SHA256-RSA
+    rsa:
+      keysize: 2048
+```
+
+##### Certificate handles
+
+**`ek.cert-handle`** is the NV index the EK certificate is read from. Set it to
+the index the TPM manufacturer wrote the certificate to: `0x01C00002` for an
+RSA 2048 EK, `0x01C0000A` for an ECC P256 EK (the Low Range of the TCG EK
+Credential Profile v2.1 §2.2.1.4). go-xkms reads the configured index first,
+then those two, then the platform certificate store; for an RSA EK it then tries
+to download the certificate from the manufacturer's service. Left unset (`0`), the EK certificate is looked up only in the
+platform certificate store and NV is never read, so a manufacturer certificate
+in NV is not found.
+
+When platformd imports an EK certificate with `ek.cert-handle` set, it reads
+`TPM_PT_NV_INDEX_MAX` and `TPM_PT_NV_BUFFER_MAX` from the TPM (TPM 2.0 Part 2
+§6.13). A certificate no larger than both goes to NV at `0x01C00002`; a larger
+one goes to the platform certificate store, which the read falls back to. The
+write limit counts because go-xkms writes the certificate in one
+`TPM2_NV_Write` (1024 bytes on the reference simulator). A failed NV write is a startup error
+(`EKCertNVWriteError`); it is never moved to the store. With `ek.cert-handle`
+unset, the certificate goes to the store.
+
+**`iak.cert-handle` and `idevid.cert-handle` are ignored.** Both are
+cleared at startup (`applyCertHandleNVInterim`, `pkg/app/tpm_cert_nv.go`), and the IAK and IDevID certificates are kept in the platform
+certificate store instead of TPM NVRAM. A warning naming the ignored handle is
+logged at boot.
+
+go-xkms authorizes the identity NV write on the owner hierarchy with an empty
+password. A TPM whose owner authorization platformd has set refuses that write
+with `TPM_RC_BAD_AUTH`, so the handles are cleared before the certificate is
+stored (item 9 of [engineering.md](engineering.md) section 4). Setting either
+field has no effect:
+
+- A verifier must **not** assume an identity certificate is in NVRAM because a
+  handle is configured.
+- The certificate store has no `TPM_PT_NV_INDEX_MAX` limit, so a certificate
+  too large for an NV index can be stored.
+
+#### PCR Configuration
+
+```yaml
+tpm:
+  # Platform PCR for measurements
+  platform-pcr: 23
+
+  # PCR bank to use
+  platform-pcr-bank: sha256
+
+  # PCRs combined into the golden measurement extended into platform-pcr
+  golden-pcrs: [7, 9]
+```
+
+#### Platform SRK Configuration
+
+```yaml
+tpm:
+  # Platform storage root key for application keys
+  platform-srk:
+    srk-handle: 0x81000002
+    # SRK authorization, generated and kept in the platform KMS
+    srk-auth: "kms://tpm/platform-srk/srk-auth?ensure=true&len=32&enc=raw"
+    platform-policy: true       # Bind to platform PCR state
+```
+
+### Full Configuration Example
+
+```yaml
+# Platform TPM configuration
+tpm:
+  # Device configuration
+  device: /dev/tpmrm0
+  simulator: false
+  encrypt-sessions: false
+  hash: SHA-256
+
+  # Endorsement Key (EK) - manufacturer-certified identity key
+  ek:
+    handle: 0x81010001
+    rsa:
+      keysize: 2048
+
+  # Shared Storage Root Key (SSRK) - protects storage hierarchy
+  ssrk:
+    handle: 0x81000001
+    rsa:
+      keysize: 2048
+
+  # Initial Attestation Key (IAK) - for remote attestation
+  iak:
+    handle: 0x81010002
+    hash: SHA-256
+    signature-algorithm: SHA256-RSA
+    rsa:
+      keysize: 2048
+
+  # Initial Device ID (IDevID) - device identity certificate
+  idevid:
+    handle: 0x81020000
+    cert-handle: 0x01C90000   # ignored - see "Certificate handles"
+    model: control-plane
+    serial: tp-cp-01
+    hash: SHA-256
+    signature-algorithm: SHA256-RSA
+    rsa:
+      keysize: 2048
+
+  # PCR configuration
+  platform-pcr: 23
+  platform-pcr-bank: sha256
+  golden-pcrs: [7, 9]
+
+  # Platform storage root key for application keys
+  platform-srk:
+    srk-handle: 0x81000002
+    srk-auth: "kms://tpm/platform-srk/srk-auth?ensure=true&len=32&enc=raw"
+    platform-policy: true
+```
+
+### Key Reference
+
+Every key the `tpm:` section reads (`xkmssdk.TPMConfig`, re-exported from
+go-xkms `pkg/tpm2`). A key not in this list is ignored without a warning.
+
+| Key | Type | Notes |
+|-----|------|-------|
+| `device` | string | See "Basic TPM Configuration" |
+| `simulator` | bool | In-process simulator; wins over `device` |
+| `encrypt-sessions` | bool | Encrypt TPM command sessions |
+| `hash` | string | Default hash algorithm, e.g. `SHA-256` |
+| `lockout-auth` | string | Lockout hierarchy authorization |
+| `identity-provisioning` | string | go-xkms setting; no shipped template sets it |
+| `file-integrity` | list of strings | go-xkms setting; the first-boot, boot-command and VPN-agent TPM openers clear it |
+| `golden-pcrs` | list of ints | PCRs combined into the golden measurement that is extended into `platform-pcr` |
+| `platform-pcr` | int | PCR extended with platform measurements |
+| `platform-pcr-bank` | string | PCR bank of `platform-pcr`, e.g. `sha256` |
+| `command-address`, `platform-address`, `device-string` | string | go-xkms transport settings; no shipped template sets them |
+| `ek.*`, `ssrk.*`, `iak.*`, `idevid.*` | object | Common keys: `handle`, `cn`, `debug`, `password`, `algorithm`, `rsa.keysize`, `ecc.curve` |
+| `ek.cert-handle`, `ek.hierarchy-auth`, `ek.platform-policy` | uint32 / string / bool | EK only |
+| `ssrk.hierarchy-auth` | string | Owner hierarchy authorization (SSRK only) |
+| `iak.cert-handle`, `iak.hash`, `iak.signature-algorithm`, `iak.platform-policy` | | IAK only; `cert-handle` is ignored (below) |
+| `idevid.cert-handle`, `idevid.hash`, `idevid.signature-algorithm`, `idevid.platform-policy`, `idevid.manufacturer`, `idevid.model`, `idevid.serial`, `idevid.version`, `idevid.pad` | | IDevID only; `cert-handle` is ignored (below) |
+| `platform-srk.srk-handle`, `platform-srk.srk-auth`, `platform-srk.platform-policy`, `platform-srk.cn` | | Platform SRK |
+
+The RSA key size key is `rsa.keysize`, not `rsa.size`, and `ek` and `ssrk` have
+no `hash` or (for `ssrk`) `platform-policy` key. `entropy` is not read either:
+setting it does not make the TPM the entropy source.
+
+### PCR Reference
+
+#### PCR Index Assignments
+
+| PCR | Measured By | Contents |
+|-----|-------------|----------|
+| 0 | Firmware | Core UEFI code |
+| 1 | Firmware | UEFI configuration |
+| 2 | Firmware | Option ROM code |
+| 3 | Firmware | Option ROM configuration |
+| 4 | Firmware | MBR/Boot loader |
+| 5 | Firmware | GPT/Partition table |
+| 6 | Firmware | Resume from S4/S5 |
+| 7 | Firmware | Secure Boot state |
+| 8 | GRUB | Kernel command line |
+| 9 | GRUB/Kernel | Kernel and initrd |
+| 10 | IMA | Runtime file measurements |
+| 11 | systemd-stub | UKI components |
+| 12 | systemd-stub | Kernel parameters |
+| 13 | systemd-stub | System extensions |
+| 14 | shim | MOK certificates |
+| 15 | systemd | Root FS encryption key |
+
+#### Recommended PCR Policies
+
+| Use Case | PCRs | Description |
+|----------|------|-------------|
+| Boot Integrity | 0, 1, 2, 3, 7 | Firmware and Secure Boot |
+| Kernel Integrity | 7, 8, 9 | Secure Boot + Kernel |
+| UKI Integrity | 7, 11 | Unified Kernel Image |
+| Full Integrity | 0-3, 7-9, 11 | Complete boot chain |
+
+### Handle Allocation
+
+#### Default Handles
+
+| Handle | Key Type | Description |
+|--------|----------|-------------|
+| 0x81010001 | EK | Endorsement Key (RSA) |
+| 0x81010002 | AK/IAK | Attestation Key |
+| 0x81000001 | SSRK | Shared Storage Root Key (`tpm.ssrk.handle`) |
+| 0x81000002 | Platform SRK | Application key parent (`tpm.platform-srk.srk-handle`) |
+| 0x81020000 | IDevID | Device Identity Key |
+| 0x81010102 | LDevID | Default handle of a Local Device ID, a child of the Platform SRK |
+
+### Software TPM Configuration
+
+#### swtpm for Development
+
+```yaml
+tpm:
+  # A socket path selects swtpm; simulator: true would take precedence
+  simulator: false
+  device: /tmp/swtpm/swtpm.sock   # must end in .sock to select swtpm
+```
+
+swtpm itself is started outside the platform; there is no `tpm.swtpm` key.
+The platform connects to the swtpm **server** (command) socket.
+
+#### Starting swtpm
+
+```bash
+# Create state directory
+mkdir -p /tmp/swtpm
+
+# Start swtpm
+swtpm socket --tpm2 \
+  --tpmstate dir=/tmp/swtpm \
+  --server type=unixio,path=/tmp/swtpm/swtpm.sock \
+  --ctrl type=unixio,path=/tmp/swtpm/swtpm.sock.ctrl \
+  --flags startup-clear,not-need-init
+```
+
+#### QEMU Integration
+
+A guest's vTPM uses its own swtpm instance, started with `--ctrl` only:
+
+```bash
+# swtpm for the guest (control channel only; QEMU passes the data channel)
+swtpm socket --tpmstate dir=/tmp/vm-tpm --ctrl type=unixio,path=/tmp/vm-tpm/swtpm-sock --tpm2
+
+# Start QEMU with vTPM
+qemu-system-x86_64 \
+  -chardev socket,id=chrtpm,path=/tmp/vm-tpm/swtpm-sock \
+  -tpmdev emulator,id=tpm0,chardev=chrtpm \
+  -device tpm-tis,tpmdev=tpm0 \
+  ...
+```
+
+### Troubleshooting
+
+#### Common Issues
+
+| Issue | Cause | Solution |
+|-------|-------|----------|
+| The TPM is not found | No TPM device | Check /dev/tpmrm0 exists |
+| Permission denied on the device | Insufficient permissions | Add user to tss group |
+| The TPM is in lockout | Too many authorization failures | Wait for the lockout to end, or clear the TPM (erases all keys) |
+| `IAK already exists` | The daemon creates an IAK at start-up | Read it with `platformctl tpm iak info` |
+
+#### Verify TPM Access
+
+```bash
+# Check TPM device
+ls -la /dev/tpmrm0
+
+# Check TPM group membership
+groups $(whoami)
+
+# Add user to tss group
+sudo usermod -aG tss $(whoami)
+```
+
+#### Clear the TPM
+
+Clearing erases every key and sealed object in the TPM.
+
+```bash
+# Clear the TPM (requires the lockout authorization)
+platformctl tpm clear --owner-password <lockout-password> --confirm
+
+# Clear through the UEFI Physical Presence Interface (reboots)
+platformctl tpm clear --force --confirm
+```
+
+### Security Recommendations
+
+#### Production Configuration
+
+```yaml
+tpm:
+  # Use hardware TPM
+  device: /dev/tpmrm0
+  simulator: false
+
+  # Encrypt TPM command sessions
+  encrypt-sessions: true
+
+  # PCR configuration
+  platform-pcr: 23
+  platform-pcr-bank: sha256
+  golden-pcrs: [7, 9]
+
+  # Platform SRK with platform policy
+  platform-srk:
+    srk-handle: 0x81000002
+    srk-auth: "kms://tpm/platform-srk/srk-auth?ensure=true&len=32&enc=raw"
+    platform-policy: true
+```
+
+#### Key Storage
+
+- Store EK and SRK as persistent keys
+- Use PCR policies for sealed objects
+
+#### Access Control
+
+- Restrict /dev/tpmrm0 access via udev rules
+- Use hierarchy passwords
+
+### Provisioning
+
+#### Provisioning Steps
+
+1. **Check TPM Availability**
+   ```bash
+   platformctl tpm info
+   ```
+
+2. **Provision TPM with Platform Keys**
+   ```bash
+   platformctl tpm provision
+   ```
+
+3. **Verify Key Hierarchy**
+   ```bash
+   platformctl tpm ek info
+   platformctl tpm srk info
+   ```
+
+### Standards and references
+
+- [TCG TPM 2.0 Provisioning Guidance](https://trustedcomputinggroup.org/wp-content/uploads/TCG-TPM-v2.0-Provisioning-Guidance-Published-v1r1.pdf)
+- [TPM 2.0 Keys for Device Identity and Attestation](https://trustedcomputinggroup.org/wp-content/uploads/TPM-2p0-Keys-for-Device-Identity-and-Attestation_v1_r12_pub10082021.pdf)
+- [TCG OID Registry](https://trustedcomputinggroup.org/wp-content/uploads/TCG-OID-Registry-Version-1.00-Revision-0.74_10July24.pdf)
+- [OPC UA Device Onboarding](https://reference.opcfoundation.org/Onboarding/v105/docs/5.1)
+- [ACME Device Attestation Draft](https://datatracker.ietf.org/doc/html/draft-acme-device-attest-03)
+
+---
+
+## Sealing and PCR policies
+
+Sealing and unsealing data to platform state.
+
+This section describes the TPM sealing and unsealing capabilities for protecting
+sensitive data bound to specific platform states.
+
+### Sealing Overview
+
+TPM sealing encrypts data such that it can only be decrypted when the TPM is in a
+specific state, typically defined by PCR values. This binds secrets to boot integrity.
+
+```
+┌───────────────────────────────────────────────────────────────────┐
+│                      Sealing/Unsealing Flow                       │
+├───────────────────────────────────────────────────────────────────┤
+│                                                                   │
+│  SEAL OPERATION                                                   │
+│  ┌────────────────────────────────────────────────────────────┐  │
+│  │                                                             │  │
+│  │   Secret Data          Current PCR State                    │  │
+│  │   ┌─────────┐          ┌────────────────┐                   │  │
+│  │   │ "pass"  │          │ PCR[7] = 0x... │                   │  │
+│  │   └─────────┘          │ PCR[9] = 0x... │                   │  │
+│  │        │               └───────┬────────┘                   │  │
+│  │        │                       │                            │  │
+│  │        ▼                       ▼                            │  │
+│  │   ┌────┴──────────────────────┴────┐                        │  │
+│  │   │          TPM Seal              │                        │  │
+│  │   │   (Create keyed hash object)   │                        │  │
+│  │   └──────────────┬─────────────────┘                        │  │
+│  │                  │                                          │  │
+│  │                  ▼                                          │  │
+│  │   ┌──────────────┴─────────────────┐                        │  │
+│  │   │   Sealed Blob (encrypted)      │                        │  │
+│  │   │   • Public key                 │                        │  │
+│  │   │   • Private key (wrapped)      │                        │  │
+│  │   │   • Policy digest              │                        │  │
+│  │   └──────────────┬─────────────────┘                        │  │
+│  │                  │                                          │  │
+│  │                  ▼                                          │  │
+│  │        Kept in TPM keystore                                 │  │
+│  │                                                             │  │
+│  └────────────────────────────────────────────────────────────┘  │
+│                                                                   │
+│  UNSEAL OPERATION                                                 │
+│  ┌────────────────────────────────────────────────────────────┐  │
+│  │                                                             │  │
+│  │   Sealed Blob          Current PCR State                    │  │
+│  │   ┌─────────┐          ┌────────────────┐                   │  │
+│  │   │ [enc]   │          │ PCR[7] = 0x... │                   │  │
+│  │   └─────────┘          │ PCR[9] = 0x... │                   │  │
+│  │        │               └───────┬────────┘                   │  │
+│  │        │                       │                            │  │
+│  │        ▼                       ▼                            │  │
+│  │   ┌────┴───────────────────────┴───┐                        │  │
+│  │   │         TPM Unseal             │                        │  │
+│  │   │   (Policy session + auth)      │                        │  │
+│  │   └───────────────┬────────────────┘                        │  │
+│  │                   │                                         │  │
+│  │        ┌──────────┴──────────┐                              │  │
+│  │        │                     │                              │  │
+│  │        ▼                     ▼                              │  │
+│  │   PCR Match              PCR Mismatch                       │  │
+│  │   ┌─────────┐            ┌─────────────┐                    │  │
+│  │   │ "pass"  │            │ AUTH_FAIL   │                    │  │
+│  │   └─────────┘            └─────────────┘                    │  │
+│  │                                                             │  │
+│  └────────────────────────────────────────────────────────────┘  │
+│                                                                   │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+### Seal Operation
+
+#### Command Line
+
+`platformctl tpm seal` (`pkg/cli/commands/tpm/seal.go`) takes the secret in
+`--data`; it reads no positional arguments and no stdin. It calls the daemon's
+`TPMService.Seal` RPC.
+
+```bash
+# Seal with password auth only (no PCR binding: omit --pcrs)
+platformctl tpm seal --cn my-secret --data "sensitive-data" --password "$PW"
+
+# Seal to PCRs 7 and 9 of the sha256 bank
+platformctl tpm seal --cn my-secret --data "sensitive-data" --pcrs 7,9
+```
+
+#### Seal Options
+
+| Option            | Description                                    | Default      |
+|-------------------|------------------------------------------------|--------------|
+| `--cn`            | Common name of the sealed object (required)    | -            |
+| `--data`          | Data to seal                                   | (empty)      |
+| `--password`      | Sealed object password                         | (empty)      |
+| `--parent`        | Parent key handle                              | 0x81000001   |
+| `--parent-password`| Parent key authorization                      | (empty)      |
+| `--pcrs`          | PCR indices to bind the sealed object to       | (none)       |
+| `--pcr-bank`      | `sha1`, `sha256`, `sha384` or `sha512`         | sha256       |
+| `--overwrite`     | Overwrite existing sealed object               | false        |
+
+The daemon always seals under the SSRK (`buildSealOptions`,
+`pkg/api/daemon/tpm_grpc_service.go`): it does not read `--parent`,
+`--parent-password` or `--overwrite` from the request. Empty data is refused
+with `InvalidArgument`.
+
+#### gRPC Seal Request
+
+```go
+request := &platformv1.SealRequest{
+    Data:       []byte("sensitive-data"),
+    Cn:         "my-secret",
+    Password:   "optional-key-password",
+    PcrIndices: []uint32{7, 9},
+    PcrBank:    platformv1.PCRBank_PCR_BANK_SHA256,
+}
+
+response, err := client.Seal(ctx, request)
+// response.Status     - success and "sealed <key id>"
+// response.SealedData - length-prefixed TPM2B_PUBLIC + TPM2B_PRIVATE
+// response.PublicKey and response.PrivateKey are not set
+```
+
+### Unseal Operation
+
+#### Command Line
+
+```bash
+# Unseal (requires the PCR state the object was sealed to)
+platformctl tpm unseal --cn my-secret
+
+# Unseal a password-protected object
+platformctl tpm unseal --cn my-secret --password "$PW"
+```
+
+In the default table output the command prints the unsealed data as is, so it
+can be redirected to a file; `-o json` and `-o yaml` wrap it with `success`
+and `cn` (`pkg/cli/commands/tpm/unseal.go`).
+
+#### Unseal Options
+
+| Option            | Description                                    | Default      |
+|-------------------|------------------------------------------------|--------------|
+| `--cn`            | Common name of the sealed object (required)    | -            |
+| `--password`      | Sealed object password                         | (empty)      |
+| `--parent`        | Parent key handle                              | 0x81000001   |
+| `--parent-password`| Parent key authorization                      | (empty)      |
+| `--pcrs`          | PCR indices                                    | (none)       |
+| `--pcr-bank`      | PCR bank                                       | sha256       |
+
+The daemon looks the object up by CN and reads only `cn` and `password` from
+the request; the PCR selection is the one recorded at seal time.
+
+#### gRPC Unseal Request
+
+```go
+request := &platformv1.UnsealRequest{
+    Cn:       "my-secret",
+    Password: "optional-key-password",
+}
+
+response, err := client.Unseal(ctx, request)
+// response.Data - Unsealed plaintext data (the daemon sets no Status)
+```
+
+### PCR Policies
+
+`tpm seal` applies no default PCR policy: without `--pcrs` the object is
+protected by its password alone. With `--pcrs` the object gets a PCR policy on
+the chosen bank; when a `--password` is also set, the policy requires it too.
+
+There is no `tpm.seal_policy` configuration key. The PCR lists the platform
+does configure are:
+
+| Key | Shipped value | Used for |
+|-----|---------------|----------|
+| `seal-pcrs` | `[0, 7, 9]` | LUKS key sealing by the installer and initrd |
+| `tpm.golden-pcrs` | `[7, 9]` | The golden measurement extended into `tpm.platform-pcr` |
+
+(Values from `configs/platform/templates/single-node/default.yaml`.)
+
+### Data Protection Use Cases
+
+#### LUKS Disk Encryption
+
+The LUKS volume key is sealed to `seal-pcrs` by the installer and unsealed by
+the initrd; that path does not use `platformctl tpm seal`. See
+[LUKS](../luks/user.md) and [Installer](../installer/user.md).
+
+#### Secret Management
+
+```bash
+# Seal database credentials
+platformctl tpm seal --cn db-credentials --data "postgres://user:pass@localhost/db"
+
+# Seal a generated encryption key
+platformctl tpm seal --cn encryption-key --data "$(openssl rand -base64 32)"
+```
+
+#### TLS Private Key Protection
+
+```bash
+# Seal TLS private key
+platformctl tpm seal --cn tls-private-key --data "$(cat server.key)"
+
+# Unseal for use
+platformctl tpm unseal --cn tls-private-key > /run/secrets/server.key
+```
+
+### Sealed Object Storage
+
+The sealed object (TPM2B_PUBLIC and TPM2B_PRIVATE) is kept by the TPM keystore
+under its CN, protected by the SSRK and, when set, the PCR policy. Unseal
+finds it by CN alone.
+
+### Compound Authorization
+
+With both `--pcrs` and `--password`, the seal carries the password on the
+object and on its PCR policy, so unseal needs the PCR state and the password
+(`buildSealOptions`). There is no PCR-or-password recovery branch.
+
+### Error Handling
+
+| Error                    | Cause                          | Resolution             |
+|--------------------------|--------------------------------|------------------------|
+| TPM_RC_POLICY_FAIL       | PCR values changed             | Re-seal after update   |
+| TPM_RC_AUTH_FAIL         | Wrong password                 | Correct password       |
+| TPM_RC_HANDLE            | Parent key not found           | Check key provisioning |
+| TPM_RC_LOCKOUT           | Too many auth failures         | Wait for lockout reset |
+
+The daemon answers `Unavailable` when it has no TPM and `InvalidArgument` for
+empty seal data or an empty unseal CN.
+
+### Re-sealing After an Update
+
+There is no `tpm reseal` command and no recovery-key flag. To move a secret to
+a new PCR state, unseal it while the old state still holds, then seal it again
+after the update. The daemon ignores `--overwrite`, so seal under a new CN if
+the old object is still in the keystore:
+
+```bash
+platformctl tpm unseal --cn my-secret > /run/my-secret
+# ... update, reboot ...
+platformctl tpm seal --cn my-secret-v2 --data "$(cat /run/my-secret)" --pcrs 7,9
+rm /run/my-secret
+```
+
+### Standards and references
+
+- [TCG TPM 2.0 Library - Part 3: Commands](https://trustedcomputinggroup.org/wp-content/uploads/TPM-Rev-2.0-Part-3-Commands-01.38.pdf)
+- [Disk Encryption with TPM](https://tpm2-software.github.io/2020/04/13/Disk-Encryption.html)
+- [LUKS TPM2 Integration](https://github.com/salrashid123/tpm2/blob/master/luks/README.md)
+
+---
+
+## PCR assignments
+
+PCR allocation and measurement sources, by platform.
+
+This section is the reference for TPM Platform Configuration Registers (PCRs), including their allocation, measurement sources, and usage across different platforms.
+
+### PCR Overview
+
+Platform Configuration Registers are special TPM registers that store cryptographic measurements (hashes) of software and configuration data during the boot process. These measurements form a chain of trust that enables remote attestation and data sealing.
+
+Key characteristics:
+- PCRs can only be extended, not directly written
+- Extension: `PCR[i] = Hash(PCR[i] || measurement)`
+- PCRs 0-15 are reset only on platform reset; PCRs 16 and 23 can also be reset at
+  runtime
+- Multiple hash algorithms (banks) may be supported (SHA-1, SHA-256, SHA-384)
+
+### Linux PCR Assignments
+
+The following table documents PCR usage on Linux systems following the UAPI Group specification:
+
+| PCR | Used By | From Location | Measured Objects | Log | Use Reported By |
+|-----|---------|---------------|------------------|-----|-----------------|
+| 0 | Firmware | UEFI Boot Component | Core system firmware executable code | UEFI TPM event log | n/a |
+| 1 | Firmware | UEFI Boot Component | Core system firmware data/host platform configuration; typically contains serial and model numbers | UEFI TPM event log | n/a |
+| 2 | Firmware | UEFI Boot Component | Extended or pluggable executable code; includes option ROMs on pluggable hardware | UEFI TPM event log | n/a |
+| 3 | Firmware | UEFI Boot Component | Extended or pluggable firmware data; includes information about pluggable hardware | UEFI TPM event log | n/a |
+| 4 | Firmware | UEFI Boot Component | Boot loader and additional drivers; binaries and extensions loaded by the boot loader | UEFI TPM event log | n/a |
+| 5 | Firmware | UEFI Boot Component | GPT/Partition table | UEFI TPM event log | n/a |
+| 7 | Firmware | UEFI Boot Component | SecureBoot state | UEFI TPM event log | n/a |
+| 8 | grub | UEFI Boot Component | Commands and kernel command line | UEFI TPM event log | n/a |
+| 9 | grub | UEFI Boot Component | All files read (including kernel image) | UEFI TPM event log | n/a |
+| 9 | Linux Kernel | Kernel | All passed initrds (when the new LOAD_FILE2 initrd protocol is used) | UEFI TPM event log | n/a |
+| 10 | IMA | Kernel | Protection of the IMA measurement log | IMA event log | n/a |
+| 11 | systemd-stub | UEFI Stub | All components of unified kernel images (UKIs) | UEFI TPM event log | in EFI variable StubPcrKernelImage |
+| 11 | systemd-pcrphase | Userspace | Boot phase strings, indicating various milestones of the boot process | Journal (for now) | n/a |
+| 12 | systemd-stub | UEFI Stub | Kernel command line, system credentials and system configuration images | UEFI TPM event log | in EFI variable StubPcrKernelParameters |
+| 13 | systemd-stub | UEFI Stub | All system extension images for the initrd | UEFI TPM event log | in EFI variable StubPcrInitRDSysExts |
+| 14 | shim | UEFI Boot Component | "MOK" certificates and hashes | UEFI TPM event log | n/a |
+| 15 | systemd-cryptsetup | Userspace | Root file system volume encryption key | Journal (for now) | n/a |
+| 15 | systemd-pcrmachine | Userspace | Machine ID (/etc/machine-id) | Journal (for now) | n/a |
+| 15 | systemd-pcrfs | Userspace | File system mount point, UUID, label, partition UUID label of root file system and /var/ | Journal (for now) | n/a |
+
+### Microsoft Windows PCR Assignments
+
+PCR usage on Windows systems differs from Linux:
+
+| PCR | Contents |
+|-----|----------|
+| 0 | Core root-of-trust for measurement, EFI boot and run-time services, EFI drivers embedded in system ROM, ACPI static tables, embedded SMM code, and BIOS code |
+| 1 | Platform and motherboard configuration and data. Handoff tables and EFI variables that affect system configuration |
+| 2 | Option ROM code |
+| 3 | Option ROM data and configuration |
+| 4 | Master boot record (MBR) code or code from other boot devices |
+| 5 | Master boot record (MBR) partition table. Various EFI variables and the GPT table |
+| 6 | State transition and wake events |
+| 7 | Computer manufacturer-specific |
+| 8 | NTFS boot sector |
+| 9 | NTFS boot block |
+| 10 | Boot manager |
+| 11 | BitLocker access control |
+
+### Secure Boot vs Trusted Boot
+
+Understanding the difference between these complementary security mechanisms:
+
+**Trusted Boot (Measured Boot)**
+- Uses cryptographic hashing to measure each step of the boot process
+- Measurements are extended into PCRs
+- Does not prevent execution of untrusted code
+- Enables post-boot verification via remote attestation
+
+**Secure Boot**
+- Uses digital signatures to verify firmware and bootloaders
+- Prevents execution of unsigned or improperly signed code
+- Provides active protection during boot
+- Typically configured alongside trusted boot
+
+### PCR Policy Recommendations
+
+#### Boot Integrity Verification
+
+For verifying firmware and secure boot state:
+
+| Use Case | Recommended PCRs | Description |
+|----------|------------------|-------------|
+| Firmware Only | 0, 1, 2, 3, 7 | Core firmware and Secure Boot |
+| Boot Chain | 0-5, 7 | Complete firmware through bootloader |
+| Kernel Integrity | 7, 8, 9 | Secure Boot + kernel + initrd |
+| UKI Integrity | 7, 11 | Unified Kernel Image |
+| Full Integrity | 0-3, 7-9, 11 | Complete boot chain verification |
+
+### Reading PCR Values
+
+#### Command Line
+
+```bash
+# Read all PCRs using tpm2-tools
+tpm2_pcrread
+
+# Read specific PCRs
+tpm2_pcrread sha256:0,1,2,3,7
+```
+
+`platformctl tpm` has no PCR read command; read the platform TPM's PCRs
+through the `TPMService.GetPCRs` RPC below. `platformctl vtpm pcr read` reads a
+vTPM bundle's PCRs.
+
+#### Programmatic Access
+
+```go
+// gRPC request to read PCRs
+request := &platformv1.GetPCRsRequest{
+    Indices: []uint32{0, 1, 2, 3, 7},
+    Bank:    platformv1.PCRBank_PCR_BANK_SHA256,
+}
+
+response, err := client.GetPCRs(ctx, request)
+for _, pcr := range response.PcrValues {
+    fmt.Printf("PCR[%d]: %x\n", pcr.Index, pcr.Value)
+}
+```
+
+### Event Log Verification
+
+PCR values can be verified by replaying the TPM event log:
+
+```
+Event Log Location: /sys/kernel/security/tpm0/binary_bios_measurements
+
+Verification Process:
+1. Start with PCR initial value (all zeros)
+2. For each event in the log:
+   - Extract the digest
+   - Extend: PCR[i] = Hash(PCR[i] || digest)
+3. Compare computed PCR with actual TPM value
+4. Values should match if log is complete and authentic
+```
+
+### Standards and references
+
+- [Linux TPM PCR Registry (UAPI Group)](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/)
+- [Understanding UEFI Secure Boot Chain](https://laurie0131.gitbooks.io/understanding-uefi-secure-boot-chain/content/overview.html)
+- [Measured Boot with TPM 2.0 in U-Boot](https://bootlin.com/blog/measured-boot-with-a-tpm-2-0-in-u-boot/)
+
+---
 
 ## 14. Related
 

@@ -278,6 +278,50 @@ func TestVICISessionIKESAs(t *testing.T) {
 	}
 }
 
+func TestVICISessionChildSAs(t *testing.T) {
+	ctx := context.Background()
+	const conn = "relay-192.0.2.6-203.0.113.100"
+	s, c := newFakeVICISession(t)
+	children := message(t,
+		"relay-3", message(t, "name", "relay", "state", "REKEYED", "install-time", "3601"),
+		"relay-4", message(t, "name", "relay", "state", "INSTALLED", "install-time", "12"),
+		"relay-5", message(t, "name", "relay", "state", "CREATED"),
+		"noise", "not a section")
+	c.stream = []*govici.Message{
+		message(t, conn, message(t, "uniqueid", "7", "state", "ESTABLISHED", "child-sas", children)),
+		message(t, conn, message(t, "uniqueid", "8", "state", "CONNECTING")),
+	}
+	held, err := s.ChildSAs(ctx, conn)
+	want := []HeldChild{
+		{Conn: conn, IKE: "7", Name: "relay", State: "REKEYED", Age: 3601 * time.Second},
+		{Conn: conn, IKE: "7", Name: "relay", State: "INSTALLED", Age: 12 * time.Second},
+		{Conn: conn, IKE: "7", Name: "relay", State: "CREATED"},
+	}
+	if err != nil || !slices.Equal(held, want) {
+		t.Fatalf("ChildSAs = %+v, %v", held, err)
+	}
+	if c.reqs[0].Get("ike") != conn || c.reqs[0].Get("noblock") != "yes" {
+		t.Fatalf("list-sas request = %v", c.reqs[0])
+	}
+	for state, up := range map[string]bool{"INSTALLED": true, "UPDATING": true, "REKEYING": true,
+		"REKEYED": false, "CREATED": false, "DELETING": false, "": false} {
+		if got := (HeldChild{State: state}).installed(); got != up {
+			t.Errorf("a CHILD_SA in state %q counts as installed = %v, want %v", state, got, up)
+		}
+	}
+
+	var cmdErr *CommandError
+	c.stream = []*govici.Message{message(t, conn, message(t, "child-sas",
+		message(t, "relay-3", message(t, "install-time", "soon"))))}
+	if _, err := s.ChildSAs(ctx, conn); !errors.As(err, &cmdErr) || cmdErr.Command != "list-sas" {
+		t.Fatalf("unreadable install-time: err = %v, want a list-sas CommandError", err)
+	}
+	c.stream, c.err = nil, errInjected
+	if _, err := s.ChildSAs(ctx, conn); !errors.As(err, &cmdErr) || !errors.Is(err, errInjected) {
+		t.Fatalf("err = %v, want a list-sas CommandError", err)
+	}
+}
+
 func TestVICISessionLoadCert(t *testing.T) {
 	ctx := context.Background()
 	der := []byte{0x30, 0x03, 0x02, 0x01, 0x01}

@@ -257,11 +257,36 @@ func TestGatewayVIPOperations_ServiceNotActive(t *testing.T) {
 	if err := gw.SetVIPBackends(ctx, "tcp", addr, nil); !errors.As(err, &notActive) {
 		t.Errorf("SetVIPBackends = %v", err)
 	}
-	if _, err := gw.LBStatus(ctx); !errors.As(err, &notActive) {
-		t.Errorf("LBStatus = %v", err)
+	if _, err := gw.LBStatus(ctx); !errors.As(err, &notActive) || !notActive.NotConfigured {
+		t.Errorf("LBStatus = %#v, want not configured", err)
+	}
+	if _, err := gw.NAT64Status(ctx); !errors.As(err, &notActive) || !notActive.NotConfigured {
+		t.Errorf("NAT64Status = %#v, want not configured", err)
 	}
 	if _, ok := gw.LBHealth(); ok {
 		t.Error("LBHealth = true without LB service")
+	}
+}
+
+// TestGatewayServiceNotActive_ConfiguredButStopped: a section the
+// configuration enables but that is not running is not active, and is not
+// reported as not configured.
+func TestGatewayServiceNotActive_ConfiguredButStopped(t *testing.T) {
+	gw, err := NewGateway(&GatewayConfig{Enabled: true, ID: "stopped-gw"})
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	for _, name := range []string{ServiceLoadBalancer, ServiceNAT64} {
+		gw.serviceHandlers[name] = &refusedServiceHandler{name: name, reason: "test"}
+	}
+
+	_, lbErr := gw.LBStatus(context.Background())
+	_, natErr := gw.NAT64Status(context.Background())
+	for name, err := range map[string]error{ServiceLoadBalancer: lbErr, ServiceNAT64: natErr} {
+		var notActive *ErrServiceNotActive
+		if !errors.As(err, &notActive) || notActive.Service != name || notActive.NotConfigured {
+			t.Errorf("%s = %#v, want not active and configured", name, err)
+		}
 	}
 }
 
@@ -316,6 +341,18 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 		t.Fatalf("Validate = %v, want nil", err)
 	}
 
+	both := valid()
+	both.HairpinPrefixes = []string{"198.51.100.0/24", "2001:db8:1::/64"}
+	both.VIPs = append(both.VIPs, VIPConfig{
+		Address:  "2001:db8::10",
+		Port:     443,
+		Protocol: "tcp",
+		Backends: []BackendConfig{{Address: "2001:db8:1::5", Port: 8443}},
+	})
+	if err := both.Validate(); err != nil {
+		t.Errorf("Validate with VIPs of both families = %v, want nil", err)
+	}
+
 	disabled := valid()
 	disabled.Enabled = false
 	disabled.Algorithm = ""
@@ -336,7 +373,13 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 		{"bad vip address", func(c *LoadBalancerConfig) { c.VIPs[0].Address = "bogus" }},
 		{"least-conn vip", func(c *LoadBalancerConfig) { c.VIPs[0].Algorithm = "least-conn" }},
 		{"unparseable hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"198.51.100.0/33"} }},
-		{"ipv6 hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"2001:db8::/64"} }},
+		{"ipv4-mapped hairpin prefix", func(c *LoadBalancerConfig) { c.HairpinPrefixes = []string{"::ffff:198.51.100.0/120"} }},
+		{"an ipv6 vip with an ipv4 backend", func(c *LoadBalancerConfig) { c.VIPs[0].Address = "2001:db8::10" }},
+		{"an ipv4 vip with an ipv6 backend", func(c *LoadBalancerConfig) { c.VIPs[0].Backends[0].Address = "2001:db8:1::5" }},
+		{"a link-local ipv6 vip", func(c *LoadBalancerConfig) {
+			c.VIPs[0].Address = "fe80::10"
+			c.VIPs[0].Backends[0].Address = "2001:db8:1::5"
+		}},
 		{"the same vip twice", func(c *LoadBalancerConfig) { c.VIPs = append(c.VIPs, c.VIPs[0]) }},
 		{"a backend shared by two vips", func(c *LoadBalancerConfig) {
 			second := c.VIPs[0]
@@ -356,16 +399,17 @@ func TestLoadBalancerConfigValidate(t *testing.T) {
 }
 
 func TestLoadBalancerConfig_ServiceHairpinPrefixes(t *testing.T) {
-	cfg := &LoadBalancerConfig{HairpinPrefixes: []string{"198.51.100.0/24", "192.0.2.0/24"}}
+	cfg := &LoadBalancerConfig{HairpinPrefixes: []string{"198.51.100.0/24", "192.0.2.0/24", "2001:db8:1::/64"}}
 	got, err := cfg.ServiceHairpinPrefixes()
 	if err != nil {
 		t.Fatalf("ServiceHairpinPrefixes = %v", err)
 	}
-	if len(got) != 2 || got[0] != netip.MustParsePrefix("198.51.100.0/24") || got[1] != netip.MustParsePrefix("192.0.2.0/24") {
+	if len(got) != 3 || got[0] != netip.MustParsePrefix("198.51.100.0/24") || got[1] != netip.MustParsePrefix("192.0.2.0/24") ||
+		got[2] != netip.MustParsePrefix("2001:db8:1::/64") {
 		t.Errorf("ServiceHairpinPrefixes = %v", got)
 	}
 
-	for _, bad := range []string{"", "198.51.100.0", "bogus/24", "2001:db8::/64"} {
+	for _, bad := range []string{"", "198.51.100.0", "bogus/24", "2001:db8::/129", "::ffff:198.51.100.0/120"} {
 		cfg := &LoadBalancerConfig{HairpinPrefixes: []string{bad}}
 		if _, err := cfg.ServiceHairpinPrefixes(); !errors.Is(err, loadbalancer.ErrInvalidHairpinPrefix) {
 			t.Errorf("ServiceHairpinPrefixes(%q) = %v, want ErrInvalidHairpinPrefix", bad, err)

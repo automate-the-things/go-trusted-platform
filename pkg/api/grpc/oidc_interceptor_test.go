@@ -183,6 +183,16 @@ func TestExtractBearerToken_Valid(t *testing.T) {
 			expected: "test-token",
 		},
 		{
+			name:     "uppercase bearer",
+			header:   "BEARER test-token",
+			expected: "test-token",
+		},
+		{
+			name:     "mixed case bearer",
+			header:   "bEaReR test-token",
+			expected: "test-token",
+		},
+		{
 			name:     "with whitespace",
 			header:   "Bearer   token-with-spaces  ",
 			expected: "token-with-spaces",
@@ -247,6 +257,14 @@ func TestExtractBearerToken_InvalidFormat(t *testing.T) {
 		{
 			name:   "no prefix",
 			header: "just-a-token",
+		},
+		{
+			name:   "scheme without a separator",
+			header: "BEARER",
+		},
+		{
+			name:   "empty uppercase bearer",
+			header: "BEARER ",
 		},
 		{
 			name:   "empty bearer",

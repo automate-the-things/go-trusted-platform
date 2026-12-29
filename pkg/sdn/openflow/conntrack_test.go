@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/netip"
 	"testing"
 )
@@ -133,6 +134,20 @@ func TestActionNAT_GoldenBytes(t *testing.T) {
 			expected: "ffff0018000023200024000000020011" + "c633640a" + "1f90" + "0000",
 		},
 		{
+			name:   "IPv6 destination NAT single address and port",
+			action: NewActionNATDst(netip.MustParseAddr("2001:db8::10"), 8080),
+			// range_present = ipv6 min | proto min = 0x0014, 16+18 = 34, pad to 40
+			expected: "ffff0028000023200024000000020014" + "20010db8000000000000000000000010" + "1f90" + "000000000000",
+		},
+		{
+			name: "IPv6 source NAT address range with port range",
+			action: NewActionNATSrc(netip.MustParseAddr("2001:db8::1"),
+				netip.MustParseAddr("2001:db8::9"), 1024, 65535),
+			// range_present = every ipv6 and proto bit = 0x003c, 16+36 = 52, pad to 56
+			expected: "ffff003800002320002400000001003c" + "20010db8000000000000000000000001" +
+				"20010db8000000000000000000000009" + "0400" + "ffff" + "00000000",
+		},
+		{
 			name:   "bare NAT with no ranges",
 			action: &ActionNAT{Flags: NXNATFSrc},
 			// fixed part only, already 8-aligned
@@ -220,15 +235,19 @@ func TestActionNAT_Invalid(t *testing.T) {
 		action *ActionNAT
 	}{
 		{
-			name:   "IPv6 range bits set",
+			name:   "IPv6 min bit with no address",
 			action: &ActionNAT{Flags: NXNATFSrc, RangePresent: NXNATRangeIPv6Min},
 		},
 		{
 			name:   "IPv4 min bit with IPv6 address",
-			action: NewActionNATSrc(netip.MustParseAddr("2001:db8::1"), netip.Addr{}, 0, 0),
+			action: &ActionNAT{RangePresent: NXNATRangeIPv4Min, AddrMin: netip.MustParseAddr("2001:db8::1")},
 		},
 		{
-			name: "IPv4 max bit with IPv6 address",
+			name:   "IPv6 min bit with IPv4-mapped address",
+			action: NewActionNATDst(netip.MustParseAddr("::ffff:192.0.2.1"), 80),
+		},
+		{
+			name: "range of two families",
 			action: NewActionNATSrc(netip.MustParseAddr("192.0.2.1"),
 				netip.MustParseAddr("2001:db8::2"), 0, 0),
 		},
@@ -292,6 +311,54 @@ func TestMatch_AddCTZoneAndCTMark(t *testing.T) {
 	expected := mustHex(t, "00010016"+"0001d402"+"0005"+"0001d708"+"000000aa"+"000000ff"+"0000")
 	if !bytes.Equal(data, expected) {
 		t.Errorf("encoding mismatch:\n  got:  %x\n  want: %x", data, expected)
+	}
+}
+
+// TestMatch_ConnectionOrigin encodes the fields of a connection's original
+// direction, compares the bytes and decodes them again.
+func TestMatch_ConnectionOrigin(t *testing.T) {
+	match := NewMatch()
+	match.AddCTNwProto(6)
+	match.AddCTNwSrc(net.IPv4(192, 0, 2, 0), net.CIDRMask(24, 32))
+	match.AddCTNwDst(net.IPv4(198, 51, 100, 7), nil)
+	match.AddCTIPv6Src(net.ParseIP("2001:db8::"), net.CIDRMask(32, 128))
+	match.AddCTIPv6Dst(net.ParseIP("2001:db8::5"), nil)
+	match.AddCTTpDst(443, 0xffff)
+	match.AddCTTpDst(0x0400, 0xfc00)
+
+	data, err := match.MarshalBinary()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Each TLV: class=0001, field<<1 with the mask bit, payload length, value, mask.
+	// The match is 4+5+12+8+36+20+6+8 = 99 (0x63) bytes, padded to 104.
+	expected := mustHex(t, "00010063"+
+		"0001ee01"+"06"+
+		"0001f108"+"c0000200"+"ffffff00"+
+		"0001f204"+"c6336407"+
+		"0001f520"+"20010db8000000000000000000000000"+"ffffffff000000000000000000000000"+
+		"0001f610"+"20010db8000000000000000000000005"+
+		"0001fa02"+"01bb"+
+		"0001fb04"+"0400"+"fc00"+
+		"0000000000")
+	if !bytes.Equal(data, expected) {
+		t.Errorf("encoding mismatch:\n  got:  %x\n  want: %x", data, expected)
+	}
+
+	decoded := NewMatch()
+	if err := decoded.UnmarshalBinary(data); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(decoded.Fields) != len(match.Fields) {
+		t.Fatalf("decoded %d fields, want %d", len(decoded.Fields), len(match.Fields))
+	}
+	for i, want := range match.Fields {
+		got := decoded.Fields[i]
+		if got.Class != want.Class || got.Field != want.Field || got.HasMask != want.HasMask ||
+			got.Length != want.Length || !bytes.Equal(got.Value, want.Value) || !bytes.Equal(got.Mask, want.Mask) {
+			t.Errorf("field %d: got %+v, want %+v", i, got, want)
+		}
 	}
 }
 

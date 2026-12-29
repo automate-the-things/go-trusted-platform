@@ -71,7 +71,7 @@ func runTenantUsage(flags *cli.CommonFlags, tenantName string) error {
 	// Get the tenant by name using domain-typed method
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("usage", tenantName, err)
 	}
 
 	usage, err := tenantClient.GetUsage(ctx, t.ID)
