@@ -171,7 +171,7 @@ type mockServiceProvider struct {
 	kmsDeleteKeyFunc       func(ctx context.Context, keyID string) error
 	kmsGetKeyFunc          func(ctx context.Context, keyID string, version uint64) (interface{}, error)
 	kmsExportPublicKeyFunc func(ctx context.Context, req *KMSExportPublicKeyRequest) (interface{}, error)
-	kmsListKeysFunc        func(ctx context.Context, limit, offset int) (interface{}, error)
+	kmsListKeysFunc        func(ctx context.Context, limit int, cursor string) (interface{}, error)
 	kmsRotateKeyFunc       func(ctx context.Context, keyID string) (interface{}, error)
 	kmsEncryptFunc         func(ctx context.Context, req *KMSEncryptRequest) (interface{}, error)
 	kmsDecryptFunc         func(ctx context.Context, req *KMSDecryptRequest) (interface{}, error)
@@ -703,7 +703,7 @@ func newMockServiceProvider() *mockServiceProvider {
 				"status":    "active",
 			}, nil
 		},
-		kmsListKeysFunc: func(ctx context.Context, limit, offset int) (interface{}, error) {
+		kmsListKeysFunc: func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 			return map[string]interface{}{
 				"keys": []map[string]interface{}{
 					{"id": "key-1", "name": "Key 1", "algorithm": "RSA-2048"},
@@ -711,7 +711,7 @@ func newMockServiceProvider() *mockServiceProvider {
 				},
 				"total":  2,
 				"limit":  limit,
-				"offset": offset,
+				"cursor": cursor,
 			}, nil
 		},
 		kmsRotateKeyFunc: func(ctx context.Context, keyID string) (interface{}, error) {
@@ -1751,9 +1751,9 @@ func (m *mockServiceProvider) KMSExportPublicKey(ctx context.Context, req *KMSEx
 	return map[string]interface{}{"key_id": req.KeyID, "public_key": "cHVibGljLWtleQ=="}, nil
 }
 
-func (m *mockServiceProvider) KMSListKeys(ctx context.Context, limit, offset int) (interface{}, error) {
+func (m *mockServiceProvider) KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error) {
 	if m.kmsListKeysFunc != nil {
-		return m.kmsListKeysFunc(ctx, limit, offset)
+		return m.kmsListKeysFunc(ctx, limit, cursor)
 	}
 	return nil, nil
 }
