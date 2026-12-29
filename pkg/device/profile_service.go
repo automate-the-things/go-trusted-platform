@@ -234,6 +234,12 @@ func (s *ProfileService) saveValidated(ctx context.Context, profile *entities.De
 	if err := profile.ValidateDeviceClass(); err != nil {
 		return err
 	}
+	// A profile holds an EK certificate or waits for one, never both: with
+	// the certificate its first use is over, and clearing the certificate
+	// later does not bring it back.
+	if profile.EKCert != "" {
+		profile.EKFirstUse = false
+	}
 	// A profile written armed for first use (a seed, a reseed, an admin
 	// re-arm) gives back any earlier claim on its first-use pin key, so the
 	// next EK to present itself can be pinned. The claim is released before
@@ -394,7 +400,13 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 	// an assignment. Another certificate is the caller's own and is stored.
 	if bindingChanged(existing, profile) && sameEKCert(existing.EKCert, profile.EKCert) &&
 		!certStays(existing, profile.EKSerial, profile.MACAddress) {
-		profile.EKCert = ""
+		dropEKCert(profile)
+	}
+	// A stored record may still carry the first-use flag beside its
+	// certificate. An edit that clears that certificate sends the flag back
+	// with the rest of the record, which is no request to arm the profile.
+	if existing.EKCert != "" && existing.EKFirstUse && profile.EKCert == "" {
+		profile.EKFirstUse = false
 	}
 
 	return s.saveValidated(ctx, profile, "failed to update profile")
@@ -662,7 +674,7 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 	if ekCertPEM != "" {
 		profile.EKCert = ekCertPEM
 	} else if !certStays(profile, ekSerial, mac) {
-		profile.EKCert = ""
+		dropEKCert(profile)
 	}
 	if ekSerial != "" {
 		profile.EKSerial = ekSerial
@@ -691,6 +703,17 @@ func certStays(stored *entities.DeviceProfile, ekSerial, mac string) bool {
 	}
 	recorded := macDigits(stored.MACAddress)
 	return recorded != "" && macDigits(mac) == recorded
+}
+
+// dropEKCert clears the EK certificate stored on profile. A profile that held
+// one has used its first-use enrollment up, so the flag goes with it; a profile
+// that still waits for its first EK keeps the flag.
+func dropEKCert(profile *entities.DeviceProfile) {
+	if profile.EKCert == "" {
+		return
+	}
+	profile.EKCert = ""
+	profile.EKFirstUse = false
 }
 
 // macDigits is a MAC address without its separators and in lower case, so that two spellings of one address compare equal.
@@ -770,7 +793,7 @@ func (s *ProfileService) UnassignFromDevice(ctx context.Context, profileID uint6
 
 	profile.EKSerial = ""
 	profile.MACAddress = ""
-	profile.EKCert = ""
+	dropEKCert(profile)
 	// The DICE device id binds the profile to one device like the EK serial
 	// does; a detached profile must not resolve by it. The golden FWHash
 	// describes the firmware build, not the device, so it stays, as does

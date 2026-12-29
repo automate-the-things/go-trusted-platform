@@ -280,6 +280,8 @@ assertion.
    `MACAddress`, `EKCert`, `DICEDeviceID`, `Assigned` and `AssignedAt`: every
    field that binds the profile to one device. `GoldenFWHash` and
    `DeviceClass` describe the firmware and the board, so they stay.
+   `EKFirstUse` stays only on a profile that held no EK certificate: storing
+   one spends the first use, and no way to clear it arms the profile again.
 12. **Lifecycle transitions are table-driven.** `DeviceState.CanTransitionTo`
     consults `allowedTransitions`; `Device.Transition` applies it and stamps
     `UpdatedAt`. `revoked` has an empty target set and is terminal.
@@ -361,7 +363,8 @@ The service errors are listed here; the attestation-certificate
 **`ProfileService.save` is the one call to `profileDAO.Save`**, and
 **`saveValidated` is the seam every path that can INTRODUCE invalid network
 state goes through** (it also validates the DICE fields and the device class,
-and releases the first-use claim of a profile saved armed for first use) — `Save`, `Update`, and `AssignToDeviceWithEK` (with its
+clears `EKFirstUse` on a profile with an EK certificate, and releases the
+first-use claim of a profile saved armed for first use) — `Save`, `Update`, and `AssignToDeviceWithEK` (with its
 `AssignToDevice` wrapper). To reach the DAO you go through `save`; to
 introduce state you go through `saveValidated` first. That is what makes the
 enforcement claim checkable rather than aspirational; do not add a second
