@@ -38,6 +38,7 @@ import (
 	"github.com/gorilla/mux"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 	"github.com/stretchr/testify/assert"
@@ -684,7 +685,7 @@ func TestListCertificates_Success(t *testing.T) {
 		assert.LessOrEqual(t, len(certs), 1)
 	})
 
-	t.Run("handles pagination cursor", func(t *testing.T) {
+	t.Run("refuses the withdrawn cursor", func(t *testing.T) {
 		mockCA := &mockCertificateAuthority{
 			initialized: true,
 			rootCert:    createTestRootCertificate(),
@@ -697,7 +698,7 @@ func TestListCertificates_Success(t *testing.T) {
 
 		handlers.ListCertificates(rec, req)
 
-		assert.Equal(t, http.StatusOK, writer.lastStatus)
+		assert.Equal(t, http.StatusBadRequest, writer.lastStatus)
 	})
 
 	t.Run("caps limit at maximum", func(t *testing.T) {
@@ -709,10 +710,11 @@ func TestListCertificates_Success(t *testing.T) {
 		handlers, _ := newTestHandlers(mockCA)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/ca/certificates?limit=10000", nil)
+		rec := httptest.NewRecorder()
 
-		// Test getPaginationParams directly
-		limit, _ := handlers.getPaginationParams(req)
-		assert.Equal(t, int32(1000), limit) // Should be capped at maxLimit
+		handlers.ListCertificates(rec, req)
+
+		assert.Equal(t, certlist.MaxPageSize, decodeList(t, rec).GetPagination().GetPageSize())
 	})
 }
 
@@ -1771,54 +1773,6 @@ func TestParseExtKeyUsage(t *testing.T) {
 
 		assert.Contains(t, result, x509.ExtKeyUsageServerAuth)
 		assert.Len(t, result, 1) // Only serverAuth
-	})
-}
-
-func TestGetPaginationParams(t *testing.T) {
-	mockCA := &mockCertificateAuthority{}
-	handlers, _ := newTestHandlers(mockCA)
-
-	t.Run("uses defaults when no params", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test", nil)
-		limit, cursor := handlers.getPaginationParams(req)
-
-		assert.Equal(t, int32(50), limit) // defaultLimit
-		assert.Equal(t, "", cursor)
-	})
-
-	t.Run("parses limit parameter", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test?limit=100", nil)
-		limit, _ := handlers.getPaginationParams(req)
-
-		assert.Equal(t, int32(100), limit)
-	})
-
-	t.Run("parses cursor parameter", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test?cursor=abc123", nil)
-		_, cursor := handlers.getPaginationParams(req)
-
-		assert.Equal(t, "abc123", cursor)
-	})
-
-	t.Run("caps limit at maximum", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test?limit=5000", nil)
-		limit, _ := handlers.getPaginationParams(req)
-
-		assert.Equal(t, int32(1000), limit) // maxLimit
-	})
-
-	t.Run("uses default for invalid limit", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test?limit=invalid", nil)
-		limit, _ := handlers.getPaginationParams(req)
-
-		assert.Equal(t, int32(50), limit) // defaultLimit
-	})
-
-	t.Run("uses default for negative limit", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/test?limit=-10", nil)
-		limit, _ := handlers.getPaginationParams(req)
-
-		assert.Equal(t, int32(50), limit) // defaultLimit
 	})
 }
 
