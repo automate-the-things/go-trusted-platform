@@ -658,7 +658,11 @@ func listensOn(table, path string) bool {
 		if len(fields) < 8 || !strings.HasPrefix(fields[7], "/") {
 			continue
 		}
-		if strings.TrimSuffix(line[strings.Index(line, "/"):], "\n") != path {
+		start := strings.Index(line, "/")
+		if start < 0 {
+			continue
+		}
+		if strings.TrimSuffix(line[start:], "\n") != path {
 			continue
 		}
 		if flags, err := strconv.ParseUint(fields[3], 16, 32); err == nil && flags&soAcceptCon != 0 {
