@@ -75,7 +75,7 @@ func kmsSecretToolCases() []kmsSecretToolCase {
 			}},
 		{"kms_list_keys", "kms:read", map[string]interface{}{},
 			func(s *mockServiceProvider, ran *bool) {
-				s.kmsListKeysFunc = func(context.Context, int, int) (interface{}, error) {
+				s.kmsListKeysFunc = func(context.Context, int, string) (interface{}, error) {
 					*ran = true
 					return map[string]interface{}{"keys": []interface{}{}}, nil
 				}

@@ -75,6 +75,27 @@ func TestKMSKeys_DecodeTheNamesOfTheTools(t *testing.T) {
 	}
 }
 
+// TestKMSListKeys_SendsTheCursor asks for two pages: the second call carries
+// the cursor of the first reply.
+func TestKMSListKeys_SendsTheCursor(t *testing.T) {
+	var calls []toolCall
+	conn := provisioningTestServer(t, map[string]interface{}{
+		"kms_list_keys": map[string]interface{}{"keys": []interface{}{}, "has_more": true, "next_cursor": "2"},
+	}, &calls).Connection()
+
+	req := &platformv1.ListKeysRequest{Limit: 2}
+	for range 2 {
+		var page platformv1.ListKeysResponse
+		if err := conn.Invoke(context.Background(), platformv1.KeyManagementService_ListKeys_FullMethodName, req, &page); err != nil {
+			t.Fatal(err)
+		}
+		req.Cursor = page.GetNextCursor()
+	}
+	if len(calls) != 2 || calls[0].Arguments["cursor"] != nil || calls[1].Arguments["cursor"] != "2" {
+		t.Errorf("calls = %v, want the cursor \"2\" in the second alone", calls)
+	}
+}
+
 func TestKMSKeys_RefuseWhatTheReplyCannotHold(t *testing.T) {
 	for _, method := range []string{
 		platformv1.KeyManagementService_ListKeys_FullMethodName,

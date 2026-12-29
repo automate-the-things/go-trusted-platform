@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -719,7 +720,7 @@ func TestKMSListKeys_DefaultLimit(t *testing.T) {
 		Logger:     slog.Default(),
 	})
 
-	_, err := provider.KMSListKeys(ctx, 0, 0)
+	_, err := provider.KMSListKeys(ctx, 0, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -749,7 +750,7 @@ func TestKMSListKeys_Success(t *testing.T) {
 		Logger:     slog.Default(),
 	})
 
-	result, err := provider.KMSListKeys(ctx, 10, 0)
+	result, err := provider.KMSListKeys(ctx, 10, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -779,7 +780,7 @@ func TestKMSListKeys_ServiceError(t *testing.T) {
 		Logger:     slog.Default(),
 	})
 
-	_, err := provider.KMSListKeys(ctx, 10, 0)
+	_, err := provider.KMSListKeys(ctx, 10, "")
 	if err == nil {
 		t.Fatal("expected error from service")
 	}
@@ -790,6 +791,50 @@ func TestKMSListKeys_ServiceError(t *testing.T) {
 	}
 	if opErr.Operation != "ListKeys" {
 		t.Errorf("expected Operation='ListKeys', got %q", opErr.Operation)
+	}
+}
+
+// The mock answers as the key service does: in no fixed order, cut at the
+// limit, with has_more but without a cursor.
+func TestKMSListKeys_PagesThroughEveryKey(t *testing.T) {
+	calls := 0
+	mockKMS := &mockKMSServiceForMCPTests{
+		listKeysFunc: func(_ context.Context, req *service.ListKeysRequest) (*service.ListKeysResponse, error) {
+			keys := []*service.KeyHandle{{KeyID: "c"}, {KeyID: "a"}, {KeyID: "b"}}
+			if calls++; calls%2 == 0 {
+				keys[0], keys[2] = keys[2], keys[0]
+			}
+			total := len(keys)
+			return &service.ListKeysResponse{
+				Keys: keys[:min(req.Limit, total)], HasMore: total > req.Limit, TotalCount: total,
+			}, nil
+		},
+	}
+	provider := NewMCPServiceProvider(&MCPServiceProviderConfig{KMSService: mockKMS, Logger: slog.Default()})
+
+	cursor := ""
+	for i, want := range []struct {
+		ids  []string
+		more bool
+	}{{[]string{"a", "b"}, true}, {[]string{"c"}, false}} {
+		result, err := provider.KMSListKeys(context.Background(), 2, cursor)
+		if err != nil {
+			t.Fatalf("page %d: %v", i+1, err)
+		}
+		page := result.(map[string]interface{})
+		var ids []string
+		for _, key := range page["keys"].([]*service.KeyHandle) {
+			ids = append(ids, key.KeyID)
+		}
+		cursor = page["next_cursor"].(string)
+		if !slices.Equal(ids, want.ids) || page["has_more"] != want.more || (cursor != "") != want.more || page["total_count"] != 3 {
+			t.Fatalf("page %d: keys = %v, reply = %v, want %v and more = %v", i+1, ids, page, want.ids, want.more)
+		}
+	}
+
+	var invalid ErrKMSInvalidCursor
+	if _, err := provider.KMSListKeys(context.Background(), 2, "x"); !errors.As(err, &invalid) {
+		t.Errorf("cursor x: err = %v, want ErrKMSInvalidCursor", err)
 	}
 }
 

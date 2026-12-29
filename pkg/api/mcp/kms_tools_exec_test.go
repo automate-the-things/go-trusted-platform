@@ -137,7 +137,7 @@ func TestExecuteKMSKeyManagementTools(t *testing.T) {
 
 	t.Run("ListKeysSuccess", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.kmsListKeysFunc = func(ctx context.Context, limit, offset int) (interface{}, error) {
+		svc.kmsListKeysFunc = func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 			assert.Equal(t, 50, limit)
 			return map[string]interface{}{"keys": []interface{}{}}, nil
 		}
