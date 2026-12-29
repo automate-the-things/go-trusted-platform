@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	dane "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/dane"
 
@@ -130,6 +131,58 @@ func (p *DANEPublisher) RemoveForHostname(
 
 	removeAll := func(*entities.TLSARecord) bool { return true }
 	return p.removeTLSA(ctx, hostname, port, zoneName, removeAll)
+}
+
+// RemoveMatching removes the TLSA records for hostname:port that match selects
+// and returns the ones it leaves in place. The zone is saved and signed again
+// only when a record was removed.
+func (p *DANEPublisher) RemoveMatching(
+	ctx context.Context,
+	hostname string,
+	port uint16,
+	zoneName string,
+	match func(*entities.TLSARecord) bool,
+) ([]*entities.TLSARecord, error) {
+
+	zone, err := p.dnsService.Zone(ctx, zoneName)
+	if err != nil {
+		return nil, ErrDANEPublishFailed{Zone: zoneName, Cause: err}
+	}
+	name := tlsaRecordName(hostname, port)
+	var kept []*entities.TLSARecord
+	found := false
+	for _, record := range zone.RecordSet.TLSARecords {
+		switch {
+		case !zone.SameOwner(record.Name, name):
+		case match(record):
+			found = true
+		default:
+			kept = append(kept, record)
+		}
+	}
+	if !found {
+		return kept, nil
+	}
+	if err := p.removeTLSA(ctx, hostname, port, zoneName, match); err != nil {
+		return nil, err
+	}
+	return kept, nil
+}
+
+// TLSAMatchesSPKI reports whether record is a DANE-EE record for the
+// certificate whose SubjectPublicKeyInfo has the hex-encoded SHA-256 spki. A
+// record of another selector or matching type cannot be compared with it and
+// does not match.
+func TLSAMatchesSPKI(record *entities.TLSARecord, spki string) bool {
+	return spki != "" && record.Usage == dane.UsageDANEEE &&
+		record.Selector == dane.SelectorSPKI && record.MatchingType == dane.MatchingSHA256 &&
+		strings.EqualFold(record.Data, spki)
+}
+
+// TLSAIsTrustAnchor reports whether record is a DANE-TA record, which names an
+// issuing CA instead of one certificate.
+func TLSAIsTrustAnchor(record *entities.TLSARecord) bool {
+	return record.Usage == dane.UsageDANETA
 }
 
 // retireForHostname removes every TLSA record for hostname:port except one

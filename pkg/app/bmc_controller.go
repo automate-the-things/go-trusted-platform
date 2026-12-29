@@ -185,6 +185,25 @@ func (c bmcControllers) enrolledDevice(ctx context.Context, host string, port in
 	return noPort[0], nil
 }
 
+// otherEnrollments returns the enrollments at host of the devices other than
+// deviceID.
+func (c bmcControllers) otherEnrollments(ctx context.Context, host string, deviceID uint64) ([]*entities.BMCEnrollment, error) {
+	if c.devices == nil {
+		return nil, nil
+	}
+	devs, err := c.devices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var others []*entities.BMCEnrollment
+	for _, dev := range devs {
+		if dev != nil && dev.ID != deviceID && dev.BMCEnrollment != nil && dev.BMCEnrollment.Host == host {
+			others = append(others, dev.BMCEnrollment)
+		}
+	}
+	return others, nil
+}
+
 // hasOtherController reports whether a profile puts a controller with a
 // nonstandard port at host.
 func (c bmcControllers) hasOtherController(ctx context.Context, host string) (bool, error) {

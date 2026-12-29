@@ -65,6 +65,16 @@ type BMCEnrollment struct {
 	// published for this BMC during enrollment.
 	TLSAPublished bool `yaml:"tlsa_published" json:"tlsa_published"`
 
+	// LegacyTLSAName is the DNS name of the TLSA records published for this
+	// BMC under port 443 before the platform kept them under the BMC's own
+	// port. Another controller can have records there as well. Empty when no
+	// such record is left to remove.
+	LegacyTLSAName string `yaml:"legacy_tlsa_name,omitempty" json:"legacy_tlsa_name,omitempty"`
+
+	// LegacyTLSAPin is the hex-encoded SHA-256 of the SubjectPublicKeyInfo of
+	// the certificate the records at LegacyTLSAName were published for.
+	LegacyTLSAPin string `yaml:"legacy_tlsa_pin,omitempty" json:"legacy_tlsa_pin,omitempty"`
+
 	// FactoryCertSHA256 is the hex-encoded SHA-256 fingerprint of the BMC's
 	// factory TLS certificate as it existed at enrollment time. Used for
 	// audit and to detect accidental factory resets.

@@ -18,12 +18,14 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	dnsentities "github.com/jeremyhahn/go-trusted-platform/pkg/dns/entities"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/trust"
 )
@@ -77,6 +79,15 @@ type restoreCore struct {
 	// May be nil when DANE is not configured; set to nil when
 	// bootstrap.DANEPublisher.RemoveForHostname is unavailable.
 	daneUnpublish func(ctx context.Context, hostname string, port uint16, zoneName string) error
+
+	// legacyTLSARemove removes the TLSA records under port 443 of hostname
+	// that match selects and returns the ones it leaves. May be nil when DANE
+	// is not configured.
+	legacyTLSARemove func(ctx context.Context, hostname, zoneName string, match func(*dnsentities.TLSARecord) bool) ([]*dnsentities.TLSARecord, error)
+
+	// otherEnrollments returns the enrollments at host of the devices other
+	// than deviceID. Set with legacyTLSARemove.
+	otherEnrollments func(ctx context.Context, host string, deviceID uint64) ([]*entities.BMCEnrollment, error)
 
 	// deviceLoader loads a Device entity by ID.
 	deviceLoader func(ctx context.Context, id uint64) (*entities.Device, error)
@@ -173,6 +184,7 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 
 	// Wire DANE unpublish when DANE is configured.
 	var daneUnpublish func(ctx context.Context, hostname string, port uint16, zoneName string) error
+	var legacyTLSARemove func(context.Context, string, string, func(*dnsentities.TLSARecord) bool) ([]*dnsentities.TLSARecord, error)
 	if app.DNSConfig != nil &&
 		app.DNSConfig.DANE != nil &&
 		app.DNSConfig.DANE.Enabled &&
@@ -181,6 +193,9 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		daneUnpublish = func(ctx context.Context, hostname string, port uint16, zoneName string) error {
 			hn := strings.TrimSuffix(hostname, ".")
 			return dp.RemoveForHostname(ctx, hn, port, zoneName)
+		}
+		legacyTLSARemove = func(ctx context.Context, hostname, zoneName string, match func(*dnsentities.TLSARecord) bool) ([]*dnsentities.TLSARecord, error) {
+			return dp.RemoveMatching(ctx, hostname, bmcHTTPSPort, zoneName, match)
 		}
 	}
 
@@ -195,6 +210,10 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		pinDeleter:    pinDeleter,
 		pinUpdater:    app.bmcPinUpdater(),
 		daneUnpublish: daneUnpublish,
+
+		legacyTLSARemove: legacyTLSARemove,
+		otherEnrollments: app.bmcControllers().otherEnrollments,
+
 		// deviceID is the BMC profile ID the REST and gRPC routes carry;
 		// the device is the one enrolled at the profile's controller.
 		deviceLoader: restoreDeviceForHost(app.bmcControllers(), host, bmcControllerPort(bmcCfg)),
@@ -340,6 +359,11 @@ func runRestoreCore(
 	if err := runDANEUnpublishStep(ctx, result, core, enrolledDNSName, internalZone); err != nil {
 		return result, err
 	}
+	legacyName, legacyPin := "", ""
+	if e := dev.BMCEnrollment; e != nil && !runLegacyTLSAStep(ctx, result, core, dev, internalZone) {
+		// Kept, so that the next restore looks for the records again.
+		legacyName, legacyPin = e.LegacyTLSAName, e.LegacyTLSAPin
+	}
 
 	// ----------------------------------------------------------------
 	// Step 4: device-state — update Device.BMCEnrollment.
@@ -358,6 +382,8 @@ func runRestoreCore(
 		PinSPKISHA256:     newPin, // restored cert's pin, or empty when removed
 		DNSName:           "",     // DNS record left in place (not our responsibility to remove A record)
 		TLSAPublished:     false,
+		LegacyTLSAName:    legacyName,
+		LegacyTLSAPin:     legacyPin,
 		FactoryCertSHA256: prevFactorySHA, // preserve for audit
 		// CertSerial and CertNotAfter are zero: platform cert is gone
 	}
@@ -438,6 +464,67 @@ func runDANEUnpublishStep(
 		Detail: fmt.Sprintf("DANE TLSA records removed for %s:%d", bmcHost, port),
 	})
 	return nil
+}
+
+// runLegacyTLSAStep removes the TLSA records that were published for dev under
+// port 443 before they were kept under the port of its controller. Another
+// controller at the address can have records under the same name, so a record
+// is removed only when it is for the certificate recorded with dev. One that
+// is neither dev's nor known to be of another enrolled device is left in place
+// and named in the step. It returns true when no record of dev can be left.
+func runLegacyTLSAStep(ctx context.Context, result *BMCRestoreResult, core *restoreCore, dev *entities.Device, internalZone string) bool {
+	e := dev.BMCEnrollment
+	if e.LegacyTLSAName == "" {
+		return true
+	}
+	hostname := strings.TrimSuffix(e.LegacyTLSAName, ".")
+	step := func(ok bool, detail string) bool {
+		result.Steps = append(result.Steps, BMCEnrollStep{Name: "dane-unpublish-legacy", OK: ok, Detail: detail})
+		return ok
+	}
+	if core.legacyTLSARemove == nil || core.otherEnrollments == nil || internalZone == "" {
+		return step(false, fmt.Sprintf("the TLSA records under port %d of %s were not checked "+
+			"(DANE, the DNS service or the internal zone is unavailable)", bmcHTTPSPort, hostname))
+	}
+	others, err := core.otherEnrollments(ctx, result.Hostname, dev.ID)
+	if err != nil {
+		return step(false, fmt.Sprintf("the TLSA records under port %d of %s were not checked: "+
+			"listing the devices failed: %v", bmcHTTPSPort, hostname, err))
+	}
+	ofOther := func(r *dnsentities.TLSARecord) bool {
+		return slices.ContainsFunc(others, func(o *entities.BMCEnrollment) bool { return hasLegacyTLSA(o, hostname, r) })
+	}
+	kept, err := core.legacyTLSARemove(ctx, hostname, internalZone, func(r *dnsentities.TLSARecord) bool {
+		return bootstrap.TLSAMatchesSPKI(r, e.LegacyTLSAPin) && !ofOther(r)
+	})
+	if err != nil {
+		return step(false, fmt.Sprintf("DANE TLSA remove under port %d of %s failed: %v", bmcHTTPSPort, hostname, err))
+	}
+	var unknown []string
+	for _, r := range kept {
+		if !ofOther(r) {
+			unknown = append(unknown, fmt.Sprintf("%s TLSA %d %d %d %s", r.Name, r.Usage, r.Selector, r.MatchingType, r.Data))
+		}
+	}
+	if len(unknown) > 0 {
+		return step(false, fmt.Sprintf("the owner of these TLSA records is not known: %s; delete each one that is not of "+
+			"the controller on port %d, or enroll that controller again, then restore again", strings.Join(unknown, ", "), bmcHTTPSPort))
+	}
+	return step(true, fmt.Sprintf("no TLSA record of this BMC is left under port %d of %s", bmcHTTPSPort, hostname))
+}
+
+// hasLegacyTLSA reports whether r, a TLSA record under port 443 of hostname,
+// is known to be of the controller enrolled as e: a record for its
+// certificate, or the CA record of the controller on 443.
+func hasLegacyTLSA(e *entities.BMCEnrollment, hostname string, r *dnsentities.TLSARecord) bool {
+	named := func(name string) bool { return strings.EqualFold(strings.TrimSuffix(name, "."), hostname) }
+	if named(e.LegacyTLSAName) && bootstrap.TLSAMatchesSPKI(r, e.LegacyTLSAPin) {
+		return true
+	}
+	if !e.TLSAPublished || !named(e.DNSName) || !ownsBareAddress(bmcEnrolledPort(e)) {
+		return false
+	}
+	return bootstrap.TLSAIsTrustAnchor(r) || bootstrap.TLSAMatchesSPKI(r, e.PinSPKISHA256)
 }
 
 // DANEPublisherRemover is the narrow interface needed by the restore ceremony
