@@ -41,6 +41,21 @@ func TestTranslateErrorToGRPC_HandsOnTheReason(t *testing.T) {
 	}
 }
 
+// The node reports an absent service with 503 only. The same body under
+// another status is a failure of a service that is there.
+func TestTranslateErrorToGRPC_ReasonOfAnotherStatusIsDropped(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusConflict} {
+		err := translateErrorToGRPC(ErrHTTPStatus{
+			StatusCode: code,
+			Body:       `{"error":"broken","reason":"SERVICE_NOT_CONFIGURED","service":"pxe"}`,
+		})
+		st := status.Convert(err)
+		if st.Code() == codes.OK || st.Message() != "broken" || len(st.Details()) != 0 {
+			t.Errorf("HTTP %d: status = %v, details = %v; want an error without a detail", code, st, st.Details())
+		}
+	}
+}
+
 func TestTranslateErrorToGRPC_NoReasonNoDetail(t *testing.T) {
 	for _, body := range []string{`{"error":"down"}`, "down", ""} {
 		err := translateErrorToGRPC(ErrHTTPStatus{StatusCode: http.StatusServiceUnavailable, Body: body})

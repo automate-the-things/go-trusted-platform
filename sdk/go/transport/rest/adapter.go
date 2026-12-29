@@ -2009,7 +2009,11 @@ func translateErrorToGRPC(err error) error {
 		if !ok {
 			code = codes.Unknown
 		}
-		return withErrorReason(status.New(code, restErrorMessage(e.Body)), e.Body)
+		st := status.New(code, restErrorMessage(e.Body))
+		if e.StatusCode != http.StatusServiceUnavailable {
+			return st.Err()
+		}
+		return withErrorReason(st, e.Body)
 
 	case ErrClientClosed:
 		return status.Error(codes.Unavailable, e.Error())
@@ -2048,7 +2052,8 @@ const errorInfoDomain = "go-trusted-platform"
 // withErrorReason returns the error of st with the reason and the service that
 // a REST error body names, as the google.rpc.ErrorInfo the same answer carries
 // over gRPC. So a caller tells a service that is not configured from one that
-// is down on both, without reading the message.
+// is down on both, without reading the message. It is for the 503 alone, the
+// one status with which platformd reports an absent service.
 func withErrorReason(st *status.Status, body string) error {
 	var payload struct {
 		Reason  string `json:"reason"`

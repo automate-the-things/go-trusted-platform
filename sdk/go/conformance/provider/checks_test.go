@@ -110,7 +110,14 @@ func newFakeClient(t *testing.T, f *fakeNode) platform.Client {
 
 func notConfiguredError(t *testing.T, service string) error {
 	t.Helper()
-	st, err := status.New(codes.Unavailable, "any text").WithDetails(&errdetails.ErrorInfo{
+	return reasonError(t, codes.Unavailable, service)
+}
+
+// reasonError is an error of the given code with the reason that a service is
+// not configured.
+func reasonError(t *testing.T, code codes.Code, service string) error {
+	t.Helper()
+	st, err := status.New(code, "any text").WithDetails(&errdetails.ErrorInfo{
 		Reason:   reasonServiceNotConfigured,
 		Domain:   errorInfoDomain,
 		Metadata: map[string]string{"service": service},
@@ -223,6 +230,8 @@ func TestPlatformChecks_ServiceAnswers(t *testing.T) {
 	}{
 		{"optional service not configured", "NTPService", "grpc", notConfiguredError(t, "ntp"), StatusPassed},
 		{"hosting service not configured", "CAService", "grpc", notConfiguredError(t, "ca"), StatusFailed},
+		{"the reason with an internal error", "NTPService", "rest", reasonError(t, codes.Internal, "ntp"), StatusFailed},
+		{"the reason with an unknown error", "NTPService", "grpc", reasonError(t, codes.Unknown, "ntp"), StatusFailed},
 		{"unavailable without the reason", "NTPService", "grpc", status.Error(codes.Unavailable, "service not configured"), StatusFailed},
 		{"no permission", "CAService", "grpc", status.Error(codes.PermissionDenied, "no"), StatusPassed},
 		{"optional service not ready", "IDevIDService", "grpc", status.Error(codes.FailedPrecondition, "no TPM"), StatusPassed},

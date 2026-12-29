@@ -274,9 +274,12 @@ func carriesReason(transport string) bool {
 	return transport != platform.ProtocolQUIC.String() && transport != platform.ProtocolMCP.String()
 }
 
-// notConfigured reports whether err is a node saying, by the typed reason of
-// the contract, that it does not host the service.
+// notConfigured reports whether err is a node saying, by the code Unavailable
+// and the typed reason of the contract, that it does not host the service.
 func notConfigured(err error) bool {
+	if status.Code(err) != codes.Unavailable {
+		return false
+	}
 	for _, detail := range status.Convert(err).Details() {
 		info, ok := detail.(*errdetails.ErrorInfo)
 		if ok && info.GetReason() == reasonServiceNotConfigured && info.GetDomain() == errorInfoDomain {
