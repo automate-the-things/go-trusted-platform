@@ -126,11 +126,11 @@ func (w *wpBridge) admit(ctx context.Context, port workloadpolicy.PortRef, rules
 	w.settle()
 }
 
-// settle waits until no datapath flow of an earlier flow table is left: an
+// settle makes the datapath follow the flow tables as they are now: an
 // OpenFlow barrier does not wait for that.
 func (w *wpBridge) settle() {
 	w.t.Helper()
-	runCmd(w.t, "ovs-appctl", "revalidator/wait")
+	settleDatapath(w.t)
 }
 
 // dump returns the bridge's flows without counters, sorted: the ones of the

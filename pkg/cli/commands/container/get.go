@@ -231,19 +231,7 @@ func printFullContainerDetails(printer *cli.Printer, container *computesvc.Conta
 	// Metrics
 	if container.Metrics != nil {
 		fmt.Println()
-		printer.PrintInfo("Metrics")
-		printer.PrintKeyValue("  CPU Usage", fmt.Sprintf("%.2f%%", container.Metrics.CPUUsagePercent))
-		printer.PrintKeyValue("  Memory Used", fmt.Sprintf("%d MB", container.Metrics.MemoryUsedMB))
-		if container.Metrics.MemoryLimitMB > 0 {
-			printer.PrintKeyValue("  Memory Limit", fmt.Sprintf("%d MB", container.Metrics.MemoryLimitMB))
-		}
-		printer.PrintKeyValue("  Disk Read", formatBytes(container.Metrics.DiskReadBytes))
-		printer.PrintKeyValue("  Disk Write", formatBytes(container.Metrics.DiskWriteBytes))
-		printer.PrintKeyValue("  Network RX", formatBytes(container.Metrics.NetworkRxBytes))
-		printer.PrintKeyValue("  Network TX", formatBytes(container.Metrics.NetworkTxBytes))
-		if container.Metrics.UptimeSeconds > 0 {
-			printer.PrintKeyValue("  Uptime", formatDuration(container.Metrics.UptimeSeconds))
-		}
+		printContainerMetrics(printer, container.Metrics)
 	}
 
 	return nil
