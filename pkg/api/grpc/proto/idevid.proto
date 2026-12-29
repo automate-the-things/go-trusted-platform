@@ -86,6 +86,7 @@ service IDevIDService {
 
   // InstallIDevIDCertificate installs an IDevID certificate.
   // The certificate public key must match the IDevID key in the TPM.
+  // The issuers sent with it are kept with the device's identity.
   rpc InstallIDevIDCertificate(InstallIDevIDCertificateRequest) returns (InstallIDevIDCertificateResponse);
 
   // InstallIAKCertificate installs an IAK certificate.
@@ -499,7 +500,10 @@ message CreateLDevIDResponse {
 // =============================================================================
 
 message InstallIDevIDCertificateRequest {
-  // CertificatePEM is the PEM-encoded certificate to install.
+  // CertificatePEM is the PEM-encoded certificate to install, optionally
+  // followed by the certificates between it and its root, and the root, in
+  // any order. A certificate that is not in the chain of the first one is
+  // refused with InvalidArgument and nothing is installed.
   bytes certificate_pem = 1;
 }
 

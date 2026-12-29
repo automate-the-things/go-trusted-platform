@@ -20,6 +20,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -45,6 +47,7 @@ func enrollingApp(t *testing.T, challenge string) (*App, *bootingDisklessTPM, *i
 	tpm := newBootingDisklessTPM(t)
 	ca := &importingCA{}
 	platform.Hostname = "node-1.example"
+	platform.PlatformDir = t.TempDir()
 	platform.Logger = logging.DefaultLogger()
 	platform.TPM = tpm
 	platform.CA = ca
@@ -177,6 +180,196 @@ func TestEnrollIdentity_ThroughTheSDKClient(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid enrollment config")
 	assert.Nil(t, tpm.storedIDevID)
 	assert.Empty(t, ca.imported)
+}
+
+// enrolledChain is an IDevID and an IAK issued by an intermediate, with the
+// chain an enrollment server sends: the intermediate, then the root.
+func enrolledChain(t *testing.T, tpm *bootingDisklessTPM) (*enrolledIdentity, *disklessPKI) {
+	t.Helper()
+	pki := newDisklessPKI(t, tpm.iak.Public())
+	return &enrolledIdentity{
+		iak:    pki.iak,
+		idevid: pki.idevid,
+		chain:  []*x509.Certificate{pki.intermediate, pki.root},
+	}, pki
+}
+
+// assertNoIDevIDChain checks that neither a record nor a staged file is left.
+func assertNoIDevIDChain(t *testing.T, platformDir string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(filepath.Dir(IDevIDChainPath(platformDir)), "*"))
+	require.NoError(t, err)
+	hidden, err := filepath.Glob(filepath.Join(filepath.Dir(IDevIDChainPath(platformDir)), ".*"))
+	require.NoError(t, err)
+	assert.Empty(t, append(left, hidden...))
+}
+
+func enrollWith(platform *App, issued *enrolledIdentity) (*x509.Certificate, error) {
+	platform.enrollDevice = func(context.Context, *trustedca.ACMEEnrollmentConfig) (*enrolledIdentity, error) {
+		return issued, nil
+	}
+	return platform.EnrollIdentity(context.Background())
+}
+
+func TestEnrollIdentity_KeepsTheIssuedChain(t *testing.T) {
+	platform, tpm, _ := enrollingApp(t, "enroll-01")
+	issued, pki := enrolledChain(t, tpm)
+
+	_, err := enrollWith(platform, issued)
+
+	require.NoError(t, err)
+	kept, err := os.ReadFile(IDevIDChainPath(platform.PlatformDir))
+	require.NoError(t, err)
+	assert.Equal(t, pemChain(pki.idevid, pki.intermediate, pki.root), string(kept),
+		"the device certificate, then its issuers up to the root")
+	info, err := os.Stat(IDevIDChainPath(platform.PlatformDir))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	entries, err := os.ReadDir(filepath.Dir(IDevIDChainPath(platform.PlatformDir)))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "no staged file is left")
+}
+
+func TestEnrollIdentity_ForeignChainCertificateRefused(t *testing.T) {
+	platform, tpm, ca := enrollingApp(t, "enroll-01")
+	issued, _ := enrolledChain(t, tpm)
+	foreign := newDisklessPKI(t, tpm.iak.Public()).intermediate // same name, another key
+	issued.chain = append(issued.chain, foreign)
+
+	idevid, err := enrollWith(platform, issued)
+
+	assert.Nil(t, idevid)
+	var refused ErrForeignChainCertificate
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, foreign.Subject.String(), refused.Subject)
+	assert.Nil(t, tpm.storedIAK)
+	assert.Nil(t, tpm.storedIDevID)
+	assert.Empty(t, ca.imported)
+	assertNoIDevIDChain(t, platform.PlatformDir)
+}
+
+func TestEnrollIdentity_StoreFailureLeavesNoChain(t *testing.T) {
+	platform, tpm, _ := enrollingApp(t, "enroll-01")
+	issued, _ := enrolledChain(t, tpm)
+	tpm.storeErr = errors.New("NV write refused")
+
+	_, err := enrollWith(platform, issued)
+
+	require.ErrorIs(t, err, tpm.storeErr)
+	assertNoIDevIDChain(t, platform.PlatformDir)
+}
+
+func TestEnrollIdentity_ChainCannotBeKept(t *testing.T) {
+	t.Run("no platform directory", func(t *testing.T) {
+		platform, tpm, ca := enrollingApp(t, "enroll-01")
+		issued, _ := enrolledChain(t, tpm)
+		platform.PlatformDir = ""
+
+		_, err := enrollWith(platform, issued)
+
+		var noDir ErrIDevIDChainDirMissing
+		require.ErrorAs(t, err, &noDir)
+		assert.Nil(t, tpm.storedIDevID)
+		assert.Empty(t, ca.imported)
+	})
+	t.Run("the directory cannot be made", func(t *testing.T) {
+		platform, tpm, ca := enrollingApp(t, "enroll-01")
+		issued, _ := enrolledChain(t, tpm)
+		platform.PlatformDir = filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(platform.PlatformDir, nil, 0o600))
+
+		_, err := enrollWith(platform, issued)
+
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		assert.Nil(t, tpm.storedIDevID)
+		assert.Empty(t, ca.imported)
+	})
+	t.Run("the record cannot be replaced", func(t *testing.T) {
+		platform, tpm, _ := enrollingApp(t, "enroll-01")
+		issued, _ := enrolledChain(t, tpm)
+		record := IDevIDChainPath(platform.PlatformDir)
+		require.NoError(t, os.MkdirAll(record, 0o700))
+
+		_, err := enrollWith(platform, issued)
+
+		var wrapped *WrappedError
+		require.ErrorAs(t, err, &wrapped)
+		entries, err := os.ReadDir(filepath.Dir(record))
+		require.NoError(t, err)
+		assert.Len(t, entries, 1, "the staged file is dropped")
+	})
+}
+
+// An enrollment without a chain drops the record of the certificate it
+// replaces.
+func TestEnrollIdentity_NoChainDropsTheEarlierRecord(t *testing.T) {
+	platform, tpm, _ := enrollingApp(t, "enroll-01")
+	issued, _ := enrolledChain(t, tpm)
+	_, err := enrollWith(platform, issued)
+	require.NoError(t, err)
+	require.FileExists(t, IDevIDChainPath(platform.PlatformDir))
+
+	issued.chain = nil
+	_, err = enrollWith(platform, issued)
+
+	require.NoError(t, err)
+	assertNoIDevIDChain(t, platform.PlatformDir)
+}
+
+func TestOrderIDevIDIssuers(t *testing.T) {
+	pki := newDisklessPKI(t, newBootingDisklessTPM(t).iak.Public())
+	other := newDisklessPKI(t, newBootingDisklessTPM(t).iak.Public())
+	tests := []struct {
+		name     string
+		device   *x509.Certificate
+		supplied []*x509.Certificate
+		want     []*x509.Certificate
+		foreign  *x509.Certificate
+	}{
+		{name: "none", device: pki.idevid},
+		{
+			name: "any order, repeats and the device certificate", device: pki.idevid,
+			supplied: []*x509.Certificate{pki.root, pki.idevid, pki.intermediate, pki.root},
+			want:     []*x509.Certificate{pki.intermediate, pki.root},
+		},
+		{
+			name: "no root", device: pki.idevid,
+			supplied: []*x509.Certificate{pki.intermediate}, want: []*x509.Certificate{pki.intermediate},
+		},
+		{
+			name: "a root without the certificate below it", device: pki.idevid,
+			supplied: []*x509.Certificate{pki.root}, foreign: pki.root,
+		},
+		{
+			name: "the issuer's name with another key", device: pki.idevid,
+			supplied: []*x509.Certificate{other.intermediate}, foreign: other.intermediate,
+		},
+		{
+			name: "another certificate of the same issuer", device: pki.idevid,
+			supplied: []*x509.Certificate{pki.intermediate, pki.iak}, foreign: pki.iak,
+		},
+		{
+			name: "a self-signed device certificate has no issuers", device: pki.root,
+			supplied: []*x509.Certificate{pki.intermediate}, foreign: pki.intermediate,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := orderIDevIDIssuers(tt.device, tt.supplied)
+			if tt.foreign != nil {
+				assert.Equal(t, ErrForeignChainCertificate{
+					Subject: tt.foreign.Subject.String(),
+					Serial:  tt.foreign.SerialNumber.Text(16),
+					Device:  tt.device.Subject.String(),
+				}, err)
+				assert.Contains(t, err.Error(), tt.foreign.Subject.CommonName)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestErrEnrollmentUnavailable_Error(t *testing.T) {

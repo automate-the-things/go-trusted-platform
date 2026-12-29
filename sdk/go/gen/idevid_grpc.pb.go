@@ -93,6 +93,7 @@ type IDevIDServiceClient interface {
 	CreateLDevID(ctx context.Context, in *CreateLDevIDRequest, opts ...grpc.CallOption) (*CreateLDevIDResponse, error)
 	// InstallIDevIDCertificate installs an IDevID certificate.
 	// The certificate public key must match the IDevID key in the TPM.
+	// The issuers sent with it are kept with the device's identity.
 	InstallIDevIDCertificate(ctx context.Context, in *InstallIDevIDCertificateRequest, opts ...grpc.CallOption) (*InstallIDevIDCertificateResponse, error)
 	// InstallIAKCertificate installs an IAK certificate.
 	// The certificate public key must match the IAK key in the TPM.
@@ -380,6 +381,7 @@ type IDevIDServiceServer interface {
 	CreateLDevID(context.Context, *CreateLDevIDRequest) (*CreateLDevIDResponse, error)
 	// InstallIDevIDCertificate installs an IDevID certificate.
 	// The certificate public key must match the IDevID key in the TPM.
+	// The issuers sent with it are kept with the device's identity.
 	InstallIDevIDCertificate(context.Context, *InstallIDevIDCertificateRequest) (*InstallIDevIDCertificateResponse, error)
 	// InstallIAKCertificate installs an IAK certificate.
 	// The certificate public key must match the IAK key in the TPM.

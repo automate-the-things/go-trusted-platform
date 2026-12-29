@@ -1899,7 +1899,10 @@ func (x *CreateLDevIDResponse) GetCertificate() *DeviceIdentityCertificate {
 
 type InstallIDevIDCertificateRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// CertificatePEM is the PEM-encoded certificate to install.
+	// CertificatePEM is the PEM-encoded certificate to install, optionally
+	// followed by the certificates between it and its root, and the root, in
+	// any order. A certificate that is not in the chain of the first one is
+	// refused with InvalidArgument and nothing is installed.
 	CertificatePem []byte `protobuf:"bytes,1,opt,name=certificate_pem,json=certificatePem,proto3" json:"certificate_pem,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
