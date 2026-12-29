@@ -1,0 +1,21 @@
+[
+  {"processors": 1, "cpu_model": "EPYC-v4", "features": 1, "digest": "5f3cba668f2b0a28d4368d8e5c25c9ca3b10dfc3dcbb3934a51e8874f22f9bc38cf47f744bb1be5b95ad568780daba13"},
+  {"processors": 2, "cpu_model": "EPYC-v4", "features": 1, "digest": "b822f94b3d57253dd0afb0cb6212c78081518805e134a7508013655e16f5efafc032622faecb13e98c843c5b14974da8"},
+  {"processors": 16, "cpu_model": "EPYC-v4", "features": 1, "digest": "330364cf44834e0294a9a1f6b7d92db66277f6ff67164ad6508934c3f5b0220819166f40d659a970a51e4fdcb92063f4"},
+  {"processors": 1, "cpu_model": "EPYC-v4", "features": 33, "digest": "3dccd8a73b95f10ac4327f7edc9467015362cacb2c8f5d17f2777621f66c620a5ed9df7ccbc8eeeb98c4189584324728"},
+  {"processors": 4, "cpu_model": "EPYC-v4", "features": 1023, "digest": "1c7ac0c22ca13498caf3d0b8fbdd1a742c79f98ec2c040f9942b8e6eea6aeea5736c6fb33d71c41616fe4c9ba5ec33d5"},
+  {"processors": 1, "cpu_model": "EPYC", "features": 1, "digest": "5f3cba668f2b0a28d4368d8e5c25c9ca3b10dfc3dcbb3934a51e8874f22f9bc38cf47f744bb1be5b95ad568780daba13"},
+  {"processors": 1, "cpu_model": "EPYC-IBPB", "features": 1, "digest": "5f3cba668f2b0a28d4368d8e5c25c9ca3b10dfc3dcbb3934a51e8874f22f9bc38cf47f744bb1be5b95ad568780daba13"},
+  {"processors": 2, "cpu_model": "EPYC-v1", "features": 1, "digest": "b822f94b3d57253dd0afb0cb6212c78081518805e134a7508013655e16f5efafc032622faecb13e98c843c5b14974da8"},
+  {"processors": 2, "cpu_model": "EPYC-v2", "features": 1, "digest": "b822f94b3d57253dd0afb0cb6212c78081518805e134a7508013655e16f5efafc032622faecb13e98c843c5b14974da8"},
+  {"processors": 2, "cpu_model": "EPYC-v3", "features": 1, "digest": "b822f94b3d57253dd0afb0cb6212c78081518805e134a7508013655e16f5efafc032622faecb13e98c843c5b14974da8"},
+  {"processors": 1, "cpu_model": "EPYC-Rome", "features": 1, "digest": "0d64db977cd274cee11f147a330b9b1982f03443bb29729395abbb618bcef4fdad765225ee291e0bcc16c39ebe52626c"},
+  {"processors": 2, "cpu_model": "EPYC-Rome-v1", "features": 1, "digest": "02ac6a34889fb5e4e1e46d702029cbe485d3bd48837f4ea3cf335024a56993c21aace53925880b06b2d0f2d3c1416eaa"},
+  {"processors": 3, "cpu_model": "EPYC-Rome-v2", "features": 33, "digest": "f6f7c1db3fc909535e0a30fdd0c4811272768130622b1c346d187b51669edb80464b8f4a8c199c888cbdfc43513c99d0"},
+  {"processors": 4, "cpu_model": "EPYC-Rome-v3", "features": 1, "digest": "82824df24468859473de8fddfa3180fca9a0f0a3c228f263cad1043be048ab6942a972a72f753c3a95a71809eee9ce32"},
+  {"processors": 1, "cpu_model": "EPYC-Milan", "features": 1, "digest": "e02af88c67408b8a6c63f94e68f34571af140405c5d3e80c51646bbefb32480e4ec3107154b018c15d3668cb41f9286d"},
+  {"processors": 2, "cpu_model": "EPYC-Milan-v1", "features": 1, "digest": "be40c978ff107a2c70e3321e6072cf96e4294dacd81ed3526c7cc8a2a971b4d72916ef41ca0d6f9e6033f75e553c0067"},
+  {"processors": 8, "cpu_model": "EPYC-Milan-v2", "features": 33, "digest": "2c80e7277add68afc8879fffd9332d11aa872607a0a5987db94e3909926cb9515c306fc601946250094e14b33d950569"},
+  {"processors": 1, "cpu_model": "EPYC-Genoa", "features": 1, "digest": "aefa7f737d3652105f607c9deb860b80abec555b3b8e994c0626f7fd2cf1ecc04c0bdc10f5ab8521e6a9cb03f6b0cc04"},
+  {"processors": 4, "cpu_model": "EPYC-Genoa-v1", "features": 33, "digest": "0da60fcf23dcedcf3f665e327d34556545c119bc2096e9185d674e6f81cbc49ef600d0fd48b525c9101cdd21a534662c"}
+]
