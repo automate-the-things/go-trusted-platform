@@ -84,6 +84,38 @@ type gatewayLauncher struct {
 
 	mu       sync.Mutex
 	children []*gatewayChild
+	// held, when set, keeps every launch waiting until it is closed.
+	held chan struct{}
+}
+
+// holdLaunches makes every launch from now on wait, before it builds its
+// gateway, until the returned release is called. Called once the supervisor
+// is built, its cleanup releases ahead of the supervisor's shutdown, so a
+// test that fails while it holds a launch does not hang there.
+func (l *gatewayLauncher) holdLaunches() (release func()) {
+	held := make(chan struct{})
+	l.mu.Lock()
+	l.held = held
+	l.mu.Unlock()
+	release = sync.OnceFunc(func() { close(held) })
+	l.t.Cleanup(release)
+	return release
+}
+
+// awaitRelease waits while launches are held, or until ctx ends.
+func (l *gatewayLauncher) awaitRelease(ctx context.Context) error {
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (l *gatewayLauncher) newGateway() (*gateway.Gateway, error) {
@@ -97,7 +129,10 @@ func (l *gatewayLauncher) newGateway() (*gateway.Gateway, error) {
 	return gateway.NewGateway(config)
 }
 
-func (l *gatewayLauncher) Launch(_ context.Context, spec process.Spec) (process.Child, error) {
+func (l *gatewayLauncher) Launch(ctx context.Context, spec process.Spec) (process.Child, error) {
+	if err := l.awaitRelease(ctx); err != nil {
+		return nil, err
+	}
 	gw, err := l.newGateway()
 	if err != nil {
 		return nil, err
@@ -413,8 +448,12 @@ func TestSupervisedRelaunch_AKilledChildsSuccessorReconcilesTheBridgeItLeft(t *t
 	firstGenerations := bridge.Generations()
 	require.Len(t, firstGenerations, 2, "the load balancer and NAT each stamp their flows")
 
+	// The successor writes to the same bridge as soon as it starts, so it is
+	// held back until the bridge the kill left has been compared.
+	releaseSuccessor := launcher.holdLaunches()
 	first.kill(t)
 	require.Equal(t, before, bridge.State(), "a killed child withdraws nothing")
+	releaseSuccessor()
 
 	awaitRelaunch(t, supervisor, launcher, gateway.ServiceLoadBalancer, gateway.ServiceNAT)
 	assert.Equal(t, before, bridge.State(), "the successor holds what the killed child held")

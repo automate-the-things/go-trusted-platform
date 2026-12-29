@@ -332,6 +332,68 @@ sdk/go/auth.WithServerName func(string) MTLSOption
 sdk/go/auth.WithTLSFromCA func([]byte) NoneOption
 sdk/go/auth.WithToken func(string) TokenOption
 sdk/go/auth.WithTokenTLSConfig func(*tls.Config) TokenOption
+sdk/go/conformance/provider.Check type struct
+sdk/go/conformance/provider.Check.Description field string
+sdk/go/conformance/provider.Check.Name field string
+sdk/go/conformance/provider.Check.Run field CheckFunc
+sdk/go/conformance/provider.CheckComponents const = "component-health"
+sdk/go/conformance/provider.CheckContractNumber const = "contract-number"
+sdk/go/conformance/provider.CheckFunc type func(ctx context.Context, node *Node) (string, error)
+sdk/go/conformance/provider.CheckNodeAnswers const = "node-answers"
+sdk/go/conformance/provider.CheckNodeHealth const = "node-health"
+sdk/go/conformance/provider.ContractNumberError type struct
+sdk/go/conformance/provider.ContractNumberError.Error method (*ContractNumberError) func() string
+sdk/go/conformance/provider.ContractNumberError.Got field uint32
+sdk/go/conformance/provider.ContractNumberError.Want field uint32
+sdk/go/conformance/provider.DefaultCheckTimeout const = 30 * time.Second
+sdk/go/conformance/provider.ErrCheckPanicked var = errors.New("the check panicked")
+sdk/go/conformance/provider.ErrCheckTimeout var = errors.New("the check ran past its time")
+sdk/go/conformance/provider.ErrInvalidCheck var = errors.New("provider: invalid check")
+sdk/go/conformance/provider.ErrUnreachable var = errors.New("the node cannot be reached")
+sdk/go/conformance/provider.HostingServices var = []string{...}
+sdk/go/conformance/provider.NewSuite func() *Suite
+sdk/go/conformance/provider.NoQuestionError type struct
+sdk/go/conformance/provider.NoQuestionError.Error method (*NoQuestionError) func() string
+sdk/go/conformance/provider.NoQuestionError.Service field string
+sdk/go/conformance/provider.Node type struct
+sdk/go/conformance/provider.Node.Client field platform.Client
+sdk/go/conformance/provider.Node.Transport field string
+sdk/go/conformance/provider.PlatformChecks func() []Check
+sdk/go/conformance/provider.Report type struct
+sdk/go/conformance/provider.Report.Failed field int
+sdk/go/conformance/provider.Report.Passed field bool
+sdk/go/conformance/provider.Report.PassedChecks field int
+sdk/go/conformance/provider.Report.Results field []Result
+sdk/go/conformance/provider.Report.Skipped field int
+sdk/go/conformance/provider.Result type struct
+sdk/go/conformance/provider.Result.Check field string
+sdk/go/conformance/provider.Result.Description field string
+sdk/go/conformance/provider.Result.Reason field string
+sdk/go/conformance/provider.Result.Status field Status
+sdk/go/conformance/provider.Result.Transport field string
+sdk/go/conformance/provider.SDKTarget func(platform.Protocol, ...platform.Option) Target
+sdk/go/conformance/provider.ServiceMissingError type struct
+sdk/go/conformance/provider.ServiceMissingError.Err field error
+sdk/go/conformance/provider.ServiceMissingError.Error method (*ServiceMissingError) func() string
+sdk/go/conformance/provider.ServiceMissingError.Service field string
+sdk/go/conformance/provider.ServiceMissingError.Unwrap method (*ServiceMissingError) func() error
+sdk/go/conformance/provider.Skip func(string) error
+sdk/go/conformance/provider.Status type string
+sdk/go/conformance/provider.StatusFailed const Status = "failed"
+sdk/go/conformance/provider.StatusPassed const Status = "passed"
+sdk/go/conformance/provider.StatusSkipped const Status = "skipped"
+sdk/go/conformance/provider.Suite type struct
+sdk/go/conformance/provider.Suite.Add method (*Suite) func(...Check) error
+sdk/go/conformance/provider.Suite.CheckTimeout field time.Duration
+sdk/go/conformance/provider.Suite.Run method (*Suite) func(context.Context, ...Target) *Report
+sdk/go/conformance/provider.Target type struct
+sdk/go/conformance/provider.Target.Open field func(ctx context.Context) (*Node, error)
+sdk/go/conformance/provider.Target.Transport field string
+sdk/go/conformance/provider.UnhealthyError type struct
+sdk/go/conformance/provider.UnhealthyError.Components field []string
+sdk/go/conformance/provider.UnhealthyError.Error method (*UnhealthyError) func() string
+sdk/go/conformance/provider.UnhealthyError.Status field string
+sdk/go/conformance/provider.WireVersion const uint32 = 1
 sdk/go/plugin/unit.AddressError type struct
 sdk/go/plugin/unit.AddressError.Addr field string
 sdk/go/plugin/unit.AddressError.Error method (*AddressError) func() string
@@ -5747,7 +5809,7 @@ sdk/go/services/tenant.Client.GetDomain method (*Client) func(context.Context, s
 sdk/go/services/tenant.Client.GetQuotas method (*Client) func(context.Context, string) (*platformv1.GetQuotasResponse, error)
 sdk/go/services/tenant.Client.GetTenantBarrierStatus method (*Client) func(context.Context, string) (*platformv1.TenantBarrierStatus, error)
 sdk/go/services/tenant.Client.GetUsage method (*Client) func(context.Context, string) (*platformv1.TenantUsage, error)
-sdk/go/services/tenant.Client.InitTenantBarrier method (*Client) func(context.Context, string, int32, int32) error
+sdk/go/services/tenant.Client.InitTenantBarrier method (*Client) func(context.Context, string, []byte, int32, int32) error
 sdk/go/services/tenant.Client.List method (*Client) func(context.Context, int32, int32, *platformv1.LabelSelector) ([]*platformv1.Tenant, int32, error)
 sdk/go/services/tenant.Client.ListDomain method (*Client) func(context.Context, int32, int32) ([]*Tenant, int32, error)
 sdk/go/services/tenant.Client.Resume method (*Client) func(context.Context, string) error

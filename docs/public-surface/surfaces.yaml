@@ -176,7 +176,10 @@ guards:
     status: built
     test: pkg/arch.TestPublicNames_EachKindMatchesItsFile
 
-# Format version constants that never leave one release: both the writer and
-# the reader ship in the same release, so a change needs no guard. Each entry
-# gives the reason.
-internal: []
+# Version constants that are no surface of their own. Either the format never
+# leaves one release: both the writer and the reader ship in the same release,
+# so a change needs no guard. Or the constant restates the version of a surface
+# listed above, and a test holds the two equal. Each entry gives the reason.
+internal:
+  - symbol: sdk/go/conformance/provider.WireVersion
+    reason: Restates the version of the surface grpc-wire-version for the provider suite, which cannot import pkg/api/wireversion from the SDK's module. pkg/api/wireversion/sdk_test.go holds the two equal.
