@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -822,10 +823,13 @@ func (v1Router *Router) gatewayRoutes() {
 		// BGP announce and withdraw, IPAM allocate and release, gateway
 		// mode. These are operator controls over routing and addressing;
 		// an anonymous announce is a route hijack.
-		mountOperator(restgateway.NewGatewayRouter(
-			v1Router.logger,
-			server,
-			v1Router.responseWriter))
+		operatorRoutes := recordNewRoutes(v1Router.gated(common.ROLE_ADMIN), func() {
+			mountOperator(restgateway.NewGatewayRouter(
+				v1Router.logger,
+				server,
+				v1Router.responseWriter))
+		})
+		v1Router.recordGatewayBackendChecks(server, operatorRoutes)
 
 		// Full IPAM pool CRUD under /sdn/gateway/ipam — the WebUI's
 		// Networking → IPAM contract (docs/sdn/ipam). Registered here,
@@ -900,6 +904,38 @@ func (v1Router *Router) gatewayOperatorMount() func(gatewayOperatorMountable) {
 			v1Router.serviceRegistry.recordUnavailable("platform-token", slices.Collect(maps.Keys(routes))...)
 		}
 	}
+}
+
+// recordGatewayBackendChecks makes the capabilities listing report the
+// status and mode routes of routes as not configured on a node with no
+// gateway, and the BGP routes on a node with no BGP speaker. The status RPC
+// of each backend is asked for every listing, and only a
+// SERVICE_NOT_CONFIGURED answer disables its routes: a gateway or speaker
+// that is stopped or does not answer leaves them enabled. The other routes
+// need neither backend and get no check.
+func (v1Router *Router) recordGatewayBackendChecks(server platformv1.GatewayServiceServer, routes map[*mux.Route]struct{}) {
+	if v1Router.serviceRegistry == nil {
+		return
+	}
+	var gateway, bgp []*mux.Route
+	for route := range routes {
+		template, err := route.GetPathTemplate()
+		if err != nil {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(template, "/gateway/status"), strings.HasSuffix(template, "/gateway/mode"):
+			gateway = append(gateway, route)
+		case strings.Contains(template, "/gateway/bgp/"):
+			bgp = append(bgp, route)
+		}
+	}
+	v1Router.serviceRegistry.recordBackendCheck(gatewayService, func(ctx context.Context) bool {
+		return isServiceNotConfigured(errOf(server.GetGatewayStatus(ctx, &platformv1.GetGatewayStatusRequest{})))
+	}, gateway...)
+	v1Router.serviceRegistry.recordBackendCheck(gatewayBGPService, func(ctx context.Context) bool {
+		return isServiceNotConfigured(errOf(server.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})))
+	}, bgp...)
 }
 
 // gatewayStatusRoutes mounts the load balancer VIP routes, the NAT64 status
@@ -1017,6 +1053,8 @@ const (
 	gatewayLBService    = "gateway-load-balancer"
 	gatewayNAT64Service = "gateway-nat64"
 	gatewayPerfService  = "gateway-perf"
+	gatewayService      = "gateway"
+	gatewayBGPService   = "gateway-bgp"
 )
 
 // errOf drops the response of an RPC whose error alone is wanted.

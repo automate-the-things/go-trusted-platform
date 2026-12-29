@@ -675,6 +675,14 @@ stay enabled. The listing asks each backend again on every request, so it
 follows a datapath child that starts after `platformd`; while the child is
 unreachable its routes stay enabled.
 
+The gateway and the BGP speaker are listed the same way. On a node with no
+gateway, `GET /api/v1/gateway/status` and `POST /api/v1/gateway/mode` are
+disabled with the reason `not-configured: gateway`. On a node with no BGP
+speaker, the five `/api/v1/gateway/bgp` routes are disabled with the reason
+`not-configured: gateway-bgp`. A gateway or speaker that is configured but
+stopped, or that does not answer, leaves its routes enabled. The pool,
+allocation and `/api/v1/gateway/state` routes need neither and stay enabled.
+
 REST lifts the detail into the error body's `reason`/`service` fields, so the
 same rule holds on every transport. The `error` prose is operator-facing and is
 explicitly **not** a contract. See [`docs/web/api.md`](../web/api.md) §4 for the
