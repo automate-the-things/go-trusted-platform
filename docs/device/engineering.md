@@ -153,7 +153,7 @@ assertion.
    Every transport's create verb goes through it: `CreateDevice` on the
    daemon gRPC service (which gRPC, Unix and QUIC `OpDeviceRegister` all
    reach), both MCP service providers' `DeviceRegister`, and the REST
-   `POST /api/v1/devices` handler. Enrollment uses `Register`, which assigns
+   `POST /api/v1/platform/devices` handler. Enrollment uses `Register`, which assigns
    the ID before it saves.
 
    `Create` and `Save` answer `ErrNilDevice` for a nil device rather than

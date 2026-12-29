@@ -53,7 +53,7 @@ type EnrollOptions struct {
 	DNSRegister        *bool
 	DANEPublish        *bool
 	// DeviceID is the device to stamp; zero means the device already
-	// enrolled at the profile's BMC host.
+	// enrolled at the profile's BMC host and port.
 	DeviceID uint64
 }
 

@@ -363,8 +363,7 @@ export class IAMService extends BaseService {
    */
   async assignRole(request: AssignIAMRoleRequest): Promise<ApiResponse<AssignIAMRoleResponse>> {
     return this.client.post<AssignIAMRoleResponse>(
-      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/users/${this.encodePathSegment(request.userId)}/roles`),
-      { roleId: request.roleId }
+      this.buildUrl(`/tenants/${this.encodePathSegment(request.tenantId)}/users/${this.encodePathSegment(request.userId)}/roles/${this.encodePathSegment(request.roleId)}`)
     );
   }
 

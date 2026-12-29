@@ -51,3 +51,13 @@ type Adapter interface {
 	// Target returns the connection target (address, socket path, etc.).
 	Target() string
 }
+
+// RESTRequester is implemented by an Adapter that can also send a plain REST
+// request, for the endpoints the server serves over REST and no gRPC service
+// declares.
+type RESTRequester interface {
+	// DoRequest sends body, when not nil, as JSON to path and decodes the
+	// payload of the server's answer into result. A status outside 2xx is
+	// an error.
+	DoRequest(ctx context.Context, method, path string, body, result interface{}) error
+}

@@ -508,11 +508,13 @@ type BuilderConfig struct {
 	// NonceSize is the size of generated nonces in bytes.
 	NonceSize int
 
-	// Version is the manifest format version.
+	// Version is the manifest format version. Empty means
+	// HostManifestVersion, the only version this build produces.
 	Version string
 }
 
-// Validate validates the BuilderConfig fields.
+// Validate validates the BuilderConfig fields. A Version this build does not
+// produce is ErrUnsupportedManifestVersion.
 func (c *BuilderConfig) Validate() error {
 	if c.HostID == "" {
 		return ErrInvalidConfig{Field: "HostID", Reason: "host ID cannot be empty"}
@@ -524,6 +526,10 @@ func (c *BuilderConfig) Validate() error {
 
 	if c.NonceSize < 16 {
 		return ErrInvalidConfig{Field: "NonceSize", Reason: "nonce size must be at least 16 bytes"}
+	}
+
+	if c.Version != "" {
+		return (&HostManifest{Version: c.Version}).CheckVersion()
 	}
 
 	return nil

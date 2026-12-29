@@ -8,7 +8,7 @@
 
 ## 1. The shape
 
-An SEV-SNP guest is a confidential VM: the host is outside its trusted base. The AMD secure processor measures the guest's initial image at launch and, on the guest's request, signs an attestation report over that measurement, the guest policy, the platform's TCB level and 64 bytes of caller-supplied report data. The platform launches the guest, has it produce a report over a Verifier nonce, hands the report to go-xkms for appraisal through the go-quicbaas SDK, and records the result at the VM level of the attestation chain.
+An SEV-SNP guest is a confidential VM: the host is outside its trusted base. The AMD secure processor measures the guest's initial image at launch and, on the guest's request, signs an attestation report over that measurement, the guest policy, the platform's TCB level and 64 bytes of caller-supplied report data. The platform launches the guest, has it produce a report over a Verifier nonce, hands the report to go-xkms for appraisal through the go-quicbaas SDK, and reads the result from go-xkms's record.
 
 ## 2. RATS mapping (RFC 9334)
 
@@ -16,14 +16,14 @@ The roles agree with [kubernetes architecture §4.1](../kubernetes/architecture.
 
 | RATS concept | SEV-SNP | Component or seam |
 |---|---|---|
-| Attester (§2) | The SNP guest. The report is produced inside the guest; a value the host reports about the guest is not Evidence | go-xkms `pkg/enclaveprovider/confidentialvm` (configfs-tsm, in the guest), reached through the SDK by the guest-side agent; how the report leaves the guest is fixed in slice 3 |
+| Attester (§2) | The SNP guest. The report is produced inside the guest; a value the host reports about the guest is not Evidence | go-xkms `pkg/enclaveprovider/confidentialvm` (configfs-tsm, in the guest), reached through the SDK by the program in the guest that runs go-xkms's round. It submits the evidence itself, on its own TLS 1.3 connection; the host's agent, console and monitor carry none |
 | Evidence (§8.1) | The SNP attestation report, with the certificate table when the host supplies one | Carried by `pkg/compute` (`VMAttester`, slice 6) and the new `pkg/attestation/snp` (slice 2); appraised upstream |
 | Endorsement (§8.2) | The AMD key chain: ARK, ASK, and VCEK or VLEK, which signs the report | go-xkms's purpose-classified root store; verified by go-xkms `confidential-vm-appraisal`, never here |
 | Reference Values (§8.3) | Launch measurement, guest policy (debug off, required VMPL) and the minimum TCB (the floor) | go-xkms reference-values store (signed CoRIM, per tenant); the platform's evidence policy (`pkg/policy/opa`, `policies/vm.rego`) consumes the result |
-| Freshness (§10.2) | A Verifier nonce carried in the report data | The single-use server challenge of `pkg/api/daemon` (`device_attest_challenge.go`) and the channel binding of `pkg/attestation/channelbind` ([§4](#4-report-data)) |
+| Freshness (§10.2) | A Verifier nonce carried in the report data | go-xkms's single-use challenge of the round, bound to the connection ([§4](#4-report-data)) |
 | Layered attestation (§3.2) | The guest's vTPM, counted only when the SNP report binds it | The `in-guest-vtpm` row (SVSM vTPM); the binding check is slice 5 ([§6](#6-vtpm)) |
 | Verifier | Appraisal of report, chain and Reference Values | go-xkms `confidential-vm-appraisal` (go-xkms #2892), through the go-quicbaas SDK |
-| Attestation Result | The appraisal verdict | Recorded by `pkg/attestation/verdict` and `pkg/attestation/reporting` at the VM level |
+| Attestation Result | The appraisal verdict | go-xkms's record, read through its re-exported verbs; the platform keeps no copy ([device-result](../attestation/device-result.md)) |
 | Relying Party | Key release, certificate issuance, port admission | go-xkms, the SDN ([kubernetes architecture §4.1](../kubernetes/architecture.md#41-roles)) |
 
 ## 3. Who verifies: the upstream seam
@@ -53,20 +53,20 @@ this repository moves its SDK pin (go.mod)
 pkg/attestation/snp calls the SDK entry point (slice 2)
 ```
 
-Until the last step the platform has no SNP appraisal. Slices 2, 5, 6 and 7 wait on it; slices 3 and 4 do not ([plan](../plans/2616.md)).
+Until the last step the platform has no SNP appraisal. Slices 2, 5, 6, 7 and 10 wait on it; slices 3, 4, 8 and 9 do not ([plan](../plans/2616.md)).
 
 ## 4. Report data
 
 The report data field is 64 bytes, chosen by the guest when it requests the report.
 
-The present pattern for TPM evidence, which the SNP path reuses:
+What it carries:
 
-- **Nonce source.** The Verifier nonce is the server-issued, single-use attestation challenge of `pkg/api/daemon` (`IssueAttestationChallenge`, `attestChallengeStore`, `checkAttestChallenge`): 32 random bytes, bound to the tenant and the device, taken once, expiring after five minutes. The SNP path mints no nonce of its own.
-- **Channel binding.** `pkg/attestation/channelbind` binds the nonce to the TLS connection the request arrived on: the node quotes SHA-256(nonce || binding), where binding is the TLS exporter of the connection (`Bind`, `QualifyingData`; the verifier side recomputes it with `ExpectedQualifyingData`). A request with no TLS connection is refused rather than answered over the bare nonce.
+- **Nonce source.** The Verifier nonce is go-xkms's challenge, served by the control plane through the go-quicbaas SDK (slice `standing-from-go-xkms` of [the device-standing plan](../plans/device-standing-and-tpm-auto.md)): random, taken once, short-lived. The SNP path mints no nonce of its own.
+- **Channel binding.** The nonce is bound to the TLS connection of the round: the guest's report covers SHA-256(nonce || binding), where binding is the TLS exporter of the connection. For TPM evidence `pkg/attestation/channelbind` computes it here (`Bind`, `QualifyingData`, `ExpectedQualifyingData`); that is go-xkms's once the round is. A request with no TLS connection is refused rather than answered over the bare nonce.
 
 So the value to carry is 32 bytes. **How those 32 bytes fill the 64-byte field is a proposal, to be fixed with the upstream verifier**, which compares REPORT_DATA:
 
-- Proposed: bytes 0 to 31 hold SHA-256(nonce || binding), as `channelbind` computes it; bytes 32 to 63 are zero. The layout of the report data for a `report-bound` register and for an SVSM service attestation is go-xkms's (`measurement-register`, `confidential-vm-appraisal`), and wins over this proposal where they differ ([§6](#6-vtpm)).
+- Proposed: bytes 0 to 31 hold SHA-256(nonce || binding); bytes 32 to 63 are zero. The layout of the report data for a `report-bound` register and for an SVSM service attestation is go-xkms's (`measurement-register`, `confidential-vm-appraisal`), and wins over this proposal where they differ ([§6](#6-vtpm)).
 - The layout is go-xkms's to compare, so it is recorded in go-xkms `confidential-vm-appraisal` and quoted here; the platform does not compare report data on its own.
 
 ## 5. Fail closed
@@ -75,8 +75,8 @@ The appraisal refuses, and the VM level of the chain fails, on each of:
 
 | Refusal | Checked by |
 |---|---|
-| No nonce, or a challenge already taken or expired | The platform, before the report is requested (`checkAttestChallenge`) |
-| No Reference Value for the guest (no launch measurement, guest policy or TCB floor on record) | The platform refuses to send for appraisal; go-xkms refuses too |
+| No nonce, or a challenge already taken or expired | The platform refuses evidence with no nonce; go-xkms refuses a challenge that is taken or expired |
+| No Reference Value for the guest (no launch measurement, guest policy or TCB floor on record) | go-xkms |
 | Report signature or AMD chain invalid | go-xkms |
 | Launch measurement does not match the Reference Value | go-xkms |
 | Debug enabled in the guest policy | go-xkms |
@@ -102,7 +102,7 @@ The host swtpm is never the register of an SNP guest, with or without a digest o
 
 ## 7. Launch
 
-SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. **The SNP launch options are not built yet** (slice 3): a confidential-computing block on the instance configuration, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP. Migration, snapshot and suspend are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
+SEV-SNP guests launch through the compute orchestrator: on a local host through the QEMU/KVM provider in `pkg/compute` (`QEMUOrchestrator`), or as a cloud confidential VM. `platformctl compute create --confidential-class sev-snp` and every transport ask for the class (slice 8). **The SNP launch options are not built yet** (slice 3): a confidential-computing block on the instance configuration, its validation, the SNP machine and object arguments, and a typed refusal on a host without SNP. Migration, snapshot and suspend are refused for an SNP guest ([kubernetes architecture §4.5](../kubernetes/architecture.md#45-isolation-per-node-confidential-vms-by-default)).
 
 ## 8. Related
 

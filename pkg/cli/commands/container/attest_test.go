@@ -14,248 +14,152 @@
 package container
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
-func TestNewAttestCommand(t *testing.T) {
-	getFlags := func() *cli.CommonFlags {
-		return &cli.CommonFlags{
-			OutputFormat: cli.OutputFormatTable,
-		}
+// AttestContainer answers attestResp, or verified evidence without digests
+// when the test set none.
+func (f *fakeComputeServer) AttestContainer(_ context.Context, req *platformv1.AttestContainerRequest) (*platformv1.AttestContainerResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attestReq = req
+	if f.attestErr != nil {
+		return nil, f.attestErr
 	}
-
-	cmd := newAttestCommand(getFlags)
-
-	if cmd == nil {
-		t.Fatal("newAttestCommand returned nil")
+	if f.attestResp != nil {
+		return f.attestResp, nil
 	}
+	return &platformv1.AttestContainerResponse{
+		Status:    &platformv1.Status{Success: true},
+		Quote:     []byte{1},
+		Signature: []byte{2},
+		Verified:  true,
+	}, nil
+}
 
-	if cmd.Use != "attest <container-id>" {
-		t.Errorf("expected Use to be 'attest <container-id>', got %q", cmd.Use)
-	}
-
-	if cmd.Short != "Attest container integrity" {
-		t.Errorf("unexpected Short description: %q", cmd.Short)
+// serverEvidence is a verified answer whose register values are out of order.
+func serverEvidence() *platformv1.AttestContainerResponse {
+	return &platformv1.AttestContainerResponse{
+		Status:       &platformv1.Status{Success: true, Message: "attestation completed"},
+		ContainerId:  "c-964",
+		Quote:        []byte{0xca, 0xfe},
+		Signature:    []byte{0xbe, 0xef},
+		AkPublic:     []byte{0xa0},
+		ImageDigest:  []byte("sha256:def"),
+		ConfigDigest: []byte("sha256:123"),
+		PcrValues: []*platformv1.PCRValue{
+			{Index: 14, Bank: platformv1.PCRBank_PCR_BANK_SHA256, Value: []byte{0x14}},
+			{Index: 7, Bank: platformv1.PCRBank_PCR_BANK_SHA256, Value: []byte{0x07}},
+		},
+		Verified:  true,
+		Timestamp: timestamppb.New(time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)),
 	}
 }
 
-func TestNewAttestCommand_HasLongDescription(t *testing.T) {
-	getFlags := func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
+func TestRunAttest_PrintsTheServersQuote(t *testing.T) {
+	srv := &fakeComputeServer{container: runningContainer(), attestResp: serverEvidence()}
+	sock := startComputeServer(t, srv)
+	opts := &attestOptions{nonce: "c0ffee", pcrs: "7,14"}
+
+	out, err := runCaptured(t, func() error {
+		return runAttest(computeFlags(sock, cli.OutputFormatTable), "c-964", opts)
+	})
+	require.NoError(t, err)
+	for _, line := range []string{
+		"Quote: cafe",
+		"Signature: beef",
+		"Attestation Key: a0",
+		"Image Digest: sha256:def",
+		"Config Digest: sha256:123",
+		"Verified: Yes",
+		"PCR 7: 07\nPCR 14: 14",
+	} {
+		assert.Contains(t, out, line+"\n")
 	}
+	assert.Equal(t, "c-964", srv.attestReq.GetId())
+	assert.Equal(t, []byte{0xc0, 0xff, 0xee}, srv.attestReq.GetNonce())
+	assert.Equal(t, []uint32{7, 14}, srv.attestReq.GetPcrIndices())
+	assert.Equal(t, platformv1.PCRBank_PCR_BANK_SHA256, srv.attestReq.GetPcrBank())
 
-	cmd := newAttestCommand(getFlags)
-
-	if cmd.Long == "" {
-		t.Error("Long description should not be empty")
-	}
-
-	if len(cmd.Long) < 100 {
-		t.Error("Long description should be descriptive")
+	for format, decode := range map[cli.OutputFormat]func([]byte, any) error{
+		cli.OutputFormatJSON: json.Unmarshal,
+		cli.OutputFormatYAML: yaml.Unmarshal,
+	} {
+		out, err = runCaptured(t, func() error { return runAttest(computeFlags(sock, format), "c-964", opts) })
+		require.NoError(t, err)
+		var got containerAttestationResult
+		require.NoError(t, decode([]byte(out), &got), "%s", format)
+		assert.Equal(t, "cafe", got.Quote)
+		assert.Equal(t, "beef", got.Signature)
+		assert.Equal(t, "a0", got.AKPublic)
+		assert.Equal(t, "sha256:def", got.ImageDigest)
+		assert.Equal(t, "sha256:123", got.ConfigDigest)
+		assert.True(t, got.Verified)
+		assert.True(t, got.Timestamp.Equal(time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)))
+		assert.Equal(t, []containerPCRValue{
+			{Index: 7, Bank: "sha256", Value: "07"},
+			{Index: 14, Bank: "sha256", Value: "14"},
+		}, got.PCRValues)
 	}
 }
 
-func TestNewAttestCommand_Flags(t *testing.T) {
-	getFlags := func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
+func TestRunAttest_RefusalIsAnError(t *testing.T) {
+	withEvidence := func(change func(*platformv1.AttestContainerResponse)) *platformv1.AttestContainerResponse {
+		resp := serverEvidence()
+		change(resp)
+		return resp
 	}
-
-	cmd := newAttestCommand(getFlags)
 
 	tests := []struct {
-		name     string
-		defValue string
+		name    string
+		resp    *platformv1.AttestContainerResponse
+		err     error
+		message string
+		printed bool
 	}{
-		{"nonce", ""},
-		{"pcrs", ""},
+		{name: "the server refuses", err: status.Error(codes.FailedPrecondition, "no attester"), message: "no attester"},
+		{name: "no quote", message: "no signed quote",
+			resp: withEvidence(func(r *platformv1.AttestContainerResponse) { r.Quote = nil })},
+		{name: "no signature", message: "no signed quote",
+			resp: withEvidence(func(r *platformv1.AttestContainerResponse) { r.Signature = nil })},
+		{name: "not verified", message: "did not verify", printed: true,
+			resp: withEvidence(func(r *platformv1.AttestContainerResponse) { r.Verified = false })},
+		{name: "not successful", message: "did not verify", printed: true,
+			resp: withEvidence(func(r *platformv1.AttestContainerResponse) { r.Status.Success = false })},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			flag := cmd.Flags().Lookup(tt.name)
-			if flag == nil {
-				t.Errorf("--%s flag not found", tt.name)
-				return
+			srv := &fakeComputeServer{container: runningContainer(), attestResp: tt.resp, attestErr: tt.err}
+			sock := startComputeServer(t, srv)
+			out, err := runCaptured(t, func() error {
+				return runAttest(computeFlags(sock, cli.OutputFormatTable), "c-964", &attestOptions{})
+			})
+
+			var failed ErrAttestationFailed
+			require.ErrorAs(t, err, &failed)
+			assert.Equal(t, "c-964", failed.ID)
+			assert.ErrorContains(t, err, tt.message)
+			if tt.err == nil {
+				assert.ErrorAs(t, err, &ErrAttestationRefused{})
 			}
-
-			if flag.DefValue != tt.defValue {
-				t.Errorf("--%s flag default: got %q, want %q", tt.name, flag.DefValue, tt.defValue)
-			}
-		})
-	}
-}
-
-func TestNewAttestCommand_RequiresOneArg(t *testing.T) {
-	getFlags := func() *cli.CommonFlags {
-		return &cli.CommonFlags{}
-	}
-
-	cmd := newAttestCommand(getFlags)
-
-	if cmd.Args == nil {
-		t.Error("Args should not be nil")
-	}
-
-	err := cmd.Args(cmd, []string{})
-	if err == nil {
-		t.Error("expected error when no args provided")
-	}
-
-	err = cmd.Args(cmd, []string{"container-id"})
-	if err != nil {
-		t.Errorf("unexpected error with one arg: %v", err)
-	}
-}
-
-func TestRunAttest_EmptyContainerID(t *testing.T) {
-	flags := &cli.CommonFlags{
-		OutputFormat: cli.OutputFormatTable,
-	}
-	opts := &attestOptions{nonce: "", pcrs: ""}
-
-	err := runAttest(flags, "", opts)
-	if err == nil {
-		t.Error("expected error for empty container ID")
-	}
-
-	if _, ok := err.(ErrInvalidContainerConfig); !ok {
-		t.Errorf("expected ErrInvalidContainerConfig, got %T", err)
-	}
-}
-
-func TestParsePCRIndices(t *testing.T) {
-	tests := []struct {
-		name        string
-		input       string
-		expected    []uint32
-		expectError bool
-	}{
-		{
-			name:        "empty string",
-			input:       "",
-			expected:    nil,
-			expectError: false,
-		},
-		{
-			name:        "single PCR",
-			input:       "0",
-			expected:    []uint32{0},
-			expectError: false,
-		},
-		{
-			name:        "multiple PCRs",
-			input:       "0,1,7,14",
-			expected:    []uint32{0, 1, 7, 14},
-			expectError: false,
-		},
-		{
-			name:        "PCRs with spaces",
-			input:       "0, 1, 7",
-			expected:    []uint32{0, 1, 7},
-			expectError: false,
-		},
-		{
-			name:        "trailing comma",
-			input:       "0,1,7,",
-			expected:    []uint32{0, 1, 7},
-			expectError: false,
-		},
-		{
-			name:        "leading comma",
-			input:       ",0,1,7",
-			expected:    []uint32{0, 1, 7},
-			expectError: false,
-		},
-		{
-			name:        "multiple commas",
-			input:       "0,,1,,7",
-			expected:    []uint32{0, 1, 7},
-			expectError: false,
-		},
-		{
-			name:        "invalid PCR (not a number)",
-			input:       "abc",
-			expected:    nil,
-			expectError: true,
-		},
-		{
-			name:        "invalid PCR (out of range)",
-			input:       "24",
-			expected:    nil,
-			expectError: true,
-		},
-		{
-			name:        "mixed valid and invalid",
-			input:       "0,abc,7",
-			expected:    nil,
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := parsePCRIndices(tt.input)
-
-			if tt.expectError {
-				if err == nil {
-					t.Error("expected error, got nil")
-				}
-				return
-			}
-
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			if len(result) != len(tt.expected) {
-				t.Errorf("expected %d PCRs, got %d", len(tt.expected), len(result))
-				return
-			}
-
-			for i, v := range tt.expected {
-				if result[i] != v {
-					t.Errorf("PCR at index %d: expected %d, got %d", i, v, result[i])
-				}
-			}
-		})
-	}
-}
-
-func TestFormatPCRIndices(t *testing.T) {
-	tests := []struct {
-		name     string
-		indices  []uint32
-		expected string
-	}{
-		{
-			name:     "empty",
-			indices:  nil,
-			expected: "none",
-		},
-		{
-			name:     "empty slice",
-			indices:  []uint32{},
-			expected: "none",
-		},
-		{
-			name:     "single",
-			indices:  []uint32{0},
-			expected: "0",
-		},
-		{
-			name:     "multiple",
-			indices:  []uint32{0, 1, 7, 14},
-			expected: "0, 1, 7, 14",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := formatPCRIndices(tt.indices)
-			if result != tt.expected {
-				t.Errorf("formatPCRIndices() = %q, want %q", result, tt.expected)
+			assert.NotContains(t, out, "attestation collected", "a refusal is not reported as a success")
+			if tt.printed {
+				assert.Contains(t, out, "Quote: cafe\n", "the evidence is there to look at")
+			} else {
+				assert.Empty(t, out)
 			}
 		})
 	}

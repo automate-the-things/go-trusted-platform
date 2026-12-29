@@ -244,6 +244,29 @@ func TestTenantMCP_StatusOnlyReply(t *testing.T) {
 	}
 }
 
+// TestTenantMCP_CreateTenant_CarriesIsolationClass sends the class as the word
+// the tool takes; a number that names none is sent for the tool to refuse.
+func TestTenantMCP_CreateTenant_CarriesIsolationClass(t *testing.T) {
+	for _, tt := range []struct {
+		class platformv1.TenantIsolationClass
+		want  interface{}
+	}{
+		{platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil},
+		{platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, "shared-network"},
+		{platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, "dedicated-cluster"},
+		{platformv1.TenantIsolationClass(99), "99"},
+	} {
+		args, err := mcpArgBuilders[platformv1.TenantService_CreateTenant_FullMethodName](
+			&platformv1.CreateTenantRequest{Name: "acme", IsolationClass: tt.class})
+		if err != nil {
+			t.Fatalf("%v: %v", tt.class, err)
+		}
+		if got := args["isolation_class"]; got != tt.want {
+			t.Errorf("%v: isolation_class = %v, want %v", tt.class, got, tt.want)
+		}
+	}
+}
+
 func TestTenantMCP_ArgBuilders_WrongType(t *testing.T) {
 	for _, method := range []string{
 		platformv1.TenantService_CreateTenant_FullMethodName,

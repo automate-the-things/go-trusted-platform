@@ -67,6 +67,13 @@ func TestCLIAdapter_SendsTheDocumentedAESSpelling(t *testing.T) {
 	assert.NotContains(t, line, "--algorithm")
 }
 
+func TestCLIAdapter_GenerateRefusesTagsWithoutACLIFlag(t *testing.T) {
+	_, err := failingPlatformCTL(t).KeyGenerate(context.Background(), KeyGenerateOptions{
+		KeyID: "k", Algorithm: "AES-256-GCM", Tags: map[string]string{"team": "security"},
+	})
+	require.ErrorIs(t, err, ErrCLINoFlag{Operation: "KeyGenerate", Flag: "--tag"})
+}
+
 func TestCLIAdapter_DEKRefusesOptionsWithoutACLIFlag(t *testing.T) {
 	adapter := failingPlatformCTL(t)
 	ctx := context.Background()

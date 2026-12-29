@@ -1,6 +1,6 @@
 # Tenant Architecture
 
-> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/tenant/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -102,8 +102,10 @@ DEK client and names a DEK by its path.
 
 ## Creating a tenant
 
-`Manager.CreateTenant` runs these steps. Each one that makes something registers a
-rollback, and a later failure undoes them in reverse order.
+`Manager.CreateTenant` runs these steps. The IAM record and the DEK each
+register a rollback, and a later failure undoes them in reverse order. The
+rollback runs even when the request was cancelled or timed out, for at most 30
+seconds.
 
 1. Refuse an empty name, and a name that exists (`ErrTenantExists`).
 2. Create the tenant in IAM under a new UUID.
@@ -111,11 +113,11 @@ rollback, and a later failure undoes them in reverse order.
 4. Apply the quotas: a section the request carries, else the default.
 5. With DEK isolation on, create the tenant's DEK (`ErrDEKOperationFailed` on
    failure).
-6. With a barrier client configured, initialise the barrier. A failure is logged
-   and does not stop the creation.
-7. Move the tenant to `active` and cache it.
+6. Move the tenant to `active` and cache it.
 
-No network resource is created.
+No network resource is created, and no barrier is started: only the operator
+holds the passphrase a tenant's barrier starts with, and gives it to
+`InitTenantBarrier` ([api.md](api.md) §5).
 
 ## Lifecycle
 
@@ -132,6 +134,13 @@ tenant record; it stops no workload and no traffic.
 
 IAM stores the tenant's identity. The lifecycle state, quotas, labels and
 annotations are held in the manager's memory ([engineering.md](engineering.md) §6).
+After a restart every tenant is `created` again, and a `created` tenant can be
+neither suspended nor resumed.
+
+`Manager.DeleteTenant` moves the tenant to `deleting`, removes the DEK, seals the
+barrier and removes the IAM record. A DEK or barrier failure is only logged. An
+IAM failure is returned (`ErrStorageFailed`) and the tenant stays `deleting`, so
+the delete can be repeated.
 
 ## User-Tenant Relationship
 

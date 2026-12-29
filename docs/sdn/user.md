@@ -1,6 +1,6 @@
 # SDN — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > What an operator does with the platform's software-defined network, in the
 > order they do it. Internals are in [engineering.md](engineering.md).
 
@@ -58,8 +58,10 @@ what the plan derived:
 platformctl sdn zone list
 ```
 
-An owner-defined zone can be added at runtime too. It is held in memory and
-takes effect at the next restart (`restart_required: true`):
+An owner-defined zone can be added at runtime too. The daemon checks it and
+holds it in memory only. It builds the network plan from the configuration at
+startup, so the answer says `restart_required: true` and a restart drops the
+runtime entry. To put a zone on the network, add it to `sdn.zones` and restart:
 
 ```bash
 platformctl sdn zone create --name lab --offset 9 --port-class hypervisor --isolate \
@@ -100,6 +102,12 @@ This prints the port's administrative state, operational state, link state,
 speed and rate limits. It does not print the authentication state: no command
 and no API response carries it.
 
+`platformctl sdn port set-state` can set rates together with the state. A port
+going `up` gets its rates first and stays as it was if they cannot be set, so
+it is never brought up without them. A port going `down` is taken down first.
+Both rates are set, or neither is. If the second step fails, the error says
+which step was applied; run the command again once the cause is repaired.
+
 The authentication state is what the port policy keeps for each port. It has
 eight values:
 
@@ -130,10 +138,11 @@ platformctl sdn policy apply --id acl-tenant-a --name tenant-a-acl \
     --type acl --priority 100 --bridge br-tenant-a --enabled
 ```
 
-**`--enabled` is recorded but not consulted.** The daemon installs a policy's
-rules on apply whatever the flag says. The CLI sends no rules, so a policy
-applied from `platformctl` installs no flows; rules arrive only through the
-API's `ApplyPolicy` request.
+**A policy without `--enabled` is recorded as inactive.** The daemon installs a
+policy's rules only when it is enabled, and applying the same policy ID again
+without the flag withdraws the flows it had installed. The CLI sends no rules,
+so a policy applied from `platformctl` installs no flows; rules arrive only
+through the API's `ApplyPolicy` request.
 
 ---
 

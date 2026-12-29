@@ -1,5 +1,5 @@
 /**
- * DeviceService.recordAttestCert drives POST /api/v1/devices/{id}/attest-cert/record
+ * DeviceService.recordAttestCert drives POST /api/v1/platform/devices/{id}/attest-cert/record
  * (docs/device/api.md §4.5). The tests run the real ApiClient over a canned
  * fetch so the route, the request body, the envelope unwrap and the verbatim
  * refusal text are all asserted against what the Go handler writes.
@@ -59,13 +59,13 @@ const refusal =
   'device: no certificate on the record; ca[node-03]: lacks tcg-cap-verifiedTPMRestricted';
 
 describe('DeviceService.recordAttestCert', () => {
-  it('posts to /api/v1/devices/{id}/attest-cert/record and unwraps the recorded certificate', async () => {
+  it('posts to /api/v1/platform/devices/{id}/attest-cert/record and unwraps the recorded certificate', async () => {
     const { service, requests } = serviceReturning(200, { code: 200, success: true, payload: recorded });
 
     const result = await service.recordAttestCert(42, { reissue: true });
 
     expect(requests).toEqual([
-      { url: 'https://platform.test/api/v1/devices/42/attest-cert/record', method: 'POST', body: { reissue: true } },
+      { url: 'https://platform.test/api/v1/platform/devices/42/attest-cert/record', method: 'POST', body: { reissue: true } },
     ]);
     expect(result.success).toBe(true);
     expect(result.data).toEqual(recorded);

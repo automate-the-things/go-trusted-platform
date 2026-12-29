@@ -16,11 +16,13 @@ package platform
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc"
 
 	kmspb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/transport"
@@ -725,7 +727,39 @@ func TestPlatformClient_IsConnected(t *testing.T) {
 	})
 }
 
+// failingQuicBaaS is a QuicBaaS client whose Close fails. The embedded
+// interface is nil: Close is the only method these tests reach.
+type failingQuicBaaS struct {
+	quicbaassdk.Client
+	closeErr error
+}
+
+func (f *failingQuicBaaS) Close() error { return f.closeErr }
+
 func TestPlatformClient_Close(t *testing.T) {
+	t.Run("a failed QuicBaaS close still closes the adapter", func(t *testing.T) {
+		quicbaasErr := errors.New("quicbaas close failed")
+		adapterErr := errors.New("adapter close failed")
+		mock := &mockAdapter{connected: true, closeErr: adapterErr}
+		c := &platformClient{
+			adapter:  mock,
+			quicbaas: &failingQuicBaaS{closeErr: quicbaasErr},
+			services: &ServiceClients{},
+		}
+
+		err := c.Close()
+		if mock.closeCalls != 1 {
+			t.Errorf("the adapter was closed %d times, want 1", mock.closeCalls)
+		}
+		var closeFailed ErrCloseFailed
+		if !errors.As(err, &closeFailed) || !errors.Is(err, quicbaasErr) || !errors.Is(err, adapterErr) {
+			t.Errorf("Close() error = %v, want ErrCloseFailed with both causes", err)
+		}
+		if c.services != nil {
+			t.Error("services should be nil after Close()")
+		}
+	})
+
 	t.Run("nil adapter", func(t *testing.T) {
 		c := &platformClient{adapter: nil}
 		err := c.Close()
@@ -788,6 +822,52 @@ func TestPlatformClient_Close(t *testing.T) {
 			t.Errorf("ErrCloseFailed.Protocol = %v, want %v", closeFailed.Protocol, ProtocolEmbedded)
 		}
 	})
+}
+
+// The accessors and Close may run at the same time: an accessor returns a
+// client or nil, and two Close calls do not tear the adapter down together.
+// The race detector reports any unsynchronised access.
+func TestPlatformClient_CloseDuringUse(t *testing.T) {
+	const users, closers = 4, 2
+	for range 50 {
+		mock := &mockAdapter{connected: true}
+		c := &platformClient{
+			adapter: mock,
+			services: &ServiceClients{
+				Daemon: platformv1.NewPlatformDaemonClient(nil),
+				Proxy:  platformv1.NewProxyServiceClient(nil),
+			},
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range users {
+			wg.Go(func() {
+				<-start
+				for c.Proxy() != nil {
+					c.Daemon()
+					if _, err := c.QuicBaaS(); !errors.Is(err, ErrQuicBaaSNotConfigured{}) {
+						t.Errorf("QuicBaaS() error = %v, want ErrQuicBaaSNotConfigured", err)
+					}
+				}
+			})
+		}
+		for range closers {
+			wg.Go(func() {
+				<-start
+				if err := c.Close(); err != nil {
+					t.Errorf("Close() returned error: %v", err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		if c.Daemon() != nil || c.Proxy() != nil {
+			t.Fatal("service clients should be nil after Close()")
+		}
+		if mock.closeCalls != closers {
+			t.Fatalf("adapter Close() was called %d times, want %d", mock.closeCalls, closers)
+		}
+	}
 }
 
 func TestPlatformClient_Ping(t *testing.T) {
