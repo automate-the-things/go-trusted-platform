@@ -17,13 +17,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 )
 
 // TestAbsentService_CarriesTheReason asks each service without a backend and
@@ -105,5 +110,38 @@ func TestMCPVersion_DecodesAsTheContract(t *testing.T) {
 	if got.GetWireVersion() != wireversion.WireVersion || got.GetBuildTime() != "today" ||
 		got.GetGitCommit() != "abc" || got.GetGoVersion() != "go1" {
 		t.Errorf("decoded %v", &got)
+	}
+}
+
+// TestQUICVersion_DecodesAsTheContract decodes the QUIC answer as the SDK does,
+// with the payload codec into the generated message.
+func TestQUICVersion_DecodesAsTheContract(t *testing.T) {
+	payload, err := quicwire.EncodePayload(&QUICDaemonVersionResponse{
+		Version: "1.2.3", BuildTime: "today", GitCommit: "abc", GoVersion: "go1", WireVersion: wireversion.WireVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got platformv1.GetVersionResponse
+	if err := quicwire.DecodePayload(payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.GetWireVersion() != wireversion.WireVersion || got.GetVersion() != "1.2.3" || got.GetBuildTime() != "today" {
+		t.Errorf("decoded %v", &got)
+	}
+}
+
+// TestRESTVersion_StatesTheContractNumber decodes the REST answer as the SDK
+// does, with protojson.
+func TestRESTVersion_StatesTheContractNumber(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	(&RESTServer{logger: slog.New(slog.DiscardHandler)}).handleVersion(recorder,
+		httptest.NewRequest(http.MethodGet, "/api/v1/version", nil))
+	var got platformv1.GetVersionResponse
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(recorder.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.GetWireVersion() != wireversion.WireVersion {
+		t.Errorf("wire_version = %d in %s", got.GetWireVersion(), recorder.Body)
 	}
 }
