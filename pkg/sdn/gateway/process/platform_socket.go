@@ -106,20 +106,19 @@ func claimSocket(path string, pid int) (err error) {
 	return unix.Fchownat(fd, "", os.Geteuid(), -1, unix.AT_EMPTY_PATH)
 }
 
-// ServeConfiguration answers platformd's BGP calls on ipc.SupervisorSocket
+// ServeConfiguration answers platformd's BGPStatus on ipc.SupervisorSocket
 // from bgp, the supervisor's own gateway. That gateway runs no speaker: its
 // refusal says whether the gateway has a bgp: section, whichever children
-// run. The supervisor's own account and platformUIDs may ask. The returned
-// function stops serving.
-func (s *Supervisor) ServeConfiguration(node ipc.Node, bgp ipc.BGP, platformUIDs []uint32) (func(), error) {
+// run. The supervisor's own account and platformUIDs may ask that, and no
+// caller may ask anything else. The returned function stops serving.
+func (s *Supervisor) ServeConfiguration(bgp ipc.BGP, platformUIDs []uint32) (func(), error) {
 	if err := s.ensureRuntimeDir(); err != nil {
 		return nil, err
 	}
-	server := ipc.NewServer(node, ipc.Policy{
+	server := ipc.NewConfigurationServer(bgp, ipc.Policy{
 		ControlUIDs:  []uint32{uint32(os.Getuid())},
 		PlatformUIDs: platformUIDs,
 	})
-	server.SetServices(ipc.Services{BGP: bgp})
 	if err := server.Listen(filepath.Join(s.cfg.RuntimeDir, ipc.SupervisorSocket), platformSocketMode, s.cfg.SocketGID); err != nil {
 		return nil, err
 	}

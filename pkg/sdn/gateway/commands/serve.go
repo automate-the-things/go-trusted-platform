@@ -267,7 +267,7 @@ func serve(v *viper.Viper, logger *slog.Logger, signals <-chan os.Signal, sweep 
 	// platformd asks the supervisor whether BGP is configured when no
 	// routing process answers, so the supervisor answers from the start.
 	if supervisor != nil {
-		stopConfiguration, err := supervisor.ServeConfiguration(gw, gw, cfg.Process.PlatformUIDs)
+		stopConfiguration, err := supervisor.ServeConfiguration(gw, cfg.Process.PlatformUIDs)
 		if err != nil {
 			return err
 		}

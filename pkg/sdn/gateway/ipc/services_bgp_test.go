@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
@@ -340,6 +342,34 @@ func TestBGP_TheReservedPrefixRefusalCrossesTheSocket(t *testing.T) {
 		if !errors.As(err, &reserved) || *reserved != *want {
 			t.Errorf("%s: %v, want %v", name, err, want)
 		}
+	}
+}
+
+// TestConfigurationServer_AnswersOnlyBGPStatus calls every method of every
+// service under a uid the policy admits as the supervisor.
+func TestConfigurationServer_AnswersOnlyBGPStatus(t *testing.T) {
+	fake := &fakeBGP{err: &gateway.ErrBGPNotConfigured{}}
+	client := serveOn(t, NewConfigurationServer(fake, selfPolicy()))
+	ctx := testContext(t)
+
+	for method := range methodAdmissions {
+		if method == ipcv1.GatewayServicesService_BGPStatus_FullMethodName {
+			continue
+		}
+		// An empty message decodes as any request, and a stream's refusal
+		// arrives the same way as a unary call's.
+		err := client.conn.Invoke(ctx, method, &ipcv1.StatusRequest{}, &ipcv1.StatusRequest{})
+		if status.Code(err) != codes.Unimplemented {
+			t.Errorf("%s: %v, want Unimplemented", method, err)
+		}
+	}
+	if fake.calls != 0 {
+		t.Errorf("the gateway was called %d times", fake.calls)
+	}
+
+	var notConfigured *gateway.ErrBGPNotConfigured
+	if _, err := client.BGPStatus(ctx); !errors.As(err, &notConfigured) {
+		t.Errorf("BGPStatus: %v, want *gateway.ErrBGPNotConfigured", err)
 	}
 }
 

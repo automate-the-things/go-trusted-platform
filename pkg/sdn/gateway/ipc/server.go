@@ -106,6 +106,40 @@ type Server struct {
 // NewServer builds a server for node under policy. Nothing listens until
 // Listen.
 func NewServer(node Node, policy Policy) *Server {
+	s := newServer(node, policy)
+	ipcv1.RegisterProcessControlServiceServer(s.grpc, s)
+	ipcv1.RegisterDatapathServiceServer(s.grpc, s)
+	ipcv1.RegisterVPNPlaneServiceServer(s.grpc, s)
+	ipcv1.RegisterGatewayServicesServiceServer(s.grpc, s)
+	return s
+}
+
+// NewConfigurationServer builds the server of SupervisorSocket. It answers
+// BGPStatus from bgp and nothing else, whoever calls: the kernel processes run
+// under the supervisor's own user ID, so admitting that ID to any other method
+// would hand them the supervisor's gateway.
+func NewConfigurationServer(bgp BGP, policy Policy) *Server {
+	s := newServer(nil, policy)
+	s.SetServices(Services{BGP: bgp})
+	ipcv1.RegisterGatewayServicesServiceServer(s.grpc, configurationService{server: s})
+	return s
+}
+
+// configurationService is GatewayServicesService with BGPStatus as its only
+// implemented method.
+type configurationService struct {
+	ipcv1.UnimplementedGatewayServicesServiceServer
+	server *Server
+}
+
+// BGPStatus says whether the gateway has a bgp: section.
+func (c configurationService) BGPStatus(ctx context.Context, req *ipcv1.BGPStatusRequest) (*ipcv1.BGPStatusResponse, error) {
+	return c.server.BGPStatus(ctx, req)
+}
+
+// newServer builds a server that admits callers under policy and serves no
+// service yet.
+func newServer(node Node, policy Policy) *Server {
 	s := &Server{node: node, policy: policy, chown: os.Chown, identity: policy.Identity}
 	creds := peercred.NewUnixTransportCredentials(peercred.WithRequireCredentials(true))
 	if s.identity != nil {
@@ -127,10 +161,6 @@ func NewServer(node Node, policy Policy) *Server {
 			policy.streamInterceptor(),
 		),
 	)
-	ipcv1.RegisterProcessControlServiceServer(s.grpc, s)
-	ipcv1.RegisterDatapathServiceServer(s.grpc, s)
-	ipcv1.RegisterVPNPlaneServiceServer(s.grpc, s)
-	ipcv1.RegisterGatewayServicesServiceServer(s.grpc, s)
 	return s
 }
 

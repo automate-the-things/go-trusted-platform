@@ -66,6 +66,13 @@ func (f *fakeNode) DesiredConfigState() gwstate.DesiredConfigState { return f.de
 // and returns a connected client. Both are torn down with the test.
 func serve(t *testing.T, node Node, policy Policy) (*Server, *Client) {
 	t.Helper()
+	srv := NewServer(node, policy)
+	return srv, serveOn(t, srv)
+}
+
+// serveOn serves srv on a socket of its own until the test ends.
+func serveOn(t *testing.T, srv *Server) *Client {
+	t.Helper()
 	// Unix socket paths are limited to ~108 bytes; t.TempDir can exceed that.
 	dir, err := os.MkdirTemp("/tmp", "gwipc")
 	if err != nil {
@@ -74,7 +81,6 @@ func serve(t *testing.T, node Node, policy Policy) (*Server, *Client) {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	path := filepath.Join(dir, "p.sock")
 
-	srv := NewServer(node, policy)
 	if err := srv.Listen(path, 0o600, -1); err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
@@ -92,7 +98,7 @@ func serve(t *testing.T, node Node, policy Policy) (*Server, *Client) {
 		t.Fatalf("Dial: %v", err)
 	}
 	t.Cleanup(func() { client.Close() })
-	return srv, client
+	return client
 }
 
 func creds(uid uint32) peercred.UnixCredentials {
