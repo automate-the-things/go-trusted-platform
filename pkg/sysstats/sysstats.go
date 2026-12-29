@@ -113,13 +113,15 @@ func (s *Sampler) cpuPercent() (float64, error) {
 		return 0, ErrUnsupported
 	}
 
+	// Read under the lock: concurrent callers would otherwise store their
+	// readings out of order.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	total, idle, err := readProcStatCPU()
 	if err != nil {
 		return 0, err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.prevTotal == 0 {
 		s.prevTotal = total
@@ -127,13 +129,19 @@ func (s *Sampler) cpuPercent() (float64, error) {
 		return 0, nil
 	}
 
-	deltaTotal := total - s.prevTotal
-	deltaIdle := idle - s.prevIdle
+	prevTotal, prevIdle := s.prevTotal, s.prevIdle
 	s.prevTotal = total
 	s.prevIdle = idle
 
-	if deltaTotal == 0 {
+	// The kernel's counters can step back (iowait does, and a CPU going
+	// offline can), and the differences are unsigned.
+	if total <= prevTotal {
 		return 0, nil
+	}
+	deltaTotal := total - prevTotal
+	var deltaIdle uint64
+	if idle > prevIdle {
+		deltaIdle = min(idle-prevIdle, deltaTotal)
 	}
 
 	used := deltaTotal - deltaIdle
@@ -163,12 +171,16 @@ func readProcStatCPU() (uint64, uint64, error) {
 	var total uint64
 	var idle uint64
 	for i, f := range fields {
+		// /proc/stat layout: user nice system idle iowait irq softirq steal guest guest_nice
+		// guest and guest_nice are already part of user and nice.
+		if i > 7 {
+			break
+		}
 		v, err := strconv.ParseUint(f, 10, 64)
 		if err != nil {
 			return 0, 0, err
 		}
 		total += v
-		// /proc/stat layout: user nice system idle iowait irq softirq steal guest guest_nice
 		// idle is index 3, iowait (also idle from the scheduler's view) is 4.
 		if i == 3 || i == 4 {
 			idle += v

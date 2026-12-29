@@ -20,7 +20,7 @@ import "time"
 // Two shapes are accepted: flat fields (legacy) or a `{template: {...}}`
 // envelope (matches the JS SDK's `createTemplate({template: {...}})`). The
 // bootstrap seeder's `{role, template}` upload is a different route contract
-// owned by pkg/webservice/v1/rest/device (`POST /api/v1/devices/templates`)
+// owned by pkg/webservice/v1/rest/device (`POST /api/v1/platform/devices/templates`)
 // and never reaches this handler.
 type TemplateRequest struct {
 	ID          ID                     `json:"id,omitempty"`

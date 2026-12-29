@@ -107,18 +107,18 @@ func (b *EmbeddedServerBinding) Stop() error {
 	b.logger.Info("Stopping embedded platform daemon")
 
 	// Disconnect the client first
-	if err := b.conn.Disconnect(); err != nil {
-		b.logger.Error("Failed to disconnect client", "error", err)
-	}
+	err := b.conn.Disconnect()
 
 	if b.host != nil {
-		if err := b.host.Stop(context.Background()); err != nil {
-			b.logger.Error("Failed to stop daemon", "error", err)
-		}
+		err = errors.Join(err, b.host.Stop(context.Background()))
 		b.host = nil
 	}
 
 	b.running.Store(false)
+	if err != nil {
+		b.logger.Error("Failed to stop the embedded platform daemon", "error", err)
+		return &EmbeddedServerError{Op: "stop", Err: err}
+	}
 	b.logger.Info("Embedded platform daemon stopped")
 	return nil
 }

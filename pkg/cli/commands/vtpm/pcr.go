@@ -23,6 +23,10 @@ import (
 	vtpmsvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/vtpm"
 )
 
+// pcrNotExtended is why an extension failed when the daemon's reply, which
+// carries no message, does not report the PCR extended.
+const pcrNotExtended = "the PCR was not extended"
+
 // newPCRCommand creates the pcr subcommand group for PCR operations
 func newPCRCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	cmd := &cobra.Command{
@@ -125,19 +129,25 @@ func runPCRExtend(flags *cli.CommonFlags, bundleID string, pcrIndex int32, data 
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(resp)
+		if err := printer.Print(resp); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if resp.Extended {
 			printer.PrintSuccess(fmt.Sprintf("PCR[%d] extended for bundle: %s", resp.PCRIndex, resp.BundleID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to extend PCR[%d] for bundle: %s", pcrIndex, bundleID))
+			printer.PrintError(fmt.Sprintf("Failed to extend PCR[%d] for bundle: %s: %s", pcrIndex, bundleID, pcrNotExtended))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	if !resp.Extended {
+		return &cli.RenderedError{Err: ErrExtendPCRFailed{Reason: pcrNotExtended}}
+	}
+	return nil
 }
 
 // newPCRReadCommand creates the pcr read subcommand

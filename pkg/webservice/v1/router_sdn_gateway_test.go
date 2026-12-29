@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -71,9 +72,13 @@ func (f *fakeSDNGatewayRegistry) TenantID() string { return "system" }
 // It publishes an admin session rather than denying, so these tests assert
 // what they are actually about — that the request reaches the zone and
 // IPAM handlers instead of a 404 or the sdn 503 stub. A denying seam would
-// turn every case into a 401 and prove nothing about routing.
+// turn every case into a 401 and prove nothing about routing. It holds every
+// sdn scope, which the load balancer, NAT64 and perf routes check.
 func (f *fakeSDNGatewayRegistry) JSONWebTokenHandler() jwt.TokenHandler {
-	return &sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"}
+	return &scopedSessionAuth{
+		sessionAuth: sessionAuth{roles: []string{common.ROLE_ADMIN}, tenantID: "system"},
+		scopes:      gatewaySDNScopes,
+	}
 }
 
 func (f *fakeSDNGatewayRegistry) PlatformTokenMiddleware() middleware.AuthMiddleware {
@@ -138,9 +143,11 @@ func TestSDNGatewayStatusRoutes_NotShadowedBySDNStub(t *testing.T) {
 		{http.MethodGet, "/sdn/gateway/nat64/status"},
 		{http.MethodGet, "/sdn/gateway/perf/datapath"},
 		{http.MethodGet, "/sdn/gateway/perf/conntrack"},
+		{http.MethodPost, "/sdn/gateway/perf/flows"},
 	} {
+		// Only the flow measurement reads a body.
 		rec := httptest.NewRecorder()
-		mr.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, nil))
+		mr.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, strings.NewReader("{}")))
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("%s %s: status = %d, want 501 from the gateway handler (body=%s)",
 				rt.method, rt.path, rec.Code, rec.Body.String())

@@ -807,11 +807,16 @@ func ovsCommand(args ...string) (string, error) {
 	return string(out), nil
 }
 
-// revalidate waits for OVS to bring its datapath flows in line with the
-// OpenFlow tables, so nothing the comparison reads is still in flight.
+// revalidate makes the OVS datapath follow the OpenFlow tables as they are
+// now. It purges: the comparison after it reads the bridge's OpenFlow flows,
+// without their counters, and groups, never the datapath flows a purge
+// deletes, and the traffic after it must be translated against those tables.
+// `revalidator/wait` is not enough: it replies when the revalidation round in
+// progress ends, and a round that began before a flow change can keep an old
+// datapath flow.
 func revalidate(t *testing.T) {
 	t.Helper()
-	if _, err := ovsCommand("ovs-appctl", "revalidator/wait"); err != nil {
+	if _, err := ovsCommand("ovs-appctl", "revalidator/purge"); err != nil {
 		t.Fatalf("revalidate: %v", err)
 	}
 }

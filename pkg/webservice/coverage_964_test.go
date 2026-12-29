@@ -487,6 +487,26 @@ func TestCoverage964_ShutdownWithoutHTTPSSkipsHTTP3(t *testing.T) {
 	assert.Nil(t, server.h3.Load())
 }
 
+// TestCoverage964_StartHTTPSAfterShutdownOpensNoHTTP3 pins that a startHTTPS
+// overtaken by Shutdown, as when a stop arrives while Run is still starting,
+// returns without opening the HTTP/3 listener.
+func TestCoverage964_StartHTTPSAfterShutdownOpensNoHTTP3(t *testing.T) {
+	server := newListenerServer964(t, &fakeTLSCA964{config: &tls.Config{Certificates: []tls.Certificate{newCert964(t, "late-964")}}})
+	server.Shutdown()
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		server.startHTTPS()
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("startHTTPS serves after Shutdown")
+	}
+	assert.Nil(t, server.h3.Load(), "no HTTP/3 listener is opened after Shutdown")
+}
+
 func TestCoverage964_StartHTTPServesThePlaintextHandler(t *testing.T) {
 	server := newListenerServer964(t, &fakeTLSCA964{})
 	addrs := announceListener964(server.plainServer)

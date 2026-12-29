@@ -33,11 +33,11 @@ var gatewayLBToolNames = []string{
 func lbAddArgs() map[string]interface{} {
 	return map[string]interface{}{
 		"protocol": "tcp",
-		"address":  "10.100.0.10",
+		"address":  "203.0.113.10",
 		"port":     443,
 		"backends": []interface{}{
-			map[string]interface{}{"address": "10.0.1.5", "port": 8443, "weight": 2},
-			map[string]interface{}{"address": "10.0.1.6", "port": 8443},
+			map[string]interface{}{"address": "198.51.100.5", "port": 8443, "weight": 2},
+			map[string]interface{}{"address": "198.51.100.6", "port": 8443},
 		},
 	}
 }
@@ -46,7 +46,7 @@ func lbAddArgs() map[string]interface{} {
 func lbTargetArgs() map[string]interface{} {
 	return map[string]interface{}{
 		"protocol": "tcp",
-		"address":  "10.100.0.10",
+		"address":  "203.0.113.10",
 		"port":     443,
 	}
 }
@@ -111,23 +111,23 @@ func TestGatewayLBToolArgumentErrors(t *testing.T) {
 		wantErr error
 	}{
 		{"add missing protocol", "gateway_lb_vip_add", map[string]interface{}{
-			"address": "10.100.0.10", "port": 443,
-			"backends": []interface{}{map[string]interface{}{"address": "10.0.1.5", "port": 8443}},
+			"address": "203.0.113.10", "port": 443,
+			"backends": []interface{}{map[string]interface{}{"address": "198.51.100.5", "port": 8443}},
 		}, ErrLBVIPTargetRequired},
 		{"add missing backends", "gateway_lb_vip_add", lbTargetArgs(), ErrLBBackendsRequired},
 		{"add bad backend port", "gateway_lb_vip_add", map[string]interface{}{
-			"protocol": "tcp", "address": "10.100.0.10", "port": 443,
-			"backends": []interface{}{map[string]interface{}{"address": "10.0.1.5", "port": 0}},
+			"protocol": "tcp", "address": "203.0.113.10", "port": 443,
+			"backends": []interface{}{map[string]interface{}{"address": "198.51.100.5", "port": 0}},
 		}, ErrLBBackendsRequired},
 		{"remove missing port", "gateway_lb_vip_remove", map[string]interface{}{
-			"protocol": "tcp", "address": "10.100.0.10",
+			"protocol": "tcp", "address": "203.0.113.10",
 		}, ErrLBVIPTargetRequired},
 		{"get missing address", "gateway_lb_vip_get", map[string]interface{}{
 			"protocol": "tcp", "port": 443,
 		}, ErrLBVIPTargetRequired},
 		{"set-backends port overflow", "gateway_lb_vip_set_backends", map[string]interface{}{
-			"protocol": "tcp", "address": "10.100.0.10", "port": 70000,
-			"backends": []interface{}{map[string]interface{}{"address": "10.0.1.5", "port": 8443}},
+			"protocol": "tcp", "address": "203.0.113.10", "port": 70000,
+			"backends": []interface{}{map[string]interface{}{"address": "198.51.100.5", "port": 8443}},
 		}, ErrLBVIPTargetRequired},
 	}
 	for _, tt := range tests {

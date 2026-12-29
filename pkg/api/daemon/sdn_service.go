@@ -79,6 +79,10 @@ type SDNService struct {
 	// policyStoreErr is the last store write's failure, nil once a write
 	// succeeds: while set, the store on disk is behind the records.
 	policyStoreErr error
+
+	// topologySource is what GetNetworkTopology reads beside the switch;
+	// mu guards it.
+	topologySource topologySource
 }
 
 type bridgeResource struct {
@@ -1277,45 +1281,48 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 
 	client := s.getOVSClient()
 
-	// Set port state via OVS without holding the lock
-	if err := client.SetPortState(ctx, portName, portState); err != nil {
-		if errors.Is(err, ovs.ErrInterfaceNotFound) {
-			// A bond has no interface of its own name: nothing was updated.
-			return nil, status.Error(codes.FailedPrecondition, fmt.Sprintf(
-				"port %s has no interface of its own name (a bond?); admin state was not set", portName))
-		}
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set port state: %v", err))
+	// The switch is changed without holding the lock. The state and the rates
+	// cannot be written as one step, so a port is never up without the rates
+	// asked for: they are set before it comes up and after it goes down.
+	rates := ovs.PortRates{
+		IngressRate: req.GetIngressRate(), IngressBurst: req.GetIngressBurst(),
+		EgressRate: req.GetEgressRate(), EgressBurst: req.GetEgressBurst(),
 	}
-
-	// A zero ingress rate leaves the port's policing as it is.
-	if req.GetIngressRate() > 0 {
-		err := client.SetIngressPolicing(ctx, portName, req.GetIngressRate(), req.GetIngressBurst())
-		if errors.Is(err, ovs.ErrInterfaceNotFound) {
-			return nil, status.Error(codes.NotFound, "port interface not found")
+	hasRates := rates.IngressRate > 0 || rates.EgressRate > 0
+	if portState == ovs.PortStateUp {
+		applied := ""
+		if hasRates {
+			if err := setPortRates(ctx, client, portName, rates, "the port was not brought up: "); err != nil {
+				return nil, err
+			}
+			applied = "the port rates were set, but the port was not brought up: "
 		}
-		if err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set ingress policing: %v", err))
+		if err := setPortAdminState(ctx, client, portName, portState, applied); err != nil {
+			return nil, err
 		}
-	}
-
-	// A zero egress rate leaves the port's shaping as it is.
-	if req.GetEgressRate() > 0 {
-		err := client.SetEgressShaping(ctx, portName, req.GetEgressRate(), req.GetEgressBurst())
-		if errors.Is(err, ovs.ErrPortNotFound) {
-			return nil, status.Error(codes.NotFound, "port not found")
+	} else {
+		notApplied := ""
+		if hasRates {
+			notApplied = "the port rates were not set: "
 		}
-		if err != nil {
-			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to set egress shaping: %v", err))
+		if err := setPortAdminState(ctx, client, portName, portState, notApplied); err != nil {
+			return nil, err
+		}
+		if hasRates {
+			if err := setPortRates(ctx, client, portName, rates, "the port was taken down, but its rates were not set: "); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	// Retrieve updated port information
 	ovsPort, err := client.GetPort(ctx, portName)
 	if err != nil {
-		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get updated port: %v", err))
+		return nil, status.Error(codes.Internal, fmt.Sprintf(
+			"the change to the port was applied, but the port was not read back: failed to get updated port: %v", err))
 	}
 
-	// The port reports the state the transaction above committed.
+	// The port reports the state the switch confirmed above.
 	portStatus := platformv1.PortStatus_PORT_STATUS_DOWN
 	if portState == ovs.PortStateUp {
 		portStatus = platformv1.PortStatus_PORT_STATUS_UP
@@ -1329,6 +1336,39 @@ func (s *SDNService) SetPortState(ctx context.Context, req *platformv1.SetPortSt
 		},
 		Port: port,
 	}, nil
+}
+
+// setPortAdminState sets the admin state of a port. A failure is the status
+// SetPortState answers; its message starts with outcome, which says what was
+// and was not applied.
+func setPortAdminState(ctx context.Context, client ovs.ClientInterface, portName string, state ovs.PortState, outcome string) error {
+	err := client.SetPortState(ctx, portName, state)
+	if errors.Is(err, ovs.ErrInterfaceNotFound) {
+		// A bond has no interface of its own name: nothing was updated.
+		return status.Error(codes.FailedPrecondition, fmt.Sprintf(
+			"%sport %s has no interface of its own name (a bond?); admin state was not set", outcome, portName))
+	}
+	if err != nil {
+		return status.Error(codes.Internal, fmt.Sprintf("%sfailed to set port state: %v", outcome, err))
+	}
+	return nil
+}
+
+// setPortRates sets the rates of a port, both or neither; a zero rate leaves
+// that limit as it is. A failure is the status SetPortState answers; its
+// message starts with outcome, which says what was and was not applied.
+func setPortRates(ctx context.Context, client ovs.ClientInterface, portName string, rates ovs.PortRates, outcome string) error {
+	err := client.SetPortRates(ctx, portName, rates)
+	if errors.Is(err, ovs.ErrInterfaceNotFound) {
+		return status.Error(codes.NotFound, outcome+"port interface not found")
+	}
+	if errors.Is(err, ovs.ErrPortNotFound) {
+		return status.Error(codes.NotFound, outcome+"port not found")
+	}
+	if err != nil {
+		return status.Error(codes.Internal, fmt.Sprintf("%sfailed to set port rates: %v", outcome, err))
+	}
+	return nil
 }
 
 // ApplyPolicy applies a network policy by translating it into OpenFlow rules

@@ -23,6 +23,10 @@ import (
 
 // OrchestratorConfig holds configuration for the compute orchestrator
 type OrchestratorConfig struct {
+	// raiseLink brings up a host link when a VM starts. Nil means the ip
+	// command. Overridable seam for tests.
+	raiseLink func(link string) error
+
 	// Type is the orchestrator type (vm, container)
 	Type ComputeType `json:"type" yaml:"type"`
 
@@ -103,6 +107,12 @@ type OrchestratorConfig struct {
 	// migration is never attempted in plaintext. Wired by the daemon; not
 	// serialized.
 	MigrationTLS MigrationTLSProvider `json:"-" yaml:"-"`
+
+	// MigrationAppraiser appraises the destination of a vTPM guest before it is
+	// contacted. When nil MigrateVM refuses a vTPM guest with
+	// ErrMigrationDestinationNotAppraised; a guest without a vTPM needs no
+	// appraisal. Wired by the daemon; not serialized.
+	MigrationAppraiser MigrationDestinationAppraiser `json:"-" yaml:"-"`
 
 	// MigrationListenAddress is the IP:port a receiving QEMU binds for an
 	// inbound migration stream. Port 0 allocates an ephemeral port per
