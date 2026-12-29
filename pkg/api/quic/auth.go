@@ -196,7 +196,34 @@ func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request
 	if resp := m.AuthorizeRequest(ctx, perm.Resource, perm.Action); resp != nil {
 		return ctx, resp
 	}
-	return ctx, nil
+	return m.bindPrincipal(ctx)
+}
+
+// bindPrincipal stores the principal of a token without scope claims in ctx,
+// once the authorization checker has admitted it, so that a handler sees the
+// caller's subject, tenant and roles as it does on gRPC. It runs after
+// AuthorizeRequest, which enforces the scopes of a stored AuthorizedContext
+// and would refuse this one for having none.
+func (m *AuthMiddleware) bindPrincipal(ctx context.Context) (context.Context, *quicwire.Response) {
+	principals, ok := m.tokenValidator.(PrincipalTokenValidator)
+	if !ok {
+		return ctx, nil
+	}
+	token, _ := TokenFromContext(ctx)
+	if _, bound := AuthorizedContextFromContext(ctx); bound || token == "" {
+		return ctx, nil
+	}
+	authCtx, err := principals.TokenPrincipal(ctx, token)
+	if err != nil {
+		return ctx, &quicwire.Response{
+			Status:  quicwire.StatusUnauthorized,
+			Payload: []byte(ErrTokenValidationFailed{Cause: err}.Error()),
+		}
+	}
+	if authCtx == nil {
+		return ctx, nil
+	}
+	return ContextWithAuthorizedContext(ctx, authCtx), nil
 }
 
 // AuthenticateRequest validates the token in a request.

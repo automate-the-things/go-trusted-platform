@@ -40,6 +40,14 @@ type ClaimsTokenValidator interface {
 	AuthorizeToken(ctx context.Context, token, requiredPerm, dpopProof, htm, htu string) (*platformtoken.AuthorizedContext, error)
 }
 
+// PrincipalTokenValidator is the optional interface of a TokenValidator whose
+// tokens carry no scope claims but name a principal. Once the authorization
+// checker has admitted the request, GuardRequest binds that principal to the
+// handler's context. The AuthorizedContext holds no scopes.
+type PrincipalTokenValidator interface {
+	TokenPrincipal(ctx context.Context, token string) (*platformtoken.AuthorizedContext, error)
+}
+
 // authorizedContextKeyType is the context key for the validated AuthorizedContext.
 type authorizedContextKeyType struct{}
 
