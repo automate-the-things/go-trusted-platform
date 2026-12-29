@@ -305,11 +305,8 @@ func (p protoResponder) writeJSON(w http.ResponseWriter, status int, data interf
 
 // writeError writes an error response with the given status code.
 func (p protoResponder) writeError(w http.ResponseWriter, status int, err error) {
-	p.writeJSON(w, status, ErrorResponse{
-		Error:     err.Error(),
-		Code:      status,
-		Timestamp: time.Now().UTC(),
-	})
+	body := newErrorResponse(status, err)
+	p.writeJSON(w, status, body)
 }
 
 // decodeProto reads a protojson request body into msg. An empty body leaves
