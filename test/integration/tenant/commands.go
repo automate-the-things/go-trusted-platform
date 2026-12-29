@@ -142,10 +142,11 @@ type InvitationData struct {
 
 // CreateTenantOptions contains options for creating a tenant
 type CreateTenantOptions struct {
-	Name        string            `json:"name"`
-	DisplayName string            `json:"display_name,omitempty"`
-	Labels      map[string]string `json:"labels,omitempty"`
-	Annotations map[string]string `json:"annotations,omitempty"`
+	Name           string            `json:"name"`
+	DisplayName    string            `json:"display_name,omitempty"`
+	IsolationClass string            `json:"isolation_class,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	Annotations    map[string]string `json:"annotations,omitempty"`
 }
 
 // CreateTenantResult contains the result of tenant creation

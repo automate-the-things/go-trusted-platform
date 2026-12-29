@@ -949,6 +949,42 @@ func TestReceiveIncoming_RefusesATPMReceiver(t *testing.T) {
 	assert.False(t, tlsProv.materialized, "no credentials are issued for a vTPM receive")
 }
 
+// refusedReceive asks for a receiver of cfg and returns the error, after
+// checking that no credential was issued and no QEMU started.
+func refusedReceive(t *testing.T, cfg *InstanceConfig) error {
+	t.Helper()
+	orch := newOpsOrchestrator(t)
+	tlsProv := &fakeServerTLS{dir: t.TempDir()}
+	orch.config.MigrationTLS = tlsProv
+	launched := false
+	swapReceiverLauncher(t, func(context.Context, *incomingReceiverParams) (incomingReceiver, error) {
+		launched = true
+		return &fakeIncomingReceiver{port: 49200}, nil
+	})
+	_, err := orch.ReceiveIncoming(context.Background(), MigrationSpec{
+		Arch: orch.config.Arch, VMName: "guest", Mode: MigrateModeCold, Config: cfg,
+	})
+	assert.False(t, launched, "no receiver is launched")
+	assert.False(t, tlsProv.materialized, "no credentials are issued")
+	return err
+}
+
+func TestReceiveMigration_UnknownNetworkModeRefused(t *testing.T) {
+	for _, mode := range []string{"socket", "user,smb=/srv", "tap"} {
+		t.Run(mode, func(t *testing.T) {
+			require.ErrorIs(t, refusedReceive(t, &InstanceConfig{Memory: 1024, NetworkMode: mode}), ErrInvalidVMSpec)
+		})
+	}
+}
+
+func TestReceiveMigration_MalformedMACRefused(t *testing.T) {
+	for _, mac := range []string{"nonsense", "52:54:00:00:00:01,driver=x", "02:00:5e:10:00:00:00:01"} {
+		t.Run(mac, func(t *testing.T) {
+			require.ErrorIs(t, refusedReceive(t, &InstanceConfig{Memory: 1024, NetworkMode: "bridge", MACAddress: mac}), ErrInvalidVMSpec)
+		})
+	}
+}
+
 func TestReceiveIncoming_EmptySourceArchMatchesAnX86_64Host(t *testing.T) {
 	orch := newOpsOrchestrator(t)
 	orch.config.Arch = qemu.ArchX86_64

@@ -20,6 +20,10 @@ import (
 )
 
 var (
+	// ErrSharedFolderRefused is returned for anything that would show a guest
+	// a folder of its host, such as a directory given as a disk
+	ErrSharedFolderRefused = qemu.ErrSharedFolderRefused
+
 	// ErrInstanceNotFound is returned when an instance cannot be found
 	ErrInstanceNotFound = errors.New("instance not found")
 
