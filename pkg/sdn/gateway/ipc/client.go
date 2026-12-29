@@ -78,12 +78,31 @@ func Dial(path string) (*Client, error) {
 // The kernel processes run under the supervisor's user ID, so they can replace
 // the socket's directory entry, with one of their own or with another
 // gateway's. Every connection is therefore refused unless the kernel says that
-// the listener bound this very path, spelled the same way, and holds
-// CAP_SETPCAP: the supervisor needs it to start a child, and no child keeps
-// it. The supervisor has to be visible in this process's PID namespace.
+// the listener bound this very path and holds CAP_SETPCAP: the supervisor
+// needs it to start a child, and no child keeps it. A relative path is taken
+// from the working directory at this call. The bound path has to be absolute,
+// and no symbolic link is resolved in either. The supervisor has to be visible
+// in this process's PID namespace and share its view of the file system: the
+// same path in another mount namespace may be another gateway's.
 func DialSupervised(path string) (*Client, error) {
-	return dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-		return dialSupervisor(ctx, path, effectiveCapabilities)
+	return dialSupervised(path, effectiveCapabilities)
+}
+
+// dialSupervised is DialSupervised with the listener's capabilities read by
+// capabilities.
+func dialSupervised(path string, capabilities func(pid int32) (uint64, error)) (*Client, error) {
+	if path == "" {
+		return nil, &ErrSocketPath{Path: path, Op: "dial", Cause: ErrEmptySocketPath}
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, &ErrSocketPath{Path: path, Op: "resolve", Cause: err}
+	}
+	if err := CheckSocketPath(absolute); err != nil {
+		return nil, err
+	}
+	return dial(absolute, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return dialSupervisor(ctx, absolute, capabilities)
 	}))
 }
 
@@ -99,12 +118,16 @@ func dialSupervisor(ctx context.Context, path string, capabilities func(pid int3
 	return conn, nil
 }
 
-// verifySupervisor refuses a connection whose listener did not bind path, or
-// lacks the capability that only the supervisor keeps.
+// verifySupervisor refuses a connection whose listener did not bind path, an
+// absolute one, or lacks the capability that only the supervisor keeps.
 func verifySupervisor(path string, conn net.Conn, capabilities func(pid int32) (uint64, error)) error {
 	// The address of the peer is the name it bound, which renaming the
 	// socket does not change.
-	if bound := conn.RemoteAddr().String(); filepath.Clean(bound) != filepath.Clean(path) {
+	bound := conn.RemoteAddr().String()
+	if !filepath.IsAbs(bound) {
+		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("its listener bound %q, which is not absolute and may be another gateway's", bound)}
+	}
+	if filepath.Clean(bound) != filepath.Clean(path) {
 		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("its listener bound %q", bound)}
 	}
 	pidfd, _, err := peercred.ReadPeerPidfd(conn)

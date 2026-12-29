@@ -127,8 +127,13 @@ func (s *Supervisor) routingProcess() peercred.PidfdIdentity {
 // process that runs now. That gateway runs no speaker: its refusal says
 // whether the gateway has a bgp: section, whichever children run. The
 // supervisor's own account and platformUIDs may ask those two, and no caller
-// may ask anything else. The returned function stops serving.
+// may ask anything else. The path the socket is bound to identifies the
+// gateway, so a runtime directory that is not absolute is refused
+// (Settings.Config makes it so). The returned function stops serving.
 func (s *Supervisor) ServeConfiguration(bgp ipc.BGP, platformUIDs []uint32) (func(), error) {
+	if !filepath.IsAbs(s.cfg.RuntimeDir) {
+		return nil, &ErrSocketDir{Path: s.cfg.RuntimeDir, Op: "use", Cause: errNotAbsolute}
+	}
 	if err := s.ensureRuntimeDir(); err != nil {
 		return nil, err
 	}

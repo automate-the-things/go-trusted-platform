@@ -14,11 +14,16 @@
 package process
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +137,129 @@ func TestServeConfiguration_NamesTheRoutingProcessThatRuns(t *testing.T) {
 
 	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceTransit))
 	assert.Zero(t, named())
+}
+
+// supervisorHelperEnv makes TestSupervisorHelperProcess a supervisor on the
+// runtime directory it names.
+const supervisorHelperEnv = "GATEWAYD_TEST_SUPERVISOR_RUNTIME_DIR"
+
+// TestSupervisorHelperProcess is no test of its own: it serves the
+// supervisor's socket, as gatewayd serve does, until its input ends.
+func TestSupervisorHelperProcess(t *testing.T) {
+	dir, helper := os.LookupEnv(supervisorHelperEnv)
+	if !helper {
+		t.Skip("runs only as the child of another test")
+	}
+	cfg, err := Settings{Enabled: true, User: currentUserName(t), RuntimeDir: dir}.Config(Inherited{}, nil)
+	require.NoError(t, err)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+	stop, err := New(cfg).ServeConfiguration(gw, nil)
+	require.NoError(t, err)
+	defer stop()
+	_, err = os.Stdout.WriteString("serving\n")
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, os.Stdin)
+	require.NoError(t, err)
+}
+
+// startSupervisorIn runs a supervisor whose working directory is dir and whose
+// runtime directory is configured as runtimeDir.
+func startSupervisorIn(t *testing.T, dir, runtimeDir string) {
+	t.Helper()
+	binary, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(binary, "-test.run=^TestSupervisorHelperProcess$") // #nosec G204 -- the test binary re-executes itself
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), supervisorHelperEnv+"="+runtimeDir)
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	output := bufio.NewReader(stdout)
+	t.Cleanup(func() {
+		assert.NoError(t, stdin.Close())
+		rest, err := io.ReadAll(output)
+		assert.NoError(t, err)
+		assert.NoError(t, cmd.Wait(), "the supervisor process: %s", rest)
+	})
+	line, err := output.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "serving\n", line)
+}
+
+// Two supervisors are configured with the same relative runtime directory and
+// started in different working directories. Each binds a path of its own, so
+// once their sockets are exchanged the client refuses both.
+func TestServeConfiguration_SupervisorsWithTheSameRelativeDirectoryAreToldApart(t *testing.T) {
+	const runtimeDir = "run"
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	socketIn := func(dir string) string { return filepath.Join(dir, runtimeDir, ipc.SupervisorSocket) }
+	// ask calls the socket in dir by a relative path. This process may lack
+	// CAP_SETPCAP, which is checked after the bound path.
+	ask := func(dir string) string {
+		path, err := filepath.Rel(wd, socketIn(dir))
+		require.NoError(t, err)
+		client, err := ipc.DialSupervised(path)
+		require.NoError(t, err)
+		defer client.Close()
+		_, err = client.BGPStatus(testContext(t))
+		require.Error(t, err, "the gateway has no bgp section")
+		return err.Error()
+	}
+
+	first, second := shortSocketDir(t), shortSocketDir(t)
+	startSupervisorIn(t, first, runtimeDir)
+	startSupervisorIn(t, second, runtimeDir)
+	for _, dir := range []string{first, second} {
+		assert.NotContains(t, ask(dir), "its listener bound", "the supervisor's own socket")
+	}
+
+	aside := filepath.Join(first, "aside.sock")
+	require.NoError(t, os.Rename(socketIn(first), aside))
+	require.NoError(t, os.Rename(socketIn(second), socketIn(first)))
+	require.NoError(t, os.Rename(aside, socketIn(second)))
+	// gRPC quotes the refusal once more.
+	bound := func(dir string) string {
+		return strings.Trim(strconv.Quote("its listener bound "+strconv.Quote(socketIn(dir))), `"`)
+	}
+	assert.Contains(t, ask(first), bound(second))
+	assert.Contains(t, ask(second), bound(first))
+}
+
+func TestServeConfiguration_RefusesARelativeRuntimeDirectory(t *testing.T) {
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	relative, err := filepath.Rel(wd, filepath.Join(t.TempDir(), "run"))
+	require.NoError(t, err)
+	supervisor := New(Config{RuntimeDir: relative, SocketGID: -1})
+	_, err = supervisor.ServeConfiguration(nil, nil)
+	var dirErr *ErrSocketDir
+	require.ErrorAs(t, err, &dirErr)
+	assert.Equal(t, relative, dirErr.Path)
+	assert.NoDirExists(t, relative, "nothing is created")
+}
+
+func TestSettings_SettlesTheRuntimeDirectoryOnce(t *testing.T) {
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	config := func(dir string) (Config, error) {
+		return Settings{Enabled: true, User: currentUserName(t), RuntimeDir: dir}.Config(Inherited{}, nil)
+	}
+	cfg, err := config("state/../run/")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(wd, "run"), cfg.RuntimeDir)
+	assert.Equal(t, filepath.Join(wd, "run", "routing.sock"), New(cfg).socketPath("routing"))
+
+	long := "/" + strings.Repeat("d", 100)
+	_, err = config(long)
+	var tooLong *ipc.ErrSocketPathTooLong
+	require.ErrorAs(t, err, &tooLong)
+	assert.Equal(t, long, filepath.Dir(tooLong.Path))
+	assert.ErrorContains(t, err, long)
 }
 
 func TestServeConfiguration_StoppingClosesTheSocket(t *testing.T) {

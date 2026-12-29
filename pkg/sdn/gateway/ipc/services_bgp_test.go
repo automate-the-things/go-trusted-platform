@@ -561,14 +561,84 @@ func asSupervisor(int32) (uint64, error) { return 1 << unix.CAP_SETPCAP, nil }
 // dialAsSupervisor is DialSupervised for a listener asSupervisor vouches for.
 func dialAsSupervisor(t *testing.T, path string) *Client {
 	t.Helper()
-	client, err := dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-		return dialSupervisor(ctx, path, asSupervisor)
-	}))
+	client, err := dialSupervised(path, asSupervisor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// relativeTo names path from this process's working directory.
+func relativeTo(t *testing.T, path string) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(wd, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return relative
+}
+
+// A relative name says nothing about which gateway bound it, so the client
+// refuses such a listener even when it was given the same name itself. It
+// reaches a listener that bound the absolute path by a relative one.
+func TestDialSupervised_ComparesAbsolutePathsOnly(t *testing.T) {
+	requirePidfs(t)
+	dir, own, _ := startGateway(t)
+	absolute := filepath.Join(dir, SupervisorSocket)
+	if got, err := dialAsSupervisor(t, relativeTo(t, absolute)).RoutingProcess(testContext(t)); err != nil || got != own.identity {
+		t.Errorf("RoutingProcess = %+v, %v, want the gateway's own", got, err)
+	}
+
+	path := relativeTo(t, filepath.Join(gatewayDir(t), SupervisorSocket))
+	srv := NewConfigurationServer(&fakeBGP{}, func() peercred.PidfdIdentity { return own.identity }, selfPolicy())
+	if err := srv.Listen(path, 0o600, -1); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
+	defer func() {
+		srv.Stop()
+		if err := <-served; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	}()
+	if got, err := dialAsSupervisor(t, path).RoutingProcess(testContext(t)); err == nil || !strings.Contains(err.Error(), "not absolute") {
+		t.Errorf("RoutingProcess = %+v, %v, want the relative listener refused", got, err)
+	}
+	var untrusted *ErrSocketUntrusted
+	if _, err := dialSupervisor(testContext(t), path, asSupervisor); !errors.As(err, &untrusted) {
+		t.Errorf("%v, want *ErrSocketUntrusted", err)
+	}
+}
+
+func TestSocketPath_LongerThanASocketAddressIsRefused(t *testing.T) {
+	dir := gatewayDir(t)
+	fits := filepath.Join(dir, strings.Repeat("s", maxSocketPath-len(dir)-1))
+	srv := NewConfigurationServer(&fakeBGP{}, func() peercred.PidfdIdentity { return peercred.PidfdIdentity{} }, selfPolicy())
+	if err := srv.Listen(fits, 0o600, -1); err != nil {
+		t.Fatalf("Listen on a path of %d bytes: %v", len(fits), err)
+	}
+	if err := srv.listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	long := fits + "s"
+	var tooLong *ErrSocketPathTooLong
+	if err := srv.Listen(long, 0o600, -1); !errors.As(err, &tooLong) || tooLong.Path != long {
+		t.Errorf("Listen: %v, want *ErrSocketPathTooLong for the path", err)
+	}
+	tooLong = nil
+	if _, err := DialSupervised(long); !errors.As(err, &tooLong) || tooLong.Path != long || !strings.Contains(err.Error(), long) {
+		t.Errorf("DialSupervised: %v, want *ErrSocketPathTooLong for the path", err)
+	}
+	if _, err := DialSupervised(""); !errors.Is(err, ErrEmptySocketPath) {
+		t.Errorf("DialSupervised without a path: %v", err)
+	}
 }
 
 func TestDialSupervised_ReachesOnlyAProcessWithTheSupervisorsCapability(t *testing.T) {

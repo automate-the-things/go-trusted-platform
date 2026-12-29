@@ -14,6 +14,7 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -419,6 +420,9 @@ func (e *ErrSocketDir) Error() string {
 }
 
 func (e *ErrSocketDir) Unwrap() error { return e.Cause }
+
+// errNotAbsolute is the cause of an ErrSocketDir for a relative directory.
+var errNotAbsolute = errors.New("it is not an absolute path")
 
 // ErrSocketClaim reports a child's control socket the supervisor could not
 // take over. The child is not up: platformd refuses a socket the supervisor

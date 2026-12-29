@@ -71,6 +71,29 @@ func (e *ErrSocketPath) Unwrap() error {
 	return e.Cause
 }
 
+// maxSocketPath is the longest name a Unix socket address holds: sun_path is
+// 108 bytes and ends with a zero byte.
+const maxSocketPath = 107
+
+// ErrSocketPathTooLong refuses a socket path that a Unix socket address cannot
+// hold.
+type ErrSocketPathTooLong struct {
+	Path string
+}
+
+func (e *ErrSocketPathTooLong) Error() string {
+	return fmt.Sprintf("gatewayd ipc: socket path %q is %d bytes long, a unix socket address holds at most %d", e.Path, len(e.Path), maxSocketPath)
+}
+
+// CheckSocketPath returns *ErrSocketPathTooLong for a path no socket can be
+// bound to.
+func CheckSocketPath(path string) error {
+	if len(path) > maxSocketPath {
+		return &ErrSocketPathTooLong{Path: path}
+	}
+	return nil
+}
+
 // ErrSocketUntrusted reports a socket the client did not use because the
 // supervisor does not own it, or because the process listening on it is not
 // the one the supervisor verified.

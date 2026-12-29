@@ -264,8 +264,8 @@ func serve(v *viper.Viper, logger *slog.Logger, signals <-chan os.Signal, sweep 
 	// release it on every exit path, after gw.Stop has removed flows.
 	defer closeGatewayRuntime(gw, logger)
 
-	// platformd asks the supervisor whether BGP is configured when no
-	// routing process answers, so the supervisor answers from the start.
+	// The supervisor says whether BGP is configured when no routing process
+	// answers, so it answers from the start.
 	if supervisor != nil {
 		stopConfiguration, err := supervisor.ServeConfiguration(gw, cfg.Process.PlatformUIDs)
 		if err != nil {

@@ -214,6 +214,9 @@ func (s *Server) SetVPNPlanesFailed(err error) {
 // that already has group gid — every socket bound in the supervisor's setgid
 // control-socket directory — is not chowned.
 func (s *Server) Listen(path string, mode os.FileMode, gid int) error {
+	if err := CheckSocketPath(path); err != nil {
+		return err
+	}
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return &ErrSocketPath{Path: path, Op: "refusing to replace non-socket", Cause: os.ErrExist}
