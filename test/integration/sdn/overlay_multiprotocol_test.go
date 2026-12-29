@@ -496,8 +496,11 @@ func testMACForgetNotFound(t *testing.T, ctx context.Context, adapter OverlayCom
 // socket: its configuration has no sdn.gateway.datapath-socket. Every gateway
 // and BGP verb therefore answers the typed "not configured" refusal on every
 // transport (docs/bgp/api.md §2, docs/gateway/engineering.md "BGP operator
-// verbs in platformd"). TestGatewayBGPCLI covers the verbs with a gatewayd. These subtests pin that contract: a
-// verb that succeeded, or failed any other way, is a regression.
+// verbs in platformd"). A BGP verb asks for the admin role in the system tenant
+// first, so a caller without it is refused for the role and never learns what
+// the node lacks. TestGatewayBGPCLI covers the verbs with a gatewayd. These
+// subtests pin that contract: a verb that succeeded, or failed any other way,
+// is a regression.
 
 func testGatewayOperations(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	t.Run("GetStatus", func(t *testing.T) {
