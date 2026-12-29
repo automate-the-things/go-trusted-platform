@@ -430,8 +430,8 @@ func TestGatewayBGP_OnlyASystemTenantAdminIsAdmitted(t *testing.T) {
 func TestGatewayBGP_CallersWithoutATokenNeedTheOperatorsIdentity(t *testing.T) {
 	speaker := &fakeRouting{}
 	users := &storedUsersIAM{users: []*sdkiam.User{
-		{ID: "1", TenantID: iamRESTSystemTenant, Username: "root-admin", Roles: []string{common.ROLE_ADMIN}},
-		{ID: "2", TenantID: iamRESTTenantA, Username: "root-admin", Roles: []string{common.ROLE_ADMIN}},
+		{ID: "1", TenantID: iamRESTSystemTenant, Username: "root-admin", Roles: []string{storedAdminRoleID}},
+		{ID: "2", TenantID: iamRESTTenantA, Username: "root-admin", Roles: []string{storedAdminRoleID}},
 	}}
 	statusFor := func(ctx context.Context, tenant string) codes.Code {
 		svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant(tenant), WithGatewayCertificateUsers(users))

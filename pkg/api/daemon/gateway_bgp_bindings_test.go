@@ -33,7 +33,6 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	ipamBackends "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
@@ -650,7 +649,7 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 	require.NoError(t, err)
 	svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant("Test Platform Client"),
 		WithGatewayCertificateUsers(&storedUsersIAM{users: []*sdkiam.User{{
-			ID: "7", TenantID: holder.TenantID, Username: holder.Subject, Email: holder.Subject, Roles: []string{common.ROLE_ADMIN},
+			ID: "7", TenantID: holder.TenantID, Username: holder.Subject, Email: holder.Subject, Roles: []string{storedAdminRoleID},
 		}}}))
 	logger := logging.DefaultLogger()
 	handler := newTestQUICServiceHandler(logger, mtlsQUICAuth(t, bundle), WithQUICGatewayHandler(

@@ -144,13 +144,35 @@ func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
 			ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject, Roles: roles,
 		}}}
 	}
+	administrator := func(change func(*storedUsersIAM)) quicbaassdk.IAMClient {
+		iam := holder(storedAdminRoleID).(*storedUsersIAM)
+		change(iam)
+		return iam
+	}
 	for name, tc := range map[string]struct {
 		users quicbaassdk.IAMClient
 		want  codes.Code
 	}{
-		"an administrator":        {holder(common.ROLE_ADMIN), codes.OK},
-		"a user":                  {holder("user"), codes.PermissionDenied},
-		"no roles":                {holder(), codes.PermissionDenied},
+		"an administrator":         {holder(storedAdminRoleID), codes.OK},
+		"a user and administrator": {holder(storedUserRoleID, storedAdminRoleID), codes.OK},
+		"a user":                   {holder(storedUserRoleID), codes.PermissionDenied},
+		"no roles":                 {holder(), codes.PermissionDenied},
+		// The name is no role ID: a stored "admin" is not the admin role.
+		"a role ID that reads admin": {holder(common.ROLE_ADMIN), codes.PermissionDenied},
+		"admin in every other field": {&storedUsersIAM{users: []*sdkiam.User{{
+			ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject,
+			DisplayName: common.ROLE_ADMIN, Groups: []string{common.ROLE_ADMIN, storedAdminRoleID},
+			Metadata: map[string]string{"role": common.ROLE_ADMIN, "roles": storedAdminRoleID},
+			Roles:    []string{storedUserRoleID},
+		}}}, codes.PermissionDenied},
+		"the role list fails": {administrator(func(iam *storedUsersIAM) { iam.rolesErr = assert.AnError }), codes.PermissionDenied},
+		"the tenant has no admin role": {administrator(func(iam *storedUsersIAM) {
+			iam.roles = []sdkiam.Role{{ID: storedUserRoleID, Name: "user"}}
+		}), codes.PermissionDenied},
+		"the admin role has no ID": {administrator(func(iam *storedUsersIAM) {
+			iam.roles = []sdkiam.Role{{Name: common.ROLE_ADMIN}}
+			iam.users[0].Roles = []string{""}
+		}), codes.PermissionDenied},
 		"no stored user":          {&storedUsersIAM{}, codes.PermissionDenied},
 		"roles cannot be read":    {&storedUsersIAM{getErr: assert.AnError}, codes.PermissionDenied},
 		"no IAM client is wired":  {nil, codes.PermissionDenied},
@@ -173,11 +195,55 @@ func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
 	}
 }
 
+// Over QUIC the role comes before the prefix, as on every other transport: a
+// malformed prefix is named to an administrator only.
+func TestGatewayBGP_QUICAsksForTheRoleBeforeThePrefix(t *testing.T) {
+	bundle := testutil.GenerateTestTLSBundle(t)
+	leaf := leafOf(t, bundle.ClientCert)
+	chain := []*x509.Certificate{leaf, bundle.CACert}
+	grant, err := newTestMTLSPeerAuthenticator(t, bundle.CAPool).AuthenticatePeer(context.Background(), chain)
+	require.NoError(t, err)
+	ctx := quic.WithConnectionTLS(context.Background(), &tls.ConnectionState{
+		HandshakeComplete: true, PeerCertificates: chain, VerifiedChains: [][]*x509.Certificate{chain},
+	})
+
+	for name, tc := range map[string]struct {
+		role string
+		want byte
+	}{
+		"an administrator": {storedAdminRoleID, quicwire.StatusInvalidArgument},
+		"a user":           {storedUserRoleID, quicwire.StatusPermissionDenied},
+	} {
+		for _, prefix := range []string{"", "not-a-prefix"} {
+			routing := &fakeRouting{}
+			svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(grant.TenantID),
+				WithGatewayCertificateUsers(&storedUsersIAM{users: []*sdkiam.User{{
+					ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject, Roles: []string{tc.role},
+				}}}))
+			logger := logging.DefaultLogger()
+			handler := newTestQUICServiceHandler(logger, mtlsQUICAuth(t, bundle), WithQUICGatewayHandler(
+				quic.NewGatewayHandler(logger, newFullGatewayQUICAdapter(nil, nil, nil, nil, svc, nil))))
+			for subOpcode, body := range map[byte]any{
+				quicwire.OpGatewayAnnouncePrefix: quic.GatewayAnnouncePrefixRequest{Prefix: prefix},
+				quicwire.OpGatewayWithdrawPrefix: quic.GatewayWithdrawPrefixRequest{Prefix: prefix},
+			} {
+				encoded, err := quicwire.EncodePayload(body)
+				require.NoError(t, err)
+				resp := handler.HandleRequest(ctx, &quicwire.Request{
+					Opcode: quicwire.OpGatewayCategory, Payload: append([]byte{subOpcode}, encoded...),
+				})
+				assert.Equal(t, tc.want, resp.Status, "%s, opcode %#x, prefix %q: %s", name, subOpcode, prefix, resp.Payload)
+			}
+			assert.Zero(t, routing.calls.Load(), "a refused request reached the routing process")
+		}
+	}
+}
+
 // disabledHolder stores the holder of grant as a disabled administrator.
 func disabledHolder(grant *platformtoken.AuthorizedContext) quicbaassdk.IAMClient {
 	return &storedUsersIAM{users: []*sdkiam.User{{
 		ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject,
-		Roles: []string{common.ROLE_ADMIN}, Lifecycle: "disabled",
+		Roles: []string{storedAdminRoleID}, Lifecycle: "disabled",
 	}}}
 }
 
