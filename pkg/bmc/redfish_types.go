@@ -92,6 +92,7 @@ type redfishSystem struct {
 	SerialNumber     string                  `json:"SerialNumber"`
 	BiosVersion      string                  `json:"BiosVersion"`
 	PowerState       string                  `json:"PowerState"`
+	Status           redfishStatus           `json:"Status"`
 	Boot             redfishBoot             `json:"Boot"`
 	Bios             redfishRef              `json:"Bios,omitempty"`
 	ProcessorSummary redfishProcessorSummary `json:"ProcessorSummary"`

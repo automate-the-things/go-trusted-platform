@@ -112,6 +112,31 @@ type SensorReading struct {
 	Status string  `json:"status" yaml:"status"` // "ok", "warning", "critical"
 }
 
+// healthUnknown is the health of a machine whose controller gives no usable
+// answer. It is never reported as "ok".
+const healthUnknown = "unknown"
+
+// healthSeverity ranks the statuses that say something about a machine; a
+// higher number is worse. healthUnknown is not among them.
+var healthSeverity = map[string]int{
+	"ok":       1,
+	"warning":  2,
+	"critical": 3,
+}
+
+// worstSensorHealth returns the worst status among the readings. A sensor
+// without a valid reading, such as that of an empty slot, says nothing about
+// the machine; readings that all say nothing give healthUnknown.
+func worstSensorHealth(readings []SensorReading) string {
+	worst := healthUnknown
+	for i := range readings {
+		if healthSeverity[readings[i].Status] > healthSeverity[worst] {
+			worst = readings[i].Status
+		}
+	}
+	return worst
+}
+
 // SystemInfo contains system identification information from the BMC.
 type SystemInfo struct {
 	Manufacturer    string     `json:"manufacturer" yaml:"manufacturer"`
@@ -120,6 +145,7 @@ type SystemInfo struct {
 	FirmwareVersion string     `json:"firmware_version" yaml:"firmware_version"`
 	BIOSVersion     string     `json:"bios_version" yaml:"bios_version"`
 	PowerState      PowerState `json:"power_state" yaml:"power_state"`
+	Health          string     `json:"health" yaml:"health"` // "ok", "warning", "critical", "unknown"
 }
 
 // VirtualMediaInfo describes the current state of virtual media.
