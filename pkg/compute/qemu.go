@@ -91,6 +91,9 @@ type QEMUOrchestrator struct {
 	// openGPUConfig opens a GPU's configuration space for its DOE mailbox.
 	// Nil means through sysfs. Overridable seam for tests.
 	openGPUConfig func(path string) (pciConfigSpace, error)
+
+	// quotaGuard reserves each VM from its tenant's quota: see SetQuotaGuard.
+	quotaGuard *QuotaGuard
 }
 
 // tpmEmulator is the software TPM a VM boots against; *swtpm.SWTPM
@@ -119,6 +122,9 @@ type qemuInstance struct {
 	primaryPortName   string
 	primaryBridgeName string
 	logs              serialLog
+
+	// hold is what the VM takes of its tenant's quota; nil takes nothing.
+	hold *QuotaHold
 }
 
 // qemuRun is one start of a VM: the cancel of that run's lifecycle context
@@ -348,6 +354,21 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		return nil, ErrInstanceAlreadyExists
 	}
 
+	instanceConfig := o.instanceConfig(instanceID, spec)
+
+	// Take the VM from its tenant's quota before anything is made for it, and
+	// give it back on every path that does not end in a created VM.
+	created := false
+	hold, err := o.reserveVM(ctx, instanceID, instanceConfig)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !created {
+			hold.GiveBack(ctx)
+		}
+	}()
+
 	// Assign the GPUs the spec asks for: inventory each, refuse one another
 	// unit holds, and collect its report for the manifest. Only these GPUs
 	// are passed through; no other host GPU is visible to the unit. This
@@ -363,7 +384,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// measured is not created, and a refused measurement leaves no
 	// lifecycle entry, work directory, vTPM state or disk behind. A
 	// provisioning step that fails after it releases the record again.
-	created := false
 	if len(gpus) > 0 {
 		event, err := gpuInventoryEvent(gpus)
 		if err == nil {
@@ -384,8 +404,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	if err := o.lifecycle.SetState(instanceID, StateCreating); err != nil {
 		return nil, err
 	}
-
-	instanceConfig := o.instanceConfig(instanceID, spec)
 
 	// Create work directory
 	if err := os.MkdirAll(instanceConfig.WorkDir, 0755); err != nil {
@@ -465,11 +483,21 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 		instance.Metadata["vtpm_bundle_id"] = bundleID
 	}
 
+	// A VM whose amounts could not be made use is not kept.
+	if err := hold.Commit(ctx); err != nil {
+		o.lifecycle.SetState(instanceID, StateError)
+		if rmErr := os.RemoveAll(instanceConfig.WorkDir); rmErr != nil {
+			o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, rmErr)
+		}
+		return nil, err
+	}
+
 	// Store instance
 	o.instances[instanceID] = &qemuInstance{
 		vm:       vm,
 		instance: instance,
 		swtpm:    tpm,
+		hold:     hold,
 	}
 
 	// Update state to stopped
@@ -931,6 +959,9 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 
 	// Remove from instances map
 	delete(o.instances, instanceID)
+
+	// The VM is gone: its tenant gets the amounts back.
+	qemuInst.hold.GiveBack(ctx)
 
 	o.logger.Infof("Deleted VM instance: %s", instanceID)
 
