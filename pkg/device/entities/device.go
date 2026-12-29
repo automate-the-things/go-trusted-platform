@@ -180,6 +180,10 @@ type Device struct {
 	// presented leaf to be this one before it delivers anything (#690).
 	IDevIDCert string `yaml:"idevid-cert,omitempty" json:"idevid_cert,omitempty"`
 	EKCert     string `yaml:"ek-cert" json:"ek_cert"`
+	// ProfileID is the profile whose EK the last enrollment that verified one
+	// proved this device to hold; 0 when none has. It selects among the
+	// profiles that hold the device's EK and grants nothing by itself.
+	ProfileID  uint64 `yaml:"profile-id,omitempty" json:"profile_id,omitempty"`
 	EventLog   []byte `yaml:"event-log" json:"event_log"`
 	HashAlgoId uint32 `yaml:"hash-algo" json:"hash_algo"`
 	Model      string `yaml:"model" json:"model" index:"true"`

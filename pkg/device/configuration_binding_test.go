@@ -16,6 +16,7 @@ package device
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -56,13 +57,20 @@ func TestProfileService_FindBoundProfile(t *testing.T) {
 		})
 	}
 
-	t.Run("the last assignment wins", func(t *testing.T) {
+	t.Run("the profile the enrollment recorded is served, else several are refused", func(t *testing.T) {
 		require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 2, Name: "later", Role: entities.DeviceRoleWorker,
 			EKCert: ek, Assigned: true, AssignedAt: time.Now().Add(time.Hour)}))
 		require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 3, Name: "seeded", Role: entities.DeviceRoleWorker, EKCert: ek}))
-		profile, err := service.FindBoundProfile(ctx, owner)
+		enrolled := *owner
+		enrolled.ProfileID = 2
+		profile, err := service.FindBoundProfile(ctx, &enrolled)
 		require.NoError(t, err)
 		assert.Equal(t, uint64(2), profile.ID)
+
+		_, err = service.FindBoundProfile(ctx, owner)
+		var ambiguous ErrAmbiguousProfileForDevice
+		require.ErrorAs(t, err, &ambiguous)
+		assert.ElementsMatch(t, []uint64{1, 2, 3}, ambiguous.ProfileIDs)
 	})
 	t.Run("a recorded EK certificate that does not parse is a fault", func(t *testing.T) {
 		_, err := service.FindBoundProfile(ctx, &entities.Device{ID: 13, EKCert: "not a certificate"})
@@ -76,6 +84,64 @@ func TestProfileService_FindBoundProfile(t *testing.T) {
 	})
 	_, err = service.FindBoundProfile(ctx, nil)
 	require.ErrorIs(t, err, ErrDeviceRequired{})
+}
+
+// TestProfileService_FindBoundProfile_ServesTheVerifiedProfile proves that
+// the profile verified at enrollment is served whichever of two with one key
+// was assigned last, and that the pick is not guessed once it is gone.
+func TestProfileService_FindBoundProfile_ServesTheVerifiedProfile(t *testing.T) {
+	ctx := context.Background()
+	for name, order := range map[string][]uint64{"assigned first": {1, 2}, "assigned last": {2, 1}} {
+		t.Run(name, func(t *testing.T) {
+			ds := testServiceDatastore(t)
+			service, err := NewProfileService(ds)
+			require.NoError(t, err)
+			devices, err := NewService(ds)
+			require.NoError(t, err)
+			ek := newEKCertForTest(t, 7501)
+			for _, id := range order {
+				require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: id, Name: "p" + strconv.FormatUint(id, 10), Role: entities.DeviceRoleWorker}))
+				require.NoError(t, service.AssignToDeviceWithEK(ctx, id, "7501", "", ek))
+				time.Sleep(time.Millisecond)
+			}
+
+			reg := Registration{Serial: "node-75", EKCertPEM: ek, ProfileID: 1}
+			_, err = Register(ctx, devices, reg, time.Now())
+			require.NoError(t, err)
+			requireServed := func() {
+				t.Helper()
+				dev, err := devices.FindBySerial(ctx, "node-75")
+				require.NoError(t, err)
+				profile, err := service.FindBoundProfile(ctx, dev)
+				require.NoError(t, err)
+				assert.Equal(t, uint64(1), profile.ID)
+			}
+			requireServed()
+
+			// Neither an operator's edit nor an enrollment that verified no
+			// profile forgets the recorded one.
+			dev, err := devices.FindBySerial(ctx, "node-75")
+			require.NoError(t, err)
+			require.NoError(t, devices.Update(ctx, &entities.Device{ID: dev.ID, Model: "edited"}))
+			requireServed()
+			reg.ProfileID = 0
+			_, err = Register(ctx, devices, reg, time.Now())
+			require.NoError(t, err)
+			requireServed()
+
+			_, err = service.FindBoundProfile(ctx, &entities.Device{ID: 76, Serial: "old", EKCert: ek})
+			require.ErrorAs(t, err, new(ErrAmbiguousProfileForDevice))
+
+			// The recorded profile left the device: the only other holder is
+			// the bound one, whether the record was unassigned or is missing.
+			require.NoError(t, service.UnassignFromDevice(ctx, 1))
+			for _, recorded := range []uint64{1, 99} {
+				profile, err := service.FindBoundProfile(ctx, &entities.Device{ID: 75, EKCert: ek, ProfileID: recorded})
+				require.NoError(t, err)
+				assert.Equal(t, uint64(2), profile.ID)
+			}
+		})
+	}
 }
 
 // TestProfileService_ReassignmentMovesTheConfiguration proves that a profile

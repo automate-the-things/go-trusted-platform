@@ -59,6 +59,9 @@ type Registration struct {
 	Hostname string
 	// EKCertPEM is the PEM endorsement certificate.
 	EKCertPEM string
+	// ProfileID is the profile whose EK certificate the enrollment verified
+	// against EKCertPEM. Optional: 0 keeps the recorded one.
+	ProfileID uint64
 	// AttestCertPEM is the PEM attestation (IAK) certificate the CA issued.
 	// It is the trust anchor the device quote verifier uses (#374, #404).
 	AttestCertPEM string
@@ -263,6 +266,9 @@ func (r Registration) apply(dev *entities.Device, now time.Time) {
 	}
 	if r.EKCertPEM != "" {
 		dev.EKCert = r.EKCertPEM
+	}
+	if r.ProfileID != 0 {
+		dev.ProfileID = r.ProfileID
 	}
 	if r.AttestCertPEM != "" {
 		dev.AttestCert = r.AttestCertPEM

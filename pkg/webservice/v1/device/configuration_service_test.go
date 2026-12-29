@@ -183,7 +183,10 @@ func TestConfiguration_ServerFaultIsNotARefusal(t *testing.T) {
 	for name, breakIt := range map[string]func(*configurationFixture){
 		"device lookup":  func(f *configurationFixture) { f.devices.err = cause },
 		"profile lookup": func(f *configurationFixture) { f.profiles.err = cause },
-		"CA bundle":      func(f *configurationFixture) { f.ca.err = cause },
+		"several profiles hold the EK": func(f *configurationFixture) {
+			f.profiles.err = platformdevice.ErrAmbiguousProfileForDevice{Serial: "SN-42", ProfileIDs: []uint64{1, 2}}
+		},
+		"CA bundle": func(f *configurationFixture) { f.ca.err = cause },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newConfigurationFixture(t)
