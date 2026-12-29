@@ -21,7 +21,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
@@ -279,6 +282,10 @@ func TestLUKSFIDO2Handler_NoAuthenticatorIsHardwareUnavailable(t *testing.T) {
 	errUnlock := errors.New("unlock failed")
 	for name, stub := range map[string]*stubXKMSFIDO2Handler{
 		"empty list": {unlockErr: errUnlock},
+		"no hidraw class directory": {
+			unlockErr: errUnlock,
+			listErr:   sdkListError(t, &fs.PathError{Op: "open", Path: "/sys/class/hidraw", Err: syscall.ENOENT}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
@@ -303,6 +310,10 @@ func TestLUKSFIDO2Handler_FailedTouchStaysDeriveFailed(t *testing.T) {
 		"device listed":           {unlockErr: errUnlock, devices: []fido2.Device{{}}},
 		"list error":              {unlockErr: errUnlock, listErr: errList},
 		"list error with devices": {unlockErr: errUnlock, listErr: errList, devices: []fido2.Device{{}}},
+		"list permission denied": {
+			unlockErr: errUnlock,
+			listErr:   sdkListError(t, &fs.PathError{Op: "open", Path: "/sys/class/hidraw", Err: fs.ErrPermission}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
@@ -352,8 +363,142 @@ func TestLUKSFIDO2Handler_ContextCancelledDuringDeviceList(t *testing.T) {
 	}
 }
 
+// failingEnumerator is a HID enumerator that cannot read the hidraw class
+// directory. Like the SDK's own, it wraps the error of the read.
+type failingEnumerator struct {
+	fido2.HIDDeviceEnumerator
+	readErr error
+}
+
+func (e failingEnumerator) Enumerate(_, _ uint16) ([]fido2.HIDDevice, error) {
+	return nil, &SentinelCauseError{Sentinel: errors.New("failed to read hidraw devices"), Cause: e.readErr}
+}
+
+// sdkListError returns the error the SDK's ListDevices gives when reading the
+// hidraw class directory fails with readErr.
+func sdkListError(t *testing.T, readErr error) error {
+	t.Helper()
+	cfg := fido2.DefaultConfig
+	h, err := fido2.NewHandler(&cfg, failingEnumerator{readErr: readErr})
+	if err != nil {
+		t.Fatalf("construct SDK handler: %v", err)
+	}
+	_, err = h.ListDevices()
+	if err == nil {
+		t.Fatal("ListDevices succeeded with a failing enumerator")
+	}
+	return err
+}
+
 // luksFIDO2DeriveErrors runs both derivation entry points and returns the
 // error of each.
+// startDerivation runs one enrolment derivation and returns where its error
+// arrives.
+func startDerivation(ctx context.Context, h *luksFIDO2Handler) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.DeriveEnroll(ctx, hex.EncodeToString([]byte("credential-bytes")), false, false)
+		done <- err
+	}()
+	return done
+}
+
+// wantDerivations waits until every goroutine of the bubble is blocked, then
+// checks how many derivations the authenticator has been asked for.
+func wantDerivations(t *testing.T, stub *stubXKMSFIDO2Handler, want int, when string) {
+	t.Helper()
+	synctest.Wait()
+	if stub.calls != want {
+		t.Errorf("%s: authenticator called %d times, want %d", when, stub.calls, want)
+	}
+}
+
+// An authenticator answers one touch at a time: a derivation starts only when
+// the one before it has returned.
+func TestLUKSFIDO2Handler_OneDerivationAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := newStubXKMSFIDO2Handler(nil)
+		stub.blockUntil = make(chan struct{})
+		h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+
+		first := startDerivation(t.Context(), h)
+		wantDerivations(t, stub, 1, "first derivation started")
+		second := startDerivation(t.Context(), h)
+		wantDerivations(t, stub, 1, "second derivation waits")
+
+		stub.blockUntil <- struct{}{}
+		wantDerivations(t, stub, 2, "first derivation returned")
+		close(stub.blockUntil)
+		for name, done := range map[string]<-chan error{"first": first, "second": second} {
+			if err := <-done; err != nil {
+				t.Errorf("%s derivation: %v", name, err)
+			}
+		}
+	})
+}
+
+// A caller that gives up leaves its derivation waiting for a touch, so the next
+// derivation starts when that one returns and not before.
+func TestLUKSFIDO2Handler_CancelledDerivationKeepsItsTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := newStubXKMSFIDO2Handler(nil)
+		stub.blockUntil = make(chan struct{})
+		h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		abandoned := startDerivation(ctx, h)
+		wantDerivations(t, stub, 1, "first derivation started")
+		cancel()
+		if err := <-abandoned; !errors.Is(err, context.Canceled) {
+			t.Errorf("abandoned derivation: err = %v, want context.Canceled", err)
+		}
+
+		next := startDerivation(t.Context(), h)
+		wantDerivations(t, stub, 1, "abandoned derivation still waits for its touch")
+		stub.blockUntil <- struct{}{}
+		wantDerivations(t, stub, 2, "abandoned derivation returned")
+		close(stub.blockUntil)
+		if err := <-next; err != nil {
+			t.Errorf("next derivation: %v", err)
+		}
+	})
+}
+
+// A caller whose context ends before its turn comes gets the context's error,
+// and the authenticator is never asked for its touch.
+func TestLUKSFIDO2Handler_WaiterHonoursContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stub := newStubXKMSFIDO2Handler(nil)
+		stub.blockUntil = make(chan struct{})
+		h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
+
+		first := startDerivation(t.Context(), h)
+		wantDerivations(t, stub, 1, "first derivation started")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		waiter := startDerivation(ctx, h)
+		synctest.Wait()
+		cancel()
+		if err := <-waiter; !errors.Is(err, context.Canceled) {
+			t.Errorf("waiter: err = %v, want context.Canceled", err)
+		}
+
+		close(stub.blockUntil)
+		if err := <-first; err != nil {
+			t.Errorf("first derivation: %v", err)
+		}
+		wantDerivations(t, stub, 1, "waiter gave up")
+
+		// With the turn free, an ended context still asks for no touch.
+		if err := <-startDerivation(ctx, h); !errors.Is(err, context.Canceled) {
+			t.Errorf("ended context: err = %v, want context.Canceled", err)
+		}
+		wantDerivations(t, stub, 1, "context ended before the start")
+	})
+}
+
 func luksFIDO2DeriveErrors(t *testing.T, h *luksFIDO2Handler) map[string]error {
 	t.Helper()
 	credID := hex.EncodeToString([]byte("credential-bytes"))

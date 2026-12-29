@@ -456,6 +456,22 @@ command platformctl bmc provision
   flag --profile-id string default=""
   flag --server-url string default=""
 
+command platformctl bmc provision-status
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
 command platformctl bmc sensors
   flag --bmc-ca-file string default=""
   flag --bmc-host string default=""
@@ -861,6 +877,11 @@ command platformctl completion
 command platformctl compute
   flag --help -h bool default="false"
 
+command platformctl compute attest
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --pcrs string default=""
+
 command platformctl compute create
   flag --boot-device string default="disk"
   flag --cpus uint32 default="2"
@@ -912,6 +933,11 @@ command platformctl compute stop
 
 command platformctl compute suspend
   flag --help -h bool default="false"
+
+command platformctl compute verify-attestation
+  flag --evidence string default=""
+  flag --help -h bool default="false"
+  flag --nonce string default=""
 
 command platformctl config
   flag --help -h bool default="false"
@@ -3524,6 +3550,7 @@ command platformctl tenant barrier unseal
 command platformctl tenant create
   flag --display-name string default=""
   flag --help -h bool default="false"
+  flag --isolation-class string default=""
   flag --max-bandwidth-mbps int64 default="0"
   flag --max-bridges int64 default="0"
   flag --max-containers int64 default="0"
