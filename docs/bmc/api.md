@@ -145,6 +145,12 @@ lazily-created Redfish sub-client on port 443.
 | **Protocol detection** | `bmc.DetectProtocol` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
 | **Vendor probe** | `VendorProbe.Detect` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` |
 
+The answer of `GetSystemInfo` carries `health`, the health of the machine, on
+every transport: `ok`, `warning`, `critical` or `unknown`. Over Redfish it is
+`Status.Health` of the ComputerSystem; over IPMI it is the worst status among
+the sensor readings. A controller that reports nothing, a value outside the
+Redfish health values and a failed sensor read give `unknown`, never `ok`.
+
 `HardwareIdentity` is deliberately in-process only rather than `MISSING`:
 it exists so the bootstrap orchestrator can hand the installer the identity
 the BMC client itself resolves quirks from, and that consumer runs in the
