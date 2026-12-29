@@ -719,6 +719,7 @@ describe('GatewayService', () => {
       ['nothing', undefined, '{}'],
       ['an empty request', {}, '{}'],
       ['a field set to undefined', { count: undefined, batch: false }, '{"batch":false}'],
+      ['a field the server does not know', { count: 10, duration: 5 }, '{"count":10}'],
       [
         'every field',
         { count: 5000, batch: true, bridge: 'br-example' },
