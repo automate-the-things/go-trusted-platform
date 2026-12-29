@@ -363,7 +363,9 @@ func newGatedTestV1Router(t *testing.T, registry *testHandlerRegistry) v1router.
 	if registry.gatewayService == nil {
 		registry.gatewayService = &stubGatewayServer{}
 	}
-	registry.gatewayStore = &stubGatewayStore{}
+	if registry.gatewayStore == nil {
+		registry.gatewayStore = &stubGatewayStore{}
+	}
 	registry.configDelivery = &stubConfigDelivery{}
 	registry.pxeService = &stubPXEServer{}
 	// The audit covers every route the platform can serve, so it mounts

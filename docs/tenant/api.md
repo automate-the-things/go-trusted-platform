@@ -157,6 +157,8 @@ then refuses both with `ErrInvalidRequest` *"DEK isolation is not enabled"*,
 which gRPC returns as `InvalidArgument` (`toGRPCError`,
 `pkg/api/daemon/tenant_grpc_server.go`) and QUIC and MCP pass through. The ✅ marks
 mean the route exists, not that it succeeds on platformd.
+`GET /api/v1/capabilities` lists both routes as disabled there, with the reason
+`not-configured: tenant-key`.
 
 ---
 
@@ -182,8 +184,9 @@ barrier tools use `platform_tenant_barrier_*`. A client that enumerates
 **On platformd all four calls fail.** The daemon configures no tenant barrier
 client, so init and unseal are refused with `InvalidArgument` (*"tenant barrier
 client is not configured"*), and seal and status fail with
-`ErrBarrierNotSupported` (§8). Handle the capability being absent; do not assume
-a barrier.
+`ErrBarrierNotSupported` (§8). `GET /api/v1/capabilities` lists the four routes as
+disabled there, with the reason `not-configured: tenant-barrier`. Handle the
+capability being absent; do not assume a barrier.
 
 `InitTenantBarrier` refuses a non-zero `threshold` or `shares` with
 `InvalidArgument` (`ErrTenantBarrierShamirUnsupported`): the barrier is

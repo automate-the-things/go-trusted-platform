@@ -96,6 +96,9 @@ Examples:
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneCertGet(cmd, &standalone, getFlags)
 			}
 			return runCertGet(&flags, getFlags)
@@ -129,6 +132,9 @@ Examples:
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneCertGet(cmd, &standalone, getFlags)
 			}
 			return runCertGet(&flags, getFlags)
@@ -165,6 +171,9 @@ Examples:
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneCertReplace(cmd, &standalone, &flags, getFlags)
 			}
 			return runCertReplace(&flags, getFlags)

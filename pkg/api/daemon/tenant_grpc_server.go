@@ -135,6 +135,18 @@ func (s *TenantGRPCServer) SetManager(manager *tenant.Manager) {
 	s.manager = manager
 }
 
+// BarrierConfigured reports whether the tenant manager serves the tenant
+// barrier operations; false without a manager.
+func (s *TenantGRPCServer) BarrierConfigured() bool {
+	return s.manager.BarrierConfigured()
+}
+
+// TenantKeyConfigured reports whether the tenant manager serves the tenant
+// key operations; false without a manager.
+func (s *TenantGRPCServer) TenantKeyConfigured() bool {
+	return s.manager.TenantKeyConfigured()
+}
+
 // =============================================================================
 // Tenant CRUD Operations
 // =============================================================================
