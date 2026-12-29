@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -401,6 +402,26 @@ func TestGatewayBGP_CallersWithoutATokenNeedTheOperatorsIdentity(t *testing.T) {
 }
 
 // The anycast prefix is refused as a conflict, not as a missing speaker.
+func TestGatewayBGP_AnOversizedListIsAResourceLimit(t *testing.T) {
+	tooLarge := &ipc.ErrListTooLarge{Limit: 1 << 20}
+	svc := NewGatewayService(WithBGP(&fakeRouting{err: tooLarge}), WithGatewaySystemTenant(iamRESTSystemTenant))
+
+	verbs := bgpVerbs(asCaller(bgpAdminToken), serveBGPOverGRPC(t, svc))
+	for _, verb := range []string{"peers", "prefixes"} {
+		require.Contains(t, verbs, verb)
+		assert.Equal(t, codes.ResourceExhausted, status.Code(verbs[verb]), "%s: %v", verb, verbs[verb])
+		assert.Equal(t, tooLarge.Error(), status.Convert(verbs[verb]).Message(), verb)
+	}
+	restServer := serveBGPOverREST(t, svc)
+	for _, route := range bgpRESTRoutes {
+		if route.method != http.MethodGet || strings.HasSuffix(route.path, "/status") {
+			continue
+		}
+		code, body := doJSONAs(t, restServer, bgpAdminToken, route.method, route.path, route.body)
+		assert.Equal(t, http.StatusTooManyRequests, code, "%s %s: %s", route.method, route.path, body)
+	}
+}
+
 func TestGatewayBGP_TheAnycastPrefixIsReserved(t *testing.T) {
 	routing := &fakeRouting{err: &gateway.ErrBGPPrefixReserved{Prefix: routedPrefix, Anycast: routedPrefix}}
 	svc := newRoutedGatewayService(t, nil, routing)

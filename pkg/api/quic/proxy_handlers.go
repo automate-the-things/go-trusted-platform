@@ -207,6 +207,7 @@ var grpcCodeToQUICStatus = map[codes.Code]byte{
 	codes.PermissionDenied:   quicwire.StatusPermissionDenied,
 	codes.NotFound:           quicwire.StatusNotFound,
 	codes.AlreadyExists:      quicwire.StatusAlreadyExists,
+	codes.ResourceExhausted:  quicwire.StatusResourceExhausted,
 	codes.FailedPrecondition: quicwire.StatusInvalidRequest,
 	codes.Unavailable:        quicwire.StatusUnavailable,
 	codes.Internal:           quicwire.StatusInternalError,

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -289,6 +290,35 @@ func TestRoutingClient_AStalledChildIsUnreachable(t *testing.T) {
 	}
 }
 
+// overtakenBGP answers a peer list with the refusal of a child that gave up
+// on its deadline.
+type overtakenBGP struct{ stalledBGP }
+
+func (overtakenBGP) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
+	<-ctx.Done()
+	return nil, &ErrRemoteService{Message: ctx.Err().Error()}
+}
+
+func TestRoutingClient_ARefusalPastTheDeadlineIsUnreachable(t *testing.T) {
+	configured := &fakeBGP{err: &gateway.ErrServiceNotActive{Service: gateway.ServiceTransit}}
+	backend := &RoutingClient{
+		routing: overtakenBGP{}, routingSocket: "routing.sock", configuration: configured,
+		callTimeout: 20 * time.Millisecond, configTimeout: time.Second,
+	}
+	var unreachable *ErrServiceUnreachable
+	if _, err := backend.BGPPeers(testContext(t)); !errors.As(err, &unreachable) || unreachable.Socket != "routing.sock" {
+		t.Errorf("%v, want the routing child unreachable", err)
+	}
+	if configured.calls != 1 {
+		t.Errorf("the supervisor was asked %d times, want once", configured.calls)
+	}
+
+	backend.routing, backend.callTimeout = &fakeBGP{err: &ErrRemoteService{Message: "no such peer"}}, time.Minute
+	if _, err := backend.BGPPeers(testContext(t)); err == nil || errors.As(err, &unreachable) {
+		t.Errorf("a refusal in time: %v, want it unchanged", err)
+	}
+}
+
 func TestRoutingClient_AnEarlierCallerDeadlineEndsTheCall(t *testing.T) {
 	stalled := serveBGP(t, stalledBGP{}, selfPolicy())
 	backend := NewRoutingClient(stalled, stalled)
@@ -331,6 +361,62 @@ func TestBGP_ListsLongerThanAMessageArriveWhole(t *testing.T) {
 	}
 	if got, err := client.BGPPrefixes(testContext(t)); err != nil || !reflect.DeepEqual(got, long.paths) {
 		t.Errorf("BGPPrefixes = %d paths, %v, want %d", len(got), err, len(long.paths))
+	}
+}
+
+// endlessLists sends list parts for as long as its caller takes them.
+type endlessLists struct {
+	ipcv1.UnimplementedGatewayServicesServiceServer
+	ended chan int
+}
+
+// flood sends until the stream fails and reports how many parts went out.
+func (e *endlessLists) flood(send func(part []byte) error) error {
+	part := make([]byte, listPartBytes)
+	for sent := 0; ; sent++ {
+		if err := send(part); err != nil {
+			e.ended <- sent
+			return err
+		}
+	}
+}
+
+func (e *endlessLists) BGPPeers(_ *ipcv1.BGPPeersRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPeersResponse]) error {
+	return e.flood(func(part []byte) error { return stream.Send(&ipcv1.BGPPeersResponse{PeersJson: part}) })
+}
+
+func (e *endlessLists) BGPPrefixes(_ *ipcv1.BGPPrefixesRequest, stream grpc.ServerStreamingServer[ipcv1.BGPPrefixesResponse]) error {
+	return e.flood(func(part []byte) error { return stream.Send(&ipcv1.BGPPrefixesResponse{PathsJson: part}) })
+}
+
+func TestBGP_AnOversizedListEndsWithALimitError(t *testing.T) {
+	endless := &endlessLists{ended: make(chan int, 1)}
+	srv := newServer(nil, selfPolicy())
+	ipcv1.RegisterGatewayServicesServiceServer(srv.grpc, endless)
+	// The supervisor would call BGP not configured: a child that answered
+	// too much is not one that did not answer, so it is not asked.
+	supervisor := &fakeBGP{err: &gateway.ErrBGPNotConfigured{}}
+	backend := NewRoutingClient(serveOn(t, srv), serveBGP(t, supervisor, selfPolicy()))
+
+	for name, list := range map[string]func(context.Context) error{
+		"peers":    func(ctx context.Context) error { _, err := backend.BGPPeers(ctx); return err },
+		"prefixes": func(ctx context.Context) error { _, err := backend.BGPPrefixes(ctx); return err },
+	} {
+		var tooLarge *ErrListTooLarge
+		if err := list(testContext(t)); !errors.As(err, &tooLarge) || tooLarge.Limit != maxListBytes {
+			t.Errorf("%s: %v, want *ErrListTooLarge", name, err)
+		}
+		select {
+		case sent := <-endless.ended:
+			if sent < maxListBytes/listPartBytes {
+				t.Errorf("%s: ended after %d parts, below the limit", name, sent)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the stream was left open", name)
+		}
+	}
+	if supervisor.calls != 0 {
+		t.Errorf("the supervisor was asked %d times", supervisor.calls)
 	}
 }
 

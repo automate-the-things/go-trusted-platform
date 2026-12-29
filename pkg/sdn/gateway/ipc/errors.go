@@ -79,6 +79,16 @@ func (e *ErrSocketUntrusted) Error() string {
 	return fmt.Sprintf("gatewayd ipc: socket %q is not the supervisor's: %s", e.Path, e.Reason)
 }
 
+// ErrListTooLarge reports a list stream that carried more than the client
+// takes.
+type ErrListTooLarge struct {
+	Limit int
+}
+
+func (e *ErrListTooLarge) Error() string {
+	return fmt.Sprintf("gatewayd ipc: the list is longer than %d bytes", e.Limit)
+}
+
 // ErrSocketGroup reports a control socket that did not get the group its
 // peers reach it through. The supervisor's setgid control-socket directory
 // gives every socket bound in it that group; a socket bound elsewhere needs a

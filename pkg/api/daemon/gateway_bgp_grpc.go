@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -68,13 +69,15 @@ func (s *GatewayService) requireBGP() error {
 // bgpErrToGRPC maps a routing service error to its gRPC status. A gateway
 // without BGP, a stopped speaker and a routing process that did not answer
 // are all Unavailable, told apart by the ErrorInfo reason; a prefix the
-// anycast service owns is FailedPrecondition. operation names the failed verb
+// anycast service owns is FailedPrecondition, and a list longer than platformd
+// takes is ResourceExhausted. operation names the failed verb
 // in every other error.
 func bgpErrToGRPC(operation string, err error) error {
 	var notConfigured *gateway.ErrBGPNotConfigured
 	var stopped *gateway.ErrBGPSpeakerStopped
 	var notActive *gateway.ErrServiceNotActive
 	var reserved *gateway.ErrBGPPrefixReserved
+	var tooLarge *ipc.ErrListTooLarge
 	switch {
 	case errors.As(err, &notConfigured):
 		return errBGPNotConfigured()
@@ -91,6 +94,8 @@ func bgpErrToGRPC(operation string, err error) error {
 			Domain:   response.ErrorInfoDomain,
 			Metadata: map[string]string{"service": "gateway"},
 		})
+	case errors.As(err, &tooLarge):
+		return status.Error(codes.ResourceExhausted, tooLarge.Error())
 	case errors.As(err, &reserved):
 		return status.Error(codes.FailedPrecondition, reserved.Error())
 	case errors.Is(err, bgp.ErrInvalidPrefix):
