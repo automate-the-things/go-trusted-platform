@@ -828,7 +828,7 @@ func NewApp() *App {
 
 // Initialize and start the platform based on the provided
 // initialization parameters.
-func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, error) {
+func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, initErr error) {
 	// Override config file with CLI options FIRST (matching original behavior)
 	// The config file is loaded next and will overwrite these with config values
 	// This allows config file settings (like debug: true) to take effect
@@ -899,6 +899,16 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 
 	// The issuing CA names the directory initStores keeps the CA keys in,
 	// so an index that selects no usable identity is refused before it too.
+	// The effective index holds for this attempt only: a retry on this App
+	// does not read the file again, so a failure puts the configured one back.
+	if cfg := app.CAConfig; cfg != nil {
+		configured := cfg.SelectedCA
+		defer func() {
+			if initErr != nil {
+				cfg.SelectedCA = configured
+			}
+		}()
+	}
 	if err := app.preflightSelectedCA(initParams); err != nil {
 		return nil, err
 	}
@@ -4215,10 +4225,10 @@ func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 // preflightSelectedCA settles the issuing CA index before the datastores
 // start: it writes the effective index (see resolveSelectedCA) to
 // CAConfig.SelectedCA, so the stores and the CA constructors use the same
-// identity. A configuration without CA identities is left to the CA
-// constructors, which report it.
+// identity. An absent CA configuration selects nothing; one without
+// identities has no usable index and is refused like any other.
 func (app *App) preflightSelectedCA(initParams *AppInitParams) error {
-	if app.CAConfig == nil || len(app.CAConfig.Identity) == 0 {
+	if app.CAConfig == nil {
 		return nil
 	}
 	flag := 0
