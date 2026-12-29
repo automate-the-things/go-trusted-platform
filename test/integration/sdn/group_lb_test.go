@@ -47,12 +47,12 @@ const (
 	// with the same 4-tuple: the reply divert then reverse-translates the
 	// probe's replies as the VIP connection's, the probe fails and the
 	// prober demotes a healthy backend.
-	lbHostIP    = "10.240.0.1"
-	lbClientIP  = "10.240.0.2"
-	lbBackend1  = "10.240.0.11"
-	lbBackend2  = "10.240.0.12"
-	lbSubnet    = "10.240.0.0/24"
-	lbVIPAddr   = "10.240.0.100"
+	lbHostIP    = "198.18.40.1"
+	lbClientIP  = "198.18.40.2"
+	lbBackend1  = "198.18.40.11"
+	lbBackend2  = "198.18.40.12"
+	lbSubnet    = "198.18.40.0/24"
+	lbVIPAddr   = "198.18.40.100"
 	lbVIPPort   = 8080
 	lbBackPort  = 9001
 	lbClientNS  = "" // root namespace
@@ -69,10 +69,10 @@ const (
 	// behind one gateway interface do. The backend answers an on-link
 	// client directly, so only source NAT to the VIP brings its reply
 	// back through the gateway.
-	lbHairpinNet     = "10.241.0.0/24"
-	lbHairpinClient  = "10.241.0.2"
-	lbHairpinBackend = "10.241.0.12"
-	lbHairpinVIP     = "10.241.0.101"
+	lbHairpinNet     = "198.18.41.0/24"
+	lbHairpinClient  = "198.18.41.2"
+	lbHairpinBackend = "198.18.41.12"
+	lbHairpinVIP     = "198.18.41.101"
 	lbSegmentNS      = "tplb-seg"
 	lbHairpinCNS     = "tplb-hc"
 	lbHairpinBNS     = "tplb-hb"
@@ -446,7 +446,7 @@ func TestGroupLoadBalancer(t *testing.T) {
 	// #718: the harness supplies no reply flow, so a completed handshake
 	// and an answer through the VIP mean the load balancer reversed the
 	// backend's reply itself. Before the fix the client's SYN reached the
-	// backend and its SYN-ACK came back from 10.240.0.1x:9001, which the
+	// backend and its SYN-ACK came back from 198.18.40.1x:9001, which the
 	// client answers with a reset.
 	t.Run("RepliesAreReverseTranslated", func(t *testing.T) {
 		id, dialErr := dialVIPAndIdentify(t, 5*time.Second)

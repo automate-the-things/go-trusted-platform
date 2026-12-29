@@ -97,6 +97,11 @@ const (
 	// The profile ID is interpolated as the single format argument.
 	bmcEnrollPath = "/api/v1/bmc/%d/enroll"
 
+	// bmcEnrollTimeout bounds one enrollment request. The ceremony replaces
+	// the BMC's certificate and waits for the BMC to restart, which takes
+	// minutes; the control plane allows its reply the same window.
+	bmcEnrollTimeout = 15 * time.Minute
+
 	// bmcBackupDirMode is the permissions used when creating per-node backup
 	// directories under BackupsDir.
 	bmcBackupDirMode = 0700
@@ -1175,7 +1180,8 @@ type enrollResponse struct {
 // doEnrollRequest posts to POST /api/v1/bmc/{profileID}/enroll on the
 // control plane using the seeder's HTTP client (same TLS trust as seed phase).
 // An empty JSON object is sent as the request body so profile defaults drive
-// the ceremony.
+// the ceremony. The request gets its own timeout: the seeder client's is meant
+// for short calls, and ending the request early cancels the ceremony.
 func (o *Orchestrator) doEnrollRequest(ctx context.Context, client *http.Client, controlAddr string, profileID uint64) (*enrollResponse, error) {
 	url := fmt.Sprintf("https://"+controlAddr+bmcEnrollPath, profileID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader([]byte("{}")))
@@ -1184,7 +1190,9 @@ func (o *Orchestrator) doEnrollRequest(ctx context.Context, client *http.Client,
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := client.Do(req)
+	enrollClient := *client
+	enrollClient.Timeout = bmcEnrollTimeout
+	resp, err := enrollClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

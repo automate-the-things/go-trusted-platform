@@ -30,6 +30,14 @@ surfaces:
     owner: pkg/api/grpc/proto
     guard: proto-breaking
 
+  - name: grpc-wire-version
+    description: The number of the gRPC contract, which GetVersion returns as wire_version. It rises by one with each breaking change of the grpc-api surface.
+    version: "1"
+    version_source: const:pkg/api/wireversion.WireVersion
+    level: stable
+    owner: pkg/api/wireversion
+    guard: proto-breaking
+
   - name: rest-api
     description: The routes of the webservice's REST API under /api/v1, on its general listener and on its provisioning listener (RegisterProvisioningRoutes).
     version: v1
@@ -133,8 +141,8 @@ guards:
     test: sdk/go/internal/apisurface.TestExportedAPI_MatchesGolden
 
   - id: proto-breaking
-    status: planned
-    plan: docs/plans/2993.md slice 3 (proto-breaking)
+    status: built
+    test: pkg/arch.TestProtoBreaking_BreakWithoutVersionFails
 
   - id: cli-command-golden
     status: built

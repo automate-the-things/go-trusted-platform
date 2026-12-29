@@ -17,9 +17,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -291,39 +293,28 @@ func (h *Handler) cullLocked() {
 		}
 		rs = append(rs, rotatedFile{filepath.Join(h.dir, name), info.ModTime()})
 	}
-	// Oldest first.
+	// Oldest first; the timestamped name decides between equal mtimes.
 	for i := 0; i < len(rs); i++ {
 		for j := i + 1; j < len(rs); j++ {
-			if rs[j].mod.Before(rs[i].mod) {
+			if rs[j].mod.Before(rs[i].mod) || (rs[j].mod.Equal(rs[i].mod) && rs[j].path < rs[i].path) {
 				rs[i], rs[j] = rs[j], rs[i]
 			}
 		}
 	}
 	now := time.Now()
-	for _, r := range rs {
+	for i, r := range rs {
 		drop := false
 		if h.opts.MaxAge > 0 && now.Sub(r.mod) > h.opts.MaxAge {
 			drop = true
 		}
-		if !drop && h.opts.MaxFiles > 0 && len(rs)-h.numKeptAbove(rs, r) > h.opts.MaxFiles {
+		// len(rs)-i counts this file and every newer one.
+		if !drop && h.opts.MaxFiles > 0 && len(rs)-i > h.opts.MaxFiles {
 			drop = true
 		}
 		if drop {
 			_ = os.Remove(r.path)
 		}
 	}
-}
-
-// numKeptAbove counts entries with mod >= r.mod inclusive — used to
-// keep the N newest. Avoids importing sort just for this tiny case.
-func (h *Handler) numKeptAbove(rs []rotatedFile, r rotatedFile) int {
-	cnt := 0
-	for _, x := range rs {
-		if !x.mod.Before(r.mod) {
-			cnt++
-		}
-	}
-	return cnt
 }
 
 // Close flushes and closes the underlying file. After Close, the
@@ -443,6 +434,27 @@ func mergeAttr(dst map[string]any, a slog.Attr, group string) {
 		}
 		dst[key] = inner
 	default:
-		dst[key] = v.Any()
+		val := v.Any()
+		// encoding/json writes most error values as {}, so keep the text.
+		if err, ok := val.(error); ok {
+			val = errorText(err)
+		}
+		dst[key] = val
 	}
+}
+
+// errorText returns the message of err. A panic in its Error method does not
+// reach the caller that logs: as in log/slog, a nil pointer gives "<nil>" and
+// any other value gives the panic.
+func errorText(err error) (text string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+				text = "<nil>"
+				return
+			}
+			text = fmt.Sprintf("!PANIC: %v", r)
+		}
+	}()
+	return err.Error()
 }

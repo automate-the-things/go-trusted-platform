@@ -1557,7 +1557,7 @@ func TestOrchestratorContainerSpec_MeasurementGaps(t *testing.T) {
 		{
 			field:    "Network.DNSServers",
 			upstream: "orchestration.ContainerSpec.DNS",
-			mutate:   func(s *OrchestratorContainerSpec) { s.Network.DNSServers = []string{"10.0.0.1"} },
+			mutate:   func(s *OrchestratorContainerSpec) { s.Network.DNSServers = []string{"192.0.2.1"} },
 		},
 		{
 			field:    "Network.DNSSearch",
@@ -1569,7 +1569,7 @@ func TestOrchestratorContainerSpec_MeasurementGaps(t *testing.T) {
 			// no container. It must be measured the day it is wired.
 			field:    "Network.ExtraHosts (inert: nothing applies it)",
 			upstream: "orchestration.ContainerSpec.ExtraHosts",
-			mutate:   func(s *OrchestratorContainerSpec) { s.Network.ExtraHosts = []string{"evil:10.0.0.2"} },
+			mutate:   func(s *OrchestratorContainerSpec) { s.Network.ExtraHosts = []string{"evil:192.0.2.2"} },
 		},
 		{
 			// The SDN block is applied by the network manager after create,
@@ -1578,7 +1578,7 @@ func TestOrchestratorContainerSpec_MeasurementGaps(t *testing.T) {
 			upstream: "an SDN attachment digest folded into the measurement",
 			mutate: func(s *OrchestratorContainerSpec) {
 				s.Network.Mode = NetworkModeSDN
-				s.Network.SDN = &SDNConfig{Bridge: "br0", VLANID: 42, IPAddress: "10.0.0.9"}
+				s.Network.SDN = &SDNConfig{Bridge: "br0", VLANID: 42, IPAddress: "192.0.2.9"}
 			},
 		},
 	}

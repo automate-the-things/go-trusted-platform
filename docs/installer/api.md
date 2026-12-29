@@ -1,6 +1,6 @@
 # Installer — API
 
-> **Status: NORMATIVE** · Scope: installer, initrd, ISO and QEMU capabilities on every transport · Last verified: 2026-08-18
+> **Status: NORMATIVE** · Scope: installer, initrd, ISO and QEMU capabilities on every transport · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -14,10 +14,9 @@
 **The installer has no platform API surface.** There is no `/api/v1/install`,
 no `/api/v1/iso`, no `InstallerService` or `ISOService` in
 `pkg/api/grpc/proto/`, no `OpInstall*` or `OpISO*` opcode in
-`sdk/go/wire/quicwire/protocol.go`, and no `install_*` or `iso_*` MCP tool — all four
-grepped 2026-08-18.
+`sdk/go/wire/quicwire/protocol.go`, and no `install_*` or `iso_*` MCP tool.
 
-That is a **decision, not a gap.** Installation runs on install media, before
+That is by design. Installation runs on install media, before
 the node has an identity to authenticate with and before the transports exist
 to carry a request. The remote pieces that *do* need an API — device
 authorisation, config delivery, remote Secure Boot digest signing — are owned by
@@ -155,14 +154,14 @@ named. **Do not treat this table as the installer's API.**
 
 | Capability | Owned by | Where it is documented |
 |---|---|---|
-| Remote Secure Boot digest signing | Config delivery (`ConfigDeliveryService.SignDigest`) | [`docs/provisioning/api.md`](../provisioning/api.md) §3 — gRPC, QUIC (`0xCF`) and MCP; **no REST** |
+| Remote Secure Boot digest signing | Config delivery (`ConfigDeliveryService.SignDigest`) | [`docs/provisioning/api.md`](../provisioning/api.md) §3 — REST `POST /api/v1/provisioning/sign`, gRPC, QUIC (`0xCF`) and MCP |
 | Fetch a per-node install config before enrolment | Config delivery (`FetchConfig`, `GetNonce`) | [`docs/provisioning/api.md`](../provisioning/api.md) §3 |
 | Authorize / quarantine / retry a machine being provisioned | `PXEService` | [`docs/provisioning/api.md`](../provisioning/api.md) §2 |
-| Report install completion | `PXEService.WebhookComplete`, `POST /api/v1/pxe/webhook/complete`: mounted only when enabled; it needs an HMAC under `WebhookSecret`, a client certificate the listener verified (`401` otherwise) and a certificate whose fingerprint is the one recorded for the reported MAC's device (`403` otherwise) (#2927) | [`docs/provisioning/api.md`](../provisioning/api.md) §2 |
+| Report install completion | `PXEService.WebhookComplete`, `POST /api/v1/pxe/webhook/complete`: mounted only when enabled; it needs an HMAC under `WebhookSecret`, a client certificate the listener verified (`401` otherwise) and a certificate whose fingerprint is the one recorded for the reported MAC's device (`403` otherwise) | [`docs/provisioning/api.md`](../provisioning/api.md) §2 |
 | Upload the install log | iPXE HTTP server, `PUT /installs/{hostname}/{filename}` | [`docs/ipxe/api.md`](../ipxe/api.md) §3 |
 | Serve the network boot | iPXE DHCP/TFTP/HTTP | [`docs/ipxe/api.md`](../ipxe/api.md) |
 | Running-system LUKS operations | `LUKSService`, QUIC `0x9C` | [`docs/daemon/api.md`](../daemon/api.md) §4 |
-| BMC virtual-media boot of the ISO | `BMCService`, QUIC `0x9F`, 23 `platform_bmc_*` MCP tools | [`docs/provisioning/api.md`](../provisioning/api.md) §5 |
+| BMC virtual-media boot of the ISO | `BMCService`, QUIC `0x9F`, 25 `platform_bmc_*` MCP tools | [`docs/provisioning/api.md`](../provisioning/api.md) §5 |
 
 ## 8. Errors as they would cross a transport
 
@@ -180,7 +179,7 @@ errors in [engineering.md](engineering.md) §6 would be:
 | `0x07` | `StatusPermissionDenied` | 403 | `ErrSecureBoot`, `ErrModulesUnsigned` |
 | `0x0A` | `StatusUnavailable` | 503 | `ErrTPM` when no TPM device is present |
 
-This table is **illustrative**. Nothing in the code produces these codes today.
+Nothing in the code produces these codes for the installer.
 
 ## 9. Authorization
 

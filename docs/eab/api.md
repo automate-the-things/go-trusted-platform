@@ -1,6 +1,6 @@
 # ACME External Account Binding — API
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -20,10 +20,10 @@ For EAB specifically:
 | Transport | Entry point |
 |---|---|
 | Embedded | `ServiceRegistry.EAB` (`sdk/go/transport/embedded/adapter.go`), dispatched by gRPC full-method string |
-| Unix | `platform.v1.EABService` over the platformd Unix socket — **the same gRPC service set** |
-| gRPC | `platform.v1.EABService`, 11 RPCs (`pkg/api/grpc/proto/eab.proto`) |
-| REST | `/api/v1/eab/credentials` (`pkg/webservice/v1/rest/eab/router.go`) |
-| QUIC | `OpProvisioningCategory` (`0xCF`), sub-opcodes `0x10`–`0x1A` (`sdk/go/wire/quicwire/eab_opcodes.go`) |
+| Unix | `platform.v1.EABService` over `/run/platformd.sock` — the same gRPC service, no TLS, caller identified by kernel peer credentials |
+| gRPC | `platform.v1.EABService`, 11 RPCs (`pkg/api/grpc/proto/eab.proto`), TCP port 10443 by default |
+| REST | `/api/v1/eab/credentials` (`pkg/webservice/v1/rest/eab/router.go`), port 8443 by default |
+| QUIC | `OpProvisioningCategory` (`0xCF`), sub-opcodes `0x10`–`0x1A` (`sdk/go/wire/quicwire/eab_opcodes.go`), UDP port 9444 by default |
 | MCP | `platform_eab_*`, 11 tools (`pkg/api/mcp/eab_tools.go`) |
 
 **One implementation backs all six.** `EABGRPCService`
@@ -34,7 +34,10 @@ does not call `EABGRPCService`: it calls the same `eab.Service` and the same
 tenant decision, `scopeEABTenant` (`pkg/api/daemon/eab_tenant_authz.go`), and
 answers with the same gRPC class (§4).
 
-Sub-opcode allocation under `0xCF`:
+On QUIC, `payload[0]` is the sub-opcode and the rest is the encoded
+`platform.v1` request message; the answer payload is the encoded response
+message. `handleEABCategorySub` (`pkg/api/daemon/quic_eab.go`) serves the EAB
+range. Sub-opcode allocation under `0xCF`:
 
 ```
 0x01-0x07  config delivery (provisioning_opcodes.go)
@@ -46,9 +49,8 @@ Sub-opcode allocation under `0xCF`:
 
 ## 2. Capabilities
 
-Eleven capabilities, complete on all five reachable transports. The CLI column
-is not one of the six transports and is shown separately in [cli.md](cli.md);
-there is no `platformctl eab` group.
+Eleven capabilities, each on all six transports. The CLI is described in
+[cli.md](cli.md); there is no `platformctl eab` group.
 
 | Capability | Embedded (Go) | Unix | gRPC | REST | QUIC | MCP |
 |---|---|---|---|---|---|---|
@@ -68,7 +70,7 @@ REST route ordering matters and is handled: `/credentials/cleanup`,
 `/credentials/validate` and `/credentials/key/{key}` are registered **before**
 `/credentials/{id:[0-9]+}`, and the `{id}` pattern is digits-only, so no literal
 path segment is swallowed as an id. A non-numeric id matches no route and is
-answered 404 before any handler runs.
+answered 404 before any handler runs. An id beyond `uint64` is 400.
 
 The Go SDK's REST transport carries `credential_id` in the path, never the body
 (`eabCredentialRoute`, `sdk/go/transport/rest/adapter.go`). On revoke the
@@ -78,7 +80,16 @@ from the body.
 An ergonomic Go wrapper over the same eleven is
 `sdk/go/services/eab.Client` — note two names differ from the RPC:
 `GetQRCode` (not `GetCredentialQRCode`) and `GetEnrollmentURL` returns a bare
-`string`.
+`string`. Build it on any SDK transport connection:
+
+```go
+opts := platform.NewOptions(platform.WithUnixSocket("/run/platformd.sock"))
+conn, err := unix.Connect(ctx, opts) // sdk/go/transport/unix
+client, err := eab.NewClient(conn)
+cred, err := client.CreateCredential(ctx, &platformv1.CreateEABCredentialRequest{
+    ProfileId: 7, TenantId: "tenant-1", ExpiresInSeconds: 86400,
+})
+```
 
 ---
 
@@ -87,11 +98,39 @@ An ergonomic Go wrapper over the same eleven is
 Messages are defined in `pkg/api/grpc/proto/eab.proto`. The REST bodies are the
 protobuf JSON projections of the same messages.
 
+**REST.** A request body accepts both `key_id` and `keyId` spellings. An answer
+uses the `keyId` spelling, writes empty fields too, and is wrapped in the standard
+envelope (`WebServiceResponse`, `sdk/go/wire/restwire/envelope.go`): `code`,
+`success`, `error` and the message under `payload`.
+
+**MCP.** A tool's result is one `text` block that holds a JSON object
+([`docs/daemon/api.md`](../daemon/api.md) §1). Field names use the `key_id`
+spelling, ids are decimal strings, statuses are `active`, `revoked`, `expired`
+or `used`, and times are RFC 3339. An id argument may be a JSON number or a
+decimal string; use a string beyond 2^53. An id that does not parse is read as
+`0` and refused as missing.
+
+### MCP tool arguments
+
+| Tool | Arguments |
+|---|---|
+| `platform_eab_create_credential` | `profile_id` (required), `tenant_id` (required), `expires_in_seconds`, `hmac_key_length` |
+| `platform_eab_get_credential` | `credential_id` (required) |
+| `platform_eab_get_credential_by_key_id` | `key_id` (required) |
+| `platform_eab_list_credentials` | `tenant_id`, `profile_id`, `active_only`, `status`, `page`, `page_size`; all optional |
+| `platform_eab_revoke_credential` | `credential_id` (required), `revoker_id` |
+| `platform_eab_validate_credential` | `key_id` (required), `hmac_key` (required) |
+| `platform_eab_delete_credential` | `credential_id` (required) |
+| `platform_eab_mark_credential_used` | `credential_id` (required) |
+| `platform_eab_cleanup_expired_credentials` | `tenant_id` |
+| `platform_eab_get_credential_qr_code` | `credential_id` (required), `size` |
+| `platform_eab_get_enrollment_url` | `credential_id` (required), `path` |
+
 ### `EABCredential`
 
 | Field | Type | Notes |
 |---|---|---|
-| `id` | `uint64` | Decimal string in JSON surfaces |
+| `id` | `uint64` | Decimal string in JSON surfaces, as every `uint64` |
 | `key_id` | `string` | `base64url`, no padding |
 | `hmac_key` | `string` | `base64url`, no padding — **populated only in the create response** |
 | `profile_id` | `uint64` | Device profile |
@@ -103,61 +142,70 @@ protobuf JSON projections of the same messages.
 
 ### Create
 
-`CreateEABCredentialRequest`: `profile_id` (required, non-zero), `tenant_id`
-(depends on the transport: the MCP `platform_eab_create_credential` schema
-requires it non-empty and its handler refuses a call without one before the
-tenant decision; gRPC, QUIC and REST forward an omitted `tenant_id` to the
-tenant decision, whose answer to a request naming no tenant is an open
-question — see section 5, Authorization), `expires_in_seconds` (`int64`, 0 = no expiry),
-`hmac_key_length` (`int32`, 0 = 32, minimum 32).
+`CreateEABCredentialRequest`: `profile_id` (required, non-zero), `tenant_id`,
+`expires_in_seconds` (`int64`, 0 = no expiry, negative = `InvalidArgument`),
+`hmac_key_length` (`int32`, 0 = 32, 1–31 = `InvalidArgument`).
+
+An omitted `tenant_id` becomes the caller's own tenant (§5). When the caller has
+none to use (the system tenant, a local socket operator), the request is refused
+with `InvalidArgument` (`ErrInvalidTenantID`). The MCP tool requires
+`tenant_id` and refuses a call without it (`ErrEABTenantIDRequired`).
+
 `CreateEABCredentialResponse`: `credential` (with `hmac_key`), `timestamp`.
 REST returns **201 Created**.
 
 ### List
 
-`ListEABCredentialsRequest`: `tenant_id` (declared *required* in the proto
-comment), `profile_id` (optional filter), `pagination` (`PaginationRequest`),
-`status_filter` (`EABCredentialStatus`), `active_only` (`bool`).
+`ListEABCredentialsRequest`: `tenant_id` and `profile_id` (filters, both may be
+set), `pagination` (`PaginationRequest`), `status_filter`
+(`EABCredentialStatus`), `active_only` (`bool`: active and not expired).
 `ListEABCredentialsResponse`: `credentials` (no `hmac_key`), `pagination`,
-`total`, `timestamp`.
+`total` (of the filtered set), `timestamp`.
 
-Pagination is the shared `PaginationRequest`/`PaginationResponse` from
-`common.proto`. On the MCP surface, `page` and `page_size` of `0` mean "return
-the full set"; the service walks the store in pages of `eabPageCollectSize`
-(100) to assemble an unfiltered list. MCP lists through the same
-`collectEABCredentials` / `filterEABCredentials` / `paginatePage`
-path as gRPC, in gRPC's default order (`id` ascending); it has no `sort_by` or
-`ascending` argument. An unknown `status` is `InvalidArgument`.
+`pagination.sort_by` accepts `id` (the default) and `created_at`, in the
+direction of `ascending`; another field is `InvalidArgument`.
+
+REST takes the filters as query parameters: `tenant_id`, `profile_id`,
+`active_only`, `status` (`active`, `revoked`, `expired`, `used`, or the full
+enum name), `page` and `page_size`. REST and MCP have no sort parameter. An
+unknown `status` is refused on both (400, `InvalidArgument`).
+
+`page` starts at 1. On MCP, `page` and `page_size` of `0` mean the full set, in
+ascending `id` order.
 
 ### Validate
 
-`ValidateEABCredentialRequest`: `key_id`, `hmac_key` (both required,
-`base64url`).
+`ValidateEABCredentialRequest`: `key_id`, `hmac_key` (both required).
+`hmac_key` is base64, URL-safe or standard, with or without padding
+(`decodeEABHMACKey`); anything else is `InvalidArgument`.
 `ValidateEABCredentialResponse`: `valid` (`bool`), `credential` (only when
 valid, no `hmac_key`), `error_message`, `timestamp`.
 
 **A failed validation is a successful call.** `valid=false` with an
 `error_message` comes back as `StatusOK`/200, not as a transport error. Clients
-must check `valid`, not just the status.
+must check `valid`, not just the status. A valid credential of another tenant is
+`PermissionDenied` (§5).
 
 ### Revoke
 
 `RevokeEABCredentialRequest`: `credential_id`, `revoker_id` (`uint64`, "ID of
 the user performing the revocation"). `revoker_id` is only written to the
-daemon log line `eab credential revoked` (`pkg/api/daemon/eab_grpc_service.go:393`);
-the credential store does not record who revoked it. The MCP tool marks only
-`credential_id` as required; a missing `revoker_id` becomes `0`.
+daemon log line `eab credential revoked` (`EABGRPCService.RevokeCredential`);
+the credential store does not record who revoked it. The MCP tool returns
+`revoker_id` in its result and does not log it.
 
 ### QR code
 
-`GetEABCredentialQRCodeRequest`: `credential_id`, `size` (`int32`, default 256).
+`GetEABCredentialQRCodeRequest`: `credential_id`, `size` (`int32`, in pixels; 0 =
+256, negative = `InvalidArgument`; on REST the query parameter `size`).
 `GetEABCredentialQRCodeResponse`: `qr_code` (`bytes`, PNG), `content_type`
-(always `image/png`), `timestamp`. On MCP the PNG is base64-encoded in the tool
-result.
+(always `image/png`), `timestamp`. REST and MCP carry the PNG as base64 in JSON,
+in `payload.qrCode` and `qr_code`; REST does not answer with a raw image.
 
 ### Enrollment URL
 
-`GetEABEnrollmentURLRequest`: `credential_id`, `path` (optional override).
+`GetEABEnrollmentURLRequest`: `credential_id`, `path` (optional override; on
+REST the query parameter `path`).
 `GetEABEnrollmentURLResponse`: `url`, `timestamp`.
 
 The URL is built from the configured base
@@ -167,12 +215,11 @@ The URL is built from the configured base
 
 ### Cleanup
 
-`CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional; which
-callers may name a tenant, or none, is set by §5).
+`CleanupExpiredEABCredentialsRequest`: `tenant_id` (optional, see §5; REST reads
+it from the body or the query).
 `CleanupExpiredEABCredentialsResponse`: `deleted_count` (`int32`),
 `status`, `timestamp`. A named tenant deletes only that tenant's expired
-credentials (`cleanupExpiredEABCredentials`) on gRPC and MCP alike; before #304
-the MCP tool ignored `tenant_id` and swept every tenant.
+credentials (`cleanupExpiredEABCredentials`) on every transport.
 
 ---
 
@@ -181,12 +228,12 @@ the MCP tool ignored `tenant_id` and swept every tenant.
 | QUIC byte | Name | gRPC | REST | EAB cause |
 |---|---|---|---|---|
 | `0x00` | `StatusOK` | `OK` | 200 / 201 | — |
-| `0x01` | `StatusInvalidRequest` | `InvalidArgument` / `FailedPrecondition` | 400 / 409 | Malformed payload (`InvalidArgument`, 400); `ErrCredentialExpired`, `ErrCredentialRevoked`, `ErrCredentialAlreadyUsed` (`FailedPrecondition`, REST 409 — QUIC has no precondition byte, `pkg/api/daemon/quic_configdelivery.go:292`) |
+| `0x01` | `StatusInvalidRequest` | `InvalidArgument` / `FailedPrecondition` | 400 / 409 | Malformed payload (`InvalidArgument`, 400); `ErrCredentialExpired`, `ErrCredentialRevoked`, `ErrCredentialAlreadyUsed` (`FailedPrecondition`, REST 409 — QUIC has no precondition byte, `configDeliveryErrorToQUICResponse`) |
 | `0x02` | `StatusNotFound` | `NotFound` | 404 | `ErrCredentialNotFound` |
 | `0x03` | `StatusUnauthorized` | `Unauthenticated` | 401 | Token invalid |
 | `0x04` | `StatusInternalError` | `Internal` | 500 | `ErrKeyGenerationFailed`, `ErrQRCodeGenerationFailed`, `ErrFileExportFailed`, any unmatched error |
-| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` scope; a caller restricted to its own tenant naming another tenant's `tenant_id` on create, list or cleanup (§5) |
-| `0x09` | `StatusInvalidArgument` | `InvalidArgument` | 400 | `ErrInvalidCredential`, `ErrInvalidProfileID`, `ErrInvalidTenantID`, `ErrInvalidExpiresAt` |
+| `0x07` | `StatusPermissionDenied` | `PermissionDenied` | 403 | Missing `eab:*` permission or, on REST, `admin` role; another tenant's `tenant_id` or credential (§5) |
+| `0x09` | `StatusInvalidArgument` | `InvalidArgument` | 400 | `ErrInvalidCredential`, `ErrInvalidProfileID`, `ErrInvalidTenantID`, `ErrInvalidExpiresAt`, `ErrEABInvalidHMACKey`, `ErrEABInvalidQRCodeSize`, `ErrEABUnsupportedSortField`, `ErrEABUnsupportedStatusFilter` |
 | `0x0A` | `StatusUnavailable` | `Unavailable` | 503 | `ErrEABNotConfigured`, `ErrEABDeliveryNotConfigured` |
 
 **503 on every EAB call means the platform is not QuicBaaS-backed** — the
@@ -194,99 +241,63 @@ service registry returned no `eab.Service`, so `requireService` refuses. It is
 never `Unimplemented` and never a panic.
 
 **503 on QR code or enrollment URL only** means the delivery handler is
-unconfigured (`requireDelivery`) while the credential service is fine.
+absent (`requireDelivery`) while the credential service is fine. A missing
+base URL is different: `GetEnrollmentURL` alone returns `InvalidArgument` / 400,
+"base URL not configured".
+
+MCP errors carry the same gRPC class (`ErrEABToolFailure`,
+`pkg/api/daemon/mcp_eab.go`).
 
 ---
 
 ## 5. Authorization
 
-Both catalogs are **default-deny**
-([`docs/auth/architecture.md`](../auth/architecture.md)).
+The gRPC, QUIC and MCP permission tables are **default-deny**
+([`docs/auth/architecture.md`](../auth/architecture.md)). A caller without the
+permission is refused before the operation runs.
 
-**`EABService` is fully scoped on gRPC** (`pkg/api/grpc/method_permissions.go`):
+| Permission | gRPC and Unix RPCs, and their MCP tools | QUIC sub-opcodes |
+|---|---|---|
+| `eab:read` | `GetCredential`, `GetCredentialByKeyID`, `ListCredentials`, `ValidateCredential`, `GetCredentialQRCode`, `GetEnrollmentURL` | `EABSubGetCredential`, `EABSubGetCredentialByKeyID`, `EABSubListCredentials`, `EABSubValidateCredential`, `EABSubGetCredentialQRCode`, `EABSubGetEnrollmentURL` |
+| `eab:write` | `CreateCredential`, `RevokeCredential`, `MarkCredentialUsed`, `CleanupExpiredCredentials` | `EABSubCreateCredential`, `EABSubRevokeCredential`, `EABSubMarkCredentialUsed` |
+| `eab:delete` | `DeleteCredential` | `EABSubDeleteCredential`, `EABSubCleanupExpiredCredentials` |
 
-| Permission | RPCs |
-|---|---|
-| `eab:read` | `GetCredential`, `GetCredentialByKeyID`, `GetCredentialQRCode`, `GetEnrollmentURL`, `ListCredentials`, `ValidateCredential` |
-| `eab:write` | `CreateCredential`, `MarkCredentialUsed`, `RevokeCredential`, `CleanupExpiredCredentials` |
-| `eab:delete` | `DeleteCredential` |
+The tables are `pkg/api/grpc/method_permissions.go`,
+`pkg/api/quic/opcode_permissions.go` and `platformToolTable`
+(`pkg/api/mcp/tool_permissions.go`). Cleanup needs `eab:delete` on QUIC and
+`eab:write` on gRPC and MCP.
 
-**QUIC requires the `eab` scopes (#767).** The EAB sub-opcodes of
-`OpProvisioningCategory` (`0xCF`) are classified in
-`pkg/api/quic/opcode_permissions.go`:
+**REST needs the `admin` role** for every `/api/v1/eab/**` route
+([`docs/auth/architecture.md`](../auth/architecture.md) §6c).
 
-| Scope | Sub-opcodes |
-|---|---|
-| `eab:read` | `EABSubGetCredential`, `EABSubGetCredentialByKeyID`, `EABSubListCredentials`, `EABSubValidateCredential`, `EABSubGetCredentialQRCode`, `EABSubGetEnrollmentURL` |
-| `eab:write` | `EABSubCreateCredential`, `EABSubRevokeCredential`, `EABSubMarkCredentialUsed` |
-| `eab:delete` | `EABSubDeleteCredential`, `EABSubCleanupExpiredCredentials` |
+**`eab:read` reaches the HMAC secret.** The get and list operations omit
+`hmac_key`, but the QR code and the enrollment URL embed it by design
+(`pkg/eab/delivery.go`). Treat `eab:read` as credential-bearing.
 
-**MCP tools carry the gRPC scopes (#304).** Each `platform_eab_*` tool is in
-the MCP permission map (`pkg/api/mcp/authz.go`) with its gRPC twin's pair; a
-caller without it gets `AuthErrorPermissionDenied` and the tool never runs:
+### Tenants
 
-| Scope | MCP tools |
-|---|---|
-| `eab:read` | `platform_eab_get_credential`, `platform_eab_get_credential_by_key_id`, `platform_eab_list_credentials`, `platform_eab_validate_credential`, `platform_eab_get_credential_qr_code`, `platform_eab_get_enrollment_url` |
-| `eab:write` | `platform_eab_create_credential`, `platform_eab_revoke_credential`, `platform_eab_mark_credential_used`, `platform_eab_cleanup_expired_credentials` |
-| `eab:delete` | `platform_eab_delete_credential` |
+Every transport applies one tenant decision, `scopeEABTenant`
+(`pkg/api/daemon/eab_tenant_authz.go`), to every operation:
 
-QUIC puts `CleanupExpiredCredentials` under `eab:delete`; gRPC and MCP put it
-under `eab:write`. The two catalogs disagree on that one operation.
-
-MCP errors carry the gRPC class of §4 (`ErrEABToolFailure`,
-`pkg/api/daemon/mcp_eab.go`), so a missing credential is `NotFound` and a bad
-argument is `InvalidArgument` on both transports, not `Internal`.
-
-**Create, list and cleanup are bound to the caller's tenant.** gRPC (TCP, Unix
-socket and embedded), the QUIC EAB sub-opcodes, REST `/api/v1/eab/**` and the
-MCP `platform_eab_create_credential`, `platform_eab_list_credentials` and
-`platform_eab_cleanup_expired_credentials` tools pass the requested `tenant_id` through one decision, `scopeEABTenant`
-(`pkg/api/daemon/eab_tenant_authz.go`). A caller restricted to its own tenant that
-names another tenant's `tenant_id` is refused with `PermissionDenied`, and one
-that names no tenant never receives or removes another tenant's credentials.
-These two are the only guarantees this section makes. Whether any caller may
-act across tenants, and whether a request that reaches the tenant decision
-naming no tenant is answered or refused, are open questions of #2008 (Q1 and
-Q2 in `docs/plans/2008.md`); clients must not rely on either until the owner
-decides them. The second question does not cover MCP
-`platform_eab_create_credential`: its schema requires `tenant_id`, and its
-handler refuses a call without one (`ErrEABTenantIDRequired`) before the
-tenant decision runs. That requirement stands until the planned schema change.
-
-**`eab:read` does reach the HMAC secret.** `get_credential`, `get_by_key_id`
-and `list` omit `hmac_key` (`eabCredentialToPb(..., false)` and the MCP
-renderer), but the QR code and the enrollment URL embed it by design
-(`pkg/eab/delivery.go`) and are `eab:read` on gRPC, QUIC and MCP. Treat
-`eab:read` as credential-bearing.
-
-### REST is gated on the `admin` role (#165)
-
-`/api/v1/eab/**` requires an authenticated caller holding `admin`. An EAB
-credential is a bearer secret that authorises certificate issuance, so create,
-revoke, delete and the credential listing are all credential-bearing — before
-#165 they answered a caller with no token at all.
-
-This changes the REST position only. The gRPC, Unix, QUIC, MCP and embedded
-positions described above are unchanged. See
-[`docs/auth/architecture.md`](../auth/architecture.md) §6c.
+| Caller | `tenant_id` left out (create, list, cleanup) | Another tenant named, or another tenant's credential |
+|---|---|---|
+| A caller of a tenant | Its own tenant is used | `PermissionDenied` |
+| A caller of the system tenant | List and cleanup cover every tenant; create is refused | Allowed |
+| A local operator on the Unix socket, root or the daemon's own user | List and cleanup cover every tenant; create is refused | Allowed |
+| A token without a tenant, or any other caller | `PermissionDenied` | `PermissionDenied` |
 
 ---
 
 ## 6. Pagination
 
-`ListCredentials` is the only unbounded result set. It takes
-`PaginationRequest` and returns `PaginationResponse` plus `total`. The tenant
-decision of §5 runs first: `ListCredentials` resolves the caller's tenant and
-filters the credentials, then pages the filtered set. A request with no
-pagination returns the full authorized, filtered result — every credential
-the caller may see, never another tenant's credentials for a caller
-restricted to its own tenant. How the server gathers that set depends on the
-resolved filters: a tenant- or profile-filtered list reads one full slice from
-`ListByTenant` or `ListByProfile`, whatever the client's pagination; only
-when both the resolved tenant and the profile are empty does the server read
-the whole store in pages of 100 (`eabPageCollectSize`). That is acceptable for
-fleet-sized credential counts, not for unbounded ones.
+`ListCredentials` is the only unbounded result set. It takes `PaginationRequest`
+and returns `PaginationResponse` plus `total`. The server applies the tenant
+decision of §5, collects and filters the credentials, sorts them, and then cuts
+the page. A request with no pagination returns the full filtered result.
+
+A list with a tenant or a profile reads that tenant's or profile's credentials in
+one slice (`ListByTenant`, `ListByProfile`). Only when both are empty does the
+server read the whole store, in pages of 100 (`eabPageCollectSize`).
 
 `ListByProfile` and `ListByTenant` on the Go `Service` interface are
 **unpaginated** and return a full slice. They are backed by full store scans
@@ -298,7 +309,7 @@ fleet-sized credential counts, not for unbounded ones.
 
 REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion` `0x01`
 with EAB sub-opcodes `0x10`–`0x1A` under category `0xCF`. Nothing in this
-feature is deprecated. No route has been renamed.
+feature is deprecated.
 
 ---
 

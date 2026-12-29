@@ -128,8 +128,10 @@ type mockServiceProvider struct {
 	daemonVersionFunc      func(ctx context.Context) (interface{}, error)
 	daemonListServicesFunc func(ctx context.Context) (interface{}, error)
 	// daemonListServicesTypes and daemonListServicesStatuses are the filter
-	// the last DaemonListServices call received (#3429).
+	// the last DaemonListServicesFiltered call received (#3429), and
+	// daemonListServicesCalls counts the unfiltered DaemonListServices calls.
 	daemonListServicesTypes, daemonListServicesStatuses []string
+	daemonListServicesCalls                             int
 	daemonGetServiceFunc                                func(ctx context.Context, name string) (interface{}, error)
 	daemonListProtocolsFunc                             func(ctx context.Context) (interface{}, error)
 	daemonGetConfigFunc                                 func(ctx context.Context, section string) (interface{}, error)
@@ -1359,7 +1361,16 @@ func (m *mockServiceProvider) DaemonVersion(ctx context.Context) (interface{}, e
 	return nil, nil
 }
 
-func (m *mockServiceProvider) DaemonListServices(ctx context.Context, types, statuses []string) (interface{}, error) {
+func (m *mockServiceProvider) DaemonListServices(ctx context.Context) (interface{}, error) {
+	m.daemonListServicesCalls++
+	if m.daemonListServicesFunc != nil {
+		return m.daemonListServicesFunc(ctx)
+	}
+	return nil, nil
+}
+
+// DaemonListServicesFiltered implements daemonServiceListFilterer.
+func (m *mockServiceProvider) DaemonListServicesFiltered(ctx context.Context, types, statuses []string) (interface{}, error) {
 	m.daemonListServicesTypes, m.daemonListServicesStatuses = types, statuses
 	if m.daemonListServicesFunc != nil {
 		return m.daemonListServicesFunc(ctx)

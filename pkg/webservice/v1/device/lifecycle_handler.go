@@ -26,7 +26,7 @@ import (
 )
 
 // LifecycleHandler serves the operator Enable/Disable Device flow:
-// POST /api/v1/devices/{id}/disable and POST /api/v1/devices/{id}/enable.
+// POST /api/v1/platform/devices/{id}/disable and POST /api/v1/platform/devices/{id}/enable.
 type LifecycleHandler interface {
 	HandleDisable(w http.ResponseWriter, r *http.Request)
 	HandleEnable(w http.ResponseWriter, r *http.Request)
@@ -80,7 +80,7 @@ func NewLifecycleHandler(
 	}
 }
 
-// HandleDisable handles POST /api/v1/devices/{id}/disable.
+// HandleDisable handles POST /api/v1/platform/devices/{id}/disable.
 func (h *lifecycleHandler) HandleDisable(w http.ResponseWriter, r *http.Request) {
 	deviceID := mux.Vars(r)["id"]
 	if deviceID == "" {
@@ -112,7 +112,7 @@ func (h *lifecycleHandler) HandleDisable(w http.ResponseWriter, r *http.Request)
 	h.responseWriter.Success200(w, r, lifecycleResponseBody(resp))
 }
 
-// HandleEnable handles POST /api/v1/devices/{id}/enable.
+// HandleEnable handles POST /api/v1/platform/devices/{id}/enable.
 func (h *lifecycleHandler) HandleEnable(w http.ResponseWriter, r *http.Request) {
 	deviceID := mux.Vars(r)["id"]
 	if deviceID == "" {

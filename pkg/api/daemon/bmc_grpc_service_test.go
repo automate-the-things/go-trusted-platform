@@ -394,7 +394,7 @@ func TestBMCPowerOn_InvalidProfileID(t *testing.T) {
 func TestBMCPowerOn_PreStatusError(t *testing.T) {
 	fake := &fakeBMCService{
 		powerStatusSequence: []powerStatusStep{
-			{err: bmc.ErrConnectionFailed{Address: "10.0.0.1", Cause: errors.New("boom")}},
+			{err: bmc.ErrConnectionFailed{Address: "198.18.0.1", Cause: errors.New("boom")}},
 		},
 	}
 	svc := newTestService(fake, nil)

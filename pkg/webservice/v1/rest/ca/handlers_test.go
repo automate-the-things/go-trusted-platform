@@ -940,7 +940,7 @@ func TestIssueCertificate_Success(t *testing.T) {
 		// Proto-shaped request body. KeyAlgorithm uses the enum name.
 		body := []byte(`{"request":{
 			"subject":{"commonName":"server.example.com","organization":"Example Corp","country":"US"},
-			"sans":{"dnsNames":["server.example.com","api.example.com"],"ipAddresses":["192.168.1.1"]},
+			"sans":{"dnsNames":["server.example.com","api.example.com"],"ipAddresses":["192.0.2.1"]},
 			"validDays":365,
 			"keyAlgorithm":"KEY_ALGORITHM_ECDSA_P256",
 			"storeType":"software",

@@ -447,7 +447,7 @@ func TestDescribe_ReportsSourcesAndAnchors(t *testing.T) {
 func TestValidHostIdentity(t *testing.T) {
 	assert.True(t, validHostIdentity("cp.example.internal"))
 	assert.True(t, validHostIdentity("node-01"))
-	assert.True(t, validHostIdentity("10.0.0.1"))
+	assert.True(t, validHostIdentity("192.0.2.1"))
 	assert.False(t, validHostIdentity(""))
 	assert.False(t, validHostIdentity("-leading.example"))
 	assert.False(t, validHostIdentity("trailing-.example"))

@@ -17,9 +17,11 @@ package quic
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -114,7 +116,7 @@ func newTestGatewayService() *testGatewayService {
 		},
 		bgpStatusResp: &BGPStatusInfo{
 			Enabled:           true,
-			RouterID:          "10.0.0.1",
+			RouterID:          "198.18.0.1",
 			LocalAS:           65000,
 			HoldTime:          90,
 			KeepaliveInterval: 30,
@@ -126,7 +128,7 @@ func newTestGatewayService() *testGatewayService {
 		},
 		bgpPeersResp: []*BGPPeerInfo{
 			{
-				Address:          "10.0.0.2",
+				Address:          "198.18.0.2",
 				RemoteAS:         65001,
 				LocalAS:          65000,
 				State:            "established",
@@ -137,7 +139,7 @@ func newTestGatewayService() *testGatewayService {
 				Uptime:           1800,
 			},
 			{
-				Address:          "10.0.0.3",
+				Address:          "198.18.0.3",
 				RemoteAS:         65002,
 				LocalAS:          65000,
 				State:            "established",
@@ -150,13 +152,13 @@ func newTestGatewayService() *testGatewayService {
 		},
 		prefixesResp: []*PrefixInfo{
 			{
-				Prefix:      "192.168.1.0/24",
+				Prefix:      "198.19.1.0/24",
 				Origin:      "igp",
 				Status:      "active",
 				AnnouncedAt: now,
 			},
 			{
-				Prefix:      "192.168.2.0/24",
+				Prefix:      "198.19.2.0/24",
 				Origin:      "igp",
 				Status:      "active",
 				AnnouncedAt: now,
@@ -166,8 +168,8 @@ func newTestGatewayService() *testGatewayService {
 			{
 				ID:           "pool-1",
 				Name:         "Production",
-				CIDR:         "10.0.0.0/24",
-				Gateway:      "10.0.0.1",
+				CIDR:         "198.18.0.0/24",
+				Gateway:      "198.18.0.1",
 				TotalIPs:     254,
 				AllocatedIPs: 50,
 				AvailableIPs: 204,
@@ -177,8 +179,8 @@ func newTestGatewayService() *testGatewayService {
 			{
 				ID:           "pool-2",
 				Name:         "Development",
-				CIDR:         "10.0.1.0/24",
-				Gateway:      "10.0.1.1",
+				CIDR:         "198.18.1.0/24",
+				Gateway:      "198.18.1.1",
 				TotalIPs:     254,
 				AllocatedIPs: 10,
 				AvailableIPs: 244,
@@ -189,8 +191,8 @@ func newTestGatewayService() *testGatewayService {
 		createPoolResp: &IPAMPoolInfo{
 			ID:           "pool-new",
 			Name:         "TestPool",
-			CIDR:         "10.0.2.0/24",
-			Gateway:      "10.0.2.1",
+			CIDR:         "198.18.2.0/24",
+			Gateway:      "198.18.2.1",
 			TotalIPs:     254,
 			AllocatedIPs: 0,
 			AvailableIPs: 254,
@@ -200,7 +202,7 @@ func newTestGatewayService() *testGatewayService {
 		allocationResp: &IPAllocationInfo{
 			ID:        "alloc-1",
 			PoolID:    "pool-1",
-			IPAddress: "10.0.0.50",
+			IPAddress: "198.18.0.50",
 			Status:    "active",
 			Type:      "dynamic",
 			CreatedAt: now,
@@ -210,7 +212,7 @@ func newTestGatewayService() *testGatewayService {
 			{
 				ID:        "alloc-1",
 				PoolID:    "pool-1",
-				IPAddress: "10.0.0.50",
+				IPAddress: "198.18.0.50",
 				Status:    "active",
 				Type:      "dynamic",
 				CreatedAt: now,
@@ -219,7 +221,7 @@ func newTestGatewayService() *testGatewayService {
 			{
 				ID:        "alloc-2",
 				PoolID:    "pool-1",
-				IPAddress: "10.0.0.51",
+				IPAddress: "198.18.0.51",
 				Status:    "active",
 				Type:      "dynamic",
 				CreatedAt: now,
@@ -761,7 +763,7 @@ func TestGatewayHandleBGPStatus(t *testing.T) {
 
 		assert.NotNil(t, bgpResp.Status)
 		assert.True(t, bgpResp.Status.Enabled)
-		assert.Equal(t, "10.0.0.1", bgpResp.Status.RouterID)
+		assert.Equal(t, "198.18.0.1", bgpResp.Status.RouterID)
 		assert.Equal(t, uint32(65000), bgpResp.Status.LocalAS)
 	})
 
@@ -924,8 +926,8 @@ func TestGatewayHandleAnnouncePrefix(t *testing.T) {
 		handler, service := createTestGatewayHandler()
 
 		announceReq := &GatewayAnnouncePrefixRequest{
-			Prefix:    "192.168.100.0/24",
-			NextHop:   "10.0.0.1",
+			Prefix:    "198.19.100.0/24",
+			NextHop:   "198.18.0.1",
 			LocalPref: 100,
 		}
 
@@ -940,14 +942,14 @@ func TestGatewayHandleAnnouncePrefix(t *testing.T) {
 		resp := handler.HandleRequest(ctx, req)
 
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
-		assert.Equal(t, "192.168.100.0/24", service.lastPrefix)
-		assert.Equal(t, "10.0.0.1", service.lastPrefixOpts.NextHop)
+		assert.Equal(t, "198.19.100.0/24", service.lastPrefix)
+		assert.Equal(t, "198.18.0.1", service.lastPrefixOpts.NextHop)
 
 		var announceResp GatewayAnnouncePrefixResponse
 		err = quicwire.DecodePayload(resp.Payload, &announceResp)
 		require.NoError(t, err)
 
-		assert.Equal(t, "192.168.100.0/24", announceResp.Prefix)
+		assert.Equal(t, "198.19.100.0/24", announceResp.Prefix)
 		assert.True(t, announceResp.Success)
 	})
 
@@ -956,7 +958,7 @@ func TestGatewayHandleAnnouncePrefix(t *testing.T) {
 		handler := NewGatewayHandler(newGatewayTestLogger(), nil)
 
 		announceReq := &GatewayAnnouncePrefixRequest{
-			Prefix: "192.168.100.0/24",
+			Prefix: "198.19.100.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(announceReq)
@@ -1033,7 +1035,7 @@ func TestGatewayHandleAnnouncePrefix(t *testing.T) {
 		service.announcePrefixErr = ErrGatewayPrefixAlreadyExists
 
 		announceReq := &GatewayAnnouncePrefixRequest{
-			Prefix: "192.168.100.0/24",
+			Prefix: "198.19.100.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(announceReq)
@@ -1063,7 +1065,7 @@ func TestGatewayHandleWithdrawPrefix(t *testing.T) {
 		handler, service := createTestGatewayHandler()
 
 		withdrawReq := &GatewayWithdrawPrefixRequest{
-			Prefix: "192.168.100.0/24",
+			Prefix: "198.19.100.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(withdrawReq)
@@ -1077,13 +1079,13 @@ func TestGatewayHandleWithdrawPrefix(t *testing.T) {
 		resp := handler.HandleRequest(ctx, req)
 
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
-		assert.Equal(t, "192.168.100.0/24", service.lastPrefix)
+		assert.Equal(t, "198.19.100.0/24", service.lastPrefix)
 
 		var withdrawResp GatewayWithdrawPrefixResponse
 		err = quicwire.DecodePayload(resp.Payload, &withdrawResp)
 		require.NoError(t, err)
 
-		assert.Equal(t, "192.168.100.0/24", withdrawResp.Prefix)
+		assert.Equal(t, "198.19.100.0/24", withdrawResp.Prefix)
 		assert.True(t, withdrawResp.Success)
 	})
 
@@ -1092,7 +1094,7 @@ func TestGatewayHandleWithdrawPrefix(t *testing.T) {
 		handler := NewGatewayHandler(newGatewayTestLogger(), nil)
 
 		withdrawReq := &GatewayWithdrawPrefixRequest{
-			Prefix: "192.168.100.0/24",
+			Prefix: "198.19.100.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(withdrawReq)
@@ -1168,7 +1170,7 @@ func TestGatewayHandleWithdrawPrefix(t *testing.T) {
 		service.withdrawPrefixErr = ErrGatewayPrefixNotFound
 
 		withdrawReq := &GatewayWithdrawPrefixRequest{
-			Prefix: "192.168.100.0/24",
+			Prefix: "198.19.100.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(withdrawReq)
@@ -1529,8 +1531,8 @@ func TestGatewayHandleCreateIPAMPool(t *testing.T) {
 
 		createReq := &GatewayCreateIPAMPoolRequest{
 			Name:    "TestPool",
-			CIDR:    "10.0.2.0/24",
-			Gateway: "10.0.2.1",
+			CIDR:    "198.18.2.0/24",
+			Gateway: "198.18.2.1",
 		}
 
 		payload, err := quicwire.EncodePayload(createReq)
@@ -1545,8 +1547,8 @@ func TestGatewayHandleCreateIPAMPool(t *testing.T) {
 
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
 		assert.Equal(t, "TestPool", service.lastCreatePoolOpts.Name)
-		assert.Equal(t, "10.0.2.0/24", service.lastCreatePoolOpts.CIDR)
-		assert.Equal(t, "10.0.2.1", service.lastCreatePoolOpts.Gateway)
+		assert.Equal(t, "198.18.2.0/24", service.lastCreatePoolOpts.CIDR)
+		assert.Equal(t, "198.18.2.1", service.lastCreatePoolOpts.Gateway)
 
 		var createResp GatewayCreateIPAMPoolResponse
 		err = quicwire.DecodePayload(resp.Payload, &createResp)
@@ -1563,7 +1565,7 @@ func TestGatewayHandleCreateIPAMPool(t *testing.T) {
 
 		createReq := &GatewayCreateIPAMPoolRequest{
 			Name: "TestPool",
-			CIDR: "10.0.2.0/24",
+			CIDR: "198.18.2.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(createReq)
@@ -1584,7 +1586,7 @@ func TestGatewayHandleCreateIPAMPool(t *testing.T) {
 		handler, _ := createTestGatewayHandler()
 
 		createReq := &GatewayCreateIPAMPoolRequest{
-			CIDR: "10.0.2.0/24",
+			CIDR: "198.18.2.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(createReq)
@@ -1666,7 +1668,7 @@ func TestGatewayHandleCreateIPAMPool(t *testing.T) {
 
 		createReq := &GatewayCreateIPAMPoolRequest{
 			Name: "TestPool",
-			CIDR: "10.0.2.0/24",
+			CIDR: "198.18.2.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(createReq)
@@ -1689,7 +1691,7 @@ func TestGatewayHandleCreateIPAMPool(t *testing.T) {
 
 		createReq := &GatewayCreateIPAMPoolRequest{
 			Name: "TestPool",
-			CIDR: "10.0.2.0/24",
+			CIDR: "198.18.2.0/24",
 		}
 
 		payload, err := quicwire.EncodePayload(createReq)
@@ -1871,7 +1873,7 @@ func TestGatewayHandleGetIPAMPool(t *testing.T) {
 		assert.NotNil(t, getResp.Pool)
 		assert.Equal(t, "pool-1", getResp.Pool.ID)
 		assert.Equal(t, "Production", getResp.Pool.Name)
-		assert.Equal(t, "10.0.0.0/24", getResp.Pool.CIDR)
+		assert.Equal(t, "198.18.0.0/24", getResp.Pool.CIDR)
 	})
 
 	t.Run("returns not found when pool does not exist", func(t *testing.T) {
@@ -2056,7 +2058,7 @@ func TestGatewayHandleAllocateIP(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.NotNil(t, allocResp.Allocation)
-		assert.Equal(t, "10.0.0.50", allocResp.Allocation.IPAddress)
+		assert.Equal(t, "198.18.0.50", allocResp.Allocation.IPAddress)
 	})
 
 	t.Run("allocates specific IP successfully", func(t *testing.T) {
@@ -2065,7 +2067,7 @@ func TestGatewayHandleAllocateIP(t *testing.T) {
 
 		allocReq := &GatewayAllocateIPRequest{
 			PoolID:    "pool-1",
-			IPAddress: "10.0.0.100",
+			IPAddress: "198.18.0.100",
 		}
 
 		payload, err := quicwire.EncodePayload(allocReq)
@@ -2079,7 +2081,7 @@ func TestGatewayHandleAllocateIP(t *testing.T) {
 		resp := handler.HandleRequest(ctx, req)
 
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
-		assert.Equal(t, "10.0.0.100", service.lastAllocateOpts.IPAddress)
+		assert.Equal(t, "198.18.0.100", service.lastAllocateOpts.IPAddress)
 	})
 
 	t.Run("returns error when service unavailable", func(t *testing.T) {
@@ -2218,7 +2220,7 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 
 		releaseReq := &GatewayReleaseIPRequest{
 			PoolID:    "pool-1",
-			IPAddress: "10.0.0.50",
+			IPAddress: "198.18.0.50",
 		}
 
 		payload, err := quicwire.EncodePayload(releaseReq)
@@ -2233,14 +2235,14 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
 		assert.Equal(t, "pool-1", service.lastPoolID)
-		assert.Equal(t, "10.0.0.50", service.lastReleaseIP)
+		assert.Equal(t, "198.18.0.50", service.lastReleaseIP)
 
 		var releaseResp GatewayReleaseIPResponse
 		err = quicwire.DecodePayload(resp.Payload, &releaseResp)
 		require.NoError(t, err)
 
 		assert.Equal(t, "pool-1", releaseResp.PoolID)
-		assert.Equal(t, "10.0.0.50", releaseResp.IPAddress)
+		assert.Equal(t, "198.18.0.50", releaseResp.IPAddress)
 		assert.True(t, releaseResp.Success)
 	})
 
@@ -2250,7 +2252,7 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 
 		releaseReq := &GatewayReleaseIPRequest{
 			PoolID:    "pool-1",
-			IPAddress: "10.0.0.50",
+			IPAddress: "198.18.0.50",
 		}
 
 		payload, err := quicwire.EncodePayload(releaseReq)
@@ -2273,7 +2275,7 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 		// pool_id is optional, as on gRPC, REST and the CLI, which release
 		// by address; it used to be required on QUIC alone (#730).
 		releaseReq := &GatewayReleaseIPRequest{
-			IPAddress: "10.0.0.50",
+			IPAddress: "198.18.0.50",
 		}
 
 		payload, err := quicwire.EncodePayload(releaseReq)
@@ -2288,7 +2290,7 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 
 		assert.Equal(t, quicwire.StatusOK, resp.Status)
 		assert.Empty(t, service.lastPoolID)
-		assert.Equal(t, "10.0.0.50", service.lastReleaseIP)
+		assert.Equal(t, "198.18.0.50", service.lastReleaseIP)
 	})
 
 	t.Run("returns error for missing IP address", func(t *testing.T) {
@@ -2356,7 +2358,7 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 
 		releaseReq := &GatewayReleaseIPRequest{
 			PoolID:    "pool-1",
-			IPAddress: "10.0.0.99",
+			IPAddress: "198.18.0.99",
 		}
 
 		payload, err := quicwire.EncodePayload(releaseReq)
@@ -2376,6 +2378,106 @@ func TestGatewayHandleReleaseIP(t *testing.T) {
 // =============================================================================
 // Test: handleListAllocations
 // =============================================================================
+
+func TestGatewayIPAMListsWithoutALimitAreWhole(t *testing.T) {
+	t.Parallel()
+
+	const stored = int(gatewayMaxLimit) + 1
+	handler, service := createTestGatewayHandler()
+	service.ipamPoolsResp = make([]*IPAMPoolInfo, stored)
+	service.allocationsResp = make([]*IPAllocationInfo, stored)
+	for i := range stored {
+		service.ipamPoolsResp[i] = &IPAMPoolInfo{ID: "pool"}
+		service.allocationsResp[i] = &IPAllocationInfo{PoolID: "pool"}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		limit int32
+		want  int
+	}{
+		{name: "no limit", limit: 0, want: stored},
+		{name: "a limit", limit: 7, want: 7},
+		{name: "a limit above the most", limit: gatewayMaxLimit + 1, want: int(gatewayMaxLimit)},
+		{name: "a negative limit", limit: -1, want: int(gatewayDefaultLimit)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pools GatewayListIPAMPoolsResponse
+			listGatewayIPAM(t, handler, quicwire.OpGatewayListIPAMPools,
+				&GatewayListIPAMPoolsRequest{Limit: tc.limit}, &pools)
+			assert.Len(t, pools.Pools, tc.want)
+			assert.Equal(t, int32(tc.want), pools.Count)
+			assert.Equal(t, int32(stored), pools.Total)
+
+			var allocations GatewayListAllocationsResponse
+			listGatewayIPAM(t, handler, quicwire.OpGatewayListAllocations,
+				&GatewayListAllocationsRequest{Limit: tc.limit}, &allocations)
+			assert.Len(t, allocations.Allocations, tc.want)
+			assert.Equal(t, int32(tc.want), allocations.Count)
+			assert.Equal(t, int32(stored), allocations.Total)
+		})
+	}
+}
+
+func TestListIPAMPage(t *testing.T) {
+	t.Parallel()
+
+	items := []int{4, 1, 3, 0, 2}
+	for _, tc := range []struct {
+		name          string
+		offset, limit int32
+		want          []int
+	}{
+		{name: "no limit is every entry in order", want: []int{0, 1, 2, 3, 4}},
+		{name: "no limit starts at the offset", offset: 3, want: []int{3, 4}},
+		{name: "a page", offset: 1, limit: 2, want: []int{1, 2}},
+		{name: "an offset past the end", offset: 9, want: []int{}},
+	} {
+		page, total, err := listIPAMPage(items, tc.offset, tc.limit, cmp.Compare[int])
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.want, page, tc.name)
+		assert.Equal(t, int32(len(items)), total, tc.name)
+	}
+	assert.Equal(t, []int{4, 1, 3, 0, 2}, items, "the caller's list is left as it was")
+}
+
+func TestCompareIPAllocations(t *testing.T) {
+	t.Parallel()
+
+	ordered := []*IPAllocationInfo{
+		{PoolID: "a", IPAddress: "192.0.2.2", ID: "1"},
+		{PoolID: "b", IPAddress: "192.0.2.1", ID: "1"},
+		{PoolID: "b", IPAddress: "192.0.2.1", ID: "2"},
+		{PoolID: "b", IPAddress: "192.0.2.3", ID: "0"},
+	}
+	assert.True(t, slices.IsSortedFunc(ordered, compareIPAllocations))
+	assert.Negative(t, compareIPAllocations(ordered[1], ordered[2]))
+	assert.Zero(t, compareIPAllocations(ordered[0], ordered[0]))
+}
+
+func TestGatewayIPAMListsRefuseANegativeOffset(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := createTestGatewayHandler()
+	for _, resp := range []*quicwire.Response{
+		gatewayListCall(t, handler, quicwire.OpGatewayListIPAMPools, &GatewayListIPAMPoolsRequest{Offset: -1}),
+		gatewayListCall(t, handler, quicwire.OpGatewayListAllocations, &GatewayListAllocationsRequest{Offset: -1}),
+	} {
+		assert.Equal(t, quicwire.StatusInvalidRequest, resp.Status)
+		assert.Contains(t, string(resp.Payload), ErrGatewayNegativeOffset.Error())
+	}
+}
+
+// listGatewayIPAM sends one IPAM list request and decodes its reply.
+func listGatewayIPAM(t *testing.T, handler *GatewayHandler, opcode byte, req, reply any) {
+	t.Helper()
+
+	payload, err := quicwire.EncodePayload(req)
+	require.NoError(t, err)
+	resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: opcode, Payload: payload})
+	require.Equal(t, quicwire.StatusOK, resp.Status)
+	require.NoError(t, quicwire.DecodePayload(resp.Payload, reply))
+}
 
 func TestGatewayHandleListAllocations(t *testing.T) {
 	t.Parallel()

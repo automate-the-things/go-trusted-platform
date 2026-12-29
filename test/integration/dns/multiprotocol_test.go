@@ -30,6 +30,7 @@ package dns
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,6 +190,35 @@ func testZoneCreate(t *testing.T, ctx context.Context, cmd DNSCommands, prefix s
 
 		_, err := cmd.CreateZone(testCtx, opts)
 		require.Error(t, err, "CreateZone should fail with empty name")
+	})
+
+	// A second create of a stored name is refused, with or without the
+	// trailing dot, and the stored zone reads back as it was.
+	t.Run("CreateExistingZoneFails", func(t *testing.T) {
+		zoneName := fmt.Sprintf("%s-create-existing.test.", prefix)
+		_, err := cmd.CreateZone(testCtx, CreateZoneOptions{
+			Name:        zoneName,
+			TTL:         3600,
+			Description: "Zone created first",
+		})
+		require.NoError(t, err, "Setup: CreateZone should succeed")
+
+		for _, name := range []string{zoneName, strings.TrimSuffix(zoneName, ".")} {
+			_, err = cmd.CreateZone(testCtx, CreateZoneOptions{
+				Name:        name,
+				TTL:         60,
+				Description: "Zone created second",
+			})
+			require.Error(t, err, "a second CreateZone of %s must be refused", name)
+			msg := strings.ToLower(err.Error())
+			assert.True(t, strings.Contains(msg, "already exists") || strings.Contains(msg, "alreadyexists"),
+				"the refusal names the cause: %v", err)
+		}
+
+		result, err := cmd.GetZone(testCtx, zoneName)
+		require.NoError(t, err, "GetZone should succeed")
+		assert.Equal(t, "Zone created first", result.Description, "a refused create changed the zone")
+		assert.Equal(t, uint32(3600), result.TTL, "a refused create changed the TTL")
 	})
 }
 

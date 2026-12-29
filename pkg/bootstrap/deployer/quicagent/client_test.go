@@ -118,11 +118,13 @@ func TestConnectNegotiatesAESGCM(t *testing.T) {
 	}
 }
 
-// promptCtx bounds a call that must fail on its own, well before the
-// deadline.
+// promptCtx bounds a call that must fail on its own, before the deadline. The
+// deadline only tells such a call from one that waits for its context, so it
+// is far above the time the call needs: encoding a frame over the size limit
+// takes seconds under the race detector on a busy machine.
 func promptCtx(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	t.Cleanup(cancel)
 	return ctx
 }

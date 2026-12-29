@@ -88,6 +88,10 @@ func TestErrResponseFrom_RefusalCarriesSentinelText(t *testing.T) {
 		{ErrLUKSRootRequired, quicwire.StatusPermissionDenied},
 		{fmt.Errorf("enroll: %w", ErrLUKSRootRequired), quicwire.StatusPermissionDenied},
 		{ErrLUKSNotConfigured, quicwire.StatusUnavailable},
+		{ErrLUKSFIDO2NotWired, quicwire.StatusUnavailable},
+		{ErrLUKSTPMNotWired, quicwire.StatusUnavailable},
+		{ErrLUKSHardwareUnavailable, quicwire.StatusUnavailable},
+		{fmt.Errorf("enroll: %w", ErrLUKSHardwareUnavailable), quicwire.StatusUnavailable},
 		{ErrFIDO2UsernameRequired, quicwire.StatusInvalidArgument},
 		{ErrPIVKeyImportUnsupported, quicwire.StatusNotImplemented},
 	}

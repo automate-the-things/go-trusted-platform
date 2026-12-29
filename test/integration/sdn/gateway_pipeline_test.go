@@ -47,10 +47,10 @@ const (
 	gwPipeNATBridge = "tp-gwpipe-nat"
 	gwPipeLBBridge  = "tp-gwpipe-lb"
 
-	gwPipeNATInternal = "10.231.1.0/24"
-	gwPipeNATClientIP = "10.231.1.5"
-	gwPipeNATServerIP = "10.231.2.5"
-	gwPipeNATExternal = "10.231.2.250"
+	gwPipeNATInternal = "198.18.11.0/24"
+	gwPipeNATClientIP = "198.18.11.5"
+	gwPipeNATServerIP = "198.18.12.5"
+	gwPipeNATExternal = "198.18.12.250"
 	gwPipeNATPort     = 9191
 )
 
@@ -214,7 +214,7 @@ func TestGatewayPipeline_NATTranslatesEgress(t *testing.T) {
 	bridge := setupTestBridge(t, gwPipeNATBridge)
 	client := newOVSDBClient(t)
 
-	clientEP := createNSEndpoint(t, bridge.name, "tpgwn-c", gwPipeNATClientIP+"/24", 0, "10.231.2.0/24")
+	clientEP := createNSEndpoint(t, bridge.name, "tpgwn-c", gwPipeNATClientIP+"/24", 0, "198.18.12.0/24")
 	uplink := createNSEndpoint(t, bridge.name, "tpgwn-u", gwPipeNATServerIP+"/24", 0, gwPipeNATInternal)
 	_ = clientEP
 	// The far side must NOT own the external address. The translated

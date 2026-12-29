@@ -118,4 +118,27 @@ func TestPerfRouter_ConntrackBadZone(t *testing.T) {
 	}
 }
 
+// TestPerfRouter_MalformedQueryRefused: URL.Query drops a malformed pair,
+// so ?zone=%zz would read every zone; both routes refuse a malformed query
+// string with 400 before the backend.
+func TestPerfRouter_MalformedQueryRefused(t *testing.T) {
+	for _, path := range []string{
+		"/sdn/gateway/perf/conntrack?zone=%zz",
+		"/sdn/gateway/perf/conntrack?zone=7&x=%zz",
+		"/sdn/gateway/perf/datapath?bridge=%zz",
+		"/sdn/gateway/perf/datapath?bridge=br-int&x=%zz",
+	} {
+		t.Run(path, func(t *testing.T) {
+			svc := &mockLBGatewayService{}
+			rec := serveGateway(t, newGatewayStatusTestRouter(t, svc, admitAll), http.MethodGet, path, nil)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+			}
+			if svc.calls != 0 {
+				t.Fatalf("a malformed query reached the backend")
+			}
+		})
+	}
+}
+
 func ptrUint32(v uint32) *uint32 { return &v }

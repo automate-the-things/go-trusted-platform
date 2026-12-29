@@ -1041,7 +1041,15 @@ func tenantStateName(state platformv1.TenantState) string {
 	return state.String()
 }
 
-// formatTenant renders a Tenant as a tool result.
+// isolationClassNames maps the wire isolation class to the tenant package's
+// class word, which is what the other tenant surfaces show.
+var isolationClassNames = map[platformv1.TenantIsolationClass]string{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:    string(tenant.IsolationClassSharedNetwork),
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER: string(tenant.IsolationClassDedicatedCluster),
+}
+
+// formatTenant renders a Tenant as a tool result. A tenant with no isolation
+// class has no isolation_class entry.
 func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	if t == nil {
 		return nil
@@ -1067,6 +1075,9 @@ func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	}
 	if annotations := t.GetAnnotations(); len(annotations) > 0 {
 		result["annotations"] = annotations
+	}
+	if class, ok := isolationClassNames[t.GetIsolationClass()]; ok {
+		result["isolation_class"] = class
 	}
 
 	return result

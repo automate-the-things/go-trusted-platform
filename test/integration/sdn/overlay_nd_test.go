@@ -50,7 +50,7 @@ const (
 
 	// ovlNDSolicitorCIDR only brings the namespace's VLAN interface up; the
 	// solicitations are written raw.
-	ovlNDSolicitorCIDR = "10.70.9.2/24"
+	ovlNDSolicitorCIDR = "198.18.70.2/24"
 
 	// ovlNDNoAnswerWait bounds the wait for an advertisement that must not
 	// come, once the controller has already accounted for the solicitation.
@@ -134,7 +134,7 @@ func TestOverlayND_SuppressesKnownTargets(t *testing.T) {
 
 	ofClient := bridge.createClient(t)
 	ovsClient := newOVSDBClient(t)
-	handler := startOverlay(ctx, t, ovlNDBridge, netip.MustParseAddr("10.70.9.1"), ovsClient, ofClient, ep.HostIf)
+	handler := startOverlay(ctx, t, ovlNDBridge, netip.MustParseAddr("198.18.70.1"), ovsClient, ofClient, ep.HostIf)
 	dumpBridgeOnFailure(t, bridge.name)
 
 	require.NoError(t, handler.AddVNI(ctx, ovlNDVNI, ovlNDVLAN))

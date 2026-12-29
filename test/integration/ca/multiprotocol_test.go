@@ -43,6 +43,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers/surface"
@@ -129,6 +131,14 @@ func testCAProtocol(t *testing.T, ctx context.Context, cmd CACommands) {
 	t.Run("ExportBundle", func(t *testing.T) {
 		testExportBundle(t, ctx, cmd)
 	})
+
+	t.Run("Init", func(t *testing.T) {
+		testCAInit(t, ctx, cmd)
+	})
+
+	t.Run("TrustInstallUninstall", func(t *testing.T) {
+		testCATrustInstallUninstall(t, ctx, cmd)
+	})
 }
 
 // =============================================================================
@@ -202,7 +212,7 @@ func testIssueCertificate(t *testing.T, ctx context.Context, cmd CACommands, pre
 			Algorithm:  "ECDSA-P256",
 			ValidDays:  365,
 			SANsDNS:    []string{"www.example.com", "api.example.com"},
-			SANsIPs:    []string{"192.168.1.1", "10.0.0.1"},
+			SANsIPs:    []string{"198.51.100.1", "192.0.2.1"},
 		}
 
 		result, err := cmd.IssueCertificate(testCtx, opts)
@@ -704,4 +714,112 @@ func testExportBundle(t *testing.T, ctx context.Context, cmd CACommands) {
 		assert.Equal(t, tmpFile, result.FilePath, "File path should match")
 		assert.Greater(t, result.Size, int64(0), "File size should be positive")
 	})
+}
+
+// =============================================================================
+// CA Lifecycle Tests
+// =============================================================================
+
+// testCAInit runs init on the harness CA, which platformd initialised at
+// start-up: plain init answers with the CA as it is, and force is refused.
+func testCAInit(t *testing.T, ctx context.Context, cmd CACommands) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if !platformAdminAdapters[cmd.Name()] {
+		t.Run("RefusesANonAdminAdapter", func(t *testing.T) {
+			_, err := cmd.Init(testCtx, InitOptions{})
+			require.Error(t, err, "CA init must be refused")
+		})
+		return
+	}
+
+	t.Run("AnswersAlreadyInitialised", func(t *testing.T) {
+		result, err := cmd.Init(testCtx, InitOptions{})
+		require.NoError(t, err, "Init on an initialised CA should succeed")
+		require.NotNil(t, result)
+		assert.True(t, result.Success, "Init should be successful")
+		assert.True(t, result.IsInitialized, "The answer should report an initialised CA")
+		// platformctl prints the CA info only, not the status message.
+		if cmd.Name() != "CLI" {
+			assert.Equal(t, "CA already initialised", result.Message)
+		}
+	})
+
+	t.Run("RefusesForceOnAnInitialisedCA", func(t *testing.T) {
+		before, err := cmd.Info(testCtx)
+		require.NoError(t, err)
+		require.NotNil(t, before.RootCertificate)
+
+		_, err = cmd.Init(testCtx, InitOptions{Force: true})
+		require.ErrorContains(t, err, "re-initialising an existing CA is not supported")
+		// platformctl reports the refusal as text and exit status only.
+		if cmd.Name() != "CLI" {
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+		}
+
+		after, err := cmd.Info(testCtx)
+		require.NoError(t, err)
+		require.NotNil(t, after.RootCertificate)
+		assert.Equal(t, before.RootCertificate.Serial, after.RootCertificate.Serial, "A refused init must leave the root in place")
+	})
+}
+
+// daemonTrustPath is where platformd installs the CA's root certificate
+// (defaultCATrustInstallPath in pkg/api/daemon).
+const daemonTrustPath = "/usr/local/share/ca-certificates/trusted-platform-ca.crt"
+
+// testCATrustInstallUninstall installs the CA into the daemon's system trust
+// path and removes it again, repeating each step to check it is idempotent.
+func testCATrustInstallUninstall(t *testing.T, ctx context.Context, cmd CACommands) {
+	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if !platformAdminAdapters[cmd.Name()] {
+		t.Run("RefusesANonAdminAdapter", func(t *testing.T) {
+			_, err := cmd.InstallCACertificates(testCtx)
+			require.Error(t, err, "Trust install must be refused")
+			_, err = cmd.UninstallCACertificates(testCtx)
+			require.Error(t, err, "Trust uninstall must be refused")
+		})
+		return
+	}
+
+	t.Cleanup(func() {
+		// testCtx is already cancelled when cleanups run.
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		_, err := cmd.UninstallCACertificates(cleanupCtx)
+		assert.NoError(t, err, "Cleanup should leave no CA certificate in the trust path")
+	})
+
+	// Start-up may have installed the bundle: begin with nothing installed.
+	_, err := cmd.UninstallCACertificates(testCtx)
+	require.NoError(t, err, "Clearing the trust path should succeed")
+
+	installed, err := cmd.InstallCACertificates(testCtx)
+	require.NoError(t, err, "Install should succeed")
+	require.NotNil(t, installed)
+	assert.True(t, installed.Success)
+	assert.Positive(t, installed.CertificatesInstalled, "Install should report what it wrote")
+	assert.Equal(t, daemonTrustPath, installed.InstallPath)
+
+	again, err := cmd.InstallCACertificates(testCtx)
+	require.NoError(t, err, "A second install should succeed")
+	require.NotNil(t, again)
+	assert.Equal(t, "CA certificates already installed", again.Message)
+	assert.Zero(t, again.CertificatesInstalled, "A second install should write nothing")
+	assert.Equal(t, daemonTrustPath, again.InstallPath)
+
+	removed, err := cmd.UninstallCACertificates(testCtx)
+	require.NoError(t, err, "Uninstall should succeed")
+	require.NotNil(t, removed)
+	assert.True(t, removed.Success)
+	assert.Equal(t, installed.CertificatesInstalled, removed.CertificatesRemoved, "Uninstall should remove what install wrote")
+
+	nothing, err := cmd.UninstallCACertificates(testCtx)
+	require.NoError(t, err, "A second uninstall should succeed")
+	require.NotNil(t, nothing)
+	assert.Equal(t, "nothing installed", nothing.Message)
+	assert.Zero(t, nothing.CertificatesRemoved, "A second uninstall should remove nothing")
 }

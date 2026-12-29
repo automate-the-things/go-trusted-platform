@@ -889,7 +889,7 @@ func vpnGatewayConfig(t *testing.T) *gateway.GatewayConfig {
 			Listener: vpn.ListenerConfig{BindHost: "127.0.0.1", Port: port},
 			MASQUE: vpn.MASQUESettings{
 				Template: "https://gw.example:4433/.well-known/masque/ip/",
-				Routes:   []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+				Routes:   []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")},
 			},
 		}},
 		Runtime: &gateway.GatewayRuntime{VPN: &gateway.VPNRuntime{

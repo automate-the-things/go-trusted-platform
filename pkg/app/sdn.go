@@ -1161,7 +1161,7 @@ func (e ErrSDNBondBridgeUndeclared) Error() string {
 // Idempotent: returns nil if the port already exists under the same
 // name on the bridge.
 func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installer.BondConfig) error {
-	if len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" {
+	if isOVSTrunkBond(bond) {
 		return app.addOVSTrunkPort(ctx, bridge, bond.Interfaces[0])
 	}
 	if len(bond.Interfaces) < 2 {
@@ -1187,6 +1187,16 @@ func (app *App) createOVSBond(ctx context.Context, bridge string, bond *installe
 		return &WrappedError{Msg: "ovs.AddBond", Err: err}
 	}
 	return nil
+}
+
+// isOVSTrunkBond reports whether bond is a one-member trunk: one named member,
+// `type: ovs` written out and a `bridge` named on the bond, as the installer's
+// network validation requires. Any other short bond keeps the two-member
+// refusal, so a configuration that did not pass validation fails closed.
+func isOVSTrunkBond(bond *installer.BondConfig) bool {
+	return len(bond.Interfaces) == 1 && bond.Interfaces[0] != "" &&
+		bond.Type == installer.BondTypeOVS &&
+		bond.Bridge != ""
 }
 
 // addOVSTrunkPort adds member to bridge as a plain OVS port: the uplink of a

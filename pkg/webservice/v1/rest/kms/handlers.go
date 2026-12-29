@@ -14,6 +14,7 @@
 package kms
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,19 +26,26 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/keymaterial"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	kmssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kms"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 )
+
+// maxRewrapBodyBytes caps a rewrap body. It holds the base64 of a 4 MiB
+// request, the SDK's default message size, with room for the JSON around it.
+const maxRewrapBodyBytes = 6 << 20
 
 // Handlers serves /api/v1/kms by delegating to QuicBaaS SDK clients.
 type Handlers struct {
@@ -139,6 +147,15 @@ func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		h.respWriter.Error500(w, r, err)
 	}
+}
+
+// writeError answers err with a status the response writer has no method for.
+func (h *Handlers) writeError(w http.ResponseWriter, r *http.Request, status int, err error) {
+	h.respWriter.Write(w, r, status, restwire.WebServiceResponse{
+		Code:    status,
+		Error:   err.Error(),
+		Success: false,
+	})
 }
 
 // =============================================================================
@@ -795,6 +812,78 @@ func (h *Handlers) Decrypt(w http.ResponseWriter, r *http.Request) {
 	// Decrypt recovers key material as often as data: a data key unwrapped
 	// here must stay out of the debug log, as it does when it is minted.
 	h.success200(w, r, keymaterial.Wrap(&DecryptResponse{Plaintext: resp.Plaintext}))
+}
+
+// Rewrap handles POST /api/v1/kms/rewrap. The crypto service rewraps under one
+// key and one context, from the version the ciphertext names, so a request for
+// anything else is refused rather than served by a decrypt here.
+func (h *Handlers) Rewrap(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureCrypto(w, r) {
+		return
+	}
+	var req RewrapRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxRewrapBodyBytes)
+	if err := h.decodeJSON(r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			h.writeError(w, r, http.StatusRequestEntityTooLarge, &ErrRequestTooLarge{Limit: tooLarge.Limit})
+			return
+		}
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	if err := req.validate(); err != nil {
+		h.respWriter.Error400(w, r, err)
+		return
+	}
+	ctx, cancel := h.ctx(r)
+	defer cancel()
+	resp, err := h.crypto.Rewrap(ctx, &cryptoclient.RewrapRequest{
+		KeyID:      req.SourceKeyID,
+		Ciphertext: req.Ciphertext,
+		Context:    req.SourceContext,
+		Nonce:      req.SourceNonce,
+	})
+	if err != nil {
+		// The error's type decides the status; only an error that names no
+		// class is mapped by its text.
+		if errclass.Code(err) != codes.Internal {
+			h.writeError(w, r, errclass.HTTPStatus(err), err)
+			return
+		}
+		h.fail(w, r, err)
+		return
+	}
+	// The debug log records response bodies; a wrapped copy stays out of it.
+	h.success200(w, r, keymaterial.Wrap(&RewrapResponse{
+		SourceKeyID:      req.SourceKeyID,
+		DestinationKeyID: req.DestinationKeyID,
+		SourceKeyVersion: resp.OldKeyVersion,
+		DestKeyVersion:   resp.NewKeyVersion,
+		Ciphertext:       resp.Ciphertext,
+		Nonce:            resp.Nonce,
+		Timestamp:        time.Now().Unix(),
+	}))
+}
+
+// validate reports the first field the crypto service's rewrap cannot honour.
+// An absent dest_context means the source context is kept.
+func (req *RewrapRequest) validate() error {
+	switch {
+	case req.SourceKeyID == "":
+		return &ErrInvalidRequest{Field: "source_key_id", Reason: "is required"}
+	case req.DestinationKeyID == "":
+		return &ErrInvalidRequest{Field: "destination_key_id", Reason: "is required"}
+	case len(req.Ciphertext) == 0:
+		return &ErrInvalidRequest{Field: "ciphertext", Reason: "is required"}
+	case req.DestinationKeyID != req.SourceKeyID:
+		return &ErrInvalidRequest{Field: "destination_key_id", Reason: "rewrap to another key is not supported"}
+	case req.DestContext != nil && !bytes.Equal(req.DestContext, req.SourceContext):
+		return &ErrInvalidRequest{Field: "dest_context", Reason: "rewrap to another context is not supported"}
+	case req.SourceKeyVersion != 0:
+		return &ErrKeyVersionUnsupported{Version: req.SourceKeyVersion}
+	}
+	return nil
 }
 
 // Sign handles POST /api/v1/kms/sign/{name}.

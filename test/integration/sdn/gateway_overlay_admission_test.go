@@ -229,6 +229,15 @@ func enrollFabricDevice(t *testing.T, ctx context.Context, client platform.Clien
 // verdict is a failure for absence of evidence, which must still revoke.
 func recordFailedVerdict(t *testing.T, ctx context.Context, client platform.Client, deviceID uint64) {
 	t.Helper()
+	// Attest on a server-issued challenge so the request passes the
+	// challenge checks and reaches the verifier, which records the failed
+	// verdict this test relies on.
+	challenge, err := client.Device().IssueAttestationChallenge(ctx, &platformv1.IssueAttestationChallengeRequest{
+		DeviceId: strconv.FormatUint(deviceID, 10),
+	})
+	if err != nil {
+		t.Fatalf("issue attestation challenge for device %d: %v", deviceID, err)
+	}
 	evidence, err := json.Marshal(struct {
 		Quote     []byte         `json:"quote"`
 		Signature []byte         `json:"signature"`
@@ -237,15 +246,16 @@ func recordFailedVerdict(t *testing.T, ctx context.Context, client platform.Clie
 	}{
 		Quote:     []byte("not-a-tpms-attest-structure"),
 		Signature: []byte("not-a-signature"),
-		Nonce:     []byte("overlay-admission-nonce"),
+		Nonce:     challenge.GetNonce(),
 		PCRs:      map[int][]byte{0: make([]byte, 32)},
 	})
 	if err != nil {
 		t.Fatalf("marshal evidence: %v", err)
 	}
 	resp, err := client.Device().AttestDevice(ctx, &platformv1.AttestDeviceRequest{
-		DeviceId: strconv.FormatUint(deviceID, 10),
-		Evidence: evidence,
+		DeviceId:    strconv.FormatUint(deviceID, 10),
+		Evidence:    evidence,
+		ChallengeId: challenge.GetChallengeId(),
 	})
 	if err != nil {
 		t.Fatalf("attest device %d: %v", deviceID, err)

@@ -85,8 +85,8 @@ func TestResolveDaemonListeners_InvalidValueIsAStartupError(t *testing.T) {
 // `daemon:` section reaches every daemon listener field, including the
 // QUIC server's own address and an MCP config the defaults left nil.
 func TestApplyDaemonListeners_WritesEveryTransport(t *testing.T) {
-	t.Setenv("PLATFORMD_DAEMON_REST_BIND_HOST", "10.0.0.1")
-	t.Setenv("PLATFORMD_DAEMON_GRPC_BIND_HOST", "10.0.0.2")
+	t.Setenv("PLATFORMD_DAEMON_REST_BIND_HOST", "192.0.2.1")
+	t.Setenv("PLATFORMD_DAEMON_GRPC_BIND_HOST", "192.0.2.2")
 	t.Setenv("PLATFORMD_DAEMON_QUIC_BIND_HOST", "::1")
 	t.Setenv("PLATFORMD_DAEMON_MCP_PORT", "29445")
 	listeners, err := resolveDaemonListeners(serveCmd)
@@ -98,8 +98,8 @@ func TestApplyDaemonListeners_WritesEveryTransport(t *testing.T) {
 	cfg.MCPConfig = nil
 	applyDaemonListeners(cfg, listeners)
 
-	assert.Equal(t, "10.0.0.1:8443", cfg.RESTListenAddr)
-	assert.Equal(t, "10.0.0.2:10443", cfg.GRPCListenAddr)
+	assert.Equal(t, "192.0.2.1:8443", cfg.RESTListenAddr)
+	assert.Equal(t, "192.0.2.2:10443", cfg.GRPCListenAddr)
 	assert.Equal(t, "[::1]:9444", cfg.QUICListenAddr)
 	assert.Equal(t, "[::1]:9444", cfg.QUICConfig.ListenAddr)
 	require.NotNil(t, cfg.MCPConfig)
@@ -111,7 +111,7 @@ func TestApplyDaemonListeners_WritesEveryTransport(t *testing.T) {
 // REST and its bind host in that mode), and that a missing QUIC config is
 // not invented.
 func TestApplyDaemonListeners_LeavesRESTToTheWebservice(t *testing.T) {
-	t.Setenv("PLATFORMD_DAEMON_REST_BIND_HOST", "10.0.0.1")
+	t.Setenv("PLATFORMD_DAEMON_REST_BIND_HOST", "192.0.2.1")
 	listeners, err := resolveDaemonListeners(serveCmd)
 	require.NoError(t, err)
 
