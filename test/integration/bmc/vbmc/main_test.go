@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/quirks"
@@ -280,6 +281,43 @@ func TestSystemIdentity_CustomVendor(t *testing.T) {
 	}
 	if sys["SerialNumber"] == "" || sys["SKU"] == "" {
 		t.Errorf("custom vendor identity incomplete: %v", sys)
+	}
+}
+
+// TestMachineHealth: the System resource carries the health a test sets, and
+// no Status when none is set.
+func TestMachineHealth(t *testing.T) {
+	s := &vbmcServer{cfg: config{vendor: "Dell"}}
+	set := func(method, body string) int {
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, httptest.NewRequest(method, "/debug/health", strings.NewReader(body)))
+		return rec.Code
+	}
+	status := func() any {
+		_, sys := get(t, s, "/redfish/v1/Systems/1")
+		return sys["Status"]
+	}
+
+	if got := status(); got != nil {
+		t.Errorf("Status before any is set = %v, want none", got)
+	}
+	if code := set(http.MethodPut, `{"Health":"Critical"}`); code != http.StatusNoContent {
+		t.Fatalf("PUT /debug/health = %d, want 204", code)
+	}
+	if got, ok := status().(map[string]any); !ok || got["Health"] != "Critical" {
+		t.Errorf("Status = %v, want Health Critical", status())
+	}
+	if code := set(http.MethodPost, `{"Health":"OK"}`); code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /debug/health = %d, want 405", code)
+	}
+	if code := set(http.MethodPut, `not JSON`); code != http.StatusBadRequest {
+		t.Errorf("PUT of a body that is not JSON = %d, want 400", code)
+	}
+	if code := set(http.MethodPut, `{"Health":""}`); code != http.StatusNoContent {
+		t.Fatalf("PUT /debug/health = %d, want 204", code)
+	}
+	if got := status(); got != nil {
+		t.Errorf("Status after it is cleared = %v, want none", got)
 	}
 }
 

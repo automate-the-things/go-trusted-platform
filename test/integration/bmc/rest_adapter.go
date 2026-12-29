@@ -381,6 +381,7 @@ func (r *RESTAdapter) GetSystemInfo(ctx context.Context, profileID uint64) (*bmc
 		FirmwareVersion: resp.BMCVersion,
 		BIOSVersion:     resp.BIOSVersion,
 		PowerState:      powerState,
+		Health:          resp.Health,
 	}, nil
 }
 
@@ -577,6 +578,7 @@ type restSystemInfoResponse struct {
 	BIOSVersion  string `json:"bios_version"`
 	BMCVersion   string `json:"bmc_version"`
 	PowerState   string `json:"power_state"`
+	Health       string `json:"health"`
 }
 
 type restUserInfo struct {

@@ -28,6 +28,7 @@
 package bmc_integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -331,6 +332,31 @@ func GetStats(ctx context.Context, flavor VBMCFlavor) (*Stats, error) {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// SetMachineHealth sets the Status.Health the vBMC reports for its
+// ComputerSystem, in the words of Redfish ("OK", "Warning", "Critical").
+// Empty makes the vBMC report no health.
+func SetMachineHealth(ctx context.Context, flavor VBMCFlavor, health string) error {
+	host, port := Endpoint(flavor)
+	url := fmt.Sprintf("https://%s:%d/debug/health", host, port)
+	body, err := json.Marshal(map[string]string{"Health": health})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := vbmcInsecureHTTPClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("vBMC health: status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // ErrVBMCUnreachable wraps a failure to reach the vBMC service
