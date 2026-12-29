@@ -1816,6 +1816,46 @@ func TestAdapter_StopWithClientCloseError(t *testing.T) {
 	}
 }
 
+// TestAdapter_StopRetriesAFailedClose pins that the adapter counts as closed
+// only once its client closed.
+func TestAdapter_StopRetriesAFailedClose(t *testing.T) {
+	mock := newMockClient()
+	mock.closeErr = errors.New("close failed")
+	adapter := createTestAdapterWithMock(t, mock)
+
+	if err := adapter.Stop(context.Background()); err == nil {
+		t.Fatal("expected the close error")
+	}
+	if adapter.IsClosed() {
+		t.Fatal("the adapter counts as closed after a failed close")
+	}
+
+	mock.closeErr = nil
+	if err := adapter.Stop(context.Background()); err != nil {
+		t.Fatalf("second stop: %v", err)
+	}
+	if !mock.closed || !adapter.IsClosed() {
+		t.Fatal("the second stop did not close the client")
+	}
+}
+
+// TestAdapter_FailedConnectClosesTheClient pins that a client that cannot
+// connect is not left open.
+func TestAdapter_FailedConnectClosesTheClient(t *testing.T) {
+	mock := newMockClient()
+	mock.connectErr = errors.New("refused")
+	adapter := createTestAdapterWithMock(t, mock)
+
+	err := adapter.connect(context.Background(), mock)
+	var failed ErrConnectionFailed
+	if !errors.As(err, &failed) || !errors.Is(failed.Cause, mock.connectErr) {
+		t.Fatalf("expected ErrConnectionFailed with its cause, got %v", err)
+	}
+	if !mock.closed {
+		t.Fatal("the client was left open")
+	}
+}
+
 func TestAdapter_OperationsWithMockedClient(t *testing.T) {
 	ctx := context.Background()
 
