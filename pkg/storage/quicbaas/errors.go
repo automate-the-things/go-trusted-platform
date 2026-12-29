@@ -286,6 +286,15 @@ func (e ErrFactoryClosed) Error() string {
 	return "quicbaas factory is closed"
 }
 
+// ErrFactoryStopping is returned by a DAO getter once a Stop has begun on
+// the factory, or after a failed one left parts of it running: the DAO
+// would sit on a closed storage or client.
+type ErrFactoryStopping struct{}
+
+func (e ErrFactoryStopping) Error() string {
+	return "quicbaas factory is stopping"
+}
+
 // ErrSDKClientClosed is returned when operations are attempted on a closed SDK client.
 type ErrSDKClientClosed struct{}
 
@@ -350,4 +359,15 @@ func (e ErrContextCancelled) Error() string {
 
 func (e ErrContextCancelled) Unwrap() error {
 	return e.Cause
+}
+
+// ErrUnexpectedResponse is returned when an SDK transport request answers
+// with a value of a type other than the one the method expects.
+type ErrUnexpectedResponse struct {
+	Method string
+	Got    interface{}
+}
+
+func (e ErrUnexpectedResponse) Error() string {
+	return fmt.Sprintf("unexpected response type %T for %s", e.Got, e.Method)
 }

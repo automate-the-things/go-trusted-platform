@@ -13,6 +13,7 @@ import type { ApiClient } from '../client/api-client.js';
 import type { Transport } from '../transport/transport.js';
 import type { ApiResponse } from '../types/api.js';
 import { BaseService } from './base-service.js';
+import { ApiError } from '../errors/api-error.js';
 import type {
   CreateBundleRequest,
   ListBundlesRequest,
@@ -20,6 +21,7 @@ import type {
   CloneTemplateRequest,
   CreateBundleResponse,
   GetBundleResponse,
+  ImportBundleResponse,
   DeleteBundleResponse,
   ListBundlesResponse,
   CreateTemplateResponse,
@@ -42,15 +44,10 @@ import type {
   ExtendBundlePCRRequest,
   ExtendBundlePCRResponse,
   ReadBundlePCRResponse,
+  GetBundleStateResponse,
   VTPMRuntimeStatus,
-  VTPMBundle,
   CreateBundleOptions,
   CreateTemplateOptions,
-  BundleMode,
-  EKAlgorithm,
-  VTPMManifest,
-  WireManifest,
-  WireSecureBootKeyPaths,
 } from '../types/vtpm.js';
 import { BUNDLE_MODE_WIRE_NAMES, EK_ALGORITHM_WIRE_NAMES } from '../types/vtpm.js';
 import { encodeOptionalEnum } from './wire-enum.js';
@@ -150,185 +147,6 @@ function toWireCreateTemplate(options: CreateTemplateOptions): WireCreateTemplat
   };
 }
 
-/** TPMStateResponse (pkg/webservice/v1/rest/vtpm/types.go). */
-interface WireTPMStateResponse {
-  state_dir: string;
-  permall_file: string;
-  volatile_file: string;
-}
-
-/** OVMFStateResponse (pkg/webservice/v1/rest/vtpm/types.go). */
-interface WireOVMFStateResponse {
-  nvram_file: string;
-}
-
-/** BundleResponse (pkg/webservice/v1/rest/vtpm/types.go): snake_case at every level. */
-interface WireBundleResponse {
-  id: string;
-  mode: string;
-  manifest: WireManifest;
-  tpm_state: WireTPMStateResponse;
-  ovmf_state: WireOVMFStateResponse;
-  secure_boot_keys?: WireSecureBootKeyPaths;
-  created_at: string;
-  cloned_from?: string;
-}
-
-/** Inverts a wire-name table; an unknown or missing wire name decodes to UNSPECIFIED. */
-function decodeWireEnum<T extends string>(table: Readonly<Record<T, string | undefined>>, wire: string | undefined): T | 'UNSPECIFIED' {
-  if (wire !== undefined) {
-    for (const key of Object.keys(table) as T[]) {
-      if (table[key] === wire) {
-        return key;
-      }
-    }
-  }
-  return 'UNSPECIFIED';
-}
-
-function fromWireManifest(m: WireManifest): VTPMManifest {
-  return {
-    version: m.version,
-    id: m.id,
-    mode: decodeWireEnum<BundleMode>(BUNDLE_MODE_WIRE_NAMES, m.mode) as BundleMode,
-    hostname: m.hostname ?? '',
-    createdAt: m.created_at ?? '',
-    ...(m.ek_certificate !== undefined && {
-      ekCertificate: {
-        subject: m.ek_certificate.subject,
-        issuer: m.ek_certificate.issuer,
-        serialNumber: m.ek_certificate.serial_number,
-        notBefore: m.ek_certificate.not_before ?? '',
-        notAfter: m.ek_certificate.not_after ?? '',
-        fingerprint: m.ek_certificate.fingerprint,
-      },
-    }),
-    ekAlgorithm: decodeWireEnum<EKAlgorithm>(EK_ALGORITHM_WIRE_NAMES, m.ek_algorithm) as EKAlgorithm,
-    ekHandle: m.ek_handle,
-    secureBootEnabled: m.secure_boot_enabled,
-    ...(m.secure_boot_keys !== undefined && {
-      secureBootKeys: {
-        pkFingerprint: m.secure_boot_keys.pk_fingerprint,
-        kekFingerprint: m.secure_boot_keys.kek_fingerprint,
-        dbFingerprint: m.secure_boot_keys.db_fingerprint,
-        ownerGuid: m.secure_boot_keys.owner_guid,
-      },
-    }),
-    ...(m.checksums !== undefined && { checksums: m.checksums }),
-    ...(m.labels !== undefined && { labels: m.labels }),
-    ...(m.cloned_from !== undefined && { clonedFrom: m.cloned_from }),
-  };
-}
-
-/** Maps the handler's BundleResponse onto the SDK's VTPMBundle. */
-function fromWireBundle(b: WireBundleResponse): VTPMBundle {
-  return {
-    id: b.id,
-    mode: decodeWireEnum<BundleMode>(BUNDLE_MODE_WIRE_NAMES, b.mode) as BundleMode,
-    manifest: fromWireManifest(b.manifest),
-    tpmState: {
-      stateDir: b.tpm_state.state_dir,
-      permallFile: b.tpm_state.permall_file,
-      volatileFile: b.tpm_state.volatile_file,
-    },
-    ovmfState: { nvramFile: b.ovmf_state.nvram_file },
-    ...(b.secure_boot_keys !== undefined && {
-      secureBootKeys: {
-        dir: b.secure_boot_keys.dir,
-        pkKey: b.secure_boot_keys.pk_key,
-        pkCrt: b.secure_boot_keys.pk_crt,
-        kekKey: b.secure_boot_keys.kek_key,
-        kekCrt: b.secure_boot_keys.kek_crt,
-        dbKey: b.secure_boot_keys.db_key,
-        dbCrt: b.secure_boot_keys.db_crt,
-      },
-    }),
-    createdAt: b.created_at,
-    ...(b.cloned_from !== undefined && { clonedFrom: b.cloned_from }),
-  };
-}
-
-/**
- * Import response of the daemon REST listener (pkg/api/rest/vtpm_handlers.go
- * ImportBundleResponse): a plain { bundle, timestamp } object whose bundle
- * carries flattened manifest metadata and no state paths.
- */
-interface WireDaemonImportResponse {
-  bundle: {
-    id: string;
-    mode: string;
-    hostname?: string;
-    ek_algorithm?: string;
-    secure_boot_enabled?: boolean;
-    created_at: string;
-    cloned_from?: string;
-    labels?: Record<string, string>;
-    ek_certificate?: {
-      subject: string;
-      issuer: string;
-      serial_number: string;
-      not_before?: string;
-      not_after?: string;
-      fingerprint: string;
-    };
-    secure_boot_keys?: { pk_fingerprint: string; kek_fingerprint: string; db_fingerprint: string };
-  };
-  timestamp?: string;
-}
-
-function isDaemonImportResponse(
-  d: WireBundleResponse | WireDaemonImportResponse
-): d is WireDaemonImportResponse {
-  return (
-    typeof (d as WireDaemonImportResponse).bundle === 'object' &&
-    (d as WireDaemonImportResponse).bundle !== null &&
-    (d as WireBundleResponse).manifest === undefined
-  );
-}
-
-function fromDaemonImportResponse(d: WireDaemonImportResponse): VTPMBundle {
-  const b = d.bundle;
-  const mode = decodeWireEnum<BundleMode>(BUNDLE_MODE_WIRE_NAMES, b.mode) as BundleMode;
-  return {
-    id: b.id,
-    mode,
-    manifest: {
-      version: '',
-      id: b.id,
-      mode,
-      hostname: b.hostname ?? '',
-      createdAt: b.created_at ?? '',
-      ...(b.ek_certificate !== undefined && {
-        ekCertificate: {
-          subject: b.ek_certificate.subject,
-          issuer: b.ek_certificate.issuer,
-          serialNumber: b.ek_certificate.serial_number,
-          notBefore: b.ek_certificate.not_before ?? '',
-          notAfter: b.ek_certificate.not_after ?? '',
-          fingerprint: b.ek_certificate.fingerprint,
-        },
-      }),
-      ekAlgorithm: decodeWireEnum<EKAlgorithm>(EK_ALGORITHM_WIRE_NAMES, b.ek_algorithm) as EKAlgorithm,
-      ekHandle: 0,
-      secureBootEnabled: b.secure_boot_enabled ?? false,
-      ...(b.secure_boot_keys !== undefined && {
-        secureBootKeys: {
-          pkFingerprint: b.secure_boot_keys.pk_fingerprint,
-          kekFingerprint: b.secure_boot_keys.kek_fingerprint,
-          dbFingerprint: b.secure_boot_keys.db_fingerprint,
-          ownerGuid: '',
-        },
-      }),
-      ...(b.labels !== undefined && { labels: b.labels }),
-      ...(b.cloned_from !== undefined && { clonedFrom: b.cloned_from }),
-    },
-    tpmState: { stateDir: '', permallFile: '', volatileFile: '' },
-    ovmfState: { nvramFile: '' },
-    createdAt: b.created_at,
-    ...(b.cloned_from !== undefined && { clonedFrom: b.cloned_from }),
-  };
-}
-
 /** A request's outcome: the reply it returned, or the error it threw. */
 type Settled<T> = { reply: ApiResponse<T> } | { thrown: unknown };
 
@@ -401,6 +219,29 @@ export class VTPMService extends BaseService {
   }
 
   /**
+   * Import a bundle from an exported tar.gz archive (POST /bundles/import).
+   *
+   * The handler reads the raw request body, so the archive is sent as the
+   * whole body with Content-Type application/gzip (the client keeps its
+   * default content type for a Blob, which would be JSON). An import is not
+   * idempotent, so it is never retried. A refusal rejects with an ApiError
+   * carrying the server's message, code and HTTP status.
+   */
+  async importBundle(archive: Blob): Promise<ImportBundleResponse> {
+    const r = await this.client.post<ImportBundleResponse>(this.buildUrl('/bundles/import'), archive, {
+      headers: { 'Content-Type': 'application/gzip' },
+      retry: { enabled: false },
+    });
+    if (r.success !== true || r.data === undefined) {
+      const err = r.error as { code?: string; message?: string; status?: number } | undefined;
+      throw new ApiError(err?.message ?? 'vTPM bundle import failed', err?.code, {
+        status: err?.status,
+      });
+    }
+    return r.data;
+  }
+
+  /**
    * Delete a vTPM bundle
    *
    * @param id - Bundle identifier
@@ -418,8 +259,6 @@ export class VTPMService extends BaseService {
    * @param request - List request with filters (mode, labels, pagination, and
    *                  optional deviceProfileId to return only the bundle bound
    *                  to a given device profile)
-   *                  The REST handler pages by `limit` and `offset`; both
-   *                  are sent as-is.
    * @returns List of bundles
    */
   async listBundles(request?: ListBundlesRequest): Promise<ApiResponse<ListBundlesResponse>> {
@@ -435,6 +274,7 @@ export class VTPMService extends BaseService {
     if (request?.options?.deviceProfileId !== undefined) {
       filters.device_profile_id = request.options.deviceProfileId;
     }
+    // The REST handler pages by limit and offset, and ignores page.
     if (request?.options?.offset !== undefined) {
       filters.offset = request.options.offset;
     }
@@ -496,8 +336,8 @@ export class VTPMService extends BaseService {
   // =========================================================================
   // Bundle Runtime Operations
   //
-  // IsVTPMRunning has no REST route: callers track the running state from
-  // the start and stop results.
+  // IsVTPMRunning is GET /bundles/{id}/state (getBundleState); start and
+  // stop results also carry the running state.
   // =========================================================================
 
   /**
@@ -557,6 +397,30 @@ export class VTPMService extends BaseService {
       return this.withStatus({ ...r, data: { ...data, stopped: data.success === true } as StopBundleResponse });
     }
     return this.withStatus(r);
+  }
+
+  /**
+   * Reads whether a bundle's vTPM is running (IsVTPMRunning), GET
+   * /bundles/{id}/state, which both listeners serve. The webservice answers
+   * StateResponse { bundle_id, running, socket_path }
+   * (pkg/webservice/v1/rest/vtpm/types.go); the daemon REST listener answers
+   * BundleStateResponse { id, running, socket_path, timestamp }
+   * (pkg/api/rest/vtpm_handlers.go), whose id is given here as bundle_id.
+   * A webservice reply and a failed read pass unchanged. A plain read: retry
+   * is allowed.
+   */
+  async getBundleState(id: string): Promise<ApiResponse<GetBundleStateResponse>> {
+    const r = await this.client.get<GetBundleStateResponse>(
+      this.buildUrl(`/bundles/${this.encodePathSegment(id)}/state`)
+    );
+    if (r.success !== true || typeof r.data !== 'object' || r.data === null) {
+      return r;
+    }
+    const data = r.data as unknown as Record<string, unknown>;
+    if (typeof data.bundle_id === 'string' || typeof data.id !== 'string') {
+      return r;
+    }
+    return { ...r, data: { ...data, bundle_id: data.id } as unknown as GetBundleStateResponse };
   }
 
   /** Quote PCRs of a running bundle (POST /bundles/{id}/quote) */
@@ -694,10 +558,6 @@ export class VTPMService extends BaseService {
   /**
    * Create a vTPM template
    *
-   * Posts the REST handler's flat body `{ id, description?, ek_algorithm?,
-   * secure_boot_enabled }`; the handler rejects unknown fields, so the
-   * request's `options` wrapper is never sent.
-   *
    * @param request - Template creation request
    * @returns Created template
    */
@@ -741,38 +601,18 @@ export class VTPMService extends BaseService {
   /**
    * Clone a template to create a new bundle
    *
+   * A clone is never replayed after a lost response: each request creates a
+   * new bundle and a new CA-issued identity, so a replay would leave extra
+   * bundles behind that the caller never sees.
+   *
    * @param request - Clone request
    * @returns Cloned bundle
    */
   async cloneTemplate(request: CloneTemplateRequest): Promise<ApiResponse<CloneTemplateResponse>> {
     return this.client.post<CloneTemplateResponse>(
       this.buildUrl(`/templates/${this.encodePathSegment(request.options.templateId)}/clone`),
-      { hostname: request.options.hostname, labels: request.options.labels }
-    );
-  }
-
-
-  /**
-   * Import a bundle archive.
-   *
-   * POST /api/v1/vtpm/bundles/import reads the raw request body as the
-   * gzip tar that GET /bundles/{id}/export writes (at most 100 MB), so the
-   * Blob is sent unchanged.
-   */
-  async importBundle(archive: Blob): Promise<ApiResponse<VTPMBundle>> {
-    // The server persists the bundle under the archive's ID and refuses a
-    // second import, so a resend after a lost response would report a false
-    // conflict: no client retries.
-    const response = await this.client.post<WireBundleResponse | WireDaemonImportResponse>(
-      this.buildUrl('/bundles/import'),
-      archive,
+      { hostname: request.options.hostname, labels: request.options.labels },
       { retry: { enabled: false } }
     );
-    const { data, ...rest } = response;
-    if (data === undefined) return rest;
-    return {
-      ...rest,
-      data: isDaemonImportResponse(data) ? fromDaemonImportResponse(data) : fromWireBundle(data),
-    };
   }
 }

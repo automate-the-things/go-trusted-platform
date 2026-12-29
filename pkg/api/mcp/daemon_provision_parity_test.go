@@ -51,15 +51,6 @@ var daemonProvisionParityRows = []scopeParityRow{
 	{name: "daemon get service", scope: "platform:read",
 		grpcMethod: "/platform.v1.PlatformDaemon/GetServiceStatus",
 		quicOpcode: quicwire.OpDaemonGetService, mcpTool: "platform_daemon_get_service"},
-	{name: "daemon start service", scope: "platform:write",
-		grpcMethod: "/platform.v1.PlatformDaemon/StartService",
-		quicOpcode: quicwire.OpDaemonStartService, mcpTool: "platform_daemon_start_service"},
-	{name: "daemon stop service", scope: "platform:write",
-		grpcMethod: "/platform.v1.PlatformDaemon/StopService",
-		quicOpcode: quicwire.OpDaemonStopService, mcpTool: "platform_daemon_stop_service"},
-	{name: "daemon restart service", scope: "platform:write",
-		grpcMethod: "/platform.v1.PlatformDaemon/RestartService",
-		quicOpcode: quicwire.OpDaemonRestartService, mcpTool: "platform_daemon_restart_service"},
 	{name: "daemon list protocols", scope: "platform:read",
 		quicOpcode: quicwire.OpDaemonListProtocols, mcpTool: "platform_daemon_list_protocols"},
 	{name: "provisioning get nonce",
@@ -105,7 +96,7 @@ func TestDaemonProvisionScopeParity(t *testing.T) {
 // catalogs.
 func assertScopeParity(t *testing.T, rows []scopeParityRow) {
 	t.Helper()
-	catalog := toolPermissionCatalog()
+	catalog := declaredToolPermissions(PlatformTools{})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			if row.grpcMethod != "" {

@@ -2,14 +2,14 @@
  * Unit tests for DeviceService routes.
  *
  * The server serves each device resource under exactly one name (#266,
- * docs/device/api.md §3.1): device RECORDS under the plural `/v1/devices`,
+ * docs/device/api.md §3.1): device RECORDS under the plural `/v1/platform/devices`,
  * and profiles, templates and the machine-facing routes under the singular
  * `/v1/device`. The plural profile and template aliases are gone, so a client
  * that still calls one gets a 404. mux also answers a wrong verb with 404, not
  * 405, which makes it look exactly like a missing route. The route table below
  * therefore pins the verb as tightly as the path for every method (#228).
  *
- * Template creation must not use the plural `POST /v1/devices/templates`
+ * Template creation must not use the plural `POST /v1/platform/devices/templates`
  * either: that is the bootstrap seeder's route, and it takes a different body
  * (docs/device/api.md §4.1).
  */
@@ -18,7 +18,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DeviceService } from '../device-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 import type { ApiResponse } from '../../types/api.js';
-import type { DeviceTemplate, CreateDeviceTemplateRequest, DeviceProfile } from '../../types/device.js';
+import type {
+  Device,
+  DeviceTemplate,
+  CreateDeviceTemplateRequest,
+  DeviceProfile,
+} from '../../types/device.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -48,7 +53,8 @@ describe('DeviceService templates', () => {
       name: 'gw-default',
       description: 'gateway default',
       role: 'gateway',
-      config: { domain: 'example.com' },
+      // TemplateRequest.Config is []byte: base64 of the config bytes on the wire.
+      config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
     };
 
     it('posts the unchanged request to the singular CRUD path, not the seeder route', async () => {
@@ -64,7 +70,7 @@ describe('DeviceService templates', () => {
       expect(result.data?.name).toBe('gw-default');
       expect(mockClient.post).toHaveBeenCalledTimes(1);
       expect(mockClient.post).toHaveBeenCalledWith('/v1/device/templates', request);
-      expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).not.toBe('/v1/devices/templates');
+      expect(vi.mocked(mockClient.post).mock.calls[0]?.[0]).not.toBe('/v1/platform/devices/templates');
     });
 
     it('propagates a transport error unchanged', async () => {
@@ -95,15 +101,15 @@ interface RouteCase {
  */
 const routes: RouteCase[] = [
   // Device records: plural.
-  { method: 'createDevice', verb: 'post', path: '/v1/devices', call: (s) => s.createDevice({} as never) },
-  { method: 'getDevice', verb: 'get', path: '/v1/devices/5', call: (s) => s.getDevice('5') },
-  { method: 'deleteDevice', verb: 'delete', path: '/v1/devices/5', call: (s) => s.deleteDevice('5') },
-  { method: 'listDevices', verb: 'get', path: '/v1/devices', call: (s) => s.listDevices() },
-  { method: 'countDevices', verb: 'get', path: '/v1/devices/count', call: (s) => s.countDevices() },
+  { method: 'createDevice', verb: 'post', path: '/v1/platform/devices', call: (s) => s.createDevice({} as never) },
+  { method: 'getDevice', verb: 'get', path: '/v1/platform/devices/5', call: (s) => s.getDevice('5') },
+  { method: 'deleteDevice', verb: 'delete', path: '/v1/platform/devices/5', call: (s) => s.deleteDevice('5') },
+  { method: 'listDevices', verb: 'get', path: '/v1/platform/devices', call: (s) => s.listDevices() },
+  { method: 'countDevices', verb: 'get', path: '/v1/platform/devices/count', call: (s) => s.countDevices() },
   {
     method: 'findDeviceBySerial',
     verb: 'get',
-    path: '/v1/devices/serial/SN%2F1',
+    path: '/v1/platform/devices/serial/SN%2F1',
     call: (s) => s.findDeviceBySerial('SN/1'),
   },
   // Operator activation: the singular JSON-body route, not the mTLS one.
@@ -147,13 +153,13 @@ const routes: RouteCase[] = [
     method: 'assignProfileToDevice',
     verb: 'post',
     path: '/v1/device/profiles/7/assign',
-    call: (s) => s.assignProfileToDevice({ profileId: '7' } as never),
+    call: (s) => s.assignProfileToDevice({ profileId: '7' }),
   },
   {
     method: 'unassignProfileFromDevice',
     verb: 'post',
     path: '/v1/device/profiles/7/unassign',
-    call: (s) => s.unassignProfileFromDevice(7),
+    call: (s) => s.unassignProfileFromDevice('7'),
   },
   // Templates: singular.
   { method: 'createTemplate', verb: 'post', path: '/v1/device/templates', call: (s) => s.createTemplate({} as never) },
@@ -218,8 +224,8 @@ describe('DeviceService route table', () => {
     const sent = verbs.flatMap((verb) => vi.mocked(mockClient[verb]).mock.calls.map((c) => String(c[0])));
     expect(sent).toHaveLength(routes.length);
     for (const path of sent) {
-      expect(path.startsWith('/v1/devices/profiles')).toBe(false);
-      expect(path.startsWith('/v1/devices/templates')).toBe(false);
+      expect(path.startsWith('/v1/platform/devices/profiles')).toBe(false);
+      expect(path.startsWith('/v1/platform/devices/templates')).toBe(false);
     }
   });
 
@@ -230,9 +236,33 @@ describe('DeviceService route table', () => {
     await service.listTemplates({ page: 3, pageSize: 5 } as never);
 
     expect(vi.mocked(mockClient.get).mock.calls.map((c) => c[0])).toEqual([
-      '/v1/device/profiles?page=2&limit=10',
-      '/v1/device/templates?page=3&limit=5',
+      '/v1/device/profiles?page=2&page_size=10',
+      '/v1/device/templates?page=3&page_size=5',
     ]);
+  });
+
+  it('sends page_size on listDevices, the name the server pagination reads', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: [] });
+
+    await service.listDevices({ page: 1, pageSize: 40 } as never);
+
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/platform/devices?page=1&page_size=40');
+  });
+
+  it('asks listProfiles for a page size above the server default and gets that many back', async () => {
+    const profiles = Array.from({ length: 30 }, (_, i) => ({ id: i + 1 }));
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: { profiles, total: 30, page: 1, page_size: 30, total_pages: 1 },
+    });
+
+    const res = await service.listProfiles({ page: 1, pageSize: 30 } as never);
+
+    const url = new URL(String(vi.mocked(mockClient.get).mock.calls[0]?.[0]), 'http://sdk.test');
+    expect(url.pathname).toBe('/v1/device/profiles');
+    expect(url.searchParams.get('page_size')).toBe('30');
+    expect(url.searchParams.has('limit')).toBe(false);
+    expect((res.data as { profiles: unknown[] }).profiles).toHaveLength(30);
   });
 });
 
@@ -266,7 +296,7 @@ describe('DeviceService updateDevice', () => {
     const result = await service.updateDevice(request);
 
     expect(mockClient.put).toHaveBeenCalledTimes(1);
-    expect(mockClient.put).toHaveBeenCalledWith('/v1/devices/1', request);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/platform/devices/1', request);
     expect(result.success).toBe(true);
   });
 
@@ -275,7 +305,7 @@ describe('DeviceService updateDevice', () => {
     vi.mocked(mockClient.put).mockRejectedValue(failure);
 
     await expect(service.updateDevice(request)).rejects.toBe(failure);
-    expect(mockClient.put).toHaveBeenCalledWith('/v1/devices/1', request);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/platform/devices/1', request);
   });
 
   it('reports an unsuccessful response as unsuccessful', async () => {
@@ -288,6 +318,18 @@ describe('DeviceService updateDevice', () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toBeDefined();
+  });
+
+  it("returns the server's flat device as data", async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({
+      success: true,
+      data: { id: 1, serial: 'SN002', model: 'X11' },
+    });
+
+    const result = await service.updateDevice(request);
+    const device: Device | undefined = result.data;
+
+    expect(device?.serial).toBe('SN002');
   });
 });
 
@@ -342,7 +384,7 @@ describe('DeviceService findConfigForDevice', () => {
     const path = firstGetPath(mockClient);
     expect(path.startsWith('/v1/device/profiles/find-config')).toBe(true);
     // The controls: the two paths this must never go back to.
-    expect(path).not.toContain('/v1/devices/');
+    expect(path).not.toContain('/v1/platform/devices/');
     expect(path).not.toContain('/profiles/config');
   });
 
@@ -395,6 +437,104 @@ describe('DeviceService findConfigForDevice', () => {
   });
 });
 
+/**
+ * The server decodes AssignProfileToDeviceRequest with snake_case tags
+ * (pkg/webservice/v1/device/template_types.go) and takes the profile id from
+ * the path. A camelCase body was silently dropped, so assign by EK serial or
+ * MAC bound nothing (#2049).
+ */
+describe('DeviceService assignProfileToDevice', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it('posts ek_serial, mac_address and device_id under the wire names the server decodes', async () => {
+    await service.assignProfileToDevice({
+      profileId: '7',
+      ekSerial: 'EK123',
+      macAddress: 'aa:bb:cc:dd:ee:ff',
+      deviceId: '9007199254740993',
+    });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    const body = vi.mocked(mockClient.post).mock.calls[0]?.[1];
+    expect(body).toEqual({
+      ek_serial: 'EK123',
+      mac_address: 'aa:bb:cc:dd:ee:ff',
+      device_id: '9007199254740993',
+    });
+  });
+
+  it('puts the profile id in the path and leaves profile_id out of the body', async () => {
+    await service.assignProfileToDevice({ profileId: '9007199254740993', ekSerial: 'EK123' });
+
+    const call = vi.mocked(mockClient.post).mock.calls[0];
+    expect(call?.[0]).toBe('/v1/device/profiles/9007199254740993/assign');
+    const body = call?.[1] as Record<string, unknown>;
+    expect(body).toEqual({ ek_serial: 'EK123' });
+    expect('profile_id' in body).toBe(false);
+    expect('profileId' in body).toBe(false);
+  });
+});
+
+describe('DeviceService unassignProfileFromDevice', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it("posts to the profile's unassign path with no body", async () => {
+    await service.unassignProfileFromDevice('9007199254740993');
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(mockClient.post).mock.calls[0];
+    expect(call?.[0]).toBe('/v1/device/profiles/9007199254740993/unassign');
+    expect(call?.[1]).toBeUndefined();
+  });
+});
+
+describe('DeviceService updateTemplate', () => {
+  let service: DeviceService;
+  let mockClient: ApiClient;
+
+  beforeEach(() => {
+    mockClient = createMockApiClient();
+    service = new DeviceService(mockClient);
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: {} });
+  });
+
+  it('sends matchRules as match_rules', async () => {
+    const matchRules = { role: 'gateway' } as never;
+    await service.updateTemplate({
+      id: '42',
+      name: 'gw-default',
+      description: 'gateway default',
+      role: 'gateway',
+      config: 'eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9',
+      matchRules,
+    });
+
+    const call = vi.mocked(mockClient.put).mock.calls[0];
+    expect(call?.[0]).toBe('/v1/device/templates/42');
+    const body = call?.[1] as Record<string, unknown>;
+    expect(body.match_rules).toBe(matchRules);
+    expect('matchRules' in body).toBe(false);
+    expect(body.name).toBe('gw-default');
+    expect(body.description).toBe('gateway default');
+    expect(body.role).toBe('gateway');
+    expect(body.config).toBe('eyJkb21haW4iOiJleGFtcGxlLmNvbSJ9');
+  });
+});
+
 describe('DeviceService getDeviceProfile', () => {
   let service: DeviceService;
   let mockClient: ApiClient;
@@ -422,7 +562,7 @@ describe('DeviceService getDeviceProfile', () => {
 
     const path = firstGetPath(mockClient);
     // The controls: the operator surface this must not be confused with.
-    expect(path).not.toContain('/v1/devices/');
+    expect(path).not.toContain('/v1/platform/devices/');
     expect(path).not.toContain('/profiles');
   });
 });
@@ -456,7 +596,7 @@ describe('DeviceService fulfillProvisioningSession', () => {
 
     const [path] = vi.mocked(mockClient.post).mock.calls[0] as [string, unknown];
     expect(path).toBe('/v1/provisioning/sessions/a%2Fb%20c/fulfill');
-    expect(path).not.toContain('/v1/devices/');
+    expect(path).not.toContain('/v1/platform/devices/');
   });
 });
 

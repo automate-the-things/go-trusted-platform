@@ -264,6 +264,34 @@ func (e *ErrAttestDeviceFailed) Unwrap() error {
 	return e.Cause
 }
 
+// ErrAttestChallengeIDRequired is returned, without a call to the server,
+// when a device attest has no challenge ID. Every attest answers a
+// server-issued challenge: call IssueAttestationChallenge for the device,
+// have the device quote that challenge's nonce, then pass its challenge ID
+// to AttestDeviceWithChallenge.
+type ErrAttestChallengeIDRequired struct {
+	ID uint64
+}
+
+func (e *ErrAttestChallengeIDRequired) Error() string {
+	return fmt.Sprintf("attest device %d: a challenge ID is required: issue an attestation challenge and quote its nonce", e.ID)
+}
+
+// ErrIssueAttestationChallengeFailed is returned when the server cannot
+// issue an attestation challenge for a device.
+type ErrIssueAttestationChallengeFailed struct {
+	ID    uint64
+	Cause error
+}
+
+func (e *ErrIssueAttestationChallengeFailed) Error() string {
+	return fmt.Sprintf("failed to issue an attestation challenge for device %d: %v", e.ID, e.Cause)
+}
+
+func (e *ErrIssueAttestationChallengeFailed) Unwrap() error {
+	return e.Cause
+}
+
 // ErrCountProfilesFailed is returned when counting profiles fails.
 type ErrCountProfilesFailed struct {
 	Cause error

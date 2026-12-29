@@ -48,7 +48,7 @@ func goodProtoEnrollResponse() *platformv1.BMCEnrollResponse {
 	now := time.Now()
 	return &platformv1.BMCEnrollResponse{
 		DeviceId:       42,
-		Endpoint:       "10.0.0.1:443",
+		Endpoint:       "192.0.2.1:443",
 		Hostname:       "bmc.example.com",
 		DnsName:        "bmc.internal.example.com",
 		PinSpkiSha256:  "sha256/abc123",
@@ -244,6 +244,16 @@ func TestEnrollOptionsToProto_AllSet(t *testing.T) {
 	}
 	if req.DanePublish == nil || *req.DanePublish {
 		t.Error("expected DanePublish=false")
+	}
+}
+
+func TestEnrollOptionsToProto_DeviceID(t *testing.T) {
+	req := enrollOptionsToProto(7, &EnrollOptions{DeviceID: 20})
+	if req.GetDeviceId() != 20 {
+		t.Errorf("DeviceId: got %d, want 20", req.GetDeviceId())
+	}
+	if req.ReplaceCertificate != nil || req.RotatePassword != nil || req.DnsRegister != nil || req.DanePublish != nil {
+		t.Error("a device ID alone must not set an override")
 	}
 }
 

@@ -223,6 +223,10 @@ func (c *mcpClientConn) Invoke(ctx context.Context, method string, args interfac
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
+	// A TPM owner password never goes out over plaintext http://.
+	if err := tpmKeysRefusePlaintextSecret(c.adapter.address, method, arguments); err != nil {
+		return err
+	}
 
 	// Call MCP tool, waiting as long as the daemon may take to answer it
 	result, err := c.adapter.client.CallToolWithin(ctx, toolName, arguments, replyWindow(method, args))
@@ -292,9 +296,6 @@ var grpcMethodToMCPToolMap = map[string]string{
 	"/platform.v1.PlatformDaemon/GetVersion":       "platform_daemon_version",
 	"/platform.v1.PlatformDaemon/ListServices":     "platform_daemon_list_services",
 	"/platform.v1.PlatformDaemon/GetServiceStatus": "platform_daemon_get_service",
-	"/platform.v1.PlatformDaemon/StartService":     "platform_daemon_start_service",
-	"/platform.v1.PlatformDaemon/StopService":      "platform_daemon_stop_service",
-	"/platform.v1.PlatformDaemon/RestartService":   "platform_daemon_restart_service",
 	"/platform.v1.PlatformDaemon/GetConfig":        "platform_daemon_get_config",
 	"/platform.v1.PlatformDaemon/ReloadConfig":     "platform_daemon_reload_config",
 
@@ -400,6 +401,7 @@ var grpcMethodToMCPToolMap = map[string]string{
 	// the result carries proto field names, so the generic round-trip
 	// decodes straight into RecordAttestationCertificateResponse.
 	"/platform.v1.DeviceService/RecordAttestationCertificate": "device_record_attest_cert",
+	"/platform.v1.DeviceService/IssueAttestationChallenge":    "device_attest_challenge",
 	// A diskless node's per-boot requests. Server tools: pkg/api/mcp/tools.go
 	// device_boot_certificate / device_boot_delivery. MCP carries no TLS
 	// connection, so the server refuses both; the mapping exists for parity.

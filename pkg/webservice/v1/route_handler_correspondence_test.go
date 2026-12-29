@@ -41,7 +41,7 @@ import (
 //
 // Route-resolution is strictly weaker than route-correctness, and the gap is
 // where a silent defect lives: a claim pointing at a real route that answers a
-// different question. `DeviceService/GetDevice` claims `GET /api/v1/devices`,
+// different question. `DeviceService/GetDevice` claims `GET /api/v1/platform/devices`,
 // which IS served -- by ListDevices. #331 is green on it. #348 is green on it.
 // A caller asking for one device gets every device, with a 200, forever.
 //
@@ -199,6 +199,11 @@ func TestSDKRouteClaims_NoGetResolvesToList(t *testing.T) {
 		if !strings.HasPrefix(method, "Get") || !strings.HasPrefix(handler, "List") {
 			continue
 		}
+		// A Get* that names the collection itself (GetKeyVersions ->
+		// ListKeyVersions) asks for the list; it is not a singular fetch.
+		if handler == "List"+strings.TrimPrefix(method, "Get") {
+			continue
+		}
 		if _, known := getListDefects[claim.GRPCMethod]; known {
 			continue
 		}
@@ -255,6 +260,7 @@ var deviceServiceHandlers = map[string]string{
 	"ActivateDevice":               "ActivateDevice",
 	"AttestDevice":                 "HandleAttestDevice",
 	"RecordAttestationCertificate": "HandleRecordAttestCert",
+	"IssueAttestationChallenge":    "HandleIssueAttestationChallenge",
 	"CreateTemplate":               "CreateTemplate",
 	"GetTemplate":                  "GetTemplate",
 	"ListTemplates":                "ListTemplates",

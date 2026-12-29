@@ -44,8 +44,8 @@ func validConfig() *config.Config {
 	return &config.Config{
 		Enabled:         true,
 		FabricInterface: "bond0",
-		LocalAddress:    "10.20.0.11",
-		StaticPeers:     []string{"10.20.0.1", "10.20.0.2"},
+		LocalAddress:    "198.51.100.11",
+		StaticPeers:     []string{"198.51.100.1", "198.51.100.2"},
 		Token:           config.TokenConfig{Handle: "6970736563"},
 	}
 }
@@ -55,8 +55,10 @@ func validConfig() *config.Config {
 type fakeSession struct {
 	conns    map[string]*Connection
 	sas      map[string][]IKESA // connection → its IKE_SAs
+	children []HeldChild
 	commands []string
-	killed   []string // terminated IKE_SA unique IDs
+	onRecord func(command string) // told each command, in order; may be nil
+	killed   []string             // terminated IKE_SA unique IDs
 	certs    []Credential
 	tokens   []TokenKey
 	pins     [][]byte // the PIN each load-token logged in with; nil for none
@@ -79,6 +81,9 @@ func newFakeSession(held ...string) *fakeSession {
 }
 
 func (f *fakeSession) record(command string) error {
+	if f.onRecord != nil {
+		f.onRecord(command)
+	}
 	f.commands = append(f.commands, command)
 	return f.fail[command]
 }
@@ -120,6 +125,19 @@ func (f *fakeSession) IKESAs(_ context.Context, conn string) ([]HeldSA, error) {
 		}
 		for _, sa := range f.sas[name] {
 			out = append(out, HeldSA{Conn: name, SA: sa})
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeSession) ChildSAs(_ context.Context, conn string) ([]HeldChild, error) {
+	if err := f.record("list-children"); err != nil {
+		return nil, err
+	}
+	var out []HeldChild
+	for _, child := range f.children {
+		if conn == "" || child.Conn == conn {
+			out = append(out, child)
 		}
 	}
 	return out, nil
@@ -211,7 +229,7 @@ func (f *fakeAnchor) Certificates(context.Context) ([]*x509.Certificate, error) 
 	return f.certs, f.err
 }
 
-// testPKI is a CA and a tunnel certificate it issued for 10.20.0.11, the
+// testPKI is a CA and a tunnel certificate it issued for 198.51.100.11, the
 // local address of validConfig. ca is a root, or, under root, an
 // intermediate.
 type testPKI struct {
@@ -257,10 +275,10 @@ func caTemplate(name string, issued time.Time) *x509.Certificate {
 func leafTemplate(issued time.Time) *x509.Certificate {
 	return &x509.Certificate{
 		SerialNumber: big.NewInt(0x2a),
-		Subject:      pkix.Name{CommonName: "10.20.0.11"},
+		Subject:      pkix.Name{CommonName: "198.51.100.11"},
 		NotBefore:    issued,
 		NotAfter:     issued.Add(72 * time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("10.20.0.11")},
+		IPAddresses:  []net.IP{net.ParseIP("198.51.100.11")},
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 	}
 }

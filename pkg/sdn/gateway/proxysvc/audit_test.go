@@ -278,7 +278,7 @@ func TestSDKAuditSink_Record_MapsDecisionToEvent(t *testing.T) {
 		Decision:   proxy.DecisionDeny,
 		Reason:     "mtls required",
 		AuthMethod: "mtls",
-		RemoteAddr: "10.0.0.1:1234",
+		RemoteAddr: "192.0.2.1:1234",
 		Method:     "GET",
 		Path:       "/api/x",
 	}
@@ -297,7 +297,7 @@ func TestSDKAuditSink_Record_MapsDecisionToEvent(t *testing.T) {
 	if !got.Timestamp.Equal(now) {
 		t.Errorf("Timestamp = %v, want %v", got.Timestamp, now)
 	}
-	if got.Actor == nil || got.Actor.ID != "client-1" || got.Actor.IPAddress != "10.0.0.1:1234" {
+	if got.Actor == nil || got.Actor.ID != "client-1" || got.Actor.IPAddress != "192.0.2.1:1234" {
 		t.Errorf("Actor = %+v", got.Actor)
 	}
 	if got.Resource == nil || got.Resource.ID != "route-1" || got.Resource.Type != "proxy_route" {

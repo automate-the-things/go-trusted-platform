@@ -20,11 +20,13 @@
 #   BOOTSTRAP_ALPINE_VERSION  Alpine version of the staged kernel/initramfs
 #   BOOTSTRAP_TFTP_DIR    Raspberry Pi boot tree to serve over TFTP (optional)
 #   BOOTSTRAP_ARM64_IPXE  db-signed arm64 iPXE served as snponly-aarch64.efi (optional)
+#   BOOTSTRAP_X86_64_IPXE db-signed x86-64 iPXE served as ipxe.efi, which is then not downloaded (optional)
 #   BOOTSTRAP_PROXY_DHCP  "true": proxy DHCP, the segment's own server leases (optional)
 #
 # NBD export server, read only when the manifest has a diskless-nbd node:
 #   BOOTSTRAP_NBD_LISTEN       listen address (default BOOTSTRAP_SERVER_IP:10809)
 #   BOOTSTRAP_NBD_VOLUME_DIR   per-node root volumes (default <data dir>/nbd)
+#   BOOTSTRAP_NBD_STORAGE_CLASS storage class of the root volumes (default general)
 #   BOOTSTRAP_NBD_VOLUME_SIZE  bytes of a new root volume, a multiple of 512
 #   BOOTSTRAP_NBD_CA_FILE      platform CA bundle that verifies client IDevIDs
 #   BOOTSTRAP_NBD_CERT         server TLS certificate

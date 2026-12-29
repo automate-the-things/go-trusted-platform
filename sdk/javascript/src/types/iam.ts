@@ -407,50 +407,12 @@ export interface CheckIAMPermissionResponse {
   reason?: string;
   /** Evaluation time in nanoseconds */
   evaluationTimeNs?: number;
-  /** Response timestamp */
-  timestamp: string;
-}
-
-/**
- * Create token request
- */
-export interface CreateIAMTokenRequest {
-  /** Tenant ID */
-  tenantId: string;
-  /** User ID */
-  userId: string;
-  /** Token scopes */
-  scopes?: string[];
-  /** Expires in seconds */
-  expiresIn?: number;
-}
-
-/**
- * Create token response
- */
-export interface CreateIAMTokenResponse {
-  /** Token ID */
-  tokenId: string;
-  /** Access token */
-  accessToken: string;
-  /** Refresh token */
-  refreshToken: string;
-  /** Expires in seconds */
-  expiresIn: number;
-  /** Token type */
-  tokenType: string;
-  /** Response timestamp */
-  timestamp: string;
-}
-
-/**
- * Revoke token request
- */
-export interface RevokeIAMTokenRequest {
-  /** Token ID */
-  tokenId?: string;
-  /** Token value */
-  token?: string;
+  /**
+   * Response timestamp (RFC 3339), set only when the server answers one.
+   * The REST permission check carries none, so it is absent there, never
+   * an empty string.
+   */
+  timestamp?: string;
 }
 
 /**
@@ -465,18 +427,23 @@ export interface VerifyIAMTokenRequest {
  * Verify token response
  */
 export interface VerifyIAMTokenResponse {
-  /** Whether valid */
+  /** Whether the token is valid for the caller's tenant */
   valid: boolean;
-  /** User ID */
+  /**
+   * Why the token is not valid, when the server says; `foreign_tenant` for
+   * a valid token of another tenant
+   */
+  reason?: string;
+  /** The token's subject (the server's `subject`) */
   userId?: string;
   /** Tenant ID */
   tenantId?: string;
   /** Token scopes */
   scopes?: string[];
-  /** Expires at timestamp */
+  /** Token roles */
+  roles?: string[];
+  /** Expiry, in unix seconds */
   expiresAt?: number;
-  /** Response timestamp */
-  timestamp: string;
 }
 
 // =============================================================================
@@ -535,8 +502,10 @@ export interface GetIAMTenantRequest {
 export interface ListIAMTenantsRequest {
   /** Page number */
   page?: number;
-  /** Page size */
+  /** Page size (sent as the server's limit) */
   pageSize?: number;
+  /** Number of tenants to skip (the server's offset) */
+  offset?: number;
 }
 
 /**
@@ -575,7 +544,13 @@ export interface IAMPolicy {
   description?: string;
   /** Priority */
   priority: number;
-  /** Policy spec YAML (base64) */
+  /**
+   * Policy spec. getPolicy, createPolicy and updatePolicy return it as plain
+   * YAML text. listPolicies returns it as the list route sends it: the spec
+   * bytes base64-encoded (YAML text from a transport that sends text);
+   * decodeIAMPolicySpec turns either into the YAML text. createPolicy,
+   * updatePolicy and validatePolicy accept either form and send the YAML.
+   */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -597,7 +572,7 @@ export interface CreateIAMPolicyRequest {
   description?: string;
   /** Priority */
   priority?: number;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml: string;
   /** Labels */
   labels?: Record<string, string>;
@@ -637,7 +612,7 @@ export interface UpdateIAMPolicyRequest {
   description?: string;
   /** Updated priority */
   priority?: number;
-  /** Updated policy spec YAML (base64) */
+  /** Updated policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml?: string;
   /** Updated labels */
   labels?: Record<string, string>;
@@ -659,7 +634,7 @@ export interface DeleteIAMPolicyRequest {
 export interface ValidateIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
-  /** Policy spec YAML (base64) */
+  /** Policy spec as YAML text, or base64 of it as listPolicies returns it; the server gets the YAML */
   specYaml: string;
 }
 
@@ -681,6 +656,11 @@ export interface ValidateIAMPolicyResponse {
 export interface TestIAMPolicyRequest {
   /** Tenant ID */
   tenantId: string;
+  /**
+   * Name of the policy to evaluate the case against. Optional: without it
+   * the request is the tenant-wide policy test it always was.
+   */
+  policyName?: string;
   /** Subject ID */
   subjectId: string;
   /** Roles */
@@ -1007,16 +987,6 @@ export interface AddGroupMemberResponse {
  * Remove group member response
  */
 export interface RemoveGroupMemberResponse {
-  /** Operation status */
-  status: IAMStatus;
-  /** Response timestamp */
-  timestamp: string;
-}
-
-/**
- * Revoke token response
- */
-export interface RevokeIAMTokenResponse {
   /** Operation status */
   status: IAMStatus;
   /** Response timestamp */

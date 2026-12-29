@@ -13,6 +13,8 @@
 
 package grpc
 
+import "strings"
+
 // =============================================================================
 // gRPC Method -> Scope Permission Catalog
 // =============================================================================
@@ -98,6 +100,30 @@ var preAuthMethods = map[string]struct{}{
 // method as pre-auth. The lookup is constant time.
 func ScopeForMethod(fullMethod string) string {
 	return grpcMethodPermissions[fullMethod]
+}
+
+// splitScope splits a "resource:action" scope at its first colon. ok is false
+// when the scope has no colon or either half is empty.
+func splitScope(scope string) (resource, action string, ok bool) {
+	resource, action, found := strings.Cut(scope, ":")
+	if !found || resource == "" || action == "" {
+		return "", "", false
+	}
+	return resource, action, true
+}
+
+// PermissionForMethod returns the resource and action a gRPC method requires,
+// read from the method catalog. ok is false, with two empty strings, for a
+// method with no catalog entry (pre-auth or unclassified) and for a scope that
+// does not split. A caller must deny the request when ok is false and the
+// method is not pre-auth (IsPreAuthMethod).
+func PermissionForMethod(fullMethod string) (resource, action string, ok bool) {
+	return splitScope(ScopeForMethod(fullMethod))
+}
+
+// IsPreAuthMethod reports whether a gRPC method is served without a token.
+func IsPreAuthMethod(fullMethod string) bool {
+	return isPreAuthMethod(fullMethod)
 }
 
 // isPreAuthMethod reports whether a gRPC method is served without a token.
@@ -333,7 +359,10 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.DeviceService/FindDeviceBySerial":        scope(device, read),
 		// Attestation persists: the first verified quote seeds the profile's
 		// PCR baseline and a failed one quarantines the device.
-		"/platform.v1.DeviceService/AttestDevice":                 scope(device, write),
+		"/platform.v1.DeviceService/AttestDevice": scope(device, write),
+		// Issuing a challenge creates server state: the single-use nonce
+		// AttestDevice consumes (#2136).
+		"/platform.v1.DeviceService/IssueAttestationChallenge":    scope(device, write),
 		"/platform.v1.DeviceService/RecordAttestationCertificate": scope(device, write),
 		"/platform.v1.DeviceService/CreateProfile":                scope(device, write),
 		"/platform.v1.DeviceService/CreateTemplate":               scope(device, write),
@@ -409,35 +438,37 @@ func buildGRPCMethodPermissions() map[string]string {
 		// ---------------------------------------------------------------------
 		// SDN (SDNService). Network zones match the MCP gateway_zone_* tools.
 		// ---------------------------------------------------------------------
-		"/platform.v1.SDNService/CreateBridge":      scope(sdn, write),
-		"/platform.v1.SDNService/DeleteBridge":      scope(sdn, del),
-		"/platform.v1.SDNService/GetBridge":         scope(sdn, read),
-		"/platform.v1.SDNService/ListBridges":       scope(sdn, read),
-		"/platform.v1.SDNService/AddPort":           scope(sdn, write),
-		"/platform.v1.SDNService/DeletePort":        scope(sdn, del),
-		"/platform.v1.SDNService/GetPort":           scope(sdn, read),
-		"/platform.v1.SDNService/ListPorts":         scope(sdn, read),
-		"/platform.v1.SDNService/SetPortState":      scope(sdn, write),
-		"/platform.v1.SDNService/GetPortStats":      scope(sdn, read),
-		"/platform.v1.SDNService/AuthenticatePort":  scope(sdn, write),
-		"/platform.v1.SDNService/RevokePortAuth":    scope(sdn, write),
-		"/platform.v1.SDNService/ApplyPolicy":       scope(sdn, write),
-		"/platform.v1.SDNService/GetPolicy":         scope(sdn, read),
-		"/platform.v1.SDNService/ListPolicies":      scope(sdn, read),
-		"/platform.v1.SDNService/DeletePolicy":      scope(sdn, del),
-		"/platform.v1.SDNService/AddFlow":           scope(sdn, write),
-		"/platform.v1.SDNService/DeleteFlow":        scope(sdn, del),
-		"/platform.v1.SDNService/FlushFlows":        scope(sdn, write),
-		"/platform.v1.SDNService/ListFlows":         scope(sdn, read),
-		"/platform.v1.SDNService/GetFlowStats":      scope(sdn, read),
-		"/platform.v1.SDNService/StreamFlowLogs":    scope(sdn, read),
-		"/platform.v1.SDNService/CreateVLAN":        scope(sdn, write),
-		"/platform.v1.SDNService/DeleteVLAN":        scope(sdn, del),
-		"/platform.v1.SDNService/ListVLANs":         scope(sdn, read),
-		"/platform.v1.SDNService/CreateNetworkZone": scope(sdn, write),
-		"/platform.v1.SDNService/UpdateNetworkZone": scope(sdn, write),
-		"/platform.v1.SDNService/DeleteNetworkZone": scope(sdn, del),
-		"/platform.v1.SDNService/ListNetworkZones":  scope(sdn, read),
+		"/platform.v1.SDNService/CreateBridge":       scope(sdn, write),
+		"/platform.v1.SDNService/DeleteBridge":       scope(sdn, del),
+		"/platform.v1.SDNService/GetBridge":          scope(sdn, read),
+		"/platform.v1.SDNService/ListBridges":        scope(sdn, read),
+		"/platform.v1.SDNService/AddPort":            scope(sdn, write),
+		"/platform.v1.SDNService/DeletePort":         scope(sdn, del),
+		"/platform.v1.SDNService/GetPort":            scope(sdn, read),
+		"/platform.v1.SDNService/ListPorts":          scope(sdn, read),
+		"/platform.v1.SDNService/SetPortState":       scope(sdn, write),
+		"/platform.v1.SDNService/GetPortStats":       scope(sdn, read),
+		"/platform.v1.SDNService/AuthenticatePort":   scope(sdn, write),
+		"/platform.v1.SDNService/RevokePortAuth":     scope(sdn, write),
+		"/platform.v1.SDNService/ApplyPolicy":        scope(sdn, write),
+		"/platform.v1.SDNService/CreatePolicy":       scope(sdn, write),
+		"/platform.v1.SDNService/GetPolicy":          scope(sdn, read),
+		"/platform.v1.SDNService/ListPolicies":       scope(sdn, read),
+		"/platform.v1.SDNService/DeletePolicy":       scope(sdn, del),
+		"/platform.v1.SDNService/AddFlow":            scope(sdn, write),
+		"/platform.v1.SDNService/DeleteFlow":         scope(sdn, del),
+		"/platform.v1.SDNService/FlushFlows":         scope(sdn, write),
+		"/platform.v1.SDNService/ListFlows":          scope(sdn, read),
+		"/platform.v1.SDNService/GetFlowStats":       scope(sdn, read),
+		"/platform.v1.SDNService/StreamFlowLogs":     scope(sdn, read),
+		"/platform.v1.SDNService/CreateVLAN":         scope(sdn, write),
+		"/platform.v1.SDNService/DeleteVLAN":         scope(sdn, del),
+		"/platform.v1.SDNService/ListVLANs":          scope(sdn, read),
+		"/platform.v1.SDNService/CreateNetworkZone":  scope(sdn, write),
+		"/platform.v1.SDNService/UpdateNetworkZone":  scope(sdn, write),
+		"/platform.v1.SDNService/DeleteNetworkZone":  scope(sdn, del),
+		"/platform.v1.SDNService/ListNetworkZones":   scope(sdn, read),
+		"/platform.v1.SDNService/GetNetworkTopology": scope(sdn, read),
 
 		// ---------------------------------------------------------------------
 		// Overlay (OverlayService) — EVPN/VXLAN, part of the SDN surface
@@ -638,9 +669,6 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.PlatformDaemon/StreamMetrics":    scope(platform, read),
 		"/platform.v1.PlatformDaemon/UpdateConfig":     scope(platform, write),
 		"/platform.v1.PlatformDaemon/ReloadConfig":     scope(platform, write),
-		"/platform.v1.PlatformDaemon/StartService":     scope(platform, write),
-		"/platform.v1.PlatformDaemon/StopService":      scope(platform, write),
-		"/platform.v1.PlatformDaemon/RestartService":   scope(platform, write),
 		"/platform.v1.PlatformDaemon/Shutdown":         scope(platform, admin),
 		"/platform.v1.PlatformDaemon/DumpEntityType":   scope(platform, admin),
 
@@ -702,6 +730,8 @@ func buildGRPCMethodPermissions() map[string]string {
 		"/platform.v1.BMCService/CreateUser":            scope(bmc, admin),
 		"/platform.v1.BMCService/DeleteUser":            scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPassword":       scope(bmc, admin),
+		"/platform.v1.BMCService/EnableUser":            scope(bmc, admin),
+		"/platform.v1.BMCService/DisableUser":           scope(bmc, admin),
 		"/platform.v1.BMCService/SetUserPrivilege":      scope(bmc, admin),
 		"/platform.v1.BMCService/Provision":             scope(bmc, admin),
 
@@ -964,24 +994,25 @@ func buildGRPCMethodPermissions() map[string]string {
 		// Tenants (TenantService). Per-tenant barrier and DEK operations change
 		// tenant state, so they are writes.
 		// ---------------------------------------------------------------------
-		"/platform.v1.TenantService/GetTenant":              scope(tenant, read),
-		"/platform.v1.TenantService/GetTenantByName":        scope(tenant, read),
-		"/platform.v1.TenantService/ListTenants":            scope(tenant, read),
-		"/platform.v1.TenantService/GetQuotas":              scope(tenant, read),
-		"/platform.v1.TenantService/CheckQuota":             scope(tenant, read),
-		"/platform.v1.TenantService/GetUsage":               scope(tenant, read),
-		"/platform.v1.TenantService/GetTenantBarrierStatus": scope(tenant, read),
-		"/platform.v1.TenantService/GetTenantDEKStatus":     scope(tenant, read),
-		"/platform.v1.TenantService/CreateTenant":           scope(tenant, write),
-		"/platform.v1.TenantService/UpdateTenant":           scope(tenant, write),
-		"/platform.v1.TenantService/UpdateQuotas":           scope(tenant, write),
-		"/platform.v1.TenantService/SuspendTenant":          scope(tenant, write),
-		"/platform.v1.TenantService/ResumeTenant":           scope(tenant, write),
-		"/platform.v1.TenantService/Sync":                   scope(tenant, write),
-		"/platform.v1.TenantService/InitTenantBarrier":      scope(tenant, write),
-		"/platform.v1.TenantService/SealTenantBarrier":      scope(tenant, write),
-		"/platform.v1.TenantService/UnsealTenantBarrier":    scope(tenant, write),
-		"/platform.v1.TenantService/RotateTenantDEK":        scope(tenant, write),
-		"/platform.v1.TenantService/DeleteTenant":           scope(tenant, del),
+		"/platform.v1.TenantService/GetTenant":                    scope(tenant, read),
+		"/platform.v1.TenantService/GetTenantByName":              scope(tenant, read),
+		"/platform.v1.TenantService/ListTenants":                  scope(tenant, read),
+		"/platform.v1.TenantService/GetQuotas":                    scope(tenant, read),
+		"/platform.v1.TenantService/CheckQuota":                   scope(tenant, read),
+		"/platform.v1.TenantService/GetUsage":                     scope(tenant, read),
+		"/platform.v1.TenantService/GetTenantBarrierStatus":       scope(tenant, read),
+		"/platform.v1.TenantService/GetTenantDEKStatus":           scope(tenant, read),
+		"/platform.v1.TenantService/CreateTenant":                 scope(tenant, write),
+		"/platform.v1.TenantService/CreateInitialAdminInvitation": scope(tenant, write),
+		"/platform.v1.TenantService/UpdateTenant":                 scope(tenant, write),
+		"/platform.v1.TenantService/UpdateQuotas":                 scope(tenant, write),
+		"/platform.v1.TenantService/SuspendTenant":                scope(tenant, write),
+		"/platform.v1.TenantService/ResumeTenant":                 scope(tenant, write),
+		"/platform.v1.TenantService/Sync":                         scope(tenant, write),
+		"/platform.v1.TenantService/InitTenantBarrier":            scope(tenant, write),
+		"/platform.v1.TenantService/SealTenantBarrier":            scope(tenant, write),
+		"/platform.v1.TenantService/UnsealTenantBarrier":          scope(tenant, write),
+		"/platform.v1.TenantService/RotateTenantDEK":              scope(tenant, write),
+		"/platform.v1.TenantService/DeleteTenant":                 scope(tenant, del),
 	}
 }

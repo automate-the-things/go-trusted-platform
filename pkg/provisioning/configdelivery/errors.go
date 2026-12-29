@@ -193,6 +193,23 @@ func (e ErrEKCertRequired) Error() string {
 	return "configdelivery: ek certificate required for hardware-bound profile"
 }
 
+// ErrEKFirstUsePinFailed indicates the store refused to pin the first EK a
+// bootstrapped node presented, most often because another request pinned
+// one first. The request is refused; the next one is checked against the
+// pinned EK.
+type ErrEKFirstUsePinFailed struct {
+	ProfileID uint64
+	Cause     error
+}
+
+// Error returns the error message.
+func (e ErrEKFirstUsePinFailed) Error() string {
+	return fmt.Sprintf("configdelivery: pinning the first-use ek certificate on profile %d failed: %v", e.ProfileID, e.Cause)
+}
+
+// Unwrap returns the store's error.
+func (e ErrEKFirstUsePinFailed) Unwrap() error { return e.Cause }
+
 // ErrEKCertMismatch indicates the public key of the presented EK certificate
 // does not match the public key of the prestaged EK certificate.
 type ErrEKCertMismatch struct{}
@@ -211,6 +228,16 @@ type ErrEABProfileMismatch struct{}
 // Error returns the error message.
 func (e ErrEABProfileMismatch) Error() string {
 	return "configdelivery: eab credential is not bound to this device's profile"
+}
+
+// ErrRecordedIDevIDRequired indicates a diskless configuration requested without
+// the IDevID recorded for the node it belongs to. The text names no device; the
+// reason is in the server's log only.
+type ErrRecordedIDevIDRequired struct{}
+
+// Error returns the error message.
+func (e ErrRecordedIDevIDRequired) Error() string {
+	return "configdelivery: a diskless configuration requires the node's recorded IDevID over mutual TLS"
 }
 
 // ErrEKCertParseFailed indicates an EK certificate could not be decoded or

@@ -103,10 +103,11 @@ func TestMCPStatusResponseMap(t *testing.T) {
 // TestMCPVersionResponseMap verifies the version response map builder.
 func TestMCPVersionResponseMap(t *testing.T) {
 	resp := &platformv1.GetVersionResponse{
-		Version:   "2.0.0",
-		BuildTime: "2025-06-01",
-		GitCommit: "def456",
-		GoVersion: "go1.26",
+		Version:     "2.0.0",
+		BuildTime:   "2025-06-01",
+		GitCommit:   "def456",
+		GoVersion:   "go1.26",
+		WireVersion: 7,
 	}
 
 	result := mcpVersionResponseMap(resp)
@@ -116,6 +117,9 @@ func TestMCPVersionResponseMap(t *testing.T) {
 	}
 	if result["goVersion"] != "go1.26" {
 		t.Errorf("expected goVersion=go1.26, got %v", result["goVersion"])
+	}
+	if result["wireVersion"] != uint32(7) {
+		t.Errorf("expected wireVersion=7, got %v", result["wireVersion"])
 	}
 }
 
@@ -170,24 +174,6 @@ func TestMCPListServicesResponseMap(t *testing.T) {
 	}
 	if len(services) != 2 {
 		t.Errorf("expected 2 services, got %d", len(services))
-	}
-}
-
-// TestMCPServiceActionMap verifies the service action map builder.
-func TestMCPServiceActionMap(t *testing.T) {
-	result := mcpServiceActionMap("ca", "start", true, "service started")
-
-	if result["service"] != "ca" {
-		t.Errorf("expected service=ca, got %v", result["service"])
-	}
-	if result["action"] != "start" {
-		t.Errorf("expected action=start, got %v", result["action"])
-	}
-	if result["success"] != true {
-		t.Errorf("expected success=true, got %v", result["success"])
-	}
-	if result["message"] != "service started" {
-		t.Errorf("expected message, got %v", result["message"])
 	}
 }
 

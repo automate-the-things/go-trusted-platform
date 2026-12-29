@@ -16,14 +16,23 @@ package config
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
+
+// configFileMu serialises every read-modify-write of the config file and
+// of Viper's live state (ApplySection, ReloadFromDisk,
+// ReloadFromDiskWithSnapshot, CaptureCurrent, RollbackTo), so a
+// concurrent update is never lost. Each exported function holds it over
+// its whole transaction and calls an unexported body that does not take it.
+var configFileMu sync.Mutex
 
 // ConfigSource describes where the daemon's runtime configuration was
 // loaded from. Today we only honor one config file at a time (Viper's
@@ -80,15 +89,20 @@ var secretKeyHints = []string{
 // (/api/v1/platform/config) or via Service.GetConfigTree for transport
 // callers (gRPC / QUIC / MCP / Unix) once protos are extended.
 func LoadConfigTree(redactSecrets bool) ConfigTree {
-	settings := viper.AllSettings()
+	configFileMu.Lock()
+	settings, _ := deepCopyValue(viper.AllSettings()).(map[string]interface{})
+	used := viper.ConfigFileUsed()
+	format := viperFormat()
+	configFileMu.Unlock()
+
 	redactedKeys := []string{}
 	if redactSecrets {
 		redactInPlace(settings, "", &redactedKeys)
 		sort.Strings(redactedKeys)
 	}
 	sources := []ConfigSource{}
-	if p := viper.ConfigFileUsed(); p != "" {
-		sources = append(sources, ConfigSource{Path: p, Format: viperFormat()})
+	if used != "" {
+		sources = append(sources, ConfigSource{Path: used, Format: format})
 	}
 	return ConfigTree{
 		Sources:       sources,
@@ -96,6 +110,61 @@ func LoadConfigTree(redactSecrets bool) ConfigTree {
 		GeneratedAt:   time.Now().UTC(),
 		RedactedKeys:  redactedKeys,
 		SecretsHidden: redactSecrets,
+	}
+}
+
+// deepCopyValue copies the maps and slices of a Viper settings value, so
+// a caller may change the copy (redactInPlace does) without touching what
+// Viper still holds. redactInPlace walks only map[string]interface{} and
+// []interface{}, so every map becomes the former (keys through fmt.Sprint)
+// and every slice or array whose elements can hold a map or a slice becomes
+// the latter. Other slices and arrays keep their type. Nil stays nil and
+// empty stays empty. Leaves are returned as they are.
+func deepCopyValue(v interface{}) interface{} {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return map[string]interface{}(nil)
+		}
+		out := make(map[string]interface{}, rv.Len())
+		for it := rv.MapRange(); it.Next(); {
+			out[fmt.Sprint(it.Key().Interface())] = deepCopyValue(it.Value().Interface())
+		}
+		return out
+	case reflect.Slice:
+		switch rv.Type().Elem().Kind() {
+		case reflect.Map, reflect.Interface, reflect.Slice, reflect.Array:
+			if rv.IsNil() {
+				return []interface{}(nil)
+			}
+			out := make([]interface{}, rv.Len())
+			for i := range out {
+				out[i] = deepCopyValue(rv.Index(i).Interface())
+			}
+			return out
+		default:
+			if rv.IsNil() {
+				return v
+			}
+			out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+			reflect.Copy(out, rv)
+			return out.Interface()
+		}
+	case reflect.Array:
+		switch rv.Type().Elem().Kind() {
+		case reflect.Map, reflect.Interface, reflect.Slice, reflect.Array:
+			out := make([]interface{}, rv.Len())
+			for i := range out {
+				out[i] = deepCopyValue(rv.Index(i).Interface())
+			}
+			return out
+		default:
+			// An array is copied by value, so v shares nothing.
+			return v
+		}
+	default:
+		return v
 	}
 }
 
@@ -135,6 +204,17 @@ func ValidateConfigYAML(yamlBody []byte) []string {
 // these the *app.App rejects the reload with cryptic "cannot parse
 // value as ..." errors.
 func ReloadFromDisk(target interface{}) ([]string, error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return reloadFromDisk(target)
+}
+
+// reloadFromDisk is ReloadFromDisk without the lock; the caller holds
+// configFileMu.
+func reloadFromDisk(target interface{}) ([]string, error) {
+	if err := probeConfigFile(target); err != nil {
+		return nil, ErrReloadFailed{Cause: err}
+	}
 	if err := viper.ReadInConfig(); err != nil {
 		return nil, ErrReloadFailed{Cause: err}
 	}
@@ -144,6 +224,24 @@ func ReloadFromDisk(target interface{}) ([]string, error) {
 		}
 	}
 	return sortedTopLevelSections(), nil
+}
+
+// probeConfigFile decodes the active config file into a fresh value of
+// target's type, so a file that does not decode is refused before Viper's
+// live state holds it. There is nothing to probe without a config file or a
+// pointer target.
+func probeConfigFile(target interface{}) error {
+	rt := reflect.TypeOf(target)
+	if rt == nil || rt.Kind() != reflect.Ptr || viper.ConfigFileUsed() == "" {
+		return nil
+	}
+	fv := viper.New()
+	fv.SetConfigFile(viper.ConfigFileUsed())
+	fv.SetConfigType(viperFormat())
+	if err := fv.ReadInConfig(); err != nil {
+		return err
+	}
+	return fv.Unmarshal(reflect.New(rt.Elem()).Interface(), DecodeHook())
 }
 
 // unmarshalWithHooks runs viper.Unmarshal against target with DecodeHook, the
@@ -166,42 +264,80 @@ func sortedTopLevelSections() []string {
 	return out
 }
 
-// ApplySection applies a set of key/value overrides under a named
+// ApplySection applies a set of key/value values under a named
 // configuration section to the live viper state and, when target is
 // non-nil, re-decodes the whole configuration into target so the
 // running daemon observes the change immediately.
 //
-// When persist is true the merged configuration is written back to the
-// active config file (viper.WriteConfig) before the re-decode, making
-// the change durable across restarts; the re-decode then reads the
-// canonical on-disk state. When persist is false the change is applied
-// in memory only (viper.Set overrides), which survives until the next
+// The update is validated first: the values are applied to a candidate
+// copy of the current configuration, which is decoded into a fresh
+// value of target's type. A value that does not decode returns
+// ErrInvalidSectionValue (wrapped in ErrApplySectionFailed) before the
+// live state or the config file changes.
+//
+// The values are merged into Viper's config layer (MergeConfigMap), not
+// set as viper.Set overrides, so ReloadFromDisk and RollbackTo, which
+// re-read the file into that layer, undo an unpersisted update, while
+// startup overrides and flags keep their values.
+//
+// When persist is true the active config file is rewritten with its own
+// contents plus the section values; startup flags, environment values
+// and defaults are not written to it. The file is written first: a
+// failed write returns ErrApplySectionFailed with the live state
+// untouched. Only then are the values merged into the live state, which
+// is not re-read from the file, so every earlier pending (persist=false)
+// edit survives a persisted apply, successful or not. When persist is false the change lives in memory until the next
 // ReloadFromDisk.
 //
 // section must be non-empty; each entry in values is applied under the
 // dotted key "<section>.<key>". Returns the sorted top-level section
 // list after the apply.
 func ApplySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	return applySection(target, section, values, persist)
+}
+
+// applySection is ApplySection without the lock; the caller holds
+// configFileMu.
+func applySection(target interface{}, section string, values map[string]string, persist bool) ([]string, error) {
 	if section == "" {
 		return nil, ErrApplySectionFailed{Cause: errEmptySection}
 	}
-	for k, v := range values {
+	for k := range values {
 		if k == "" {
 			return nil, ErrApplySectionFailed{Cause: errEmptyKey}
 		}
-		viper.Set(section+"."+k, v)
+	}
+	if persist && viper.ConfigFileUsed() == "" {
+		return nil, ErrApplySectionFailed{Cause: errNoConfigFile}
 	}
 
+	// Validate a candidate configuration before touching live state.
+	if rt := reflect.TypeOf(target); rt != nil && rt.Kind() == reflect.Ptr {
+		cand := viper.New()
+		if err := cand.MergeConfigMap(viper.AllSettings()); err != nil {
+			return nil, ErrApplySectionFailed{Cause: err}
+		}
+		for k, v := range values {
+			cand.Set(section+"."+k, v)
+		}
+		probe := reflect.New(rt.Elem()).Interface()
+		if err := cand.Unmarshal(probe, DecodeHook()); err != nil {
+			return nil, ErrApplySectionFailed{Cause: ErrInvalidSectionValue{Section: section, cause: err}}
+		}
+	}
+
+	// Persist before the live merge, so a failed write leaves the live
+	// state, and every pending in-memory edit in it, untouched.
 	if persist {
-		if viper.ConfigFileUsed() == "" {
-			return nil, ErrApplySectionFailed{Cause: errNoConfigFile}
-		}
-		if err := viper.WriteConfig(); err != nil {
+		if err := persistSectionToFile(section, values); err != nil {
 			return nil, ErrApplySectionFailed{Cause: err}
 		}
-		if err := viper.ReadInConfig(); err != nil {
-			return nil, ErrApplySectionFailed{Cause: err}
-		}
+	}
+
+	if err := viper.MergeConfigMap(nestSectionValues(section, values)); err != nil {
+		return nil, ErrApplySectionFailed{Cause: err}
 	}
 
 	if target != nil {
@@ -210,6 +346,45 @@ func ApplySection(target interface{}, section string, values map[string]string, 
 		}
 	}
 	return sortedTopLevelSections(), nil
+}
+
+// nestSectionValues turns the dotted keys "<section>.<key>" into the
+// nested map shape MergeConfigMap expects.
+// persistSectionToFile rewrites the active config file with the file's
+// own contents plus the section values. It works on a file-layer Viper,
+// not the global one, whose WriteConfig would marshal AllSettings and so
+// write every bound flag, default and environment value into the file.
+//
+// The caller holds configFileMu.
+func persistSectionToFile(section string, values map[string]string) error {
+	fv := viper.New()
+	fv.SetConfigFile(viper.ConfigFileUsed())
+	fv.SetConfigType(viperFormat())
+	if err := fv.ReadInConfig(); err != nil {
+		return err
+	}
+	if err := fv.MergeConfigMap(nestSectionValues(section, values)); err != nil {
+		return err
+	}
+	return fv.WriteConfig()
+}
+
+func nestSectionValues(section string, values map[string]string) map[string]interface{} {
+	root := map[string]interface{}{}
+	for k, v := range values {
+		path := append(strings.Split(section, "."), strings.Split(k, ".")...)
+		node := root
+		for _, p := range path[:len(path)-1] {
+			child, ok := node[p].(map[string]interface{})
+			if !ok {
+				child = map[string]interface{}{}
+				node[p] = child
+			}
+			node = child
+		}
+		node[path[len(path)-1]] = v
+	}
+	return root
 }
 
 // ErrApplySectionFailed wraps a failure while applying a config section
@@ -224,6 +399,24 @@ func (e ErrApplySectionFailed) Error() string {
 
 func (e ErrApplySectionFailed) Unwrap() error {
 	return e.Cause
+}
+
+// ErrInvalidSectionValue is returned (wrapped in ErrApplySectionFailed)
+// when a section update does not decode into the configuration. Its
+// message names the section only: the decoder's message quotes the
+// rejected value, which can be a secret, so it is reachable only
+// through Unwrap.
+type ErrInvalidSectionValue struct {
+	Section string
+	cause   error
+}
+
+func (e ErrInvalidSectionValue) Error() string {
+	return fmt.Sprintf("config: section %q has a value that does not decode into the configuration", e.Section)
+}
+
+func (e ErrInvalidSectionValue) Unwrap() error {
+	return e.cause
 }
 
 var (
@@ -241,15 +434,38 @@ var (
 // error returned via the snapErr return value so callers can decide
 // whether to surface it.
 func ReloadFromDiskWithSnapshot(store SnapshotStore, target interface{}, actor string) (sections []string, snapshotID string, snapErr error, reloadErr error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
 	if store != nil {
-		snap, err := CaptureCurrent(store, "pre-reload", actor)
+		snap, err := captureCurrent(store, "pre-reload", actor)
 		if err != nil {
 			snapErr = err
 		} else {
 			snapshotID = snap.ID
 		}
 	}
-	sections, reloadErr = ReloadFromDisk(target)
+	sections, reloadErr = reloadFromDisk(target)
+	return
+}
+
+// ApplySectionWithSnapshot is ApplySection preceded by a pre-update
+// snapshot capture, both under one hold of configFileMu, so two
+// concurrent updates can never both snapshot the same old state (a
+// rollback of the second would then lose the first). If store is nil no
+// snapshot is taken. A snapshot failure is non-fatal: the update still
+// runs and the failure is returned in snapErr.
+func ApplySectionWithSnapshot(store SnapshotStore, target interface{}, section string, values map[string]string, persist bool, actor string) (sections []string, snapshotID string, snapErr error, applyErr error) {
+	configFileMu.Lock()
+	defer configFileMu.Unlock()
+	if store != nil {
+		snap, err := captureCurrent(store, "pre-update", actor)
+		if err != nil {
+			snapErr = err
+		} else {
+			snapshotID = snap.ID
+		}
+	}
+	sections, applyErr = applySection(target, section, values, persist)
 	return
 }
 

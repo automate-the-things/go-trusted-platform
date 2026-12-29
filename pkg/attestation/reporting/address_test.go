@@ -64,7 +64,7 @@ func TestEndpoints_PrefersPlatformDNSThenHeartbeatPeer(t *testing.T) {
 		"42": {Hostname: "Host-05-Compute-01", HeartbeatAddr: "192.0.2.143:51234"},
 	}}
 	names := &stubNames{answers: map[string][]string{
-		"A host-05-compute-01.example.internal":    {"10.4.200.24"},
+		"A host-05-compute-01.example.internal":    {"198.18.200.24"},
 		"AAAA host-05-compute-01.example.internal": {"2001:db8::24"},
 	}}
 	r, err := NewDeviceAddressResolver(DeviceAddressResolverConfig{
@@ -75,7 +75,7 @@ func TestEndpoints_PrefersPlatformDNSThenHeartbeatPeer(t *testing.T) {
 	eps, err := r.Endpoints(context.Background(), "42")
 	require.NoError(t, err)
 	require.Len(t, eps, 3)
-	assert.Equal(t, Endpoint{Address: "10.4.200.24:9443", ServerName: "host-05-compute-01.example.internal", Source: SourcePlatformDNS}, eps[0])
+	assert.Equal(t, Endpoint{Address: "198.18.200.24:9443", ServerName: "host-05-compute-01.example.internal", Source: SourcePlatformDNS}, eps[0])
 	assert.Equal(t, Endpoint{Address: "[2001:db8::24]:9443", ServerName: "host-05-compute-01.example.internal", Source: SourcePlatformDNS}, eps[1])
 	assert.Equal(t, Endpoint{Address: "192.0.2.143:9443", ServerName: "host-05-compute-01.example.internal", Source: SourceHeartbeatPeer}, eps[2])
 }
@@ -158,22 +158,22 @@ func TestEndpoints_NoNameToVerifyAgainstFailsClosed(t *testing.T) {
 
 func TestEndpoints_DeduplicatesAndCaps(t *testing.T) {
 	devices := &stubDevices{records: map[string]*DeviceAddressRecord{
-		"3": {Hostname: "n", HeartbeatAddr: "10.0.0.1:5"},
+		"3": {Hostname: "n", HeartbeatAddr: "192.0.2.1:5"},
 	}}
 	names := &stubNames{answers: map[string][]string{
-		"A n.z": {"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "bogus"},
+		"A n.z": {"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "bogus"},
 	}}
 	r, err := NewDeviceAddressResolver(DeviceAddressResolverConfig{Devices: devices, Names: names, InternalDomain: "z", Port: 1})
 	require.NoError(t, err)
 	eps, err := r.Endpoints(context.Background(), "3")
 	require.NoError(t, err)
 	assert.Len(t, eps, maxEndpointsPerDevice)
-	assert.Equal(t, "10.0.0.1:1", eps[0].Address)
+	assert.Equal(t, "192.0.2.1:1", eps[0].Address)
 }
 
 func TestHeartbeatHost(t *testing.T) {
-	assert.Equal(t, "10.0.0.1", heartbeatHost("10.0.0.1:99"))
-	assert.Equal(t, "10.0.0.1", heartbeatHost(" 10.0.0.1 "))
+	assert.Equal(t, "192.0.2.1", heartbeatHost("192.0.2.1:99"))
+	assert.Equal(t, "192.0.2.1", heartbeatHost(" 192.0.2.1 "))
 	assert.Equal(t, "2001:db8::1", heartbeatHost("[2001:db8::1]:99"))
 	assert.Equal(t, "", heartbeatHost("host.example:99"))
 	assert.Equal(t, "", heartbeatHost(""))
@@ -231,7 +231,7 @@ func TestEndpoints_SelfEndpointComesFirstAndKeepsTheOtherCandidates(t *testing.T
 		"7": {Hostname: "host-02-idevid", HeartbeatAddr: "192.0.2.140:44321"},
 	}}
 	names := &stubNames{answers: map[string][]string{
-		"A host-02-idevid.example.internal": {"10.4.200.2"},
+		"A host-02-idevid.example.internal": {"198.18.200.2"},
 	}}
 	r, err := NewDeviceAddressResolver(DeviceAddressResolverConfig{
 		Devices:        devices,

@@ -16,6 +16,7 @@ package dns
 import (
 	"context"
 	"crypto"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net"
@@ -160,13 +161,13 @@ func (s *DNSSECService) generateKeysXKMS(tenantID, zoneName string, algorithm ui
 	ctx := context.Background()
 
 	// Generate KSK
-	ksk, err := s.keyStore.GenerateKSK(ctx, tenantID, zoneName, algorithm)
+	ksk, err := s.generateSigningKey(ctx, tenantID, zoneName, KeyTypeKSK, algorithm)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	// Generate ZSK
-	zsk, err := s.keyStore.GenerateZSK(ctx, tenantID, zoneName, algorithm)
+	zsk, err := s.generateSigningKey(ctx, tenantID, zoneName, KeyTypeZSK, algorithm)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,6 +179,43 @@ func (s *DNSSECService) generateKeysXKMS(tenantID, zoneName string, algorithm ui
 		slog.Uint64("zsk_keytag", uint64(zsk.KeyTag())))
 
 	return ksk, zsk, nil
+}
+
+// maxKeyTagAttempts bounds how many keys generateSigningKey generates
+// before it gives up on a key whose tag is not 0. A random key has tag 0
+// about once in 65536, so a second attempt is almost always enough.
+const maxKeyTagAttempts = 8
+
+// generateSigningKey generates a key of the given type and returns it only
+// when its key tag is not 0. The DNS library reads an RRSIG key tag of 0 as
+// unset and refuses to sign with it (dns.ErrKey, "bad key"), while a key
+// tag is a 16-bit checksum of the key and comes out 0 for about one random
+// key in 65536. Such a key is deleted from the store and a new one
+// generated in its place.
+func (s *DNSSECService) generateSigningKey(ctx context.Context, tenantID, zoneName string, kt KeyType, algorithm uint8) (*dns.DNSKEY, error) {
+	for attempt := 0; attempt < maxKeyTagAttempts; attempt++ {
+		var key *dns.DNSKEY
+		var err error
+		if kt == KeyTypeKSK {
+			key, err = s.keyStore.GenerateKSK(ctx, tenantID, zoneName, algorithm)
+		} else {
+			key, err = s.keyStore.GenerateZSK(ctx, tenantID, zoneName, algorithm)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if key.KeyTag() != 0 {
+			return key, nil
+		}
+		s.logger.Info("Generated DNSSEC key has key tag 0, generating another",
+			slog.String("tenant", tenantID),
+			slog.String("zone", zoneName),
+			slog.String("keyType", string(kt)))
+		if err := s.keyStore.DeleteKey(ctx, tenantID, zoneName, kt); err != nil {
+			return nil, &WrappedError{Msg: "failed to delete a key with key tag 0", Err: err}
+		}
+	}
+	return nil, ErrKeyTagZero
 }
 
 // LoadKeys loads existing keys for a zone from the xkms.
@@ -277,6 +315,58 @@ func (s *DNSSECService) validateKeyPair(pair *DNSSECKeyPair) error {
 	return rrsig.Sign(signer, []dns.RR{testRR})
 }
 
+// adoptRSASHA512 gives a loaded RSA key the RSASHA512 number the zone is
+// configured with. An RSA key carries no hash, so a key store can only report
+// RSASHA256 for it, and a zone first signed with RSASHA512 would change its
+// DNSKEY set and its DS digest when it is signed again. The DNSKEY is copied:
+// the key store may own the one in pair.
+func adoptRSASHA512(pair *DNSSECKeyPair, algorithm uint8) {
+	if algorithm != dns.RSASHA512 || pair == nil || pair.DNSKEY == nil || pair.DNSKEY.Algorithm != dns.RSASHA256 {
+		return
+	}
+	dnskey := *pair.DNSKEY
+	dnskey.Algorithm = algorithm
+	pair.DNSKEY = &dnskey
+}
+
+// replaceKeyTagZero returns pair unchanged unless its DNSKEY has key tag 0.
+// Such a key is deleted from the store and a new key of the same type is
+// generated (with a non-zero tag) and returned with its signer.
+func (s *DNSSECService) replaceKeyTagZero(tenantID, zoneName string, kt KeyType, algorithm uint8, pair *DNSSECKeyPair) (*DNSSECKeyPair, error) {
+	if pair == nil || pair.DNSKEY == nil || pair.DNSKEY.KeyTag() != 0 {
+		return pair, nil
+	}
+	ctx := context.Background()
+	s.logger.Warn("stored DNSSEC key has key tag 0, replacing it",
+		slog.String("tenant", tenantID),
+		slog.String("zone", zoneName),
+		slog.String("keyType", string(kt)))
+	if err := s.keyStore.DeleteKey(ctx, tenantID, zoneName, kt); err != nil {
+		return nil, &DNSSECError{
+			Op:   "SignZone",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to delete a stored key with key tag 0", Err: err},
+		}
+	}
+	key, err := s.generateSigningKey(ctx, tenantID, zoneName, kt, algorithm)
+	if err != nil {
+		return nil, &DNSSECError{
+			Op:   "SignZone",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to replace a stored key with key tag 0", Err: err},
+		}
+	}
+	signer, err := s.keyStore.GetSigner(ctx, tenantID, zoneName, kt)
+	if err != nil {
+		return nil, &DNSSECError{
+			Op:   "SignZone",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "failed to get the signer of a replaced key", Err: err},
+		}
+	}
+	return &DNSSECKeyPair{DNSKEY: key, PrivateKey: signer}, nil
+}
+
 // KeysExist checks if keys exist for the specified zone in the xkms.
 // The tenantID is used to scope the key lookup to the correct tenant.
 func (s *DNSSECService) KeysExist(tenantID, zoneName string) bool {
@@ -333,6 +423,18 @@ func (s *DNSSECService) SignZone(zone *entities.Zone) error {
 		kskPair.DNSKEY = ksk
 		zskPair.DNSKEY = zsk
 	} else {
+		// Before the key tags are read: the tag covers the algorithm.
+		adoptRSASHA512(kskPair, algorithm)
+		adoptRSASHA512(zskPair, algorithm)
+		// A key stored before generated keys were checked for key tag 0
+		// can never sign (the signer refuses tag 0 as "bad key"), so it is
+		// replaced. Such a key never produced a signature that validated.
+		if kskPair, err = s.replaceKeyTagZero(tenantID, zoneName, KeyTypeKSK, algorithm, kskPair); err != nil {
+			return err
+		}
+		if zskPair, err = s.replaceKeyTagZero(tenantID, zoneName, KeyTypeZSK, algorithm, zskPair); err != nil {
+			return err
+		}
 		// Keys loaded — validate they can sign. Stale keys from a previous
 		// install that wasn't properly cleaned will fail validation.
 		if err := s.validateKeyPair(kskPair); err != nil {
@@ -701,6 +803,11 @@ func (s *DNSSECService) generateNSECChain(zone *entities.Zone, zskPair *DNSSECKe
 	return nil
 }
 
+// nsec3SHA1HashLength is the length in octets of an NSEC3 hash. SHA-1 is the
+// only hash RFC 5155 defines. The Hash Length field counts these octets, not
+// the 32 base32hex characters that present them.
+const nsec3SHA1HashLength = 20
+
 // generateNSEC3Chain generates and signs NSEC3 records for the zone.
 func (s *DNSSECService) generateNSEC3Chain(zone *entities.Zone, zskPair *DNSSECKeyPair, inception, expiration time.Time) error {
 	zoneName := dns.Fqdn(zone.Name)
@@ -712,7 +819,14 @@ func (s *DNSSECService) generateNSEC3Chain(zone *entities.Zone, zskPair *DNSSECK
 	}
 
 	salt := s.config.NSEC3Salt
-	saltBytes := []byte(salt)
+	saltBytes, err := hex.DecodeString(salt)
+	if err != nil {
+		return &DNSSECError{
+			Op:   "generateNSEC3Chain",
+			Zone: zoneName,
+			Err:  &WrappedError{Msg: "nsec3-salt is not hexadecimal", Err: err},
+		}
+	}
 
 	nsec3param := &dns.NSEC3PARAM{
 		Hdr: dns.RR_Header{
@@ -784,7 +898,7 @@ func (s *DNSSECService) generateNSEC3Chain(zone *entities.Zone, zskPair *DNSSECK
 			Iterations: iterations,
 			SaltLength: uint8(len(saltBytes)),
 			Salt:       salt,
-			HashLength: uint8(len(nextHash)),
+			HashLength: nsec3SHA1HashLength,
 			NextDomain: nextHash,
 			TypeBitMap: hn.typeBits,
 		}
@@ -1254,13 +1368,7 @@ func (s *DNSSECService) PrepareKeyRollover(tenantID, zoneName string, keyType st
 	}
 
 	// Generate new key via xkms
-	var key *dns.DNSKEY
-	var err error
-	if kt == KeyTypeKSK {
-		key, err = s.keyStore.GenerateKSK(ctx, tenantID, zoneName, algorithm)
-	} else {
-		key, err = s.keyStore.GenerateZSK(ctx, tenantID, zoneName, algorithm)
-	}
+	key, err := s.generateSigningKey(ctx, tenantID, zoneName, kt, algorithm)
 	if err != nil {
 		cause := error(&WrappedError{Msg: "failed to generate new key via xkms", Err: err})
 		if deleted {

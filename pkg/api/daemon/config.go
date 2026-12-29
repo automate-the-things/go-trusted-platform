@@ -25,9 +25,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 )
@@ -36,6 +38,17 @@ import (
 type Config struct {
 	// Application instance
 	App *app.App
+
+	// PXE is the optional `pxe:` section (#1694), off by default: nil or
+	// enabled: false builds no PXE backend, and every PXE RPC answers
+	// SERVICE_NOT_CONFIGURED. An invalid enabled section fails daemon start.
+	PXE *pxe.DaemonConfig `yaml:"pxe,omitempty" json:"pxe,omitempty"`
+
+	// PXEFlowManager is the SDN zone flow manager the PXE backend's VLAN
+	// integration moves devices with (quarantine, provisioning, authorized).
+	// serve hands over the attestation SDN policy's manager; an enabled
+	// `pxe:` section without one fails daemon start.
+	PXEFlowManager *policy.ZoneFlowManager `yaml:"-" json:"-"`
 
 	// Logger for daemon operations
 	Logger *logging.Logger
@@ -520,6 +533,26 @@ func (c *Config) validateGRPCAuthorization() error {
 		return ErrEmbeddedPEPUnavailable{Transport: transportGRPCTCP}
 	}
 	return nil
+}
+
+// validateQUICAuthorization refuses a QUIC listener whose local tokens would
+// be authorized by the IAM policy enforcement point while that point is the
+// embedded quicbaas SDK, which answers every Check ServiceNotConfigured: the
+// selectQUICAuth path with mTLS, the testing-only IAM opt-out and platform
+// tokens all off. daemon.New runs it before any subsystem starts, so the
+// refusal leaves nothing running (PR #2000 review); selectQUICAuth keeps its
+// own check as defense in depth.
+func (c *Config) validateQUICAuthorization() error {
+	if c.quicAuthorizesThroughPEP() && c.quicbaasEmbedded() {
+		return ErrEmbeddedPEPUnavailable{Transport: transportQUIC}
+	}
+	return nil
+}
+
+// quicAuthorizesThroughPEP reports whether selectQUICAuth would authorize
+// QUIC requests with local tokens through the IAM policy enforcement point.
+func (c *Config) quicAuthorizesThroughPEP() bool {
+	return c.EnableQUIC && !c.EnableMTLS && !c.SkipIAMValidation && !c.PlatformToken.Enabled
 }
 
 // grpcAuthorizesThroughPEP reports whether the gRPC TCP listener will hand

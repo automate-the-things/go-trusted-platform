@@ -55,6 +55,7 @@ import (
 //	0x56-0x5F tpm2 (idevid)     0xB0-0xB4 sdn extended
 //	0x60      objectstorage cat 0xB5-0xBF iam roles/groups
 //	0x61      dns category
+//	0x66-0x67 attestation manifest list/delete
 //	0x69      vm (ext cat)
 //	0x6B-0x6E tpm2 (iak ext)    0xC0-0xCB kms keys
 //	0x6F      container         0xCC-0xCF switch/kms-ext/secrets/prov cats
@@ -62,7 +63,8 @@ import (
 //	  (0x78-0x7B tpm2 carve)    0xDB-0xEB tenant
 //	0x80-0x88 ca (certs)          (0xE7-0xE8 retired, reserved)
 //	                            0xEC-0xEF pxe
-//	0x89-0x8F daemon            0xF0-0xF5 reserved (DEK, unwired)
+//	0x89-0x8C daemon            0xF0-0xF5 reserved (DEK, unwired)
+//	  (0x8D-0x8F reserved)
 //	                            0xF6-0xFB iam extended
 //	                            0xFC-0xFF pxe extended
 //
@@ -218,7 +220,9 @@ var quicWireOwners = []struct {
 	{0x56, 0x5F, "tpm2"},
 	{0x60, 0x60, "objectstorage"},
 	{0x61, 0x61, "dnscategory"},
-	{0x62, 0x68, "reserved"}, // retired top-level VM bytes (#704), unclassified
+	{0x62, 0x65, "reserved"},    // retired top-level VM bytes (#704), unclassified
+	{0x66, 0x67, "attestation"}, // manifest list/delete (#1686, ruling 931)
+	{0x68, 0x68, "reserved"},    // retired top-level VM byte (#704), unclassified
 	{0x69, 0x69, "vm"},
 	{0x6A, 0x6A, "reserved"}, // retired VMGetState (#704), unclassified
 	{0x6B, 0x6E, "tpm2"},
@@ -227,7 +231,8 @@ var quicWireOwners = []struct {
 	{0x78, 0x7B, "tpm2"},
 	{0x7C, 0x7F, "attestation"},
 	{0x80, 0x88, "ca"},
-	{0x89, 0x8F, "daemon"},
+	{0x89, 0x8C, "daemon"},
+	{0x8D, 0x8F, "reserved"}, // the removed service verbs (row daemon, #3329)
 	{0x90, 0x90, "cluster"},
 	{0x91, 0x97, "reserved"},
 	{0x98, 0x98, "daemon"},
@@ -439,6 +444,8 @@ var quicDispatchOpcodeIntents = map[string]dispatchOpcodeIntent{
 	"OpAttestVerifyManifest":      {value: quicwire.OpAttestVerifyManifest, mode: wireDirect, family: "attestation"},
 	"OpAttestHost":                {value: quicwire.OpAttestHost, mode: wireDirect, family: "attestation"},
 	"OpAttestVMWorkload":          {value: quicwire.OpAttestVMWorkload, mode: wireDirect, family: "attestation"},
+	"OpAttestListManifests":       {value: quicwire.OpAttestListManifests, mode: wireDirect, family: "attestation"},
+	"OpAttestDeleteManifest":      {value: quicwire.OpAttestDeleteManifest, mode: wireDirect, family: "attestation"},
 	"OpCertIssue":                 {value: quicwire.OpCertIssue, mode: wireDirect, family: "ca"},
 	"OpCertRevoke":                {value: quicwire.OpCertRevoke, mode: wireDirect, family: "ca"},
 	"OpCertRenew":                 {value: quicwire.OpCertRenew, mode: wireDirect, family: "ca"},
@@ -452,9 +459,6 @@ var quicDispatchOpcodeIntents = map[string]dispatchOpcodeIntent{
 	"OpDaemonVersion":             {value: quicwire.OpDaemonVersion, mode: wireDirect, family: "daemon"},
 	"OpDaemonListServices":        {value: quicwire.OpDaemonListServices, mode: wireDirect, family: "daemon"},
 	"OpDaemonGetService":          {value: quicwire.OpDaemonGetService, mode: wireDirect, family: "daemon"},
-	"OpDaemonStartService":        {value: quicwire.OpDaemonStartService, mode: wireDirect, family: "daemon"},
-	"OpDaemonStopService":         {value: quicwire.OpDaemonStopService, mode: wireDirect, family: "daemon"},
-	"OpDaemonRestartService":      {value: quicwire.OpDaemonRestartService, mode: wireDirect, family: "daemon"},
 	"OpClusterCategory":           {value: quicwire.OpClusterCategory, mode: wireDirect, family: "cluster"},
 	"OpJWTVerify":                 {value: quicwire.OpJWTVerify, mode: reservedByte, family: "reserved"},
 	"OpJWTRefresh":                {value: quicwire.OpJWTRefresh, mode: reservedByte, family: "reserved"},

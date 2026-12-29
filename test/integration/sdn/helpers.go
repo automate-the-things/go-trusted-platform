@@ -143,9 +143,10 @@ func GenerateTestMAC(index int) string {
 	return fmt.Sprintf("02:00:00:00:00:%02x", index%256)
 }
 
-// GenerateTestIP generates a deterministic test IP address.
+// GenerateTestIP generates a deterministic test IP address in 198.18.0.0/15,
+// the benchmarking range. Addresses repeat every 131072 indexes.
 func GenerateTestIP(index int) string {
-	return fmt.Sprintf("10.%d.%d.%d", (index/65536)%256, (index/256)%256, index%256)
+	return fmt.Sprintf("198.%d.%d.%d", 18+(index/65536)%2, (index/256)%256, index%256)
 }
 
 // =============================================================================
@@ -580,9 +581,10 @@ func DefaultPolicyOptions(policyID, bridgeID string) PolicyApplyOptions {
 			{
 				RuleID:   "rule-1",
 				Priority: 100,
+				// No Direction: policy flows do not enforce it, and the SDN
+				// service refuses a rule naming it (#2553).
 				Match: PolicyMatch{
-					Protocol:  "tcp",
-					Direction: "ingress",
+					Protocol: "tcp",
 				},
 				Action: "allow",
 			},

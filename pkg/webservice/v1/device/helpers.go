@@ -69,8 +69,9 @@ func handleServiceErr(responseWriter response.HttpWriter, w http.ResponseWriter,
 	var templateName device.ErrTemplateNameRequired
 	var diceID entities.ErrInvalidDICEDeviceID
 	var fwHash entities.ErrInvalidGoldenFWHash
+	var class entities.ErrInvalidDeviceClass
 	if errors.As(err, &vlans) || errors.As(err, &templateName) ||
-		errors.As(err, &diceID) || errors.As(err, &fwHash) {
+		errors.As(err, &diceID) || errors.As(err, &fwHash) || errors.As(err, &class) {
 		responseWriter.Error400(w, r, err)
 		return
 	}

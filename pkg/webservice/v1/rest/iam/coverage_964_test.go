@@ -263,8 +263,6 @@ type cov964Policies struct {
 	tested    *iamsdk.TestPolicyRequest
 	validRes  *iamsdk.ValidationResult
 	testRes   *iamsdk.TestPolicyResponse
-	simulated *iamsdk.SimulateRequest
-	simRes    *iamsdk.SimulateResponse
 	err       error
 }
 
@@ -301,8 +299,12 @@ func (c *cov964Policies) Update(ctx context.Context, tenantID, policyName string
 	if err != nil {
 		return nil, err
 	}
-	p.Description = *req.Description
-	p.Priority = *req.Priority
+	if req.Description != nil {
+		p.Description = *req.Description
+	}
+	if req.Priority != nil {
+		p.Priority = *req.Priority
+	}
 	p.UpdatedAt = time.Unix(1700000100, 0).UTC()
 	return p, nil
 }
@@ -356,28 +358,6 @@ func (c *cov964Policies) Test(_ context.Context, tenantID string, req *iamsdk.Te
 	return c.testRes, nil
 }
 
-func (c *cov964Policies) Simulate(_ context.Context, tenantID string, req *iamsdk.SimulateRequest) (*iamsdk.SimulateResponse, error) {
-	c.simulated = req
-	// Mirror the pinned SDK's validateSimulateRequest so the fake cannot
-	// certify a request the real client rejects.
-	switch {
-	case tenantID == "":
-		return nil, qberrors.NewInvalidInput("iam.Policy.Simulate", "tenant ID is required")
-	case req == nil:
-		return nil, qberrors.NewInvalidInput("iam.Policy.Simulate", "request is required")
-	case req.Subject.ID == "":
-		return nil, qberrors.NewInvalidInput("iam.Policy.Simulate", "subject ID is required")
-	case req.Action == "":
-		return nil, qberrors.NewInvalidInput("iam.Policy.Simulate", "action is required")
-	case req.Resource == "":
-		return nil, qberrors.NewInvalidInput("iam.Policy.Simulate", "resource is required")
-	}
-	if c.err != nil {
-		return nil, c.err
-	}
-	return c.simRes, nil
-}
-
 // cov964Apps is an in-memory AppClient keyed by client ID; err, when set,
 // fails List and RotateSecret.
 type cov964Apps struct {
@@ -387,16 +367,18 @@ type cov964Apps struct {
 }
 
 func (c *cov964Apps) Register(_ context.Context, tenantID string, req *iamsdk.RegisterAppRequest) (*iamsdk.Application, error) {
-	app := &iamsdk.Application{ClientID: "client-new", TenantID: tenantID}
+	app := &iamsdk.Application{ClientID: "client-new", TenantID: tenantID, ClientSecret: "s3cret-new", ResourcePrefix: req.ResourcePrefix}
 	c.apps[app.ClientID] = app
 	return app, nil
 }
 
+// Get answers a missing app as the SDK does, an explicit NotFound: the
+// adapter decides an ID the tenant's list does not hold by its Get (#3416).
 func (c *cov964Apps) Get(_ context.Context, _, clientID string) (*iamsdk.Application, error) {
 	if app, ok := c.apps[clientID]; ok {
 		return app, nil
 	}
-	return nil, cov964NotFound{Kind: "app", ID: clientID}
+	return nil, qberrors.NewNotFound("iam.app.get", "app "+clientID+" not found")
 }
 
 func (c *cov964Apps) Update(ctx context.Context, tenantID, clientID string, _ *iamsdk.UpdateAppRequest) (*iamsdk.Application, error) {
@@ -485,6 +467,7 @@ func cov964NewClient() *cov964Client {
 		apps: &cov964Apps{apps: map[string]*iamsdk.Application{
 			"client-1": {
 				ClientID:     "client-1",
+				TenantID:     "tenant-a",
 				Name:         "portal",
 				RedirectURIs: []string{"https://portal.example.com/cb"},
 				GrantTypes:   []iamsdk.GrantType{iamsdk.ParseGrantType("client_credentials")},
@@ -500,6 +483,16 @@ func cov964RequireNotFound(t *testing.T, err error, kind, id string) {
 	var nf cov964NotFound
 	require.ErrorAs(t, err, &nf)
 	assert.Equal(t, cov964NotFound{Kind: kind, ID: id}, nf)
+}
+
+// cov964RequireAppNotFound requires the adapter's own application miss for
+// tenant-a's id: GetApp decides ownership from the tenant's list, so an ID
+// the tenant does not list never reaches the SDK's Get.
+func cov964RequireAppNotFound(t *testing.T, err error, id string) {
+	t.Helper()
+	var miss ErrAppNotFound
+	require.ErrorAs(t, err, &miss)
+	assert.Equal(t, ErrAppNotFound{TenantID: "tenant-a", AppID: id}, miss)
 }
 
 // TestCov964Adapter_DelegatesUserGroupRoleApp checks that every pass-through
@@ -628,7 +621,13 @@ func TestCov964Adapter_DelegatesUserGroupRoleApp(t *testing.T) {
 			require.NoError(t, err)
 			assert.Same(t, tt.want(client), got)
 
-			cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")
+			if tt.kind == "app" {
+				// An ID the tenant does not list and the Get misses answers
+				// the adapter's own miss (#3404, #3416).
+				cov964RequireAppNotFound(t, tt.absent(adapter), "missing")
+			} else {
+				cov964RequireNotFound(t, tt.absent(adapter), tt.kind, "missing")
+			}
 		})
 	}
 }
@@ -677,7 +676,7 @@ func TestCov964Adapter_CreatesListsAndDeletes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "client-new", app.ClientID)
 	require.NoError(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"))
-	cov964RequireNotFound(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"), "app", "client-new")
+	cov964RequireAppNotFound(t, adapter.DeleteApp(ctx, "tenant-a", "client-new"), "client-new")
 }
 
 func TestCov964Adapter_CreateTenantEncodesSettings(t *testing.T) {
@@ -851,6 +850,24 @@ func TestCov964DecodeTenantSettings(t *testing.T) {
 	assert.Nil(t, decodeApp("tenant-a", nil))
 }
 
+// Finding 9: a stored policy's labels reach the REST GetPolicy reply.
+func TestGetPolicy_ReturnsStoredLabels(t *testing.T) {
+	ctx := context.Background()
+	client, _ := embeddedIAM(t)
+	adapter := NewQuicBaaSIAMAdapter(client)
+	labels := map[string]string{"team": "ops", "tier": "gold"}
+	_, err := adapter.CreatePolicy(ctx, supportTenant, &CreatePolicyRequest{
+		Name:     "labelled-policy",
+		Labels:   labels,
+		SpecYAML: "spec:\n  rules:\n    - name: r\n      effect: allow\n      actions: [\"read\"]\n      resources: [\"*\"]\n",
+	})
+	require.NoError(t, err)
+	got, err := adapter.GetPolicy(ctx, supportTenant, "labelled-policy")
+	require.NoError(t, err)
+	assert.Equal(t, labels, got.Labels)
+	assert.Equal(t, labels, decodePolicy("tenant-a", &iamsdk.Policy{Name: "p", Labels: labels}).Labels)
+}
+
 func TestCov964ParsePolicyRulesFromYAML(t *testing.T) {
 	tests := []struct {
 		name string
@@ -858,7 +875,6 @@ func TestCov964ParsePolicyRulesFromYAML(t *testing.T) {
 		want []iamsdk.Rule
 	}{
 		{name: "empty document", yaml: "", want: nil},
-		{name: "malformed document", yaml: "spec: [", want: nil},
 		{name: "no rules", yaml: "spec:\n  description: none\n", want: nil},
 		{
 			name: "spec rules with deny effect",
@@ -884,9 +900,72 @@ func TestCov964ParsePolicyRulesFromYAML(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, parsePolicyRulesFromYAML(tt.yaml))
+			got, err := parsePolicyRulesFromYAML(tt.yaml)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A rule document the adapter cannot carry to IAM intact is refused: a
+// malformed (or still base64-encoded) document, and rules whose when/unless
+// conditions or subjects the SDK's flat Rules slice would silently drop.
+func TestCov964ParsePolicyRulesFromYAML_RefusesWhatItCannotCarry(t *testing.T) {
+	for name, doc := range map[string]string{
+		"malformed document": "spec: [",
+		"base64 document":    "c3BlYzoKICBydWxlczogW10K",
+		"when condition":     "spec:\n  rules:\n    - name: office\n      effect: allow\n      actions: [\"iam:get\"]\n      when:\n        - attribute: dept\n          equals: ops\n",
+		"unless condition":   "rules:\n  - name: office\n    actions: [\"iam:get\"]\n    unless:\n      - attribute: dept\n        equals: ops\n",
+		"subjects":           "rules:\n  - name: office\n    actions: [\"iam:get\"]\n    subjects: [\"user:bob\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parsePolicyRulesFromYAML(doc)
+			var spec ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &spec)
+		})
+	}
+}
+
+// A rule key the parser does not know is refused: yaml.Unmarshal would
+// drop it, so a misspelled subject restriction would vanish and a
+// misspelled effect would fall back to allow.
+func TestCov964ParsePolicyRulesFromYAML_RefusesUnknownRuleFields(t *testing.T) {
+	for name, doc := range map[string]string{
+		"misspelled subjects": "rules:\n  - name: office\n    actions: [\"iam:get\"]\n    subjcts: [\"user:bob\"]\n",
+		"misspelled effect":   "spec:\n  rules:\n    - name: office\n      efect: deny\n      actions: [\"iam:get\"]\n",
+		"unknown key":         "spec:\n  rules:\n    - name: office\n      actions: [\"iam:get\"]\n      condition: weekdays\n",
+		"rule not a mapping":  "rules:\n  - office\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parsePolicyRulesFromYAML(doc)
+			var spec ErrInvalidPolicySpec
+			require.ErrorAs(t, err, &spec)
+		})
+	}
+}
+
+// The document's own metadata (apiVersion, kind, metadata, spec fields
+// beside rules) stays accepted; only rule keys are strict.
+func TestCov964ParsePolicyRulesFromYAML_KeepsDocumentMetadata(t *testing.T) {
+	doc := "apiVersion: iam/v1\nkind: Policy\nmetadata:\n  name: office\n  labels: {team: ops}\nspec:\n  description: office hours\n  rules:\n    - name: office\n      effect: deny\n      priority: 3\n      actions: [\"iam:get\"]\n      resources: [\"*\"]\n"
+	rules, err := parsePolicyRulesFromYAML(doc)
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	assert.Equal(t, iamsdk.EffectDeny, rules[0].Effect)
+	assert.Equal(t, 3, rules[0].Priority)
+}
+
+// Creating a policy whose rule carries a condition never reaches IAM as an
+// unconditional rule: the adapter refuses it as an invalid spec (HTTP 400).
+func TestCov964Adapter_CreatePolicyRefusesConditionalRule(t *testing.T) {
+	client := cov964NewClient()
+	_, err := NewQuicBaaSIAMAdapter(client).CreatePolicy(context.Background(), "tenant-a", &CreatePolicyRequest{
+		Name:     "office-only",
+		SpecYAML: "spec:\n  rules:\n    - name: office\n      effect: allow\n      actions: [\"iam:get\"]\n      when:\n        - attribute: dept\n          equals: ops\n",
+	})
+	var spec ErrInvalidPolicySpec
+	require.ErrorAs(t, err, &spec)
+	assert.Nil(t, client.policies.created, "a conditional rule must not reach IAM")
 }
 
 func TestCov964Adapter_CreatePolicy(t *testing.T) {
@@ -966,12 +1045,13 @@ func TestCov964Adapter_GetListDeletePolicy(t *testing.T) {
 
 	list, err := adapter.ListPolicies(ctx, "tenant-a", 20, 0)
 	require.NoError(t, err)
-	assert.Equal(t, 20, client.policies.listed.Limit)
+	assert.Zero(t, client.policies.listed.Limit, "the adapter reads every policy and pages locally")
 	require.Len(t, list.Policies, 1)
 	assert.Equal(t, "tenant-a", list.Policies[0].TenantID)
-	_, err = adapter.ListPolicies(ctx, "tenant-a", 0, 0)
+	assert.Equal(t, int64(1), list.Total)
+	list, err = adapter.ListPolicies(ctx, "tenant-a", 0, 5)
 	require.NoError(t, err)
-	assert.Zero(t, client.policies.listed.Limit, "no limit leaves the SDK default")
+	assert.Empty(t, list.Policies, "an offset past the end answers an empty page")
 
 	require.NoError(t, adapter.DeletePolicy(ctx, "tenant-a", "read-only"))
 	cov964RequireNotFound(t, adapter.DeletePolicy(ctx, "tenant-a", "read-only"), "policy", "read-only")
@@ -1044,14 +1124,9 @@ func TestCov964Adapter_ValidatePolicy(t *testing.T) {
 	assert.ErrorIs(t, err, cov964Unavailable{})
 }
 
-func TestCov964Adapter_TestPolicySimulates(t *testing.T) {
+func TestCov964Adapter_TestPolicySendsOneInlineCase(t *testing.T) {
 	client := cov964NewClient()
-	client.policies.simRes = &iamsdk.SimulateResponse{
-		Allowed:          true,
-		MatchedPolicies:  []string{"allow-read"},
-		MatchedRules:     []string{"rule-1"},
-		EvaluationTimeNs: 42,
-	}
+	client.policies.testRes = &iamsdk.TestPolicyResponse{Passed: 1}
 
 	resp, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
 		SubjectID: "user-1",
@@ -1062,91 +1137,125 @@ func TestCov964Adapter_TestPolicySimulates(t *testing.T) {
 		Context:   map[string]string{"ip": "10.0.0.1"},
 	})
 
-	require.NoError(t, err)
-	assert.Equal(t, &TestPolicyResponse{Allowed: true, MatchedPolicy: "allow-read", MatchedRule: "rule-1", EvaluationTimeNs: 42}, resp)
+	// The REST shape names no policy, so the SDK rejects the request before
+	// it reaches the server and the adapter returns that error.
+	require.Error(t, err)
+	assert.True(t, qberrors.IsInvalidInput(err), "want the SDK's invalid-input error, got %v", err)
+	assert.Equal(t, "policy name is required", qberrors.Message(err))
+	assert.Nil(t, resp)
 
-	assert.Nil(t, client.policies.tested, "Policy.Test needs a policy name and must not be called")
-	require.NotNil(t, client.policies.simulated)
-	sim := client.policies.simulated
-	assert.Equal(t, iamsdk.Subject{ID: "user-1", TenantID: "tenant-a", Roles: []string{"viewer"}, Groups: []string{"ops"}}, sim.Subject)
-	assert.Equal(t, "iam:get", sim.Action)
-	assert.Equal(t, "tenant/a", sim.Resource)
-	assert.Equal(t, map[string]interface{}{"ip": "10.0.0.1"}, sim.Context)
+	require.NotNil(t, client.policies.tested)
+	assert.Empty(t, client.policies.tested.PolicyName)
+	require.Len(t, client.policies.tested.TestCases, 1)
+	tc := client.policies.tested.TestCases[0]
+	assert.Equal(t, "rest-inline", tc.Name)
+	assert.Equal(t, iamsdk.Subject{ID: "user-1", TenantID: "tenant-a", Roles: []string{"viewer"}, Groups: []string{"ops"}}, tc.Subject)
+	assert.Equal(t, "iam:get", tc.Action)
+	assert.Equal(t, "tenant/a", tc.Resource)
+	assert.Equal(t, map[string]interface{}{"ip": "10.0.0.1"}, tc.Context)
+}
 
-	t.Run("attributes reach the subject", func(t *testing.T) {
-		client := cov964NewClient()
-		client.policies.simRes = &iamsdk.SimulateResponse{}
-		_, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
-			SubjectID:  "user-1",
-			Action:     "iam:get",
-			Resource:   "tenant/a",
-			Attributes: map[string]string{"dept": "eng"},
-		})
-		require.NoError(t, err)
-		require.NotNil(t, client.policies.simulated)
-		assert.Equal(t, map[string]interface{}{"dept": "eng"}, client.policies.simulated.Subject.Attributes)
+// A REST test request that names its policy reaches the SDK with that name,
+// so the pinned client evaluates it instead of refusing it.
+func TestCov964Adapter_TestPolicyCarriesPolicyName(t *testing.T) {
+	client := cov964NewClient()
+	client.policies.testRes = &iamsdk.TestPolicyResponse{Passed: 1, Results: []iamsdk.TestCaseResult{{
+		Passed: true, ActualResult: iamsdk.EffectAllow, MatchedRule: "read",
+	}}}
+
+	resp, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
+		PolicyName: "read-only",
+		SubjectID:  "user-1",
+		Action:     "iam:get",
+		Resource:   "tenant/a",
 	})
+	require.NoError(t, err)
+	require.NotNil(t, client.policies.tested)
+	assert.Equal(t, "read-only", client.policies.tested.PolicyName)
+	assert.Equal(t, &TestPolicyResponse{Allowed: true, MatchedRule: "read"}, resp)
 }
 
 func TestCov964Adapter_TestPolicyResultDecides(t *testing.T) {
 	tests := []struct {
 		name string
-		res  *iamsdk.SimulateResponse
+		res  *iamsdk.TestPolicyResponse
 		want *TestPolicyResponse
 	}{
 		{
-			name: "denied with a matched policy",
-			res: &iamsdk.SimulateResponse{
-				Allowed: false, Effect: iamsdk.EffectDeny,
-				MatchedPolicies: []string{"block-all", "other"}, MatchedRules: []string{"block"},
-				EvaluationTimeNs: 7,
-			},
-			want: &TestPolicyResponse{Allowed: false, MatchedPolicy: "block-all", MatchedRule: "block", EvaluationTimeNs: 7},
+			name: "passing deny case is not allowed",
+			res: &iamsdk.TestPolicyResponse{Passed: 1, Results: []iamsdk.TestCaseResult{{
+				Passed: true, ExpectedResult: iamsdk.EffectDeny, ActualResult: iamsdk.EffectDeny, MatchedRule: "block",
+			}}},
+			want: &TestPolicyResponse{Allowed: false, MatchedRule: "block"},
 		},
 		{
-			name: "allowed",
-			res: &iamsdk.SimulateResponse{
-				Allowed: true, Effect: iamsdk.EffectAllow,
-				MatchedPolicies: []string{"allow-read"}, MatchedRules: []string{"read"},
-			},
-			want: &TestPolicyResponse{Allowed: true, MatchedPolicy: "allow-read", MatchedRule: "read"},
+			name: "failing case whose actual decision is allow is allowed",
+			res: &iamsdk.TestPolicyResponse{Failed: 1, Results: []iamsdk.TestCaseResult{{
+				Passed: false, ExpectedResult: iamsdk.EffectDeny, ActualResult: iamsdk.EffectAllow, MatchedRule: "read",
+			}}},
+			want: &TestPolicyResponse{Allowed: true, MatchedRule: "read"},
 		},
 		{
-			name: "empty response is not allowed",
-			res:  &iamsdk.SimulateResponse{},
-			want: &TestPolicyResponse{},
-		},
-		{
-			name: "nil response is not allowed",
-			res:  nil,
-			want: &TestPolicyResponse{},
+			name: "passing allow case is allowed",
+			res: &iamsdk.TestPolicyResponse{Passed: 1, Results: []iamsdk.TestCaseResult{{
+				Passed: true, ExpectedResult: iamsdk.EffectAllow, ActualResult: iamsdk.EffectAllow, MatchedRule: "read",
+			}}},
+			want: &TestPolicyResponse{Allowed: true, MatchedRule: "read"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, testPolicyResponseFromSimulate(tt.res))
+			got, err := testPolicyResponseFromSDK(tt.res)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A test with no decision for the case is an evaluation error, never a
+// zero-valued "denied".
+func TestCov964Adapter_TestPolicyWithoutDecisionIsAnError(t *testing.T) {
+	for name, res := range map[string]*iamsdk.TestPolicyResponse{
+		"nil response":        nil,
+		"no results":          {Passed: 1},
+		"evaluation error":    {Failed: 1, Results: []iamsdk.TestCaseResult{{Error: "rule compile failed"}}},
+		"unrecognised effect": {Results: []iamsdk.TestCaseResult{{ActualResult: iamsdk.Effect(99)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := testPolicyResponseFromSDK(res)
+			var none ErrPolicyTestNoDecision
+			require.ErrorAs(t, err, &none)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+// The named test carries the caller's subject attributes, converted the
+// way CheckPermission converts them.
+func TestCov964Adapter_TestPolicyCarriesSubjectAttributes(t *testing.T) {
+	client := cov964NewClient()
+	client.policies.testRes = &iamsdk.TestPolicyResponse{Results: []iamsdk.TestCaseResult{{ActualResult: iamsdk.EffectAllow}}}
+	_, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
+		PolicyName: "dept-only",
+		SubjectID:  "user-1",
+		Action:     "iam:get",
+		Resource:   "tenant/a",
+		Attributes: map[string]string{"dept": "ops"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, client.policies.tested)
+	assert.Equal(t, map[string]interface{}{"dept": "ops"}, client.policies.tested.TestCases[0].Subject.Attributes)
 }
 
 func TestCov964Adapter_TestPolicyErrors(t *testing.T) {
 	client := cov964NewClient()
 	_, err := NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", nil)
 	require.Error(t, err)
-	assert.Nil(t, client.policies.simulated, "the SDK must not be called")
 	assert.Nil(t, client.policies.tested, "the SDK must not be called")
 
 	_, err = NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "", &TestPolicyRequest{})
 	assert.True(t, qberrors.IsInvalidInput(err), "want the SDK's invalid-input error, got %v", err)
 	assert.Equal(t, "tenant ID is required", qberrors.Message(err))
-	assert.Equal(t, "iam.Policy.Simulate", qberrors.Op(err))
-
-	client = cov964NewClient()
-	client.policies.err = qberrors.NewUnavailable("iam.Policy.Simulate", "backend down")
-	_, err = NewQuicBaaSIAMAdapter(client).TestPolicy(context.Background(), "tenant-a", &TestPolicyRequest{
-		SubjectID: "user-1", Action: "iam:get", Resource: "tenant/a",
-	})
-	assert.Equal(t, client.policies.err, err)
 }
 
 func TestCov964Adapter_ListApps(t *testing.T) {
@@ -1179,10 +1288,10 @@ func TestCov964Adapter_RotateAppSecret(t *testing.T) {
 
 	resp, err := adapter.RotateAppSecret(ctx, "tenant-a", "client-1")
 	require.NoError(t, err)
-	assert.Equal(t, &RotateSecretResponse{ClientID: "client-1", ClientSecret: "rotated-secret"}, resp)
+	assert.Equal(t, &RotateSecretResponse{ClientID: "client-1", Name: "portal", ClientSecret: "rotated-secret"}, resp)
 
 	_, err = adapter.RotateAppSecret(ctx, "tenant-a", "missing")
-	cov964RequireNotFound(t, err, "app", "missing")
+	cov964RequireAppNotFound(t, err, "missing")
 }
 
 func TestCov964PEPAdapter_Check(t *testing.T) {

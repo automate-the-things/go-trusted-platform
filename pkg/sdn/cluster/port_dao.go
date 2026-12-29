@@ -16,6 +16,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -31,6 +32,15 @@ type PortDAO struct {
 	logger         *logging.Logger
 	requestTimeout time.Duration
 	shardID        uint64
+
+	// writeMu serialises the read-compare-write of Create, Update and
+	// Delete, so two writers from the same version cannot both succeed
+	// (lost update). It covers this DAO instance only, which is enough
+	// in-process because NewQuicBaaSStateManager builds the only production
+	// instance and every SDN cluster write goes through it; the atomic
+	// cluster-wide form is qrdb CompareAndSwap/SaveIfAbsent after the
+	// go-quicbaas bump (#906/#937), row #2417.
+	writeMu sync.Mutex
 }
 
 // PortDAOOption is a functional option for configuring PortDAO.
@@ -91,12 +101,22 @@ func (d *PortDAO) Create(ctx context.Context, port *PortState) error {
 
 	entityID := port.EntityID()
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Check if port already exists
-	_, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
+	existing, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
 	if err != nil {
 		return ErrOperationFailed{Operation: "create_port_check", Cause: err}
 	}
 	if found {
+		var stored PortState
+		if err := json.Unmarshal(existing, &stored); err != nil {
+			return ErrDeserializationFailed{EntityType: entityTypePort, Cause: err}
+		}
+		if err := checkNaturalKey(entityTypePort, port.ID, stored.ID); err != nil {
+			return err
+		}
 		return ErrPortAlreadyExists{PortID: port.ID}
 	}
 
@@ -143,6 +163,9 @@ func (d *PortDAO) Get(ctx context.Context, portID string) (*PortState, error) {
 	if err := json.Unmarshal(data, &port); err != nil {
 		return nil, ErrDeserializationFailed{EntityType: entityTypePort, Cause: err}
 	}
+	if err := checkNaturalKey(entityTypePort, portID, port.ID); err != nil {
+		return nil, err
+	}
 
 	return &port, nil
 }
@@ -168,6 +191,9 @@ func (d *PortDAO) Update(
 
 	entityID := hashString(portID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
 	if err != nil {
@@ -180,6 +206,9 @@ func (d *PortDAO) Update(
 	var current PortState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypePort, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypePort, portID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -224,6 +253,9 @@ func (d *PortDAO) Delete(ctx context.Context, portID string, expectedVersion uin
 
 	entityID := hashString(portID)
 
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+
 	// Get current state for version check
 	data, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
 	if err != nil {
@@ -236,6 +268,9 @@ func (d *PortDAO) Delete(ctx context.Context, portID string, expectedVersion uin
 	var current PortState
 	if err := json.Unmarshal(data, &current); err != nil {
 		return ErrDeserializationFailed{EntityType: entityTypePort, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypePort, portID, current.ID); err != nil {
+		return err
 	}
 
 	// Check version for optimistic locking
@@ -396,10 +431,21 @@ func (d *PortDAO) Exists(ctx context.Context, portID string) (bool, error) {
 
 	entityID := hashString(portID)
 
-	_, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
+	data, found, err := d.storage.Get(ctx, entityTypePort, entityID, d.shardID)
 	if err != nil {
 		return false, ErrOperationFailed{Operation: "exists_port", Cause: err}
 	}
+	if !found {
+		return false, nil
+	}
 
-	return found, nil
+	var port PortState
+	if err := json.Unmarshal(data, &port); err != nil {
+		return false, ErrDeserializationFailed{EntityType: entityTypePort, Cause: err}
+	}
+	if err := checkNaturalKey(entityTypePort, portID, port.ID); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }

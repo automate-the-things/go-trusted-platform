@@ -92,10 +92,13 @@ Examples:
 
   # Direct standalone
   platformctl bmc cert get \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass`,
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneCertGet(cmd, &standalone, getFlags)
 			}
 			return runCertGet(&flags, getFlags)
@@ -125,10 +128,13 @@ Examples:
 
   # Direct standalone
   platformctl bmc cert status \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass`,
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneCertGet(cmd, &standalone, getFlags)
 			}
 			return runCertGet(&flags, getFlags)
@@ -160,11 +166,14 @@ Examples:
 
   # Direct standalone
   platformctl bmc cert replace \
-    --bmc-host 192.168.1.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
+    --bmc-host 192.0.2.100 --bmc-user admin --bmc-pass-file /etc/bmc-pass \
     --cert /path/to/cert.pem --key /path/to/key.pem`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if standalone.isSet() {
+				if err := checkModeConflict(&standalone, &bmcFlags{profileID: flags.profileID}); err != nil {
+					return err
+				}
 				return runStandaloneCertReplace(cmd, &standalone, &flags, getFlags)
 			}
 			return runCertReplace(&flags, getFlags)
@@ -266,7 +275,7 @@ func runCertReplace(flags *certFlags, getFlags func() *cli.CommonFlags) error {
 		Message:   message,
 	}
 
-	done, emitErr := emitJSON(getFlags, resp)
+	done, emitErr := emitStructured(getFlags, resp)
 	if emitErr != nil || done {
 		return emitErr
 	}
@@ -327,7 +336,7 @@ func runStandaloneCertReplace(cmd *cobra.Command, standalone *standaloneBMCFlags
 			Message:   "certificate replaced and BMC web server restarted",
 		}
 
-		done, emitErr := emitJSON(getFlags, resp)
+		done, emitErr := emitStructured(getFlags, resp)
 		if emitErr != nil || done {
 			return emitErr
 		}
@@ -387,8 +396,8 @@ var newStandaloneCertManager = func(cfg *bmc.Config, logger *slog.Logger) (stand
 
 // printCertInfo prints certificate info in the appropriate format.
 func printCertInfo(flags *cli.CommonFlags, info *bmcsvc.CertificateInfo) error {
-	if flags != nil && flags.OutputFormat == cli.OutputFormatJSON {
-		return encodeJSON(os.Stdout, info)
+	if wantsStructured(flags) {
+		return printStructured(flags, info)
 	}
 
 	fmt.Fprintf(os.Stdout, "Subject:        %s\n", info.Subject)

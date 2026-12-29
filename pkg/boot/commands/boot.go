@@ -60,8 +60,25 @@ var (
 	// mountDisklessRoot mounts the dm-verity root of a diskless boot.
 	mountDisklessRoot = platforminitrd.MountDisklessRoot
 
+	// mountConfidentialRoot mounts the dm-verity root of a confidential guest
+	// from its two disks.
+	mountConfidentialRoot = platforminitrd.MountConfidentialRoot
+
 	// createManager builds the platform manager for boot and recovery.
 	createManager = CreateManager
+
+	// attachDisklessNBD attaches a diskless-nbd node's root block device
+	// inside the SDN overlay (provisioning network, enroll-01, device
+	// configuration, overlay, NBD) and returns the device the unlock chain
+	// opens. Every step is non-nil, so the attach runs the provisioning
+	// network step (from the ESP's network.conf, DHCP on eth0 without one)
+	// and then stops at enroll-01, whose client is not wired yet: the
+	// default refuses with the enroll-01 step's error rather than boot
+	// without the overlay (ErrNBDOverlayUnavailable on a fips build, before
+	// any step runs).
+	attachDisklessNBD = func(ctx context.Context) (string, error) {
+		return platforminitrd.AttachNBDOverlay(ctx, disklessNBDSteps())
+	}
 )
 
 var (
@@ -108,7 +125,10 @@ This command is typically called automatically by the initramfs.`,
   platform-initrd boot --device /dev/sda2 --fallback
 
   # Diskless node: mount the dm-verity root the signed cmdline describes
-  platform-initrd boot --diskless`,
+  platform-initrd boot --diskless
+
+  # Confidential guest: the kernel command line names the boot model
+  platform-initrd boot`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runBoot(cmd.Context())
 	},
@@ -151,6 +171,49 @@ func runBoot(ctx context.Context) error {
 		defer bcFile.Close()
 	}
 	bc("step01: runBoot entered, validating flags (device=%q mapping=%q)", bootDevice, bootMappingName)
+
+	// A confidential guest is decided first: past this point a step may bring
+	// up a network, open the installer container or unlock a device.
+	confidentialConfig, err := confidentialBootConfig()
+	if err != nil {
+		bc("step01: ERROR %v", err)
+		return err
+	}
+	if confidentialConfig != nil {
+		bc("step02: mounting the dm-verity root from the disks of a confidential guest")
+		mount, err := mountConfidentialRoot(ctx, *confidentialConfig)
+		if err != nil {
+			bc("step02: ERROR confidential root mount failed: %v", err)
+			// No emergency shell: the console belongs to the host.
+			return handleBootFailure(ctx, err, false)
+		}
+		bc("step02: root %s verified by %s, mounted at %s", mount.DataDisk, mount.HashDisk, mount.RootMount)
+		return nil
+	}
+
+	// A diskless-nbd node has no root device until the overlay attach
+	// makes one; it runs before the unlock chain (row #1695). An explicit
+	// --device skips the attach.
+	if !bootDiskless && bootDevice == "" {
+		nbdBoot, err := disklessNBDBoot()
+		if err != nil {
+			bc("step01: ERROR %v", err)
+			return err
+		}
+		if nbdBoot {
+			bc("step01a: diskless-nbd: attaching the root inside the overlay")
+			dev, err := attachDisklessNBD(ctx)
+			if err == nil && dev == "" {
+				err = &MessageError{Msg: "diskless-nbd attach returned no device"}
+			}
+			if err != nil {
+				bc("step01a: ERROR diskless-nbd attach: %v", err)
+				return handleBootFailure(ctx, err, bootEmergency)
+			}
+			bc("step01a: diskless-nbd root attached at %q", dev)
+			bootDevice = dev
+		}
+	}
 
 	// Validate required flags
 	disklessConfig, err := disklessBootConfig()
@@ -389,6 +452,76 @@ func disklessBootConfig() (*platforminitrd.DisklessRootConfig, error) {
 	}, nil
 }
 
+// confidentialBootConfig returns the root of a confidential guest, or nil when
+// the kernel command line does not name that boot model. The command line
+// alone selects it, and a line that names it never falls back to another
+// path: a flag of another path or an invalid parameter is an error.
+func confidentialBootConfig() (*platforminitrd.ConfidentialRootConfig, error) {
+	cmdline, err := os.ReadFile(procCmdlinePath)
+	if err != nil {
+		return nil, &WrappedError{Msg: "read the kernel command line", Err: err}
+	}
+	params, ok, err := disklessroot.ConfidentialParamsFromCmdline(string(cmdline))
+	if err != nil {
+		return nil, &WrappedError{Msg: "invalid confidential root configuration", Err: err}
+	}
+	if !ok {
+		return nil, nil
+	}
+	if bootDevice != "" || bootDiskless {
+		return nil, &MessageError{Msg: disklessroot.ParamBootModel + "=" + disklessroot.BootModelConfidential +
+			" takes neither --device nor --diskless"}
+	}
+	return &platforminitrd.ConfidentialRootConfig{
+		Params:    params,
+		RootMount: bootRootMount,
+		WorkDir:   bootDisklessWork,
+	}, nil
+}
+
+// disklessNBDBoot reports whether the kernel command line names the
+// diskless-nbd boot model. The NBD server is not read here: it comes from
+// the device configuration inside the overlay attach.
+func disklessNBDBoot() (bool, error) {
+	cmdline, err := os.ReadFile(procCmdlinePath)
+	if err != nil {
+		return false, &WrappedError{Msg: "read the kernel command line", Err: err}
+	}
+	var models []string
+	for _, field := range strings.Fields(string(cmdline)) {
+		key, value, _ := strings.Cut(field, "=")
+		if key == disklessroot.ParamBootModel {
+			models = append(models, value)
+		}
+	}
+	if len(models) > 1 {
+		return false, &MessageError{Msg: disklessroot.ParamBootModel + " appears more than once on the kernel command line"}
+	}
+	return len(models) == 1 && models[0] == disklessroot.BootModelNBD, nil
+}
+
+// disklessNBDSteps wires the diskless-nbd attach's steps. The device
+// configuration step fetches with the IDevID the same enroll-01 step keeps.
+// The enroll-01 client, the configuration fetcher, the overlay and the NBD
+// attach are not wired yet (row #1695 slice 5), so the attach still refuses
+// rather than boot without the overlay.
+func disklessNBDSteps() platforminitrd.NBDOverlaySteps {
+	enroll := &platforminitrd.ACMEIdentityEnroll{}
+	return platforminitrd.NBDOverlaySteps{
+		Network: &platforminitrd.CommandProvisioningNetwork{},
+		Enroll:  enroll,
+		// The fetcher's server, trust roots and IDevID key are not yet
+		// sourced at boot (as the enroll client is not); until they are, it
+		// refuses and the attach stops before the overlay.
+		Config: &platforminitrd.DeliveredDeviceConfig{
+			Fetcher:  &platforminitrd.HTTPDeviceConfigFetcher{},
+			Identity: enroll,
+		},
+		Overlay: &platforminitrd.WireGuardOverlayTunnel{},
+		NBD:     &platforminitrd.KernelNBDAttacher{},
+	}
+}
+
 // handleBootFailure handles boot failures with appropriate actions
 func handleBootFailure(ctx context.Context, err error, emergency bool) error {
 	if emergency {
@@ -586,7 +719,7 @@ func closeInstaller(loopDev string, ops installerCloser) error {
 
 // loadSealPCRsFromFile loads the seal-pcrs from the pcr-banks file
 // The pcr-banks file is written during firstboot with values from the installer config
-// Format: seal-pcrs=0,7,9 (comma-separated PCR indices)
+// Format: seal-pcrs=7,11 (comma-separated PCR indices)
 func loadSealPCRsFromFile(path string) ([]uint, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -675,5 +808,5 @@ func loadSealPCRsFromConfig(logger interface {
 			"file_size", len(data))
 	}
 
-	return nil, &MessageError{Msg: fmt.Sprintf("seal-pcrs not found in config.yaml. Add 'seal-pcrs: [7, 9]' to your config. Searched: %v", configPaths)}
+	return nil, &MessageError{Msg: fmt.Sprintf("seal-pcrs not found in config.yaml. Add 'seal-pcrs: [7, 11]' to your config. Searched: %v", configPaths)}
 }

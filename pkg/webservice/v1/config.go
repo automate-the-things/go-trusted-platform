@@ -14,6 +14,7 @@
 package v1
 
 import (
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -28,7 +29,7 @@ type Config struct {
 	// external surface (console, API, ACME, the OCI registry), so exposure
 	// is its purpose rather than an accident. Set an IP literal or hostname
 	// to pin it to one interface; a `/29`-scoped management-only console is
-	// `bind-host: 10.4.2.x`. The edge/surface split of what each
+	// `bind-host: 198.18.2.x`. The edge/surface split of what each
 	// listener mounts is separate work.
 	BindHost     string            `yaml:"bind-host" json:"bind_host" mapstructure:"bind-host"`
 	Certificate  Identity          `yaml:"certificate" json:"certificate" mapstructure:"certificate"`
@@ -50,7 +51,7 @@ type Config struct {
 	// HTTPS redirect — no console, no API, no registry — and answers an
 	// unknown Host with 421 rather than the SPA. SurfaceProvisioning is the
 	// listener on the isolated provisioning zone and carries only the
-	// unauthenticated boot-time GET /api/v1/devices/config (#177); its
+	// unauthenticated boot-time GET /api/v1/platform/devices/config (#177); its
 	// bind-host must be an address inside the provisioning zone's subnet.
 	// Any other value refuses to start.
 	Surface string `yaml:"surface" json:"surface" mapstructure:"surface"`
@@ -62,6 +63,9 @@ type Config struct {
 	ReadTimeout    time.Duration `yaml:"read-timeout" json:"read_timeout" mapstructure:"read-timeout"`
 	WriteTimeout   time.Duration `yaml:"write-timeout" json:"write_timeout" mapstructure:"write-timeout"`
 	IdleTimeout    time.Duration `yaml:"idle-timeout" json:"idle_timeout" mapstructure:"idle-timeout"`
+	// BootDeliverWindow is the time from the TLS handshake to quote
+	// verification for one boot delivery; zero is 60 s (owner ruling 369 d).
+	BootDeliverWindow time.Duration `yaml:"boot-deliver-window" json:"boot_deliver_window" mapstructure:"boot-deliver-window"`
 	// MaxConnections caps concurrently accepted TCP connections per
 	// listener (HTTP/3 over UDP is not counted). Zero is unlimited on a full
 	// surface and the edge default on an edge surface.
@@ -78,7 +82,7 @@ const (
 	SurfaceFull = "full"
 	// SurfaceEdge mounts only ACME, the virtual hosts and the TLS redirect.
 	SurfaceEdge = "edge"
-	// SurfaceProvisioning mounts only GET /api/v1/devices/config and the TLS
+	// SurfaceProvisioning mounts only GET /api/v1/platform/devices/config and the TLS
 	// redirect, on an address inside the provisioning zone (#177).
 	SurfaceProvisioning = "provisioning"
 )
@@ -103,6 +107,42 @@ type ACMEConfig struct {
 	Challenges []string `yaml:"challenges" json:"challenges" mapstructure:"challenges"`
 	// ExternalAccountRequired indicates whether external account binding is required
 	ExternalAccountRequired bool `yaml:"external-account-required" json:"external_account_required" mapstructure:"external-account-required"`
+	// DeviceAttest is the admission policy of the device-attest-01 challenge
+	// (row #1095). Absent means every setting is off.
+	DeviceAttest ACMEDeviceAttestConfig `yaml:"device-attest" json:"device_attest" mapstructure:"device-attest"`
+}
+
+// ChallengeDeviceAttest01 is the ACME challenge type a DICE device answers
+// with its attestation evidence.
+const ChallengeDeviceAttest01 = "device-attest-01"
+
+// ErrAllowNotSecureWithoutDeviceAttest is returned when allow-not-secure is
+// set but device-attest-01 is not a configured challenge.
+var ErrAllowNotSecureWithoutDeviceAttest = errors.New("acme: device-attest.allow-not-secure is set but device-attest-01 is not a configured challenge")
+
+// ACMEDeviceAttestConfig is the admission policy handed to the
+// device-attest-01 verifier.
+type ACMEDeviceAttestConfig struct {
+	// AllowNotSecure admits a device whose DICE evidence reports the
+	// notSecure security level (a soft-rooted device with no secure
+	// element). Off by default; meant for a dedicated bench instance such
+	// as the trusted-firmware#7 physical-board enrollment run.
+	AllowNotSecure bool `yaml:"allow-not-secure" json:"allow_not_secure" mapstructure:"allow-not-secure"`
+}
+
+// ValidateDeviceAttest refuses allow-not-secure unless device-attest-01 is
+// one of the configured challenges, so the setting never sits unused on a
+// server that cannot apply it.
+func (c ACMEConfig) ValidateDeviceAttest() error {
+	if !c.DeviceAttest.AllowNotSecure {
+		return nil
+	}
+	for _, ch := range c.Challenges {
+		if ch == ChallengeDeviceAttest01 {
+			return nil
+		}
+	}
+	return ErrAllowNotSecureWithoutDeviceAttest
 }
 
 type CORSConfig struct {

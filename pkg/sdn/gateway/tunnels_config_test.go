@@ -107,7 +107,7 @@ gateway:
       uplink: isp-a
       local: 198.51.100.6
       remote: 203.0.113.100
-      tunnel-ip: 10.4.128.2/31
+      tunnel-ip: 192.0.2.2/31
       tunnel-ipv6: "2001:db8:0:1::/127"
       mtu: 1380
       ttl: 32
@@ -182,7 +182,7 @@ func TestGatewayConfig_Validate_Tunnels(t *testing.T) {
 	uplinkA := tunnel.UplinkConfig{Name: "isp-a", Interface: "eth0", Table: 101, GatewayV4: "198.51.100.1", Addresses: []string{"198.51.100.6/29"}}
 	uplinkB := tunnel.UplinkConfig{Name: "isp-b", Interface: "eth1", Table: 102, GatewayV4: "192.0.2.1", Addresses: []string{"192.0.2.6/29"}}
 	gre := func(name, uplink string) TunnelConfig {
-		return TunnelConfig{Name: name, Type: "gre", Uplink: uplink, Local: "198.51.100.6", Remote: "203.0.113.100", TunnelIP: "10.4.128.2/31"}
+		return TunnelConfig{Name: name, Type: "gre", Uplink: uplink, Local: "198.51.100.6", Remote: "203.0.113.100", TunnelIP: "192.0.2.2/31"}
 	}
 
 	t.Run("a tunnel pinned to a declared uplink is valid", func(t *testing.T) {
@@ -268,7 +268,6 @@ func TestTunnelsService_UplinkFailureStartsNothing(t *testing.T) {
 
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	err = gw.Start(context.Background())
 
 	var failed *ErrServiceStartFailed
@@ -291,7 +290,6 @@ func TestTunnelsService_TunnelFailureRemovesTheUplinks(t *testing.T) {
 
 	gw, err := NewGateway(cfg)
 	require.NoError(t, err)
-	gw.SetNodeMetrics(validNodeMetrics())
 	require.Error(t, gw.Start(context.Background()))
 
 	assert.Equal(t, 1, uplinks.closed, "a failed start leaves no policy routing behind")

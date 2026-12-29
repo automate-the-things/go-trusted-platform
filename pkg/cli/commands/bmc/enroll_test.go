@@ -51,7 +51,7 @@ func goodEnrollResult() *bmcsvc.EnrollResult {
 	now := time.Now()
 	return &bmcsvc.EnrollResult{
 		DeviceID:       42,
-		Endpoint:       "10.0.0.1:443",
+		Endpoint:       "198.51.100.1:443",
 		Hostname:       "bmc-host",
 		DNSName:        "bmc.internal.example.com",
 		PinSPKISHA256:  "sha256/abc123",
@@ -124,8 +124,40 @@ func TestBuildEnrollOptions_NoneChanged_ReturnsNil(t *testing.T) {
 	flags := &enrollFlags{}
 	cmd := newEnrollCommand(jsonGetFlags())
 	// No flags set — simulate calling the command with no override args.
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
 	assert.Nil(t, opts, "opts must be nil when no override flags are passed")
+}
+
+// TestBuildEnrollOptions_DeviceIDAlone verifies --device-id on its own
+// names the device the enrollment is stamped on.
+func TestBuildEnrollOptions_DeviceIDAlone(t *testing.T) {
+	flags := &enrollFlags{deviceID: "20"}
+	cmd := newEnrollCommand(jsonGetFlags())
+	require.NoError(t, cmd.Flags().Set("device-id", "20"))
+
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
+	require.NotNil(t, opts)
+	assert.Equal(t, uint64(20), opts.DeviceID)
+	assert.Nil(t, opts.ReplaceCertificate)
+	assert.Nil(t, opts.RotatePassword)
+	assert.Nil(t, opts.DNSRegister)
+	assert.Nil(t, opts.DANEPublish)
+}
+
+// TestBuildEnrollOptions_InvalidDeviceID verifies a device ID that is not
+// a decimal uint64 is refused.
+func TestBuildEnrollOptions_InvalidDeviceID(t *testing.T) {
+	flags := &enrollFlags{deviceID: "abc"}
+	cmd := newEnrollCommand(jsonGetFlags())
+	require.NoError(t, cmd.Flags().Set("device-id", "abc"))
+
+	_, err := buildEnrollOptions(cmd, flags)
+	var parseErr ErrDeviceIDParseFailed
+	require.ErrorAs(t, err, &parseErr)
+	assert.Equal(t, "abc", parseErr.Value)
+	assert.Contains(t, parseErr.Error(), "device-id")
 }
 
 func TestBuildEnrollOptions_AllChanged(t *testing.T) {
@@ -143,7 +175,8 @@ func TestBuildEnrollOptions_AllChanged(t *testing.T) {
 	require.NoError(t, cmd.Flags().Set("dns-register", "true"))
 	require.NoError(t, cmd.Flags().Set("dane-publish", "false"))
 
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
 	require.NotNil(t, opts)
 
 	require.NotNil(t, opts.ReplaceCertificate)
@@ -164,7 +197,8 @@ func TestBuildEnrollOptions_OnlyOneChanged(t *testing.T) {
 	cmd := newEnrollCommand(jsonGetFlags())
 	require.NoError(t, cmd.Flags().Set("replace-certificate", "true"))
 
-	opts := buildEnrollOptions(cmd, flags)
+	opts, err := buildEnrollOptions(cmd, flags)
+	require.NoError(t, err)
 	require.NotNil(t, opts)
 
 	require.NotNil(t, opts.ReplaceCertificate)
@@ -332,6 +366,39 @@ func TestFinishEnroll_BackupsDirCreateError(t *testing.T) {
 
 	var typed ErrBackupsDirCreateFailed
 	require.ErrorAs(t, err, &typed)
+}
+
+// The BMC is enrolled when the backup is written, so a failed backup must not
+// hide the result.
+func TestFinishEnroll_PrintsResultWhenBackupFails(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	result := goodEnrollResult()
+
+	for name, flags := range map[string]func() *cli.CommonFlags{"table": tableGetFlags(), "json": jsonGetFlags()} {
+		t.Run(name, func(t *testing.T) {
+			out, err := captureStdout(t, func() error {
+				return finishEnroll(flags, result, filepath.Join(blocker, "sub"))
+			})
+
+			var typed ErrBackupsDirCreateFailed
+			require.ErrorAs(t, err, &typed)
+			assert.Contains(t, out, result.Hostname)
+		})
+	}
+}
+
+func TestFinishEnroll_SaysWhenServerSentNoCertificate(t *testing.T) {
+	result := goodEnrollResult()
+	result.FactoryCertPEM = ""
+
+	notice, err := captureStderr(t, func() error {
+		_, writeErr := writeEnrollBackup(result, t.TempDir())
+		return writeErr
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, notice, "the server returned no factory certificate; no client-side backup was written")
 }
 
 // =============================================================================

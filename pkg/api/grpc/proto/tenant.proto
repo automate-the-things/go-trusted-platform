@@ -6,6 +6,7 @@ option go_package = "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen;platfo
 
 import "google/protobuf/timestamp.proto";
 import "common.proto";
+import "invitation.proto";
 
 // TenantService provides multi-tenant platform operations: tenant lifecycle,
 // quota enforcement, per-tenant DEKs and barriers, and state synchronization.
@@ -18,6 +19,10 @@ service TenantService {
   rpc CreateTenant(CreateTenantRequest) returns (CreateTenantResponse);
   rpc UpdateTenant(UpdateTenantRequest) returns (UpdateTenantResponse);
   rpc DeleteTenant(DeleteTenantRequest) returns (DeleteTenantResponse);
+  // CreateInitialAdminInvitation mints the invitation that makes its
+  // accepter the tenant's owner. System tenant only: a tenant admin naming
+  // their own tenant is refused.
+  rpc CreateInitialAdminInvitation(CreateInitialAdminInvitationRequest) returns (CreateInitialAdminInvitationResponse);
 
   // Tenant lifecycle operations
   rpc SuspendTenant(SuspendTenantRequest) returns (SuspendTenantResponse);
@@ -54,6 +59,18 @@ enum TenantState {
   TENANT_STATE_SUSPENDED = 3;
   TENANT_STATE_DELETING = 4;
   TENANT_STATE_DELETED = 5;
+}
+
+// TenantIsolationClass says how a tenant's records are kept apart from those
+// of other tenants.
+enum TenantIsolationClass {
+  // The tenant shows no isolation class.
+  TENANT_ISOLATION_CLASS_UNSPECIFIED = 0;
+  // A cluster shared with other tenants, with the tenant's groups confined to
+  // its serving set.
+  TENANT_ISOLATION_CLASS_SHARED_NETWORK = 1;
+  // A cluster engine of the tenant's own.
+  TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER = 2;
 }
 
 // ComputeQuota represents compute resource quotas.
@@ -95,6 +112,8 @@ message Tenant {
   map<string, string> annotations = 14;
   google.protobuf.Timestamp created_at = 15;
   google.protobuf.Timestamp updated_at = 16;
+  // The tenant's isolation class; unspecified when the tenant has none.
+  TenantIsolationClass isolation_class = 17;
 }
 
 // TenantUsage represents current resource usage for a tenant.
@@ -190,11 +209,28 @@ message CreateTenantRequest {
   ComputeQuota compute_quota = 7;
   NetworkQuota network_quota = 8;
   StorageQuota storage_quota = 9;
+  // The isolation class the tenant is created with. Unspecified creates a
+  // tenant that shows no class. A class this deployment does not give is
+  // refused with FAILED_PRECONDITION, a number that names none with
+  // INVALID_ARGUMENT.
+  TenantIsolationClass isolation_class = 10;
 }
 
 message CreateTenantResponse {
   Status status = 1;
   Tenant tenant = 2;
+}
+
+// CreateInitialAdminInvitation request/response
+message CreateInitialAdminInvitationRequest {
+  string tenant_id = 1;
+  string email = 2;
+  // 0 keeps the service default.
+  int64 expires_in_seconds = 3;
+}
+
+message CreateInitialAdminInvitationResponse {
+  Invitation invitation = 1;
 }
 
 // UpdateTenant request/response

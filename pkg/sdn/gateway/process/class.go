@@ -20,6 +20,7 @@
 package process
 
 import (
+	"slices"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -78,6 +79,13 @@ type Definition struct {
 	// the desired document. The supervisor sends the document to each such
 	// child on every apply and gives it to the child at every launch.
 	ReconcilesDesired bool
+	// Follows names the process this one keeps state in: the vpn child's
+	// peers live in the planes the `wireguard` process hosts. When the
+	// supervisor relaunches the named process it relaunches this one too,
+	// so its start (the VPN's Restore) reinstalls that state before it is
+	// reported up again; when it gives up on this one, it withdraws that
+	// state from the named process. Empty follows nothing.
+	Follows string
 	// StateDir is the directory under the gatewayd data directory
 	// (--data-dir) the process writes its own state to. The supervisor
 	// creates it before every launch, owned by the credentials the process
@@ -100,10 +108,14 @@ type Definition struct {
 // AF_UNIX for the supervisor and datapath IPC, AF_INET and AF_INET6 for its
 // listeners and peers, and AF_NETLINK, over which the datapath programs
 // nftables, routes, XFRM and WireGuard and every process's net package reads
-// interfaces and addresses (NETLINK_ROUTE). No gateway process opens
-// AF_PACKET: none sends raw frames (the ARP prober and the FHRP announcer
-// run in platformd).
+// interfaces and addresses (NETLINK_ROUTE). No parser process opens
+// AF_PACKET; only the datapath does, see datapathFamilies.
 var serviceFamilies = []uint32{unix.AF_UNIX, unix.AF_INET, unix.AF_INET6, unix.AF_NETLINK}
+
+// datapathFamilies are serviceFamilies plus AF_PACKET: the FHRP speaker
+// runs in the datapath and its announcer sends the IPv4 takeover's
+// gratuitous ARP over an AF_PACKET socket (CAP_NET_RAW is already kept).
+var datapathFamilies = append(slices.Clone(serviceFamilies), unix.AF_PACKET)
 
 // definitions is the process table. It is the one place a service's class,
 // capabilities and limits are decided; the supervisor, the child command and
@@ -113,6 +125,10 @@ var serviceFamilies = []uint32{unix.AF_UNIX, unix.AF_INET, unix.AF_INET6, unix.A
 // too: their refusal belongs to the child that would host them, so an
 // operator who enables one still gets that section's own ErrServiceUnavailable
 // rather than a supervisor that cannot place it.
+// WireGuardProcess is the `wireguard` process row: the one process that
+// owns the management VPN's WireGuard hub and serves VPNPlaneService.
+const WireGuardProcess = "wireguard"
+
 var definitions = []Definition{
 	{
 		Name:  "datapath",
@@ -121,13 +137,22 @@ var definitions = []Definition{
 			gateway.ServiceFirewall,
 			gateway.ServiceNAT,
 			gateway.ServiceLoadBalancer,
+			// nat64 stays: platformd reaches its status and controls only
+			// on the datapath socket (gateway.datapath-socket) until it
+			// dials children by service (#2610 slice 5).
 			gateway.ServiceNAT64,
-			gateway.ServiceHostFW,
+			// tunnels stays: an fhrp group may name a tunnel interface. A
+			// tunnels child relaunched alone would find that link carrying
+			// the master's VIPs, which the manager does not adopt, and
+			// recreate it under a running fhrp; a TUN link (NonPersist)
+			// goes with the child outright. Only a relaunch of the one
+			// process sweeps the VIPs and restarts tunnels before fhrp.
 			gateway.ServiceTunnels,
+			gateway.ServiceFHRP,
 			gateway.ServiceOverlay,
 		},
 		Capabilities:    []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_RAW},
-		AddressFamilies: serviceFamilies,
+		AddressFamilies: datapathFamilies,
 		MemoryMax:       512 << 20,
 		CPUMax:          "200000 100000",
 		// Last to move: the one supervised process that is not unprivileged.
@@ -137,6 +162,42 @@ var definitions = []Definition{
 		Supervised: true,
 		// The load-balancer and NAT sections.
 		ReconcilesDesired: true,
+		// The FHRP speaker's VIP inventory, fhrp/vips.json: the sweep of
+		// removed groups' VIPs deletes only what it records.
+		StateDir:   gateway.FHRPStateDir,
+		StateFiles: []string{gateway.FHRPInventoryFile},
+	},
+	{
+		// The nftables host packet filter, out of the datapath (#2610
+		// slice 12, supervisor.md (b)). It replaces its one table in a
+		// netlink transaction: CAP_NET_ADMIN, AF_UNIX for its IPC and
+		// AF_NETLINK, no inet socket. Its rules come from its own
+		// configuration; it takes no section of the desired document.
+		Name:            gateway.ServiceHostFW,
+		Class:           ClassKernel,
+		Services:        []string{gateway.ServiceHostFW},
+		Capabilities:    []uintptr{unix.CAP_NET_ADMIN},
+		AddressFamilies: []uint32{unix.AF_UNIX, unix.AF_NETLINK},
+		MemoryMax:       128 << 20,
+		CPUMax:          "100000 100000",
+		Supervised:      true,
+	},
+	{
+		Name:     WireGuardProcess,
+		Class:    ClassKernel,
+		Services: []string{gateway.ServiceVPNWireGuard},
+		// The management VPN's WireGuard plane (ruling 942): it creates,
+		// programs and deletes the hub device and nothing else. The kernel
+		// module binds the UDP port, so it opens no inet socket: AF_UNIX for
+		// its IPC, AF_NETLINK for the device.
+		Capabilities:    []uintptr{unix.CAP_NET_ADMIN},
+		AddressFamilies: []uint32{unix.AF_UNIX, unix.AF_NETLINK},
+		MemoryMax:       128 << 20,
+		CPUMax:          "100000 100000",
+		Supervised:      true,
+		// A hung plane is restarted like a crashed one; the supervisor's
+		// exit hook deletes the hub before the relaunch.
+		WatchdogInterval: 10 * time.Second,
 	},
 	{
 		Name:            "routing",
@@ -165,18 +226,57 @@ var definitions = []Definition{
 		// exposed parser — it terminates TLS from the internet.
 		Supervised: true,
 	},
+	// Third to move, the provisioning services, one process each
+	// (supervisor.md (b)): every request they parse comes from a device not
+	// yet trusted. They were one `provisioning` process; the split is
+	// mechanical and changes no service's behaviour.
 	{
-		Name:            "provisioning",
+		Name:            gateway.ServiceEdge,
 		Class:           ClassParser,
-		Services:        []string{gateway.ServiceDHCP, gateway.ServicePXE, gateway.ServiceEdge},
+		Services:        []string{gateway.ServiceEdge},
+		AddressFamilies: serviceFamilies,
+		MemoryMax:       256 << 20,
+		CPUMax:          "100000 100000",
+		Unprivileged:    true,
+		// No capability: its device verification is outbound only and it
+		// binds no port.
+		Supervised: true,
+	},
+	{
+		Name:            gateway.ServiceDHCP,
+		Class:           ClassParser,
+		Services:        []string{gateway.ServiceDHCP},
 		Capabilities:    []uintptr{unix.CAP_NET_BIND_SERVICE},
 		AddressFamilies: serviceFamilies,
 		MemoryMax:       256 << 20,
 		CPUMax:          "100000 100000",
 		Unprivileged:    true,
-		// Third to move: one capability, for the privileged ports it
-		// answers on (DHCP 67, TFTP 69, PXE over HTTP 80), and every
-		// request it parses comes from a device not yet trusted.
+		// UDP 67; SO_BINDTODEVICE needs no capability since Linux 5.7.
+		Supervised: true,
+	},
+	{
+		Name:            gateway.ServicePXE,
+		Class:           ClassParser,
+		Services:        []string{gateway.ServicePXE},
+		Capabilities:    []uintptr{unix.CAP_NET_BIND_SERVICE},
+		AddressFamilies: serviceFamilies,
+		MemoryMax:       256 << 20,
+		CPUMax:          "100000 100000",
+		Unprivileged:    true,
+		// TFTP 69 and PXE over HTTP 80.
+		Supervised: true,
+	},
+	{
+		Name:            gateway.ServiceInspection,
+		Class:           ClassParser,
+		Services:        []string{gateway.ServiceInspection},
+		AddressFamilies: serviceFamilies,
+		MemoryMax:       1 << 30,
+		CPUMax:          "200000 100000",
+		Unprivileged:    true,
+		// It parses what a workload and an outside host send, inside TLS,
+		// so it holds no capability. Its limits are the proxy's, the other
+		// process that terminates TLS.
 		Supervised: true,
 	},
 	{
@@ -196,6 +296,8 @@ var definitions = []Definition{
 		Supervised: true,
 		// The vpn section.
 		ReconcilesDesired: true,
+		// Its peers live in the wireguard process's plane.
+		Follows: WireGuardProcess,
 		// Its revocation journal, vpn/pending-revocations.json.
 		StateDir:   "vpn",
 		StateFiles: []string{gateway.VPNRevocationJournalFile},

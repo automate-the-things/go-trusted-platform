@@ -85,7 +85,7 @@ func reportedSnapshot(id string) *gwstate.Snapshot {
 		BGP: gwstate.BGPState{
 			LocalASN: 64512, RouterID: "203.0.113.4", PeerCount: 1, EstablishedPeers: 1, ReceivedPrefixes: 118,
 			Peers: []gwstate.BGPPeerState{{
-				Address: "10.255.0.2", ASN: 64512, State: "Established",
+				Address: "198.19.255.2", ASN: 64512, State: "Established",
 				PrefixesReceived: 120, PrefixesAccepted: 118, PrefixesSent: 2,
 				Families: []string{"ipv4-unicast"},
 				BFD: &gwstate.BFDState{

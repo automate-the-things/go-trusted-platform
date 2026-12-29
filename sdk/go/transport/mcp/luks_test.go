@@ -142,8 +142,8 @@ func luksMCPCases() []luksMCPCase {
 		},
 		{
 			method:   platformv1.LUKSService_RemoveKey_FullMethodName,
-			request:  &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Slot: 3},
-			wantArgs: map[string]interface{}{"device": "/dev/sda2", "slot": float64(3)},
+			request:  &platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Slot: 3, Confirm: true},
+			wantArgs: map[string]interface{}{"device": "/dev/sda2", "slot": float64(3), "confirm": true},
 			result:   map[string]interface{}{"removed": true},
 			reply:    &platformv1.LUKSRemoveKeyResponse{},
 			check: func(t *testing.T, r interface{}) {
@@ -202,6 +202,39 @@ func TestLUKSMCP_InvokeTranslatesBothDirections(t *testing.T) {
 				t.Errorf("arguments = %v, want %v", calls[0].Arguments, tc.wantArgs)
 			}
 			tc.check(t, tc.reply)
+		})
+	}
+}
+
+// TestLUKSMCP_SlotZeroIsSent checks the three requests that name a keyslot
+// send slot 0: it is a real keyslot, and the tools refuse a missing one.
+func TestLUKSMCP_SlotZeroIsSent(t *testing.T) {
+	cases := []struct {
+		method  string
+		request interface{}
+		reply   interface{}
+	}{
+		{platformv1.LUKSService_RemoveKey_FullMethodName,
+			&platformv1.LUKSRemoveKeyRequest{Device: "/dev/sda2", Confirm: true}, &platformv1.LUKSRemoveKeyResponse{}},
+		{platformv1.LUKSService_TestUnlock_FullMethodName,
+			&platformv1.LUKSTestUnlockRequest{Device: "/dev/sda2"}, &platformv1.LUKSTestUnlockResponse{}},
+		{platformv1.LUKSService_ChangePassphrase_FullMethodName,
+			&platformv1.LUKSChangePassphraseRequest{Device: "/dev/sda2", OldPassphrase: "old", NewPassphrase: "new"},
+			&platformv1.LUKSChangePassphraseResponse{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method, func(t *testing.T) {
+			results := map[string]interface{}{phase35ToolMap[tc.method]: map[string]interface{}{}}
+			calls, err := invokePhase35(t, results, tc.method, tc.request, tc.reply)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if len(calls) != 1 {
+				t.Fatalf("calls = %+v, want one", calls)
+			}
+			if slot, sent := calls[0].Arguments["slot"]; !sent || slot != float64(0) {
+				t.Errorf("slot argument = %v (sent %v), want 0", slot, sent)
+			}
 		})
 	}
 }

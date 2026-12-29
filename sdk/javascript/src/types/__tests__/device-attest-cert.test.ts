@@ -15,7 +15,7 @@ import type { Device, DeviceProfile, DeviceAttestResponse, PCRBaseline } from '.
 
 const ATTEST_CERT = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n';
 
-/** A device exactly as `GET /api/v1/devices/{id}` emits it after enrollment. */
+/** A device exactly as `GET /api/v1/platform/devices/{id}` emits it after enrollment. */
 const WIRE_DEVICE = `{
   "id": "9007199254740993",
   "serial": "SN-404",

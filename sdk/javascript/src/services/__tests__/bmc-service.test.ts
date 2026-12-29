@@ -1,119 +1,24 @@
 /**
- * BMCService wire tests (#1720): each method sends the verb, path and
- * body the REST handlers in pkg/webservice/v1/bmc decode.
+ * Unit tests for the BMC power and boot-device routes
+ * (pkg/webservice/v1/bmc/handler.go, /api/v1/bmc/{profileID}/...).
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ApiClient } from '../../client/api-client.js';
-import { BMCService, bmcPrivilegeName } from '../bmc-service.js';
-import {
-  BMCService as RootBMCService,
-  BMC_PRIVILEGE_CODES as RootBMCPrivilegeCodes,
-  bmcPrivilegeName as rootBMCPrivilegeName,
-  PlatformClient,
-} from '../../index.js';
+import { BMCService } from '../bmc-service.js';
+
+// Test passwords are generated per run, never literals in the source.
+const userSecret = crypto.randomUUID();
+import { BMCService as IndexedBMCService } from '../index.js';
+import { BMCService as RootBMCService } from '../../index.js';
+import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
   return {
-    get: vi.fn().mockResolvedValue({ data: [] }),
-    post: vi.fn().mockResolvedValue({ data: {} }),
-    put: vi.fn().mockResolvedValue({ data: { status: 'ok' } }),
-    patch: vi.fn(),
-    delete: vi.fn().mockResolvedValue({ data: { status: 'ok' } }),
-    head: vi.fn(),
-    options: vi.fn(),
-    fetch: vi.fn(),
-    baseUrl: 'https://api.example.com',
-  } as unknown as ApiClient;
-}
-
-describe('BMCService', () => {
-  let client: ApiClient;
-  let service: BMCService;
-
-  beforeEach(() => {
-    client = createMockApiClient();
-    service = new BMCService(client);
-  });
-
-  it('listUsers GETs /v1/bmc/{profileID}/users', async () => {
-    await service.listUsers(7);
-    expect(client.get).toHaveBeenCalledWith('/v1/bmc/7/users');
-  });
-
-  it('createUser POSTs the snake_case body to /v1/bmc/{profileID}/users', async () => {
-    await service.createUser(7, {
-      slot: 3,
-      username: 'ops',
-      password: 'pw',
-      privilege: 'operator',
-      enabled: true,
-      channel: 1,
-    });
-    expect(client.post).toHaveBeenCalledWith('/v1/bmc/7/users', {
-      slot: 3,
-      username: 'ops',
-      password: 'pw',
-      privilege: 'operator',
-      enabled: true,
-      channel: 1,
-    });
-  });
-
-  it('deleteUser DELETEs /v1/bmc/{profileID}/users/{slot}', async () => {
-    await service.deleteUser(7, 3);
-    expect(client.delete).toHaveBeenCalledWith('/v1/bmc/7/users/3');
-  });
-
-  it('setUserPassword PUTs the password to the slot', async () => {
-    await service.setUserPassword(7, 3, 'new');
-    expect(client.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/password', { password: 'new' });
-  });
-
-  it('setUserPrivilege PUTs privilege and channel to the slot', async () => {
-    await service.setUserPrivilege(7, 3, 'administrator', 1);
-    expect(client.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/privilege', {
-      privilege: 'administrator',
-      channel: 1,
-    });
-  });
-
-  it('replaceWebCertificate PUTs cert_pem and key_pem to /cert', async () => {
-    await service.replaceWebCertificate(7, { certPem: 'C', keyPem: 'K' });
-    expect(client.put).toHaveBeenCalledWith('/v1/bmc/7/cert', { cert_pem: 'C', key_pem: 'K' });
-  });
-
-  it('bmcPrivilegeName maps IPMI codes and names', () => {
-    expect(bmcPrivilegeName(0x04)).toBe('administrator');
-    expect(bmcPrivilegeName(0x0f)).toBe('no-access');
-    expect(bmcPrivilegeName('operator')).toBe('operator');
-    expect(bmcPrivilegeName(0x09)).toBe('unknown');
-  });
-});
-
-describe('BMC through the package root', () => {
-  it('exports BMCService and its helpers from the root entry point', () => {
-    expect(RootBMCService).toBe(BMCService);
-    expect(rootBMCPrivilegeName).toBe(bmcPrivilegeName);
-    expect(RootBMCPrivilegeCodes.administrator).toBe(4);
-  });
-
-  it('constructs client.bmc as a BMCService', () => {
-    const client = new PlatformClient({ baseUrl: 'https://api.example.com' });
-    expect(client.bmc).toBeInstanceOf(RootBMCService);
-  });
-});
-/**
- * BMC service routes (#1736): each method hits
- * `/v1/bmc/{profileID}/...` with the verb the server registers.
- */
-function createRouteMockApiClient(): ApiClient {
-  return {
-    get: vi.fn().mockResolvedValue({ success: true, data: {} }),
-    post: vi.fn().mockResolvedValue({ success: true, data: {} }),
+    get: vi.fn(),
+    post: vi.fn(),
     put: vi.fn(),
     patch: vi.fn(),
-    delete: vi.fn().mockResolvedValue({ success: true, data: {} }),
+    delete: vi.fn(),
     head: vi.fn(),
     options: vi.fn(),
     fetch: vi.fn(),
@@ -121,98 +26,311 @@ function createRouteMockApiClient(): ApiClient {
   } as unknown as ApiClient;
 }
 
-describe('BMCService routes (#1736)', () => {
+const noRetry = { retry: { enabled: false } };
+describe('BMCService', () => {
   let service: BMCService;
   let mockClient: ApiClient;
 
   beforeEach(() => {
-    mockClient = createRouteMockApiClient();
+    mockClient = createMockApiClient();
     service = new BMCService(mockClient);
   });
 
-  const gets: Array<[string, (s: BMCService) => Promise<unknown>, string]> = [
-    ['getPowerStatus', (s) => s.getPowerStatus('1'), '/v1/bmc/1/power'],
-    ['getBootDevice', (s) => s.getBootDevice('1'), '/v1/bmc/1/boot-device'],
-    ['getVirtualMediaStatus', (s) => s.getVirtualMediaStatus('1'), '/v1/bmc/1/virtual-media'],
-    ['getSensors', (s) => s.getSensors('1'), '/v1/bmc/1/sensors'],
-    ['getSystemInfo', (s) => s.getSystemInfo('1'), '/v1/bmc/1/system-info'],
-    ['getProvisionStatus', (s) => s.getProvisionStatus('1'), '/v1/bmc/1/provision'],
-    ['getWebCertificate', (s) => s.getWebCertificate('1'), '/v1/bmc/1/cert'],
-  ];
+  it('is exported from the services index and the package root', () => {
+    expect(IndexedBMCService).toBe(BMCService);
+    expect(RootBMCService).toBe(BMCService);
+  });
 
-  it.each(gets)('%s GETs its route', async (_name, call, url) => {
-    await call(service);
+  it('powerAction posts the action to /v1/bmc/{id}/power with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok', action: 'cycle' } });
+
+    const result = await service.powerAction(7, 'cycle');
+
+    expect(result.success).toBe(true);
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/power', { action: 'cycle' }, noRetry);
+  });
+
+  it('powerOn, powerOff and powerReset post their action to the power route', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok', action: 'x' } });
+
+    await service.powerOn(7);
+    await service.powerOff(7);
+    await service.powerReset(7);
+
+    const calls = vi.mocked(mockClient.post).mock.calls;
+    expect(calls).toEqual([
+      ['/v1/bmc/7/power', { action: 'on' }, noRetry],
+      ['/v1/bmc/7/power', { action: 'off' }, noRetry],
+      ['/v1/bmc/7/power', { action: 'reset' }, noRetry],
+    ]);
+  });
+
+  it('getPowerStatus gets /v1/bmc/{id}/power', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { state: 'On' } });
+
+    await service.getPowerStatus(7);
+
     expect(mockClient.get).toHaveBeenCalledTimes(1);
-    expect(mockClient.get).toHaveBeenCalledWith(url);
-    expect(mockClient.post).not.toHaveBeenCalled();
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/bmc/7/power');
   });
 
-  it('setBootDevice POSTs the device to boot-device', async () => {
-    await service.setBootDevice('1', { device: 'pxe', persistent: false });
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/1/boot-device', { device: 'pxe', persistent: false });
+  it('getBootDevice gets /v1/bmc/{id}/boot-device', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { device: 'pxe' } });
+
+    await service.getBootDevice(7);
+
+    expect(mockClient.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/bmc/7/boot-device');
   });
 
-  it('mountISO POSTs the iso_url to virtual-media', async () => {
-    await service.mountISO('1', { iso_url: 'installer.iso' });
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/1/virtual-media', { iso_url: 'installer.iso' });
+  it('setBootDevice posts the request to /v1/bmc/{id}/boot-device with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok', device: 'pxe' } });
+
+    await service.setBootDevice(7, { device: 'pxe', persistent: true });
+
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/boot-device',
+      { device: 'pxe', persistent: true },
+      noRetry,
+    );
   });
 
-  it('getSensors returns the plain sensor array the server sends', async () => {
-    const readings = [{ name: 'CPU1 Temp', value: 54, units: 'C', status: 'OK' }];
-    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: readings });
-    const res = await service.getSensors('1');
-    expect(Array.isArray(res.data)).toBe(true);
-    expect(res.data?.[0]?.value).toBe(54);
+  it('getVirtualMediaStatus gets /v1/bmc/{id}/virtual-media', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: { mounted: false } });
+
+    await service.getVirtualMediaStatus(7);
+
+    expect(mockClient.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/bmc/7/virtual-media');
   });
 
-  it('unmountISO DELETEs virtual-media', async () => {
-    await service.unmountISO('1');
-    expect(mockClient.delete).toHaveBeenCalledWith('/v1/bmc/1/virtual-media');
-    expect(mockClient.post).not.toHaveBeenCalled();
-  });
-
-  it('provision POSTs to provision', async () => {
-    await service.provision('1');
-    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/1/provision', {}, { retry: { enabled: false } });
-  });
-
-  it('encodes the profile ID as one path segment', async () => {
-    await service.getPowerStatus('rack 1/node');
-    expect(mockClient.get).toHaveBeenCalledWith('/v1/bmc/rack%201%2Fnode/power');
-  });
-
-  it('propagates a transport error unchanged', async () => {
-    const failure = new Error('404 Not Found: bmc: no profile 9');
-    vi.mocked(mockClient.get).mockRejectedValue(failure);
-    await expect(service.getSensors('9')).rejects.toBe(failure);
-  });
-});
-
-describe('BMCService.provision without client retries', () => {
-  it('surfaces a lost response with exactly one POST', async () => {
-    // The server starts provisioning before it answers; a resend after a
-    // lost response is rejected 409 while the host is being reinstalled.
-    const fetchImpl = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError('network error: response lost after the server acted'))
-      .mockResolvedValue(
-        new Response(JSON.stringify({ success: true, payload: { provision_id: 'second' } }), {
-          status: 201,
-          headers: { 'content-type': 'application/json' },
-        })
-      );
-    const client = new ApiClient({
-      baseUrl: 'https://platform.test/api/v1',
-      fetch: fetchImpl as unknown as typeof fetch,
-      retry: { maxRetries: 3, initialDelayMs: 1, maxDelayMs: 1 },
+  it('mountISO posts the ISO URL to /v1/bmc/{id}/virtual-media with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { status: 'mounted', iso_url: 'https://example.com/a.iso' },
     });
 
-    const result = await new BMCService(client).provision('bmc-1');
+    await service.mountISO(7, 'https://example.com/a.iso');
 
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const init = fetchImpl.mock.calls[0]?.[1] as RequestInit | undefined;
-    expect(init?.method).toBe('POST');
-    expect(result.success).toBe(false);
-    expect(result.error?.message).toMatch(/network error/);
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/virtual-media',
+      { iso_url: 'https://example.com/a.iso' },
+      noRetry,
+    );
+  });
+
+  it('unmountISO deletes /v1/bmc/{id}/virtual-media with retries off', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: { status: 'unmounted' } });
+
+    await service.unmountISO(7);
+
+    expect(mockClient.delete).toHaveBeenCalledTimes(1);
+    expect(mockClient.delete).toHaveBeenCalledWith('/v1/bmc/7/virtual-media', noRetry);
+  });
+
+  it('getSensors, getSystemInfo, getWebCertificate and getProvisionStatus get their routes', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({ success: true, data: {} });
+
+    await service.getSensors(7);
+    await service.getSystemInfo(7);
+    await service.getWebCertificate(7);
+    await service.getProvisionStatus(7);
+
+    const paths = vi.mocked(mockClient.get).mock.calls.map((call) => call[0]);
+    expect(paths).toEqual([
+      '/v1/bmc/7/sensors',
+      '/v1/bmc/7/system-info',
+      '/v1/bmc/7/cert',
+      '/v1/bmc/7/provision',
+    ]);
+  });
+
+  it('provision posts the request, or an empty body, to /v1/bmc/{id}/provision with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'pending' } });
+
+    await service.provision(7, { iso_url: 'https://example.com/a.iso' });
+    await service.provision(7);
+
+    const calls = vi.mocked(mockClient.post).mock.calls;
+    expect(calls).toEqual([
+      ['/v1/bmc/7/provision', { iso_url: 'https://example.com/a.iso' }, noRetry],
+      ['/v1/bmc/7/provision', {}, noRetry],
+    ]);
+  });
+
+  it('listUsers gets /v1/bmc/{id}/users', async () => {
+    vi.mocked(mockClient.get).mockResolvedValue({
+      success: true,
+      data: [{ slot: 2, username: 'admin', enabled: true, privilege: 4, channel: 1 }],
+    });
+
+    const result = await service.listUsers(7);
+
+    expect(result.data?.[0]?.username).toBe('admin');
+    expect(mockClient.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(mockClient.get).mock.calls[0]?.[0]).toBe('/v1/bmc/7/users');
+  });
+
+  it('createUser posts the snake_case request to /v1/bmc/{id}/users with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({
+      success: true,
+      data: { slot: 3, username: 'ops', enabled: true, privilege: 3, channel: 1 },
+    });
+
+    await service.createUser(7, {
+      slot: 3,
+      username: 'ops',
+      enabled: true,
+      privilege: 'operator',
+      channel: 1,
+      password: userSecret,
+    });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/users',
+      { slot: 3, username: 'ops', enabled: true, privilege: 'operator', channel: 1, password: userSecret },
+      noRetry,
+    );
+  });
+
+  it('deleteUser deletes /v1/bmc/{id}/users/{slot} with retries off', async () => {
+    vi.mocked(mockClient.delete).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.deleteUser(7, 3);
+
+    expect(mockClient.delete).toHaveBeenCalledTimes(1);
+    expect(mockClient.delete).toHaveBeenCalledWith('/v1/bmc/7/users/3', noRetry);
+  });
+
+  it('setUserPassword puts the password to /v1/bmc/{id}/users/{slot}/password with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.setUserPassword(7, 3, userSecret);
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith('/v1/bmc/7/users/3/password', { password: userSecret }, noRetry);
+  });
+
+  it('setUserPrivilege puts the privilege and channel to /v1/bmc/{id}/users/{slot}/privilege with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.setUserPrivilege(7, 3, 'administrator', 2);
+    await service.setUserPrivilege(7, 3, 'user');
+
+    expect(vi.mocked(mockClient.put).mock.calls).toEqual([
+      ['/v1/bmc/7/users/3/privilege', { privilege: 'administrator', channel: 2 }, noRetry],
+      ['/v1/bmc/7/users/3/privilege', { privilege: 'user', channel: 1 }, noRetry],
+    ]);
+  });
+
+  it('replaceWebCertificate puts the cert and key PEM to /v1/bmc/{id}/cert with retries off', async () => {
+    vi.mocked(mockClient.put).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    await service.replaceWebCertificate(7, { cert_pem: 'CERT', key_pem: 'KEY' });
+
+    expect(mockClient.put).toHaveBeenCalledTimes(1);
+    expect(mockClient.put).toHaveBeenCalledWith(
+      '/v1/bmc/7/cert',
+      { cert_pem: 'CERT', key_pem: 'KEY' },
+      noRetry,
+    );
+  });
+
+  it('enrollBMC posts the device and flags to /v1/bmc/{id}/enroll with retries off', async () => {
+    const enrolled = {
+      device_id: '20',
+      endpoint: 'https://bmc.example:443',
+      hostname: 'bmc.example',
+      pin_spki_sha256: 'aa',
+      factory_cert_meta: {
+        subject: 'CN=bmc',
+        issuer: 'CN=bmc',
+        serial_number: '01',
+        not_before: '2026-01-01T00:00:00Z',
+        not_after: '2027-01-01T00:00:00Z',
+        spki_sha256: 'aa',
+        sha256: 'bb',
+        captured_at: '2026-12-07T00:00:00Z',
+      },
+      steps: [{ name: 'trust', ok: true }],
+    };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: enrolled });
+
+    const res = await service.enrollBMC(7, { device_id: '20', replace_certificate: false });
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith(
+      '/v1/bmc/7/enroll',
+      { device_id: '20', replace_certificate: false },
+      noRetry,
+    );
+    expect(res.data?.device_id).toBe('20');
+    expect(res.data?.steps[0]?.name).toBe('trust');
+  });
+
+  it('enableUser posts to /v1/bmc/{id}/users/{slot}/enable with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const res = await service.enableUser(7, 3);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/users/3/enable', undefined, noRetry);
+    expect(res.data?.status).toBe('ok');
+  });
+
+  it('disableUser posts to /v1/bmc/{id}/users/{slot}/disable with retries off', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok' } });
+
+    const res = await service.disableUser('7', 4);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/users/4/disable', undefined, noRetry);
+    expect(res.data?.status).toBe('ok');
+  });
+
+  it('enrollBMC with no options posts an empty body (re-enrolls the enrolled device)', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { steps: [] } });
+
+    await service.enrollBMC('7');
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/enroll', {}, noRetry);
+  });
+
+  it('restoreFactoryCert posts to /v1/bmc/{id}/cert/restore with retries off and returns the new cert meta', async () => {
+    const restored = {
+      device_id: '42',
+      endpoint: 'https://bmc.example:443',
+      hostname: 'bmc.example',
+      new_cert_meta: {
+        subject: 'CN=bmc',
+        issuer: 'CN=bmc',
+        serial_number: '01',
+        not_before: '2026-01-01T00:00:00Z',
+        not_after: '2027-01-01T00:00:00Z',
+        spki_sha256: 'aa',
+        sha256: 'bb',
+        captured_at: '2026-12-07T00:00:00Z',
+      },
+      steps: [{ name: 'restore', ok: true }],
+    };
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: restored });
+
+    const res = await service.restoreFactoryCert(7);
+
+    expect(mockClient.post).toHaveBeenCalledTimes(1);
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/7/cert/restore', {}, noRetry);
+    expect(res.data?.new_cert_meta.sha256).toBe('bb');
+    expect(res.data?.steps[0]?.ok).toBe(true);
+  });
+
+  it('escapes a string profile id in the path', async () => {
+    vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { status: 'ok', action: 'on' } });
+
+    await service.powerOn('a/b');
+
+    expect(mockClient.post).toHaveBeenCalledWith('/v1/bmc/a%2Fb/power', { action: 'on' }, noRetry);
   });
 });

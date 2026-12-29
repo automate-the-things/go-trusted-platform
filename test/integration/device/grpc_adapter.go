@@ -275,9 +275,10 @@ func (a *GRPCAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions
 func (a *GRPCAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
 	req := &pb.CreateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 			MatchRules: &pb.ProfileMatchRules{
 				MacPrefix:    opts.MACPrefix,
 				SerialPrefix: opts.SerialPrefix,
@@ -329,10 +330,11 @@ func (a *GRPCAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptio
 
 	req := &pb.UpdateProfileRequest{
 		Profile: &pb.DeviceProfile{
-			Id:    profileID,
-			Name:  opts.Name,
-			Model: opts.Model,
-			Role:  grpcapi.EntityRoleToProto(opts.Role),
+			Id:          profileID,
+			Name:        opts.Name,
+			Model:       opts.Model,
+			Role:        grpcapi.EntityRoleToProto(opts.Role),
+			DeviceClass: string(opts.DeviceClass),
 		},
 	}
 
@@ -473,14 +475,40 @@ func (a *GRPCAdapter) FindMatchingProfile(ctx context.Context, opts FindMatching
 // a quote ever being verified (#403).
 func (a *GRPCAdapter) AttestDevice(ctx context.Context, opts AttestDeviceOptions) (*AttestDeviceResult, error) {
 	resp, err := a.client.AttestDevice(ctx, &pb.AttestDeviceRequest{
-		DeviceId: opts.DeviceID,
-		Evidence: opts.Evidence,
+		DeviceId:    opts.DeviceID,
+		Evidence:    opts.Evidence,
+		ChallengeId: opts.ChallengeID,
 	})
 	if err != nil {
 		return nil, ErrGRPCCallFailed{Method: "AttestDevice", Err: err}
 	}
 
 	return attestResultFromProto(opts.DeviceID, resp), nil
+}
+
+// IssueAttestationChallenge asks DeviceService for a single-use attestation
+// challenge for the device (#2136).
+func (a *GRPCAdapter) IssueAttestationChallenge(ctx context.Context, opts IssueAttestationChallengeOptions) (*IssueAttestationChallengeResult, error) {
+	resp, err := a.client.IssueAttestationChallenge(ctx, &pb.IssueAttestationChallengeRequest{
+		DeviceId: opts.DeviceID,
+	})
+	if err != nil {
+		return nil, ErrGRPCCallFailed{Method: "IssueAttestationChallenge", Err: err}
+	}
+	return challengeResultFromProto(resp), nil
+}
+
+// challengeResultFromProto maps the platform.v1 challenge answer, shared by
+// the gRPC, Unix and MCP adapters, onto the suite's result.
+func challengeResultFromProto(resp *pb.IssueAttestationChallengeResponse) *IssueAttestationChallengeResult {
+	result := &IssueAttestationChallengeResult{
+		ChallengeID: resp.GetChallengeId(),
+		Nonce:       resp.GetNonce(),
+	}
+	if expires := resp.GetExpiresAt(); expires != nil {
+		result.ExpiresAt = expires.AsTime()
+	}
+	return result
 }
 
 // attestResultFromProto maps the gRPC verdict onto the suite's result shape.
@@ -727,11 +755,12 @@ func protoToProfile(p *pb.DeviceProfile) *entities.DeviceProfile {
 		return nil
 	}
 	profile := &entities.DeviceProfile{
-		ID:       p.GetId(),
-		Name:     p.GetName(),
-		Model:    p.GetModel(),
-		Role:     grpcapi.ProtoRoleToEntity(p.GetRole()),
-		EventLog: p.GetEventLog(),
+		ID:          p.GetId(),
+		Name:        p.GetName(),
+		Model:       p.GetModel(),
+		Role:        grpcapi.ProtoRoleToEntity(p.GetRole()),
+		EventLog:    p.GetEventLog(),
+		DeviceClass: entities.DeviceClass(p.GetDeviceClass()),
 
 		// The device binding AssignProfileToDevice records.
 		EKSerial:   p.GetEkSerial(),

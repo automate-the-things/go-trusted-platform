@@ -29,6 +29,7 @@ type MockStorage struct {
 	mu           sync.RWMutex
 	data         map[string]map[uint64][]byte                       // entityType -> id -> data
 	queryResults map[string]map[string]map[string][]*service.Entity // entityType -> field -> value -> results
+	guarded      map[string][]byte                                  // PutIfAbsent keys
 	started      bool
 	closed       bool
 

@@ -233,3 +233,30 @@ func TestDNSMCPTools_RefuseAnotherTenantsZoneAsGRPCDoes(t *testing.T) {
 	require.NoError(t, err, "tenant B's zone was removed by tenant A")
 	assert.Len(t, zone.RecordSet.ARecords, 1, "tenant A changed tenant B's zone")
 }
+
+// TestDNSMCPTools_CreateExistingZoneIsRefusedAsGRPCDoes: dns_zone_create of
+// a stored name answers AlreadyExists as gRPC does, whichever tenant holds
+// the zone, and the zone is unchanged.
+func TestDNSMCPTools_CreateExistingZoneIsRefusedAsGRPCDoes(t *testing.T) {
+	storage := quicbaas.NewMockStorage()
+	require.NoError(t, storage.Start(context.Background()))
+	tenantA := newTenantDNSService(t, storage, "tenant-a")
+	tenantB := newTenantDNSService(t, storage, "tenant-b")
+	seedParityZone(t, NewDNSServiceServer(tenantB, testLogger()))
+
+	for name, svc := range map[string]*dns.Service{"same tenant": tenantB, "other tenant": tenantA} {
+		t.Run(name, func(t *testing.T) {
+			args := map[string]interface{}{"name": parityZone, "ttl": 60}
+			_, grpcErr := dnsRPCOf((*DNSServiceServer).CreateZone)(t, NewDNSServiceServer(svc, testLogger()), args)
+			_, mcpErr := newMCPDNSRegistry(svc).ExecuteTool(context.Background(), "dns_zone_create", args)
+
+			assert.Equal(t, codes.AlreadyExists, status.Code(grpcErr), "gRPC: %v", grpcErr)
+			assert.Equal(t, codes.AlreadyExists, status.Code(mcpErr), "MCP: %v", mcpErr)
+		})
+	}
+
+	zone, err := tenantB.Zone(context.Background(), parityZone)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(3600), zone.TTL)
+	assert.Len(t, zone.RecordSet.ARecords, 1, "a refused create changed tenant B's zone")
+}

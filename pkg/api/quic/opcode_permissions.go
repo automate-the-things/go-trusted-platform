@@ -234,8 +234,9 @@ var (
 	containerWrite  = OpcodePermission{Resource: "container", Action: actionWrite}
 	containerDelete = OpcodePermission{Resource: "container", Action: actionDelete}
 
-	attestationRead  = OpcodePermission{Resource: "attestation", Action: actionRead}
-	attestationWrite = OpcodePermission{Resource: "attestation", Action: actionWrite}
+	attestationRead   = OpcodePermission{Resource: "attestation", Action: actionRead}
+	attestationWrite  = OpcodePermission{Resource: "attestation", Action: actionWrite}
+	attestationDelete = OpcodePermission{Resource: "attestation", Action: actionDelete}
 
 	caRead = OpcodePermission{Resource: "ca", Action: actionRead}
 
@@ -244,8 +245,7 @@ var (
 	certsRead     = OpcodePermission{Resource: "certs", Action: actionRead}
 	certsList     = OpcodePermission{Resource: "certs", Action: actionList}
 
-	platformRead  = OpcodePermission{Resource: "platform", Action: actionRead}
-	platformWrite = OpcodePermission{Resource: "platform", Action: actionWrite}
+	platformRead = OpcodePermission{Resource: "platform", Action: actionRead}
 
 	iamRead   = OpcodePermission{Resource: "iam", Action: actionRead}
 	iamWrite  = OpcodePermission{Resource: "iam", Action: actionWrite}
@@ -439,6 +439,8 @@ var opcodePermissions = map[byte]OpcodePermission{
 	quicwire.OpAttestVerifyManifest: attestationRead,
 	quicwire.OpAttestHost:           attestationWrite,
 	quicwire.OpAttestVMWorkload:     attestationWrite,
+	quicwire.OpAttestListManifests:  attestationRead,
+	quicwire.OpAttestDeleteManifest: attestationDelete,
 
 	// Certificates and the CA (gRPC CAService). Certificates are the go-qrdb
 	// certs family; the CA's own metadata, bundle and CRL are ca:read.
@@ -463,14 +465,11 @@ var opcodePermissions = map[byte]OpcodePermission{
 
 	// Daemon management (gRPC PlatformDaemon). ListProtocols has no gRPC
 	// twin; it is a daemon read like Status and Version.
-	quicwire.OpDaemonStatus:         platformRead,
-	quicwire.OpDaemonVersion:        platformRead,
-	quicwire.OpDaemonListServices:   platformRead,
-	quicwire.OpDaemonGetService:     platformRead,
-	quicwire.OpDaemonStartService:   platformWrite,
-	quicwire.OpDaemonStopService:    platformWrite,
-	quicwire.OpDaemonRestartService: platformWrite,
-	quicwire.OpDaemonListProtocols:  platformRead,
+	quicwire.OpDaemonStatus:        platformRead,
+	quicwire.OpDaemonVersion:       platformRead,
+	quicwire.OpDaemonListServices:  platformRead,
+	quicwire.OpDaemonGetService:    platformRead,
+	quicwire.OpDaemonListProtocols: platformRead,
 
 	// IAM users, roles, groups and tokens (gRPC PlatformIAMService)
 	quicwire.OpIAMUserCreate:        iamWrite,
@@ -839,10 +838,11 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 	// Per-tenant barrier (gRPC TenantService): the tenant scopes the
 	// tenant opcodes carry.
 	quicwire.OpTenantBarrierCategory: {
-		quicwire.TenantBarrierSubInit:   tenantWrite,
-		quicwire.TenantBarrierSubUnseal: tenantWrite,
-		quicwire.TenantBarrierSubSeal:   tenantWrite,
-		quicwire.TenantBarrierSubStatus: tenantRead,
+		quicwire.TenantBarrierSubInit:                   tenantWrite,
+		quicwire.TenantBarrierSubUnseal:                 tenantWrite,
+		quicwire.TenantBarrierSubSeal:                   tenantWrite,
+		quicwire.TenantBarrierSubStatus:                 tenantRead,
+		quicwire.TenantBarrierSubInitialAdminInvitation: tenantWrite,
 	},
 
 	// BMC (gRPC BMCService): each sub-opcode takes its method's scope.
@@ -870,6 +870,8 @@ var categoryPermissions = map[byte]map[byte]OpcodePermission{
 		quicwire.BMCSubCreateUser:            bmcAdmin,
 		quicwire.BMCSubDeleteUser:            bmcAdmin,
 		quicwire.BMCSubSetUserPassword:       bmcAdmin,
+		quicwire.BMCSubEnableUser:            bmcAdmin,
+		quicwire.BMCSubDisableUser:           bmcAdmin,
 		quicwire.BMCSubSetUserPrivilege:      bmcAdmin,
 	},
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 // ErrMockServiceError is a standard mock service error for testing.
@@ -87,8 +88,9 @@ type mockServiceProvider struct {
 	deviceListFunc             func(ctx context.Context, filter map[string]string) ([]interface{}, error)
 	deviceDeleteFunc           func(ctx context.Context, deviceID string) error
 	deviceUpdateFunc           func(ctx context.Context, deviceID string, updates map[string]interface{}) error
-	deviceAttestFunc           func(ctx context.Context, deviceID string, evidence []byte) (interface{}, error)
+	deviceAttestFunc           func(ctx context.Context, deviceID string, evidence []byte, challengeID string) (interface{}, error)
 	deviceRecordAttestCertFunc func(ctx context.Context, deviceID string, reissue, clearOnRefusal bool) (interface{}, error)
+	deviceAttestChallengeFunc  func(ctx context.Context, deviceID string) (interface{}, error)
 	deviceBootCertificateFunc  func(ctx context.Context, identity string, signature []byte) (interface{}, error)
 	deviceBootDeliveryFunc     func(ctx context.Context, evidence []byte) (interface{}, error)
 	deviceProvisionFunc        func(ctx context.Context, deviceID, profile string) error
@@ -123,23 +125,25 @@ type mockServiceProvider struct {
 	readinessFunc func(ctx context.Context) (interface{}, error)
 
 	// Daemon management
-	daemonStatusFunc         func(ctx context.Context) (interface{}, error)
-	daemonVersionFunc        func(ctx context.Context) (interface{}, error)
-	daemonListServicesFunc   func(ctx context.Context) (interface{}, error)
-	daemonGetServiceFunc     func(ctx context.Context, name string) (interface{}, error)
-	daemonStartServiceFunc   func(ctx context.Context, name string) (interface{}, error)
-	daemonStopServiceFunc    func(ctx context.Context, name string) (interface{}, error)
-	daemonRestartServiceFunc func(ctx context.Context, name string) (interface{}, error)
-	daemonListProtocolsFunc  func(ctx context.Context) (interface{}, error)
-	daemonGetConfigFunc      func(ctx context.Context, section string) (interface{}, error)
-	daemonReloadConfigFunc   func(ctx context.Context) (interface{}, error)
+	daemonStatusFunc       func(ctx context.Context) (interface{}, error)
+	daemonVersionFunc      func(ctx context.Context) (interface{}, error)
+	daemonListServicesFunc func(ctx context.Context) (interface{}, error)
+	// daemonListServicesTypes and daemonListServicesStatuses are the filter
+	// the last DaemonListServicesFiltered call received (#3429), and
+	// daemonListServicesCalls counts the unfiltered DaemonListServices calls.
+	daemonListServicesTypes, daemonListServicesStatuses []string
+	daemonListServicesCalls                             int
+	daemonGetServiceFunc                                func(ctx context.Context, name string) (interface{}, error)
+	daemonListProtocolsFunc                             func(ctx context.Context) (interface{}, error)
+	daemonGetConfigFunc                                 func(ctx context.Context, section string) (interface{}, error)
+	daemonReloadConfigFunc                              func(ctx context.Context) (interface{}, error)
 
 	// CA
 	caInfoFunc    func(ctx context.Context) (interface{}, error)
 	caIssueFunc   func(ctx context.Context, req *CAIssueRequest) (interface{}, error)
 	caSignCSRFunc func(ctx context.Context, req *CASignCSRRequest) (interface{}, error)
 	caGetFunc     func(ctx context.Context, serial string, includePEM, includeDER bool) (interface{}, error)
-	caListFunc    func(ctx context.Context, limit int, cursor string, status string) (interface{}, error)
+	caListFunc    func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error)
 	caRevokeFunc  func(ctx context.Context, serial string, reason int, deleteKeys bool) (interface{}, error)
 	caRenewFunc   func(ctx context.Context, serial string, extendDays int, preserveAttrs bool) (interface{}, error)
 	caVerifyFunc  func(ctx context.Context, certificatePEM string, certificateDER []byte, checkRevoked bool) (interface{}, error)
@@ -167,7 +171,7 @@ type mockServiceProvider struct {
 	kmsDeleteKeyFunc       func(ctx context.Context, keyID string) error
 	kmsGetKeyFunc          func(ctx context.Context, keyID string, version uint64) (interface{}, error)
 	kmsExportPublicKeyFunc func(ctx context.Context, req *KMSExportPublicKeyRequest) (interface{}, error)
-	kmsListKeysFunc        func(ctx context.Context, limit, offset int) (interface{}, error)
+	kmsListKeysFunc        func(ctx context.Context, limit int, cursor string) (interface{}, error)
 	kmsRotateKeyFunc       func(ctx context.Context, keyID string) (interface{}, error)
 	kmsEncryptFunc         func(ctx context.Context, req *KMSEncryptRequest) (interface{}, error)
 	kmsDecryptFunc         func(ctx context.Context, req *KMSDecryptRequest) (interface{}, error)
@@ -413,7 +417,7 @@ func newMockServiceProvider() *mockServiceProvider {
 		deviceUpdateFunc: func(ctx context.Context, deviceID string, updates map[string]interface{}) error {
 			return nil
 		},
-		deviceAttestFunc: func(ctx context.Context, deviceID string, evidence []byte) (interface{}, error) {
+		deviceAttestFunc: func(ctx context.Context, deviceID string, evidence []byte, challengeID string) (interface{}, error) {
 			return map[string]interface{}{"verified": true, "device_id": deviceID}, nil
 		},
 		deviceProvisionFunc: func(ctx context.Context, deviceID, profile string) error {
@@ -512,15 +516,6 @@ func newMockServiceProvider() *mockServiceProvider {
 		daemonGetServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
 			return map[string]interface{}{"name": name, "status": "running"}, nil
 		},
-		daemonStartServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
-			return map[string]interface{}{"service": name, "action": "start", "success": true}, nil
-		},
-		daemonStopServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
-			return map[string]interface{}{"service": name, "action": "stop", "success": true}, nil
-		},
-		daemonRestartServiceFunc: func(ctx context.Context, name string) (interface{}, error) {
-			return map[string]interface{}{"service": name, "action": "restart", "success": true}, nil
-		},
 		daemonListProtocolsFunc: func(ctx context.Context) (interface{}, error) {
 			return map[string]interface{}{"protocols": []interface{}{}}, nil
 		},
@@ -558,7 +553,7 @@ func newMockServiceProvider() *mockServiceProvider {
 			}
 			return result, nil
 		},
-		caListFunc: func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+		caListFunc: func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return map[string]interface{}{
 				"certificates": []map[string]interface{}{
 					{"serial": "abc123", "common_name": "test1.example.com", "status": "VALID"},
@@ -708,7 +703,7 @@ func newMockServiceProvider() *mockServiceProvider {
 				"status":    "active",
 			}, nil
 		},
-		kmsListKeysFunc: func(ctx context.Context, limit, offset int) (interface{}, error) {
+		kmsListKeysFunc: func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 			return map[string]interface{}{
 				"keys": []map[string]interface{}{
 					{"id": "key-1", "name": "Key 1", "algorithm": "RSA-2048"},
@@ -716,7 +711,7 @@ func newMockServiceProvider() *mockServiceProvider {
 				},
 				"total":  2,
 				"limit":  limit,
-				"offset": offset,
+				"cursor": cursor,
 			}, nil
 		},
 		kmsRotateKeyFunc: func(ctx context.Context, keyID string) (interface{}, error) {
@@ -1133,9 +1128,9 @@ func (m *mockServiceProvider) DeviceUpdate(ctx context.Context, deviceID string,
 	return nil
 }
 
-func (m *mockServiceProvider) DeviceAttest(ctx context.Context, deviceID string, evidence []byte) (interface{}, error) {
+func (m *mockServiceProvider) DeviceAttest(ctx context.Context, deviceID string, evidence []byte, challengeID string) (interface{}, error) {
 	if m.deviceAttestFunc != nil {
-		return m.deviceAttestFunc(ctx, deviceID, evidence)
+		return m.deviceAttestFunc(ctx, deviceID, evidence, challengeID)
 	}
 	return nil, nil
 }
@@ -1143,6 +1138,13 @@ func (m *mockServiceProvider) DeviceAttest(ctx context.Context, deviceID string,
 func (m *mockServiceProvider) DeviceRecordAttestCert(ctx context.Context, deviceID string, reissue, clearOnRefusal bool) (interface{}, error) {
 	if m.deviceRecordAttestCertFunc != nil {
 		return m.deviceRecordAttestCertFunc(ctx, deviceID, reissue, clearOnRefusal)
+	}
+	return nil, nil
+}
+
+func (m *mockServiceProvider) DeviceAttestChallenge(ctx context.Context, deviceID string) (interface{}, error) {
+	if m.deviceAttestChallengeFunc != nil {
+		return m.deviceAttestChallengeFunc(ctx, deviceID)
 	}
 	return nil, nil
 }
@@ -1361,6 +1363,16 @@ func (m *mockServiceProvider) DaemonVersion(ctx context.Context) (interface{}, e
 }
 
 func (m *mockServiceProvider) DaemonListServices(ctx context.Context) (interface{}, error) {
+	m.daemonListServicesCalls++
+	if m.daemonListServicesFunc != nil {
+		return m.daemonListServicesFunc(ctx)
+	}
+	return nil, nil
+}
+
+// DaemonListServicesFiltered implements daemonServiceListFilterer.
+func (m *mockServiceProvider) DaemonListServicesFiltered(ctx context.Context, types, statuses []string) (interface{}, error) {
+	m.daemonListServicesTypes, m.daemonListServicesStatuses = types, statuses
 	if m.daemonListServicesFunc != nil {
 		return m.daemonListServicesFunc(ctx)
 	}
@@ -1370,27 +1382,6 @@ func (m *mockServiceProvider) DaemonListServices(ctx context.Context) (interface
 func (m *mockServiceProvider) DaemonGetService(ctx context.Context, name string) (interface{}, error) {
 	if m.daemonGetServiceFunc != nil {
 		return m.daemonGetServiceFunc(ctx, name)
-	}
-	return nil, nil
-}
-
-func (m *mockServiceProvider) DaemonStartService(ctx context.Context, name string) (interface{}, error) {
-	if m.daemonStartServiceFunc != nil {
-		return m.daemonStartServiceFunc(ctx, name)
-	}
-	return nil, nil
-}
-
-func (m *mockServiceProvider) DaemonStopService(ctx context.Context, name string) (interface{}, error) {
-	if m.daemonStopServiceFunc != nil {
-		return m.daemonStopServiceFunc(ctx, name)
-	}
-	return nil, nil
-}
-
-func (m *mockServiceProvider) DaemonRestartService(ctx context.Context, name string) (interface{}, error) {
-	if m.daemonRestartServiceFunc != nil {
-		return m.daemonRestartServiceFunc(ctx, name)
 	}
 	return nil, nil
 }
@@ -1445,9 +1436,9 @@ func (m *mockServiceProvider) CAGet(ctx context.Context, serial string, includeP
 	return nil, nil
 }
 
-func (m *mockServiceProvider) CAList(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+func (m *mockServiceProvider) CAList(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 	if m.caListFunc != nil {
-		return m.caListFunc(ctx, limit, cursor, status)
+		return m.caListFunc(ctx, req)
 	}
 	return nil, nil
 }
@@ -1760,9 +1751,9 @@ func (m *mockServiceProvider) KMSExportPublicKey(ctx context.Context, req *KMSEx
 	return map[string]interface{}{"key_id": req.KeyID, "public_key": "cHVibGljLWtleQ=="}, nil
 }
 
-func (m *mockServiceProvider) KMSListKeys(ctx context.Context, limit, offset int) (interface{}, error) {
+func (m *mockServiceProvider) KMSListKeys(ctx context.Context, limit int, cursor string) (interface{}, error) {
 	if m.kmsListKeysFunc != nil {
-		return m.kmsListKeysFunc(ctx, limit, offset)
+		return m.kmsListKeysFunc(ctx, limit, cursor)
 	}
 	return nil, nil
 }
@@ -2438,7 +2429,7 @@ func (m *mockServiceProvider) NTPSources(ctx context.Context) (interface{}, erro
 		return nil, m.ntpErr
 	}
 	return map[string]interface{}{"sources": []interface{}{
-		map[string]interface{}{"address": "10.4.200.1", "reachable": true},
+		map[string]interface{}{"address": "198.18.200.1", "reachable": true},
 	}}, nil
 }
 

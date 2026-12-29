@@ -135,9 +135,9 @@ func assertProfileNotFound(t *testing.T, err error, id uint64) {
 func TestService_ProfileMethods_UnknownProfile(t *testing.T) {
 	ctx := context.Background()
 	stores := map[string]ProfileStore{
-		"empty store": &mockProfileStore{configs: map[uint64]*Config{}},
-		"store error": &mockProfileStore{err: ErrInvalidConfig{Field: "store"}},
-		"no store":    nil,
+		"empty store":     &mockProfileStore{configs: map[uint64]*Config{}},
+		"store not found": &mockProfileStore{err: ErrProfileNotFound{ProfileID: 42}},
+		"no store":        nil,
 	}
 	for storeName, store := range stores {
 		svc := newServiceWith(t, &MockClientFactory{Client: NewMockClient()}, store)
@@ -146,6 +146,26 @@ func TestService_ProfileMethods_UnknownProfile(t *testing.T) {
 				assertProfileNotFound(t, tc.call(ctx, svc, 42), 42)
 			})
 		}
+	}
+}
+
+// A store fault is not a missing profile: every profile method returns the
+// store's own error, so a storage outage never reads as 404 NotFound.
+func TestService_ProfileMethods_StoreFaultPassesThrough(t *testing.T) {
+	ctx := context.Background()
+	fault := ErrInvalidConfig{Field: "store"}
+	svc := newServiceWith(t, &MockClientFactory{Client: NewMockClient()}, &mockProfileStore{err: fault})
+	for _, tc := range allProfileCalls() {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call(ctx, svc, 42)
+			var notFound ErrProfileNotFound
+			if errors.As(err, &notFound) {
+				t.Fatalf("err = %v, a store fault reported as ErrProfileNotFound", err)
+			}
+			if !errors.Is(err, fault) {
+				t.Fatalf("err = %v (%T), want the store's error", err, err)
+			}
+		})
 	}
 }
 
@@ -280,15 +300,9 @@ func TestService_ReplaceWebCertificate(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeCertManager{backend: CertBackendRedfish, replaceErr: tc.replaceErr}
-			withTempRegistry(t, map[CertBackend]CertManagerFactory{
-				CertBackendRedfish: func(*Config, *slog.Logger) (ManagedCertificateManager, error) { return fake, nil },
-			})
-			cfg := baseCfg("bmc.example.test", 443, nil)
-			cfg.Certificate, cfg.Key = certBlockWithChallenge("dns-01")
-			cfg.Backend = CertBackendRedfish
-			svc := newServiceWith(t, &MockClientFactory{}, &mockProfileStore{configs: map[uint64]*Config{4: cfg}})
+			svc := newTrustService(t, fake, &fakeCertTrust{mgr: fake})
 
-			err := svc.ReplaceWebCertificate(context.Background(), 4, []byte("cert"), []byte("key"))
+			err := svc.ReplaceWebCertificate(context.Background(), 4, replaceTestCertPEM(t), []byte("key"))
 			if !errors.Is(err, tc.replaceErr) {
 				t.Fatalf("err = %v, want %v", err, tc.replaceErr)
 			}
@@ -334,7 +348,7 @@ func TestNewCertificateInfo(t *testing.T) {
 
 	t.Run("valid certificate with SANs", func(t *testing.T) {
 		cert := infoTestCert(t, now.Add(10*24*time.Hour+time.Hour),
-			[]string{"bmc-01.example.test"}, []net.IP{net.ParseIP("10.0.0.5")})
+			[]string{"bmc-01.example.test"}, []net.IP{net.ParseIP("198.51.100.5")})
 		info := NewCertificateInfo(cert, now)
 		sum := sha256.Sum256(cert.Raw)
 		want := &CertificateInfo{
@@ -344,7 +358,7 @@ func TestNewCertificateInfo(t *testing.T) {
 			NotBefore:               cert.NotBefore,
 			NotAfter:                cert.NotAfter,
 			DaysRemaining:           10,
-			SubjectAlternativeNames: []string{"bmc-01.example.test", "10.0.0.5"},
+			SubjectAlternativeNames: []string{"bmc-01.example.test", "198.51.100.5"},
 			Fingerprint:             hex.EncodeToString(sum[:]),
 		}
 		if !reflect.DeepEqual(info, want) {

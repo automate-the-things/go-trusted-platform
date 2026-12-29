@@ -1,6 +1,6 @@
 # Go SDK — Architecture
 
-> **Status: NORMATIVE** · Scope: the `sdk/go` module · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Scope: the `sdk/go` module · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -10,7 +10,8 @@
 `sdk/go` is the Go client for `platformd`. It is a separate Go module,
 `github.com/jeremyhahn/go-trusted-platform/sdk/go`, and the only way
 `platformctl` (`pkg/cli`) reaches the daemon. Every platform service is a gRPC
-service in package `platform.v1`. The SDK carries those calls over six
+service in package `platform.v1`, except `DEKManagement`, which is in
+`quicbaas.kms.v1`. The SDK carries those calls over six
 transports and returns the same generated client types on each one.
 
 The SDK owns three things:
@@ -22,9 +23,28 @@ The SDK owns three things:
 | Service clients and domain wrappers | `sdk/go/gen` (package `platformv1`), `sdk/go/services/*` |
 
 It also carries connection credentials (`sdk/go/auth`) and a typed frontage
-over the go-quicbaas SDK (`sdk/go/services/quicbaas`, `sdk/go/services/auth`,
-`sdk/go/services/orchestration`, `sdk/go/services/{orchestrator,project,account,sdlc}`
-and `sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging}`).
+over the go-quicbaas SDK, bounded by the re-export manifest (§5.1):
+
+- `sdk/go/services/quicbaas` and `sdk/go/services/auth`: wrappers;
+- `sdk/go/services/orchestration` and
+  `sdk/go/services/{orchestrator,project,account,sdlc}`: agentic types;
+- `sdk/go/services/{kv,batch,transaction,query}`: data types;
+- `sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging,backup,parameterstore,operations,objectstorageadmin,objecttransfer,embedding,ollama,rag}`:
+  application and search types;
+- `sdk/go/services/ca`: the ACME client types.
+
+These packages do not wrap a single generated client of the same name:
+
+| Package | What it does |
+|---|---|
+| `sdk/go/services/db` | Database administration over the `PlatformDaemon` client; `platformctl db` uses it |
+| `sdk/go/services/provision` | Configuration delivery over the `ConfigDeliveryService` client: nonces, configuration fetch, Secure Boot digest signing, sessions |
+| `sdk/go/services/gate` | HTTP client for `POST /init` on the daemon's pre-unseal listener, which is not one of the six transports. It dials a Unix socket or a literal loopback address and calls neither `/healthz` nor `/unseal`; `platformctl init` uses it |
+| `sdk/go/services/metering` | Traffic counter types per tenant, used by the gateway and the proxy; no RPC of its own |
+| `sdk/go/appraisal` | The go-xkms attestation appraisal, re-exported through `go-quicbaas/sdk/go/xkms` |
+| `sdk/go/quotebind` | Checks that a TPM quote was made for the caller's own TLS connection |
+| `sdk/go/plugin/unit` | The host side of a plugin unit: its grant, its listeners and its state |
+| `sdk/go/wire/{restwire,quicwire,mcpwire,switchwire}` | The wire contracts of the REST envelope, the QUIC frames and opcodes, the MCP messages and the switch port status; the daemon imports the same definitions |
 
 ## 2. Layering
 
@@ -63,10 +83,26 @@ therefore see one API and one error model whichever transport carried the call.
 |---|---|---|
 | unix | native gRPC over `unix://<socket>` | yes |
 | grpc | native gRPC over TLS 1.3 | yes |
-| rest | method → HTTP route (`grpcMethodToRESTMap`, `templatedRouteTable`); HTTP status → gRPC code | no |
-| quic | method → opcode (`grpcMethodToOpcodeMap`, `categorySubOpcodeMap`); a request its translator refuses fails `InvalidArgument` before it is sent; QUIC status → gRPC code | no |
-| mcp | method → MCP tool (`grpcMethodToMCPToolMap`) via `CallTool` | no |
-| embedded | method → in-process handler map built from `ServiceRegistry`; reply copied by proto marshal | no |
+| rest | method → HTTP route (`grpcMethodToRESTMap`, `templatedRouteTable`); HTTP status → gRPC code | one RPC, by long poll |
+| quic | method → opcode (`grpcMethodToOpcodeMap`, `categorySubOpcodeMap`); a request its translator refuses fails `InvalidArgument` before it is sent; QUIC status → gRPC code | one RPC, by long poll |
+| mcp | method → MCP tool (`grpcMethodToMCPToolMap`) via `CallTool` | one RPC, by long poll |
+| embedded | method → in-process handler map built from `ServiceRegistry`; reply copied by proto marshal | one RPC, by long poll |
+
+The one streaming RPC the last four carry is
+`AttestationService/StreamDeviceVerdicts`: `sdk/go/transport/pollstream` serves
+it by repeating the unary `PollDeviceVerdicts`. `NewStream` for any other method
+returns `codes.Unimplemented`. `Invoke` returns the same code for a method that
+QUIC, MCP or embedded does not map, and for one in REST's `restRefusedMethods`.
+REST sends any other method missing from its maps to a path derived from the
+service and method names.
+
+A call can ask for the TLS channel binding of the connection it travels on, with
+the call option `transport.WithChannelBinding`; `sdk/go/quotebind` uses it. gRPC,
+REST and QUIC can provide one. Unix, MCP and embedded refuse such a call with
+`ErrChannelBindingUnavailable` before they send anything.
+
+`sdk/go/transport/quicnet` is not an adapter. It is the QUIC listener and dialer
+plugin units use, with mutual TLS 1.3 and the X25519MLKEM768 key exchange only.
 
 ## 3. Protocol registration and selection
 
@@ -86,10 +122,14 @@ with a blank import. A protocol nobody imported fails with
 
   If nothing is configured and the process is root, Unix is tried. When every
   candidate fails, `Connect` returns `ErrDaemonUnavailable{Attempted, LastErr}`.
+  A process that is not root and sets only `UnixSocket` has no candidate, so it
+  gets that error too; it must name Unix with `OnlyProtocol` or
+  `PreferredProtocol`.
 
-After the adapter connects, `Connect` builds every generated service client on
+After the adapter connects, `Connect` builds the generated service clients on
 `adapter.Connection()`. Accessors such as `TPM()` and `CA()` then return those
-clients.
+clients. `ProvisioningGateway` is the one platform service without an accessor:
+`platform.Client` does not build its client.
 
 ## 4. Authentication model
 
@@ -114,6 +154,10 @@ credential options or refuses them with a typed error; none drops them:
 - Unix and embedded refuse any of them with `ErrUnsupportedOption`. Unix
   authenticates by `SO_PEERCRED`; embedded calls never leave the process.
 
+`Options.PXEWebhookKey` is not a caller credential. REST signs the
+`PXEService/WebhookComplete` report with it (HMAC-SHA256) and refuses to connect
+with a key shorter than `MinPXEWebhookKeyLen`; no other adapter reads it.
+
 [../daemon/api.md §1](../daemon/api.md#1-the-six-transports) states the
 credential rules per transport alongside the server listeners, and
 [§5](../daemon/api.md#5-authorization--the-platform-wide-picture) covers how the
@@ -127,7 +171,7 @@ daemon authorizes the caller.
 ## 5. The go-quicbaas side-client
 
 The platform is the top layer of the stack. It reaches go-quicbaas and the
-layers below it only through the go-quicbaas SDK. `Options.QuicBaaSAddr` and
+layers below it only through go-quicbaas. `Options.QuicBaaSAddr` and
 `Options.QuicBaaSTransport` make `Connect` open a second client, a
 `quicbaas.Client`, next to the platform connection, over the TLS configuration
 in `Options.QuicBaaSTLSConfig`. `Client.QuicBaaS()` returns it.
@@ -136,6 +180,9 @@ in `Options.QuicBaaSTLSConfig`. `Client.QuicBaaS()` returns it.
   `ErrQuicBaaSInitFailed`. An address without `QuicBaaSTLSConfig` is such a
   failure (`ErrQuicBaaSTLSNotConfigured`): the go-quicbaas SDK refuses every
   connection without TLS.
+- `QuicBaaSTransport` takes `unix`, `grpc`, `rest`, `quic` or `mcp`; empty lets
+  the go-quicbaas SDK pick from the address. Any other name is an
+  `ErrQuicBaaSInitFailed` too.
 - With no address configured, `QuicBaaS()` returns `ErrQuicBaaSNotConfigured`.
 - `Close()` closes the side-client first, then the platform adapter.
 
@@ -144,9 +191,13 @@ accessors. `sdk/go/services/auth` adapts `Security().Auth()` for
 `platformctl auth`. `sdk/go/services/orchestration` re-exports the container-trust
 types of the agentic surface as aliases, and
 `sdk/go/services/{orchestrator,project,account,sdlc}` re-export the request
-and response types of the matching agentic client.
-`sdk/go/services/{cache,vector,timeseries,objectstorage,scheduler,messaging}`
-do the same for the application and search clients. [api.md §3](api.md#3-go-quicbaas-re-export-surface) lists
+and response types of the matching agentic client. The data, application and
+search packages listed in §1 do the same for theirs.
+`sdk/go/services/ca` re-exports the go-quicbaas ACME client types (the client,
+its configuration, the order and the `device-attest-01` challenge type) beside
+the platform CA service's own types; the pinned upstream server does not serve a
+complete `device-attest-01` flow, and the platform's own ACME server is in
+[../ca/acme.md](../ca/acme.md). [api.md §3](api.md#3-go-quicbaas-re-export-surface) lists
 which go-quicbaas groups are re-exported.
 
 A re-exported accessor is a route, not a platform service: its calls travel on
@@ -158,7 +209,32 @@ and ObjectStorage. platformd serves those four itself through the composed SDK
 on REST, gRPC, QUIC, MCP and the Unix socket ([api.md §3.5](api.md#35-application-services-on-platformd)),
 `platform.Client` reaches them with `Cache()`, `Scheduler()`, `Messaging()` and
 `ObjectStorage()`, and platformctl has a group for each ([cli.md](cli.md)).
-Vector and time-series stay side-client routes.
+The other data, application and search clients stay side-client routes.
+
+### 5.1 The re-export manifest
+
+The platform does not re-export the whole go-quicbaas SDK. A re-export
+manifest places every go-quicbaas service in one of three tiers:
+
+| Tier | go-quicbaas services | In `sdk/go` |
+|---|---|---|
+| Re-exported | The database services (KV, batch, transactions, query, time series, cache, backup, cluster, vectors, RAG), object storage, identity, KMS and crypto, secrets, CA and trust, attestation, barrier, audit, messaging, scheduler, service registry, and projects with provider accounts | Re-exported under their own names |
+| Internal only | Orchestrator, agent catalog, fleet runtime, prompts | Never re-exported; used only to build the platform's own agents |
+| Excluded | The SDLC module and the software factory | Never re-exported and never used |
+
+The placement of the embedding and model-serving services is not decided; the
+manifest places them in no tier.
+
+The platform's own agentic features (trusted computing, provisioning, and
+infrastructure: fleet monitoring, upgrades) are an infrastructure operations
+profile in this repository (SPEC row `platform-agents`), on the go-quicbaas
+engine's profile seam. The layers below go-trusted-platform
+re-export everything.
+
+The manifest and a test that enforces it are not in code yet (SPEC row `sdk`),
+so nothing fails the build on a re-export outside the first tier. Today
+`sdk/go/services/orchestrator` re-exports an internal-only
+service and `sdk/go/services/sdlc` an excluded one.
 
 ## 6. Invariants
 
@@ -177,9 +253,12 @@ Vector and time-series stay side-client routes.
    exists); a dead gRPC endpoint fails on the first RPC with `Unavailable`.
 4. Errors are typed values (`sdk/go/errors.go`) and work with `errors.As` on
    value targets. Transport failures surface as gRPC status codes.
-5. The SDK imports go-quicbaas only through `go-quicbaas/sdk/go`. It never
-   imports go-xkms, go-qrdb, go-quicraft or go-truststrap
+5. The SDK reaches the lower layers only through go-quicbaas: its SDK
+   (`go-quicbaas/sdk/go`) and its generated messages (`go-quicbaas/api/proto`).
+   It never imports go-xkms, go-qrdb, go-quicraft or go-truststrap
    (`pkg/arch/layerguard_test.go`).
+6. `sdk/go` re-exports only the re-exported tier of the manifest. §5.1
+   names the two exceptions; no test enforces the rule.
 
 ## 7. Related
 

@@ -23,6 +23,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// ErrPolicyStoreVersion is returned when the SDN policy store file carries
+// a format version this build does not read. Found is the version in the
+// file, Want the one this build reads.
+type ErrPolicyStoreVersion struct {
+	Path  string
+	Found int
+	Want  int
+}
+
+func (e *ErrPolicyStoreVersion) Error() string {
+	return fmt.Sprintf("policy store %s has version %d, want %d", e.Path, e.Found, e.Want)
+}
+
 // ErrDaemonNotRunning is returned when attempting operations on a stopped daemon
 type ErrDaemonNotRunning struct{}
 
@@ -68,11 +81,20 @@ func (e ErrTransportAuthRequired) Error() string {
 // with ServiceNotConfigured. The listener would start and then answer every
 // scoped call Unavailable. Platform tokens carry their own scope claims and
 // mTLS authorizes by certificate, so either one keeps the PEP off the path.
+// MTLS marks the QUIC mTLS listener, whose certificate principals are
+// themselves decided by the PEP (#2016): only a remote quicbaas IAM service
+// can serve it.
 type ErrEmbeddedPEPUnavailable struct {
 	Transport string
+	MTLS      bool
 }
 
 func (e ErrEmbeddedPEPUnavailable) Error() string {
+	if e.MTLS {
+		return e.Transport + ": mTLS client certificates are authorized by the IAM policy enforcement point, " +
+			"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
+			"configure a remote quicbaas IAM service (a non-embedded quicbaas transport)"
+	}
 	return e.Transport + ": tokens without scope claims are authorized by the IAM policy enforcement point, " +
 		"which the embedded quicbaas SDK does not implement (IAM.PEP Check is not configured); " +
 		"enable platform tokens (webservice jwt.platform-token.enabled) or enable mTLS (--enable-mtls)"
@@ -843,6 +865,33 @@ func (e ErrInvalidAttestationEvidence) Error() string {
 	return fmt.Sprintf("invalid attestation evidence: %s", e.Reason)
 }
 
+// ErrBootChannelNonceRequired refuses a boot attest whose connection has no
+// channel nonce: there is nothing to judge the quote's nonce against.
+type ErrBootChannelNonceRequired struct{}
+
+func (e ErrBootChannelNonceRequired) Error() string {
+	return "boot attestation requires the channel nonce of the connection"
+}
+
+// GRPCStatus classifies the refusal as FailedPrecondition.
+func (e ErrBootChannelNonceRequired) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
+// ErrBootNonceMismatch refuses boot evidence whose nonce is not the channel
+// nonce of the connection it arrived on.
+type ErrBootNonceMismatch struct{}
+
+func (e ErrBootNonceMismatch) Error() string {
+	return "evidence nonce does not match the channel nonce of the connection"
+}
+
+// GRPCStatus classifies the refusal as FailedPrecondition, the class a nonce
+// that does not match an issued challenge has.
+func (e ErrBootNonceMismatch) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
 // ErrDeviceOperationFailed is returned when a device operation fails
 type ErrDeviceOperationFailed struct {
 	Operation string
@@ -1187,6 +1236,52 @@ func (e ErrIAMTenantForbidden) Error() string {
 	return fmt.Sprintf("IAM request names tenant %q: caller may not act on another tenant", e.Requested)
 }
 
+// ErrUnboundCaller is returned when a tenant or IAM request comes from a
+// caller with no tenant-bound identity and no Unix peer credentials, such as a
+// caller of a daemon run with SkipIAMValidation.
+type ErrUnboundCaller struct{}
+
+func (e ErrUnboundCaller) Error() string {
+	return "caller has no tenant binding and no peer credentials"
+}
+
+// ErrUnboundCallerUID is returned when a caller with no tenant-bound identity
+// presents Unix peer credentials whose UID is neither the daemon's service
+// account (its own effective UID) nor root.
+type ErrUnboundCallerUID struct {
+	UID uint32
+}
+
+func (e ErrUnboundCallerUID) Error() string {
+	return fmt.Sprintf("caller has no tenant binding and peer uid %d is not the service account", e.UID)
+}
+
+// ErrUnixSocketMode is returned when a Unix socket the daemon listens on
+// cannot be set to its configured mode; the listener is closed.
+type ErrUnixSocketMode struct {
+	Path  string
+	Cause error
+}
+
+func (e *ErrUnixSocketMode) Error() string {
+	return fmt.Sprintf("set mode of unix socket %s: %v", e.Path, e.Cause)
+}
+
+func (e *ErrUnixSocketMode) Unwrap() error { return e.Cause }
+
+// ErrUnixSocketPathTooLong is returned when a Unix socket path the daemon
+// would publish exceeds the sun_path limit: no client could connect to it,
+// so the daemon refuses it before creating anything.
+type ErrUnixSocketPathTooLong struct {
+	Path string
+	Len  int
+	Max  int
+}
+
+func (e *ErrUnixSocketPathTooLong) Error() string {
+	return fmt.Sprintf("unix socket path %s is %d bytes, over the %d-byte sun_path limit", e.Path, e.Len, e.Max)
+}
+
 // ErrIAMRESTUnavailable is returned when the IAM REST routes cannot be
 // mounted on the daemon REST plane because a dependency is missing.
 type ErrIAMRESTUnavailable struct {
@@ -1278,6 +1373,16 @@ func (e ErrOverlayRESTUnavailable) Error() string {
 	return "overlay REST routes unavailable: " + e.Reason
 }
 
+// ErrServiceRESTUnavailable reports that the service-control routes could
+// not be mounted on the daemon REST listener.
+type ErrServiceRESTUnavailable struct {
+	Reason string
+}
+
+func (e ErrServiceRESTUnavailable) Error() string {
+	return "service-control REST routes unavailable: " + e.Reason
+}
+
 // ErrGatewayRESTUnavailable reports that the SDN gateway routes could not be
 // mounted on the daemon REST listener, or that a gateway service was wired
 // before they were mounted.
@@ -1297,6 +1402,16 @@ type ErrClusterRESTUnavailable struct {
 
 func (e ErrClusterRESTUnavailable) Error() string {
 	return "cluster REST routes unavailable: " + e.Reason
+}
+
+// ErrSwitchRESTUnavailable reports that the switch routes could not be
+// mounted on the daemon REST listener.
+type ErrSwitchRESTUnavailable struct {
+	Reason string
+}
+
+func (e ErrSwitchRESTUnavailable) Error() string {
+	return "switch REST routes unavailable: " + e.Reason
 }
 
 // ErrPIVRESTUnavailable reports that the PIV routes could not be mounted on
@@ -1349,6 +1464,15 @@ type ErrPXERESTUnavailable struct {
 
 func (e ErrPXERESTUnavailable) Error() string {
 	return "PXE REST routes unavailable: " + e.Reason
+}
+
+// ErrPXENoDatastore reports that an enabled pxe: section was configured on
+// a daemon with no platform datastore: device state and IDevID bindings
+// persist only there (#2028), so the PXE backend refuses to start.
+type ErrPXENoDatastore struct{}
+
+func (ErrPXENoDatastore) Error() string {
+	return "the PXE backend needs the platform datastore"
 }
 
 // ErrTenantBarrierShamirUnsupported is returned when InitTenantBarrier asks
@@ -2087,11 +2211,11 @@ func (e ErrConfigDeliveryServiceNotAvailable) Error() string {
 	return "config delivery service is not available"
 }
 
-// GRPCStatus classifies the error as Unavailable, the code the gRPC
-// ConfigDeliveryService answers with when no service is wired, so MCP
-// reports the same error class.
+// GRPCStatus classifies the error as the canonical not-configured answer for
+// service "configdelivery" (codes.Unavailable, SERVICE_NOT_CONFIGURED), so
+// every transport reports the same error class.
 func (e ErrConfigDeliveryServiceNotAvailable) GRPCStatus() *status.Status {
-	return status.New(codes.Unavailable, e.Error())
+	return ErrServiceNotConfigured{Service: "configdelivery", Detail: e.Error()}.GRPCStatus()
 }
 
 // ErrConfigDeliveryClassified carries a config delivery error over MCP with

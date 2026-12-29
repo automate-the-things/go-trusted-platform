@@ -20,6 +20,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestGroupMod_GoldenBytes verifies the OFPT_GROUP_MOD wire encoding against
@@ -105,6 +108,29 @@ func TestBucket_MarshalError(t *testing.T) {
 	}
 	if _, err := bucket.MarshalBinary(); !errors.Is(err, ErrInvalidAction) {
 		t.Errorf("expected ErrInvalidAction, got %v", err)
+	}
+}
+
+// TestGroupMod_LengthLimit verifies a group over the 16-bit message length
+// is refused, not truncated
+func TestGroupMod_LengthLimit(t *testing.T) {
+	// 16 bytes of header and body, then 16 bytes per bucket with no action.
+	const most = (MaxMessageSize - 16) / 16
+	group := NewGroupMod(OFPGCAdd, OFPGTSelect, 1)
+	for range most {
+		group.AddBucket(1)
+	}
+	data, err := group.MarshalBinary()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := int(ByteOrder.Uint16(data[2:4])); got != len(data) {
+		t.Errorf("header length %d, message length %d", got, len(data))
+	}
+
+	group.AddBucket(1)
+	if _, err := group.MarshalBinary(); !errors.Is(err, ErrMessageTooLong) {
+		t.Errorf("expected ErrMessageTooLong, got %v", err)
 	}
 }
 
@@ -242,6 +268,32 @@ func TestParseGroupDesc_Errors(t *testing.T) {
 	}
 }
 
+// TestClient_FlushConntrackZone checks the message against the layout of
+// NXT_CT_FLUSH_ZONE and that a refusal of the switch is returned.
+func TestClient_FlushConntrackZone(t *testing.T) {
+	server, client := connectMock(t)
+	require.NoError(t, client.FlushConntrackZone(context.Background(), 0x1234))
+
+	server.mu.Lock()
+	assert.Equal(t, [][]byte{{
+		0x00, 0x00, 0x23, 0x20, // vendor
+		0x00, 0x00, 0x00, 0x1d, // subtype 29
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // zero
+		0x12, 0x34, // zone
+	}}, server.receivedExperimenters)
+	server.sendErrorOnExperimenter = true
+	server.errorType = 1
+	server.errorCode = 3
+	server.mu.Unlock()
+
+	var ofErr *OFError
+	require.ErrorAs(t, client.FlushConntrackZone(context.Background(), 1), &ofErr)
+	assert.Equal(t, uint16(1), ofErr.Type)
+
+	require.NoError(t, client.Disconnect())
+	require.ErrorIs(t, client.FlushConntrackZone(context.Background(), 1), ErrNotConnected)
+}
+
 // TestClient_GroupOperations tests group add/modify/delete against the mock server
 func TestClient_GroupOperations(t *testing.T) {
 	server, socketPath := newMockOFServer(t)
@@ -372,13 +424,14 @@ func TestClient_GroupOperations_Errors(t *testing.T) {
 		group := NewGroupMod(OFPGCAdd, OFPGTSelect, 10)
 		group.AddBucket(1, NewActionOutput(1, 0))
 
-		// The error is reported on the group mod xid; the barrier still
-		// succeeds, so the add itself reports success at the transport level
-		// while the OFError surfaces through GetGroupDesc absence. To assert
-		// the error surface directly, verify the group mod arrived and the
-		// barrier completed.
-		if err := client.AddGroup(ctx, group); err != nil {
-			t.Fatalf("unexpected transport error: %v", err)
+		// The switch reports the error on the group mod's xid and still
+		// answers the barrier: AddGroup must return that error.
+		var ofErr *OFError
+		if err := client.AddGroup(ctx, group); !errors.As(err, &ofErr) {
+			t.Fatalf("expected *OFError for rejected group mod, got %v", err)
+		}
+		if ofErr.Type != OFPETGroupModFailed {
+			t.Errorf("expected error type %d, got %d", OFPETGroupModFailed, ofErr.Type)
 		}
 		if mods := server.getReceivedGroupMods(); len(mods) != 1 {
 			t.Errorf("expected 1 group mod, got %d", len(mods))

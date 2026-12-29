@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,12 +31,12 @@ import (
 
 func TestTunnelIdentityValidate(t *testing.T) {
 	pki := newTestPKI(t)
-	local := addr("10.20.0.11")
+	local := addr("198.51.100.11")
 	if err := pki.identity(nil).validate(local); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
 	mapped := pki.identity(nil)
-	mapped.Chain[0] = &x509.Certificate{IPAddresses: []net.IP{net.ParseIP("10.20.0.11").To16()}}
+	mapped.Chain[0] = &x509.Certificate{IPAddresses: []net.IP{net.ParseIP("198.51.100.11").To16()}}
 	if err := mapped.validate(local); err != nil {
 		t.Fatalf("validate(16-byte SAN): %v", err)
 	}
@@ -68,6 +69,57 @@ func TestTunnelIdentityValidate(t *testing.T) {
 		if err := tt.id.validate(local); !errors.Is(err, tt.want) {
 			t.Errorf("%s: err = %v, want %v", tt.name, err, tt.want)
 		}
+	}
+}
+
+// TestIdentityNamesEveryLocalAddress holds the certificate to every local
+// address the controller's connections run from: charon picks the
+// certificate by that address, so one it lacks has no identity.
+func TestIdentityNamesEveryLocalAddress(t *testing.T) {
+	first, second, remote := addr("198.51.100.6"), addr("192.0.2.6"), addr("203.0.113.100")
+	pki := newTestPKI(t)
+	naming := func(locals ...netip.Addr) *TunnelIdentity {
+		leaf := *pki.leaf
+		leaf.IPAddresses = nil
+		for _, local := range locals {
+			leaf.IPAddresses = append(leaf.IPAddresses, local.AsSlice())
+		}
+		return &TunnelIdentity{Chain: []*x509.Certificate{&leaf, pki.ca}, Token: TokenKey{KeyID: []byte("ipsec")}}
+	}
+	tests := []struct {
+		name    string
+		id      *TunnelIdentity
+		missing netip.Addr
+	}{
+		{"both", naming(first, second), netip.Addr{}},
+		{"both in the other order", naming(second, first), netip.Addr{}},
+		{"the first alone", naming(first), second},
+		{"the second alone", naming(second), first},
+		{"the remote only", naming(remote, first), second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctl, err := newController(settings{profile: relayProfile()},
+				[]endpointPair{{first, remote}, {second, remote}}, staticPeersOnly{}, &fakeDropper{}, &fakeIdentity{id: tt.id})
+			if err != nil {
+				t.Fatalf("newController: %v", err)
+			}
+			charon := newFakeSession()
+			err = ctl.Attach(context.Background(), charon)
+			if !tt.missing.IsValid() {
+				if err != nil || len(charon.conns) != 2 {
+					t.Fatalf("Attach: err = %v with %v loaded, want both connections", err, charon.loaded())
+				}
+				return
+			}
+			var addrErr *CertificateAddressError
+			if !errors.As(err, &addrErr) || addrErr.Address != tt.missing || !errors.Is(err, ErrCertificateAddress) {
+				t.Fatalf("Attach: err = %v, want ErrCertificateAddress naming %v", err, tt.missing)
+			}
+			if ctl.attached() || len(charon.commands) != 0 {
+				t.Fatalf("an identity without %v reached charon: %v", tt.missing, charon.commands)
+			}
+		})
 	}
 }
 

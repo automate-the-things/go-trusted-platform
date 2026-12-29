@@ -28,11 +28,8 @@
 package pxe
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -64,6 +61,19 @@ func TestPXEMultiProtocol(t *testing.T) {
 	}
 
 	gate := helpers.NewAdapterGate(t, "pxe", helpers.AdapterNames(adapters)...)
+
+	// The daemon starts the PXE backend before it reports
+	// SYSTEM_STATUS_READY, which the runner waits for (#3130), and
+	// testGetStatus requires it running: check it is, never start it here.
+	checker := NewGRPCAdapter()
+	helpers.RequireAdapterSetup(t, "pxe", checker.Name(), checker.Setup(ctx))
+	defer func() {
+		if err := checker.Teardown(); err != nil {
+			t.Logf("Warning: teardown error for %s: %v", checker.Name(), err)
+		}
+	}()
+	requireServiceRunning(t, ctx, checker, true)
+
 	for _, adapter := range adapters {
 		adapter := adapter // Capture for closure
 		t.Run(adapter.Name(), func(t *testing.T) {
@@ -85,13 +95,8 @@ func testPXEProtocol(t *testing.T, ctx context.Context, cmd PXECommands) {
 	// Generate unique test prefix for this protocol run
 	prefix := fmt.Sprintf("%s-%d", cmd.Name(), time.Now().Unix())
 
-	// The PXE device lifecycle is API-only (docs/daemon/cli.md:223), so the
-	// CLI leg asserts the documented refusal instead of the device flow. On
-	// every other transport the assertions below are unchanged.
-	if cliAdapter, ok := cmd.(*CLIAdapter); ok {
-		assertPXECLIGap(t, cliAdapter)
-		return
-	}
+	// The CLI adapter drives platformctl pxe, so every transport, the CLI
+	// included, runs the same assertions below.
 
 	t.Run("DeviceManagement", func(t *testing.T) {
 		testDeviceRegister(t, ctx, cmd, prefix)
@@ -126,78 +131,6 @@ func testPXEProtocol(t *testing.T, ctx context.Context, cmd PXECommands) {
 }
 
 // =============================================================================
-// CLI Declared Gap: the PXE device lifecycle is API-only
-// =============================================================================
-
-// runPXECLIBinaryOnce executes one real `platformctl pxe ...` command. The
-// subcommand tree past `pxe` is irrelevant: the refusal happens at the
-// group level, because there is no `pxe` group (docs/daemon/cli.md:223).
-// It returns the process error and stderr so the caller can assert either
-// the documented refusal or its flip.
-func runPXECLIBinaryOnce(t *testing.T, ctx context.Context) (error, string) {
-	t.Helper()
-
-	path := os.Getenv(EnvPlatformctlBinary)
-	if path == "" {
-		path = DefaultPlatformctlBinary
-	}
-	if _, err := exec.LookPath(path); err != nil {
-		t.Fatalf("platformctl binary %q not found: %v", path, err)
-	}
-
-	cmd := exec.CommandContext(ctx, path,
-		"--output", "json", "pxe", "device", "list")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	return err, stderr.String()
-}
-
-// assertPXECLIGap is the CLI leg of TestPXEMultiProtocol. Per CA m588 (1),
-// a capability that is documented but missing asserts its typed refusal:
-// green on declared behavior, red when the gap closes, never skipped.
-//
-// docs/daemon/cli.md:223: "There is no `dns`, no `pxe`, no `gateway` and no
-// `cluster` top-level group ... PXE device lifecycle is API-only".
-// Option (b) of the #975 ruling kept that architecture and sent option (a),
-// building a `platformctl pxe` group, to the department as a question.
-//
-// The leg performs two assertions: it runs the real binary once and requires
-// the unknown-command refusal, and it checks that the CLI adapter's methods
-// carry the same typed refusal so a future implementation cannot fake a
-// success. When a `platformctl pxe` group is added, delete this function,
-// drop the CLIAdapter branch in testPXEProtocol, and have the adapter drive
-// the group.
-func assertPXECLIGap(t *testing.T, cli *CLIAdapter) {
-	t.Helper()
-
-	testCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	t.Run("BinaryRefusesThePXEGroup", func(t *testing.T) {
-		err, stderr := runPXECLIBinaryOnce(t, testCtx)
-		var exitErr *exec.ExitError
-		require.Error(t, err,
-			"platformctl pxe exited 0, so the documented API-only refusal "+
-				"(docs/daemon/cli.md:223) is no longer the behaviour: the "+
-				"platformctl pxe group exists, so delete this gap check and "+
-				"have the CLI adapter drive it")
-		require.ErrorAs(t, err, &exitErr, "platformctl pxe did not exit non-zero: %v", err)
-		assert.Contains(t, stderr, "unknown command",
-			"want the unknown-command refusal of the absent pxe group, got: %s", stderr)
-	})
-
-	t.Run("AdapterCarriesTheTypedRefusal", func(t *testing.T) {
-		_, err := cli.ListDevices(testCtx, ListDevicesOptions{Limit: 10})
-		var notImpl ErrCLIPXENotImplemented
-		require.ErrorAs(t, err, &notImpl,
-			"want the declared API-only refusal, got: %v", err)
-		assert.Equal(t, "ListDevices", notImpl.Method, "declared method")
-	})
-}
-
-// =============================================================================
 // Device Management Tests
 // =============================================================================
 
@@ -208,7 +141,7 @@ func testDeviceRegister(t *testing.T, ctx context.Context, cmd PXECommands, pref
 	t.Run("RegisterDeviceWithDefaults", func(t *testing.T) {
 		opts := RegisterDeviceOptions{
 			MACAddress: GenerateTestMAC(prefix),
-			PortID:     GenerateTestPortID(prefix),
+			PortID:     CreateTestOVSPort(t, prefix),
 		}
 
 		result, err := cmd.RegisterDevice(testCtx, opts)
@@ -227,7 +160,7 @@ func testDeviceRegister(t *testing.T, ctx context.Context, cmd PXECommands, pref
 	t.Run("RegisterDeviceEmptyMACFails", func(t *testing.T) {
 		opts := RegisterDeviceOptions{
 			MACAddress: "",
-			PortID:     GenerateTestPortID(prefix),
+			PortID:     CreateTestOVSPort(t, prefix),
 		}
 
 		_, err := cmd.RegisterDevice(testCtx, opts)
@@ -240,7 +173,7 @@ func testDeviceGet(t *testing.T, ctx context.Context, cmd PXECommands, prefix st
 	defer cancel()
 
 	// Create a device first
-	regOpts := DefaultRegisterOptions(prefix + "-get")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-get")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -266,7 +199,7 @@ func testDeviceGetByMAC(t *testing.T, ctx context.Context, cmd PXECommands, pref
 	defer cancel()
 
 	// Create a device first
-	regOpts := DefaultRegisterOptions(prefix + "-getmac")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-getmac")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -299,7 +232,7 @@ func testDeviceList(t *testing.T, ctx context.Context, cmd PXECommands, prefix s
 	for i := 0; i < 3; i++ {
 		opts := RegisterDeviceOptions{
 			MACAddress: GenerateTestMAC(fmt.Sprintf("%s-list-%d", prefix, i)),
-			PortID:     GenerateTestPortID(fmt.Sprintf("%s-list-%d", prefix, i)),
+			PortID:     CreateTestOVSPort(t, fmt.Sprintf("%s-list-%d", prefix, i)),
 		}
 		result, err := cmd.RegisterDevice(testCtx, opts)
 		require.NoError(t, err, "Setup: RegisterDevice should succeed")
@@ -340,7 +273,7 @@ func testDeviceRemove(t *testing.T, ctx context.Context, cmd PXECommands, prefix
 	defer cancel()
 
 	// Create a device for removal
-	regOpts := DefaultRegisterOptions(prefix + "-remove")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-remove")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 
@@ -372,7 +305,7 @@ func testStateUpdate(t *testing.T, ctx context.Context, cmd PXECommands, prefix 
 	defer cancel()
 
 	// Create a device for state updates
-	regOpts := DefaultRegisterOptions(prefix + "-state")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-state")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -413,7 +346,7 @@ func testSetEnrolled(t *testing.T, ctx context.Context, cmd PXECommands, prefix 
 	defer cancel()
 
 	// Create a device and progress to enrolling state
-	regOpts := DefaultRegisterOptions(prefix + "-enrolled")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-enrolled")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -443,7 +376,7 @@ func testAuthorize(t *testing.T, ctx context.Context, cmd PXECommands, prefix st
 	defer cancel()
 
 	// Create a device and progress to authorizing state
-	regOpts := DefaultRegisterOptions(prefix + "-authorize")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-authorize")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -471,7 +404,7 @@ func testAuthorize(t *testing.T, ctx context.Context, cmd PXECommands, prefix st
 	require.NoError(t, err, "Setup: UpdateDeviceState to authorizing should succeed")
 
 	t.Run("AuthorizeDevice", func(t *testing.T) {
-		targetVLAN := uint16(100)
+		targetVLAN := integrationTargetVLAN(t)
 		result, err := cmd.AuthorizeDevice(testCtx, registered.ID, targetVLAN)
 		require.NoError(t, err, "AuthorizeDevice should succeed")
 		require.NotNil(t, result, "Result should not be nil")
@@ -485,7 +418,7 @@ func testQuarantine(t *testing.T, ctx context.Context, cmd PXECommands, prefix s
 	defer cancel()
 
 	// Create a device for quarantine testing
-	regOpts := DefaultRegisterOptions(prefix + "-quarantine")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-quarantine")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -513,7 +446,7 @@ func testRetry(t *testing.T, ctx context.Context, cmd PXECommands, prefix string
 	defer cancel()
 
 	// Create a device and move to failed state
-	regOpts := DefaultRegisterOptions(prefix + "-retry")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-retry")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -551,7 +484,7 @@ func testGetEvents(t *testing.T, ctx context.Context, cmd PXECommands, prefix st
 	defer cancel()
 
 	// Create a device and perform some state transitions to generate events
-	regOpts := DefaultRegisterOptions(prefix + "-events")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-events")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -607,7 +540,7 @@ func testInvalidMACAddress(t *testing.T, ctx context.Context, cmd PXECommands, p
 	t.Run("RegisterWithInvalidMAC", func(t *testing.T) {
 		opts := RegisterDeviceOptions{
 			MACAddress: "invalid-mac-address",
-			PortID:     GenerateTestPortID(prefix),
+			PortID:     CreateTestOVSPort(t, prefix),
 		}
 
 		_, err := cmd.RegisterDevice(testCtx, opts)
@@ -617,7 +550,7 @@ func testInvalidMACAddress(t *testing.T, ctx context.Context, cmd PXECommands, p
 	t.Run("RegisterWithMalformedMAC", func(t *testing.T) {
 		opts := RegisterDeviceOptions{
 			MACAddress: "12:34:56:78:90", // Missing octet
-			PortID:     GenerateTestPortID(prefix),
+			PortID:     CreateTestOVSPort(t, prefix),
 		}
 
 		_, err := cmd.RegisterDevice(testCtx, opts)
@@ -668,7 +601,7 @@ func testInvalidStateTransition(t *testing.T, ctx context.Context, cmd PXEComman
 	defer cancel()
 
 	// Create a device
-	regOpts := DefaultRegisterOptions(prefix + "-invalid-state")
+	regOpts := RegisterOptionsOnBridge(t, prefix+"-invalid-state")
 	registered, err := cmd.RegisterDevice(testCtx, regOpts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -703,7 +636,7 @@ func testDuplicateRegistration(t *testing.T, ctx context.Context, cmd PXECommand
 	defer cancel()
 
 	// Create a device
-	opts := DefaultRegisterOptions(prefix + "-duplicate")
+	opts := RegisterOptionsOnBridge(t, prefix+"-duplicate")
 	registered, err := cmd.RegisterDevice(testCtx, opts)
 	require.NoError(t, err, "Setup: RegisterDevice should succeed")
 	defer CleanupDevice(testCtx, cmd, registered.ID)
@@ -712,7 +645,7 @@ func testDuplicateRegistration(t *testing.T, ctx context.Context, cmd PXECommand
 		// Try to register the same MAC address again
 		duplicateOpts := RegisterDeviceOptions{
 			MACAddress: opts.MACAddress,
-			PortID:     GenerateTestPortID(prefix + "-duplicate2"),
+			PortID:     CreateTestOVSPort(t, prefix+"-duplicate2"),
 		}
 
 		_, err := cmd.RegisterDevice(testCtx, duplicateOpts)

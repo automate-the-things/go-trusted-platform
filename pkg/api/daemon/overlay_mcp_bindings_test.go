@@ -61,8 +61,8 @@ func (r *recordingOverlayController) ForgetMAC(ctx context.Context, mac net.Hard
 }
 
 var (
-	overlayTestLocal  = netip.MustParseAddr("10.0.0.1")
-	overlayTestRemote = netip.MustParseAddr("10.0.0.2")
+	overlayTestLocal  = netip.MustParseAddr("198.18.0.1")
+	overlayTestRemote = netip.MustParseAddr("198.18.0.2")
 	overlayTestTime   = time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 )
 
@@ -118,7 +118,7 @@ func TestOverlayTools_Status(t *testing.T) {
 		t.Fatalf("OverlayStatus: %v", err)
 	}
 	want := overlayStatusView{
-		NodeID: "node-a", VTEPIP: "10.0.0.1", ControllerState: "running", Healthy: true,
+		NodeID: "node-a", VTEPIP: "198.18.0.1", ControllerState: "running", Healthy: true,
 		UnderlayMTU: 9000, VXLANPort: 4789, VNICount: 1, VTEPCount: 2, RemoteMACCount: 1, TunnelCount: 1,
 	}
 	if got != want {
@@ -317,7 +317,7 @@ func TestOverlayTools_TunnelList(t *testing.T) {
 		t.Fatalf("OverlayTunnelList: %v", err)
 	}
 	want := overlayTunnelView{
-		ID: "t1", LocalVTEP: "10.0.0.1", RemoteVTEP: "10.0.0.2", VNI: 100,
+		ID: "t1", LocalVTEP: "198.18.0.1", RemoteVTEP: "198.18.0.2", VNI: 100,
 		Port: "vxlan-t1", State: "up", BytesSent: 10, BytesRecv: 20,
 	}
 	if len(all) != 1 || all[0] != want {
@@ -343,12 +343,12 @@ func TestOverlayTools_TunnelListWithoutState(t *testing.T) {
 func TestOverlayTools_TunnelStats(t *testing.T) {
 	tools := overlayTools{ctrl: newOverlayTestController()}
 	want := overlayTunnelView{
-		ID: "t1", LocalVTEP: "10.0.0.1", RemoteVTEP: "10.0.0.2", VNI: 100,
+		ID: "t1", LocalVTEP: "198.18.0.1", RemoteVTEP: "198.18.0.2", VNI: 100,
 		Port: "vxlan-t1", State: "up", BytesSent: 10, BytesRecv: 20,
 	}
 
 	for _, vni := range []uint32{100, 0} {
-		got, err := tools.OverlayTunnelStats(context.Background(), "10.0.0.2", vni)
+		got, err := tools.OverlayTunnelStats(context.Background(), "198.18.0.2", vni)
 		if err != nil {
 			t.Fatalf("OverlayTunnelStats(vni %d): %v", vni, err)
 		}
@@ -372,9 +372,9 @@ func TestOverlayTools_TunnelStatsErrors(t *testing.T) {
 	}{
 		{"remote missing", overlayTools{ctrl: newOverlayTestController()}, "", 100, mcp.ErrOverlayRemoteVTEPRequired},
 		{"remote not an address", overlayTools{ctrl: newOverlayTestController()}, "vtep-b", 100, mcp.ErrOverlayInvalidRemoteVTEP},
-		{"unknown remote", overlayTools{ctrl: newOverlayTestController()}, "10.0.0.9", 0, mcp.ErrOverlayTunnelNotFound},
-		{"vni mismatch", overlayTools{ctrl: newOverlayTestController()}, "10.0.0.2", 999, mcp.ErrOverlayTunnelNotFound},
-		{"no state", overlayTools{ctrl: withoutState}, "10.0.0.2", 100, mcp.ErrOverlayTunnelNotFound},
+		{"unknown remote", overlayTools{ctrl: newOverlayTestController()}, "198.18.0.9", 0, mcp.ErrOverlayTunnelNotFound},
+		{"vni mismatch", overlayTools{ctrl: newOverlayTestController()}, "198.18.0.2", 999, mcp.ErrOverlayTunnelNotFound},
+		{"no state", overlayTools{ctrl: withoutState}, "198.18.0.2", 100, mcp.ErrOverlayTunnelNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -393,15 +393,15 @@ func TestOverlayTunnelStats_SameOnEveryTransport(t *testing.T) {
 	ctrl := newOverlayTestController()
 
 	grpcResp, err := NewOverlayService(WithOverlayController(ctrl)).GetTunnelStats(ctx,
-		&platformv1.GetTunnelStatsRequest{RemoteVtep: "10.0.0.2", Vni: 100})
+		&platformv1.GetTunnelStatsRequest{RemoteVtep: "198.18.0.2", Vni: 100})
 	if err != nil {
 		t.Fatalf("gRPC GetTunnelStats: %v", err)
 	}
-	quicTunnel, err := newOverlayControllerQUICAdapter(ctrl).TunnelStats(ctx, "10.0.0.2", 100)
+	quicTunnel, err := newOverlayControllerQUICAdapter(ctrl).TunnelStats(ctx, "198.18.0.2", 100)
 	if err != nil {
 		t.Fatalf("QUIC TunnelStats: %v", err)
 	}
-	mcpOut, err := overlayTools{ctrl: ctrl}.OverlayTunnelStats(ctx, "10.0.0.2", 100)
+	mcpOut, err := overlayTools{ctrl: ctrl}.OverlayTunnelStats(ctx, "198.18.0.2", 100)
 	if err != nil {
 		t.Fatalf("MCP OverlayTunnelStats: %v", err)
 	}
@@ -430,7 +430,7 @@ func TestOverlayTools_MACList(t *testing.T) {
 		t.Fatalf("OverlayMACList(0): %v", err)
 	}
 	want := overlayMACView{
-		MAC: "00:11:22:33:44:55", VNI: 100, RemoteVTEP: "10.0.0.2", Source: "evpn", LearnedAt: "2026-10-13T12:00:00Z",
+		MAC: "00:11:22:33:44:55", VNI: 100, RemoteVTEP: "198.18.0.2", Source: "evpn", LearnedAt: "2026-10-13T12:00:00Z",
 	}
 	if len(all) != 1 || all[0] != want {
 		t.Fatalf("OverlayMACList(0) = %+v, want [%+v]", all, want)
@@ -514,7 +514,7 @@ func TestOverlayTools_ControllerUnavailable(t *testing.T) {
 				"vni delete":  func() error { return tt.tools.OverlayVNIDelete(ctx, 100) },
 				"tunnel list": func() error { _, err := tt.tools.OverlayTunnelList(ctx, 0); return err },
 				"tunnel stats": func() error {
-					_, err := tt.tools.OverlayTunnelStats(ctx, "10.0.0.2", 100)
+					_, err := tt.tools.OverlayTunnelStats(ctx, "198.18.0.2", 100)
 					return err
 				},
 				"mac list":   func() error { _, err := tt.tools.OverlayMACList(ctx, 0); return err },
@@ -562,7 +562,7 @@ func TestOverlayMCPTools_ReachController(t *testing.T) {
 		{"overlay_vni_create", map[string]interface{}{"vni": float64(200), "vlan": float64(20)}, "vlan"},
 		{"overlay_vni_delete", map[string]interface{}{"vni": float64(100)}, "success"},
 		{"overlay_tunnel_list", nil, "tunnels"},
-		{"overlay_tunnel_stats", map[string]interface{}{"remote_vtep": "10.0.0.2"}, "tunnel"},
+		{"overlay_tunnel_stats", map[string]interface{}{"remote_vtep": "198.18.0.2"}, "tunnel"},
 		{"overlay_mac_list", nil, "macs"},
 		{"overlay_mac_forget", map[string]interface{}{"mac": "00:11:22:33:44:55", "vni": float64(100)}, "success"},
 	}
@@ -632,7 +632,7 @@ func TestOverlayMCPTools_TypedErrors(t *testing.T) {
 		{
 			name:  "tunnel unknown",
 			setup: func(*recordingOverlayController) {},
-			tool:  "overlay_tunnel_stats", args: map[string]interface{}{"remote_vtep": "10.0.0.9"},
+			tool:  "overlay_tunnel_stats", args: map[string]interface{}{"remote_vtep": "198.18.0.9"},
 			want: mcp.ErrOverlayTunnelNotFound, code: codes.NotFound,
 		},
 		{

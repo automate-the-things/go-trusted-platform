@@ -131,6 +131,24 @@ func TestPrepareMigration_HappyPath(t *testing.T) {
 	assert.Equal(t, "52:54:00:12:34:56", recv.recordedSpec().Config.MACAddress)
 }
 
+// The receiver is told every interface the guest arrives with, and a list it
+// refuses is the caller's argument.
+func TestPrepareMigration_Interfaces(t *testing.T) {
+	recv := &migrationReceiverOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator(), receiveErr: compute.ErrInvalidInterface}
+	_, err := newMigrationReceiverService(recv).PrepareMigration(context.Background(), &platformv1.PrepareMigrationRequest{
+		VmName: "guest",
+		Spec: &platformv1.VMMigrationSpec{Interfaces: []*platformv1.VMMigrationInterface{
+			{Id: compute.ManagementInterfaceID, MacAddress: "52:54:00:12:34:56", Management: true},
+			{Id: "blue0", Network: "blue", MacAddress: "52:54:00:12:34:57", IpAddresses: []string{"192.0.2.7"}, RootPort: "rp1"},
+		}},
+	})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Equal(t, []compute.InstanceInterface{
+		{ID: compute.ManagementInterfaceID, MACAddress: "52:54:00:12:34:56", State: compute.InterfaceAttached, Management: true},
+		{ID: "blue0", Network: "blue", MACAddress: "52:54:00:12:34:57", IPAddresses: []string{"192.0.2.7"}, RootPort: "rp1", State: compute.InterfaceAttached},
+	}, recv.recordedSpec().Config.Interfaces)
+}
+
 func TestPrepareMigration_MissingSpec(t *testing.T) {
 	recv := &migrationReceiverOrchestrator{grpcMockOrchestrator: newGRPCMockOrchestrator()}
 	svc := newMigrationReceiverService(recv)
@@ -172,6 +190,51 @@ func TestPrepareMigration_ArchMismatch(t *testing.T) {
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
 	assert.Contains(t, status.Convert(err).Message(), `"aarch64"`)
 	assert.Equal(t, qemu.ArchX86_64, recv.recordedSpec().Arch)
+}
+
+// TestPrepareMigration_UnsupportedReceiverIsAPrecondition checks that a live or
+// vTPM receive the receiver cannot complete maps to FailedPrecondition, like
+// the arch mismatch (#2021 Codex round 2).
+func TestPrepareMigration_UnsupportedReceiverIsAPrecondition(t *testing.T) {
+	for _, receiveErr := range []error{
+		compute.ErrLiveMigrationReceiveUnsupported,
+		compute.ErrTPMMigrationReceiveUnsupported,
+	} {
+		t.Run(receiveErr.Error(), func(t *testing.T) {
+			recv := &migrationReceiverOrchestrator{
+				grpcMockOrchestrator: newGRPCMockOrchestrator(),
+				receiveErr:           receiveErr,
+			}
+			svc := newMigrationReceiverService(recv)
+
+			_, err := svc.PrepareMigration(context.Background(), &platformv1.PrepareMigrationRequest{
+				VmName: "guest",
+				Spec:   &platformv1.VMMigrationSpec{MemoryMb: 1024},
+			})
+			require.Error(t, err)
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Contains(t, status.Convert(err).Message(), receiveErr.Error())
+		})
+	}
+}
+
+// TestMigrateVMErrToStatus_VTPMDestination checks that each refusal of a vTPM
+// guest's destination is a precondition the caller cannot fix by retrying.
+func TestMigrateVMErrToStatus_VTPMDestination(t *testing.T) {
+	for _, sentinel := range []error{
+		compute.ErrMigrationDestinationNotAppraised,
+		compute.ErrMigrationDestinationClassLower,
+		compute.ErrMigrationVTPMUnsupported,
+	} {
+		t.Run(sentinel.Error(), func(t *testing.T) {
+			err := migrateVMErrToStatus(&compute.SentinelCauseError{
+				Sentinel: sentinel,
+				Cause:    &compute.MessageError{Msg: "dest.example:10443"},
+			})
+			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			assert.Contains(t, status.Convert(err).Message(), sentinel.Error())
+		})
+	}
 }
 
 func TestPrepareMigration_UndeterminedListenAddress(t *testing.T) {

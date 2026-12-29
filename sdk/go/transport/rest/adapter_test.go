@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestConnect_NilOptions(t *testing.T) {
@@ -35,6 +36,97 @@ func TestConnect_NilOptions(t *testing.T) {
 	_, err := Connect(ctx, nil)
 	if !errors.Is(err, platform.ErrNilOptions) {
 		t.Errorf("Connect(nil) error = %v, want %v", err, platform.ErrNilOptions)
+	}
+}
+
+// TestCreateTenant_CarriesIsolationClass sends the class by name, and a number
+// that names none as text the server refuses.
+func TestCreateTenant_CarriesIsolationClass(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		class platformv1.TenantIsolationClass
+		want  interface{}
+	}{
+		{"none", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil},
+		{"shared network", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK, "TENANT_ISOLATION_CLASS_SHARED_NETWORK"},
+		{"dedicated cluster", platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER, "TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER"},
+		{"unknown number", platformv1.TenantIsolationClass(99), "99"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var body map[string]interface{}
+			a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost { // Connect asks for the health first
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode the body: %v", err)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			})
+			req := &platformv1.CreateTenantRequest{
+				Name: "acme", DisplayName: "Acme", IsolationClass: tt.class,
+				ComputeQuota: &platformv1.ComputeQuota{MaxVms: 4},
+			}
+			err := a.Connection().Invoke(context.Background(),
+				platformv1.TenantService_CreateTenant_FullMethodName, req, &platformv1.CreateTenantResponse{})
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if body["isolation_class"] != tt.want {
+				t.Errorf("isolation_class = %v, want %v", body["isolation_class"], tt.want)
+			}
+			quota, _ := body["compute_quota"].(map[string]interface{})
+			if body["name"] != "acme" || body["display_name"] != "Acme" || quota["max_vms"] != float64(4) {
+				t.Errorf("body = %v, want the other fields as before", body)
+			}
+		})
+	}
+}
+
+// TestCreateTenant_ConflictCodes tells a class the deployment does not give
+// from a name that is taken: both are a 409.
+func TestCreateTenant_ConflictCodes(t *testing.T) {
+	for message, want := range map[string]codes.Code{
+		"tenant isolation class not available in this deployment: shared-network":                                             codes.FailedPrecondition,
+		"tenant operation create_tenant failed: tenant isolation class not available in this deployment: shared-network":      codes.FailedPrecondition,
+		"rpc error: code = FailedPrecondition desc = tenant isolation class not available in this deployment: shared-network": codes.FailedPrecondition,
+		"tenant already exists: acme":                                                                        codes.AlreadyExists,
+		"tenant already exists: tenant isolation class not available":                                        codes.AlreadyExists,
+		"tenant operation create_tenant failed: tenant already exists: tenant isolation class not available": codes.AlreadyExists,
+		"rpc error: code = AlreadyExists desc = tenant already exists: tenant isolation class not available": codes.AlreadyExists,
+	} {
+		a, _ := adapterAgainst(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method != http.MethodPost { // Connect asks for the health first
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": message, "code": http.StatusConflict})
+		})
+		err := a.Connection().Invoke(context.Background(), platformv1.TenantService_CreateTenant_FullMethodName,
+			&platformv1.CreateTenantRequest{Name: "acme"}, &platformv1.CreateTenantResponse{})
+		if status.Code(err) != want {
+			t.Errorf("%q: code = %v, want %v", message, status.Code(err), want)
+		}
+	}
+}
+
+// TestConnect_RefusesAShortPXEWebhookKey: the PXE webhook key is an
+// HMAC-SHA256 key, and FIPS 140-only mode panics in crypto/hmac on one
+// shorter than 112 bits, so Connect refuses a 1-13 byte key before dialing.
+// No key at all still means no webhook signing.
+func TestConnect_RefusesAShortPXEWebhookKey(t *testing.T) {
+	ctx := context.Background()
+	for _, n := range []int{1, MinPXEWebhookKeyLen - 1} {
+		opts := &platform.Options{RESTAddr: "https://127.0.0.1:1", PXEWebhookKey: make([]byte, n)}
+		_, err := Connect(ctx, opts)
+		var short ErrPXEWebhookKeyShort
+		if !errors.As(err, &short) || short.Len != n {
+			t.Errorf("Connect with a %d-byte PXE webhook key error = %v, want ErrPXEWebhookKeyShort", n, err)
+		}
+	}
+	if got := signPXEWebhookBody(make([]byte, MinPXEWebhookKeyLen-1), []byte("{}")); got != "" {
+		t.Errorf("signPXEWebhookBody with a short key = %q, want empty", got)
 	}
 }
 

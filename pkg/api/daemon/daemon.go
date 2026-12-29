@@ -15,10 +15,16 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,22 +43,28 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/barrier"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/pxe"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/eab"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/health"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
 	ipambackends "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam/backends"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/zone"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vpn"
 	bmcwebsvc "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/jwt"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	restiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/iam"
@@ -132,9 +144,15 @@ func WithGRPCUDSServer(s GRPCServerInterface) DaemonOption {
 
 // Daemon manages the platformd daemon lifecycle
 type Daemon struct {
-	config     *Config
-	logger     *logging.Logger
-	grpcServer GRPCServerInterface // gRPC server for TCP
+	config *Config
+	logger *logging.Logger
+	// forceStop is fired by ForceStop before it takes mu, so a graceful
+	// Stop holding mu while a PXE backend Close hangs gives way (#1694).
+	forceStop forceStopSignal
+	// grpcDrained is set while Stop, having drained both gRPC servers, runs
+	// the service shutdown, so stopServers does not drain them again.
+	grpcDrained atomic.Bool
+	grpcServer  GRPCServerInterface // gRPC server for TCP
 	// grpcTLSCredsAttached records, immutably at construction, whether New
 	// attached TLS transport credentials to grpcServer. Start refuses to
 	// bind the TCP listener on this flag rather than by re-reading the
@@ -157,29 +175,35 @@ type Daemon struct {
 	// gRPC server that had already served: grpc.Server.Stop is permanent,
 	// so a Start retry on this instance cannot restore that transport and
 	// must be refused (construct a new Daemon instead).
-	retryUnsafe        bool
-	grpcListener       net.Listener
-	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
-	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
-	quicServer         QUICServerInterface
-	quicHandler        *QUICServiceHandler
-	restServer         RESTServerInterface
-	service            *Service
-	caService          *CAGRPCService
-	sdnService         *SDNService
-	kmsService         *KMSService
-	kmsPlatformGRPC    *grpccreds.KMSGRPCService
-	kmsPlatformBackend *PlatformKMSBackend
-	iamService         *IAMService
-	tenantService      *TenantService
-	vtpmService        *VTPMServiceServer
-	deviceService      *DeviceGRPCService
-	computeService     *ComputeGRPCService
-	idevidService      *IDevIDGRPCService
-	tpmService         *TPMGRPCService
-	barrierService     *BarrierGRPCService
-	attestationService *AttestationServiceServer
-	registryService    *grpccreds.RegistryGRPCService
+	retryUnsafe  bool
+	grpcListener net.Listener
+	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
+	// (owner ruling 369 d); it is the stats handler of grpcServer.
+	grpcBootStats   *bootConnStats
+	grpcUDSServer   GRPCServerInterface // gRPC server for Unix socket
+	grpcUDSListener net.Listener        // Unix socket listener for gRPC
+	quicServer      QUICServerInterface
+	quicHandler     *QUICServiceHandler
+	restServer      RESTServerInterface
+	service         *Service
+	caService       *CAGRPCService
+	sdnService      *SDNService
+	// stopTopologyPublisher ends the writes of this host's topology record;
+	// Start sets it, mu guards it.
+	stopTopologyPublisher func()
+	kmsService            *KMSService
+	kmsPlatformGRPC       *grpccreds.KMSGRPCService
+	kmsPlatformBackend    *PlatformKMSBackend
+	iamService            *IAMService
+	tenantService         *TenantService
+	vtpmService           *VTPMServiceServer
+	deviceService         *DeviceGRPCService
+	computeService        *ComputeGRPCService
+	idevidService         *IDevIDGRPCService
+	tpmService            *TPMGRPCService
+	barrierService        *BarrierGRPCService
+	attestationService    *AttestationServiceServer
+	registryService       *grpccreds.RegistryGRPCService
 	// dbKeySigner performs control-plane Secure Boot DB digest signing for
 	// resign-mode "remote" nodes via the config delivery /provisioning/sign
 	// endpoint. nil when no server-side KMS/CA is available.
@@ -257,7 +281,10 @@ type Daemon struct {
 	zoneSvc     gateway.ZoneService
 
 	// Concrete server references for accessor methods (set only for real servers)
-	concreteRestServer    *RESTServer
+	concreteRestServer *RESTServer
+	// restGuard is the REST scope guard every daemon REST route runs behind;
+	// MountSwitchREST mounts the switch routes behind it after construction.
+	restGuard             *restapi.ScopeGuard
 	concreteMcpServer     *mcp.Server
 	concreteGrpcUDSServer *grpc.Server // Store concrete gRPC UDS server for service registration
 
@@ -307,6 +334,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		return nil, err
 	}
 	if err := config.validateGRPCAuthorization(); err != nil {
+		return nil, err
+	}
+	if err := config.validateQUICAuthorization(); err != nil {
 		return nil, err
 	}
 
@@ -382,6 +412,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 	// Create gRPC TCP server if enabled
 	var grpcServer *grpc.Server
+	// grpcBootStats is the gRPC TCP boot-delivery stats handler; Start wraps
+	// the listener with the same instance so the window starts at accept.
+	var grpcBootStats *bootConnStats
 	grpcTLSCredsAttached := false
 	if config.EnableGRPCTCP {
 		// Recover handler panics before anything else in the chain so a single
@@ -393,7 +426,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			grpc.ChainStreamInterceptor(RecoveryStreamInterceptor(logger)),
 		)
 
-		tlsOpts, tlsErr := grpcTCPServerTLS(config, logger)
+		grpcBootStats = newBootConnStats()
+		tlsOpts, tlsErr := grpcTCPServerTLS(config, logger, grpcBootStats)
 		if tlsErr != nil {
 			return nil, tlsErr
 		}
@@ -420,13 +454,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// Create gRPC UDS server if enabled
 	var grpcUDSServer *grpc.Server
 	if config.EnableGRPCUDS {
-		grpcOpts := []grpc.ServerOption{
-			grpc.Creds(peercred.NewUnixTransportCredentials()),
-			grpc.ChainUnaryInterceptor(RecoveryUnaryInterceptor(logger)),
-			grpc.ChainStreamInterceptor(RecoveryStreamInterceptor(logger)),
-			grpc.ChainUnaryInterceptor(peercred.UnixCredentialsUnaryInterceptor()),
-			grpc.ChainStreamInterceptor(peercred.UnixCredentialsStreamInterceptor()),
-		}
+		grpcOpts := unixGRPCServerOptions(logger)
 		grpcUDSServer = grpc.NewServer(grpcOpts...)
 
 		// Register platform daemon service with UDS gRPC server
@@ -455,7 +483,21 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// gRPC/Unix zone RPCs remain available.
 	if config.OVSSocketPath != "" {
 		var sdnErr error
-		sdnService, sdnErr = NewSDNService(config.OVSSocketPath)
+		var sdnOpts []SDNServiceOption
+		sdnOpts = append(sdnOpts, WithSDNSystemTenant(config.PlatformTenantID))
+		// Persist policy records under the platform directory, so a
+		// restarted daemon still owns the flows OVS kept (#2461).
+		if config.App != nil && config.App.PlatformDir != "" {
+			sdnOpts = append(sdnOpts, WithSDNPolicyStore(filepath.Join(config.App.PlatformDir, "sdn", "policies.json")))
+		}
+		sdnService, sdnErr = NewSDNService(config.OVSSocketPath, sdnOpts...)
+		if errors.Is(sdnErr, ErrSDNPolicyStore) {
+			// The stub would leave every policy's flows on the switch with
+			// no record to manage them: refuse to start, naming the store.
+			// Recovery: fix the file's owner or mode, or move it aside
+			// (the flows it recorded then need removing by hand).
+			return nil, fmt.Errorf("SDN policy store: %w", sdnErr)
+		}
 		if sdnErr != nil {
 			logger.Warn("SDN service creation failed; falling back to zone-only stub", "error", sdnErr)
 			sdnService = &SDNService{}
@@ -591,36 +633,41 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 	logger.Info("Proxy service initialized and registered successfully")
 
-	// Create CA gRPC service if CAService is configured
+	// Create the CA gRPC service on every start. With no loaded CA (CA
+	// bring-up failed or none is configured yet) the service is still
+	// registered, so InitCA can initialise one through its initializer.
 	var caService *CAGRPCService
+	// caHolder is the CA the gRPC CA service and the REST CA handlers
+	// share, so a CA InitCA swaps in is served by both.
+	caHolder := NewCAHolder(config.CAService)
+	// Get the logging.Logger from the App if available
+	var caLogger *logging.Logger
+	if config.App != nil && config.App.Logger != nil {
+		caLogger = config.App.Logger
+	} else {
+		caLogger = logging.DefaultLogger()
+	}
+
+	var caObjStorage objectstorage.Client
+	if config.App != nil {
+		caObjStorage = config.App.Storage
+	}
+	caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithKMS(config.csrKMS()).WithCAInitializer(AppCAInitializer(config.App)).WithCAHolder(caHolder)
+
+	// Register with TCP gRPC server if available
+	if grpcServer != nil {
+		platformv1.RegisterCAServiceServer(grpcServer, caService)
+	}
+
+	// Register with UDS gRPC server if available
+	if grpcUDSServer != nil {
+		platformv1.RegisterCAServiceServer(grpcUDSServer, caService)
+	}
+
 	if config.CAService != nil {
-		// Get the logging.Logger from the App if available
-		var caLogger *logging.Logger
-		if config.App != nil && config.App.Logger != nil {
-			caLogger = config.App.Logger
-		} else {
-			caLogger = logging.DefaultLogger()
-		}
-
-		var caObjStorage objectstorage.Client
-		if config.App != nil {
-			caObjStorage = config.App.Storage
-		}
-		caService = NewCAGRPCService(caLogger, config.CAService, caObjStorage).WithKMS(config.csrKMS())
-
-		// Register with TCP gRPC server if available
-		if grpcServer != nil {
-			platformv1.RegisterCAServiceServer(grpcServer, caService)
-		}
-
-		// Register with UDS gRPC server if available
-		if grpcUDSServer != nil {
-			platformv1.RegisterCAServiceServer(grpcUDSServer, caService)
-		}
-
 		logger.Info("CA service initialized and registered successfully")
 	} else {
-		logger.Info("CA service not available (CAService not configured)")
+		logger.Info("CA service registered without a loaded CA; InitCA can initialise it")
 	}
 
 	// Create KMS service if QuicBaaS backend is available
@@ -744,12 +791,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(deviceAKTrust(config)),
-			WithDeviceVerdictSink(deviceVerdictSink(config)),
-			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
-			WithDeviceLifecycle(config.DeviceLifecycle),
-			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(config.CAService),
+			deviceGRPCOptions(config, caHolder, logger.Slog())...,
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -852,12 +894,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Warn("IDevID gRPC service created but app.TPM is nil; IDevID/IAK ops will return FailedPrecondition")
 	}
 
-	if config.CAService != nil {
-		idevidService.SetCAService(config.CAService)
-		logger.Info("IDevID gRPC service wired to CA for LDevID issuance")
-	} else {
-		logger.Warn("IDevID gRPC service created without CA; CreateLDevID will return FailedPrecondition")
-	}
+	idevidService.SetCASource(caHolder.Get)
+	logger.Info("IDevID gRPC service follows the shared CA holder for LDevID issuance; CreateLDevID answers FailedPrecondition until a CA is initialised")
 
 	// Register with TCP gRPC server if enabled
 	if grpcServer != nil {
@@ -942,6 +980,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		})
 	}
 	eabGRPCService := NewEABGRPCService(logger, eabServicer, eabDeliveryServicer)
+	eabGRPCService.SetSystemTenant(config.PlatformTenantID)
 	if grpcServer != nil {
 		platformv1.RegisterEABServiceServer(grpcServer, eabGRPCService)
 	}
@@ -968,10 +1007,25 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// Register the Cluster gRPC service on the TCP listener and the Unix
 	// socket. It is the pkg/api/grpc implementation over the daemon's
 	// ClusterServicer — the same servicer the MCP cluster tools use, set
-	// through Daemon.SetClusterService. Until one is set every RPC returns
-	// Unavailable.
+	// through Daemon.SetClusterService. serve and every embedded host set
+	// that servicer through appbackends.WireSDKBackends, over the Raft
+	// cluster the embedded go-quicbaas service runs: status, nodes and
+	// leader answer, Leave and Join answer Unavailable (no leave or join
+	// seam in the pinned go-quicbaas), and node health
+	// reads unknown (the SDK reports membership, not liveness). Until a
+	// servicer is set every RPC returns Unavailable.
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
+
+	// The network topology names this host by its cluster node id, has the
+	// overlay's tunnels, and reads the other hosts from their records in the
+	// system tenant's store.
+	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
+	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
+	if storage := platformStorage(config); storage != nil {
+		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
+	}
+	sdnService.setTopologySource(topologySrc)
 
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
@@ -989,10 +1043,20 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	logger.Info("DNS gRPC service registered")
 
 	// Create the PXE gRPC service. Every transport serves this one
-	// instance. platformd never sets its backend (PXE is a gateway-role
-	// service and the platformd config has no pxe: section), so each call
-	// answers Unavailable with SERVICE_NOT_CONFIGURED (requireService).
-	pxeGRPCService := NewPXEGRPCService(logger, nil)
+	// instance. Its backend comes from the optional `pxe:` section, off by
+	// default: with no section or enabled: false each call answers
+	// Unavailable with SERVICE_NOT_CONFIGURED (requireService); an invalid
+	// enabled section fails daemon start.
+	// With a platform datastore the backend's device records live there (#2028).
+	var pxeStore pxe.DeviceStore
+	if config.PXE != nil && config.PXE.Enabled {
+		pxeStore = pxeDeviceStore(config, logger)
+	}
+	pxeGRPCService, err := pxeGRPCServiceFromConfigWithStore(context.Background(), logger, config.App, config.PXE, config.PXEFlowManager, pxeStore)
+	if err != nil {
+		return nil, err
+	}
+	pxeGRPCService.SetSystemTenant(config.PlatformTenantID)
 	if grpcServer != nil {
 		platformv1.RegisterPXEServiceServer(grpcServer, pxeGRPCService)
 	}
@@ -1048,9 +1112,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	}
 	logger.Info("Cache, Scheduler, Messaging and ObjectStorage gRPC services registered")
 
-	// Create the Switch gRPC service. It has no switch backend yet, so every
-	// method answers Unavailable (not configured); the QUIC opcodes, the MCP
-	// tools and the embedded transport call this same servicer.
+	// Create the Switch gRPC service. It starts with no backend; serve builds
+	// the switch service from the switches config block and wires it in
+	// through SetSwitchService. When no switch is configured every method
+	// answers Unavailable (not configured). The QUIC opcodes, the MCP tools
+	// and the embedded transport call this same servicer.
 	switchGRPCService := NewSwitchGRPCService(logger, nil)
 	if grpcServer != nil {
 		platformv1.RegisterSwitchServiceServer(grpcServer, switchGRPCService)
@@ -1111,7 +1177,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 	logger.Info("Creating health registry...")
 	// Create health registry
-	healthRegistry := health.NewRegistry()
+	healthRegistry := health.NewRegistry(health.WithLogger(logger.Slog()))
 
 	// Create QUIC service handler and server if enabled
 	var quicServerIntf QUICServerInterface // Use interface type to avoid typed nil issue
@@ -1142,7 +1208,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		if poolErr != nil {
 			return nil, poolErr
 		}
-		quicAuthMiddleware, quicLocalValidator, quicAuthErr := selectQUICAuth(config, platformTokenValidatorShared, quicClientCAPool, logger)
+		quicAuthMiddleware, quicLocalValidator, quicAuthErr := selectQUICAuth(config, platformTokenValidatorShared, iamPEP, quicClientCAPool, logger)
 		if quicAuthErr != nil {
 			return nil, quicAuthErr
 		}
@@ -1168,15 +1234,15 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		quicHandler.SetAppServices(appServices)
 		quicHandler.SetIDevIDService(idevidService)
 
-		// Set CA handler if available
-		if config.CAService != nil {
-			var quicObjStorage objectstorage.Client
-			if config.App != nil {
-				quicObjStorage = config.App.Storage
-			}
-			quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithKMS(config.csrKMS()))
-			quicHandler.SetDeviceAKTrust(config.CAService)
+		// The QUIC CA handler reads the shared CA holder per request, so a
+		// daemon that starts with no CA serves the CA InitCA brings up over
+		// QUIC. Device attestation still uses the start-up CA.
+		var quicObjStorage objectstorage.Client
+		if config.App != nil {
+			quicObjStorage = config.App.Storage
 		}
+		quicHandler.SetCAHandler(quic.NewCAHandler(quicLogger, config.CAService, quicObjStorage).WithKMS(config.csrKMS()).WithCASource(caHolder.Get))
+		quicHandler.SetDeviceAKTrust(caHolder)
 
 		// Set vTPM service if available
 		if config.VTPMService != nil {
@@ -1201,8 +1267,9 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		if config.DeviceService != nil {
 			quicHandler.SetDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, quicLogger.Slog()))
 			quicHandler.SetDeviceLifecycle(config.DeviceLifecycle)
-			if config.CAService != nil {
-				quicHandler.SetDeviceBootCA(config.CAService)
+			quicHandler.SetDeviceBootCA(caHolder)
+			if deviceService != nil {
+				quicHandler.SetDeviceAttestChallenges(deviceService)
 			}
 		}
 
@@ -1386,6 +1453,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		platformTokenValidatorShared: platformTokenValidatorShared,
 		iamTokenService:              iamTokenService,
 		grpcServer:                   grpcServerIntf,
+		grpcBootStats:                grpcBootStats,
 		grpcTLSCredsAttached:         grpcTLSCredsAttached,
 		grpcUDSServer:                grpcUDSServerIntf,
 		clusterGRPCService:           clusterGRPCService,
@@ -1456,9 +1524,42 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			return nil, err
 		}
 		if svc := reg.InvitationService(); svc != nil {
+			wireInvitationRoleLister(logger, svc, iamService.Client(), embeddedIdentityStores(config.App))
 			daemon.invitationService = svc
 			if daemon.invitationGRPCService != nil {
 				daemon.invitationGRPCService.SetService(svc)
+			}
+			// A session or certificate subject is a login email that
+			// IAM resolves to the inviter's user id: the platform-local
+			// user store has no record of the unclaimed /init admin or
+			// of an IAM-only system administrator (#2362).
+			// The invitation service resolves in the caller's own tenant
+			// (a workspace administrator may exist only there); the
+			// tenant server's initial-admin path stays on the system tenant.
+			var inviters, callerInviters inviterResolver
+			if iamService != nil {
+				iamClient := NewIAMRESTAdapter(iamService)
+				inviters = newIAMInviterResolver(iamClient, config.PlatformTenantID)
+				callerInviters = newCallerTenantInviterResolver(iamClient, config.PlatformTenantID)
+			}
+			// The REST invitation routes record an email-subject login
+			// session's IAM user id as inviter and revoker the same way.
+			if callerInviters != nil && daemon.invitationGRPCService != nil {
+				daemon.invitationGRPCService.SetInviterResolver(callerInviters)
+			}
+			// The owner-invitation path reaches the tenant server through
+			// its own narrow capability; InvitationServicer stays unwidened.
+			if inv, ok := svc.(initialAdminInviter); ok && daemon.TenantGRPCServer() != nil {
+				tenantServer := daemon.TenantGRPCServer()
+				tenantServer.SetInitialAdminInviter(inv)
+				// An owner invitation needs tenant:write, decided by the
+				// IAM PEP; without one every owner invitation is refused.
+				if iamPEP != nil {
+					tenantServer.SetPermissionDecider(iamPEP)
+				}
+				if inviters != nil {
+					tenantServer.SetInviterResolver(inviters)
+				}
 			}
 		}
 	}
@@ -1479,12 +1580,13 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("REST server not enabled")
 	}
 
-	// Wire the time-synchronization, VPN control-plane and compute REST
-	// handlers onto the daemon's own REST listener. Without them
-	// /api/v1/ntp/*, /api/v1/vpn/* and /api/v1/compute/* would 404 there.
-	// Each route requires the scope its RPC requires on gRPC, checked by one
-	// guard: a platform token, else the verified client certificate. The
-	// compute routes run the same ComputeGRPCService gRPC and QUIC serve.
+	// Mount the daemon's REST route groups on its own listener: one
+	// MountRESTRoutes call, the same one the route golden makes, so the
+	// golden sees what the daemon serves. Each route requires the scope its
+	// RPC requires on gRPC, checked by one guard: a platform token, else the
+	// verified client certificate. Every group serves the same service
+	// instance gRPC, QUIC, MCP and Unix serve. A failed mount stops the
+	// daemon rather than leaving routes unserved or unguarded.
 	var restGuard *restapi.ScopeGuard
 	if daemon.concreteRestServer != nil {
 		var guardErr error
@@ -1494,230 +1596,84 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Error(constructErr, "component", "rest_server")
 			return nil, constructErr
 		}
-		if ntpGRPCService != nil {
-			daemon.concreteRestServer.SetNTPHandlers(ntpGRPCService, restGuard)
-		}
-		daemon.concreteRestServer.SetVPNHandlers(vpnGRPCService, restGuard)
-		daemon.concreteRestServer.SetAppServiceHandlers(appServices.restServers(), restGuard)
-		if computeService != nil {
-			daemon.concreteRestServer.SetComputeHandlers(computeService, restGuard)
-		}
-	}
+		daemon.restGuard = restGuard
 
-	// The attestation and device routers mount before the device facade:
-	// the first matching route wins, so they serve every path they share
-	// with it. Each one runs behind restGuard, and a failed mount stops the
-	// daemon rather than leaving the routes unserved or unguarded.
-	if daemon.concreteRestServer != nil {
-		var reportingHandles ReportingHandles
-		if config.AttestationReporting != nil {
-			reportingHandles = *config.AttestationReporting
-		}
-		if err := daemon.concreteRestServer.SetAttestationRouterHandlers(logger, attestationService, reportingHandles, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-	// Wire device + profile REST handlers if the services are available.
-	// Without this, /api/v1/devices/* would not be served and the REST
-	// adapter for `platformctl --protocol rest device list` would 404.
-	if daemon.concreteRestServer != nil && (config.DeviceService != nil || config.DeviceProfileService != nil) {
-		// deviceService is the in-process DeviceService gRPC implementation
-		// built above; it carries the DeviceQuoteVerifier that every other
-		// transport attests through. A nil deviceService (no DeviceService
-		// configured) leaves the attest route unmounted rather than mounted
-		// and unverifying.
-		var attestSvc platformv1.DeviceServiceServer
-		if deviceService != nil {
-			attestSvc = deviceService
-		}
-		if err := daemon.concreteRestServer.SetDeviceRouterHandlers(logger, config.DeviceService, config.DeviceProfileService, config.DeviceTemplateService, attestSvc, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		if err := daemon.concreteRestServer.SetDeviceHandlers(config.DeviceService, config.DeviceProfileService, attestSvc, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-
-	// The DNS and PXE routes serve the same DNSServiceServer and
-	// PXEGRPCService instances gRPC, QUIC, MCP and Unix serve, behind
-	// restGuard. A failed mount stops the daemon.
-	if daemon.concreteRestServer != nil {
-		if err := daemon.concreteRestServer.SetDNSRouterHandlers(logger, dnsGRPCService, restGuard, config.PlatformTenantID); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		if err := daemon.concreteRestServer.SetPXERouterHandlers(logger, pxeGRPCService, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-
-	// Wire CA REST handlers if the CA service is available. Without this,
-	// /api/v1/ca/* would not be served and the REST adapter for
-	// `platformctl --protocol rest ca list` would 404. The handlers share
-	// the same CA instance as the gRPC, QUIC, MCP and Unix-socket adapters
-	// so all transports return identical results.
-	if daemon.concreteRestServer != nil && config.CAService != nil {
-		daemon.concreteRestServer.SetCAHandlers(config.CAService, restGuard)
-	}
-
-	// Wire the physical TPM REST handlers. Quote and verify run on the same
-	// TPM service gRPC and the Unix socket serve, so one quote verifies the
-	// same way on every transport (#482).
-	if daemon.concreteRestServer != nil {
-		daemon.concreteRestServer.SetTPMHandlers(tpmService, restGuard)
-	}
-
-	// Wire KMS REST handlers when the platform KMS backend is available.
-	// Without this, /api/v1/kms/* would not be served and the REST adapter
-	// for `platformctl --protocol rest kms ...` would 404. The facade shares
-	// the same QuicBaaS SDK clients as the gRPC and embedded transports so
-	// all transports return identical results.
-	if daemon.concreteRestServer != nil && kmsPlatformBackend != nil {
-		daemon.concreteRestServer.SetKMSHandlers(NewPlatformKMSRESTFacade(kmsPlatformBackend))
-	}
-
-	// Wire platform tenant manager into REST handlers + gRPC server when
-	// available. Without this, /api/v1/tenants/* would 404 and the gRPC
-	// TenantService methods would return FailedPrecondition. The manager
-	// instance is shared across REST, gRPC, QUIC, MCP, and Unix so every
-	// transport sees identical per-tenant state including barrier lifecycle.
-	// REST and gRPC both authorize the caller against the same system tenant.
-	// Wire the IAM REST handlers (#997). /api/v1/iam is the webservice IAM
-	// router authorized by the platform ScopeGuard: the caller's iam:read,
-	// iam:write or iam:delete scope gates each method, and the tenant rules
-	// are the ones the gRPC, QUIC and MCP IAM transports apply.
-	if daemon.concreteRestServer != nil {
+		// /api/v1/iam is the webservice IAM router authorized by the
+		// platform ScopeGuard (#997).
+		var iamREST restiam.IAMClient
+		var iamRESTPEP restiam.PEPClient
 		if iamService == nil {
 			logger.Warn("IAM REST routes not registered: the IAM service is disabled")
 		} else {
-			var iamRESTPEP restiam.PEPClient
 			if sdkPEP := iamService.PEP(); sdkPEP != nil {
 				iamRESTPEP = restiam.NewQuicBaaSPEPAdapter(sdkPEP)
 			}
-			iamErr := daemon.concreteRestServer.SetIAMHandlers(logger, restiam.NewQuicBaaSIAMAdapter(iamService.Client()), iamRESTPEP, restGuard, config.PlatformTenantID)
-			if iamErr != nil {
-				constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: iamErr}
-				logger.Error(constructErr, "component", "rest_server")
-				return nil, constructErr
-			}
+			iamREST = NewIAMRESTAdapter(iamService)
+		}
+		// newRESTCoreRoutes sets a gated group only from a non-nil source;
+		// the route golden builds its groups through the same call.
+		core := newRESTCoreRoutes(restCoreSources{
+			Logger:          logger,
+			VPN:             vpnGRPCService,
+			AppServices:     appServices.restServers(),
+			Registry:        config.RegistryService,
+			Attestation:     attestationService,
+			DeviceService:   config.DeviceService,
+			DeviceProfiles:  config.DeviceProfileService,
+			DeviceTemplates: config.DeviceTemplateService,
+			DNS:             dnsGRPCService,
+			PXE:             pxeGRPCService,
+			CA:              caHolder,
+			CALifecycle:     caService,
+			TPM:             tpmService,
+			SDN:             daemon.sdnService,
+			Zones:           daemon.zoneSvc,
+			Gateway:         daemon.gatewayGRPCService,
+			VTPM:            config.VTPMService,
+			Cluster:         clusterGRPCService,
+			NTP:             ntpGRPCService,
+			Compute:         computeService,
+			Reporting:       config.AttestationReporting,
+			DeviceAttest:    deviceService,
+			AuthFactorPEP:   iamPEP,
+			KMS:             kmsPlatformBackend,
+			IAM:             iamREST,
+			IAMPEP:          iamRESTPEP,
+			IAMTokens:       iamTokenService,
+			TenantManager:   config.PlatformTenantManager,
+			TenantServer:    daemon.TenantGRPCServer(),
+			Overlay:         overlayCtrl,
+			Proxy:           daemon.proxyGRPCService,
+			Ceremony:        daemon.ceremonyService,
+			PIV:             daemon.pivService,
+			LUKS:            daemon.luksService,
+			FIDO2:           daemon.fido2Service,
+		})
+		routes := RESTRoutes{SystemTenantID: config.PlatformTenantID, Core: core}
+		if err := MountRESTRoutes(daemon.concreteRestServer, routes, restGuard); err != nil {
+			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
+			logger.Error(constructErr, "component", "rest_server")
+			return nil, constructErr
 		}
 	}
 
+	// Wire the platform tenant manager into the gRPC server and the QUIC
+	// handler. Without this the gRPC TenantService methods would return
+	// FailedPrecondition. REST and gRPC both authorize the caller against
+	// the same system tenant.
 	if config.PlatformTenantManager != nil {
-		if daemon.concreteRestServer != nil {
-			daemon.concreteRestServer.SetTenantHandlers(config.PlatformTenantManager, restGuard, config.PlatformTenantID)
-		}
-		if daemon.tenantService != nil && daemon.tenantService.grpcServer != nil {
-			daemon.tenantService.grpcServer.SetManager(config.PlatformTenantManager)
-			daemon.tenantService.grpcServer.SetSystemTenant(config.PlatformTenantID)
+		if tenantServer := daemon.TenantGRPCServer(); tenantServer != nil {
+			tenantServer.SetManager(config.PlatformTenantManager)
+			tenantServer.SetSystemTenant(config.PlatformTenantID)
 			logger.Info("Platform tenant manager wired into gRPC TenantService")
 
 			// Share the same *TenantGRPCServer delegate with the QUIC handler so
 			// tenant QUIC operations dispatch through the pb service instead of
 			// returning Unavailable.
 			if daemon.quicHandler != nil {
-				daemon.quicHandler.SetTenantGRPCServer(daemon.tenantService.grpcServer)
+				daemon.quicHandler.SetTenantGRPCServer(tenantServer)
 				logger.Info("Platform tenant manager wired into QUIC handler")
 			}
-		}
-	}
-
-	// Wire SDN service into REST server if both are available
-	if daemon.concreteRestServer != nil && daemon.sdnService != nil {
-		if err := daemon.concreteRestServer.SetSDNService(daemon.sdnService, restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		logger.Info("SDN service wired into REST server")
-	}
-
-	// Wire zone service into REST server for zone CRUD endpoints.
-	if daemon.concreteRestServer != nil && daemon.zoneSvc != nil {
-		daemon.concreteRestServer.SetZoneService(daemon.zoneSvc)
-		logger.Info("Zone service wired into REST server")
-	}
-
-	// Wire overlay REST handlers when the overlay controller was built.
-	// Uses the same controller hoisted during QUIC wiring so all transports
-	// share the same in-process overlay state. The overlay and gateway routes
-	// run behind restGuard, each needing the scope the gRPC catalog gives its
-	// rpc; a failed mount stops the daemon.
-	if daemon.concreteRestServer != nil && overlayCtrl != nil {
-		if err := daemon.concreteRestServer.SetOverlayHandlers(newOverlayControllerRESTAdapter(overlayCtrl), restGuard); err != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-	}
-
-	// Wire gateway IPAM REST handlers. Pass the same in-memory allocator
-	// used by the gRPC service so REST and gRPC share the same state.
-	if daemon.concreteRestServer != nil && daemon.gatewayGRPCService != nil {
-		rs := daemon.concreteRestServer
-		gw := daemon.gatewayGRPCService
-		mountErr := rs.SetGatewayIPAMService(gw.IPAMAllocator(), gw, restGuard)
-		if mountErr == nil {
-			mountErr = rs.SetGatewaySnapshotService(gw)
-		}
-		if mountErr == nil {
-			mountErr = rs.SetGatewayBGPService(gw)
-		}
-		if mountErr == nil {
-			mountErr = rs.SetGatewayBackends(gw)
-		}
-		if mountErr != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: mountErr}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
-		}
-		logger.Info("Gateway IPAM REST service wired into REST server")
-	}
-
-	// Wire the vTPM, proxy (over the same shared ProxyGRPCService), Phase 3.5
-	// (ceremony/piv/luks/fido2) and cluster services into the REST server.
-	if daemon.concreteRestServer != nil {
-		// The vTPM, proxy, ceremony, PIV, LUKS, FIDO2 and cluster routes run
-		// behind restGuard, each needing the scope the gRPC catalog gives its
-		// rpc. A failed mount stops the daemon.
-		var mountErr error
-		if config.VTPMService != nil {
-			mountErr = daemon.concreteRestServer.SetVTPMService(config.VTPMService, restGuard)
-		}
-		if mountErr == nil && daemon.proxyGRPCService != nil {
-			mountErr = daemon.concreteRestServer.SetProxyService(daemon.proxyGRPCService, restGuard)
-		}
-		if mountErr == nil && daemon.ceremonyService != nil && daemon.ceremonyService.service != nil {
-			mountErr = daemon.concreteRestServer.SetCeremonyService(daemon.ceremonyService.service, restGuard)
-		}
-		if mountErr == nil && daemon.pivService != nil && daemon.pivService.service != nil {
-			mountErr = daemon.concreteRestServer.SetPIVService(daemon.pivService.service, restGuard)
-		}
-		if mountErr == nil && daemon.luksService != nil && daemon.luksService.service != nil {
-			mountErr = daemon.concreteRestServer.SetLUKSService(daemon.luksService.service, restGuard)
-		}
-		if mountErr == nil && daemon.fido2Service != nil && daemon.fido2Service.service != nil {
-			mountErr = daemon.concreteRestServer.SetFIDO2Service(daemon.fido2Service.service, restGuard)
-		}
-		// Cluster REST always mounts; if no coordinator is wired the
-		// handlers return 503 with a clear "not configured" body so the
-		// dashboard can render an actionable empty state rather than 404.
-		if mountErr == nil {
-			mountErr = daemon.concreteRestServer.SetClusterService(clusterGRPCService, restGuard)
-		}
-		if mountErr != nil {
-			constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: mountErr}
-			logger.Error(constructErr, "component", "rest_server")
-			return nil, constructErr
 		}
 	}
 
@@ -1739,6 +1695,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
@@ -1746,6 +1708,8 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			port, _ = strconv.Atoi(portStr)
 		}
 		cdParams.BaseURL = configdelivery.ProvisionBaseURL(config.App.FQDN(), port)
+		// provisioning.require-ek: unset keeps EK matching enforced.
+		config.App.Provisioning.Apply(&cdParams)
 
 		// Wire the control-plane Secure Boot DB signer so resign-mode
 		// "remote" nodes can have their UKI digest signed without the DB
@@ -1772,7 +1736,11 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 				Logger:         logger,
 			})
 			if handlerErr == nil {
-				daemon.concreteRestServer.SetConfigDeliveryHandler(handler)
+				if err := MountRESTRoutes(daemon.concreteRestServer, RESTRoutes{ConfigDelivery: handler}, restGuard); err != nil {
+					constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
+					logger.Error(constructErr, "component", "rest_server")
+					return nil, constructErr
+				}
 				logger.Info("Config delivery handler wired into REST server")
 			} else {
 				logger.Warn("Config delivery handler creation failed", "error", handlerErr)
@@ -1830,24 +1798,36 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// store is nil; callers that require profile-backed config (enrollment)
 	// will return ErrProfileNotFound. The TLS provider is injected so every
 	// profile-resolved config routes through the trust resolver.
+	// The credential store (nil without App or a secrets service) gives
+	// every profile path the account stored for the profile's BMC address.
+	var bmcCredStore bmc.CredentialStore
+	if config.App != nil {
+		bmcCredStore = config.App.BMCCredentialStore()
+	}
 	var bmcProfileStore bmc.ProfileStore
 	if config.DeviceProfileService != nil {
-		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider)
+		bmcProfileStore = newDeviceProfileStore(config.DeviceProfileService, bmcTLSProvider, bmcCredStore)
 	}
 
-	bmcSvc, bmcErr := bmc.NewService(bmc.ServiceParams{
-		Factory:  bmc.NewIPMIClientFactory(logger.Slog()),
-		Profiles: bmcProfileStore,
-		Logger:   logger.Slog(),
-	})
+	// The web certificate trust transition moves the pin, the TLSA record
+	// and the enrollment around ReplaceWebCertificate; without App the
+	// replace is refused (ErrCertTrustTransitionUnavailable).
+	var bmcCertTrust bmc.CertTrustTransition
+	if config.App != nil {
+		bmcCertTrust = config.App.BMCCertTrustTransition()
+	}
+	bmcSvc, bmcErr := newDaemonBMCService(bmcProfileStore, bmcCertTrust, logger.Slog())
 	if bmcErr != nil {
 		logger.Warn("BMC service creation failed", "error", bmcErr)
 	} else {
 		// Register BMC gRPC service with both TCP and UDS endpoints.
-		// The baremetal service is left nil here; Provision and
-		// ProvisionStatus return Unavailable (not configured) until a baremetal
-		// orchestrator is wired via SetBaremetalService.
+		// The bare metal orchestrator is not wired: its workflow waits for
+		// an install-completion event, and nothing in production calls
+		// baremetal.Service.CompleteInstall yet. Provision and
+		// ProvisionStatus answer Unavailable (gRPC) and 503 (REST) until an
+		// authenticated install-completion event calls CompleteInstall.
 		bmcGRPCService := NewBMCGRPCService(bmcSvc, nil, logger.Slog())
+		bmcGRPCService.SetSystemTenant(config.PlatformTenantID)
 
 		// Wire the BMCEnroller into the gRPC service so EnrollBMC RPCs
 		// execute the real ceremony rather than returning Unimplemented.
@@ -1857,6 +1837,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			logger.Info("BMC gRPC enroller wired")
 			bmcGRPCService.SetRestorer(config.App, config.DeviceProfileService)
 			logger.Info("BMC gRPC restorer wired")
+			bmcGRPCService.SetCredentialStore(bmcCredStore)
 		}
 
 		if grpcServer != nil {
@@ -1868,39 +1849,46 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("BMC gRPC service initialized and registered successfully")
 
 		// Build the BMC REST handler whenever the BMC service exists: the
-		// console (webservice) router mounts it admin-gated through
-		// BMCRestHandler, and the daemon REST server, when it runs, mounts
-		// it too.
-		respWriter := response.NewResponseWriter(logger, nil)
-		bmcHandler, bmcHandlerErr := bmcwebsvc.NewHandler(bmcwebsvc.HandlerParams{
-			BMCService:     bmcSvc,
-			ResponseWriter: respWriter,
-			Logger:         logger,
-		})
-		if bmcHandlerErr == nil {
-			// Wire the BMCEnrollerServicer adapter so the REST enroll
-			// endpoint delegates to the real App enrollment ceremony.
-			if config.App != nil && config.DeviceProfileService != nil {
-				lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService}
-				bmcHandler.SetEnroller(
-					newRESTBMCEnrollerAdapter(config.App),
-					lookup,
-				)
-				logger.Info("BMC REST enroller wired")
-				bmcHandler.SetRestorer(
-					newRESTBMCRestorerAdapter(config.App),
-					lookup,
-				)
-				logger.Info("BMC REST restorer wired")
+		// web console serves /api/v1/bmc through it (BMCRestHandler) even
+		// when the daemon REST listener is off, and the listener, when on,
+		// mounts the same handler.
+		{
+			respWriter := response.NewResponseWriter(logger, nil)
+			bmcParams := bmcwebsvc.HandlerParams{
+				BMCService:     bmcSvc,
+				ResponseWriter: respWriter,
+				Logger:         logger,
 			}
-			daemon.bmcRestHandler = bmcHandler
-			// Wire BMC handler into REST server for bare metal management.
-			if daemon.concreteRestServer != nil {
-				daemon.concreteRestServer.SetBMCHandler(bmcHandler)
-				logger.Info("BMC management handler wired into REST server")
+			bmcHandler, bmcHandlerErr := bmcwebsvc.NewHandler(bmcParams)
+			if bmcHandlerErr == nil {
+				// Wire the BMCEnrollerServicer adapter so the REST enroll
+				// endpoint delegates to the real App enrollment ceremony.
+				if config.App != nil && config.DeviceProfileService != nil {
+					lookup := &profileLookupAdapter{profileSvc: config.DeviceProfileService, credStore: bmcCredStore}
+					bmcHandler.SetEnroller(
+						newRESTBMCEnrollerAdapter(config.App),
+						lookup,
+					)
+					logger.Info("BMC REST enroller wired")
+					bmcHandler.SetRestorer(
+						newRESTBMCRestorerAdapter(config.App),
+						lookup,
+					)
+					logger.Info("BMC REST restorer wired")
+				}
+				daemon.bmcRestHandler = bmcHandler
+				if daemon.concreteRestServer != nil {
+					bmcRoutes := RESTRoutes{SystemTenantID: config.PlatformTenantID, BMC: bmcHandler}
+					if err := MountRESTRoutes(daemon.concreteRestServer, bmcRoutes, daemon.restGuard); err != nil {
+						constructErr := ErrTransportConstructionFailed{Transport: transportREST, Cause: err}
+						logger.Error(constructErr, "component", "rest_server")
+						return nil, constructErr
+					}
+					logger.Info("BMC management handler wired into REST server")
+				}
+			} else {
+				logger.Warn("BMC handler creation failed", "error", bmcHandlerErr)
 			}
-		} else {
-			logger.Warn("BMC handler creation failed", "error", bmcHandlerErr)
 		}
 
 		// Stash the BMC gRPC servicer so the MCP server (created below)
@@ -2000,6 +1988,145 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	return daemon, nil
 }
 
+// provisioningDeviceScriptPortOffset is pkg/bootstrap/container's
+// DeviceScriptPortOffset: the bootstrap device-script and UKI server
+// listens on the iPXE HTTP port plus one (8081 by default).
+const provisioningDeviceScriptPortOffset = 1
+
+// provisioningNBDPort is pkg/bootstrap/nbd.DefaultPort, the NBD export a
+// provisioning device mounts its root from.
+const provisioningNBDPort uint16 = 10809
+
+// refuseProvisioningHTTPPort refuses an iPXE HTTP port that leaves no room
+// for the device-script server at http-port+1: such a backend would start
+// with no provisioning HTTP allowance and booting devices would drop every
+// connection to it.
+func refuseProvisioningHTTPPort(port int) error {
+	if port+provisioningDeviceScriptPortOffset > 65535 {
+		return pxe.ErrInvalidConfiguration{
+			Field:  "pxe.http-port",
+			Reason: "must be between 1 and 65534 (the device-script server listens on http-port+1), got " + strconv.Itoa(port),
+		}
+	}
+	return nil
+}
+
+// pxeGRPCServiceFromConfigWithStore builds the PXE gRPC service from the
+// daemon's optional `pxe:` section (#1694). With no section, or enabled:
+// false, the service has no backend and every call answers
+// SERVICE_NOT_CONFIGURED. An enabled section is built against the SDN
+// network plan, keeps its device records in store, the platform datastore
+// (#2028), is initialized, and set as the backend; an invalid section, or
+// a nil store (ErrPXENoDatastore), returns its typed error so the daemon
+// does not start.
+func pxeGRPCServiceFromConfigWithStore(ctx context.Context, logger *logging.Logger, a *app.App, section *pxe.DaemonConfig, flows *policy.ZoneFlowManager, store pxe.DeviceStore) (*PXEGRPCService, error) {
+	svc := NewPXEGRPCService(logger, nil)
+	if section == nil || !section.Enabled {
+		return svc, nil
+	}
+	// SDNConfig.Zones holds the raw operator overrides; the plan is built
+	// from the resolved zones (the overrides merged onto the built-ins), as
+	// sdn.Config.Validate builds it, so a config that tunes one zone still
+	// carries quarantine and provisioning at their built-in offsets.
+	var plan *netplan.Plan
+	if a != nil && a.SDNConfig != nil && a.SDNConfig.Enabled && a.SDNConfig.Environment != nil {
+		plan = a.SDNConfig.Plan()
+		if plan == nil {
+			resolved, err := zone.Resolve(a.SDNConfig.Zones)
+			if err != nil {
+				return nil, err
+			}
+			p, err := netplan.New(*a.SDNConfig.Environment, resolved)
+			if err != nil {
+				return nil, err
+			}
+			plan = p
+		}
+	}
+	// http-port+1 is the device-script port, so 65535 cannot carry both;
+	// refused here as well as by the config (a second line).
+	if err := refuseProvisioningHTTPPort(section.HTTPPort); err != nil {
+		return nil, err
+	}
+	cfg, err := section.ToServiceConfig(plan)
+	if err != nil {
+		return nil, err
+	}
+	// The quarantine, provisioning and authorized transitions are flows on
+	// the SDN zone flow manager; without one they would be no-ops, so an
+	// enabled backend refuses to start instead (#1694).
+	if flows == nil {
+		return nil, pxe.ErrInvalidConfiguration{Field: "pxe.enabled", Reason: "the SDN zone flow manager is required"}
+	}
+	// The VLAN wrapper only delegates to the shared flow manager, which
+	// deletes and installs on sdn.ovs.bridge; a different pxe.bridge-name
+	// would be silently ignored, so it is refused.
+	if cfg.BridgeName != flows.BridgeName() {
+		return nil, pxe.ErrInvalidConfiguration{
+			Field:  "pxe.bridge-name",
+			Reason: "must match the SDN flow manager's bridge " + flows.BridgeName() + ", got " + cfg.BridgeName,
+		}
+	}
+	// A device in provisioning fetches its boot script and payloads from
+	// the iPXE HTTP server, its per-device script and installed UKI from
+	// the bootstrap device-script server (the HTTP port plus one), and its
+	// root over NBD. docs/SPEC.md (ipxe) requires the provisioning-zone
+	// rules to admit TCP 8080, 8081 and 10809; a provisioning transition
+	// replaces the port's flows, so all three are carried into the
+	// generator. They are open only to the address the iPXE server
+	// advertises in its boot URL (GetServerIP, the same resolution
+	// ipxe.NewServer makes), which with a wildcard bind host is a detected
+	// host address rather than the provisioning gateway; a loopback or
+	// unresolvable address still falls back to the provisioning zone's own
+	// addresses, so an inter-zone deny still wins on them.
+	bindHost := ""
+	var advertised net.IP
+	if cfg.IPXEConfig != nil {
+		bindHost = cfg.IPXEConfig.BindHost
+		if ip, err := cfg.IPXEConfig.GetServerIP(); err == nil {
+			advertised = net.ParseIP(ip)
+		}
+	}
+	if cfg.IPXEConfig != nil && cfg.IPXEConfig.HTTPPort > 0 {
+		if err := refuseProvisioningHTTPPort(cfg.IPXEConfig.HTTPPort); err != nil {
+			return nil, err
+		}
+		flows.AllowProvisioningBootPorts(bindHost, advertised,
+			uint16(cfg.IPXEConfig.HTTPPort),
+			uint16(cfg.IPXEConfig.HTTPPort+provisioningDeviceScriptPortOffset),
+		)
+	}
+	flows.AllowProvisioningBootPorts(bindHost, advertised, provisioningNBDPort)
+	// The pxe: section's acme-servers and dns-servers scope the provisioning
+	// template's TCP 443 and port 53 allowances; ACME defaults to the boot
+	// servers resolved above, and DNS to the per-VRF host-services address
+	// and the provisioning zone's own addresses.
+	flows.AllowProvisioningServers(cfg.ACMEServerIPs, cfg.DNSServerIPs)
+	// Device state and the IDevID binding outlive a restart: the state
+	// manager writes through to the platform datastore (#2028). There is no
+	// file fallback, so an enabled backend refuses to start without one.
+	if store == nil {
+		return nil, ErrPXENoDatastore{}
+	}
+	states, err := pxe.NewStateManagerWithStore(store)
+	if err != nil {
+		return nil, err
+	}
+	backend := pxe.NewService(
+		pxe.WithLogger(logger),
+		pxe.WithStateManager(states),
+		pxe.WithVLANIntegration(pxe.NewVLANIntegrationWrapper(
+			pxe.WithBridgeName(cfg.BridgeName),
+			pxe.WithFlowManager(flows),
+		)),
+	)
+	if err := backend.Initialize(ctx, cfg); err != nil {
+		return nil, err
+	}
+	svc.SetPXEService(backend)
+	return svc, nil
+}
+
 // grpcServerWrapper wraps *grpc.Server to implement GRPCServerInterface
 type grpcServerWrapper struct {
 	server *grpc.Server
@@ -2057,6 +2184,7 @@ func (d *Daemon) createMCPServer() (*mcp.Server, error) {
 		DeviceTemplateService: d.config.DeviceTemplateService,
 		VerdictSink:           deviceVerdictSink(d.config),
 		AttestCertRecorder:    newDeviceAttestCertRecorder(d.config, d.logger.Slog()),
+		AttestChallengeIssuer: attestChallengeIssuerOf(d.deviceService),
 		DeviceLifecycle:       d.config.DeviceLifecycle,
 		AttestationReporting:  d.config.AttestationReporting,
 		AttestationServer:     d.attestationService,
@@ -2244,6 +2372,7 @@ func (d *Daemon) createMCPServer() (*mcp.Server, error) {
 			mcpConfig.AuthorizationService = authAdapter
 			mcpConfig.AuthManager = authAdapter
 			d.logger.Info("MCP server configured with QuicBaaS authorization")
+			d.logger.Warn("MCP uses the legacy QuicBaaS adapter: bearer tokens are refused on this path because the QuicBaaS validator returns no tenant; certificate auth still works")
 		} else {
 			// Fail closed (#440). With no backend AuthorizeTool refuses every
 			// tool that requires a permission, so a server started here would
@@ -2252,6 +2381,13 @@ func (d *Daemon) createMCPServer() (*mcp.Server, error) {
 			// tool, is the defect. Refuse to create it; New fails with the
 			// error (#444) rather than run without the enabled transport.
 			return nil, ErrMCPAuthorizationBackendRequired{}
+		}
+		// A token without a scope grant has its tool permission decided by
+		// the IAM PEP (SPEC row 116, #1995).
+		if d.iamService != nil {
+			if pep := d.iamService.PEP(); pep != nil {
+				mcpConfig.PEPClient = pep
+			}
 		}
 	}
 
@@ -2365,6 +2501,7 @@ func (w *quicbaasServiceWrapper) ValidateToken(ctx context.Context, token string
 	return &mcp.TokenValidationResult{
 		Valid:     resp.Valid,
 		UserID:    resp.UserID,
+		TenantID:  resp.TenantID,
 		Roles:     resp.Roles,
 		ExpiresAt: resp.ExpiresAt,
 	}, nil
@@ -2384,13 +2521,42 @@ func (a *quicbaasServiceAdapter) ValidateToken(ctx context.Context, req *quicbaa
 		return nil, err
 	}
 
-	return &quicbaas.ValidateTokenResponse{
+	out := &quicbaas.ValidateTokenResponse{
 		Valid:     resp.Valid,
 		UserID:    resp.UserID,
 		Username:  resp.Username,
 		Roles:     resp.Roles,
 		ExpiresAt: resp.ExpiresAt,
-	}, nil
+	}
+	// The service response carries no tenant, so read it from the token
+	// the service has just verified; an unverified token names none.
+	if resp.Valid {
+		out.TenantID = verifiedTokenTenant(req.AccessToken)
+	}
+	return out, nil
+}
+
+// verifiedTokenTenant returns the tenant_id claim of a JWT access token the
+// QuicBaaS service has already verified. It does not verify the token
+// itself: call it only after the service accepted the token. An opaque
+// token, a malformed payload or a token naming no tenant yields "".
+func verifiedTokenTenant(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		TenantID interface{} `json:"tenant_id"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return ""
+	}
+	tid, _ := claims.TenantID.(string)
+	return tid
 }
 
 // =============================================================================
@@ -2651,6 +2817,11 @@ func (d *Daemon) rollbackPartialStart(ctx context.Context) {
 			d.logger.Warn("startup rollback: REST server stop failed", "error", err)
 		}
 	}
+	// PXE last among the surfaces: until every transport is down a
+	// StartService call can still start the backend, and its run context
+	// outlives the RPC. StopBackend takes the backend's lifecycle lock, so
+	// it also waits for a Start already in flight and stops what it left.
+	d.stopPXEBackend(ctx, "startup rollback")
 	if d.tenantService != nil {
 		if err := d.tenantService.Stop(ctx); err != nil {
 			d.logger.Warn("startup rollback: tenant service stop failed", "error", err)
@@ -2767,6 +2938,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.rollbackPartialStart(ctx)
 			return err
 		}
+		// The boot delivery window starts at TCP accept, not when grpc-go
+		// tags the connection after the HTTP/2 preface (Codex round 4 P1).
+		listener = d.grpcBootStats.wrap(listener)
 		d.grpcListener = listener
 		d.logger.Info("gRPC TCP server starting...", "addr", d.config.GRPCListenAddr)
 
@@ -2789,16 +2963,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Warn("Failed to remove existing gRPC socket", "error", err)
 		}
 
-		listener, err := net.Listen("unix", d.config.GRPCSocketPath)
+		// The socket is created under a restrictive umask and set to
+		// SocketMode; a mode it cannot be given fails Start.
+		listener, err := listenUnixSocket(d.config.GRPCSocketPath, d.config.SocketMode)
 		if err != nil {
 			d.logger.Error(err, "component", "grpc_uds_listener")
 			d.rollbackPartialStart(ctx)
 			return err
-		}
-
-		// Set socket permissions
-		if err := os.Chmod(d.config.GRPCSocketPath, d.config.SocketMode); err != nil {
-			d.logger.Warn("Failed to set gRPC socket permissions", "error", err)
 		}
 
 		d.grpcUDSListener = listener
@@ -2829,6 +3000,21 @@ func (d *Daemon) Start(ctx context.Context) error {
 		d.logger.Info("QUIC server started successfully", "addr", d.quicServer.ListenAddr())
 	}
 
+	// Start the enabled pxe: section's backend, so devices boot after a
+	// restart without an operator StartService call (#2590 review r2). A
+	// backend that cannot start fails startup; the rollback stops it.
+	if err := d.pxeGRPCService.StartBackend(ctx); err != nil {
+		d.logger.Error(err, "component", "pxe_backend")
+		d.rollbackPartialStart(ctx)
+		return err
+	}
+
+	if d.deviceService != nil {
+		d.deviceService.StartChallengeSweeper(attestChallengeSweepInterval)
+	}
+	if d.sdnService != nil {
+		d.stopTopologyPublisher = d.sdnService.startTopologyPublisher(d.logger)
+	}
 	d.running.Store(true)
 
 	// Attach overlay IPsec to charon behind the floor New installed.
@@ -2861,6 +3047,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if d.verdictFeed != nil {
 		d.verdictFeed.Close()
 	}
+	if d.deviceService != nil {
+		d.deviceService.StopChallengeSweeper()
+	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -2871,6 +3060,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if !d.running.Load() {
 		return ErrDaemonNotRunning{}
 	}
+
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
 
 	// Close health registry
 	if d.healthRegistry != nil {
@@ -2936,14 +3128,21 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
 
+	// Both gRPC servers drain within one deadline.
+	drainCtx, cancelDrain := context.WithTimeout(ctx, d.config.ShutdownTimeout)
+	defer cancelDrain()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
 		d.logger.Info("Stopping gRPC UDS server...")
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -2952,15 +3151,21 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "TCP", d.grpcServer)
 		d.logger.Info("gRPC TCP server stopped")
 	}
 	if d.grpcListener != nil {
 		_ = d.grpcListener.Close()
 	}
 
+	// Close the PXE backend only after every transport has stopped and
+	// drained, so no PXE request is still in flight against it.
+	d.closePXEBackend("stop", 0)
+
 	// Trigger shutdown through the service
-	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
+	d.grpcDrained.Store(true)
+	defer d.grpcDrained.Store(false)
+	_, err := d.service.shutdown(ctx, &platformv1.ShutdownRequest{
 		Graceful:       true,
 		TimeoutSeconds: uint32(d.config.ShutdownTimeout.Seconds()),
 	})
@@ -2969,18 +3174,151 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	return err
 }
 
+// drainGRPCServer stops server gracefully and returns once it is drained. A
+// call that does not end, such as a stream whose client stopped reading so
+// that its Send is blocked, holds GracefulStop: when ctx ends or a ForceStop
+// fires, the transports are closed instead, which fails the blocked calls. A
+// handler that ignores its cancelled context is not waited for beyond
+// forceStopTimeoutSeconds.
+func (d *Daemon) drainGRPCServer(ctx context.Context, name string, server GRPCServerInterface) {
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		server.GracefulStop()
+	}()
+	select {
+	case <-drained:
+		return
+	case <-ctx.Done():
+	case <-d.forceStop.wait():
+	}
+	d.logger.Warn("gRPC server did not drain; closing its connections", "server", name)
+
+	// GracefulStop holds the server's lock while it waits for a handler whose
+	// connection is already gone, and Stop needs that lock, so neither may be
+	// waited for without a bound.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		server.Stop()
+		<-drained
+	}()
+	timer := time.NewTimer(forceStopTimeoutSeconds * time.Second)
+	defer timer.Stop()
+	select {
+	case <-stopped:
+	case <-timer.C:
+		d.logger.Warn("gRPC handlers still running after their connections closed", "server", name)
+	}
+}
+
 // forceStopTimeoutSeconds is the deadline ForceStop hands each service's
 // Stop. A forced stop ignores the error a failed or expired Stop returns.
 const forceStopTimeoutSeconds = 5
+
+// closePXEBackend stops the PXE backend named in the pxe: section, if any,
+// releasing its iPXE listener and VLAN integration (#1694). A failure is
+// logged; the rest of the shutdown goes on.
+func (d *Daemon) closePXEBackend(phase string, timeout time.Duration) {
+	if d.pxeGRPCService == nil {
+		return
+	}
+	done := make(chan error, 1)
+	svc := d.pxeGRPCService
+	go func() { done <- svc.Close() }()
+	// A graceful stop waits for the close until a ForceStop fires: Stop
+	// holds d.mu here, and a backend stuck in Close must not keep the
+	// forced stop waiting on that lock (#1694, #2590 review item 6).
+	var deadline <-chan time.Time
+	forced := d.forceStop.wait()
+	if timeout > 0 {
+		// ForceStop's own close is bounded by its deadline, not the
+		// signal it fired itself.
+		forced = nil
+		// A forced stop bounds the close: a backend stuck in Close must
+		// not hold the daemon's shutdown past the deadline (#1694).
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			d.logger.Warn(phase+": PXE backend close failed", "error", err)
+		}
+	case <-deadline:
+		d.logger.Warn(phase+": PXE backend close did not finish before the deadline", "timeout", timeout)
+	case <-forced:
+		d.logger.Warn(phase + ": PXE backend close abandoned for a forced stop")
+	}
+}
+
+// forceStopSignal is a broadcast a ForceStop fires once per stop; the zero
+// value is ready to use.
+type forceStopSignal struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func (f *forceStopSignal) channel() chan struct{} {
+	if f.ch == nil {
+		f.ch = make(chan struct{})
+	}
+	return f.ch
+}
+
+// wait returns a channel closed once fire is called.
+func (f *forceStopSignal) wait() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.channel()
+}
+
+// fire closes the channel wait returns; a second fire is a no-op.
+func (f *forceStopSignal) fire() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ch := f.channel()
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+}
+
+// reset arms the signal again for the next stop.
+func (f *forceStopSignal) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ch = nil
+}
+
+// stopPXEBackend stops the PXE backend's iPXE server and keeps the backend
+// initialized, so a Start retry after a startup rollback serves PXE.
+func (d *Daemon) stopPXEBackend(ctx context.Context, phase string) {
+	if d.pxeGRPCService == nil {
+		return
+	}
+	if err := d.pxeGRPCService.StopBackend(ctx); err != nil {
+		d.logger.Warn(phase+": PXE backend stop failed", "error", err)
+	}
+}
 
 // ForceStop immediately stops the daemon
 func (d *Daemon) ForceStop() error {
 	if !d.running.Load() {
 		return ErrDaemonNotRunning{}
 	}
+	if d.deviceService != nil {
+		d.deviceService.StopChallengeSweeper()
+	}
 
+	// A graceful Stop may hold d.mu while a PXE backend Close hangs; the
+	// signal makes it give way so the forced stop is not blocked behind it.
+	d.forceStop.fire()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	defer d.forceStop.reset()
 
 	// Re-check under the lock, as Stop does.
 	if !d.running.Load() {
@@ -3028,6 +3366,9 @@ func (d *Daemon) ForceStop() error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3048,8 +3389,12 @@ func (d *Daemon) ForceStop() error {
 		_ = d.grpcListener.Close()
 	}
 
+	// Close the PXE backend only after every transport has stopped; the
+	// backend's Close also waits for any PXE call still in flight.
+	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
+
 	// Force shutdown through the service
-	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+	_, _ = d.service.shutdown(context.Background(), &platformv1.ShutdownRequest{
 		Graceful:       false,
 		TimeoutSeconds: forceStopTimeoutSeconds,
 	})
@@ -3264,6 +3609,17 @@ func (d *Daemon) VPNGRPCServiceServer() *VPNGRPCService {
 	return d.vpnGRPCService
 }
 
+// BMCRestHandler returns the BMC REST handler backing /api/v1/bmc, or nil
+// when the daemon has no BMC service.
+func (d *Daemon) BMCRestHandler() bmcwebsvc.RestHandler {
+	return d.bmcRestHandler
+}
+
+// ProxyGRPCServiceServer returns the proxy gRPC service backing /api/v1/proxy.
+func (d *Daemon) ProxyGRPCServiceServer() *grpccreds.ProxyGRPCService {
+	return d.proxyGRPCService
+}
+
 // VPNControlPlane returns the control-plane VPN service, or nil when the
 // daemon runs without a platform store.
 func (d *Daemon) VPNControlPlane() *vpn.Service {
@@ -3271,13 +3627,13 @@ func (d *Daemon) VPNControlPlane() *vpn.Service {
 }
 
 // TenantGRPCServer returns the Tenant gRPC server backing /api/v1/tenants.
-// Returns nil if the tenant service is not configured or has not registered
-// its gRPC server yet.
+// Returns nil only if the tenant service is not configured; the server exists
+// whether or not a gRPC listener registered it.
 func (d *Daemon) TenantGRPCServer() *TenantGRPCServer {
 	if d.tenantService == nil {
 		return nil
 	}
-	return d.tenantService.grpcServer
+	return d.tenantService.tenantServer()
 }
 
 // RESTServer returns the REST server for direct access.
@@ -3331,15 +3687,16 @@ func (d *Daemon) MCPServiceProvider() *MCPServiceProvider {
 
 // SetClusterService injects the platform cluster servicer behind every
 // cluster transport: the registered gRPC ClusterService (TCP and Unix
-// socket), which the REST /cluster routes, the QUIC cluster category and the
-// MCP cluster tools all call.
+// socket), which the REST /cluster routes, the QUIC cluster category, the
+// MCP cluster tools and an embedded host's ServiceRegistry (the embedded
+// SDK transport) all call.
 // A nil svc clears it.
 //
-// NOTHING CALLS THIS IN PRODUCTION, in any build. There is no tagged
-// wiring that constructs a *ClusterService and injects it here, so every
-// cluster operation reports the service as not configured — with -tags
-// cluster exactly as without it. Do not read the build tag as the
-// difference. See #334.
+// serve (and every embedded host) sets it through appbackends.WireSDKBackends
+// with a servicer over the embedded go-quicbaas service, which reads the Raft
+// cluster that service already runs (status, nodes, leader). Leave and Join
+// answer Unavailable because the pinned go-quicbaas has no leave or join seam.
+// See #334.
 func (d *Daemon) SetClusterService(svc ClusterServicer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -3604,11 +3961,18 @@ func (d *Daemon) autoStartServices(ctx context.Context) {
 	}
 }
 
-// stopServers stops all server components
+// stopServers stops all server components, draining the gRPC servers within
+// one shutdown timeout. It does nothing when Stop has drained them already.
 func (d *Daemon) stopServers() error {
+	if d.grpcDrained.Load() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d.config.ShutdownTimeout)
+	defer cancel()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(ctx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -3616,7 +3980,7 @@ func (d *Daemon) stopServers() error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(ctx, "TCP", d.grpcServer)
 	}
 	if d.grpcListener != nil {
 		_ = d.grpcListener.Close()
@@ -3669,8 +4033,11 @@ func (d *Daemon) registerHealthCheckers() {
 		return
 	}
 
-	// Register CA service health checker if available
-	if d.caService != nil {
+	// Register the CA service health checker when a CA is expected: one is
+	// loaded, or a CA configuration lets InitCA bring one up. The checker reads
+	// the shared CA holder, so a CA InitCA brings up at runtime is monitored
+	// too. A daemon with no CA and no CA configuration has no CA readiness.
+	if d.caService != nil && (d.caService.authority() != nil || d.caService.initCA != nil) {
 		checker := NewCAServiceHealthChecker(d.caService)
 		if checker != nil {
 			if err := d.healthRegistry.Register(checker); err != nil {
@@ -3815,19 +4182,21 @@ func (d *Daemon) SwitchService() *SwitchGRPCService {
 	return d.switchGRPCService
 }
 
+// MountSwitchREST mounts the switch port routes on the daemon REST listener
+// behind the REST scope guard. It is a no-op without a REST listener or a
+// switch service; a refused mount is returned so startup stops.
+func (d *Daemon) MountSwitchREST(svc device.SwitchServiceProvider) error {
+	if d.concreteRestServer == nil || svc == nil {
+		return nil
+	}
+	return MountRESTRoutes(d.concreteRestServer, RESTRoutes{Switch: svc}, d.restGuard)
+}
+
 // BMCService returns the BMC gRPC service, or nil when not wired.
 func (d *Daemon) BMCService() *BMCGRPCService {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.bmcGRPCService
-}
-
-// BMCRestHandler returns the BMC REST handler the console (webservice)
-// router mounts admin-gated, or nil when the daemon built no BMC service.
-func (d *Daemon) BMCRestHandler() bmcwebsvc.RestHandler {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.bmcRestHandler
 }
 
 // SetPIVBackend wires a backend into the PIV service.
@@ -3895,14 +4264,19 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	d.logger.Info("FIDO2 backend wired")
 }
 
-// deviceAKTrust returns the platform CA as the trust anchor for device
-// attestation certificates, or nil when no CA is configured so that device
-// quotes fail closed rather than chain against nothing.
-func deviceAKTrust(config *Config) AKTrustAnchor {
-	if config == nil || config.CAService == nil {
-		return nil
+// deviceGRPCOptions are the options of the daemon's device service. The
+// service requires a server-issued challenge on every attest request; the QUIC
+// handler and the MCP provider follow the same service (#2136).
+func deviceGRPCOptions(config *Config, caHolder *CAHolder, logger *slog.Logger) []DeviceGRPCOption {
+	return []DeviceGRPCOption{
+		WithDeviceAttestChallengeRequired(),
+		WithDeviceAKTrust(caHolder),
+		WithDeviceVerdictSink(deviceVerdictSink(config)),
+		WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger)),
+		WithDeviceLifecycle(config.DeviceLifecycle),
+		WithDeviceTemplateService(config.DeviceTemplateService),
+		WithDeviceBootCA(caHolder),
 	}
-	return config.CAService
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

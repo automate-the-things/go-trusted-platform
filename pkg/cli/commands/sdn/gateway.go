@@ -32,7 +32,7 @@ func NewGatewayCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 
 Gateway modes:
   - Overlay: VXLAN tunneling for east-west VM/container traffic
-  - Edge: IoT device onboarding, DHT bootstrap, NAT traversal
+  - Edge: IoT device onboarding, NAT traversal
   - Transit: Announce platform IPv4/IPv6 blocks to ISPs/fabric
 
 Examples:
@@ -71,7 +71,7 @@ Shows:
   - Gateway ID and node ID
   - Active modes (overlay, edge, transit)
   - Speaker tier (backbone, datacenter, coordinator)
-  - Reputation, uptime, and health status
+  - Uptime and health status
 
 Examples:
   platformctl sdn gateway status
@@ -168,7 +168,7 @@ Examples:
 
 Examples:
   platformctl sdn gateway bgp announce --prefix 2001:DB8::/36
-  platformctl sdn gateway bgp announce --prefix 203.0.113.0/24 --next-hop 10.0.0.1`,
+  platformctl sdn gateway bgp announce --prefix 203.0.113.0/24 --next-hop 198.51.100.1`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runBGPAnnounce(getFlags(), prefix, nextHop)
 		},

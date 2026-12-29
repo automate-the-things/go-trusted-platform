@@ -24,15 +24,24 @@ import (
 // path: gRPC would otherwise accept the target and fail on the first RPC.
 var ErrEmptySocketPath = errors.New("socket path is empty")
 
+// ErrClientClosed is returned by a wait on a Client that was closed.
+var ErrClientClosed = errors.New("gatewayd ipc: client is closed")
+
 // ErrPeerDenied reports a Unix socket caller whose kernel-verified uid is
 // not admitted to the method it called.
 type ErrPeerDenied struct {
 	Method string
 	UID    uint32
 	PID    int32
+	// Bound is the registration the connection was bound to, under
+	// registered identity; empty under uid admission.
+	Bound string
 }
 
 func (e *ErrPeerDenied) Error() string {
+	if e.Bound != "" {
+		return fmt.Sprintf("gatewayd ipc: uid %d (pid %d), %s, is not admitted to %s", e.UID, e.PID, e.Bound, e.Method)
+	}
 	return fmt.Sprintf("gatewayd ipc: uid %d (pid %d) is not admitted to %s", e.UID, e.PID, e.Method)
 }
 
@@ -139,7 +148,8 @@ func (e *ErrRemoteService) Unwrap() error {
 // child did not answer: nothing listens on the socket, the peer policy
 // refused the caller, or the call failed in transit. It matches
 // *gateway.ErrServiceNotActive for Service, so every API transport reports
-// it as the service being unavailable.
+// it as the service being unavailable. NotConfigured stays false: whether the
+// child has the service is unknown until it answers.
 type ErrServiceUnreachable struct {
 	Socket  string
 	Service string

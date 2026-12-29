@@ -41,7 +41,7 @@ func TestSnapshotRunningGateway(t *testing.T) {
 	cfg := validConfig()
 	cfg.BGP = &bgp.BGPConfig{
 		ASN:      65001,
-		RouterID: netip.MustParseAddr("10.0.0.1"),
+		RouterID: netip.MustParseAddr("192.0.2.1"),
 	}
 	cfg.Host = &HostRuntime{BGPServer: &fakeBGPServer{}}
 	gw, err := NewGateway(cfg)
@@ -51,7 +51,6 @@ func TestSnapshotRunningGateway(t *testing.T) {
 	if err := gw.RegisterServiceHandler(&registeredTestHandler{name: ServicePXE}); err != nil {
 		t.Fatalf("RegisterServiceHandler: %v", err)
 	}
-	gw.SetNodeMetrics(validNodeMetrics())
 	if err := gw.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -80,7 +79,7 @@ func TestSnapshotRunningGateway(t *testing.T) {
 	if snap.DHCP.Status != "stopped" {
 		t.Fatalf("DHCP.Status = %q, want stopped", snap.DHCP.Status)
 	}
-	if snap.BGP.LocalASN != 65001 || snap.BGP.RouterID != "10.0.0.1" {
+	if snap.BGP.LocalASN != 65001 || snap.BGP.RouterID != "192.0.2.1" {
 		t.Fatalf("BGP state = %+v", snap.BGP)
 	}
 	if snap.Annotations["state"] == "" || snap.Annotations["uptime"] == "" {
@@ -117,7 +116,6 @@ func TestSnapshotDegradedGateway(t *testing.T) {
 	if err := gw.RegisterServiceHandler(&unhealthyTestHandler{name: ServiceProxy}); err != nil {
 		t.Fatalf("RegisterServiceHandler: %v", err)
 	}
-	gw.SetNodeMetrics(validNodeMetrics())
 	if err := gw.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}

@@ -184,6 +184,11 @@ func (r *ToolRegistry) registerTenantTools() {
 					"type":        "object",
 					"description": "Key-value annotations for tenant metadata",
 				},
+				"isolation_class": map[string]interface{}{
+					"type":        "string",
+					"enum":        []string{string(tenant.IsolationClassSharedNetwork), string(tenant.IsolationClassDedicatedCluster)},
+					"description": "How the tenant's records are kept apart from those of the other tenants. A class this deployment does not give is refused.",
+				},
 				"max_vms": map[string]interface{}{
 					"type":        "integer",
 					"description": "Maximum number of VMs (compute quota)",
@@ -531,6 +536,29 @@ func (r *ToolRegistry) registerTenantTools() {
 			"required": []string{"tenant_id"},
 		},
 	})
+
+	// tenant_create_initial_admin_invitation - System tenant mints a tenant's owner invitation
+	r.addTool(mcpwire.ToolDefinition{
+		Name:        "tenant_create_initial_admin_invitation",
+		Description: "Create the owner (initial administrator) invitation for a tenant. System tenant only.",
+		InputSchema: tenantInitialAdminInvitationBinding.schema(),
+	})
+}
+
+// tenantInitialAdminInvitationBinding binds the tool's arguments to
+// TenantService.CreateInitialAdminInvitation.
+var tenantInitialAdminInvitationBinding = grpcToolMethod(
+	platformv1.TenantServiceServer.CreateInitialAdminInvitation, "tenant_id", "email")
+
+// executeTenantCreateInitialAdminInvitation creates a tenant's owner
+// invitation through the TenantService, which refuses any caller outside the
+// system tenant.
+func (r *ToolRegistry) executeTenantCreateInitialAdminInvitation(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	server, err := r.tenantServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tenantInitialAdminInvitationBinding.call(server, ctx, args)
 }
 
 // executeTenantList handles the tenant_list tool (ListTenants).
@@ -596,14 +624,20 @@ func (r *ToolRegistry) executeTenantCreate(ctx context.Context, args map[string]
 		return nil, err
 	}
 
+	class, err := isolationClassFromArgs(args)
+	if err != nil {
+		return nil, err
+	}
+
 	resp, err := server.CreateTenant(ctx, &platformv1.CreateTenantRequest{
-		Name:         getString(args, "name"),
-		DisplayName:  getString(args, "display_name"),
-		Labels:       getStringMap(args, "labels"),
-		Annotations:  getStringMap(args, "annotations"),
-		ComputeQuota: computeQuotaFromArgs(args),
-		NetworkQuota: networkQuotaFromArgs(args),
-		StorageQuota: storageQuotaFromArgs(args),
+		Name:           getString(args, "name"),
+		DisplayName:    getString(args, "display_name"),
+		Labels:         getStringMap(args, "labels"),
+		Annotations:    getStringMap(args, "annotations"),
+		ComputeQuota:   computeQuotaFromArgs(args),
+		NetworkQuota:   networkQuotaFromArgs(args),
+		StorageQuota:   storageQuotaFromArgs(args),
+		IsolationClass: class,
 	})
 	if err != nil {
 		return nil, err
@@ -1018,7 +1052,32 @@ func tenantStateName(state platformv1.TenantState) string {
 	return state.String()
 }
 
-// formatTenant renders a Tenant as a tool result.
+// isolationClassNames maps the wire isolation class to the tenant package's
+// class word, which is what the other tenant surfaces show.
+var isolationClassNames = map[platformv1.TenantIsolationClass]string{
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_SHARED_NETWORK:    string(tenant.IsolationClassSharedNetwork),
+	platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_DEDICATED_CLUSTER: string(tenant.IsolationClassDedicatedCluster),
+}
+
+// isolationClassFromArgs reads the isolation_class argument. An absent or empty
+// one asks for no class. A value that names none has no number to send, so it is
+// refused here as the server refuses a number that names none.
+func isolationClassFromArgs(args map[string]interface{}) (platformv1.TenantIsolationClass, error) {
+	value, ok := args["isolation_class"]
+	if !ok || value == nil || value == "" {
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil
+	}
+	for class, name := range isolationClassNames {
+		if value == name {
+			return class, nil
+		}
+	}
+	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED,
+		status.Error(codes.InvalidArgument, tenant.ErrInvalidIsolationClass{Value: fmt.Sprint(value)}.Error())
+}
+
+// formatTenant renders a Tenant as a tool result. A tenant with no isolation
+// class has no isolation_class entry.
 func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	if t == nil {
 		return nil
@@ -1044,6 +1103,9 @@ func formatTenant(t *platformv1.Tenant) map[string]interface{} {
 	}
 	if annotations := t.GetAnnotations(); len(annotations) > 0 {
 		result["annotations"] = annotations
+	}
+	if class, ok := isolationClassNames[t.GetIsolationClass()]; ok {
+		result["isolation_class"] = class
 	}
 
 	return result

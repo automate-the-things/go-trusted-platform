@@ -141,7 +141,7 @@ func (cp TrustedPlatformPlugin) ServeDNS(ctx context.Context, w dns.ResponseWrit
 		return plugin.NextOrFailure(cp.Name(), cp.Next, ctx, w, r)
 	}
 
-	if port == strconv.Itoa(Configuration.PublicServer.Port) && zone.Internal {
+	if zone.Internal && Configuration.PublicServer != nil && port == strconv.Itoa(Configuration.PublicServer.Port) {
 
 		// Reject queries for internal zones against the public server
 
@@ -613,12 +613,17 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 	if zone.Name == "" {
 		return &DetailError{Err: ErrServerZoneUndefined, Detail: " (" + serverType + " server)"}
 	}
+	// Queries look the zone up by its absolute name.
+	zone.Name = absoluteZoneName(zone.Name)
 
 	ctx := context.Background()
 
-	// Check if the zone already exists in the datastore
+	// Check if the zone already exists in the datastore. Only the typed miss
+	// lets the zone be saved: Save replaces a stored row, and a failed read
+	// such as "shard not found" does not show that there is none.
 	existingZone, err := zoneDAO.GetByName(ctx, zone.Name)
-	if err != nil && !isNotFoundError(err) {
+	var missing quicbaas.ErrNotFoundByIndex
+	if err != nil && !errors.As(err, &missing) {
 		return &ZoneError{Op: "look up", Zone: zone.Name, Err: err}
 	}
 
@@ -634,6 +639,10 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "expand", Zone: zone.Name, Err: err}
 		}
 
+		// Drop address records left with no address (an unset public
+		// address macro), so nothing unresolved is signed or saved
+		dropUnresolvedAddressRecords(&zone)
+
 		// Sign the zone with DNSSEC if enabled
 		if err := signZoneIfEnabled(&zone); err != nil {
 			return &ZoneError{Op: "sign", Zone: zone.Name, Err: err}
@@ -644,8 +653,20 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "save", Zone: zone.Name, Err: err}
 		}
 		log.Infof("Zone %s (%s server) saved to datastore", zone.Name, serverType)
-	} else if needsDNSSECSigning(existingZone) {
-		// The zone already exists, so the only outstanding work is signing it.
+		return nil
+	}
+
+	// The zone already exists: restore the public address records a first
+	// boot with no public address held back, then (re)sign it. SignZone
+	// clears the old DNSSEC records, so re-signing is safe.
+	pendingBefore := len(existingZone.PendingAddressRecords)
+	restored := restorePublicAddressRecords(existingZone, zone)
+	if restored {
+		// The zone data changed: a newer serial tells secondaries to
+		// transfer it again.
+		existingZone.RecordSet.SOARecord.Serial++
+	}
+	if restored || needsDNSSECSigning(existingZone) {
 		log.Infof("Zone %s (%s server) needs DNSSEC signing, signing...", zone.Name, serverType)
 
 		// Sign the existing zone
@@ -658,6 +679,12 @@ func processZone(zone entities.Zone, zoneDAO dao.ZoneDAO, serverType string) err
 			return &ZoneError{Op: "update", Zone: zone.Name, Err: err}
 		}
 		log.Infof("Zone %s (%s server) DNSSEC signed and saved", zone.Name, serverType)
+	} else if len(existingZone.PendingAddressRecords) != pendingBefore {
+		// Only the pending list changed (a pending name got a CNAME): no
+		// record data changed, so keep the serial and signatures.
+		if err := zoneDAO.Save(ctx, existingZone); err != nil {
+			return &ZoneError{Op: "update", Zone: zone.Name, Err: err}
+		}
 	}
 
 	return nil
@@ -771,13 +798,13 @@ func SignUnsignedZones() error {
 
 	if Configuration.InternalServer != nil && Configuration.InternalServer.Zone.Name != "" {
 		zones = append(zones, zoneRef{
-			name:       Configuration.InternalServer.Zone.Name,
+			name:       absoluteZoneName(Configuration.InternalServer.Zone.Name),
 			serverType: "internal",
 		})
 	}
 	if Configuration.PublicServer != nil && Configuration.PublicServer.Zone.Name != "" {
 		zones = append(zones, zoneRef{
-			name:       Configuration.PublicServer.Zone.Name,
+			name:       absoluteZoneName(Configuration.PublicServer.Zone.Name),
 			serverType: "public",
 		})
 	}
@@ -822,6 +849,9 @@ func Save(ctx context.Context, zone *entities.Zone) error {
 		return &MessageError{Msg: "zone DAO not initialized - plugin setup may not have completed"}
 	}
 
+	if zone.Name != "" {
+		zone.Name = absoluteZoneName(zone.Name)
+	}
 	if zone.ID == 0 {
 		zone.ID = util.NewID([]byte(zone.Name))
 	}

@@ -191,7 +191,7 @@ export interface RemovePXEDeviceRequest {
 export interface UpdatePXEStateRequest {
   /** Device ID */
   deviceId: string;
-  /** New state */
+  /** New state; updateState sends it as the PROVISIONING_STATE_ proto enum name the server decodes */
   state: ProvisioningState;
   /** Reason */
   reason?: string;

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -61,10 +62,27 @@ type clusterServicerRef struct {
 // daemon's ClusterServicer. It holds the servicer behind an atomic pointer:
 // the gRPC service is registered before the servicer exists, and requests
 // read it without a lock. Until a servicer is set every operation returns
-// grpcapi.ErrClusterServiceUnavailable (gRPC Unavailable, REST 503).
+// grpcapi.ErrClusterServiceUnavailable (gRPC Unavailable, REST 503) with the
+// reason SERVICE_NOT_CONFIGURED.
 type clusterGRPCBackend struct {
 	ref atomic.Pointer[clusterServicerRef]
 	now func() time.Time
+}
+
+// errClusterServicerAbsent is the ErrClusterServiceUnavailable of a node that
+// has no cluster servicer. It carries the reason SERVICE_NOT_CONFIGURED, which
+// an operation that a wired servicer does not support must not carry.
+type errClusterServicerAbsent struct{}
+
+// Error returns the text of the error it wraps.
+func (e errClusterServicerAbsent) Error() string { return e.Unwrap().Error() }
+
+// Unwrap returns the class of the error.
+func (errClusterServicerAbsent) Unwrap() error { return grpcapi.ErrClusterServiceUnavailable{} }
+
+// GRPCStatus classifies the error as Unavailable with the typed reason.
+func (errClusterServicerAbsent) GRPCStatus() *status.Status {
+	return ErrClusterNotConfigured{}.GRPCStatus()
 }
 
 func newClusterGRPCBackend() *clusterGRPCBackend {
@@ -84,7 +102,7 @@ func (b *clusterGRPCBackend) set(svc ClusterServicer) {
 func (b *clusterGRPCBackend) servicer() (ClusterServicer, error) {
 	ref := b.ref.Load()
 	if ref == nil {
-		return nil, grpcapi.ErrClusterServiceUnavailable{}
+		return nil, errClusterServicerAbsent{}
 	}
 	return ref.svc, nil
 }
@@ -168,7 +186,9 @@ func (b *clusterGRPCBackend) Leave(
 }
 
 // GetStatus reports the cluster state and this node; with IncludeNodes it
-// also lists every member.
+// also lists every member. Membership is read for every request, so both
+// forms report the same local node: this node's member record, or, when it
+// is not a member, its ID with an unspecified state.
 func (b *clusterGRPCBackend) GetStatus(
 	ctx context.Context,
 	req *grpcapi.ClusterGetStatusRequest,
@@ -181,8 +201,12 @@ func (b *clusterGRPCBackend) GetStatus(
 	if err != nil {
 		return nil, err
 	}
+	nodes, err := svc.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
 	resp := &grpcapi.ClusterGetStatusResponse{
-		LocalNode: localClusterNode(svc, ""),
+		LocalNode: memberLocalNode(svc.NodeID(), nodes),
 		Timestamp: b.now().Unix(),
 	}
 	if !req.IncludeNodes {
@@ -190,20 +214,12 @@ func (b *clusterGRPCBackend) GetStatus(
 		return resp, nil
 	}
 
-	nodes, err := svc.Nodes(ctx)
-	if err != nil {
-		return nil, err
-	}
 	var leader *ClusterNodeInfo
 	if nodes != nil {
 		leader = nodes.Leader
 		resp.Nodes = make([]*grpcapi.ClusterNodeInfo, 0, len(nodes.Nodes))
 		for _, n := range nodes.Nodes {
-			node := clusterNodeToGRPC(n)
-			if n.ID == svc.NodeID() {
-				resp.LocalNode = node
-			}
-			resp.Nodes = append(resp.Nodes, node)
+			resp.Nodes = append(resp.Nodes, clusterNodeToGRPC(n))
 		}
 	}
 	resp.Cluster = clusterInfoToGRPC("", st, leader)
@@ -307,9 +323,8 @@ func paginateClusterNodes(nodes []*grpcapi.ClusterNodeInfo, page, pageSize uint3
 	}
 }
 
-// clusterStates maps ClusterStatusInfo.State (the pkg/cluster
-// ClusterState values) to the gRPC cluster state. Unknown states map to
-// ClusterStateUnspecified.
+// clusterStates maps ClusterStatusInfo.State to the gRPC cluster state.
+// Unknown states map to ClusterStateUnspecified.
 var clusterStates = map[string]grpcapi.ClusterStateType{
 	"bootstrapping": grpcapi.ClusterStateInitializing,
 	"joining":       grpcapi.ClusterStateInitializing,
@@ -326,9 +341,8 @@ type clusterNodeCondition struct {
 	health grpcapi.HealthStatusType
 }
 
-// clusterNodeConditions maps ClusterNodeInfo.State (the pkg/cluster
-// NodeState strings) to the gRPC node state and health. Unknown states map
-// to the unspecified values.
+// clusterNodeConditions maps ClusterNodeInfo.State to the gRPC node state and
+// health. Unknown states map to the unspecified values.
 var clusterNodeConditions = map[string]clusterNodeCondition{
 	"healthy":   {grpcapi.NodeStateActive, grpcapi.HealthStatusHealthy},
 	"suspect":   {grpcapi.NodeStateUnreachable, grpcapi.HealthStatusDegraded},
@@ -384,8 +398,9 @@ func clusterNodeToGRPC(n ClusterNodeInfo) *grpcapi.ClusterNodeInfo {
 	}
 }
 
-// localClusterNode describes the serving node after a successful
-// membership change.
+// localClusterNode describes the serving node only after a successful
+// membership change (the Bootstrap and Join responses), which is why its
+// state is ACTIVE. GetStatus reads the node from membership instead.
 func localClusterNode(svc ClusterServicer, name string) *grpcapi.ClusterNodeInfo {
 	role := grpcapi.NodeRoleFollower
 	if svc.IsLeader() {
@@ -396,6 +411,25 @@ func localClusterNode(svc ClusterServicer, name string) *grpcapi.ClusterNodeInfo
 		Name:  name,
 		Role:  role,
 		State: grpcapi.NodeStateActive,
+	}
+}
+
+// memberLocalNode returns the member record of node id from membership,
+// keeping the state membership reports (an "unknown" state reads
+// unspecified). A node absent from membership, or nil membership, is
+// reported by ID as a follower in the unspecified state, never as ACTIVE.
+func memberLocalNode(id uint64, nodes *ClusterNodesInfo) *grpcapi.ClusterNodeInfo {
+	if nodes != nil {
+		for _, n := range nodes.Nodes {
+			if n.ID == id {
+				return clusterNodeToGRPC(n)
+			}
+		}
+	}
+	return &grpcapi.ClusterNodeInfo{
+		ID:    formatClusterNodeID(id),
+		Role:  grpcapi.NodeRoleFollower,
+		State: grpcapi.NodeStateUnspecified,
 	}
 }
 

@@ -623,6 +623,16 @@ export interface DeleteSnapshotRequest {
 }
 
 /**
+ * Get snapshot request (GetSnapshotRequest).
+ */
+export interface GetSnapshotRequest {
+  /** VM ID */
+  vmId: string;
+  /** Snapshot ID */
+  snapshotId: string;
+}
+
+/**
  * List snapshots request
  */
 export interface ListSnapshotsRequest {
@@ -642,6 +652,68 @@ export interface MigrateVMRequest {
   liveMigration?: boolean;
   /** Bandwidth limit in Mbps */
   bandwidthLimitMbps?: number;
+}
+
+/** Guest shape the destination needs to build a migration receiver (proto VMMigrationSpec) */
+export interface VMMigrationSpec {
+  /** Memory in MB */
+  memoryMb?: number;
+  /** Number of vCPUs */
+  cpus?: number;
+  /** Disk size */
+  diskSize?: string;
+  /** Boot mode */
+  bootMode?: string;
+  /** Secure boot enabled */
+  secureBoot?: boolean;
+  /** KVM acceleration enabled */
+  enableKvm?: boolean;
+  /** vTPM enabled */
+  tpmEnabled?: boolean;
+  /** Network mode */
+  networkMode?: string;
+  /** MAC address */
+  macAddress?: string;
+  /** Source guest arch: "x86_64" | "aarch64"; empty means x86_64 */
+  arch?: string;
+  /** Every network interface, the management interface first; without it, the one interface of networkMode and macAddress */
+  interfaces?: VMMigrationInterface[];
+}
+
+/** Network interface a migrating guest arrives with (proto VMMigrationInterface) */
+export interface VMMigrationInterface {
+  /** Interface id */
+  id: string;
+  /** Network name; empty means the network of the host's bridge */
+  network?: string;
+  /** MAC address */
+  macAddress?: string;
+  /** IP addresses */
+  ipAddresses?: string[];
+  /** PCIe root port the device is on; empty for the management interface */
+  rootPort?: string;
+  /** True for the management interface */
+  management?: boolean;
+}
+
+/** Ask the destination to ready a receiver for an incoming VM */
+export interface PrepareMigrationRequest {
+  /** Source instance id (informational) */
+  vmId: string;
+  /** Guest name */
+  vmName: string;
+  /** Migration mode */
+  mode: 'cold' | 'live';
+  /** Guest shape for the receiver */
+  spec?: VMMigrationSpec;
+}
+
+/** Commit or abort a prepared receiver */
+export interface FinalizeMigrationRequest {
+  /** Receiver id returned by PrepareMigration */
+  receiverId: string;
+  /** true registers and resumes the received VM, false aborts */
+  commit: boolean;
 }
 
 /**
@@ -737,14 +809,6 @@ export interface AttestVMRequest {
 }
 
 /**
- * Request to attest a container
- */
-export interface AttestContainerRequest {
-  /** Container ID */
-  id: string;
-}
-
-/**
  * Verify VM attestation request
  */
 export interface VerifyVMAttestationRequest {
@@ -816,6 +880,22 @@ export interface StopVMResponse {
  * Reboot VM response
  */
 export interface RebootVMResponse {
+  /** Operation status */
+  status: ComputeStatus;
+}
+
+/**
+ * Suspend VM response (SuspendVMResponse).
+ */
+export interface SuspendVMResponse {
+  /** Operation status */
+  status: ComputeStatus;
+}
+
+/**
+ * Resume VM response (ResumeVMResponse).
+ */
+export interface ResumeVMResponse {
   /** Operation status */
   status: ComputeStatus;
 }
@@ -918,6 +998,14 @@ export interface ListSnapshotsResponse {
 }
 
 /**
+ * Get snapshot response (GetSnapshotResponse).
+ */
+export interface GetSnapshotResponse {
+  /** The snapshot */
+  snapshot?: Snapshot;
+}
+
+/**
  * Migrate VM response
  */
 export interface MigrateVMResponse {
@@ -925,84 +1013,22 @@ export interface MigrateVMResponse {
   status: ComputeStatus;
 }
 
-/** Suspend VM response */
-export interface SuspendVMResponse {
-  /** Operation status */
-  status: ComputeStatus;
-}
-
-/** Resume VM response */
-export interface ResumeVMResponse {
-  /** Operation status */
-  status: ComputeStatus;
-}
-
-/** Get snapshot response */
-export interface GetSnapshotResponse {
-  /** Snapshot */
-  snapshot: Snapshot;
-}
-
-/** Prepare migration request (run on the destination host) */
-/** The source guest's configuration a migration receiver needs (proto VMMigrationSpec) */
-export interface VMMigrationSpec {
-  /** Memory in MB */
-  memoryMb: number;
-  /** Number of vCPUs */
-  cpus: number;
-  /** Disk size, e.g. "20G" */
-  diskSize?: string;
-  /** Boot mode */
-  bootMode?: string;
-  /** Secure Boot enabled */
-  secureBoot?: boolean;
-  /** KVM acceleration enabled */
-  enableKvm?: boolean;
-  /** vTPM enabled */
-  tpmEnabled?: boolean;
-  /** Network mode */
-  networkMode?: string;
-  /** MAC address */
-  macAddress?: string;
-  /** Source guest arch: "x86_64" or "aarch64"; empty means x86_64 */
-  arch?: string;
-}
-
-export interface PrepareMigrationRequest {
-  /** Source instance ID (informational) */
-  vmId?: string;
-  /** Guest name */
-  vmName: string;
-  /** Migration mode */
-  mode: 'cold' | 'live';
-  /** VM migration spec (required: the daemon refuses a request without one) */
-  spec: VMMigrationSpec;
-}
-
-/** Prepare migration response */
+/** Where the source sends the VM */
 export interface PrepareMigrationResponse {
   /** Operation status */
-  status: ComputeStatus;
-  /** Receiver token passed to FinalizeMigration */
-  receiverId?: string;
-  /** TCP port the receiver listens on */
-  port?: number;
-  /** Host name the source pins in the migration TLS credentials */
-  tlsHostname?: string;
-}
-
-/** Finalize migration request */
-export interface FinalizeMigrationRequest {
-  /** Receiver ID from PrepareMigration */
+  status?: ComputeStatus;
+  /** Token passed back to FinalizeMigration */
   receiverId: string;
-  /** true registers and resumes the received VM, false aborts */
-  commit: boolean;
+  /** TCP port the receiver listens on */
+  port: number;
+  /** Hostname the source pins in the migration TLS credentials */
+  tlsHostname: string;
 }
 
-/** Finalize migration response */
+/** Result of finalizing a receiver */
 export interface FinalizeMigrationResponse {
   /** Operation status */
-  status: ComputeStatus;
+  status?: ComputeStatus;
 }
 
 /**
@@ -1109,7 +1135,35 @@ export interface AttestVMResponse {
 }
 
 /**
- * Response from attesting a container
+ * Verify VM attestation response
+ */
+export interface VerifyVMAttestationResponse {
+  /** Operation status */
+  status: ComputeStatus;
+  /** Whether verified */
+  verified: boolean;
+  /** Verification message */
+  message?: string;
+  /** Actual PCR values */
+  actualPcrs?: PCRValue[];
+}
+
+/**
+ * Attest container request (POST /containers/{id}/attest)
+ */
+export interface AttestContainerRequest {
+  /** Container ID */
+  id: string;
+  /** Nonce (base64). AttestContainer does not bind the quote to it yet; the server takes its own evidence. */
+  nonce?: string;
+  /** PCR indices */
+  pcrIndices?: number[];
+  /** PCR bank */
+  pcrBank?: PCRBank;
+}
+
+/**
+ * Attest container response
  */
 export interface AttestContainerResponse {
   /** Operation status */
@@ -1134,20 +1188,6 @@ export interface AttestContainerResponse {
   configDigest?: string;
   /** Whether the server verified the quote */
   verified?: boolean;
-  /** Attestation time (RFC 3339) */
+  /** Quote timestamp */
   timestamp?: string;
-}
-
-/**
- * Verify VM attestation response
- */
-export interface VerifyVMAttestationResponse {
-  /** Operation status */
-  status: ComputeStatus;
-  /** Whether verified */
-  verified: boolean;
-  /** Verification message */
-  message?: string;
-  /** Actual PCR values */
-  actualPcrs?: PCRValue[];
 }

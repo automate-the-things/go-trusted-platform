@@ -108,7 +108,7 @@ func TestLocalCACertIssuer_IssueCertificate_BuildsTheCSRAndReturnsAMatchingKey(t
 		CommonName:   "node-1",
 		Organization: "tenant-a",
 		DNSNames:     []string{"node-1.local"},
-		IPAddresses:  []string{"10.0.0.5", "not-an-ip", "::1"},
+		IPAddresses:  []string{"192.0.2.5", "not-an-ip", "::1"},
 		Usage:        "server",
 		ValidityDays: 30,
 	})
@@ -126,7 +126,7 @@ func TestLocalCACertIssuer_IssueCertificate_BuildsTheCSRAndReturnsAMatchingKey(t
 	for _, ip := range ca.csr.IPAddresses {
 		ips = append(ips, ip.String())
 	}
-	if !slices.Equal(ips, []string{"10.0.0.5", "::1"}) {
+	if !slices.Equal(ips, []string{"192.0.2.5", "::1"}) {
 		t.Errorf("CSR IPs = %v, want the unparseable entry dropped", ips)
 	}
 	if ca.opts.ValidityDays != 30 || ca.opts.SPIFFETrustDomain != "" || ca.opts.SPIFFEName != "" {
@@ -151,6 +151,48 @@ func TestLocalCACertIssuer_IssueCertificate_BuildsTheCSRAndReturnsAMatchingKey(t
 	}
 	if resp.SerialNumber != "2" || !resp.NotBefore.Equal(cert.NotBefore) || !resp.NotAfter.Equal(cert.NotAfter) {
 		t.Errorf("response metadata = serial %q, %v..%v", resp.SerialNumber, resp.NotBefore, resp.NotAfter)
+	}
+}
+
+// mTLS takes the tenant from the subject OU only (#2020), so the local CA's
+// CSR must carry the requested OU, and no empty OU when none is requested.
+func TestLocalCACertIssuer_IssueCertificate_CarriesTheRequestedOU(t *testing.T) {
+	cases := []struct {
+		name string
+		ou   string
+		want []string
+	}{
+		{name: "requested OU", ou: "tenant-a", want: []string{"tenant-a"}},
+		{name: "no OU", ou: "", want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := newSigningCA(t)
+			resp, err := PlatformCertIssuer(ca, nil).IssueCertificate(context.Background(), &certclient.IssueCertificateRequest{
+				CommonName:         "node-1",
+				Organization:       "tenant-a",
+				OrganizationalUnit: tc.ou,
+				Usage:              "client",
+				ValidityDays:       30,
+			})
+			if err != nil {
+				t.Fatalf("IssueCertificate: %v", err)
+			}
+			if got := ca.csr.Subject.OrganizationalUnit; !slices.Equal(got, tc.want) {
+				t.Errorf("CSR OrganizationalUnit = %q, want %q", got, tc.want)
+			}
+			certBlock, _ := pem.Decode([]byte(resp.CertificatePEM))
+			if certBlock == nil {
+				t.Fatal("certificate is not PEM")
+			}
+			cert, err := x509.ParseCertificate(certBlock.Bytes)
+			if err != nil {
+				t.Fatalf("parse certificate: %v", err)
+			}
+			if got := cert.Subject.OrganizationalUnit; !slices.Equal(got, tc.want) {
+				t.Errorf("certificate OrganizationalUnit = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -660,6 +660,9 @@ func TestBuildServerTLSWithClientCAs(t *testing.T) {
 	if tlsCfg.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("MinVersion = %x, want TLS 1.3", tlsCfg.MinVersion)
 	}
+	if !tlsCfg.SessionTicketsDisabled {
+		t.Fatal("a listener that checks client certificates issues session tickets")
+	}
 
 	// No cert file: no server TLS.
 	noTLS := publicProxyConfig()
@@ -906,7 +909,7 @@ sdn:
     base: 10.0.0.0/8
     overrides:
       - zone: fabric
-        subnet: 10.4.100.0/22
+        subnet: 198.18.100.0/22
 control-plane:
   enabled: true
   base-url: https://cp.example.com:8443
@@ -935,7 +938,7 @@ control-plane:
 	}
 	// netip.Prefix decodes only through the TextUnmarshaler decode hook;
 	// a regression here means prefix-bearing configs fail startup.
-	if env.Base.String() != "10.0.0.0/8" || env.Overrides[0].Subnet.String() != "10.4.100.0/22" {
+	if env.Base.String() != "10.0.0.0/8" || env.Overrides[0].Subnet.String() != "198.18.100.0/22" {
 		t.Fatalf("environment prefixes: base %v override %v", env.Base, env.Overrides[0].Subnet)
 	}
 	if cfg.ControlPlane == nil || !cfg.ControlPlane.Enabled {
@@ -1039,7 +1042,7 @@ func TestBuildHostRuntimeWithoutProxy(t *testing.T) {
 func TestLoadServeConfigSecretStore(t *testing.T) {
 	yaml := []byte(`
 secret-store:
-  quicbaas-addr: 10.4.6.10:9443
+  quicbaas-addr: 192.0.2.10:9443
   quicbaas-transport: grpc
   timeout: 3s
 `)
@@ -1055,7 +1058,7 @@ secret-store:
 	if cfg.Secrets == nil {
 		t.Fatal("secret-store section must decode")
 	}
-	if cfg.Secrets.QuicBaaSAddr != "10.4.6.10:9443" || cfg.Secrets.QuicBaaSTransport != "grpc" {
+	if cfg.Secrets.QuicBaaSAddr != "192.0.2.10:9443" || cfg.Secrets.QuicBaaSTransport != "grpc" {
 		t.Fatalf("secret store: %+v", cfg.Secrets)
 	}
 	if cfg.Secrets.Timeout != 3*time.Second {

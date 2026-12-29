@@ -14,12 +14,17 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	platform "github.com/jeremyhahn/go-trusted-platform/sdk/go"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -30,7 +35,9 @@ import (
 // requires, and connects the SDK's QUIC adapter as a caller holding scopes.
 func connectInvitationQUIC(t *testing.T, server platformv1.InvitationServiceServer, scopes ...string) grpc.ClientConnInterface {
 	t.Helper()
-	validator := &quicScopeValidator{scopes: scopes}
+	// The caller is bound to the tenant the parity requests name (#2009)
+	// and is the verified user they name as inviter and revoker.
+	validator := &quicScopeValidator{scopes: scopes, tenant: "tenant-1", subject: "99"}
 	handler, err := NewQUICServiceHandler(logging.DefaultLogger(),
 		WithQUICAuthMiddleware(quic.NewAuthMiddleware(quic.WithQUICTokenValidator(validator))))
 	if err != nil {
@@ -52,4 +59,53 @@ func TestSDKQUIC_InvitationMethods(t *testing.T) {
 func TestSDKQUIC_InvitationMethodsRefuse(t *testing.T) {
 	testSDKInvitationRefusesScope(t, "QUIC", connectInvitationQUIC)
 	testSDKInvitationRefusesNotFound(t, "QUIC", connectInvitationQUIC)
+}
+
+// TestSDKQUIC_InvitationWrongStateIsFailedPrecondition checks that an
+// invitation whose state refuses the call reaches the QUIC caller as
+// FailedPrecondition, the code gRPC gives, and not as InvalidArgument.
+func TestSDKQUIC_InvitationWrongStateIsFailedPrecondition(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		refuse func(f *fakeInvitationServicer)
+	}{
+		{
+			name:   "accept of an accepted invitation",
+			method: platformv1.InvitationService_AcceptInvitation_FullMethodName,
+			refuse: func(f *fakeInvitationServicer) {
+				f.acceptReturned = platformservice.ErrInvitationAlreadyAccepted{Token: "tok-1"}
+			},
+		},
+		{
+			name:   "accept of an expired invitation",
+			method: platformv1.InvitationService_AcceptInvitation_FullMethodName,
+			refuse: func(f *fakeInvitationServicer) {
+				f.acceptReturned = platformservice.ErrInvitationExpired{Token: "tok-1"}
+			},
+		},
+		{
+			name:   "revoke of a revoked invitation",
+			method: platformv1.InvitationService_RevokeInvitation_FullMethodName,
+			refuse: func(f *fakeInvitationServicer) {
+				f.revokeReturned = platformservice.ErrInvitationAlreadyRevoked{ID: 42}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := invitationSDKRequests()[tt.method]
+
+			direct := newInvitationSDKFixture()
+			tt.refuse(direct.svc)
+			_, err := invokeInvitationServer(direct.server, tt.method, req)
+			require.Equal(t, codes.FailedPrecondition, status.Code(err), "gRPC: %v", err)
+
+			via := newInvitationSDKFixture()
+			tt.refuse(via.svc)
+			conn := connectInvitationQUIC(t, via.server, "*:*")
+			err = conn.Invoke(context.Background(), tt.method, req, invitationSDKReplies()[tt.method])
+			require.Equal(t, codes.FailedPrecondition, status.Code(err), "QUIC: %v", err)
+		})
+	}
 }

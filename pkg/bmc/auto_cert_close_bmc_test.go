@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
-
-	"github.com/jeremyhahn/go-trusted-platform/pkg/memguard"
 )
 
 var (
@@ -71,7 +69,7 @@ func TestAutoCertManager_PrimaryFactoryErrorIsReturned(t *testing.T) {
 		t.Fatalf("NewAutoCertManager: %v", err)
 	}
 	defer m.Close()
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := NewSecret([]byte("k"))
 	defer key.Destroy()
 
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -94,7 +92,7 @@ func TestAutoCertManager_AutoProbeTLSProviderFailure(t *testing.T) {
 	}
 	defer m.Close()
 
-	key := memguard.NewMemoryEnclave([]byte("k"))
+	key := NewSecret([]byte("k"))
 	defer key.Destroy()
 
 	err = m.ReplaceWebCertificate(context.Background(), []byte("c"), key)

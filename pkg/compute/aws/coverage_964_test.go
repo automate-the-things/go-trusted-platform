@@ -363,10 +363,10 @@ func TestPollInstanceUntil(t *testing.T) {
 func TestToInstance_IPMetadata(t *testing.T) {
 	o := newTestOrchestrator(t, &fakeEC2{})
 	ec2Inst := runningInstance("i-1")
-	ec2Inst.PrivateIpAddress = awssdk.String("10.0.0.5")
+	ec2Inst.PrivateIpAddress = awssdk.String("192.0.2.5")
 	ec2Inst.PublicIpAddress = awssdk.String("203.0.113.9")
 	inst := o.toInstance(&ec2Inst, "node-01")
-	if inst.Metadata["private_ip"] != "10.0.0.5" || inst.Metadata["public_ip"] != "203.0.113.9" {
+	if inst.Metadata["private_ip"] != "192.0.2.5" || inst.Metadata["public_ip"] != "203.0.113.9" {
 		t.Fatalf("metadata = %v, want private and public IPs", inst.Metadata)
 	}
 	if inst.Metadata["availability_zone"] != "us-east-1a" {

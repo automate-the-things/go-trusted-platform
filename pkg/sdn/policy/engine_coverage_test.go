@@ -31,6 +31,7 @@ func TestEngine_FlowInstallationErrors(t *testing.T) {
 		controller.installError = errors.New("flow installation failed")
 
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -60,6 +61,7 @@ func TestEngine_FlowInstallationErrors(t *testing.T) {
 	t.Run("Flow installation fails during SetPortState unauthorized", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -81,6 +83,7 @@ func TestEngine_FlowInstallationErrors(t *testing.T) {
 	t.Run("Flow installation fails during SetPortState blocked", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -99,6 +102,7 @@ func TestEngine_FlowInstallationErrors(t *testing.T) {
 	t.Run("Flow deletion fails during RemovePolicy", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -124,6 +128,7 @@ func TestEngine_FlowInstallationErrors(t *testing.T) {
 	t.Run("Flow deletion fails during OnCertificateExpired", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -156,6 +161,7 @@ func TestEngine_AuthenticatePortErrorPaths(t *testing.T) {
 		validator := NewDefaultCertificateValidator(roots, intermediates)
 
 		config := Config{
+			Decider:              testPortDecider(),
 			BridgeName:           "br0",
 			FlowController:       controller,
 			CertificateValidator: validator,
@@ -167,7 +173,8 @@ func TestEngine_AuthenticatePortErrorPaths(t *testing.T) {
 		// Create an expired certificate — validation fails before extraction
 		cert := createTestCertificate(t, x509.Certificate{
 			Subject: pkix.Name{
-				Organization: []string{"tenant-1"},
+				OrganizationalUnit: []string{"tenant-1"},
+				Organization:       []string{"tenant-1"},
 			},
 			NotBefore: time.Now().Add(-48 * time.Hour),
 			NotAfter:  time.Now().Add(-24 * time.Hour),
@@ -186,6 +193,7 @@ func TestEngine_AuthenticatePortErrorPaths(t *testing.T) {
 	t.Run("Policy extraction fails", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -209,6 +217,7 @@ func TestEngine_AuthenticatePortErrorPaths(t *testing.T) {
 	t.Run("Policy application fails after extraction", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -220,7 +229,8 @@ func TestEngine_AuthenticatePortErrorPaths(t *testing.T) {
 		// (Zone="" and VLAN=0) → "policy application failed: invalid VLAN ID".
 		cert := createTestCertificate(t, x509.Certificate{
 			Subject: pkix.Name{
-				Organization: []string{"tenant-1"},
+				OrganizationalUnit: []string{"tenant-1"},
+				Organization:       []string{"tenant-1"},
 			},
 		})
 
@@ -240,6 +250,7 @@ func TestEngine_ApplyPolicyRollback(t *testing.T) {
 	t.Run("Rollback on flow installation failure", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -273,6 +284,7 @@ func TestEngine_OnCertificateExpiredFlowErrors(t *testing.T) {
 	t.Run("Block flow installation fails after deletion succeeds", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -301,6 +313,7 @@ func TestEngine_RemovePolicyErrors(t *testing.T) {
 	t.Run("Remove policy successfully", func(t *testing.T) {
 		controller := newMockFlowController()
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: controller,
 		}
@@ -335,6 +348,7 @@ func TestEngine_AuthenticatePortStateRecording(t *testing.T) {
 		validator := NewDefaultCertificateValidator(roots, intermediates)
 
 		config := Config{
+			Decider:              testPortDecider(),
 			BridgeName:           "br0",
 			FlowController:       controller,
 			CertificateValidator: validator,
@@ -346,7 +360,8 @@ func TestEngine_AuthenticatePortStateRecording(t *testing.T) {
 		// Create an expired certificate — validation fails before extraction
 		cert := createTestCertificate(t, x509.Certificate{
 			Subject: pkix.Name{
-				Organization: []string{"tenant-1"},
+				OrganizationalUnit: []string{"tenant-1"},
+				Organization:       []string{"tenant-1"},
 			},
 			NotBefore: time.Now().Add(-48 * time.Hour),
 			NotAfter:  time.Now().Add(-24 * time.Hour),

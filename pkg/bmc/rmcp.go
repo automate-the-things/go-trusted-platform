@@ -136,6 +136,11 @@ const (
 // Default UDP timeout for IPMI operations.
 const defaultIPMITimeout = 5 * time.Second
 
+// sessionIdleLimit is how long a session may go without an answer from the BMC
+// before it is replaced ahead of its next use. The BMC ends a session after 60
+// seconds of inactivity (IPMI 2.0 session inactivity timeout, 60 s +/- 3 s).
+const sessionIdleLimit = 45 * time.Second
+
 // Maximum UDP receive buffer size.
 const maxUDPRecvSize = 1024
 
@@ -177,6 +182,16 @@ type rmcpSession struct {
 	// each other's responses. One ipmiClient is shared by every caller of
 	// a profile, hence the lock lives on the session.
 	exchangeMu sync.Mutex
+
+	// lost is set when an exchange ended without a valid answer to the
+	// command that was sent. The BMC may have dropped the session, or the
+	// answer may still arrive and be read as the next command's, so the
+	// session must not be used for a new operation.
+	lost atomic.Bool
+
+	// lastAnswer is when the BMC last answered a command on this session;
+	// nil before the first answer.
+	lastAnswer atomic.Pointer[time.Time]
 
 	closed atomic.Bool
 	logger *slog.Logger
@@ -317,9 +332,6 @@ func (s *rmcpSession) Open(ctx context.Context) error {
 	s.logger.Debug("bmc: keys derived",
 		"sik_len", len(s.sik), "k1_len", len(s.k1), "k2_len", len(s.k2),
 		"auth_algo", s.authAlgo, "integrity_algo", s.integrityAlgo,
-		"sik_hex", fmt.Sprintf("%x", s.sik),
-		"k1_hex", fmt.Sprintf("%x", s.k1),
-		"k2_hex", fmt.Sprintf("%x", s.k2),
 		"kg_used", len(s.kg) > 0)
 
 	// Step 5-6: RAKP Message 3/4
@@ -348,21 +360,44 @@ func (s *rmcpSession) Close() error {
 		return nil
 	}
 	// Best-effort close session command. Ignore errors since we're closing.
+	// The closed flag is already set, so it goes through send, which does
+	// not check it: Send would refuse it and the BMC would keep the
+	// session slot until it timed out.
 	closeData := make([]byte, 4)
 	binary.LittleEndian.PutUint32(closeData, s.bmcSessionID)
-	_, _ = s.Send(netFnApp, cmdCloseSession, closeData)
+	_, _ = s.send(netFnApp, cmdCloseSession, closeData)
 	return s.conn.Close()
 }
 
 // Send sends an IPMI command over the encrypted RMCP+ session and returns
 // the response data (excluding the completion code, which is checked).
+//
+// The session is checked under exchangeMu: a command that waited while the
+// one before it lost the session is refused with errSessionLost, unsent,
+// because the late answer to that one could be read as its own.
 func (s *rmcpSession) Send(netfn, cmd byte, data []byte) ([]byte, error) {
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
 	if s.closed.Load() {
 		return nil, ErrSessionClosed{}
 	}
+	if s.lost.Load() {
+		return nil, errSessionLost{}
+	}
+	return s.exchange(netfn, cmd, data)
+}
+
+// send is Send without the closed and lost checks, for the commands that
+// release what the BMC holds: Close Session and Deactivate Payload.
+func (s *rmcpSession) send(netfn, cmd byte, data []byte) ([]byte, error) {
 	s.exchangeMu.Lock()
 	defer s.exchangeMu.Unlock()
+	return s.exchange(netfn, cmd, data)
+}
 
+// exchange sends one command and reads its answer. The caller holds
+// exchangeMu.
+func (s *rmcpSession) exchange(netfn, cmd byte, data []byte) ([]byte, error) {
 	// Build IPMI message body (inside the session wrapper).
 	// rsAddr=0x20 (BMC), netFn/rsLUN, checksum, rqAddr=0x81, rqSeq/rqLUN, cmd, data, checksum
 	ipmiMsg := buildIPMIMessage(netfn, cmd, data)
@@ -379,11 +414,58 @@ func (s *rmcpSession) Send(netfn, cmd byte, data []byte) ([]byte, error) {
 	// Send and receive.
 	resp, err := s.sendRecv(packet)
 	if err != nil {
+		s.lost.Store(true)
 		return nil, err
 	}
 
 	// Unwrap response.
-	return s.unwrapResponse(resp, cmd, netfn)
+	answer, err := s.unwrapResponse(resp, cmd, netfn)
+	s.noteAnswer(err)
+	return answer, err
+}
+
+// noteAnswer records the outcome of an exchange that read a datagram. A
+// completion code is the BMC's answer to the command, so the session works;
+// any other error means the datagram was not an answer to it.
+func (s *rmcpSession) noteAnswer(err error) {
+	var completion ErrCompletionCode
+	if err != nil && !errors.As(err, &completion) {
+		s.lost.Store(true)
+		return
+	}
+	now := time.Now()
+	s.lastAnswer.Store(&now)
+}
+
+// unusable reports that the session is closed, lost, or idle for so long that
+// the BMC may have ended it.
+func (s *rmcpSession) unusable() bool {
+	if s.closed.Load() || s.lost.Load() {
+		return true
+	}
+	last := s.lastAnswer.Load()
+	return last != nil && time.Since(*last) > sessionIdleLimit
+}
+
+// abandon closes a session the BMC may no longer know. It sends Close Session
+// so that a BMC that does know it frees the slot, but unlike Close it does not
+// wait for the answer.
+func (s *rmcpSession) abandon() {
+	if s.closed.Swap(true) {
+		return
+	}
+	s.exchangeMu.Lock()
+	defer s.exchangeMu.Unlock()
+	if s.conn == nil {
+		return
+	}
+	closeData := make([]byte, 4)
+	binary.LittleEndian.PutUint32(closeData, s.bmcSessionID)
+	packet, err := s.wrapPayload(buildIPMIMessage(netFnApp, cmdCloseSession, closeData))
+	if err == nil && s.conn.SetWriteDeadline(time.Now().Add(s.timeout)) == nil {
+		_, _ = s.conn.Write(packet)
+	}
+	_ = s.conn.Close()
 }
 
 // getChannelAuthCapabilities sends an IPMI 1.5 unauthenticated Get Channel

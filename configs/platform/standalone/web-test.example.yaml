@@ -103,7 +103,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -112,12 +112,14 @@ certificate-authority:
   require-password: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
       keystores:
         software:
+          password: "kms://ca/root/software/password?ensure=true&len=32&enc=base64"
           platform-policy: true
         tpm2:
           srk-handle: 0x81000001
@@ -180,11 +182,13 @@ certificate-authority:
           - hostmaster@localhost
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
       keystores:
         software:
+          password: "kms://ca/issuing/software/password?ensure=true&len=32&enc=base64"
           platform-policy: true
         tpm2:
           srk-handle: 0x81000001

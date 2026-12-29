@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -162,6 +163,23 @@ func (m *mockDNSService) CreateZone(ctx context.Context, zoneName string) error 
 	return nil
 }
 
+// CreateZoneFrom refuses a name already in zones, with or without its
+// trailing dot, and otherwise stores through Save, so saveErr still scripts
+// a failed create.
+func (m *mockDNSService) CreateZoneFrom(ctx context.Context, zone *entities.Zone) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	bare := strings.TrimSuffix(zone.Name, ".")
+	if _, ok := m.zones[bare]; ok {
+		return dns.ErrZoneAlreadyExists
+	}
+	if _, ok := m.zones[bare+"."]; ok {
+		return dns.ErrZoneAlreadyExists
+	}
+	return m.Save(ctx, zone)
+}
+
 func (m *mockDNSService) DeleteZone(ctx context.Context, zoneName string) error {
 	if m.deleteErr != nil {
 		return m.deleteErr
@@ -286,6 +304,27 @@ func TestDNSServiceServer_CreateZone_SaveError(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
+}
+
+func TestDNSServiceServer_CreateZone_AlreadyExists(t *testing.T) {
+	mock := newMockDNSService()
+	stored := &entities.Zone{Name: "example.com.", TenantID: "tenant-a", Description: "held-by-tenant-a", TTL: 600}
+	mock.zones[stored.Name] = stored
+	server := NewDNSServiceServer(mock, testLogger())
+
+	for _, name := range []string{"example.com.", "example.com"} {
+		_, err := server.CreateZone(context.Background(), &platformv1.CreateZoneRequest{Name: name, Ttl: 60})
+
+		require.Error(t, err)
+		st, ok := status.FromError(err)
+		require.True(t, ok)
+		assert.Equal(t, codes.AlreadyExists, st.Code(), "create %q", name)
+		assert.NotContains(t, st.Message(), "tenant-a")
+		assert.NotContains(t, st.Message(), "held-by-tenant-a")
+	}
+	assert.Same(t, stored, mock.zones["example.com."])
+	assert.Equal(t, uint32(600), stored.TTL)
+	assert.Len(t, mock.zones, 1)
 }
 
 func TestDNSServiceServer_GetZone_Success(t *testing.T) {
@@ -793,6 +832,74 @@ func TestDNSServiceServer_AddRecord_SaveError(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
+}
+
+// TestDNSServiceServer_RecordMutationsClearPendingAddressRecords checks that
+// an operator add, delete or update of an address record through the gRPC
+// handlers (which REST and QUIC delegate to) clears the pending template
+// entry of that owner, so a restart never restores a record the operator
+// deleted or replaced.
+func TestDNSServiceServer_RecordMutationsClearPendingAddressRecords(t *testing.T) {
+	aWWW := func(value string) *platformv1.Record {
+		return &platformv1.Record{
+			Type:   platformv1.RecordType_RECORD_TYPE_A,
+			Record: &platformv1.Record_A{A: &platformv1.ARecord{Name: "www", Value: value, Ttl: 3600}},
+		}
+	}
+	seed := func(withRecord bool) *mockDNSService {
+		mock := newMockDNSService()
+		zone := &entities.Zone{
+			ID:                    1,
+			Name:                  "example.com.",
+			PendingAddressRecords: []string{"A/www", "AAAA/mail"},
+		}
+		if withRecord {
+			zone.RecordSet.ARecords = []*entities.ARecord{{Name: "www", Value: "192.0.2.1", TTL: 3600}}
+		}
+		mock.zones["example.com."] = zone
+		return mock
+	}
+	assertCleared := func(t *testing.T, mock *mockDNSService) {
+		t.Helper()
+		saved := mock.zones["example.com."]
+		require.NotNil(t, saved)
+		assert.Equal(t, []string{"AAAA/mail"}, saved.PendingAddressRecords)
+	}
+
+	t.Run("add", func(t *testing.T) {
+		mock := seed(false)
+		server := NewDNSServiceServer(mock, testLogger())
+		_, err := server.AddRecord(context.Background(), &platformv1.AddRecordRequest{
+			ZoneName: "example.com.",
+			Record:   aWWW("192.0.2.10"),
+		})
+		require.NoError(t, err)
+		assertCleared(t, mock)
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		mock := seed(true)
+		server := NewDNSServiceServer(mock, testLogger())
+		_, err := server.DeleteRecord(context.Background(), &platformv1.DeleteRecordRequest{
+			ZoneName: "example.com.",
+			Type:     platformv1.RecordType_RECORD_TYPE_A,
+			Name:     "www",
+		})
+		require.NoError(t, err)
+		assertCleared(t, mock)
+	})
+
+	t.Run("update", func(t *testing.T) {
+		mock := seed(true)
+		server := NewDNSServiceServer(mock, testLogger())
+		_, err := server.UpdateRecord(context.Background(), &platformv1.UpdateRecordRequest{
+			ZoneName:  "example.com.",
+			OldRecord: aWWW("192.0.2.1"),
+			NewRecord: aWWW("192.0.2.20"),
+		})
+		require.NoError(t, err)
+		assertCleared(t, mock)
+	})
 }
 
 func TestDNSServiceServer_DeleteRecord_Success(t *testing.T) {
@@ -1309,6 +1416,45 @@ func TestDNSServiceServer_Register_Error(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.Equal(t, codes.Internal, st.Code())
+}
+
+// TestDNSServiceServer_Register_RefusalCodes checks that a refusal from the DNS
+// service answers its own gRPC code (and so its own HTTP status), not Internal.
+func TestDNSServiceServer_Register_RefusalCodes(t *testing.T) {
+	tests := []struct {
+		err  error
+		code codes.Code
+	}{
+		{dns.ErrZoneAlreadyExists, codes.AlreadyExists},
+		{dns.ErrRegistrationDisabled, codes.FailedPrecondition},
+		{dns.ErrInternalRegistrationDisabled, codes.FailedPrecondition},
+		{dns.ErrExternalRegistrationDisabled, codes.FailedPrecondition},
+		{dns.ErrInvalidIPAddress, codes.InvalidArgument},
+		{dns.ErrParsingDomainName, codes.InvalidArgument},
+		{dns.ErrInvalidPrivateIP, codes.InvalidArgument},
+		{dns.ErrInvalidPublicIP, codes.InvalidArgument},
+		{dns.ErrInvalidPrivateTLD, codes.InvalidArgument},
+		{dns.ErrInvalidPublicTLD, codes.InvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			mock := newMockDNSService()
+			mock.registerErr = tt.err
+			server := NewDNSServiceServer(mock, testLogger())
+
+			req := &platformv1.RegisterRequest{
+				Fqdn: "host.example.com",
+				Ip:   "192.168.1.100",
+			}
+
+			_, err := server.Register(context.Background(), req)
+
+			require.Error(t, err)
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.code, st.Code())
+		})
+	}
 }
 
 // Resolve Tests

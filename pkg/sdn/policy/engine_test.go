@@ -86,6 +86,11 @@ func (m *mockFlowController) DeleteFlow(bridgeName string, match string) error {
 	return nil
 }
 
+func (m *mockFlowController) DeleteFlowsByPortKeepHold(bridgeName, portID string) error {
+	return m.DeleteFlowsByPort(bridgeName, portID)
+}
+func (m *mockFlowController) DeleteHoldFlow(string, string) error { return nil }
+
 func (m *mockFlowController) DeleteFlowsByPort(bridgeName string, portID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -188,6 +193,7 @@ func TestNewEngine(t *testing.T) {
 
 	t.Run("Valid config", func(t *testing.T) {
 		config := Config{
+			Decider:        testPortDecider(),
 			BridgeName:     "br0",
 			FlowController: flowController,
 		}
@@ -200,6 +206,7 @@ func TestNewEngine(t *testing.T) {
 
 	t.Run("Missing bridge name", func(t *testing.T) {
 		config := Config{
+			Decider:        testPortDecider(),
 			FlowController: flowController,
 		}
 
@@ -210,6 +217,7 @@ func TestNewEngine(t *testing.T) {
 
 	t.Run("Missing flow controller", func(t *testing.T) {
 		config := Config{
+			Decider:    testPortDecider(),
 			BridgeName: "br0",
 		}
 
@@ -220,6 +228,7 @@ func TestNewEngine(t *testing.T) {
 
 	t.Run("With monitoring enabled", func(t *testing.T) {
 		config := Config{
+			Decider:          testPortDecider(),
 			BridgeName:       "br0",
 			FlowController:   flowController,
 			EnableMonitoring: true,
@@ -461,7 +470,8 @@ func TestEngine_AuthenticatePort(t *testing.T) {
 
 		cert := createTestCertificate(t, x509.Certificate{
 			Subject: pkix.Name{
-				Organization: []string{"tenant-1"},
+				OrganizationalUnit: []string{"tenant-1"},
+				Organization:       []string{"tenant-1"},
 			},
 		})
 
@@ -561,6 +571,7 @@ func TestEngine_GetMonitor(t *testing.T) {
 
 	t.Run("With monitoring", func(t *testing.T) {
 		config := Config{
+			Decider:          testPortDecider(),
 			BridgeName:       "br0",
 			FlowController:   newMockFlowController(),
 			EnableMonitoring: true,
@@ -577,6 +588,7 @@ func TestEngine_GetMonitor(t *testing.T) {
 func TestEngine_FlowInstallation(t *testing.T) {
 	controller := newMockFlowController()
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: controller,
 	}
@@ -660,6 +672,7 @@ func createTestEngine(t *testing.T) *Engine {
 	t.Helper()
 
 	config := Config{
+		Decider:        testPortDecider(),
 		BridgeName:     "br0",
 		FlowController: newMockFlowController(),
 	}
@@ -688,11 +701,12 @@ func createTestEngineWithZones(t *testing.T) *Engine {
 	require.NoError(t, err)
 
 	config := Config{
+		Decider:         testPortDecider(),
 		BridgeName:      "br0",
 		FlowController:  ctrl,
 		PortController:  ctrl,
 		ZoneFlowManager: zfm,
-		PolicyExtractor: NewX509PolicyExtractor(WithPolicyExtractorZones(zones)),
+		PolicyExtractor: NewX509PolicyExtractor(WithPolicyExtractorDecider(testPortDecider()), WithPolicyExtractorZones(zones)),
 	}
 
 	engine, err := NewEngine(config)
@@ -708,7 +722,8 @@ func createZoneCert(t *testing.T, tenantID, zoneName string) *x509.Certificate {
 	require.NoError(t, err)
 	return createTestCertificate(t, x509.Certificate{
 		Subject: pkix.Name{
-			Organization: []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
+			Organization:       []string{tenantID},
 		},
 		ExtraExtensions: []pkix.Extension{ext},
 	})

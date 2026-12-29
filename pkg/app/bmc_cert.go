@@ -80,9 +80,41 @@ func (o issueBMCCertificateOptions) resolveACMEIssuer() ACMEIssuer {
 // bmcDeployer is the narrow interface the deployment step uses.
 // *bmc.AutoCertManager satisfies this.
 type bmcDeployer interface {
-	ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM *memguard.MemoryEnclave) error
+	ReplaceWebCertificate(ctx context.Context, certPEM []byte, keyPEM bmc.Secret) error
 	GetWebCertificate(ctx context.Context) (*x509.Certificate, error)
 	Close() error
+}
+
+// toCommonKeyConfig converts the bmc-local key block (pkg/bmc imports no
+// core package, #2994) to the core's common.KeyConfig. nil maps to nil.
+func toCommonKeyConfig(k *bmc.KeyConfig) *common.KeyConfig {
+	if k == nil {
+		return nil
+	}
+	out := &common.KeyConfig{
+		CN:                 k.CN,
+		Debug:              k.Debug,
+		Hash:               k.Hash,
+		KeyAlgorithm:       k.KeyAlgorithm,
+		Password:           k.Password,
+		PlatformPolicy:     k.PlatformPolicy,
+		SignatureAlgorithm: k.SignatureAlgorithm,
+		StoreType:          k.StoreType,
+		Exportable:         k.Exportable,
+	}
+	if k.PasswordCache != nil {
+		out.PasswordCache = &common.PasswordCacheConfig{Enabled: k.PasswordCache.Enabled, TTL: k.PasswordCache.TTL}
+	}
+	if k.ECCConfig != nil {
+		out.ECCConfig = &common.ECCConfig{Curve: k.ECCConfig.Curve}
+	}
+	if k.RSAConfig != nil {
+		out.RSAConfig = &common.RSAConfig{KeySize: k.RSAConfig.KeySize}
+	}
+	if k.AESConfig != nil {
+		out.AESConfig = &common.AESConfig{KeySize: k.AESConfig.KeySize, NonceSize: k.AESConfig.NonceSize}
+	}
+	return out
 }
 
 // generateBMCKeyPair produces a fresh keypair for BMC TLS cert
@@ -423,7 +455,7 @@ func issueBMCCertificateCore(
 		return nil, ErrMissingLocalCAIssuer
 	}
 
-	privKey, keyPEM, err := generateBMCKeyPair(bmcCfg.Key)
+	privKey, keyPEM, err := generateBMCKeyPair(toCommonKeyConfig(bmcCfg.Key))
 	if err != nil {
 		return nil, err
 	}

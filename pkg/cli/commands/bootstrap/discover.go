@@ -73,17 +73,67 @@ func runDiscover(configPath string, commonFlags *cli.CommonFlags) error {
 		return ErrPXEDiscoveryFailed{Cause: err}
 	}
 
+	if isStructuredOutput(commonFlags) {
+		results := make([]nodeResult, 0, len(discovered))
+		for i := range discovered {
+			results = append(results, newNodeResult(&discovered[i]))
+		}
+		return cli.NewPrinter(commonFlags.OutputFormat, commonFlags.NoColor).Print(results)
+	}
 	printDiscoveredNodes(discovered)
 	return nil
+}
+
+// nodeResult is what the bootstrap verbs print of one node with --output json
+// or yaml. A bootstrap.DiscoveredNode embeds the node's configuration, BMC
+// credentials included, so it is never printed itself.
+type nodeResult struct {
+	Hostname       string    `json:"hostname"`
+	Role           string    `json:"role"`
+	MACs           []string  `json:"macs"`
+	BMCManaged     bool      `json:"bmc_managed"`
+	Manufacturer   string    `json:"manufacturer,omitempty"`
+	Product        string    `json:"product,omitempty"`
+	EndorsementKey *ekResult `json:"endorsement_key,omitempty"`
+	// Health is set by "bootstrap status" only.
+	Health string `json:"health,omitempty"`
+}
+
+// ekResult names a node's TPM endorsement key and where discovery found it.
+type ekResult struct {
+	Serial string `json:"serial"`
+	Source string `json:"source"`
+}
+
+func newNodeResult(n *bootstrap.DiscoveredNode) nodeResult {
+	result := nodeResult{
+		Hostname:   n.Hostname,
+		Role:       string(n.Role),
+		MACs:       append([]string{}, n.DiscoveredMACs...),
+		BMCManaged: n.BMCManaged,
+	}
+	if n.SystemInfo != nil {
+		result.Manufacturer = n.SystemInfo.Manufacturer
+		result.Product = n.SystemInfo.Product
+	}
+	if n.DiscoveredEK != nil {
+		result.EndorsementKey = &ekResult{Serial: n.DiscoveredEK.Serial, Source: string(n.DiscoveredEK.Source)}
+	}
+	return result
+}
+
+// isStructuredOutput reports whether the caller asked for JSON or YAML.
+func isStructuredOutput(flags *cli.CommonFlags) bool {
+	return flags != nil && (flags.OutputFormat == cli.OutputFormatJSON || flags.OutputFormat == cli.OutputFormatYAML)
 }
 
 // printDiscoveredNodes prints a table of discovered node MAC addresses.
 func printDiscoveredNodes(nodes []bootstrap.DiscoveredNode) {
 	fmt.Fprintf(os.Stdout, "\nDiscovered Nodes (%d)\n", len(nodes))
-	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-		"HOSTNAME", "ROLE", "MAC", "BMC", "SYSTEM INFO")
-	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-		"--------", "----", "---", "---", "-----------")
+	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %-25s %s\n",
+		"HOSTNAME", "ROLE", "MAC", "BMC", "SYSTEM INFO", "EK")
+	fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %-25s %s\n",
+		"--------", "----", "---", "---", "-----------", "--")
 
 	for i := range nodes {
 		n := &nodes[i]
@@ -95,8 +145,17 @@ func printDiscoveredNodes(nodes []bootstrap.DiscoveredNode) {
 		if n.SystemInfo != nil {
 			sysInfo = n.SystemInfo.Manufacturer + " " + n.SystemInfo.Product
 		}
-		fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %s\n",
-			n.Hostname, n.Role, joinMACs(n.DiscoveredMACs), bmcStr, sysInfo)
+		fmt.Fprintf(os.Stdout, "  %-20s %-15s %-18s %-10s %-25s %s\n",
+			n.Hostname, n.Role, joinMACs(n.DiscoveredMACs), bmcStr, sysInfo, discoveredEKLabel(n.DiscoveredEK))
 	}
 	fmt.Fprintln(os.Stdout)
+}
+
+// discoveredEKLabel names a node's EK by its serial and where discovery
+// found it, or "none" when it found none.
+func discoveredEKLabel(ek *bootstrap.DiscoveredEK) string {
+	if ek == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s (%s)", ek.Serial, ek.Source)
 }

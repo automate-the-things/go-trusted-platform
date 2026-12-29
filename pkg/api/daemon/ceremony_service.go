@@ -27,7 +27,7 @@ import (
 
 // ErrCeremonyNotConfigured indicates the ceremony backend is not available
 // on this server (for example the node is not a control plane).
-var ErrCeremonyNotConfigured = errors.New("ceremony: backend not configured")
+var ErrCeremonyNotConfigured error = ErrServiceNotConfigured{Service: "ceremony", Detail: "ceremony: backend not configured"}
 
 // ErrCeremonyOfficerRequired indicates the username was missing.
 var ErrCeremonyOfficerRequired = errors.New("ceremony: username is required")
@@ -37,6 +37,12 @@ var ErrCeremonyChallengeRequired = errors.New("ceremony: nonce and signature are
 
 // ErrCeremonyCSRRequired indicates the CSR payload was missing.
 var ErrCeremonyCSRRequired = errors.New("ceremony: csr_pem is required")
+
+// ErrCeremonyInvalidInit is matched (errors.Is) by every backend error that
+// rejects an Initialize request as malformed, such as a bad M-of-N threshold
+// or an officer list that does not hold N officers. The transports map it to
+// InvalidArgument / HTTP 400.
+var ErrCeremonyInvalidInit = errors.New("ceremony: invalid initialize request")
 
 // ErrCeremonySignatureInvalid indicates the supplied challenge signature
 // could not be decoded.

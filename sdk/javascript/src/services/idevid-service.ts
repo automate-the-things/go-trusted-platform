@@ -23,8 +23,6 @@ import type {
   CreateIDevIDCSRResponse,
   CreateIAKCSRRequest,
   CreateIAKCSRResponse,
-  CreateLDevIDRequest,
-  CreateLDevIDResponse,
   InstallIDevIDCertificateRequest,
   InstallIDevIDCertificateResponse,
   InstallIAKCertificateRequest,
@@ -37,6 +35,8 @@ import type {
   FlushTransientContextsResponse,
   ActivateCredentialRequest,
   ActivateCredentialResponse,
+  CreateLDevIDRequest,
+  CreateLDevIDResponse,
   IDevIDConfig,
   IAKConfig,
   DeviceKeyAlgorithmProtoName,
@@ -44,50 +44,6 @@ import type {
 } from '../types/idevid.js';
 import { DEVICE_KEY_ALGORITHM_PROTO_NAMES, CERT_STORAGE_TYPE_PROTO_NAMES } from '../types/idevid.js';
 import { encodeEnum } from './wire-enum.js';
-import type { DeviceKeyAlgorithm } from '../types/idevid.js';
-
-/**
- * DeviceKeyAlgorithm numbers (idevid.proto). The daemon REST handler
- * (pkg/api/daemon/rest_idevid_ldevid.go) decodes with encoding/json, which
- * reads the enum only as a number; protojson in the webservice accepts it too.
- */
-const DEVICE_KEY_ALGORITHM_NUMBERS: Readonly<Record<DeviceKeyAlgorithm, number>> = {
-  UNSPECIFIED: 0,
-  ECDSA_P256: 1,
-  ECDSA_P384: 2,
-  RSA_2048: 3,
-  RSA_3072: 4,
-};
-
-/** CreateLDevIDRequest as both REST handlers decode it. */
-interface CreateLDevIDWireRequest {
-  template?: CreateLDevIDRequest['template'];
-  algorithm?: number;
-  handle?: number;
-  profile?: string;
-  validity_days?: number;
-  overwrite?: boolean;
-}
-
-/**
- * Maps the daemon's encoding/json field names (certificate_pem, csr_pem) to
- * the declared camelCase response; a webservice (protojson) body passes through.
- */
-function normalizeCreateLDevIDResponse(res: ApiResponse<CreateLDevIDResponse>): ApiResponse<CreateLDevIDResponse> {
-  const data: unknown = res.data;
-  if (data === null || typeof data !== 'object' || !('certificate_pem' in data || 'csr_pem' in data)) {
-    return res;
-  }
-  const { certificate_pem: certificatePem, csr_pem: csrPem, ...rest } = data as Record<string, unknown>;
-  const normalized: Record<string, unknown> = { ...rest };
-  if (certificatePem !== undefined) {
-    normalized.certificatePem = certificatePem;
-  }
-  if (csrPem !== undefined) {
-    normalized.csrPem = csrPem;
-  }
-  return { ...res, data: normalized as unknown as CreateLDevIDResponse };
-}
 
 /** A key config as the REST decoder reads it: enums carry their protobuf names. */
 type WireKeyConfig<T extends IDevIDConfig | IAKConfig> = Omit<T, 'algorithm' | 'storage'> & {
@@ -315,39 +271,6 @@ export class IDevIDService extends BaseService {
     return this.client.delete<DeleteIAKCertificateResponse>(this.buildUrl('/iak/certificate'));
   }
 
-  /**
-   * Create an LDevID: the platform generates the key, builds a CSR and has
-   * the platform CA issue the certificate
-   *
-   * @param request - LDevID creation request
-   * @returns CSR and issued certificate
-   */
-  async createLDevID(request?: CreateLDevIDRequest): Promise<ApiResponse<CreateLDevIDResponse>> {
-    // Both REST handlers accept this shape: the daemon decodes with
-    // encoding/json (int32 algorithm, validity_days), the webservice with
-    // protojson (which also takes enum numbers and the proto field name).
-    const { algorithm, validityDays, ...rest } = request ?? {};
-    const body: CreateLDevIDWireRequest = { ...rest };
-    if (algorithm !== undefined) {
-      const number = DEVICE_KEY_ALGORITHM_NUMBERS[algorithm];
-      if (number === undefined) {
-        throw new RangeError(`createLDevID: unknown algorithm ${String(algorithm)}`);
-      }
-      body.algorithm = number;
-    }
-    if (validityDays !== undefined) {
-      body.validity_days = validityDays;
-    }
-    // No retries: the daemon creates and saves a fresh key on each call, so a
-    // resend after a lost response replaces the just-issued identity
-    // (overwrite=true) or reports a false failure (overwrite=false).
-    return normalizeCreateLDevIDResponse(
-      await this.client.post<CreateLDevIDResponse>(this.buildUrl('/ldevid'), body, {
-        retry: { enabled: false },
-      })
-    );
-  }
-
   // =========================================================================
   // Device Attributes and Utilities
   // =========================================================================
@@ -378,5 +301,23 @@ export class IDevIDService extends BaseService {
    */
   async activateCredential(request: ActivateCredentialRequest): Promise<ApiResponse<ActivateCredentialResponse>> {
     return this.client.post<ActivateCredentialResponse>(this.buildUrl('/activate-credential'), request);
+  }
+
+  /**
+   * Create an LDevID: the device generates the key at the handle, the
+   * platform CA signs its CSR, and the response carries the issued
+   * certificate. Sent once, without retries: a replay could fail on the
+   * handle the first attempt filled.
+   */
+  async createLDevID(request: CreateLDevIDRequest): Promise<ApiResponse<CreateLDevIDResponse>> {
+    const { algorithm, ...rest } = request;
+    return this.client.post<CreateLDevIDResponse>(
+      this.buildUrl('/ldevid'),
+      {
+        ...rest,
+        ...(algorithm !== undefined && { algorithm: encodeEnum('algorithm', DEVICE_KEY_ALGORITHM_PROTO_NAMES, algorithm) }),
+      },
+      { retry: { enabled: false } },
+    );
   }
 }

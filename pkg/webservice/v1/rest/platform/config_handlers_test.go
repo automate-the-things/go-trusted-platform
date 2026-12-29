@@ -200,3 +200,87 @@ func TestValidateConfig_Bad(t *testing.T) {
 		t.Errorf("expected valid=false, got %s", rec.Body.String())
 	}
 }
+
+// TestConfigSurfaces_UnwiredAre503 pins the dark-surface contract the
+// router documents: with no config reloader or no snapshot store wired,
+// the config reload and snapshot routes answer 503 with the "not
+// configured on this daemon" error, not a 500 server fault (#2047).
+func TestConfigSurfaces_UnwiredAre503(t *testing.T) {
+	cases := []struct {
+		name, method, path string
+		reloader           ConfigReloader
+	}{
+		{"reload without reloader", http.MethodPost, "/api/v1/platform/config/reload", nil},
+		{"list without reloader", http.MethodGet, "/api/v1/platform/config/snapshots", nil},
+		{"create without reloader", http.MethodPost, "/api/v1/platform/config/snapshots", nil},
+		{"get without reloader", http.MethodGet, "/api/v1/platform/config/snapshots/a", nil},
+		{"delete without reloader", http.MethodDelete, "/api/v1/platform/config/snapshots/a", nil},
+		{"rollback without reloader", http.MethodPost, "/api/v1/platform/config/snapshots/a/rollback", nil},
+		{"list with nil store", http.MethodGet, "/api/v1/platform/config/snapshots", &storeReloader{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, root := newMountedRouter(t)
+			if tc.reloader != nil {
+				pr.SetConfigReloader(tc.reloader)
+			}
+			rec := serve(root, tc.method, tc.path, "", nil)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503 (body %s)", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "is not configured on this daemon") {
+				t.Fatalf("body %q lacks the not-configured error", rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestCreateSnapshot_Body covers the optional request body: an absent
+// reason gives "manual", and a body that does not decode is refused
+// before a snapshot is taken.
+func TestCreateSnapshot_Body(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set("ca.cn", "cp.example.com")
+
+	cases := []struct {
+		name, body string
+		wantStatus int
+		wantReason string
+	}{
+		{"truncated JSON", `{"reason": "before dns`, http.StatusBadRequest, ""},
+		{"reason is not a string", `{"reason": 7}`, http.StatusBadRequest, ""},
+		{"trailing text", `{} garbage`, http.StatusBadRequest, ""},
+		{"second JSON value", `{"reason": "a"} {"reason": "b"}`, http.StatusBadRequest, ""},
+		{"trailing whitespace", "{\"reason\": \"a\"} \n", http.StatusOK, "a"},
+		{"empty body", "", http.StatusOK, "manual"},
+		{"empty object", `{}`, http.StatusOK, "manual"},
+		{"reason given", `{"reason": "before dns change"}`, http.StatusOK, "before dns change"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newMemSnapshotStore()
+			pr, root := newMountedRouter(t)
+			pr.SetConfigReloader(&storeReloader{store: store})
+
+			rec := serve(root, http.MethodPost, "/api/v1/platform/config/snapshots", tc.body, nil)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d (body %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if tc.wantStatus != http.StatusOK {
+				if len(store.snaps) != 0 {
+					t.Errorf("store holds %d snapshots, want none", len(store.snaps))
+				}
+				return
+			}
+			if len(store.snaps) != 1 {
+				t.Fatalf("store holds %d snapshots, want 1", len(store.snaps))
+			}
+			for _, snap := range store.snaps {
+				if snap.Reason != tc.wantReason {
+					t.Errorf("stored reason = %q, want %q", snap.Reason, tc.wantReason)
+				}
+			}
+		})
+	}
+}

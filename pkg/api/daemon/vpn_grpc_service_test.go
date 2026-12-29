@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -104,7 +105,7 @@ func newVPNTestServer(t *testing.T) (*VPNGRPCService, *quicbaas.MockStorage) {
 				EnrolledPeers:     3,
 				LeasesByDataPlane: map[string]int{"masque": 1},
 				Leases: []gwstate.VPNLeaseState{{
-					ID: "lease-1", TenantID: "acme", DeviceID: "laptop-1", Address: "10.99.0.2",
+					ID: "lease-1", TenantID: "acme", DeviceID: "laptop-1", Address: "198.19.199.2",
 					DataPlane: "masque", Zones: []string{"management"},
 					IssuedAt: reported, ExpiresAt: reported.Add(time.Hour), Renewals: 4,
 				}},
@@ -126,7 +127,7 @@ func newVPNTestServer(t *testing.T) (*VPNGRPCService, *quicbaas.MockStorage) {
 
 func TestVPNGRPCService_PeerLifecycle(t *testing.T) {
 	server, _ := newVPNTestServer(t)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	enrolled, err := server.EnrolPeer(ctx, &platformv1.EnrolVPNPeerRequest{
 		Peer: &platformv1.VPNPeer{TenantId: "acme", DeviceId: "laptop-1", Zones: []string{"management"}},
@@ -152,17 +153,143 @@ func TestVPNGRPCService_PeerLifecycle(t *testing.T) {
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
+// TestVPNGRPCService_RefusesCrossTenantCaller proves a tenant-bound caller
+// reaches only its own tenant: a request naming another tenant, or no tenant
+// (which would list every tenant), is PermissionDenied and reaches no store.
+func TestVPNGRPCService_RefusesCrossTenantCaller(t *testing.T) {
+	server, _ := newVPNTestServer(t)
+	_, err := server.EnrolPeer(operatorContext(), &platformv1.EnrolVPNPeerRequest{
+		Peer: &platformv1.VPNPeer{TenantId: "globex", DeviceId: "phone-1"},
+	})
+	require.NoError(t, err)
+
+	acme := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "op", TenantID: "acme"})
+
+	calls := map[string]func(tenant string) error{
+		"EnrolPeer": func(tenant string) error {
+			_, err := server.EnrolPeer(acme, &platformv1.EnrolVPNPeerRequest{
+				Peer: &platformv1.VPNPeer{TenantId: tenant, DeviceId: "laptop-1"},
+			})
+			return err
+		},
+		"ListPeers": func(tenant string) error {
+			_, err := server.ListPeers(acme, &platformv1.ListVPNPeersRequest{TenantId: tenant})
+			return err
+		},
+		"RevokePeer": func(tenant string) error {
+			_, err := server.RevokePeer(acme, &platformv1.RevokeVPNPeerRequest{TenantId: tenant, DeviceId: "phone-1"})
+			return err
+		},
+		"GetPosturePolicy": func(tenant string) error {
+			_, err := server.GetPosturePolicy(acme, &platformv1.GetVPNPosturePolicyRequest{TenantId: tenant, Name: "corp"})
+			return err
+		},
+		"SetPosturePolicy": func(tenant string) error {
+			_, err := server.SetPosturePolicy(acme, &platformv1.SetVPNPosturePolicyRequest{
+				Policy: &platformv1.VPNPosturePolicy{TenantId: tenant, Name: "corp", Module: vpnTestPolicy},
+			})
+			return err
+		},
+		"DeletePosturePolicy": func(tenant string) error {
+			_, err := server.DeletePosturePolicy(acme, &platformv1.DeleteVPNPosturePolicyRequest{TenantId: tenant, Name: "corp"})
+			return err
+		},
+		"ListPosturePolicies": func(tenant string) error {
+			_, err := server.ListPosturePolicies(acme, &platformv1.ListVPNPosturePoliciesRequest{TenantId: tenant})
+			return err
+		},
+	}
+	for name, call := range calls {
+		for _, tenant := range []string{"globex", ""} {
+			t.Run(name+"/tenant="+tenant, func(t *testing.T) {
+				assert.Equal(t, codes.PermissionDenied, status.Code(call(tenant)))
+			})
+		}
+	}
+
+	// The globex peer survived the refused revocation.
+	listed, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "globex"})
+	require.NoError(t, err)
+	assert.Len(t, listed.GetPeers(), 1)
+
+	// The caller's own tenant is admitted.
+	_, err = server.ListPeers(acme, &platformv1.ListVPNPeersRequest{TenantId: "acme"})
+	require.NoError(t, err)
+}
+
+// TestVPNGRPC_TenantlessCallerCannotListAllTenants proves an authenticated
+// caller with no tenant cannot list every tenant's peers or posture policies
+// by omitting tenant_id: the empty request tenant reads as "all tenants" in
+// the backend, so the refusal must come before the backend is reached.
+func TestVPNGRPC_TenantlessCallerCannotListAllTenants(t *testing.T) {
+	server, storage := newVPNTestServer(t)
+	_, err := server.EnrolPeer(operatorContext(), &platformv1.EnrolVPNPeerRequest{
+		Peer: &platformv1.VPNPeer{TenantId: "globex", DeviceId: "phone-1"},
+	})
+	require.NoError(t, err)
+
+	tenantless := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "op"})
+
+	// A store failure makes any backend call Unavailable, so PermissionDenied
+	// proves the backend was never called.
+	storage.ListError = errors.New("backend must not be called")
+	peers, err := server.ListPeers(tenantless, &platformv1.ListVPNPeersRequest{TenantId: ""})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Nil(t, peers)
+	policies, err := server.ListPosturePolicies(tenantless, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Nil(t, policies)
+	storage.ListError = nil
+
+	// A tenant-bound caller naming its own tenant still lists.
+	globex := context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "op", TenantID: "globex"})
+	listed, err := server.ListPeers(globex, &platformv1.ListVPNPeersRequest{TenantId: "globex"})
+	require.NoError(t, err)
+	assert.Len(t, listed.GetPeers(), 1)
+	_, err = server.ListPosturePolicies(globex, &platformv1.ListVPNPosturePoliciesRequest{TenantId: "globex"})
+	require.NoError(t, err)
+}
+
+// The unbound local operator cannot list every tenant with an empty tenant:
+// the list routes refuse it (InvalidArgument), and naming a tenant lists that
+// tenant only (#2421).
+func TestVPNGRPCService_OperatorEmptyTenantDoesNotListEveryTenant(t *testing.T) {
+	server, _ := newVPNTestServer(t)
+	ctx := operatorContext()
+	for _, tenant := range []string{"acme", "globex"} {
+		_, err := server.EnrolPeer(ctx, &platformv1.EnrolVPNPeerRequest{
+			Peer: &platformv1.VPNPeer{TenantId: tenant, DeviceId: "laptop-1"},
+		})
+		require.NoError(t, err)
+	}
+
+	// #2421: an empty tenant is refused even for the unbound local operator;
+	// no tenant-scoped API reaches the every-tenant read.
+	listed, err := server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: ""})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Nil(t, listed)
+	policies, err := server.ListPosturePolicies(ctx, &platformv1.ListVPNPosturePoliciesRequest{TenantId: ""})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Nil(t, policies)
+
+	// Naming a tenant lists that tenant only.
+	listed, err = server.ListPeers(ctx, &platformv1.ListVPNPeersRequest{TenantId: "acme"})
+	require.NoError(t, err)
+	require.Len(t, listed.GetPeers(), 1)
+	assert.Equal(t, "acme", listed.GetPeers()[0].GetTenantId())
+}
+
 func TestVPNGRPCService_StoreFailureIsUnavailable(t *testing.T) {
 	server, storage := newVPNTestServer(t)
 	storage.ListError = errors.New("raft leader lost")
 
-	_, err := server.ListPeers(context.Background(), &platformv1.ListVPNPeersRequest{})
+	_, err := server.ListPeers(operatorContext(), &platformv1.ListVPNPeersRequest{TenantId: "acme"})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestVPNGRPCService_GetStatusReportsGatewayTelemetry(t *testing.T) {
 	server, _ := newVPNTestServer(t)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	resp, err := server.GetStatus(ctx, &platformv1.GetVPNStatusRequest{})
 	require.NoError(t, err)
@@ -177,7 +304,7 @@ func TestVPNGRPCService_GetStatusReportsGatewayTelemetry(t *testing.T) {
 	assert.Equal(t, uint32(3), vpnGateway.GetEnrolledPeers())
 	assert.Equal(t, map[string]uint32{"masque": 1}, vpnGateway.GetLeasesByDataPlane())
 	require.Len(t, vpnGateway.GetLeases(), 1)
-	assert.Equal(t, "10.99.0.2", vpnGateway.GetLeases()[0].GetAddress())
+	assert.Equal(t, "198.19.199.2", vpnGateway.GetLeases()[0].GetAddress())
 	assert.Equal(t, uint32(4), vpnGateway.GetLeases()[0].GetRenewals())
 	assert.Equal(t, []string{"globex/corp: compile failed"}, vpnGateway.GetPosturePolicyErrors())
 	require.Len(t, vpnGateway.GetRejectedPeers(), 1, "a refused peer is reported with its gateway")
@@ -207,13 +334,13 @@ func TestVPNGRPCService_GetStatusWithoutTelemetryIsUnavailable(t *testing.T) {
 	server, _ := newVPNTestServer(t)
 	server.Backend().(*vpn.Service).SetGatewaySnapshotStore(nil)
 
-	_, err := server.GetStatus(context.Background(), &platformv1.GetVPNStatusRequest{})
+	_, err := server.GetStatus(operatorContext(), &platformv1.GetVPNStatusRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestVPNGRPCService_WithoutBackendEveryRPCIsUnavailable(t *testing.T) {
 	server := NewVPNGRPCService(nil, nil)
-	ctx := context.Background()
+	ctx := operatorContext()
 
 	calls := map[string]func() error{
 		"EnrolPeer": func() error {

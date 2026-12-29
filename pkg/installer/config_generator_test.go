@@ -371,7 +371,7 @@ func TestGenerateInstallConfigTPMDefaults(t *testing.T) {
 	}
 
 	// Check default PCRs
-	expectedPCRs := []uint{0, 7, 9}
+	expectedPCRs := []uint{7, 11}
 	if len(cfg.Security.TPM.SealPCRs) != len(expectedPCRs) {
 		t.Errorf("len(seal_pcrs) = %d, want %d", len(cfg.Security.TPM.SealPCRs), len(expectedPCRs))
 	}
@@ -379,5 +379,23 @@ func TestGenerateInstallConfigTPMDefaults(t *testing.T) {
 		if cfg.Security.TPM.SealPCRs[i] != pcr {
 			t.Errorf("seal_pcrs[%d] = %d, want %d", i, cfg.Security.TPM.SealPCRs[i], pcr)
 		}
+	}
+}
+
+// The operator's web UI install path must reach the generated install config.
+func TestGenerateInstallConfig_KeepsWebUIInstallPath(t *testing.T) {
+	data, err := GenerateInstallConfig(&Config{
+		Disk: &DiskConfig{Device: "/dev/sda"},
+		OS:   &OSConfig{OS: OSAlpine, Version: "3.22.2", WebUIInstallPath: "/srv/web"},
+	})
+	if err != nil {
+		t.Fatalf("GenerateInstallConfig: %v", err)
+	}
+	var cfg InstallConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if cfg.OS.WebUIInstallPath != "/srv/web" {
+		t.Errorf("webui_install_path = %q, want /srv/web", cfg.OS.WebUIInstallPath)
 	}
 }

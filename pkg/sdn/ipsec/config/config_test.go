@@ -26,8 +26,8 @@ func validConfig() *Config {
 	return &Config{
 		Enabled:         true,
 		FabricInterface: "bond0",
-		LocalAddress:    "10.20.0.11",
-		StaticPeers:     []string{"10.20.0.1", "10.20.0.2"},
+		LocalAddress:    "198.51.100.11",
+		StaticPeers:     []string{"198.51.100.1", "198.51.100.2"},
 		Token:           TokenConfig{Handle: "6970736563"},
 	}
 }
@@ -95,15 +95,15 @@ func TestConfigValidateRejects(t *testing.T) {
 		{"interface name too long", func(c *Config) { c.FabricInterface = "a-very-long-ifname" }, "fabric-interface", ErrInvalidInterface},
 		{"interface with slash", func(c *Config) { c.FabricInterface = "eth0/1" }, "fabric-interface", ErrInvalidInterface},
 		{"missing local address", func(c *Config) { c.LocalAddress = "" }, "local-address", ErrRequired},
-		{"local address is a prefix", func(c *Config) { c.LocalAddress = "10.20.0.0/24" }, "local-address", ErrInvalidAddress},
+		{"local address is a prefix", func(c *Config) { c.LocalAddress = "198.51.100.0/24" }, "local-address", ErrInvalidAddress},
 		{"local address unspecified", func(c *Config) { c.LocalAddress = "0.0.0.0" }, "local-address", ErrInvalidAddress},
 		{"local address link-local", func(c *Config) { c.LocalAddress = "fe80::1" }, "local-address", ErrInvalidAddress},
 		{"local address scoped", func(c *Config) { c.LocalAddress = "fd00::1%eth0" }, "local-address", ErrInvalidAddress},
 		{"wildcard peer", func(c *Config) { c.StaticPeers = []string{"0.0.0.0"} }, "static-peers[0]", ErrInvalidAddress},
-		{"multicast peer", func(c *Config) { c.StaticPeers = []string{"10.20.0.1", "239.1.1.1"} }, "static-peers[1]", ErrInvalidAddress},
-		{"peer is a prefix", func(c *Config) { c.StaticPeers = []string{"10.20.0.0/16"} }, "static-peers[0]", ErrInvalidAddress},
-		{"duplicate peer", func(c *Config) { c.StaticPeers = []string{"10.20.0.1", "10.20.0.1"} }, "static-peers[1]", ErrDuplicatePeer},
-		{"peer is the local address", func(c *Config) { c.StaticPeers = []string{"10.20.0.11"} }, "static-peers[0]", ErrDuplicatePeer},
+		{"multicast peer", func(c *Config) { c.StaticPeers = []string{"198.51.100.1", "239.1.1.1"} }, "static-peers[1]", ErrInvalidAddress},
+		{"peer is a prefix", func(c *Config) { c.StaticPeers = []string{"198.51.100.0/24"} }, "static-peers[0]", ErrInvalidAddress},
+		{"duplicate peer", func(c *Config) { c.StaticPeers = []string{"198.51.100.1", "198.51.100.1"} }, "static-peers[1]", ErrDuplicatePeer},
+		{"peer is the local address", func(c *Config) { c.StaticPeers = []string{"198.51.100.11"} }, "static-peers[0]", ErrDuplicatePeer},
 		{"mixed families", func(c *Config) { c.StaticPeers = []string{"fd00::1"} }, "static-peers[0]", ErrFamilyMismatch},
 		{"relative socket", func(c *Config) { c.VICISocket = "charon.vici" }, "vici-socket", ErrRelativePath},
 		{"module given as a path", func(c *Config) { c.Token.Module = "/usr/lib/pkcs11/p11-kit-client.so" }, "token.module", ErrInvalidModule},
@@ -174,19 +174,19 @@ func TestConfigEffectiveDefaults(t *testing.T) {
 
 func TestConfigLocalAndPeers(t *testing.T) {
 	c := validConfig()
-	c.LocalAddress = "::ffff:10.20.0.11"
+	c.LocalAddress = "::ffff:198.51.100.11"
 	local, err := c.Local()
 	if err != nil {
 		t.Fatalf("Local: %v", err)
 	}
-	if local != netip.MustParseAddr("10.20.0.11") {
+	if local != netip.MustParseAddr("198.51.100.11") {
 		t.Fatalf("Local = %v, want the unmapped IPv4 address", local)
 	}
 	peers, err := c.Peers()
 	if err != nil {
 		t.Fatalf("Peers: %v", err)
 	}
-	want := []netip.Addr{netip.MustParseAddr("10.20.0.1"), netip.MustParseAddr("10.20.0.2")}
+	want := []netip.Addr{netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("198.51.100.2")}
 	if !slices.Equal(peers, want) {
 		t.Fatalf("Peers = %v, want %v", peers, want)
 	}

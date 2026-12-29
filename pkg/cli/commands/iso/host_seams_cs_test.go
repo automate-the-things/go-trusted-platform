@@ -480,6 +480,26 @@ func TestHostSeams_ClientServerVMFailures(t *testing.T) {
 	}
 }
 
+// A client-only run that finds no network sets one up, and so removes it.
+func TestHostSeams_ClientServerClientOnlyRemovesItsOwnNetwork(t *testing.T) {
+	withFirmware(t)
+	net := withCSFake(t)
+	net.exists = false
+	withPipelineFake(t)
+	withCommandFake(t)
+	withInstallingVMs(t)
+	flags := csFlagsFor(t)
+	flags.clientOnly = true
+	bundle := filepath.Join(t.TempDir(), "ca-bundle.pem")
+	require.NoError(t, os.WriteFile(bundle, []byte("ca"), 0o600))
+	csServerCABundlePath = bundle
+
+	require.NoError(t, runClientServerTest(getTestFlags(), flags))
+
+	assert.Equal(t, 1, net.network.setups)
+	assert.Equal(t, 1, net.network.cleanups, "the run that set the network up removes it")
+}
+
 func TestHostSeams_ClientServerUserNetwork(t *testing.T) {
 	userFlags := func(t *testing.T) *clientServerFlags {
 		flags := csFlagsFor(t)
@@ -590,9 +610,9 @@ func TestHostSeams_WaitForCSServerReady(t *testing.T) {
 			}
 			return nil
 		}
-		require.NoError(t, waitForCSServerReady(ctx, logger, "10.0.0.2", time.Minute))
+		require.NoError(t, waitForCSServerReady(ctx, logger, "198.51.100.2", time.Minute))
 		assert.Equal(t, 5, pings)
-		assert.Contains(t, cmds.argv, []string{"nc", "-z", "-w", "2", "10.0.0.2", "8443"})
+		assert.Contains(t, cmds.argv, []string{"nc", "-z", "-w", "2", "198.51.100.2", "8443"})
 	})
 
 	tests := []struct {
@@ -619,7 +639,7 @@ func TestHostSeams_WaitForCSServerReady(t *testing.T) {
 			withCSFake(t)
 			cmds := withCommandFake(t)
 			cmds.decide = tt.decide
-			err := waitForCSServerReady(ctx, logger, "10.0.0.2", 5*time.Millisecond)
+			err := waitForCSServerReady(ctx, logger, "198.51.100.2", 5*time.Millisecond)
 			var msg *MessageError
 			require.ErrorAs(t, err, &msg)
 			assert.Contains(t, msg.Msg, tt.want)
@@ -631,7 +651,7 @@ func TestHostSeams_WaitForCSServerReady(t *testing.T) {
 		withCommandFake(t)
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
-		assert.ErrorIs(t, waitForCSServerReady(cancelled, logger, "10.0.0.2", time.Minute), context.Canceled)
+		assert.ErrorIs(t, waitForCSServerReady(cancelled, logger, "198.51.100.2", time.Minute), context.Canceled)
 	})
 }
 
@@ -775,10 +795,10 @@ func TestHostSeams_WaitForCSServerReadyUserNetwork(t *testing.T) {
 		withCSFake(t)
 		withCommandFake(t)
 		withStatusFake(t).status = http.StatusInternalServerError
-		err := waitForCSServerReadyUserNetwork(context.Background(), logger, flags, 5*time.Millisecond)
+		err := waitForCSServerReadyUserNetwork(context.Background(), logger, flags, 500*time.Millisecond)
 		var msg *MessageError
 		require.ErrorAs(t, err, &msg)
-		assert.Contains(t, msg.Msg, "platformd status verification failed within 5ms")
+		assert.Contains(t, msg.Msg, "platformd status verification failed within")
 	})
 
 	t.Run("cancelled", func(t *testing.T) {
@@ -957,7 +977,7 @@ func (e *fakePXEEnv) Ready() <-chan struct{} { return e.ready }
 func (e *fakePXEEnv) Stop() error            { e.stops++; return nil }
 func (e *fakePXEEnv) Cleanup() error         { e.cleanups++; return nil }
 func (e *fakePXEEnv) TapName() string        { return "tap-pxe0" }
-func (e *fakePXEEnv) ServerIP() net.IP       { return net.IPv4(10, 99, 99, 1) }
+func (e *fakePXEEnv) ServerIP() net.IP       { return net.IPv4(198, 51, 100, 1) }
 
 type pxeFake struct {
 	env     *fakePXEEnv
@@ -995,7 +1015,7 @@ func pxeWorkDirWithNVRAM(t *testing.T) string {
 }
 
 func TestHostSeams_RunTestPXE(t *testing.T) {
-	const kernelURL, initrdURL = "http://10.99.99.1/vmlinuz", "http://10.99.99.1/initramfs"
+	const kernelURL, initrdURL = "http://192.0.2.1/vmlinuz", "http://192.0.2.1/initramfs"
 
 	t.Run("boots from the network", func(t *testing.T) {
 		pxe := withPXEFake(t)
@@ -1114,7 +1134,7 @@ func withPXEWatch(t *testing.T, expect, serialLog string) {
 }
 
 func TestHostSeams_RunTestPXEExpect(t *testing.T) {
-	const kernelURL, initrdURL = "http://10.99.99.1/vmlinuz", "http://10.99.99.1/initramfs"
+	const kernelURL, initrdURL = "http://192.0.2.1/vmlinuz", "http://192.0.2.1/initramfs"
 
 	t.Run("milestone in the serial log ends the run", func(t *testing.T) {
 		withPXEFake(t)

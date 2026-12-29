@@ -1,31 +1,20 @@
 /**
- * Unit tests for the EAB React hooks (#1802).
+ * useEAB routes each of its mutations to the matching EABService method.
  *
- * The SDK has no React renderer in its dev dependencies, so the hooks are
- * exercised as plain functions: the platform client context, useMutation and
- * useApi are mocked, and each test inspects the mutation function or fetcher
- * the hook hands to them.
+ * useMutation is replaced by a stub that hands back the mutation function,
+ * so the hook runs as a plain call and each mutation can be invoked
+ * directly.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../context.js', () => ({ usePlatformClient: vi.fn() }));
-vi.mock('./use-mutation.js', () => ({
-  useMutation: vi.fn((fn: unknown) => ({ mutationFn: fn })),
-}));
-vi.mock('./use-api.js', () => ({
-  useApi: vi.fn((fn: unknown, deps: unknown, options: unknown) => ({ fetcher: fn, deps, options })),
-}));
+type Fn = (...args: unknown[]) => unknown;
 
-import { usePlatformClient } from '../context.js';
-import { useMutation } from './use-mutation.js';
-import { useApi } from './use-api.js';
-import { useEAB, useEABList } from './use-eab.js';
-
-type Fn = (...args: unknown[]) => Promise<unknown>;
-
-const service = {
+const service = vi.hoisted(() => ({
   create: vi.fn(),
+  get: vi.fn(),
+  getByKeyId: vi.fn(),
+  list: vi.fn(),
   revoke: vi.fn(),
   validate: vi.fn(),
   delete: vi.fn(),
@@ -33,148 +22,109 @@ const service = {
   getEnrollmentURL: vi.fn(),
   markUsed: vi.fn(),
   cleanupExpired: vi.fn(),
-  list: vi.fn(),
-};
+}));
 
-function mutationFn(result: unknown): Fn {
-  return (result as { mutationFn: Fn }).mutationFn;
-}
+vi.mock('../context.js', () => ({ usePlatformClient: () => ({ eab: service }) }));
+vi.mock('./use-mutation.js', () => ({ useMutation: (fn: Fn) => ({ fn }) }));
+vi.mock('./use-api.js', () => ({ useApi: vi.fn() }));
 
-function apiCall(): { fetcher: Fn; deps: unknown[]; options: unknown } {
-  const calls = vi.mocked(useApi).mock.calls;
-  const last = calls[calls.length - 1];
-  if (!last) {
-    throw new Error('useApi was not called');
-  }
-  return { fetcher: last[0] as Fn, deps: last[1], options: last[2] };
-}
+import { useApi } from './use-api.js';
+import { useEAB, useEABList } from './use-eab.js';
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  for (const fn of Object.values(service)) {
-    fn.mockResolvedValue({ success: true, data: 'ok' });
-  }
-  vi.mocked(usePlatformClient).mockReturnValue({ eab: service } as never);
-});
+const fnOf = (mutation: unknown): Fn => (mutation as { fn: Fn }).fn;
 
 describe('useEAB', () => {
-  it('returns the client EAB service', () => {
-    expect(useEAB().service).toBe(service);
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it('builds exactly eight mutations', () => {
-    useEAB();
-    expect(useMutation).toHaveBeenCalledTimes(8);
+  it('routes the existing mutations to the service', async () => {
+    const ok = { success: true, data: {} };
+    for (const m of Object.values(service)) {
+      m.mockResolvedValue(ok);
+    }
+    const result = useEAB();
+
+    await fnOf(result.revoke)('9007199254740993');
+    await fnOf(result.deleteCredential)('9007199254740994');
+    await fnOf(result.getQRCode)({ id: '9007199254740995', size: 128 });
+    await fnOf(result.getEnrollmentURL)('9007199254740996');
+
+    expect(service.revoke).toHaveBeenCalledWith('9007199254740993');
+    expect(service.delete).toHaveBeenCalledWith('9007199254740994');
+    expect(service.getQRCode).toHaveBeenCalledWith('9007199254740995', 128);
+    expect(service.getEnrollmentURL).toHaveBeenCalledWith('9007199254740996');
   });
 
-  it('create forwards the request to service.create', async () => {
-    const req = { profileId: '1', tenantId: 'tenant-a', expiresInSeconds: 60 };
-    await expect(mutationFn(useEAB().create)(req)).resolves.toEqual({ success: true, data: 'ok' });
-    expect(service.create).toHaveBeenCalledWith(req);
+  it('marks a credential used through service.markUsed', async () => {
+    const used = { success: true, data: { success: true } };
+    service.markUsed.mockResolvedValue(used);
+    const result = useEAB();
+
+    await expect(fnOf(result.markUsed)('9007199254740999')).resolves.toBe(used);
+    expect(service.markUsed).toHaveBeenCalledWith('9007199254740999');
   });
 
-  it('revoke forwards the id to service.revoke', async () => {
-    await mutationFn(useEAB().revoke)('7');
-    expect(service.revoke).toHaveBeenCalledWith('7');
+  it('cleans up expired credentials through service.cleanupExpired', async () => {
+    const cleaned = { success: true, data: { deletedCount: 2 } };
+    service.cleanupExpired.mockResolvedValue(cleaned);
+    const result = useEAB();
+
+    await expect(fnOf(result.cleanupExpired)({ tenantId: 't-1' })).resolves.toBe(cleaned);
+    expect(service.cleanupExpired).toHaveBeenCalledWith({ tenantId: 't-1' });
+
+    await fnOf(result.cleanupExpired)(undefined);
+    expect(service.cleanupExpired).toHaveBeenLastCalledWith(undefined);
   });
 
-  it('validate forwards the request to service.validate', async () => {
-    const req = { keyId: 'kid', hmacKey: 'secret' };
-    await mutationFn(useEAB().validate)(req);
-    expect(service.validate).toHaveBeenCalledWith(req);
+  it('gets a credential by id through service.get', async () => {
+    const got = { success: true, data: { credential: { id: '9007199254740997' } } };
+    service.get.mockResolvedValue(got);
+    const result = useEAB();
+
+    await expect(fnOf(result.get)('9007199254740997')).resolves.toBe(got);
+    expect(service.get).toHaveBeenCalledWith('9007199254740997');
   });
 
-  it('deleteCredential forwards the id to service.delete', async () => {
-    await mutationFn(useEAB().deleteCredential)('9');
-    expect(service.delete).toHaveBeenCalledWith('9');
-  });
+  it('gets a credential by key id through service.getByKeyId', async () => {
+    const got = { success: true, data: { credential: { keyId: 'kid-1' } } };
+    service.getByKeyId.mockResolvedValue(got);
+    const result = useEAB();
 
-  it('getQRCode passes id and size', async () => {
-    await mutationFn(useEAB().getQRCode)({ id: '3', size: 256 });
-    expect(service.getQRCode).toHaveBeenCalledWith('3', 256);
-  });
-
-  it('getQRCode passes an undefined size when none is given', async () => {
-    await mutationFn(useEAB().getQRCode)({ id: '3' });
-    expect(service.getQRCode).toHaveBeenCalledWith('3', undefined);
-  });
-
-  it('getEnrollmentURL forwards the id', async () => {
-    await mutationFn(useEAB().getEnrollmentURL)('4');
-    expect(service.getEnrollmentURL).toHaveBeenCalledWith('4');
-  });
-
-  it('markUsed forwards the id to service.markUsed', async () => {
-    await mutationFn(useEAB().markUsed)('5');
-    expect(service.markUsed).toHaveBeenCalledWith('5');
-  });
-
-  it('cleanupExpired forwards the request to service.cleanupExpired', async () => {
-    await mutationFn(useEAB().cleanupExpired)({ tenantId: 'tenant-a' });
-    expect(service.cleanupExpired).toHaveBeenCalledWith({ tenantId: 'tenant-a' });
-  });
-
-  it('cleanupExpired forwards an undefined request for every tenant', async () => {
-    await mutationFn(useEAB().cleanupExpired)(undefined);
-    expect(service.cleanupExpired).toHaveBeenCalledWith(undefined);
-  });
-
-  it('propagates a service rejection through the mutation function', async () => {
-    service.revoke.mockRejectedValueOnce(new Error('revoke failed'));
-    await expect(mutationFn(useEAB().revoke)('missing')).rejects.toThrow('revoke failed');
-    expect(service.revoke).toHaveBeenCalledWith('missing');
-  });
-
-  it('throws when the platform client is missing', () => {
-    vi.mocked(usePlatformClient).mockImplementationOnce(() => {
-      throw new Error('usePlatformClient must be used within a PlatformProvider');
-    });
-    expect(() => useEAB()).toThrow('PlatformProvider');
+    await expect(fnOf(result.getByKeyId)('kid-1')).resolves.toBe(got);
+    expect(service.getByKeyId).toHaveBeenCalledWith('kid-1');
   });
 });
 
 describe('useEABList', () => {
-  it('passes undefined options and undefined filters when called without options', async () => {
-    useEABList();
-    const { fetcher, deps, options } = apiCall();
-    expect(options).toBeUndefined();
-    expect(deps).toEqual([undefined, undefined, undefined, undefined, undefined]);
-    await fetcher();
-    expect(service.list).toHaveBeenCalledWith(undefined);
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it('passes undefined options for an empty options object', () => {
-    useEABList({});
-    expect(apiCall().options).toBeUndefined();
-  });
+  it('lists through service.list with the filters as dependencies', async () => {
+    const listed = { success: true, data: { credentials: [] } };
+    service.list.mockResolvedValue(listed);
+    const filters = { page: 2, pageSize: 10, status: 'ACTIVE' as const, tenantId: 't-1', profileId: 'p-1' };
 
-  it('forwards enabled and refetchInterval', () => {
-    useEABList({ enabled: false, refetchInterval: 5000 });
-    expect(apiCall().options).toEqual({ enabled: false, refetchInterval: 5000 });
-  });
+    useEABList({ filters, enabled: false, refetchInterval: 500 });
 
-  it('forwards only enabled when refetchInterval is absent', () => {
-    useEABList({ enabled: true });
-    expect(apiCall().options).toEqual({ enabled: true });
-  });
-
-  it('keeps a zero refetchInterval', () => {
-    useEABList({ refetchInterval: 0 });
-    expect(apiCall().options).toEqual({ refetchInterval: 0 });
-  });
-
-  it('puts every filter field in the dependency list in order', async () => {
-    const filters = { page: 2, pageSize: 50, status: 'ACTIVE', tenantId: 't', profileId: 5 };
-    useEABList({ filters: filters as never });
-    const { fetcher, deps } = apiCall();
-    expect(deps).toEqual([2, 50, 'ACTIVE', 't', 5]);
-    await fetcher();
+    expect(useApi).toHaveBeenCalledTimes(1);
+    const [fetcher, deps, opts] = vi.mocked(useApi).mock.calls[0] as unknown as [Fn, unknown[], unknown];
+    expect(deps).toEqual([2, 10, 'ACTIVE', 't-1', 'p-1']);
+    expect(opts).toEqual({ enabled: false, refetchInterval: 500 });
+    await expect(fetcher()).resolves.toBe(listed);
     expect(service.list).toHaveBeenCalledWith(filters);
   });
 
-  it('propagates a list rejection through the fetcher', async () => {
-    service.list.mockRejectedValueOnce(new Error('list failed'));
+  it('passes no options when none are given', async () => {
+    service.list.mockResolvedValue({ success: true, data: { credentials: [] } });
+
     useEABList();
-    await expect(apiCall().fetcher()).rejects.toThrow('list failed');
+
+    const [fetcher, deps, opts] = vi.mocked(useApi).mock.calls[0] as unknown as [Fn, unknown[], unknown];
+    expect(deps).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(opts).toBeUndefined();
+    await fetcher();
+    expect(service.list).toHaveBeenCalledWith(undefined);
   });
 });

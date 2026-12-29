@@ -77,8 +77,10 @@ func decodeTemplateNTP(t *testing.T, path string) (*Config, bool) {
 //
 // Named explicitly, and confirmed by isGatewaydTemplate below, so a file
 // exempting itself from these guards has to be added here deliberately.
+// Keys are paths relative to templateDir, one per file.
 var gatewaydTemplates = map[string]bool{
-	"gatewayd.yaml": true,
+	"dedicated/supermicro/x10/gatewayd.yaml":   true,
+	"dedicated/raspberrypi/rpi4/gatewayd.yaml": true,
 }
 
 // isGatewaydTemplate confirms the file at path really is an edge-daemon
@@ -88,7 +90,11 @@ var gatewaydTemplates = map[string]bool{
 // these tests exist to enforce.
 func isGatewaydTemplate(t *testing.T, path string) bool {
 	t.Helper()
-	if !gatewaydTemplates[filepath.Base(path)] {
+	rel, err := filepath.Rel(templateDir, path)
+	if err != nil {
+		t.Fatalf("%s is not under %s: %v", path, templateDir, err)
+	}
+	if !gatewaydTemplates[filepath.ToSlash(rel)] {
 		return false
 	}
 	raw, err := os.ReadFile(path)

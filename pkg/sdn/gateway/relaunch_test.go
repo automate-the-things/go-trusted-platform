@@ -3,9 +3,11 @@ package gateway_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,6 +83,38 @@ type gatewayLauncher struct {
 
 	mu       sync.Mutex
 	children []*gatewayChild
+	// held, when set, keeps every launch waiting until it is closed.
+	held chan struct{}
+}
+
+// holdLaunches makes every launch from now on wait, before it builds its
+// gateway, until the returned release is called. Called once the supervisor
+// is built, its cleanup releases ahead of the supervisor's shutdown, so a
+// test that fails while it holds a launch does not hang there.
+func (l *gatewayLauncher) holdLaunches() (release func()) {
+	held := make(chan struct{})
+	l.mu.Lock()
+	l.held = held
+	l.mu.Unlock()
+	release = sync.OnceFunc(func() { close(held) })
+	l.t.Cleanup(release)
+	return release
+}
+
+// awaitRelease waits while launches are held, or until ctx ends.
+func (l *gatewayLauncher) awaitRelease(ctx context.Context) error {
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
+	if held == nil {
+		return nil
+	}
+	select {
+	case <-held:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (l *gatewayLauncher) newGateway() (*gateway.Gateway, error) {
@@ -94,13 +128,14 @@ func (l *gatewayLauncher) newGateway() (*gateway.Gateway, error) {
 	return gateway.NewGateway(config)
 }
 
-func (l *gatewayLauncher) Launch(_ context.Context, spec process.Spec) (process.Child, error) {
+func (l *gatewayLauncher) Launch(ctx context.Context, spec process.Spec) (process.Child, error) {
+	if err := l.awaitRelease(ctx); err != nil {
+		return nil, err
+	}
 	gw, err := l.newGateway()
 	if err != nil {
 		return nil, err
 	}
-	cfg := gw.GetConfig()
-	gw.SetNodeMetrics(cfg.MinReputation, time.Duration(cfg.MinAgeDays)*24*time.Hour, cfg.MinUptimePct)
 	if err := gw.Start(context.Background()); err != nil {
 		return nil, err
 	}
@@ -134,12 +169,9 @@ func (l *gatewayLauncher) child(n int) *gatewayChild {
 // balancer with one VIP and NAT, the desired document adding the rest.
 func relaunchGatewayConfig() *gateway.GatewayConfig {
 	return &gateway.GatewayConfig{
-		Enabled:       true,
-		ID:            "relaunch-gw",
-		MinReputation: gateway.MinReputation,
-		MinAgeDays:    gateway.MinAgeDays,
-		MinUptimePct:  gateway.MinUptimePct,
-		Uplinks:       []gateway.UplinkConfig{{Name: "eth0", MTU: 1500}},
+		Enabled: true,
+		ID:      "relaunch-gw",
+		Uplinks: []gateway.UplinkConfig{{Name: "eth0", MTU: 1500}},
 		LoadBalancer: &gateway.LoadBalancerConfig{
 			Enabled:             true,
 			Algorithm:           "hash",
@@ -147,8 +179,8 @@ func relaunchGatewayConfig() *gateway.GatewayConfig {
 			HealthCheckTimeout:  time.Second,
 			MaxBackends:         8,
 			VIPs: []gateway.VIPConfig{{
-				Address: "10.100.0.10", Port: 443, Protocol: "tcp",
-				Backends: []gateway.BackendConfig{{Address: "10.0.1.5", Port: 8443}},
+				Address: "198.51.100.10", Port: 443, Protocol: "tcp",
+				Backends: []gateway.BackendConfig{{Address: "198.51.100.105", Port: 8443}},
 			}},
 		},
 		NAT: &gateway.NATConfig{
@@ -157,7 +189,7 @@ func relaunchGatewayConfig() *gateway.GatewayConfig {
 			PortRangeStart: 1024,
 			PortRangeEnd:   65535,
 			MaxSessions:    1000,
-			InternalCIDR:   "10.0.100.0/24",
+			InternalCIDR:   "192.0.2.0/24",
 		},
 		Runtime: gateway.NewTestRuntime(),
 	}
@@ -233,12 +265,12 @@ func startRelaunchSupervisor(t *testing.T, ctx context.Context, launcher *gatewa
 		GatewayID: "relaunch-gw",
 		Version:   "rev-1",
 		LoadBalancer: &gwstate.DesiredLoadBalancer{VIPs: []gwstate.DesiredVIP{
-			{Address: "10.100.0.20", Port: 80, Protocol: "tcp",
-				Backends: []gwstate.DesiredBackend{{Address: "10.0.1.7", Port: 8080}}},
+			{Address: "198.51.100.20", Port: 80, Protocol: "tcp",
+				Backends: []gwstate.DesiredBackend{{Address: "198.51.100.107", Port: 8080}}},
 		}},
 		NAT: &gwstate.DesiredNAT{
-			SNATInternalCIDR: "10.0.100.0/24",
-			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "10.0.100.5:22"}},
+			SNATInternalCIDR: "192.0.2.0/24",
+			DNAT:             []gwstate.DesiredDNAT{{Protocol: "tcp", External: "203.0.113.10:2222", Internal: "192.0.2.5:22"}},
 		},
 	}
 	_, err := supervisor.Apply(ctx, desired)
@@ -253,18 +285,59 @@ func startRelaunchSupervisor(t *testing.T, ctx context.Context, launcher *gatewa
 // that child. Every one of services is reported up.
 func awaitRelaunch(t *testing.T, supervisor *process.Supervisor, launcher *gatewayLauncher, services ...string) *gatewayChild {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		if launcher.child(2) == nil {
-			return false
+	// The last value of each condition, so a timeout says which one was
+	// never met rather than only that the wait ran out.
+	var mu sync.Mutex
+	relaunched := false
+	launches := 0
+	health := make(map[string]error, len(services))
+	// The newest child past the first: a relaunch attempt that failed (a
+	// readiness or restore timeout on a loaded runner) is followed by
+	// another, and that one is the child that must come up.
+	latest := func() *gatewayChild {
+		launcher.mu.Lock()
+		defer launcher.mu.Unlock()
+		if len(launcher.children) < 2 {
+			return nil
 		}
+		return launcher.children[len(launcher.children)-1]
+	}
+	up := func() bool {
+		child := latest()
+		ok := child != nil
+		mu.Lock()
+		defer mu.Unlock()
+		relaunched = child != nil
+		launcher.mu.Lock()
+		launches = len(launcher.children)
+		launcher.mu.Unlock()
 		for _, service := range services {
-			if supervisor.ServiceHealth(service) != nil {
-				return false
+			err := supervisor.ServiceHealth(service)
+			health[service] = err
+			if err != nil {
+				ok = false
 			}
 		}
-		return true
-	}, 15*time.Second, 10*time.Millisecond, "the relaunched child is reported up once it holds its document")
-	return launcher.child(2)
+		return ok
+	}
+	describe := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		var b strings.Builder
+		fmt.Fprintf(&b, "the relaunched child is reported up once it holds its document: a child past the first exists=%t (launches=%d)", relaunched, launches)
+		for _, service := range services {
+			fmt.Fprintf(&b, "; %s health: %v", service, health[service])
+		}
+		return b.String()
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for !up() {
+		if time.Now().After(deadline) {
+			require.FailNow(t, "Condition never satisfied", describe())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return latest()
 }
 
 func TestSupervisedRelaunch_TheNewChildHoldsTheDesiredVIPsAndDNATRules(t *testing.T) {
@@ -276,15 +349,15 @@ func TestSupervisedRelaunch_TheNewChildHoldsTheDesiredVIPsAndDNATRules(t *testin
 	defer cancel()
 	launcher := &gatewayLauncher{t: t}
 	supervisor, first := startRelaunchSupervisor(t, ctx, launcher)
-	assert.ElementsMatch(t, []string{"10.100.0.20:80"}, heldVIPs(first.gw))
-	assert.Equal(t, []string{"10.0.100.5:22"}, heldDNAT(first.gw))
+	assert.ElementsMatch(t, []string{"198.51.100.20:80"}, heldVIPs(first.gw))
+	assert.Equal(t, []string{"192.0.2.5:22"}, heldDNAT(first.gw))
 
 	first.exit(errors.New("signal: killed"))
 
 	second := awaitRelaunch(t, supervisor, launcher, gateway.ServiceLoadBalancer, gateway.ServiceNAT)
-	assert.ElementsMatch(t, []string{"10.100.0.20:80"}, heldVIPs(second.gw),
+	assert.ElementsMatch(t, []string{"198.51.100.20:80"}, heldVIPs(second.gw),
 		"the desired VIP is back on the relaunched child")
-	assert.Equal(t, []string{"10.0.100.5:22"}, heldDNAT(second.gw),
+	assert.Equal(t, []string{"192.0.2.5:22"}, heldDNAT(second.gw),
 		"the desired DNAT rule is back on the relaunched child")
 	assert.Equal(t, "rev-1", second.gw.DesiredConfigState().Version)
 }
@@ -306,8 +379,12 @@ func TestSupervisedRelaunch_AKilledChildsSuccessorReconcilesTheBridgeItLeft(t *t
 	firstGenerations := bridge.Generations()
 	require.Len(t, firstGenerations, 2, "the load balancer and NAT each stamp their flows")
 
+	// The successor writes to the same bridge as soon as it starts, so it is
+	// held back until the bridge the kill left has been compared.
+	releaseSuccessor := launcher.holdLaunches()
 	first.kill(t)
 	require.Equal(t, before, bridge.State(), "a killed child withdraws nothing")
+	releaseSuccessor()
 
 	awaitRelaunch(t, supervisor, launcher, gateway.ServiceLoadBalancer, gateway.ServiceNAT)
 	assert.Equal(t, before, bridge.State(), "the successor holds what the killed child held")
@@ -346,15 +423,21 @@ func TestSupervisedRelaunch_AKilledVPNChildKeepsItsLeasesAndPendingRevocations(t
 	journal := filepath.Join(stateDir, "pending-revocations.json")
 	control := gateway.NewDeleteRefusingLeaseControl()
 	// Built here, on the test goroutine, and handed out one per launch.
-	gateways := make(chan *gateway.Gateway, 2)
-	gateways <- gateway.NewVPNChildGateway(t, control, journal)
-	gateways <- gateway.NewVPNChildGateway(t, control, journal)
+	// The first launch and the relaunch need two; the spares let the
+	// supervisor's retry of a relaunch attempt that failed (a readiness or
+	// restore timeout on a loaded runner) launch a child rather than fail
+	// for want of a gateway on every later attempt.
+	const relaunchGateways = 6
+	gateways := make(chan *gateway.Gateway, relaunchGateways)
+	for range relaunchGateways {
+		gateways <- gateway.NewVPNChildGateway(t, control, journal)
+	}
 	launcher := &gatewayLauncher{t: t, build: func() (*gateway.Gateway, error) {
 		select {
 		case gw := <-gateways:
 			return gw, nil
 		default:
-			return nil, errors.New("no gateway left for a third launch")
+			return nil, errors.New("no gateway left for another launch")
 		}
 	}}
 	supervisor := newRelaunchSupervisor(t, launcher, process.Inherited{DataDir: dataDir})

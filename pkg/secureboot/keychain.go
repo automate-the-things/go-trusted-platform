@@ -21,10 +21,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
@@ -256,7 +259,11 @@ func backendToStoreType(backend BackendType) xkmssdk.StoreType {
 
 // GenerateAll generates all Secure Boot keys (PK, KEK, DB) using go-xkms service.
 // All key operations are performed via go-xkms - no local key generation.
-func (km *XKMSManager) GenerateAll(ctx context.Context) error {
+//
+// With ExportKeys, an incomplete set whose directory already holds a private
+// key is refused, not regenerated: that key may be the only copy. A generation
+// that fails removes the files it exported, so it can be run again.
+func (km *XKMSManager) GenerateAll(ctx context.Context) (retErr error) {
 	// Check if keys already exist
 	if km.KeysExist() {
 		km.logger.Info("Secure Boot keys already exist, skipping generation",
@@ -267,7 +274,21 @@ func (km *XKMSManager) GenerateAll(ctx context.Context) error {
 
 	// Create keys directory for exported files
 	if km.config.ExportKeys {
-		if err := os.MkdirAll(km.config.KeysDir, 0755); err != nil {
+		absent, err := km.absentExports()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrKeyGenFailed, Cause: err}
+		}
+		defer func() {
+			if retErr == nil {
+				return
+			}
+			for _, path := range absent {
+				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					km.logger.Warn("Failed to remove an exported Secure Boot file", "path", path, "error", err)
+				}
+			}
+		}()
+		if err := ensurePrivateDir(km.config.KeysDir); err != nil {
 			return &SentinelCauseError{Sentinel: ErrKeyGenFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to create keys directory: %v", err)}}
 		}
 	}
@@ -289,6 +310,14 @@ func (km *XKMSManager) GenerateAll(ctx context.Context) error {
 	// Generate Database Key (DB)
 	if err := km.GenerateDatabaseKey(ctx); err != nil {
 		return &WrappedError{Msg: "failed to generate Database Key", Err: err}
+	}
+
+	// The key and certificate stores under KeysDir write with their own
+	// modes: bring the whole tree to owner only.
+	if _, err := os.Lstat(km.config.KeysDir); err == nil {
+		if err := narrowPrivateTree(km.config.KeysDir); err != nil {
+			return &SentinelCauseError{Sentinel: ErrKeyGenFailed, Cause: &MessageError{Msg: fmt.Sprintf("failed to protect keys directory: %v", err)}}
+		}
 	}
 
 	km.logger.Info("Successfully generated all Secure Boot keys",
@@ -476,6 +505,30 @@ func (km *XKMSManager) KeysExist() bool {
 	return true
 }
 
+// absentExports returns the export paths that hold no file yet. It fails when
+// one of the private keys is already there, because generation would replace it.
+func (km *XKMSManager) absentExports() ([]string, error) {
+	paths := km.GetKeyPaths()
+	var absent []string
+	for _, path := range []string{paths.PKKey, paths.KEKKey, paths.DBKey} {
+		_, err := os.Lstat(path)
+		if err == nil {
+			return nil, &MessageError{Msg: fmt.Sprintf("%s already exists but the PK, KEK and DB certificates are not all beside it: "+
+				"generation would replace the key; use another keys directory, or turn key generation off to use the key as it is", path)}
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, &WrappedError{Msg: "failed to check for an existing private key", Err: err}
+		}
+		absent = append(absent, path)
+	}
+	for _, path := range []string{paths.PKCert, paths.KEKCert, paths.DBCert} {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			absent = append(absent, path)
+		}
+	}
+	return absent, nil
+}
+
 // GetKeyPaths returns the file paths for Secure Boot certificates and keys
 func (km *XKMSManager) GetKeyPaths() KeyPaths {
 	return KeyPaths{
@@ -561,7 +614,13 @@ func writeKey(key *rsa.PrivateKey, path string) error {
 
 // writeCertificate writes a certificate to file in PEM format
 func writeCertificate(cert *x509.Certificate, path string) error {
-	certFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	// An existing file keeps its mode on open: narrow it first.
+	if _, err := os.Lstat(path); err == nil {
+		if err := chmodOwned(path, 0o600); err != nil {
+			return &WrappedError{Msg: "failed to protect certificate file", Err: err}
+		}
+	}
+	certFile, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return &WrappedError{Msg: "failed to create certificate file", Err: err}
 	}
@@ -578,4 +637,51 @@ func writeCertificate(cert *x509.Certificate, path string) error {
 	}
 
 	return nil
+}
+
+// ErrNotOwned reports a path whose mode would be narrowed but which this
+// process does not own (or which is a symbolic link): it is refused, never
+// chmod-ed.
+var ErrNotOwned = errors.New("path not owned by this process")
+
+// chmodOwned sets mode on path, refusing a symbolic link or a path this
+// process does not own.
+func chmodOwned(path string, mode os.FileMode) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return &WrappedError{Msg: fmt.Sprintf("refusing to change the mode of symbolic link %s", path), Err: ErrNotOwned}
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Geteuid() {
+		return &WrappedError{Msg: fmt.Sprintf("refusing to change the mode of %s: owned by uid %d", path, st.Uid), Err: ErrNotOwned}
+	}
+	if info.Mode().Perm() == mode {
+		return nil
+	}
+	return os.Chmod(path, mode)
+}
+
+// ensurePrivateDir creates dir 0700, and brings an existing directory this
+// process owns to 0700.
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return chmodOwned(dir, 0o700)
+}
+
+// narrowPrivateTree brings every directory under root to 0700 and every
+// other entry to 0600, refusing entries this process does not own.
+func narrowPrivateTree(root string) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return chmodOwned(path, 0o700)
+		}
+		return chmodOwned(path, 0o600)
+	})
 }

@@ -128,7 +128,24 @@ func fromProtoMigrationSpec(spec *platformv1.VMMigrationSpec) *compute.InstanceC
 		TPMEnabled:  spec.GetTpmEnabled(),
 		NetworkMode: spec.GetNetworkMode(),
 		MACAddress:  spec.GetMacAddress(),
+		Interfaces:  fromProtoMigrationInterfaces(spec.GetInterfaces()),
 	}
+}
+
+func fromProtoMigrationInterfaces(list []*platformv1.VMMigrationInterface) []compute.InstanceInterface {
+	var out []compute.InstanceInterface
+	for _, nic := range list {
+		out = append(out, compute.InstanceInterface{
+			ID:          nic.GetId(),
+			Network:     nic.GetNetwork(),
+			MACAddress:  nic.GetMacAddress(),
+			IPAddresses: nic.GetIpAddresses(),
+			RootPort:    nic.GetRootPort(),
+			State:       compute.InterfaceAttached,
+			Management:  nic.GetManagement(),
+		})
+	}
+	return out
 }
 
 // prepareMigrationErrToStatus maps ReceiveIncoming errors onto gRPC status codes.
@@ -136,9 +153,15 @@ func prepareMigrationErrToStatus(err error) error {
 	var listenErr *compute.MigrationListenAddressError
 	var archErr *compute.MigrationArchMismatchError
 	switch {
-	case errors.Is(err, compute.ErrMigrationSpecRequired):
+	case errors.Is(err, compute.ErrMigrationSpecRequired),
+		errors.Is(err, compute.ErrInvalidInterface),
+		// Found at the launch it is still what the caller asked for.
+		errors.Is(err, compute.ErrSharedFolderRefused):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, compute.ErrMigrationServerTLSNotConfigured),
+		// A receive this host cannot complete (#2021 Codex round 2).
+		errors.Is(err, compute.ErrLiveMigrationReceiveUnsupported),
+		errors.Is(err, compute.ErrTPMMigrationReceiveUnsupported),
 		errors.As(err, &listenErr),
 		errors.As(err, &archErr):
 		return status.Error(codes.FailedPrecondition, err.Error())

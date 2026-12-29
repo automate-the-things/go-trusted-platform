@@ -182,7 +182,7 @@ func TestEngineConfigConversion(t *testing.T) {
 		}},
 		Pools: []PoolConfig{{
 			ID:       "backend",
-			Backends: []BackendConfig{{URL: "https://10.0.0.1:8443", Weight: 2}},
+			Backends: []BackendConfig{{URL: "https://192.0.2.1:8443", Weight: 2}},
 			Balancer: "round-robin",
 			TLS: PoolTLSConfig{
 				TrustClass:     "internal",

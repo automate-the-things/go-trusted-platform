@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -241,6 +242,9 @@ func (a *Agent) Disconnect(ctx context.Context) (*State, error) {
 // lease. A refusal that ends the lease tears the data plane down and forgets
 // the lease; a refusal that leaves it standing (renewal-not-open,
 // nonce-unknown, or the gateway unavailable) and every other failure keep it.
+// When the gateway renewed the lease but the state could not be saved, the
+// renewed state is returned with the error: the lease does hold until its new
+// expiry.
 func (a *Agent) Renew(ctx context.Context) (*State, error) {
 	st, err := a.deps.State.Load()
 	if err != nil {
@@ -257,10 +261,7 @@ func (a *Agent) Renew(ctx context.Context) (*State, error) {
 		return nil, err
 	}
 	st.Lease = *lease
-	if err := a.deps.State.Save(st); err != nil {
-		return nil, err
-	}
-	return st, nil
+	return st, a.deps.State.Save(st)
 }
 
 // renewLease asks st's gateway to renew its lease over a fresh challenge.
@@ -295,7 +296,9 @@ const renewRetry = 30 * time.Second
 // cancelled, which returns nil. A refusal that ends the lease returns with the
 // data plane down and the lease forgotten, as Renew does; any other failed
 // renewal is retried until the lease expires, which ends it with
-// ErrLeaseLapsed.
+// ErrLeaseLapsed. A renewal the gateway granted counts even when its state
+// could not be saved: the save error is logged and the next renewal saves the
+// state again.
 func (a *Agent) KeepAlive(ctx context.Context) error {
 	st, err := a.deps.State.Load()
 	if err != nil {
@@ -312,7 +315,10 @@ func (a *Agent) KeepAlive(ctx context.Context) error {
 		switch {
 		case ctx.Err() != nil:
 			return nil
-		case err == nil:
+		case renewed != nil:
+			if err != nil {
+				slog.Default().Warn("vpn.lease.state.save", slog.String("lease", string(renewed.Lease.ID)), slog.Any("error", err))
+			}
 			st = renewed
 			next = time.Unix(st.Lease.RenewAtUnix, 0)
 		case endsLease(err), errors.As(err, new(*ErrNotConnected)):

@@ -66,6 +66,51 @@ func TestRunDiscover_ManualNodes(t *testing.T) {
 	assert.Regexp(t, `worker-01\s+worker\s+52:54:00:00:00:02\s+manual`, out)
 }
 
+func TestRunDiscover_JSONAndYAML(t *testing.T) {
+	path := writeDeployerConfig(t, manualNodesYAML)
+	const want = `[
+		{"hostname":"cp-01","role":"control-plane","macs":["52:54:00:00:00:01"],"bmc_managed":false},
+		{"hostname":"worker-01","role":"worker","macs":["52:54:00:00:00:02"],"bmc_managed":false}]`
+
+	for format, equal := range formatEqual {
+		var runErr error
+		out := captureStdout(t, func() { runErr = runDiscover(path, &cli.CommonFlags{OutputFormat: format}) })
+		require.NoError(t, runErr)
+		equal(t, want, out)
+	}
+}
+
+// formatEqual compares a result printed in each format with its JSON.
+var formatEqual = map[cli.OutputFormat]func(assert.TestingT, string, string, ...any) bool{
+	cli.OutputFormatJSON: assert.JSONEq,
+	cli.OutputFormatYAML: assert.YAMLEq,
+}
+
+func TestPrintNodeStatus(t *testing.T) {
+	nodes := []bootstrap.DiscoveredNode{{
+		NodeConfig: bootstrap.NodeConfig{Hostname: "cp-01", Role: "control-plane"},
+		BMCManaged: true, DiscoveredMACs: []string{"b8:ca:3a:00:00:01"},
+		SystemInfo:   &bmc.SystemInfo{Manufacturer: "Dell", Product: "R650"},
+		DiscoveredEK: &bootstrap.DiscoveredEK{Serial: "3001", Source: bootstrap.EKSourceConfig},
+	}}
+	health := func(n *bootstrap.DiscoveredNode) string { return n.Hostname + " is healthy" }
+
+	for format, equal := range formatEqual {
+		var err error
+		out := captureStdout(t, func() { err = printNodeStatus(nodes, health, &cli.CommonFlags{OutputFormat: format}) })
+		require.NoError(t, err)
+		equal(t, `[{"hostname":"cp-01","role":"control-plane","macs":["b8:ca:3a:00:00:01"],"bmc_managed":true,
+			"manufacturer":"Dell","product":"R650","endorsement_key":{"serial":"3001","source":"config"},
+			"health":"cp-01 is healthy"}]`, out)
+	}
+
+	var err error
+	out := captureStdout(t, func() { err = printNodeStatus(nodes, health, nil) })
+	require.NoError(t, err)
+	assert.Contains(t, out, "Node Status (1 nodes)")
+	assert.Regexp(t, `cp-01\s+control-plane\s+b8:ca:3a:00:00:01\s+bmc\s+cp-01 is healthy\n`, out)
+}
+
 // A control plane's trust anchor is captured only from its static address,
 // so discovery refuses a control plane that declares none.
 func TestRunDiscover_ControlPlaneWithoutStaticAddress(t *testing.T) {
@@ -154,10 +199,10 @@ func TestPrintDryRunResult(t *testing.T) {
 			GatewayCount:      1,
 			WorkerCount:       2,
 			Nodes: []bootstrap.DryRunNodeResult{
-				{Hostname: "cp-01", Role: "control-plane", BMCManaged: true, BMCReachable: true, BMCAddress: "10.0.0.10",
+				{Hostname: "cp-01", Role: "control-plane", BMCManaged: true, BMCReachable: true, BMCAddress: "198.51.100.10",
 					BMCProtocol: "redfish", MACs: []string{"52:54:00:00:00:01"}, DiscoveredMACs: []string{"b8:ca:3a:00:00:01"},
 					Status: "ok", ResolvedConfig: "hostname: cp-01\ndomain: example.com\n"},
-				{Hostname: "edge-01", Role: "gateway", BMCManaged: true, BMCAddress: "10.0.0.11", BMCProtocol: "ipmi", Status: "unreachable"},
+				{Hostname: "edge-01", Role: "gateway", BMCManaged: true, BMCAddress: "198.51.100.11", BMCProtocol: "ipmi", Status: "unreachable"},
 			},
 			Warnings: []string{"switch credentials from environment"},
 			Errors:   []string{"edge-01: BMC unreachable"},
@@ -169,9 +214,9 @@ func TestPrintDryRunResult(t *testing.T) {
 	assert.Contains(t, out, "Phase 0: Discover MACs from 2 BMC-managed nodes")
 	assert.Contains(t, out, "Phase 1: Configure switch (dell-os10)")
 	assert.Contains(t, out, "Phase 5: PXE boot 3 remaining nodes (1 gateway, 2 worker)")
-	assert.Regexp(t, `cp-01\s+control-plane\s+10.0.0.10\s+redfish\s+yes\s+b8:ca:3a:00:00:01\s+ok`, out,
+	assert.Regexp(t, `cp-01\s+control-plane\s+198.51.100.10\s+redfish\s+yes\s+b8:ca:3a:00:00:01\s+ok`, out,
 		"a discovered MAC replaces the declared one")
-	assert.Regexp(t, `edge-01\s+gateway\s+10.0.0.11\s+ipmi\s+no\s+unreachable`, out)
+	assert.Regexp(t, `edge-01\s+gateway\s+198.51.100.11\s+ipmi\s+no\s+unreachable`, out)
 	assert.Contains(t, out, "--- cp-01 (control-plane) ---")
 	assert.Contains(t, out, "  domain: example.com")
 	assert.Contains(t, out, "    - switch credentials from environment")
@@ -198,11 +243,17 @@ func TestPrintDiscoveredNodes(t *testing.T) {
 		printDiscoveredNodes([]bootstrap.DiscoveredNode{
 			{Hostname: "cp-01", Role: "control-plane", BMCManaged: true, DiscoveredMACs: []string{"b8:ca:3a:00:00:01"},
 				SystemInfo: &bmc.SystemInfo{Manufacturer: "Dell", Product: "R650"}},
+			{Hostname: "cp-02", Role: "control-plane", BMCManaged: true, DiscoveredMACs: []string{"b8:ca:3a:00:00:02"},
+				SystemInfo:   &bmc.SystemInfo{Manufacturer: "Dell", Product: "R650"},
+				DiscoveredEK: &bootstrap.DiscoveredEK{Serial: "3001", Source: bootstrap.EKSourceConfig}},
 		})
 	})
 
-	assert.Contains(t, out, "Discovered Nodes (1)")
-	assert.Regexp(t, `cp-01\s+control-plane\s+b8:ca:3a:00:00:01\s+bmc\s+Dell R650`, out)
+	assert.Contains(t, out, "Discovered Nodes (2)")
+	assert.Regexp(t, `cp-01\s+control-plane\s+b8:ca:3a:00:00:01\s+bmc\s+Dell R650\s+none\n`, out,
+		"a node without an EK says so")
+	assert.Regexp(t, `cp-02\s+control-plane\s+b8:ca:3a:00:00:02\s+bmc\s+Dell R650\s+3001 \(config\)\n`, out,
+		"a node's EK shows its serial and where it came from")
 }
 
 func TestRunBootstrap_InvalidConfig(t *testing.T) {

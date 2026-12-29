@@ -5,11 +5,12 @@
 //
 // go-trusted-platform is dual-licensed:
 //
-//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
-//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
 //
-//  2. Commercial License
-//     Contact licensing@automatethethings.com for commercial licensing options.
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -252,5 +253,31 @@ func TestKMSReplies_MalformedPayloadRejected(t *testing.T) {
 		if err := decode([]byte(`{"version":"seven"}`)); !errors.As(err, &unmarshal) {
 			t.Fatalf("err = %v, want ErrUnmarshalFailed", err)
 		}
+	}
+}
+
+// TestKMSAdmin_BackendStatus_ReplyFillsEveryField proves every field of the
+// backend status route's reply arrives in the BackendStatusResponse (#1948).
+func TestKMSAdmin_BackendStatus_ReplyFillsEveryField(t *testing.T) {
+	a, _ := kmsAdapter(t, `{"backend_type":"tpm2","status":"healthy","device":"/dev/tpmrm0","region":"lab-1",`+
+		`"key_id":"srk","pcr_banks":["sha256"],"pcr_registers":[0,7],"capabilities":{"seal":true}}`)
+	resp := &platformv1.BackendStatusResponse{}
+	if err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_BackendStatus_FullMethodName,
+		&platformv1.BackendStatusRequest{}, resp); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if !resp.GetStatus().GetSuccess() || resp.GetBackendType() != "tpm2" || resp.GetBackendStatus() != "healthy" ||
+		resp.GetDevice() != "/dev/tpmrm0" || resp.GetRegion() != "lab-1" || resp.GetKeyId() != "srk" ||
+		!reflect.DeepEqual(resp.GetPcrBanks(), []string{"sha256"}) ||
+		!reflect.DeepEqual(resp.GetPcrRegisters(), []int32{0, 7}) ||
+		!reflect.DeepEqual(resp.GetCapabilities(), map[string]bool{"seal": true}) {
+		t.Fatalf("reply = %v", resp)
+	}
+
+	a, _ = kmsAdapter(t, `"not an object"`)
+	err := a.Connection().Invoke(context.Background(), platformv1.KeyManagementService_BackendStatus_FullMethodName,
+		&platformv1.BackendStatusRequest{}, &platformv1.BackendStatusResponse{})
+	if err == nil {
+		t.Fatal("a malformed reply decoded without error")
 	}
 }

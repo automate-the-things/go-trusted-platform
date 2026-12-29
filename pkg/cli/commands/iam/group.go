@@ -325,7 +325,7 @@ func runGroupList(flags *cli.CommonFlags, tenantID string, page, pageSize uint32
 				group.ID,
 				group.Name,
 				truncateString(group.Description, 40),
-				fmt.Sprintf("%d", len(group.Members)),
+				groupMemberCount(group),
 				formatTimestamp(group.CreatedAt),
 			)
 		}
@@ -410,19 +410,22 @@ func runGroupDelete(flags *cli.CommonFlags, tenantID, groupID string) error {
 
 	switch flags.OutputFormat {
 	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(status)
+		if err := printer.Print(status); err != nil {
+			return err
+		}
 
 	case cli.OutputFormatTable:
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Group deleted successfully: %s", groupID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete group: %s", groupID))
+			printer.PrintError(fmt.Sprintf("Failed to delete group: %s: %s", groupID, refusalReason(status)))
 		}
-		return nil
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	return checkStatus(flags.OutputFormat, "failed to delete group", status)
 }
 
 // printGroupDetails prints detailed information about a group
@@ -435,13 +438,26 @@ func printGroupDetails(printer *cli.Printer, group *iamsvc.Group) {
 	if group.Description != "" {
 		printer.PrintKeyValue("Description", group.Description)
 	}
-	if len(group.Members) > 0 {
+	switch {
+	case group.MembersUnavailable != "":
+		// The members could not be listed: never print them as none.
+		printer.PrintKeyValue("Members", "unavailable: "+group.MembersUnavailable)
+	case len(group.Members) > 0:
 		printer.PrintKeyValue("Members", strings.Join(group.Members, ", "))
-	} else {
+	default:
 		printer.PrintKeyValue("Members", "(none)")
 	}
 	printer.PrintKeyValue("Created At", formatTimestamp(group.CreatedAt))
 	if group.UpdatedAt != nil {
 		printer.PrintKeyValue("Updated At", formatTimestampPtr(group.UpdatedAt))
 	}
+}
+
+// groupMemberCount is the list table's member count; "-" when the reply
+// did not list the group's members, so they are never counted as 0.
+func groupMemberCount(group *iamsvc.Group) string {
+	if group.MembersUnavailable != "" {
+		return "-"
+	}
+	return fmt.Sprintf("%d", len(group.Members))
 }

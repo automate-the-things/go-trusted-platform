@@ -5,6 +5,8 @@
  * Based on pkg/api/grpc/proto/tenant.proto
  */
 
+import type { Invitation } from './invitation.js';
+
 // =============================================================================
 // Enums
 // =============================================================================
@@ -19,6 +21,12 @@ export type TenantState =
   | 'SUSPENDED'
   | 'DELETING'
   | 'DELETED';
+
+/**
+ * Tenant isolation class: how a tenant's records are kept apart from those of
+ * the other tenants.
+ */
+export type TenantIsolationClass = 'shared-network' | 'dedicated-cluster';
 
 // =============================================================================
 // Data Types
@@ -72,6 +80,8 @@ export interface Tenant {
   displayName?: string;
   /** Tenant state */
   state: TenantState;
+  /** Isolation class; absent for a tenant that shows none */
+  isolationClass?: TenantIsolationClass;
   /** DEK path */
   dekPath?: string;
   /** Compute quota */
@@ -230,6 +240,11 @@ export interface CreateTenantRequest {
   name: string;
   /** Display name */
   displayName?: string;
+  /**
+   * Isolation class the tenant asks for; omitted asks for none. A class the
+   * deployment does not give is refused, and no tenant is created.
+   */
+  isolationClass?: TenantIsolationClass;
   /** Labels */
   labels?: Record<string, string>;
   /** Annotations */
@@ -240,6 +255,17 @@ export interface CreateTenantRequest {
   networkQuota?: NetworkQuota;
   /** Storage quota */
   storageQuota?: StorageQuota;
+}
+
+/**
+ * Create initial admin invitation request: the system tenant mints the
+ * invitation for a new tenant's first owner.
+ */
+export interface CreateInitialAdminInvitationRequest {
+  /** Email of the tenant's first owner */
+  email: string;
+  /** Invitation lifetime in seconds; omitted keeps the service default */
+  expiresInSeconds?: number;
 }
 
 /**
@@ -345,6 +371,30 @@ export interface GetTenantDEKStatusRequest {
   tenantId: string;
 }
 
+/**
+ * Initialise a tenant's barrier (POST /api/v1/tenants/{id}/barrier/init).
+ *
+ * The barrier has no key shares: leave both fields out, or 0. The server
+ * refuses any other value with 400 INVALID_ARGUMENT.
+ */
+export interface InitTenantBarrierRequest {
+  /** Key shares needed to unseal; only 0, the default, is supported */
+  threshold?: number;
+  /** Key shares to create; only 0, the default, is supported */
+  shares?: number;
+}
+
+/**
+ * Unseal a tenant's barrier (POST /api/v1/tenants/{id}/barrier/unseal).
+ */
+export interface UnsealTenantBarrierRequest {
+  /**
+   * Unseal key, base64 encoded (the wire form of the proto bytes field).
+   * The SDK never logs it.
+   */
+  key: string;
+}
+
 // =============================================================================
 // Response Types
 // =============================================================================
@@ -415,6 +465,14 @@ export interface CreateTenantResponse {
   status: TenantStatus;
   /** Created tenant */
   tenant?: Tenant;
+}
+
+/**
+ * Create initial admin invitation response
+ */
+export interface CreateInitialAdminInvitationResponse {
+  /** The owner invitation */
+  invitation: Invitation;
 }
 
 /**
@@ -528,22 +586,7 @@ export interface GetTenantDEKStatusResponse {
 }
 
 /**
- * Request to initialise a tenant's barrier
- */
-export interface InitTenantBarrierRequest {
-  /** Tenant ID */
-  tenantId: string;
-  /**
-   * Number of key shares needed to unseal. Not supported yet: the server
-   * runs a non-Shamir init, so initBarrier refuses any nonzero value.
-   */
-  threshold?: number;
-  /** Number of key shares to split the key into. Not supported yet (see threshold). */
-  shares?: number;
-}
-
-/**
- * Response from initialising a tenant's barrier
+ * Answer to initBarrier (201).
  */
 export interface InitTenantBarrierResponse {
   /** Operation status */
@@ -551,17 +594,7 @@ export interface InitTenantBarrierResponse {
 }
 
 /**
- * Request to unseal a tenant's barrier
- */
-export interface UnsealTenantBarrierRequest {
-  /** Tenant ID */
-  tenantId: string;
-  /** Unseal key, base64 encoded */
-  key: string;
-}
-
-/**
- * Response from unsealing a tenant's barrier
+ * Answer to unsealBarrier.
  */
 export interface UnsealTenantBarrierResponse {
   /** Operation status */
@@ -569,7 +602,7 @@ export interface UnsealTenantBarrierResponse {
 }
 
 /**
- * Response from sealing a tenant's barrier
+ * Answer to sealBarrier.
  */
 export interface SealTenantBarrierResponse {
   /** Operation status */

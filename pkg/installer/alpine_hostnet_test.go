@@ -117,19 +117,19 @@ func TestEnableOpenRCService_Error(t *testing.T) {
 // TestGeneratePlatformVRFConfig renders the VRF device and its dummy.
 func TestGeneratePlatformVRFConfig(t *testing.T) {
 	assert.Empty(t, generatePlatformVRFConfig(nil))
-	out := generatePlatformVRFConfig(&PlatformVRFConfig{Address: "10.4.144.10/32"})
+	out := generatePlatformVRFConfig(&PlatformVRFConfig{Address: "198.18.144.10/32"})
 	assert.Contains(t, out, "iface vrf-platform\n    vrf-table 1000")
-	assert.Contains(t, out, "iface pvrf0\n    link-type dummy\n    vrf-member vrf-platform\n    address 10.4.144.10/32")
+	assert.Contains(t, out, "iface pvrf0\n    link-type dummy\n    vrf-member vrf-platform\n    address 198.18.144.10/32")
 }
 
 // TestGenerateBondVLANConfig resolves the zone VLAN from the plan.
 func TestGenerateBondVLANConfig(t *testing.T) {
 	plan := testPlan(t)
-	out, err := generateBondVLANConfig(plan, "bond0", &BondVLANConfig{Zone: "control-plane", IPv4Address: "10.4.6.10/24", AutoStart: true})
+	out, err := generateBondVLANConfig(plan, "bond0", &BondVLANConfig{Zone: "control-plane", IPv4Address: "198.18.6.10/24", AutoStart: true})
 	require.NoError(t, err)
 	assert.Contains(t, out, "auto bond0.406")
 	assert.Contains(t, out, "iface bond0.406 inet static")
-	assert.Contains(t, out, "address 10.4.6.10/24")
+	assert.Contains(t, out, "address 198.18.6.10/24")
 	assert.NotContains(t, out, "gateway", "one default route, not one per zone")
 
 	out, err = generateBondVLANConfig(plan, "bond0", &BondVLANConfig{Zone: "fabric"})
@@ -158,10 +158,10 @@ func TestAlpineConfigureNetwork_PlatformHost(t *testing.T) {
 		Role: HostRoleCompute,
 		Bonds: []BondConfig{{
 			Name: "bond1", Type: BondTypeLinux, Mode: "802.3ad", Interfaces: []string{"eth0", "eth1"},
-			VLANs: []BondVLANConfig{{Zone: "fabric", IPv4Address: "10.4.1.20/24", AutoStart: true}},
+			VLANs: []BondVLANConfig{{Zone: "fabric", IPv4Address: "198.18.1.20/24", AutoStart: true}},
 		}},
 		Interfaces:  []InterfaceConfig{{Name: "eth2", Type: InterfaceTypeManual}},
-		PlatformVRF: &PlatformVRFConfig{Address: "10.4.144.20/32"},
+		PlatformVRF: &PlatformVRFConfig{Address: "198.18.144.20/32"},
 	}
 	require.NoError(t, ai.ConfigureNetwork(context.Background(), root, nc, testPlan(t)))
 
@@ -217,7 +217,7 @@ func TestAlpineConfigureNetwork_DefaultEth0OnlyOffPlatform(t *testing.T) {
 // a literal id as written.
 func TestGenerateVLANConfig(t *testing.T) {
 	ai := &alpineInstaller{logger: createTestLogger(), config: &OSConfig{OS: OSAlpine}}
-	out, err := ai.generateVLANConfig(&VLANConfig{Name: "vtep", Parent: "eth1", Zone: "fabric", IPv4Address: "10.4.1.20/24", AutoStart: true}, testPlan(t))
+	out, err := ai.generateVLANConfig(&VLANConfig{Name: "vtep", Parent: "eth1", Zone: "fabric", IPv4Address: "198.18.1.20/24", AutoStart: true}, testPlan(t))
 	require.NoError(t, err)
 	assert.Contains(t, out, "zone fabric, ID 401")
 	assert.Contains(t, out, "iface vtep inet static")

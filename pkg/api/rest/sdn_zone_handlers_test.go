@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -30,10 +31,12 @@ import (
 )
 
 // zoneRouter returns a router with the zone routes backed by a real zone
-// service in environment 4.
+// service in environment 18 on the 198.0.0.0/8 base, so its derived /16 is
+// the RFC 2544 block 198.18.0.0/16.
 func zoneRouter(t *testing.T) *mux.Router {
 	t.Helper()
-	svc, err := gateway.NewZoneService(nil, &netplan.Environment{ID: 4})
+	base := netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 0, 0, 0}), 8)
+	svc, err := gateway.NewZoneService(nil, &netplan.Environment{ID: 18, Base: base})
 	require.NoError(t, err)
 	h := NewSDNHandlers(nil, slog.Default())
 	h.SetZoneService(svc)
@@ -67,8 +70,8 @@ func TestZoneHandlers_Lifecycle(t *testing.T) {
 	assert.Equal(t, "lab", created.Name)
 	assert.True(t, created.RestartRequired)
 	require.NotNil(t, created.Numbering)
-	assert.Equal(t, uint16(409), created.Numbering.VLAN)
-	assert.Equal(t, "10.4.9.0/24", created.Numbering.Subnet4)
+	assert.Equal(t, uint16(1809), created.Numbering.VLAN)
+	assert.Equal(t, "198.18.9.0/24", created.Numbering.Subnet4)
 
 	w = zoneCall(t, r, http.MethodGet, "/api/v1/sdn/zones?lifecycle_role=provisioning", nil)
 	require.Equal(t, http.StatusOK, w.Code)

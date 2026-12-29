@@ -20,16 +20,16 @@ import (
 
 func TestErrSSHConnectionFailed_Error(t *testing.T) {
 	cause := errors.New("connection refused")
-	err := ErrSSHConnectionFailed{Host: "10.0.0.1", Cause: cause}
+	err := ErrSSHConnectionFailed{Host: "192.0.2.1", Cause: cause}
 	msg := err.Error()
-	if msg != "switchmgmt: ssh connection failed to 10.0.0.1: connection refused" {
+	if msg != "switchmgmt: ssh connection failed to 192.0.2.1: connection refused" {
 		t.Fatalf("unexpected error message: %s", msg)
 	}
 }
 
 func TestErrSSHConnectionFailed_Unwrap(t *testing.T) {
 	cause := errors.New("timeout")
-	err := ErrSSHConnectionFailed{Host: "10.0.0.1", Cause: cause}
+	err := ErrSSHConnectionFailed{Host: "192.0.2.1", Cause: cause}
 	if !errors.Is(err, cause) {
 		t.Fatal("expected Unwrap to return the cause")
 	}
@@ -152,16 +152,16 @@ func TestErrVLANNotFound_Error(t *testing.T) {
 
 func TestErrSwitchConnectionFailed_Error(t *testing.T) {
 	cause := errors.New("connection refused")
-	err := ErrSwitchConnectionFailed{Host: "10.0.0.1", Cause: cause}
+	err := ErrSwitchConnectionFailed{Host: "192.0.2.1", Cause: cause}
 	msg := err.Error()
-	if msg != "switchmgmt: switch connection failed to 10.0.0.1: connection refused" {
+	if msg != "switchmgmt: switch connection failed to 192.0.2.1: connection refused" {
 		t.Fatalf("unexpected error message: %s", msg)
 	}
 }
 
 func TestErrSwitchConnectionFailed_Unwrap(t *testing.T) {
 	cause := errors.New("refused")
-	err := ErrSwitchConnectionFailed{Host: "10.0.0.1", Cause: cause}
+	err := ErrSwitchConnectionFailed{Host: "192.0.2.1", Cause: cause}
 	if !errors.Is(err, cause) {
 		t.Fatal("expected Unwrap to return the cause")
 	}

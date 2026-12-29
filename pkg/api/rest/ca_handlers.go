@@ -24,9 +24,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/big"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,10 +33,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -56,11 +56,6 @@ var caMarshalOptions = protojson.MarshalOptions{
 var caUnmarshalOptions = protojson.UnmarshalOptions{
 	DiscardUnknown: true,
 }
-
-const (
-	caDefaultPageSize int32 = 50
-	caMaxPageSize     int32 = 1000
-)
 
 // =============================================================================
 // CA REST Handler Errors
@@ -346,16 +341,6 @@ type CAInfoResponse struct {
 	Timestamp        int64                  `json:"timestamp"`
 }
 
-// CACertificateListResponse is the response for listing certificates.
-type CACertificateListResponse struct {
-	Certificates []CACertificateSummary `json:"certificates"`
-	Page         int                    `json:"page"`
-	PageSize     int                    `json:"page_size"`
-	TotalItems   int                    `json:"total_items"`
-	TotalPages   int                    `json:"total_pages"`
-	Timestamp    int64                  `json:"timestamp"`
-}
-
 // CARevokeCertificateResponse is the response for revoking a certificate.
 type CARevokeCertificateResponse struct {
 	Serial    string `json:"serial"`
@@ -463,6 +448,26 @@ type CAHandlers struct {
 	objStorage objectstorage.Client
 	kms        issuance.KMS
 	guard      *ScopeGuard
+	// source, when set, returns the CA to serve on each request (nil when
+	// none is loaded); it replaces ca, so a CA swapped at run time is
+	// served without re-registering the routes.
+	source func() CAServiceInterface
+}
+
+// WithCASource makes the handlers read the CA from src on every request,
+// and returns h. src must return an untyped nil when no CA is loaded.
+func (h *CAHandlers) WithCASource(src func() CAServiceInterface) *CAHandlers {
+	h.source = src
+	return h
+}
+
+// authority returns the CA to serve now, or nil. A handler reads it once
+// and uses that value throughout, so one request sees one CA.
+func (h *CAHandlers) authority() CAServiceInterface {
+	if h.source != nil {
+		return h.source()
+	}
+	return h.ca
 }
 
 // TokenAuthorizer validates a platform bearer token, with its DPoP proof
@@ -531,7 +536,8 @@ func (h *CAHandlers) RegisterRoutes(router *mux.Router) {
 
 // handleGetCAInfo handles GET /api/v1/ca/info
 func (h *CAHandlers) handleGetCAInfo(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -539,24 +545,24 @@ func (h *CAHandlers) handleGetCAInfo(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 
 	resp := CAInfoResponse{
-		IsInitialized: h.ca.IsInitialized(),
+		IsInitialized: ca.IsInitialized(),
 		Timestamp:     now,
 	}
 
-	if h.ca.IsInitialized() {
-		resp.CommonName = h.ca.Identity()
-		resp.DefaultAlgorithm = h.keyAlgorithmToString(h.ca.DefaultKeyAlgorithm())
-		resp.DefaultValidity = int(h.ca.DefaultValidityPeriod() / (24 * time.Hour))
+	if ca.IsInitialized() {
+		resp.CommonName = ca.Identity()
+		resp.DefaultAlgorithm = h.keyAlgorithmToString(ca.DefaultKeyAlgorithm())
+		resp.DefaultValidity = int(ca.DefaultValidityPeriod() / (24 * time.Hour))
 
 		// Get root certificate info
-		rootCert, err := h.ca.TrustedRoot()
+		rootCert, err := ca.TrustedRoot()
 		if err == nil && rootCert != nil {
 			summary := h.certToSummary(rootCert)
 			resp.RootCert = &summary
 		}
 
 		// Get intermediate certificate info
-		intermediateCert, err := h.ca.TrustedIntermediate()
+		intermediateCert, err := ca.TrustedIntermediate()
 		if err == nil && intermediateCert != nil {
 			resp.IsIntermediate = true
 			resp.Intermediates = append(resp.Intermediates, h.certToSummary(intermediateCert))
@@ -568,7 +574,8 @@ func (h *CAHandlers) handleGetCAInfo(w http.ResponseWriter, r *http.Request) {
 
 // handleIssueCertificate handles POST /api/v1/ca/certificates
 func (h *CAHandlers) handleIssueCertificate(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -639,7 +646,7 @@ func (h *CAHandlers) handleIssueCertificate(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Issue the certificate
-	cert, err := h.ca.IssueCertificate(r.Context(), caReq)
+	cert, err := ca.IssueCertificate(r.Context(), caReq)
 	if err != nil {
 		h.logger.Error("Failed to issue certificate", "error", err, "cn", subject.GetCommonName())
 		h.writeError(w, http.StatusInternalServerError, ErrCertificateIssueFailed{Err: err})
@@ -651,7 +658,8 @@ func (h *CAHandlers) handleIssueCertificate(w http.ResponseWriter, r *http.Reque
 // handleSignCSR handles POST /api/v1/ca/sign-csr. It certifies, for code
 // signing only, the KMS key a CSR names — a key the CA never holds.
 func (h *CAHandlers) handleSignCSR(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -661,7 +669,7 @@ func (h *CAHandlers) handleSignCSR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cert, err := issuance.SignCSR(r.Context(), h.ca, h.kms, &issuance.CSR{
+	cert, err := issuance.SignCSR(r.Context(), ca, h.kms, &issuance.CSR{
 		PEM:       []byte(req.GetCsrPem()),
 		ValidDays: int(req.GetValidDays()),
 	})
@@ -704,86 +712,36 @@ func (h *CAHandlers) writeIssued(w http.ResponseWriter, cert *x509.Certificate) 
 
 // handleListCertificates handles GET /api/v1/ca/certificates
 func (h *CAHandlers) handleListCertificates(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
 
-	// Parse pagination parameters
-	page := h.parseInt(r.URL.Query().Get("page"), 1)
-	pageSize := h.parseInt(r.URL.Query().Get("page_size"), int(caDefaultPageSize))
-
-	if pageSize > int(caMaxPageSize) {
-		pageSize = int(caMaxPageSize)
+	req, err := certlist.RequestFromQuery(r.URL.Query())
+	if err != nil {
+		h.writeStatusError(w, err)
+		return
 	}
-	if pageSize < 1 {
-		pageSize = int(caDefaultPageSize)
+	// Each listed certificate carries its revocation status, which a CA
+	// without the capability cannot give.
+	authority, ok := ca.(certlist.Authority)
+	if !ok {
+		h.writeError(w, http.StatusServiceUnavailable, issuance.ErrRevocationStatusUnknown)
+		return
 	}
-	if page < 1 {
-		page = 1
+	resp, err := certlist.List(authority, ca.CertificateStore(), req)
+	if err != nil {
+		h.writeStatusError(w, err)
+		return
 	}
-
-	// Collect certificates
-	var certificates []CACertificateSummary
-
-	rootCert, err := h.ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		certificates = append(certificates, h.certToSummary(rootCert))
-	}
-
-	intermediateCert, err := h.ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		certificates = append(certificates, h.certToSummary(intermediateCert))
-	}
-
-	// List from certificate store if available
-	certStore := h.ca.CertificateStore()
-	if certStore != nil {
-		certs, err := certStore.ListCertificates()
-		if err == nil {
-			for _, cert := range certs {
-				// Skip root and intermediate as they are already added
-				if rootCert != nil && cert.SerialNumber.Cmp(rootCert.SerialNumber) == 0 {
-					continue
-				}
-				if intermediateCert != nil && cert.SerialNumber.Cmp(intermediateCert.SerialNumber) == 0 {
-					continue
-				}
-				certificates = append(certificates, h.certToSummary(cert))
-			}
-		}
-	}
-
-	// Apply pagination
-	totalItems := len(certificates)
-	totalPages := (totalItems + pageSize - 1) / pageSize
-	startIdx := (page - 1) * pageSize
-	endIdx := startIdx + pageSize
-
-	if startIdx >= totalItems {
-		certificates = []CACertificateSummary{}
-	} else {
-		if endIdx > totalItems {
-			endIdx = totalItems
-		}
-		certificates = certificates[startIdx:endIdx]
-	}
-
-	resp := CACertificateListResponse{
-		Certificates: certificates,
-		Page:         page,
-		PageSize:     pageSize,
-		TotalItems:   totalItems,
-		TotalPages:   totalPages,
-		Timestamp:    time.Now().Unix(),
-	}
-
-	h.writeJSON(w, http.StatusOK, resp)
+	h.writeProto(w, http.StatusOK, resp)
 }
 
 // handleGetCertificate handles GET /api/v1/ca/certificates/{serial}
 func (h *CAHandlers) handleGetCertificate(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -800,7 +758,7 @@ func (h *CAHandlers) handleGetCertificate(w http.ResponseWriter, r *http.Request
 	includeDER := query.Get("include_der") == "true"
 
 	// Look up certificate by serial number
-	cert := h.findCertificateBySerial(serial)
+	cert := h.findCertificateBySerialIn(ca, serial)
 	if cert == nil {
 		h.writeError(w, http.StatusNotFound, ErrCertificateNotFound{Serial: serial})
 		return
@@ -814,7 +772,8 @@ func (h *CAHandlers) handleGetCertificate(w http.ResponseWriter, r *http.Request
 
 // handleRevokeCertificate handles POST /api/v1/ca/certificates/{serial}/revoke
 func (h *CAHandlers) handleRevokeCertificate(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -836,7 +795,7 @@ func (h *CAHandlers) handleRevokeCertificate(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Find the certificate
-	cert := h.findCertificateBySerial(serial)
+	cert := h.findCertificateBySerialIn(ca, serial)
 	if cert == nil {
 		h.writeError(w, http.StatusNotFound, ErrCertificateNotFound{Serial: serial})
 		return
@@ -851,7 +810,7 @@ func (h *CAHandlers) handleRevokeCertificate(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Revoke the certificate
-	if err := h.ca.Revoke(r.Context(), cert, keyAttrs); err != nil {
+	if err := ca.Revoke(r.Context(), cert, keyAttrs); err != nil {
 		h.logger.Error("Failed to revoke certificate", "error", err, "serial", serial)
 		h.writeError(w, http.StatusInternalServerError, ErrCertificateRevokeFailed{Serial: serial, Err: err})
 		return
@@ -872,7 +831,8 @@ func (h *CAHandlers) handleRevokeCertificate(w http.ResponseWriter, r *http.Requ
 
 // handleRenewCertificate handles POST /api/v1/ca/certificates/{serial}/renew
 func (h *CAHandlers) handleRenewCertificate(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -896,7 +856,7 @@ func (h *CAHandlers) handleRenewCertificate(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Find the existing certificate
-	existingCert := h.findCertificateBySerial(serial)
+	existingCert := h.findCertificateBySerialIn(ca, serial)
 	if existingCert == nil {
 		h.writeError(w, http.StatusNotFound, ErrCertificateNotFound{Serial: serial})
 		return
@@ -915,7 +875,7 @@ func (h *CAHandlers) handleRenewCertificate(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	newCert, err := h.ca.Renew(r.Context(), existingCert, renewOpts)
+	newCert, err := ca.Renew(r.Context(), existingCert, renewOpts)
 	if err != nil {
 		h.logger.Error("Failed to renew certificate", "error", err, "serial", serial)
 		h.writeError(w, http.StatusInternalServerError, ErrCertificateRenewFailed{Serial: serial, Err: err})
@@ -936,7 +896,8 @@ func (h *CAHandlers) handleRenewCertificate(w http.ResponseWriter, r *http.Reque
 
 // handleVerifyCertificate handles POST /api/v1/ca/certificates/verify
 func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -976,12 +937,12 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 	roots := x509.NewCertPool()
 	intermediates := x509.NewCertPool()
 
-	rootCert, err := h.ca.TrustedRoot()
+	rootCert, err := ca.TrustedRoot()
 	if err == nil && rootCert != nil {
 		roots.AddCert(rootCert)
 	}
 
-	intermediateCert, err := h.ca.TrustedIntermediate()
+	intermediateCert, err := ca.TrustedIntermediate()
 	if err == nil && intermediateCert != nil {
 		intermediates.AddCert(intermediateCert)
 	}
@@ -1023,18 +984,14 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 	// Check CRL revocation status if requested
 	var revoked bool
 	if req.VerifyRevocation {
-		type revokeChecker interface {
-			IsRevoked(serial *big.Int) (bool, error)
-		}
-		if checker, ok := h.ca.(revokeChecker); ok {
-			revoked, _ = checker.IsRevoked(cert.SerialNumber)
-		}
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = h.checkRevocationViaObjectStore(cert)
+		// A CA without the capability leaves the object store to answer.
+		checker, _ := ca.(issuance.RevocationChecker)
+		var revErr error
+		revoked, revErr = issuance.IsRevoked(r.Context(), checker, h.objStorage, cert.SerialNumber)
+		if revErr != nil {
+			h.logger.Error("Failed to look up certificate revocation", "error", revErr)
+			h.writeError(w, http.StatusServiceUnavailable, issuance.ErrRevocationStatusUnknown)
+			return
 		}
 		if revoked {
 			errors = append(errors, "certificate has been revoked")
@@ -1077,7 +1034,8 @@ func (h *CAHandlers) handleVerifyCertificate(w http.ResponseWriter, r *http.Requ
 
 // handleGetCRL handles GET /api/v1/ca/crl
 func (h *CAHandlers) handleGetCRL(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -1091,7 +1049,7 @@ func (h *CAHandlers) handleGetCRL(w http.ResponseWriter, r *http.Request) {
 	var crlDER []byte
 	var err error
 
-	if gen, ok := h.ca.(crlGenerator); ok {
+	if gen, ok := ca.(crlGenerator); ok {
 		crlDER, err = gen.GenerateCRL(r.Context())
 		if err != nil {
 			h.logger.Error("Failed to generate CRL", "error", err)
@@ -1143,7 +1101,8 @@ func (h *CAHandlers) handleGetCRL(w http.ResponseWriter, r *http.Request) {
 
 // handleGetCABundle handles GET /api/v1/ca/bundle
 func (h *CAHandlers) handleGetCABundle(w http.ResponseWriter, r *http.Request) {
-	if h.ca == nil {
+	ca := h.authority()
+	if ca == nil {
 		h.writeError(w, http.StatusServiceUnavailable, ErrCAServiceNotAvailable{})
 		return
 	}
@@ -1168,7 +1127,7 @@ func (h *CAHandlers) handleGetCABundle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get the CA bundle
-	bundle, err := h.ca.CABundle(storeType, keyAlg)
+	bundle, err := ca.CABundle(storeType, keyAlg)
 	if err != nil {
 		h.logger.Error("Failed to get CA bundle", "error", err)
 		h.writeError(w, http.StatusInternalServerError, ErrCABundleFailed{Err: err})
@@ -1183,7 +1142,7 @@ func (h *CAHandlers) handleGetCABundle(w http.ResponseWriter, r *http.Request) {
 	// Parse bundle to get certificate summaries
 	includeIntermediates := r.URL.Query().Get("include_intermediates") != "false"
 	var certificates []CACertificateSummary
-	certs, err := h.ca.ParseBundle(bundle)
+	certs, err := ca.ParseBundle(bundle)
 	if err == nil {
 		for _, cert := range certs {
 			// Skip non-CA intermediates if not requested
@@ -1246,8 +1205,18 @@ func (h *CAHandlers) certMatchesIdentifier(cert *x509.Certificate, identifier st
 // by CN (which is how certificates are keyed in the store), and finally falls back
 // to listing all certificates and matching by serial or CN.
 func (h *CAHandlers) findCertificateBySerial(identifier string) *x509.Certificate {
+	ca := h.authority()
+	if ca == nil {
+		return nil
+	}
+	return h.findCertificateBySerialIn(ca, identifier)
+}
+
+// findCertificateBySerialIn is findCertificateBySerial on ca, the CA the
+// calling handler read once for its request.
+func (h *CAHandlers) findCertificateBySerialIn(ca CAServiceInterface, identifier string) *x509.Certificate {
 	// Check if it matches root CA (by serial or CN)
-	rootCert, err := h.ca.TrustedRoot()
+	rootCert, err := ca.TrustedRoot()
 	if err == nil && rootCert != nil {
 		if h.certMatchesIdentifier(rootCert, identifier) {
 			return rootCert
@@ -1255,7 +1224,7 @@ func (h *CAHandlers) findCertificateBySerial(identifier string) *x509.Certificat
 	}
 
 	// Check if it matches intermediate CA (by serial or CN)
-	intermediateCert, err := h.ca.TrustedIntermediate()
+	intermediateCert, err := ca.TrustedIntermediate()
 	if err == nil && intermediateCert != nil {
 		if h.certMatchesIdentifier(intermediateCert, identifier) {
 			return intermediateCert
@@ -1263,7 +1232,7 @@ func (h *CAHandlers) findCertificateBySerial(identifier string) *x509.Certificat
 	}
 
 	// Try to look up in cert store by CN (certificates are stored by CN)
-	certStore := h.ca.CertificateStore()
+	certStore := ca.CertificateStore()
 	if certStore != nil {
 		cert, err := certStore.GetCertificate(identifier)
 		if err == nil && cert != nil {
@@ -1282,18 +1251,6 @@ func (h *CAHandlers) findCertificateBySerial(identifier string) *x509.Certificat
 	}
 
 	return nil
-}
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (h *CAHandlers) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if h.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := h.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
 }
 
 // certToResponse converts an x509.Certificate to CACertificateResponse.
@@ -1671,18 +1628,6 @@ func (h *CAHandlers) firstOrEmpty(s []string) string {
 	return ""
 }
 
-// parseInt parses an integer with a default value.
-func (h *CAHandlers) parseInt(s string, defaultVal int) int {
-	if s == "" {
-		return defaultVal
-	}
-	val, err := strconv.Atoi(s)
-	if err != nil {
-		return defaultVal
-	}
-	return val
-}
-
 // writeJSON writes a JSON response.
 func (h *CAHandlers) writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -1699,4 +1644,14 @@ func (h *CAHandlers) writeError(w http.ResponseWriter, status int, err error) {
 		Code:      status,
 		Timestamp: time.Now().Unix(),
 	})
+}
+
+// writeStatusError answers with the HTTP equivalent of a gRPC status error.
+func (h *CAHandlers) writeStatusError(w http.ResponseWriter, err error) {
+	code, ok := protorestHTTPStatus[status.Code(err)]
+	if !ok {
+		code = http.StatusInternalServerError
+	}
+	h.logger.Error("CA request failed", "error", err, "http_status", code)
+	h.writeError(w, code, err)
 }

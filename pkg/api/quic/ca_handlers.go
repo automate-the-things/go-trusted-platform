@@ -20,28 +20,25 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
-)
-
-// CA pagination defaults
-const (
-	caDefaultLimit  int32 = 50
-	caMaxLimit      int32 = 1000
-	caDefaultCursor       = ""
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // CAHandler handles Certificate Authority operations over QUIC
 type CAHandler struct {
 	ca         quicbaasca.CACertificateAuthority
+	source     func() quicbaasca.CACertificateAuthority
 	logger     *logging.Logger
 	objStorage objectstorage.Client
 	kms        issuance.KMS
@@ -69,8 +66,40 @@ func (h *CAHandler) WithKMS(kms issuance.KMS) *CAHandler {
 	return h
 }
 
+// WithCASource makes the handler read its CA from src on every request
+// instead of the CA it was built with, so a CA swapped in after start-up
+// (InitCA through the daemon's shared CA holder) is served without a new
+// handler. src may return nil while no CA is held. A nil src keeps the
+// constructor CA.
+func (h *CAHandler) WithCASource(src func() quicbaasca.CACertificateAuthority) *CAHandler {
+	h.source = src
+	return h
+}
+
+// currentCA returns the CA to serve now: the source's when one is set,
+// otherwise the constructor CA.
+func (h *CAHandler) currentCA() quicbaasca.CACertificateAuthority {
+	if h.source != nil {
+		return h.source()
+	}
+	return h.ca
+}
+
+// forRequest returns a copy of the handler bound to the CA served now, so
+// one request reads the CA once and sees the same CA throughout.
+func (h *CAHandler) forRequest() *CAHandler {
+	if h.source == nil {
+		return h
+	}
+	bound := *h
+	bound.ca = h.currentCA()
+	bound.source = nil
+	return &bound
+}
+
 // HandleRequest processes a CA request and returns a response
 func (h *CAHandler) HandleRequest(ctx context.Context, req *quicwire.Request) *quicwire.Response {
+	h = h.forRequest()
 	if req == nil {
 		return &quicwire.Response{
 			Status:  quicwire.StatusInvalidRequest,
@@ -211,21 +240,6 @@ type CAGetRequest struct {
 type CAGetResponse struct {
 	Certificate *Certificate `codec:"certificate"`
 	Timestamp   int64        `codec:"timestamp"`
-}
-
-// CAListRequest represents a certificate list request
-type CAListRequest struct {
-	Limit  int32  `codec:"limit"`
-	Cursor string `codec:"cursor"`
-}
-
-// CAListResponse represents a certificate list response
-type CAListResponse struct {
-	Certificates []*CertificateSummary `codec:"certificates"`
-	NextCursor   string                `codec:"next_cursor"`
-	HasMore      bool                  `codec:"has_more"`
-	TotalCount   int32                 `codec:"total_count"`
-	Timestamp    int64                 `codec:"timestamp"`
 }
 
 // CARevokeRequest represents a certificate revocation request
@@ -425,6 +439,7 @@ func (h *CAHandler) handleIssue(ctx context.Context, req *quicwire.Request) *qui
 // certificate presented with no token: its grant is the peer's, not a
 // token's (docs/ca/api.md §4).
 func (h *CAHandler) SignCSR(ctx context.Context, payload []byte) *quicwire.Response {
+	h = h.forRequest()
 	if err := issuance.AuthorizeSignCSR(tokenAuthorizedContext(ctx)); err != nil {
 		return h.errorResponse(quicwire.StatusPermissionDenied, err)
 	}
@@ -513,46 +528,14 @@ func (h *CAHandler) handleList(ctx context.Context, req *quicwire.Request) *quic
 		return h.errorResponse(quicwire.StatusUnavailable, ErrCANotInitialized)
 	}
 
-	var listReq CAListRequest
+	var listReq platformv1.ListCertificatesRequest
 	if err := quicwire.DecodePayload(req.Payload, &listReq); err != nil {
 		return h.errorResponse(quicwire.StatusInvalidRequest, ErrCADecodingFailed{Cause: err})
 	}
 
-	limit := listReq.Limit
-	if limit <= 0 {
-		limit = caDefaultLimit
-	}
-	if limit > caMaxLimit {
-		limit = caMaxLimit
-	}
-
-	certStore := h.ca.CertStore()
-	if certStore == nil {
-		return h.errorResponse(quicwire.StatusUnavailable, ErrCACertStoreUnavailable)
-	}
-
-	var certificates []*CertificateSummary
-
-	rootCert, err := h.ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		certificates = append(certificates, h.certToSummary(rootCert))
-	}
-
-	intermediateCert, err := h.ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		certificates = append(certificates, h.certToSummary(intermediateCert))
-	}
-
-	total := int32(len(certificates))
-	if int32(len(certificates)) > limit {
-		certificates = certificates[:limit]
-	}
-
-	resp := &CAListResponse{
-		Certificates: certificates,
-		TotalCount:   total,
-		HasMore:      total > limit,
-		Timestamp:    time.Now().Unix(),
+	resp, err := certlist.List(h.ca, h.ca.CertStore(), &listReq)
+	if err != nil {
+		return h.errorResponse(caListStatus(err), err)
 	}
 
 	payload, err := quicwire.EncodePayload(resp)
@@ -563,6 +546,19 @@ func (h *CAHandler) handleList(ctx context.Context, req *quicwire.Request) *quic
 	return &quicwire.Response{
 		Status:  quicwire.StatusOK,
 		Payload: payload,
+	}
+}
+
+// caListStatus is the QUIC status of a refused or failed certificate list,
+// so the SDK gives the caller the gRPC code the other transports give.
+func caListStatus(err error) byte {
+	switch status.Code(err) {
+	case codes.InvalidArgument:
+		return quicwire.StatusInvalidArgument
+	case codes.FailedPrecondition:
+		return quicwire.StatusFailedPrecondition
+	default:
+		return quicwire.StatusInternalError
 	}
 }
 
@@ -750,13 +746,13 @@ func (h *CAHandler) handleVerify(ctx context.Context, req *quicwire.Request) *qu
 	// Check CRL revocation status if requested
 	var revoked bool
 	if verifyReq.CheckRevoked {
-		revoked, _ = h.ca.IsRevoked(cert.SerialNumber)
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = h.checkRevocationViaObjectStore(cert)
+		var revErr error
+		revoked, revErr = issuance.IsRevoked(ctx, h.ca, h.objStorage, cert.SerialNumber)
+		if revErr != nil {
+			if h.logger != nil {
+				h.logger.Error(revErr, "failed to look up certificate revocation")
+			}
+			return h.errorResponse(quicwire.StatusUnavailable, issuance.ErrRevocationStatusUnknown)
 		}
 		if revoked {
 			certStatus = "REVOKED"
@@ -987,22 +983,6 @@ func (h *CAHandler) findCertByIdentifier(identifier string) *x509.Certificate {
 	}
 
 	return nil
-}
-
-// =============================================================================
-// Revocation Helpers
-// =============================================================================
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (h *CAHandler) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if h.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := h.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
 }
 
 // =============================================================================

@@ -187,3 +187,58 @@ type ErrEmptyPortClass struct {
 func (e ErrEmptyPortClass) Error() string {
 	return fmt.Sprintf("netplan: port class %q carries no zone in this plan", e.Class)
 }
+
+// ErrTenantSubnet reports a tenant's own subnet that cannot live in the
+// tenant's VRF.
+type ErrTenantSubnet struct {
+	// Subnet is the refused subnet.
+	Subnet netip.Prefix
+	// Reason says why it is refused.
+	Reason string
+}
+
+func (e ErrTenantSubnet) Error() string {
+	return fmt.Sprintf("netplan: tenant subnet %s %s", e.Subnet, e.Reason)
+}
+
+// ErrPlatformHost is returned when a platform-VRF host number or address
+// does not name a usable host of the platform-hosts range: the number is
+// outside 1-MaxPlatformHost, or the address is the range's network or
+// broadcast address or lies outside the range.
+type ErrPlatformHost struct {
+	// Range is the platform-hosts range of the plan.
+	Range netip.Prefix
+	// Host is the refused host number (set by PlatformHost).
+	Host int
+	// Addr is the refused address (set by PlatformHostNumber).
+	Addr netip.Addr
+}
+
+// Error implements error.
+func (e ErrPlatformHost) Error() string {
+	if e.Addr.IsValid() {
+		return fmt.Sprintf("netplan: %s is not a platform-VRF host address of %s", e.Addr, e.Range)
+	}
+	return fmt.Sprintf("netplan: platform-VRF host %d does not fit %s (hosts 1-%d)", e.Host, e.Range, MaxPlatformHost)
+}
+
+// ErrVRFNumber is returned when a tenant VRF number is outside
+// 1-MaxTenantVRF (Environment is zero), or an L3VNI is not a tenant L3VNI of
+// the plan's environment (L3VNI and Environment are set).
+type ErrVRFNumber struct {
+	// Number is the refused tenant VRF number.
+	Number uint32
+	// L3VNI is the refused L3VNI.
+	L3VNI uint32
+	// Environment is the plan's environment the L3VNI was checked against;
+	// zero when a tenant VRF number was refused.
+	Environment uint16
+}
+
+// Error implements error.
+func (e ErrVRFNumber) Error() string {
+	if e.Environment != 0 {
+		return fmt.Sprintf("netplan: L3VNI %d is not a tenant L3VNI of environment %d", e.L3VNI, e.Environment)
+	}
+	return fmt.Sprintf("netplan: tenant VRF number %d is outside 1-%d", e.Number, MaxTenantVRF)
+}

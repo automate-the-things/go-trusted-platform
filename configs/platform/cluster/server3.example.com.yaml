@@ -91,8 +91,8 @@ network:
   interfaces:
     - name: eth0
       type: static
-      ipv4-address: 10.0.1.3/24
-      ipv4-gateway: 10.0.1.254
+      ipv4-address: 198.51.100.3/24
+      ipv4-gateway: 198.51.100.254
   bridges: []
   bonds: []
   vlans: []
@@ -261,19 +261,19 @@ dns:
             ttl: 3600
         a:
           - name: "@"
-            value: 10.0.1.3
+            value: 198.51.100.3
             ttl: 3600
           - name: ns1
-            value: 10.0.1.3
+            value: 198.51.100.3
             ttl: 3600
           - name: server1
-            value: 10.0.1.1
+            value: 198.51.100.1
             ttl: 3600
           - name: server2
-            value: 10.0.1.2
+            value: 198.51.100.2
             ttl: 3600
           - name: server3
-            value: 10.0.1.3
+            value: 198.51.100.3
             ttl: 3600
         cname:
           - name: www
@@ -296,11 +296,11 @@ quicbaas:
   # itself included, in id=host:port form; the three bootstrap the
   # cluster together.
   deployment-id: 100
-  raft-address: "10.0.1.3:63000"
+  raft-address: "198.51.100.3:63000"
   join-addresses:
-    - "1=10.0.1.1:63000"
-    - "2=10.0.1.2:63000"
-    - "3=10.0.1.3:63000"
+    - "1=198.51.100.1:63000"
+    - "2=198.51.100.2:63000"
+    - "3=198.51.100.3:63000"
   # Mutual TLS between Raft peers is required; there is no plaintext
   # cluster. The operator supplies this node's certificate and key and
   # the CA that issued every member's certificate.
@@ -373,7 +373,7 @@ tpm:
 # =============================================================================
 
 certificate-authority:
-  platform-ca: 1
+  selected-ca: 1
   auto-import-issuing-ca: true
   system-cert-pool: false
   default-validity: 365
@@ -383,6 +383,7 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
+      max-path-length: 1
       is-root: true
       key-algorithm: RSA
       key-size: 2048
@@ -466,6 +467,7 @@ certificate-authority:
           - hostmaster@server3.example.com
 
     - # Intermediate Certificate Authority
+      max-path-length-zero: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -565,14 +567,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     rewrite:
     - pattern: "^/test.html$"
       target: /swagger/
@@ -641,14 +638,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     jwt:
       expiration: 60
       issuer: trusted-platform

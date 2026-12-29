@@ -73,7 +73,7 @@ var luksRequestEncoders = map[string]categoryRequestEncoder{
 		}),
 	platformv1.LUKSService_RemoveKey_FullMethodName: requestEncoder(platformv1.LUKSService_RemoveKey_FullMethodName,
 		func(r *platformv1.LUKSRemoveKeyRequest) (interface{}, error) {
-			return &quicwire.LUKSRemoveKeyReq{Device: r.GetDevice(), Slot: r.GetSlot()}, nil
+			return &quicwire.LUKSRemoveKeyReq{Device: r.GetDevice(), Slot: r.GetSlot(), Confirm: r.GetConfirm()}, nil
 		}),
 	platformv1.LUKSService_TestUnlock_FullMethodName: requestEncoder(platformv1.LUKSService_TestUnlock_FullMethodName,
 		func(r *platformv1.LUKSTestUnlockRequest) (interface{}, error) {

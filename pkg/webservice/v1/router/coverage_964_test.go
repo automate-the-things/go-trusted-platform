@@ -96,6 +96,14 @@ func (h *cov964BMCHandler) SetUserPassword(w http.ResponseWriter, r *http.Reques
 	h.record("SetUserPassword", w, r)
 }
 
+func (h *cov964BMCHandler) EnableUser(w http.ResponseWriter, r *http.Request) {
+	h.record("EnableUser", w, r)
+}
+
+func (h *cov964BMCHandler) DisableUser(w http.ResponseWriter, r *http.Request) {
+	h.record("DisableUser", w, r)
+}
+
 func (h *cov964BMCHandler) SetUserPrivilege(w http.ResponseWriter, r *http.Request) {
 	h.record("SetUserPrivilege", w, r)
 }
@@ -111,6 +119,8 @@ func (h *cov964BMCHandler) SetEnroller(bmc.BMCEnrollerServicer, bmc.ProfileLooku
 func (h *cov964BMCHandler) RestoreBMC(w http.ResponseWriter, r *http.Request) {
 	h.record("RestoreBMC", w, r)
 }
+
+func (h *cov964BMCHandler) ProvisioningConfigured() bool { return true }
 
 func (h *cov964BMCHandler) SetRestorer(bmc.BMCRestorerServicer, bmc.ProfileLookup) {
 	h.restore = true

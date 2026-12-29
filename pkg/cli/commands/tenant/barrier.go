@@ -121,7 +121,7 @@ func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier init", tenantName, err)
 	}
 
 	if err := tenantClient.InitTenantBarrier(ctx, t.ID, threshold, shares); err != nil {
@@ -215,7 +215,7 @@ func runBarrierUnseal(flags *cli.CommonFlags, tenantName, keyHex, keyB64 string)
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier unseal", tenantName, err)
 	}
 
 	if err := tenantClient.UnsealTenantBarrier(ctx, t.ID, key); err != nil {
@@ -275,7 +275,7 @@ func runBarrierSeal(flags *cli.CommonFlags, tenantName string) error {
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier seal", tenantName, err)
 	}
 
 	if err := tenantClient.SealTenantBarrier(ctx, t.ID); err != nil {
@@ -336,7 +336,7 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier status", tenantName, err)
 	}
 
 	st, err := tenantClient.GetTenantBarrierStatus(ctx, t.ID)

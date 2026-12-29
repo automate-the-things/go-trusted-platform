@@ -263,7 +263,7 @@ func TestVmBMC_MountSupermicroFallsThroughOnInsert404(t *testing.T) {
 	}
 	rc := newVmBMCClient(t, fake, "Supermicro", true)
 
-	if err := rc.MountVirtualMedia(context.Background(), vmBMCSpec("http://10.0.0.5:8080/iso/boot.iso")); err != nil {
+	if err := rc.MountVirtualMedia(context.Background(), vmBMCSpec("http://198.51.100.5:8080/iso/boot.iso")); err != nil {
 		t.Fatalf("MountVirtualMedia() error: %v", err)
 	}
 	calls := assertVmBMCWrites(t, fake,
@@ -272,7 +272,7 @@ func TestVmBMC_MountSupermicroFallsThroughOnInsert404(t *testing.T) {
 		"PATCH "+smcVirtualMediaPath,
 		"POST "+smcIsoConfigMountPath,
 	)
-	if calls[2].body != `{"Host":"10.0.0.5:8080","Path":"/iso/boot.iso"}` {
+	if calls[2].body != `{"Host":"198.51.100.5:8080","Path":"/iso/boot.iso"}` {
 		t.Errorf("CfgCD body = %s, want Host and Path only", calls[2].body)
 	}
 }
@@ -614,8 +614,8 @@ func TestVmBMC_StatusFallsThroughToSupermicro(t *testing.T) {
 		},
 		{
 			name: "CfgCD Host and Path only",
-			fake: &vmBMCServer{cfgCD: `{"Host":"10.0.0.5:8080","Path":"/iso/boot.iso"}`},
-			want: VirtualMediaInfo{Mounted: true, ImageURL: "http://10.0.0.5:8080/iso/boot.iso", MediaType: "cd"},
+			fake: &vmBMCServer{cfgCD: `{"Host":"198.51.100.5:8080","Path":"/iso/boot.iso"}`},
+			want: VirtualMediaInfo{Mounted: true, ImageURL: "http://198.51.100.5:8080/iso/boot.iso", MediaType: "cd"},
 		},
 		{
 			name: "CfgCD empty",
@@ -826,7 +826,7 @@ func TestSplitHTTPURL(t *testing.T) {
 		wantHost string
 		wantPath string
 	}{
-		{in: "http://10.0.0.5:8080/iso/boot.iso", wantHost: "10.0.0.5:8080", wantPath: "/iso/boot.iso"},
+		{in: "http://198.51.100.5:8080/iso/boot.iso", wantHost: "198.51.100.5:8080", wantPath: "/iso/boot.iso"},
 		{in: "https://images.example/boot.iso?sig=abc", wantHost: "images.example", wantPath: "/boot.iso?sig=abc"},
 		{in: "https://images.example", wantHost: "images.example", wantPath: "/"},
 		{in: "cifs://server/share/boot.iso", wantHost: "", wantPath: "cifs://server/share/boot.iso"},

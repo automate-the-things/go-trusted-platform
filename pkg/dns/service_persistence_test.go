@@ -64,8 +64,8 @@ func newPersistenceTestZone(name string, internal bool) *entities.Zone {
 				{Name: name, Value: "ns2." + name, TTL: 3600},
 			},
 			ARecords: []*entities.ARecord{
-				{Name: "www", Value: "192.168.1.100", TTL: 300},
-				{Name: "mail", Value: "192.168.1.101", TTL: 300},
+				{Name: "www", Value: "192.0.2.100", TTL: 300},
+				{Name: "mail", Value: "192.0.2.101", TTL: 300},
 			},
 		},
 	}
@@ -131,7 +131,7 @@ func TestService_Save_PersistsEveryRecordType(t *testing.T) {
 	sha512Sum := sha512.Sum512([]byte("subject-public-key-info"))
 	zone := newPersistenceTestZone(zoneName, true)
 	zone.RecordSet.ARecords = append(zone.RecordSet.ARecords,
-		&entities.ARecord{Name: "@", Value: "192.168.1.1", TTL: 3600})
+		&entities.ARecord{Name: "@", Value: "192.0.2.1", TTL: 3600})
 	zone.RecordSet.AAAARecords = []*entities.AAAARecord{
 		{Name: "www", Value: "2001:db8::1", TTL: 300},
 	}
@@ -189,7 +189,7 @@ func TestService_Save_PersistsAddedRecords(t *testing.T) {
 	zone := newPersistenceTestZone(zoneName, false)
 	require.NoError(t, svc.Save(ctx, zone))
 
-	zone.AddARecord(NewARecord("@", "192.168.1.200", 3600))
+	zone.AddARecord(NewARecord("@", "192.0.2.200", 3600))
 	zone.AddAAAARecord(NewAAAARecord("www", "2001:db8::1", 300))
 	zone.AddCNAMERecord(NewCNAMERecord("blog", "www."+zoneName, 300))
 	zone.AddMXRecord(NewMXRecord("@", "mail1."+zoneName, 10, 3600))

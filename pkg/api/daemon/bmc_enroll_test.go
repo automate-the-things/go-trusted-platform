@@ -27,7 +27,10 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/store/datastore"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -77,7 +80,7 @@ func (f *fakeBMCEnroller) BMCTLSProvider() bmc.TLSProvider {
 func goodEnrollResult() *app.BMCEnrollResult {
 	return &app.BMCEnrollResult{
 		DeviceID:      42,
-		Endpoint:      "192.168.1.100:443",
+		Endpoint:      "192.0.2.100:443",
 		Hostname:      "bmc-01.example.com",
 		PinSPKISHA256: "sha256/abc123",
 		FactoryCertMeta: app.BMCFactoryCertMeta{
@@ -104,7 +107,7 @@ func fakeDeviceProfileSvcForEnroll(id uint64, hasBMC bool) *mockProfileService {
 	profile := &entities.DeviceProfile{ID: id}
 	if hasBMC {
 		profile.BMC = &entities.BMCConfig{
-			Address:  "192.168.1.100",
+			Address:  "192.0.2.100",
 			Port:     443,
 			Username: "admin",
 			Password: "secret",
@@ -242,7 +245,7 @@ func TestBMCGRPCEnrollBMC_OptionalsForwarded(t *testing.T) {
 
 func TestDeviceProfileStore_GetProfileNotFound(t *testing.T) {
 	svc := newMockProfileService()
-	store := newDeviceProfileStore(svc, nil)
+	store := newDeviceProfileStore(svc, nil, nil)
 
 	_, err := store.Get(context.Background(), 999)
 	if err == nil {
@@ -256,7 +259,7 @@ func TestDeviceProfileStore_GetProfileNotFound(t *testing.T) {
 
 func TestDeviceProfileStore_GetProfileNoBMCConfig(t *testing.T) {
 	svc := fakeDeviceProfileSvcForEnroll(1, false)
-	store := newDeviceProfileStore(svc, nil)
+	store := newDeviceProfileStore(svc, nil, nil)
 
 	_, err := store.Get(context.Background(), 1)
 	if err == nil {
@@ -268,16 +271,60 @@ func TestDeviceProfileStore_GetProfileNoBMCConfig(t *testing.T) {
 	}
 }
 
+// A storage fault is not a missing profile: the store, the REST profile
+// lookup and the classifier keep the cause and never answer NotFound.
+func TestDeviceProfileStore_GetStorageFaultIsNotNotFound(t *testing.T) {
+	fault := errors.New("datastore offline")
+	svc := newMockProfileService()
+	svc.getErr = &device.WrappedError{Msg: "failed to get profile", Err: fault}
+
+	_, storeErr := newDeviceProfileStore(svc, nil, nil).Get(context.Background(), 7)
+	_, lookupErr := (&profileLookupAdapter{profileSvc: svc}).BMCConfig(context.Background(), 7, nil)
+	for name, err := range map[string]error{"store": storeErr, "lookup": lookupErr} {
+		var notFound bmc.ErrProfileNotFound
+		if errors.As(err, &notFound) {
+			t.Errorf("%s: storage fault reported as ErrProfileNotFound: %v", name, err)
+		}
+		var lookup bmc.ErrProfileLookup
+		if !errors.As(err, &lookup) || lookup.ProfileID != 7 {
+			t.Errorf("%s: err = %v (%T), want ErrProfileLookup for profile 7", name, err, err)
+		}
+		if !errors.Is(err, fault) {
+			t.Errorf("%s: err = %v, want the storage cause kept", name, err)
+		}
+	}
+}
+
+func TestBMCProfileLookupError_Classifies(t *testing.T) {
+	cases := map[string]struct {
+		err      error
+		notFound bool
+	}{
+		"quicbaas miss":    {&device.WrappedError{Msg: "x", Err: quicbaas.ErrNotFound{EntityType: "profile", ID: 3}}, true},
+		"index miss":       {quicbaas.ErrNotFoundByIndex{}, true},
+		"record not found": {datastore.ErrRecordNotFound, true},
+		"invalid id":       {device.ErrInvalidProfileID{}, true},
+		"storage fault":    {&device.WrappedError{Msg: "x", Err: errors.New("io")}, false},
+	}
+	for name, tc := range cases {
+		err := bmcProfileLookupError(3, tc.err)
+		var notFound bmc.ErrProfileNotFound
+		if got := errors.As(err, &notFound); got != tc.notFound {
+			t.Errorf("%s: ErrProfileNotFound = %v, want %v (err %v)", name, got, tc.notFound, err)
+		}
+	}
+}
+
 func TestDeviceProfileStore_GetHappyPath(t *testing.T) {
 	svc := fakeDeviceProfileSvcForEnroll(3, true)
-	store := newDeviceProfileStore(svc, nil)
+	store := newDeviceProfileStore(svc, nil, nil)
 
 	cfg, err := store.Get(context.Background(), 3)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.Address != "192.168.1.100" {
-		t.Errorf("Address: got %q, want %q", cfg.Address, "192.168.1.100")
+	if cfg.Address != "192.0.2.100" {
+		t.Errorf("Address: got %q, want %q", cfg.Address, "192.0.2.100")
 	}
 	if cfg.Port != 443 {
 		t.Errorf("Port: got %d, want 443", cfg.Port)
@@ -290,7 +337,7 @@ func TestDeviceProfileStore_GetHappyPath(t *testing.T) {
 func TestDeviceProfileStore_GetWithTLSProvider(t *testing.T) {
 	svc := fakeDeviceProfileSvcForEnroll(4, true)
 	fakeTLS := &fakeTLSProvider{}
-	store := newDeviceProfileStore(svc, fakeTLS)
+	store := newDeviceProfileStore(svc, fakeTLS, nil)
 
 	cfg, err := store.Get(context.Background(), 4)
 	if err != nil {
@@ -359,7 +406,7 @@ func TestRESTBMCEnrollerAdapter_EnrollBMCHappyPath(t *testing.T) {
 	enroller := &fakeBMCEnroller{enrollResult: want}
 	adapter := newRESTBMCEnrollerAdapter(enroller)
 
-	bmcCfg := &bmc.Config{Address: "10.0.0.1", Port: 443}
+	bmcCfg := &bmc.Config{Address: "198.18.0.1", Port: 443}
 	result, err := adapter.EnrollBMC(context.Background(), 7, bmcCfg, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

@@ -59,11 +59,11 @@ func TestErrAllocationFailed_Unwrap(t *testing.T) {
 
 func TestErrIPConflict_Error(t *testing.T) {
 	err := &ErrIPConflict{
-		IP:       netip.MustParseAddr("192.168.1.10"),
+		IP:       netip.MustParseAddr("192.0.2.10"),
 		DeviceID: "device-1",
 	}
 
-	want := "IP 192.168.1.10 already allocated to device device-1"
+	want := "IP 192.0.2.10 already allocated to device device-1"
 	if got := err.Error(); got != want {
 		t.Errorf("ErrIPConflict.Error() = %v, want %v", got, want)
 	}
@@ -125,15 +125,15 @@ func TestErrCIDRMismatch_Error(t *testing.T) {
 	}{
 		{
 			name: "IPv4 IP with IPv6 CIDR",
-			ip:   netip.MustParseAddr("192.168.1.1"),
+			ip:   netip.MustParseAddr("192.0.2.1"),
 			cidr: netip.MustParsePrefix("2001:db8::/32"),
-			want: "IP 192.168.1.1 (IPv4) does not match CIDR 2001:db8::/32 (IPv6) address family",
+			want: "IP 192.0.2.1 (IPv4) does not match CIDR 2001:db8::/32 (IPv6) address family",
 		},
 		{
 			name: "IPv6 IP with IPv4 CIDR",
 			ip:   netip.MustParseAddr("2001:db8::1"),
-			cidr: netip.MustParsePrefix("192.168.1.0/24"),
-			want: "IP 2001:db8::1 (IPv6) does not match CIDR 192.168.1.0/24 (IPv4) address family",
+			cidr: netip.MustParsePrefix("192.0.2.0/24"),
+			want: "IP 2001:db8::1 (IPv6) does not match CIDR 192.0.2.0/24 (IPv4) address family",
 		},
 	}
 
@@ -158,11 +158,11 @@ func TestErrPoolTooLarge_Error(t *testing.T) {
 
 func TestErrLeaseExpired_Error(t *testing.T) {
 	err := &ErrLeaseExpired{
-		IP:        netip.MustParseAddr("192.168.1.10"),
+		IP:        netip.MustParseAddr("192.0.2.10"),
 		ExpiredAt: "2024-01-01T00:00:00Z",
 	}
 
-	want := "lease for IP 192.168.1.10 expired at 2024-01-01T00:00:00Z"
+	want := "lease for IP 192.0.2.10 expired at 2024-01-01T00:00:00Z"
 	if got := err.Error(); got != want {
 		t.Errorf("ErrLeaseExpired.Error() = %v, want %v", got, want)
 	}
@@ -288,9 +288,9 @@ func TestErrStorageOperation_Error(t *testing.T) {
 			name: "without cause",
 			err: &ErrStorageOperation{
 				Operation: "put",
-				Key:       "alloc:192.168.1.10",
+				Key:       "alloc:192.0.2.10",
 			},
-			wantMsg: "storage operation put failed for key alloc:192.168.1.10",
+			wantMsg: "storage operation put failed for key alloc:192.0.2.10",
 		},
 	}
 

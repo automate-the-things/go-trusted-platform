@@ -15,6 +15,7 @@ package manifest
 
 import (
 	"crypto/x509"
+	"errors"
 	"testing"
 	"time"
 )
@@ -133,6 +134,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("Valid", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:    HostManifestVersion,
 			ID:         "manifest-1",
 			HostID:     "host-1",
 			Timestamp:  time.Now(),
@@ -148,6 +150,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("EmptyID", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:    HostManifestVersion,
 			HostID:     "host-1",
 			Timestamp:  time.Now(),
 			Nonce:      []byte("nonce"),
@@ -163,6 +166,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("EmptyHostID", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:    HostManifestVersion,
 			ID:         "manifest-1",
 			Timestamp:  time.Now(),
 			Nonce:      []byte("nonce"),
@@ -178,6 +182,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("ZeroTimestamp", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:    HostManifestVersion,
 			ID:         "manifest-1",
 			HostID:     "host-1",
 			Nonce:      []byte("nonce"),
@@ -193,6 +198,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("EmptyNonce", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:    HostManifestVersion,
 			ID:         "manifest-1",
 			HostID:     "host-1",
 			Timestamp:  time.Now(),
@@ -208,6 +214,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("NilHost", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:    HostManifestVersion,
 			ID:         "manifest-1",
 			HostID:     "host-1",
 			Timestamp:  time.Now(),
@@ -223,6 +230,7 @@ func TestHostManifestValidate(t *testing.T) {
 
 	t.Run("EmptyMerkleRoot", func(t *testing.T) {
 		manifest := &HostManifest{
+			Version:   HostManifestVersion,
 			ID:        "manifest-1",
 			HostID:    "host-1",
 			Timestamp: time.Now(),
@@ -235,6 +243,23 @@ func TestHostManifestValidate(t *testing.T) {
 			t.Error("expected error for empty Merkle root")
 		}
 	})
+}
+
+// A manifest of a format version this build does not read is
+// ErrUnsupportedManifestVersion before any field is looked at; one of the
+// current version still reaches the error of its missing field.
+func TestHostManifestValidate_ChecksTheVersionFirst(t *testing.T) {
+	err := (&HostManifest{Version: "99"}).Validate()
+	var verr ErrUnsupportedManifestVersion
+	if !errors.As(err, &verr) || verr.Found != "99" || verr.Want != HostManifestVersion {
+		t.Fatalf("Validate = %v (%T), want ErrUnsupportedManifestVersion naming 99", err, err)
+	}
+
+	err = (&HostManifest{Version: HostManifestVersion}).Validate()
+	var ierr ErrInvalidManifest
+	if !errors.As(err, &ierr) || ierr.Field != "ID" {
+		t.Fatalf("Validate = %v (%T), want ErrInvalidManifest on ID", err, err)
+	}
 }
 
 func TestVMManifestValidate(t *testing.T) {

@@ -19,7 +19,10 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,10 +35,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -47,6 +50,56 @@ import (
 
 func init() {
 	platform.RegisterProtocol(platform.ProtocolREST, Connect)
+
+	createTenant := platformv1.TenantService_CreateTenant_FullMethodName
+	restRequestEncoders[createTenant] = requestEncoder(createTenant, encodeCreateTenant)
+	restConflictCodes[createTenant] = createTenantConflictCode
+}
+
+// encodeCreateTenant sends the isolation class by its enum name, which every
+// REST server of the platform reads. A number that names no class travels as
+// text, and the server refuses it.
+func encodeCreateTenant(req *platformv1.CreateTenantRequest) (map[string]interface{}, error) {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	body := make(map[string]interface{}, len(fields))
+	for name, value := range fields {
+		body[name] = value
+	}
+	if class := req.GetIsolationClass(); class != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		body["isolation_class"] = class.String()
+	}
+	return body, nil
+}
+
+// isolationClassNotAvailable starts the message of every creation refused
+// because the deployment does not give the class it asks for.
+const isolationClassNotAvailable = "tenant isolation class not available"
+
+// createTenantErrorWrappers are what the daemon and the web service put before
+// the message of a refused creation.
+var createTenantErrorWrappers = []string{
+	"tenant operation create_tenant failed: ",
+	"rpc error: code = FailedPrecondition desc = ",
+}
+
+// createTenantConflictCode tells an isolation class the deployment does not
+// give from a tenant name that is taken. The message of a taken name holds the
+// name, which may be any text, so only the start of the message counts.
+func createTenantConflictCode(message string) codes.Code {
+	for _, wrapper := range createTenantErrorWrappers {
+		message = strings.TrimPrefix(message, wrapper)
+	}
+	if strings.HasPrefix(message, isolationClassNotAvailable) {
+		return codes.FailedPrecondition
+	}
+	return codes.AlreadyExists
 }
 
 // Adapter implements the transport.Adapter interface for REST over HTTP/HTTPS.
@@ -58,6 +111,43 @@ type Adapter struct {
 	tlsConfig  *tls.Config
 	token      atomic.Value // stores auth token as string
 	timeout    time.Duration
+	// webhookKey signs PXE install-completion reports (WithPXEWebhookKey).
+	webhookKey []byte
+}
+
+// pxeWebhookCompletePath is the machine-facing route whose body the
+// daemon verifies against X-PXE-Webhook-Signature.
+const (
+	pxeWebhookCompletePath    = "/api/v1/pxe/webhook/complete"
+	pxeWebhookSignatureHeader = "X-PXE-Webhook-Signature"
+)
+
+// signPXEWebhookBody is the signature the PXE router verifies: "sha256="
+// followed by the hex HMAC-SHA256 of the request body under the key.
+func signPXEWebhookBody(key, body []byte) string {
+	if len(key) < MinPXEWebhookKeyLen {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// MinPXEWebhookKeyLen is the shortest PXE webhook key Connect accepts: 14
+// bytes, 112 bits, the HMAC key floor of FIPS 140-3 (NIST SP 800-131A).
+// crypto/hmac panics on a shorter key in FIPS 140-only mode.
+const MinPXEWebhookKeyLen = 14
+
+// ErrPXEWebhookKeyShort is Connect's answer to a PXE webhook key of 1 to
+// MinPXEWebhookKeyLen-1 bytes. No key at all still means no webhook signing.
+type ErrPXEWebhookKeyShort struct {
+	// Len is the key's length in bytes.
+	Len int
+}
+
+func (e ErrPXEWebhookKeyShort) Error() string {
+	return fmt.Sprintf("rest: the PXE webhook key is %d bytes, under the %d-byte (112 bits) HMAC key floor",
+		e.Len, MinPXEWebhookKeyLen)
 }
 
 // Connect establishes a REST connection to the platform daemon.
@@ -68,6 +158,10 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 
 	if opts.RESTAddr == "" {
 		return nil, platform.ErrEmptyAddress
+	}
+
+	if n := len(opts.PXEWebhookKey); n > 0 && n < MinPXEWebhookKeyLen {
+		return nil, ErrPXEWebhookKeyShort{Len: n}
 	}
 
 	// The daemon's REST server only listens on TLS (#32), so a plaintext
@@ -103,6 +197,7 @@ func Connect(ctx context.Context, opts *platform.Options) (transport.Adapter, er
 		baseURL:    baseURL,
 		tlsConfig:  tlsConfig,
 		timeout:    timeout,
+		webhookKey: append([]byte(nil), opts.PXEWebhookKey...),
 	}
 	a.connected.Store(true)
 	if opts.BearerToken != "" {
@@ -245,8 +340,10 @@ func (a *Adapter) do(ctx context.Context, client *http.Client, method, path stri
 	url := a.baseURL + path
 
 	var bodyReader io.Reader
+	var bodyBytes []byte
 	if body != nil {
-		bodyBytes, err := json.Marshal(body)
+		var err error
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return ErrMarshalFailed{Err: err}
 		}
@@ -263,6 +360,11 @@ func (a *Adapter) do(ctx context.Context, client *http.Client, method, path stri
 
 	if token := a.GetToken(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	// The install-completion webhook admits only HMAC-signed reports; the
+	// signature covers exactly the bytes sent.
+	if method == http.MethodPost && path == pxeWebhookCompletePath && len(a.webhookKey) > 0 {
+		req.Header.Set(pxeWebhookSignatureHeader, signPXEWebhookBody(a.webhookKey, bodyBytes))
 	}
 
 	resp, err := client.Do(req)
@@ -342,10 +444,7 @@ func decodeJSONResult(data []byte, result interface{}) error {
 		return decodeStatusResponse(data, resp)
 	}
 	if msg, ok := result.(proto.Message); ok {
-		opts := protojson.UnmarshalOptions{
-			DiscardUnknown: true,
-		}
-		return opts.Unmarshal(data, msg)
+		return decodeProtoBody(data, msg)
 	}
 	return json.Unmarshal(data, result)
 }
@@ -408,10 +507,21 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 		if probeVerdict(method, reqErr, reply) {
 			return nil
 		}
-		return translateInvokeError(httpMethod, reqErr)
+		return translateInvokeError(method, httpMethod, reqErr)
 	}
-	return c.finishInvoke(hasDecoder, decode, raw, reply)
+	if err := c.finishInvoke(hasDecoder, decode, raw, reply); err != nil {
+		return err
+	}
+	if complete, ok := restReplyCompleters[method]; ok && reply != nil {
+		complete(args, reply)
+	}
+	return nil
 }
+
+// restReplyCompleters fill reply fields a route does not echo from the
+// request (the HMAC hash, the verified key), keyed by gRPC full method name.
+// A completer runs after the response decoder, which never sees the request.
+var restReplyCompleters = map[string]func(args, reply interface{}){}
 
 // route resolves the HTTP method, path and body of a gRPC method call.
 // Templated routes substitute path params and strip them from the body,
@@ -421,11 +531,22 @@ func (c *restClientConn) Invoke(ctx context.Context, method string, args interfa
 // the method's request encoder, if it has one.
 func route(method string, args interface{}) (httpMethod, path string, body interface{}, err error) {
 	if entry, ok := templatedRouteTable[method]; ok {
+		if entry.checkRequest != nil {
+			checked, err := entry.checkRequest(args)
+			if err != nil {
+				return "", "", nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+			args = checked
+		}
 		path, body, err := buildTemplatedRequest(entry, args)
 		if err != nil {
 			return "", "", nil, err
 		}
-		if body, err = encodeInvokeBody(method, body); err != nil {
+		if entry.encodeBody != nil {
+			if body, err = entry.encodeBody(body); err != nil {
+				return "", "", nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+		} else if body, err = encodeInvokeBody(method, body); err != nil {
 			return "", "", nil, err
 		}
 		return entry.method, path, body, nil
@@ -592,6 +713,16 @@ func encodeQueryMap(m protoreflect.Map) []string {
 	})
 	sort.Strings(entries)
 	return entries
+}
+
+// joinedStrings renders a repeated string field as one comma-separated value.
+func joinedStrings(v protoreflect.Value) string {
+	list := v.List()
+	parts := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		parts = append(parts, list.Get(i).String())
+	}
+	return strings.Join(parts, ",")
 }
 
 // clearProtoFieldPath clears a dot-separated proto field path on a
@@ -769,6 +900,15 @@ type templatedRoute struct {
 	method      string
 	pathParams  []pathParam
 	queryParams []queryParam
+	// checkRequest, when set, validates args before any field of it is
+	// read into the path or query, and returns the message to send. An
+	// error it returns is reported as InvalidArgument.
+	checkRequest func(args interface{}) (proto.Message, error)
+	// encodeBody, when set, replaces the method's request encoder for
+	// this route: it receives the body with the templated fields cleared
+	// and returns what is sent (a route whose REST document differs
+	// from the proto request, such as the flat SDN zone document).
+	encodeBody restRequestEncoder
 }
 
 // templatedRouteTable maps gRPC methods to REST routes whose URLs
@@ -906,6 +1046,8 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.BMCService/GetWebCertificate":  bmcRoute("/api/v1/bmc/{profileID}/cert", http.MethodGet),
 	"/platform.v1.BMCService/DeleteUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}", http.MethodDelete),
 	"/platform.v1.BMCService/SetUserPassword":    bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/password", http.MethodPut),
+	"/platform.v1.BMCService/EnableUser":         bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/enable", http.MethodPost),
+	"/platform.v1.BMCService/DisableUser":        bmcSlotRoute("/api/v1/bmc/{profileID}/users/{slot}/disable", http.MethodPost),
 
 	// Per-tenant barrier RPCs on PlatformTenantService — proto:
 	// pkg/api/grpc/proto/tenant.proto. Server registrations live in
@@ -991,6 +1133,22 @@ var templatedRouteTable = map[string]templatedRoute{
 	// docs/iam/api.md §3-§5. A fixture that builds no route is not a server
 	// that serves none.
 
+	// GET /api/v1/ca/certificates: the server reads the page and the filters
+	// from the query. The selector travels too, so that the server refuses it
+	// instead of answering an unfiltered list.
+	"/platform.v1.CAService/ListCertificates": {
+		path:   "/api/v1/ca/certificates",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+			{name: "status_filter", field: "status_filter"},
+			{name: "type_filter", field: "type_filter"},
+			{name: "issuer_filter", field: "issuer_filter"},
+			{name: "selector", field: "selector.match_labels"},
+			{name: "selector", field: "selector.match_expressions", encode: joinedStrings},
+		},
+	},
 	// GET /api/v1/ca/certificates/{serial}
 	"/platform.v1.CAService/GetCertificate": {
 		path:        "/api/v1/ca/certificates/{serial}",
@@ -1006,7 +1164,11 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.CAService/RenewCertificate":  itemRoute("/api/v1/ca/certificates/{serial}/renew", http.MethodPost, "{serial}", "serial"),
 
 	// GET /api/v1/compute/containers/{id}
-	"/platform.v1.ComputeService/GetContainer": itemRoute("/api/v1/compute/containers/{id}", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/GetContainer":        itemRoute("/api/v1/compute/containers/{id}", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/GetContainerMetrics": itemRoute("/api/v1/compute/containers/{id}/metrics", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/ExecContainer":       itemRoute("/api/v1/compute/containers/{id}/exec", http.MethodPost, "{id}", "id"),
+	"/platform.v1.ComputeService/GetVM":               itemRoute("/api/v1/compute/vms/{id}", http.MethodGet, "{id}", "id"),
+	"/platform.v1.ComputeService/GetVMMetrics":        itemRoute("/api/v1/compute/vms/{id}/metrics", http.MethodGet, "{id}", "id"),
 
 	// DELETE /api/v1/compute/containers/{id}?force=true&delete_volumes=true
 	// -- the handler reads force and delete_volumes from the query.
@@ -1050,6 +1212,12 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/ListSnapshots":  itemRoute("/api/v1/compute/vms/{id}/snapshots", http.MethodGet, "{id}", "vm_id"),
 	"/platform.v1.ComputeService/GetSnapshot":    vmSnapshotRoute("/api/v1/compute/vms/{id}/snapshots/{snapshotId}", http.MethodGet),
 	"/platform.v1.ComputeService/DeleteSnapshot": vmSnapshotRoute("/api/v1/compute/vms/{id}/snapshots/{snapshotId}", http.MethodDelete),
+	// Disks and migration: the VM id and disk id ride the path; the disk
+	// config, new size and migration options stay in the body.
+	"/platform.v1.ComputeService/AttachDisk": itemRoute("/api/v1/compute/vms/{id}/disks", http.MethodPost, "{id}", "vm_id"),
+	"/platform.v1.ComputeService/DetachDisk": vmDiskRoute("/api/v1/compute/vms/{id}/disks/{diskId}", http.MethodDelete),
+	"/platform.v1.ComputeService/ResizeDisk": vmDiskRoute("/api/v1/compute/vms/{id}/disks/{diskId}", http.MethodPatch),
+	"/platform.v1.ComputeService/MigrateVM":  itemRoute("/api/v1/compute/vms/{id}/migrate", http.MethodPost, "{id}", "vm_id"),
 	"/platform.v1.ComputeService/RestoreSnapshot": vmSnapshotRoute(
 		"/api/v1/compute/vms/{id}/snapshots/{snapshotId}/restore", http.MethodPost),
 
@@ -1062,7 +1230,7 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.ComputeService/FinalizeMigration": itemRoute(
 		"/api/v1/compute/migrations/{receiverId}/finalize", http.MethodPost, "{receiverId}", "receiver_id"),
 
-	// GET /api/v1/devices/{id:[0-9]+} -- uint64, rendered decimal.
+	// GET /api/v1/platform/devices/{id:[0-9]+} -- uint64, rendered decimal.
 	//
 	// The three routes whose server template carries a :[0-9]+ constraint keep
 	// that constraint in the client template, and use it as the placeholder
@@ -1073,27 +1241,27 @@ var templatedRouteTable = map[string]templatedRoute{
 	// route actually accepts. Written as a bare {id}, the walk substitutes "x"
 	// and reports the claim as unroutable -- correctly, since a client sending
 	// a non-numeric id would 404.
-	"/platform.v1.DeviceService/GetDevice": itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
+	"/platform.v1.DeviceService/GetDevice": itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 
-	// POST /api/v1/devices/{id:[0-9]+}/attest-cert/record -- the operator
+	// POST /api/v1/platform/devices/{id:[0-9]+}/attest-cert/record -- the operator
 	// verb that records a device's attestation certificate without
 	// re-enrolling it (#473). Server registration:
 	// pkg/webservice/v1/router/device.go::RegisterRoutes (admin gate). The
 	// device_id request field fills the path; the remaining body is
 	// {"reissue": bool}.
-	"/platform.v1.DeviceService/RecordAttestationCertificate": itemRoute("/api/v1/devices/{id:[0-9]+}/attest-cert/record", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/RecordAttestationCertificate": itemRoute("/api/v1/platform/devices/{id:[0-9]+}/attest-cert/record", http.MethodPost, "{id:[0-9]+}", "device_id"),
 
-	// POST /api/v1/devices/{id}/disable and /enable -- the operator
+	// POST /api/v1/platform/devices/{id}/disable and /enable -- the operator
 	// Enable/Disable Device flow (#250), registered in
 	// pkg/webservice/v1/router/device.go::RegisterRoutes (admin gate). The
 	// device_id request field fills the path; a disable body is
 	// {"reason": string}.
-	"/platform.v1.DeviceService/DisableDevice": itemRoute("/api/v1/devices/{id:[0-9]+}/disable", http.MethodPost, "{id:[0-9]+}", "device_id"),
-	"/platform.v1.DeviceService/EnableDevice":  itemRoute("/api/v1/devices/{id:[0-9]+}/enable", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/DisableDevice": itemRoute("/api/v1/platform/devices/{id:[0-9]+}/disable", http.MethodPost, "{id:[0-9]+}", "device_id"),
+	"/platform.v1.DeviceService/EnableDevice":  itemRoute("/api/v1/platform/devices/{id:[0-9]+}/enable", http.MethodPost, "{id:[0-9]+}", "device_id"),
 
 	// GET /api/v1/device/profiles/{id:[0-9]+} -- note the singular "device"
 	// prefix: profiles live under /api/v1/device and device records under
-	// /api/v1/devices, and no path is served under both (#266).
+	// /api/v1/platform/devices, and no path is served under both (#266).
 	"/platform.v1.DeviceService/GetProfile": itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 
 	// The remaining DeviceService item and lookup routes, each written with
@@ -1102,24 +1270,42 @@ var templatedRouteTable = map[string]templatedRoute{
 	// the collection path or on invented by-serial / by-mac paths, so every
 	// one of them answered 404 or 405. Update requests carry the identifier
 	// inside the resource, hence the dotted field.
-	"/platform.v1.DeviceService/UpdateDevice":            itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "device.id"),
-	"/platform.v1.DeviceService/DeleteDevice":            itemRoute("/api/v1/devices/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
-	"/platform.v1.DeviceService/FindDeviceBySerial":      itemRoute("/api/v1/devices/serial/{serial}", http.MethodGet, "{serial}", "serial"),
+	"/platform.v1.DeviceService/UpdateDevice":            itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "device.id"),
+	"/platform.v1.DeviceService/DeleteDevice":            itemRoute("/api/v1/platform/devices/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
+	"/platform.v1.DeviceService/FindDeviceBySerial":      itemRoute("/api/v1/platform/devices/serial/{serial}", http.MethodGet, "{serial}", "serial"),
 	"/platform.v1.DeviceService/UpdateProfile":           itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "profile.id"),
 	"/platform.v1.DeviceService/DeleteProfile":           itemRoute("/api/v1/device/profiles/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
 	"/platform.v1.DeviceService/FindProfileByMACAddress": itemRoute("/api/v1/device/profiles/mac/{mac}", http.MethodGet, "{mac}", "mac_address"),
 	"/platform.v1.DeviceService/FindProfileBySerial":     itemRoute("/api/v1/device/profiles/serial/{serial}", http.MethodGet, "{serial}", "serial"),
 
-	// POST /api/v1/devices/{id}/attest (admin gate). The server leaves this
+	// POST /api/v1/platform/devices/{id}/attest (admin gate). The server leaves this
 	// id unconstrained; evidence travels in the body.
-	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
+	"/platform.v1.DeviceService/AttestDevice": itemRoute("/api/v1/platform/devices/{id}/attest", http.MethodPost, "{id}", "device_id"),
+	// POST /api/v1/platform/devices/{id}/attest/challenge issues the single-use nonce AttestDevice checks (#2136).
+	"/platform.v1.DeviceService/IssueAttestationChallenge": itemRoute("/api/v1/platform/devices/{id}/attest/challenge", http.MethodPost, "{id}", "device_id"),
 
 	// GET, PUT and DELETE /api/v1/device/templates/{id:[0-9]+}.
 	"/platform.v1.DeviceService/GetTemplate":    itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodGet, "{id:[0-9]+}", "id"),
 	"/platform.v1.DeviceService/UpdateTemplate": itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodPut, "{id:[0-9]+}", "template.id"),
 	"/platform.v1.DeviceService/DeleteTemplate": itemRoute("/api/v1/device/templates/{id:[0-9]+}", http.MethodDelete, "{id:[0-9]+}", "id"),
-	// The template list pages by query parameter; a zero page or size is
-	// omitted, so the server's defaults apply.
+	// The device, profile and template lists page by query parameter; a zero
+	// page or size is omitted, so the server's defaults apply.
+	"/platform.v1.DeviceService/ListDevices": {
+		path:   "/api/v1/platform/devices",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+		},
+	},
+	"/platform.v1.DeviceService/ListProfiles": {
+		path:   "/api/v1/device/profiles",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "page", field: "pagination.page"},
+			{name: "page_size", field: "pagination.page_size"},
+		},
+	},
 	"/platform.v1.DeviceService/ListTemplates": {
 		path:   "/api/v1/device/templates",
 		method: http.MethodGet,
@@ -1159,18 +1345,39 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.InvitationService/RevokeInvitation":     itemRoute("/api/v1/invitations/{id:[0-9]+}/revoke", http.MethodPost, "{id:[0-9]+}", "invitation_id"),
 	"/platform.v1.InvitationService/GetInvitationByToken": itemRoute("/api/v1/invitations/token/{token}", http.MethodGet, "{token}", "token"),
 
+	// The list filters are query parameters: the server does not read the
+	// body of a GET. Its status parameter takes the full proto enum name.
+	"/platform.v1.InvitationService/ListInvitations": {
+		path:   "/api/v1/invitations",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "status", field: "status_filter"},
+			{name: "email", field: "email_filter"},
+			{name: "pending_only", field: "pending_only"},
+		},
+	},
+
 	// GET /api/v1/kms/keys/{name} -- the server names the segment {name}; the
 	// proto field is key_id. The two names describe the same value.
 	"/platform.v1.KeyManagementService/GetKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodGet, "{name}", "key_id"),
 
 	// The KMS key and crypto operations name the key the same way; their
 	// bodies are reshaped to the server's wire names in kms.go.
-	"/platform.v1.KeyManagementService/DeleteKey": itemRoute("/api/v1/kms/keys/{name}", http.MethodDelete, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/RotateKey": itemRoute("/api/v1/kms/keys/{name}/rotate", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Encrypt":   itemRoute("/api/v1/kms/encrypt/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Decrypt":   itemRoute("/api/v1/kms/decrypt/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Sign":      itemRoute("/api/v1/kms/sign/{name}", http.MethodPost, "{name}", "key_id"),
-	"/platform.v1.KeyManagementService/Verify":    itemRoute("/api/v1/kms/verify/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/DeleteKey":       itemRoute("/api/v1/kms/keys/{name}", http.MethodDelete, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/RotateKey":       itemRoute("/api/v1/kms/keys/{name}/rotate", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/UpdateKeyStatus": itemRoute("/api/v1/kms/keys/{name}/status", http.MethodPut, "{name}", "key_id"),
+	// The webservice versions route returns every version and takes no
+	// paging; a request with limit or cursor is refused before the wire.
+	"/platform.v1.KeyManagementService/GetKeyVersions": {
+		path:       "/api/v1/kms/keys/{name}/versions",
+		method:     http.MethodGet,
+		pathParams: []pathParam{{placeholder: "{name}", field: "key_id"}},
+		encodeBody: refuseKMSKeyVersionsPaging,
+	},
+	"/platform.v1.KeyManagementService/Encrypt": itemRoute("/api/v1/kms/encrypt/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Decrypt": itemRoute("/api/v1/kms/decrypt/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Sign":    itemRoute("/api/v1/kms/sign/{name}", http.MethodPost, "{name}", "key_id"),
+	"/platform.v1.KeyManagementService/Verify":  itemRoute("/api/v1/kms/verify/{name}", http.MethodPost, "{name}", "key_id"),
 
 	// GET /api/v1/kms/keys/{id}/export -- the daemon REST server's route
 	// (pkg/api/rest/kms_handlers.go). It reads the wrapping algorithm and the
@@ -1229,6 +1436,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	// GET /api/v1/sdn/policies/{id}
 	"/platform.v1.SDNService/GetPolicy": itemRoute("/api/v1/sdn/policies/{id}", http.MethodGet, "{id}", "policy_id"),
 
+	// GET /api/v1/tenants?limit=&offset= -- both servers read the page from
+	// the query; a GET body is never read, so the page beyond the first was
+	// unreachable while offset rode the body.
+	"/platform.v1.TenantService/ListTenants": {
+		path:   "/api/v1/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "limit"},
+			{name: "offset", field: "offset"},
+		},
+	},
+
 	// GET /api/v1/tenants/{id}
 	"/platform.v1.TenantService/GetTenant": itemRoute("/api/v1/tenants/{id}", http.MethodGet, "{id}", "tenant_id"),
 
@@ -1254,9 +1473,10 @@ var templatedRouteTable = map[string]templatedRoute{
 	// The quota check and the DEK routes. CheckQuota keeps the prospective
 	// allocation (resource, amount) in the POST body, and RotateTenantDEK
 	// keeps background there.
-	"/platform.v1.TenantService/CheckQuota":         itemRoute("/api/v1/tenants/{id}/quota-check", http.MethodPost, "{id}", "tenant_id"),
-	"/platform.v1.TenantService/RotateTenantDEK":    itemRoute("/api/v1/tenants/{id}/dek/rotate", http.MethodPost, "{id}", "tenant_id"),
-	"/platform.v1.TenantService/GetTenantDEKStatus": itemRoute("/api/v1/tenants/{id}/dek", http.MethodGet, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/CheckQuota":                   itemRoute("/api/v1/tenants/{id}/quota-check", http.MethodPost, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/RotateTenantDEK":              itemRoute("/api/v1/tenants/{id}/dek/rotate", http.MethodPost, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/GetTenantDEKStatus":           itemRoute("/api/v1/tenants/{id}/dek", http.MethodGet, "{id}", "tenant_id"),
+	"/platform.v1.TenantService/CreateInitialAdminInvitation": itemRoute("/api/v1/tenants/{id}/initial-admin-invitation", http.MethodPost, "{id}", "tenant_id"),
 
 	// GET /api/v1/iam/tenants/{tenant}/users/{id} --
 	// pkg/webservice/v1/rest/iam/router.go registerUserRoutes.
@@ -1341,6 +1561,18 @@ var templatedRouteTable = map[string]templatedRoute{
 	"/platform.v1.PlatformIAMService/CreateGroup":     tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodPost),
 	"/platform.v1.PlatformIAMService/ListGroups":      tenantItemRoute("/api/v1/iam/tenants/{tenant}/groups", http.MethodGet),
 	"/platform.v1.PlatformIAMService/CheckPermission": tenantItemRoute("/api/v1/iam/tenants/{tenant}/permissions/check", http.MethodPost),
+
+	// The tenant list reads its page from ?limit= and ?offset= only. As a
+	// flat GET route the page travelled in a body the server never reads,
+	// so every page was the first 50 tenants.
+	"/platform.v1.PlatformIAMService/ListTenants": {
+		path:   "/api/v1/iam/tenants",
+		method: http.MethodGet,
+		queryParams: []queryParam{
+			{name: "limit", field: "pagination.page_size"},
+			{name: "offset", field: "pagination", encode: paginationOffset},
+		},
+	},
 }
 
 // itemRoute constructs a templated route for a singular accessor: the
@@ -1370,6 +1602,19 @@ func vmSnapshotRoute(path, method string) templatedRoute {
 		pathParams: []pathParam{
 			{placeholder: "{id}", field: "vm_id"},
 			{placeholder: "{snapshotId}", field: "snapshot_id"},
+		},
+	}
+}
+
+// vmDiskRoute maps a route naming a VM by {id} and one of its disks by
+// {diskId}, filled from the request's vm_id and disk_id.
+func vmDiskRoute(path, method string) templatedRoute {
+	return templatedRoute{
+		path:   path,
+		method: method,
+		pathParams: []pathParam{
+			{placeholder: "{id}", field: "vm_id"},
+			{placeholder: "{diskId}", field: "disk_id"},
 		},
 	}
 }
@@ -1476,16 +1721,19 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.CAService/GetCAInfo":         {"/api/v1/ca/info", http.MethodGet},
 	"/platform.v1.CAService/IssueCertificate":  {"/api/v1/ca/certificates", http.MethodPost},
 	"/platform.v1.CAService/SignCSR":           {"/api/v1/ca/sign-csr", http.MethodPost},
-	"/platform.v1.CAService/ListCertificates":  {"/api/v1/ca/certificates", http.MethodGet},
 	"/platform.v1.CAService/VerifyCertificate": {"/api/v1/ca/certificates/verify", http.MethodPost},
 	"/platform.v1.CAService/GetCRL":            {"/api/v1/ca/crl", http.MethodGet},
 	"/platform.v1.CAService/GetCABundle":       {"/api/v1/ca/bundle", http.MethodGet},
+	// CA lifecycle: the daemon serves these on fixed routes (SetCALifecycle),
+	// not on the lower-cased method names the generic fallback would build.
+	"/platform.v1.CAService/InitCA":                  {"/api/v1/ca/init", http.MethodPost},
+	"/platform.v1.CAService/InstallCACertificates":   {"/api/v1/ca/trust/install", http.MethodPost},
+	"/platform.v1.CAService/UninstallCACertificates": {"/api/v1/ca/trust/uninstall", http.MethodPost},
 
 	// IAM Service. The tenant-scoped collections (users, roles, groups)
 	// and CheckPermission are templated routes above: the daemon's tenant
 	// guard reads the tenant from the path, never the body.
 	"/platform.v1.PlatformIAMService/CreateTenant": {"/api/v1/iam/tenants", http.MethodPost},
-	"/platform.v1.PlatformIAMService/ListTenants":  {"/api/v1/iam/tenants", http.MethodGet},
 
 	// GetCurrentUser was removed (#415): iam.proto declares no such rpc, and
 	// its path /iam/users/current routed to GetUser with id="current".
@@ -1494,6 +1742,8 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// KMS Service
 	"/platform.v1.KeyManagementService/GenerateKey":            {"/api/v1/kms/keys", http.MethodPost},
+	"/platform.v1.KeyManagementService/ImportKey":              {"/api/v1/kms/keys/import", http.MethodPost},
+	"/platform.v1.KeyManagementService/BackendStatus":          {"/api/v1/kms/backend/status", http.MethodGet},
 	"/platform.v1.KeyManagementService/ListKeys":               {"/api/v1/kms/keys", http.MethodGet},
 	"/platform.v1.KeyManagementService/GenerateRandom":         {"/api/v1/kms/random", http.MethodPost},
 	"/platform.v1.KeyManagementService/GenerateDataKey":        {"/api/v1/kms/data-keys", http.MethodPost},
@@ -1534,20 +1784,18 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.TPMService/GetPlatformAttributes": {"/api/v1/tpm/platform", http.MethodGet},
 	"/platform.v1.TPMService/ExtendPCR":             {"/api/v1/tpm/pcrs/extend", http.MethodPost},
 	"/platform.v1.TPMService/GetEventLog":           {"/api/v1/tpm/eventlog", http.MethodGet},
-	"/platform.v1.TPMService/GetPCRs":               {"/api/v1/tpm/pcrs", http.MethodGet},
+	"/platform.v1.TPMService/GetPCRs":               {"/api/v1/tpm/pcrs", http.MethodPost},
 	"/platform.v1.TPMService/DefineNVRAM":           {"/api/v1/tpm/nvram", http.MethodPost},
 	"/platform.v1.TPMService/GetRandom":             {"/api/v1/tpm/random", http.MethodPost},
 
-	// Device Service. The item, lookup and nested-action routes live in
-	// templatedRouteTable; these are the collection, count and match routes.
+	// Device Service. The item, lookup, list and nested-action routes live in
+	// templatedRouteTable; these are the create, count and match routes.
 	// ActivateDevice targets the admin JSON route: /device/activate is the
 	// machine-facing mTLS route a device calls for itself.
-	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/devices", http.MethodPost},
-	"/platform.v1.DeviceService/ListDevices":         {"/api/v1/devices", http.MethodGet},
-	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/devices/count", http.MethodGet},
+	"/platform.v1.DeviceService/CreateDevice":        {"/api/v1/platform/devices", http.MethodPost},
+	"/platform.v1.DeviceService/CountDevices":        {"/api/v1/platform/devices/count", http.MethodGet},
 	"/platform.v1.DeviceService/ActivateDevice":      {"/api/v1/device/activate-json", http.MethodPost},
 	"/platform.v1.DeviceService/CreateProfile":       {"/api/v1/device/profiles", http.MethodPost},
-	"/platform.v1.DeviceService/ListProfiles":        {"/api/v1/device/profiles", http.MethodGet},
 	"/platform.v1.DeviceService/CountProfiles":       {"/api/v1/device/profiles/count", http.MethodGet},
 	"/platform.v1.DeviceService/FindMatchingProfile": {"/api/v1/device/profiles/match", http.MethodPost},
 	// A diskless node's per-boot routes. BootDelivery's identity is the
@@ -1564,6 +1812,7 @@ var grpcMethodToRESTMap = map[string]struct {
 	"/platform.v1.SDNService/DeleteFlow":   {"/api/v1/sdn/flows", http.MethodDelete},
 	"/platform.v1.SDNService/ListFlows":    {"/api/v1/sdn/flows", http.MethodGet},
 	"/platform.v1.SDNService/ApplyPolicy":  {"/api/v1/sdn/policies", http.MethodPost},
+	"/platform.v1.SDNService/CreatePolicy": {"/api/v1/sdn/policies/create", http.MethodPost},
 	"/platform.v1.SDNService/ListPolicies": {"/api/v1/sdn/policies", http.MethodGet},
 	"/platform.v1.SDNService/CreateVLAN":   {"/api/v1/sdn/vlans", http.MethodPost},
 
@@ -1610,7 +1859,6 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Tenant Service
 	"/platform.v1.TenantService/CreateTenant": {"/api/v1/tenants", http.MethodPost},
-	"/platform.v1.TenantService/ListTenants":  {"/api/v1/tenants", http.MethodGet},
 	"/platform.v1.TenantService/Sync":         {"/api/v1/tenants/sync", http.MethodPost},
 
 	// PXE Service
@@ -1702,10 +1950,9 @@ var grpcMethodToRESTMap = map[string]struct {
 
 	// Invitation Service — proto: pkg/api/grpc/proto/invitation.proto
 	// Server registrations live in pkg/webservice/v1/rest/invitation/.
-	// The item routes, which carry {id} or {token} in the URL, are in
-	// templatedRouteTable.
+	// The item routes, which carry {id} or {token} in the URL, and the list,
+	// which carries its filters there, are in templatedRouteTable.
 	"/platform.v1.InvitationService/CreateInvitation": {"/api/v1/invitations", http.MethodPost},
-	"/platform.v1.InvitationService/ListInvitations":  {"/api/v1/invitations", http.MethodGet},
 	"/platform.v1.InvitationService/AcceptInvitation": {"/api/v1/invitations/accept", http.MethodPost},
 
 	// LUKS Service — proto: pkg/api/grpc/proto/luks.proto
@@ -1820,10 +2067,16 @@ var httpStatusToGRPCMap = map[int]codes.Code{
 // the status it also answers AlreadyExists with. A delete creates nothing, so
 // a 409 on a DELETE is the target's state refusing it: FailedPrecondition.
 // Every other answer takes translateErrorToGRPC.
-func translateInvokeError(httpMethod string, err error) error {
+func translateInvokeError(grpcMethod, httpMethod string, err error) error {
 	var httpErr ErrHTTPStatus
-	if httpMethod == http.MethodDelete && errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict {
-		return status.Error(codes.FailedPrecondition, restErrorMessage(httpErr.Body))
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusConflict {
+		msg := restErrorMessage(httpErr.Body)
+		if conflictCode, ok := restConflictCodes[grpcMethod]; ok {
+			return status.Error(conflictCode(msg), msg)
+		}
+		if httpMethod == http.MethodDelete {
+			return status.Error(codes.FailedPrecondition, msg)
+		}
 	}
 	return translateErrorToGRPC(err)
 }
@@ -1835,11 +2088,18 @@ func translateErrorToGRPC(err error) error {
 
 	switch e := err.(type) {
 	case ErrHTTPStatus:
+		if isMissingRoute(e) {
+			return status.Error(codes.Unimplemented, missingRouteMessage(e.StatusCode))
+		}
 		code, ok := httpStatusToGRPCMap[e.StatusCode]
 		if !ok {
 			code = codes.Unknown
 		}
-		return status.Error(code, restErrorMessage(e.Body))
+		st := status.New(code, restErrorMessage(e.Body))
+		if e.StatusCode != http.StatusServiceUnavailable {
+			return st.Err()
+		}
+		return withErrorReason(st, e.Body)
 
 	case ErrClientClosed:
 		return status.Error(codes.Unavailable, e.Error())
@@ -1872,5 +2132,35 @@ func restErrorMessage(body string) string {
 	return payload.Error
 }
 
-// Ensure Adapter implements transport.Adapter interface.
-var _ transport.Adapter = (*Adapter)(nil)
+// errorInfoDomain is the domain of the reasons platformd sends.
+const errorInfoDomain = "go-trusted-platform"
+
+// withErrorReason returns the error of st with the reason and the service that
+// a REST error body names, as the google.rpc.ErrorInfo the same answer carries
+// over gRPC. So a caller tells a service that is not configured from one that
+// is down on both, without reading the message. It is for the 503 alone, the
+// one status with which platformd reports an absent service.
+func withErrorReason(st *status.Status, body string) error {
+	var payload struct {
+		Reason  string `json:"reason"`
+		Service string `json:"service"`
+	}
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Reason == "" {
+		return st.Err()
+	}
+	info := &errdetails.ErrorInfo{Reason: payload.Reason, Domain: errorInfoDomain}
+	if payload.Service != "" {
+		info.Metadata = map[string]string{"service": payload.Service}
+	}
+	detailed, err := st.WithDetails(info)
+	if err != nil {
+		return st.Err()
+	}
+	return detailed.Err()
+}
+
+// Ensure Adapter implements the transport interfaces.
+var (
+	_ transport.Adapter       = (*Adapter)(nil)
+	_ transport.RESTRequester = (*Adapter)(nil)
+)
