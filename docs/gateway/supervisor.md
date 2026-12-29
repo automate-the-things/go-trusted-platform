@@ -196,11 +196,14 @@ runtime directory is `/run/gatewayd` by default. The contract is
 | `DatapathService` | `ApplyDesired` | The supervisor |
 | `VPNPlaneService` (on the `wireguard` socket only) | `InstallVPNPeer`, `RemoveVPNPeer`, `ReconcileVPNPeers`, `RenewVPNPeer` | The supervisor and the registered `vpn` process |
 | `GatewayServicesService` | `LBStatus`, `ListVIPs`, `GetVIP`, `AddVIP`, `RemoveVIP`, `SetVIPBackends`, `NAT64Status`, `PerfFlows`, `PerfDatapath`, `PerfConntrack` | The supervisor, and on kernel processes the user IDs in `process.platform-uids` |
-| `GatewayServicesService` (on the `routing` and supervisor sockets) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the `routing` socket) | `BGPStatus`, `BGPPeers`, `BGPPrefixes`, `BGPAnnounce`, `BGPWithdraw` | The supervisor and the user IDs in `process.platform-uids` |
+| `GatewayServicesService` (on the supervisor's socket) | `BGPStatus` | The supervisor's user ID and the user IDs in `process.platform-uids` |
 
 The supervisor serves `<runtime-dir>/supervisor.sock` itself. It runs no BGP
 speaker: its answer tells `platformd` whether the gateway has a `bgp:` section,
-whichever processes run. The supervisor also takes ownership of `routing.sock`
+whichever processes run. That socket serves no other method to any caller,
+because the kernel processes share the supervisor's user ID
+(`ipc.NewConfigurationServer`). The supervisor also takes ownership of `routing.sock`
 once the kernel confirms that the launched process listens on it, so another
 process of the parsers' account cannot stand in for the routing process.
 

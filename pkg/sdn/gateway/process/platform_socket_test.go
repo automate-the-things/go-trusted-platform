@@ -22,10 +22,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
+	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
 )
 
 // platformBGP is platformd's BGP backend over the sockets in dir.
@@ -48,7 +51,7 @@ func TestServeConfiguration_SaysWhetherBGPIsConfiguredWithoutAChild(t *testing.T
 		cfg.Enabled, cfg.ID, cfg.Supervisor = true, "gw-test", supervisor
 		gw, err := gateway.NewGateway(cfg)
 		require.NoError(t, err)
-		stop, err := supervisor.ServeConfiguration(gw, gw, nil)
+		stop, err := supervisor.ServeConfiguration(gw, nil)
 		require.NoError(t, err)
 		t.Cleanup(stop)
 		require.Zero(t, launcher.launchCount(), "no child runs")
@@ -68,11 +71,35 @@ func TestServeConfiguration_SaysWhetherBGPIsConfiguredWithoutAChild(t *testing.T
 	})
 }
 
+// The kernel processes run under the supervisor's user ID, as this test does:
+// a control caller gets the one answer platformd needs and nothing else.
+func TestServeConfiguration_RefusesAControlUIDEverythingButTheConfiguration(t *testing.T) {
+	supervisor, _, _ := newSupervisor(t, nil)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+	stop, err := supervisor.ServeConfiguration(gw, nil)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	client, err := ipc.DialSupervised(filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	ctx := testContext(t)
+
+	before := gw.DesiredConfigState()
+	_, err = client.ApplyDesired(ctx, &gwstate.DesiredConfig{})
+	assert.Equal(t, codes.Unimplemented, status.Code(err), "ApplyDesired: %v", err)
+	assert.Equal(t, before, gw.DesiredConfigState(), "the supervisor's gateway applied it")
+
+	_, err = client.BGPStatus(ctx)
+	var notConfigured *gateway.ErrBGPNotConfigured
+	assert.ErrorAs(t, err, &notConfigured)
+}
+
 func TestServeConfiguration_StoppingClosesTheSocket(t *testing.T) {
 	supervisor, _, _ := newSupervisor(t, nil)
 	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
 	require.NoError(t, err)
-	stop, err := supervisor.ServeConfiguration(gw, gw, nil)
+	stop, err := supervisor.ServeConfiguration(gw, nil)
 	require.NoError(t, err)
 	stop()
 	_, err = net.Dial("unix", filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
