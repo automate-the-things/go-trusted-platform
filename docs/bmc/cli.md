@@ -222,7 +222,10 @@ platformctl bmc unmount-iso  --server-url https://platform.example.com:8443 --pr
 Virtual media is a Redfish operation. On a `protocol: ipmi` profile the IPMI
 client opens an embedded Redfish connection on port 443 with the same
 credentials — so the BMC's HTTPS port must be reachable even when the profile
-says IPMI.
+says IPMI. It does so only when the profile's port is the standard one (623 or
+443, or none): on any other port the controller behind 443 can be a different
+one, so the operation is refused and the password is not sent. Use a
+`protocol: redfish` profile with the controller's HTTPS port instead.
 
 `mount-iso` only takes a URL. The richer `bmc.MediaSpec` form — explicit
 `Protocol` (`http`, `https`, `cifs`, `nfs`), share `Username`/`Password`,
@@ -421,7 +424,9 @@ its own self-signed certificate.
 
 `cert restore` has **no standalone mode**: the ceremony deletes the platform's
 SPKI pin, removes DANE TLSA records and clears `Device.BMCEnrollment`, none of
-which exist without a daemon.
+which exist without a daemon. For a controller on another port than 443 that an
+older release enrolled, the step `dane-unpublish-legacy` reports the records
+under port 443; see [user.md](user.md#one-address-several-controllers).
 
 ---
 
@@ -467,7 +472,7 @@ that requires an explicit slot; `0` auto-assigns.
 | Flag | Type | Default | Environment | Meaning |
 |---|---|---|---|---|
 | `--profile-id` | string | `""` | | **Required** |
-| `--device-id` | string | `""` | | Device ID to stamp the enrollment on. Default: the device already enrolled at the profile's BMC host |
+| `--device-id` | string | `""` | | Device ID to stamp the enrollment on. Default: the device already enrolled at the profile's BMC host and port |
 | `--backups-dir` | string | `""` | `PLATFORMCTL_BACKUPS_DIR` | Persist the factory certificate and full result client-side |
 | `--replace-certificate` | bool | tri-state | | Override the profile's `replace-certificate` |
 | `--rotate-password` | bool | tri-state | | Override `rotate-password` |

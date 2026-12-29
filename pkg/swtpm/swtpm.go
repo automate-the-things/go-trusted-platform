@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -633,12 +634,52 @@ func (s *SWTPM) IsRunning() bool {
 	return !s.exited.Load()
 }
 
-// WaitForSocket waits for the socket to be ready using channel-based polling.
-// NOTE: We intentionally do NOT connect to verify the socket is ready because:
-// 1. swtpm in server mode may only accept one connection at a time
-// 2. Connecting here would consume that single connection slot
-// 3. When we close our test connection, swtpm might not be ready for a new client
-// Instead, we just wait for the socket file to exist and verify the process is running.
+// soAcceptCon is the kernel's __SO_ACCEPTCON, the flag /proc/net/unix shows
+// on a socket that listens.
+const soAcceptCon = 1 << 16
+
+// socketListens reports whether a Unix socket bound to path listens in the
+// network namespace of process pid.
+func socketListens(pid int, path string) (bool, error) {
+	table, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/unix", pid))
+	if err != nil {
+		return false, &WrappedError{Msg: "failed to read the state of the swtpm socket", Err: err}
+	}
+	return listensOn(string(table), path), nil
+}
+
+// listensOn reports whether table, the text of /proc/net/unix, shows a
+// listening socket bound to the absolute path.
+func listensOn(table, path string) bool {
+	for line := range strings.Lines(table) {
+		// Num RefCount Protocol Flags Type St Inode Path. The path is the
+		// rest of the line: it may contain spaces.
+		fields := strings.Fields(line)
+		if len(fields) < 8 || !strings.HasPrefix(fields[7], "/") {
+			continue
+		}
+		start := strings.Index(line, "/")
+		if start < 0 {
+			continue
+		}
+		if strings.TrimSuffix(line[start:], "\n") != path {
+			continue
+		}
+		if flags, err := strconv.ParseUint(fields[3], 16, 32); err == nil && flags&soAcceptCon != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// WaitForSocket waits until swtpm accepts connections on its socket, and
+// makes the socket owner-only.
+//
+// swtpm creates the socket file with bind and accepts connections only after
+// the listen that follows, so the file alone does not make it ready. The
+// listening state is read from the kernel and not tried with a connection:
+// swtpm serves one client at a time and acts on a client that disconnects (it
+// ends when it runs with --terminate).
 func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 	s.logger.Debugf("Waiting for swtpm socket to be ready: %s", s.config.SocketPath)
 
@@ -650,11 +691,14 @@ func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
+	// notReady is what the wait still lacks; the timeout error reports it.
+	notReady := "socket file not ready"
+
 	for {
 		select {
 		case <-deadline.C:
 			// On timeout, check if swtpm log file has useful error information
-			errMsg := fmt.Sprintf("socket file not ready after %v", timeout)
+			errMsg := fmt.Sprintf("%s after %v", notReady, timeout)
 			if s.logFile != "" {
 				if logContent, err := os.ReadFile(s.logFile); err == nil && len(logContent) > 0 {
 					// Truncate log to last 500 bytes for error message
@@ -703,6 +747,17 @@ func (s *SWTPM) WaitForSocket(timeout time.Duration) error {
 			// The socket reaches the TPM: owner only.
 			if err := chmodOwned(s.config.SocketPath, 0o600); err != nil {
 				return &SentinelCauseError{Sentinel: ErrSocketNotReady, Cause: &MessageError{Msg: fmt.Sprintf("failed to protect socket: %v", err)}}
+			}
+
+			// A bound socket refuses connections until swtpm listens on it
+			listens, err := socketListens(s.PID(), s.config.SocketPath)
+			if err != nil {
+				notReady = err.Error()
+				continue
+			}
+			if !listens {
+				notReady = "socket does not accept connections"
+				continue
 			}
 
 			s.logger.Info("swtpm socket is ready")

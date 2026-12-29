@@ -17,20 +17,25 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 )
 
 // Service manages BMC client lifecycle and provides the business logic layer.
 type Service struct {
 	// cacheMu guards clients, the client cached per profile ID: whoever
-	// removes a client under it, Invalidate or Close, is the one to close it.
-	// It also guards builds, the client builds in flight per profile ID, so
-	// Invalidate marks the builds of its own profile stale and no other: a
-	// client built from a configuration read before an Invalidate is never
-	// cached after it. An entry lasts only while a build runs, which keeps the
-	// state bounded however many profile IDs callers ask for.
+	// removes a client under it (Invalidate, Close, or clientFor when the
+	// profile's settings changed) is the one to close it. It also guards
+	// builds, the clientFor calls per profile ID that read a configuration or
+	// build a client from it, so Invalidate marks those of its own profile
+	// stale and no other: a client built from a configuration read before an
+	// Invalidate is never cached after it. An entry lasts only while such a
+	// call runs, which keeps the state bounded however many profile IDs
+	// callers ask for. replaced holds the clients clientFor replaced until
+	// they are closed, so Close can wait for them.
 	cacheMu  sync.Mutex
 	clients  map[uint64]*cachedClient
 	builds   map[uint64]*pendingBuild
+	replaced map[*cachedClient]struct{}
 	factory  ClientFactory
 	profiles ProfileStore
 	logger   *slog.Logger
@@ -48,19 +53,54 @@ type Service struct {
 	userLocks     [64]chan struct{}
 }
 
-// userLockStripes returns the lock stripes, making them on first use.
-// cachedClient is a cached client and the operations running on it. clientFor
-// adds an operation under cacheMu while the client is cached, so once the
-// client is out of the cache no operation can start on it and closeWhenIdle
-// waits for the last one.
+// cachedClient is a client, the connection settings it was built from and the
+// operations running on it. clientFor adds an operation under cacheMu while
+// the client is cached, so once the client is out of the cache no operation
+// can start on it and closeWhenIdle waits for the last one.
 type cachedClient struct {
 	Client
-	ops sync.WaitGroup
+	config Config
+	ops    sync.WaitGroup
+	// running counts the operations in ops, for idle.
+	running atomic.Int64
+	// closed is closed after the client was replaced and then closed.
+	closed chan struct{}
+}
+
+// newCachedClient returns a client built from config, with no operations.
+func newCachedClient(client Client, config Config) *cachedClient {
+	return &cachedClient{Client: client, config: config, closed: make(chan struct{})}
+}
+
+// builtFrom reports whether the client was built from config's endpoint,
+// protocol and account.
+func (c *cachedClient) builtFrom(config *Config) bool {
+	return c.config.Address == config.Address &&
+		c.config.Port == config.Port &&
+		c.config.Protocol == config.Protocol &&
+		c.config.Username == config.Username &&
+		c.config.Password == config.Password &&
+		c.config.EncryptionKey == config.EncryptionKey &&
+		c.config.SOLPayloadInstance == config.SOLPayloadInstance
+}
+
+// startLocked starts an operation, which release ends. The client is cached
+// and the caller holds cacheMu.
+func (c *cachedClient) startLocked() {
+	c.ops.Add(1)
+	c.running.Add(1)
 }
 
 // release ends an operation clientFor started.
 func (c *cachedClient) release() {
+	c.running.Add(-1)
 	c.ops.Done()
+}
+
+// idle reports whether no operation runs on the client. Once the client is out
+// of the cache, an idle client stays idle.
+func (c *cachedClient) idle() bool {
+	return c.running.Load() == 0
 }
 
 // closeWhenIdle waits for the operations in flight and closes the client. The
@@ -71,13 +111,14 @@ func (c *cachedClient) closeWhenIdle() error {
 	return c.Close()
 }
 
-// pendingBuild is the client builds in flight for one profile that no
+// pendingBuild is the clientFor calls in flight for one profile that no
 // Invalidate has overtaken. cacheMu guards it.
 type pendingBuild struct {
 	builders int
 	stale    bool
 }
 
+// userLockStripes returns the lock stripes, making them on first use.
 func (s *Service) userLockStripes() *[64]chan struct{} {
 	s.userLocksOnce.Do(func() {
 		for i := range s.userLocks {
@@ -123,25 +164,47 @@ func NewService(params ServiceParams) (*Service, error) {
 	}, nil
 }
 
-// clientFor returns a cached BMC client for the given profile ID,
-// creating one if it does not already exist. The client stays open until the
-// caller calls its release, which the caller must do when its operation ends.
+// clientFor returns the BMC client of the given profile ID. The client stays
+// open until the caller calls its release, which the caller must do when its
+// operation ends.
+//
+// The profile's configuration is read on every call, so a profile or stored
+// account that can no longer be used fails the call, and a cached client is
+// used only while its endpoint and account are the current ones. Otherwise a
+// new client takes its place, and the old one is closed once the operations
+// running on it ended; the call does not wait for them.
 func (s *Service) clientFor(ctx context.Context, profileID uint64) (*cachedClient, error) {
 	for {
-		// The build is registered before the configuration is read, so a
-		// stale mark on it at store time means an Invalidate may have dropped
-		// a configuration this build read.
+		// The build is registered and the cache entry read before the
+		// configuration is, so a stale mark or another entry at store time
+		// means this build may have read an older configuration than the one
+		// in use.
 		s.cacheMu.Lock()
-		existing, ok := s.clients[profileID]
-		if ok {
-			existing.ops.Add(1)
-			s.cacheMu.Unlock()
-			return existing, nil
-		}
+		before := s.clients[profileID]
 		build := s.startBuildLocked(profileID)
 		s.cacheMu.Unlock()
 
-		client, err := s.newClient(ctx, profileID)
+		// Profiles is an optional dependency (see NewService): when no profile
+		// store is wired, profile-based methods cannot resolve config and must
+		// report the profile as missing rather than dereferencing a nil store.
+		config, err := s.profileConfig(ctx, profileID)
+
+		s.cacheMu.Lock()
+		if err != nil {
+			s.endBuildLocked(profileID, build)
+			s.cacheMu.Unlock()
+			return nil, err
+		}
+		if cached, ok := s.clients[profileID]; ok && cached.builtFrom(config) {
+			s.endBuildLocked(profileID, build)
+			cached.startLocked()
+			s.cacheMu.Unlock()
+			return cached, nil
+		}
+		s.cacheMu.Unlock()
+
+		settings := *config
+		client, err := s.factory.NewClient(config)
 
 		s.cacheMu.Lock()
 		s.endBuildLocked(profileID, build)
@@ -149,40 +212,65 @@ func (s *Service) clientFor(ctx context.Context, profileID uint64) (*cachedClien
 			s.cacheMu.Unlock()
 			return nil, err
 		}
-		if build.stale {
+		previous, ok := s.clients[profileID]
+		if ok && !build.stale && previous.builtFrom(&settings) {
+			previous.startLocked()
 			s.cacheMu.Unlock()
-			// An Invalidate ran while this client was built: it may hold a
-			// stale configuration, so close it and read the profile again.
+			// Another goroutine created the client first; close ours.
+			s.closeClient(profileID, client.Close, "bmc: failed to close duplicate client")
+			return previous, nil
+		}
+		if build.stale || (ok && previous != before) {
+			s.cacheMu.Unlock()
+			// An Invalidate ran, or another caller cached a client of other
+			// settings, while this client was built: only a fresh read tells
+			// which settings are current, so close it and read the profile
+			// again.
 			s.closeClient(profileID, client.Close, "bmc: failed to close stale client")
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		cached, ok := s.clients[profileID]
-		if !ok {
-			cached = s.cacheLocked(profileID, client)
+		built := newCachedClient(client, settings)
+		s.cacheLocked(profileID, built)
+		built.startLocked()
+		if ok {
+			s.trackReplacedLocked(previous)
 		}
-		cached.ops.Add(1)
 		s.cacheMu.Unlock()
 		if ok {
-			// Another goroutine created the client first; close ours.
-			s.closeClient(profileID, client.Close, "bmc: failed to close duplicate client")
+			s.closeReplaced(profileID, previous)
 		}
-		return cached, nil
+		return built, nil
 	}
 }
 
-// newClient reads the profile's configuration and builds a client from it.
-func (s *Service) newClient(ctx context.Context, profileID uint64) (Client, error) {
-	// Profiles is an optional dependency (see NewService): when no profile
-	// store is wired, profile-based methods cannot resolve config and must
-	// report the profile as missing rather than dereferencing a nil store.
-	config, err := s.profileConfig(ctx, profileID)
-	if err != nil {
-		return nil, err
+// trackReplacedLocked records a client clientFor took out of the cache until
+// closeReplaced closed it. The caller holds cacheMu.
+func (s *Service) trackReplacedLocked(client *cachedClient) {
+	if s.replaced == nil {
+		s.replaced = make(map[*cachedClient]struct{})
 	}
-	return s.factory.NewClient(config)
+	s.replaced[client] = struct{}{}
+}
+
+// closeReplaced closes a replaced client: at once when it is idle, else in the
+// background after its last operation, so a call with the current settings
+// never waits for one that runs with the earlier ones.
+func (s *Service) closeReplaced(profileID uint64, client *cachedClient) {
+	closeIt := func() {
+		s.closeClient(profileID, client.closeWhenIdle, "bmc: failed to close replaced client")
+		s.cacheMu.Lock()
+		delete(s.replaced, client)
+		s.cacheMu.Unlock()
+		close(client.closed)
+	}
+	if client.idle() {
+		closeIt()
+		return
+	}
+	go closeIt()
 }
 
 // startBuildLocked registers a client build for the profile. The caller holds
@@ -211,13 +299,11 @@ func (s *Service) endBuildLocked(profileID uint64, build *pendingBuild) {
 }
 
 // cacheLocked caches the profile's client. The caller holds cacheMu.
-func (s *Service) cacheLocked(profileID uint64, client Client) *cachedClient {
+func (s *Service) cacheLocked(profileID uint64, client *cachedClient) {
 	if s.clients == nil {
 		s.clients = make(map[uint64]*cachedClient)
 	}
-	cached := &cachedClient{Client: client}
-	s.clients[profileID] = cached
-	return cached
+	s.clients[profileID] = client
 }
 
 // closeClient closes, with closeFn, a client that is not (or no longer) cached
@@ -381,11 +467,16 @@ func (s *Service) GetSystemInfo(ctx context.Context, profileID uint64) (*SystemI
 // Close and Invalidate never both take one client, and a replacement cached
 // while Close runs stays cached for the next Invalidate or Close. Like
 // Invalidate, it waits for the operations running on a client before closing
-// it, with no lock held.
+// it, with no lock held. It also waits until the clients replaced before it was
+// called are closed; a failure to close one of those is logged, not returned.
 func (s *Service) Close() error {
 	s.cacheMu.Lock()
 	detached := s.clients
 	s.clients = nil
+	replaced := make([]*cachedClient, 0, len(s.replaced))
+	for client := range s.replaced {
+		replaced = append(replaced, client)
+	}
 	s.cacheMu.Unlock()
 
 	var firstErr error
@@ -393,6 +484,9 @@ func (s *Service) Close() error {
 		if err := client.closeWhenIdle(); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	for _, client := range replaced {
+		<-client.closed
 	}
 	return firstErr
 }

@@ -75,7 +75,7 @@ func (s *EABGRPCService) SetSystemTenant(tenantID string) {
 // credential service is not configured.
 func (s *EABGRPCService) requireService() error {
 	if s.service == nil {
-		return status.Error(codes.Unavailable, ErrEABNotConfigured{}.Error())
+		return serviceNotConfigured("eab", ErrEABNotConfigured{}.Error())
 	}
 	return nil
 }
@@ -84,7 +84,7 @@ func (s *EABGRPCService) requireService() error {
 // delivery handler is not configured.
 func (s *EABGRPCService) requireDelivery() error {
 	if s.delivery == nil {
-		return status.Error(codes.Unavailable, ErrEABDeliveryNotConfigured{}.Error())
+		return serviceNotConfigured("eab", ErrEABDeliveryNotConfigured{}.Error())
 	}
 	return nil
 }
