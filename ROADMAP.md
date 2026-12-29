@@ -33,6 +33,7 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **anycast-origination** — `gatewayd` originates a configured prefix only while its health checks pass and its attestation verdict affirms — [#3010](../../issues/3010) — done
 - **ha-raft-template** — the three-node control plane — [configs/platform/templates/README.md](configs/platform/templates/README.md) — done
 - **p2p-legacy-removal** — the unwired libp2p code, the `platform_p2p` tag and `WITH_P2P`, the DHT IPAM backend and its `dht` name, and the gateway's self-reported reputation, age and uptime gate removed — [docs/p2p/](docs/p2p/README.md) — done
+- **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — done
 
 ## Now
 - **factory-image** — the Raspberry Pi factory image — [#669](../../issues/669) — open
@@ -185,7 +186,6 @@ The trusted-computing platform product and control plane: provisioning, node and
 - **sdk-placement** — placement with node labels, spread and anti-affinity keys through `sdk/go` — [#3021](../../issues/3021) — open
 - **sdk-signed-envelopes** — go-xkms COSE_Sign1 and COSE_Sign envelopes through `sdk/go` — [#3005](../../issues/3005) — open
 - **sdk-transparency-log** — the go-xkms transparency-log verbs through `sdk/go` — [#3006](../../issues/3006) — open
-- **sdk-capabilities** — a `sdk/go` client for the server's capability list, used by the desktop external account binding view — [#2050](../../issues/2050) — open
 - **iam-policy-test** — `TestPolicy` answers the decision of the stack's policy engine — [#3335](../../issues/3335) — open
 - **vm-network-attach** — attach a running or stopped virtual machine to a further network and detach it, on every transport — [#4115](../../issues/4115) — open
 - **sdn-topology** — one read call for hosts, bridges, ports, links and counts, on every transport; the console's topology view draws from it — [#4116](../../issues/4116) — open
