@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testenv"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,8 +112,37 @@ func checkDevcontainer() error {
 	return nil
 }
 
-// createTestOrchestrator creates a QEMU orchestrator configured for integration testing.
+// createTestOrchestrator creates a QEMU orchestrator configured for integration
+// testing, with a vTPM generator: a VM with a TPM is refused without one. The
+// generator keeps one bundle per profile ID, so VMs that run together need
+// profiles with different IDs.
 func createTestOrchestrator(t *testing.T, workDir string) *compute.QEMUOrchestrator {
+	t.Helper()
+
+	// t.TempDir puts the test name in the path, which can push the swtpm
+	// socket over the length limit of a Unix socket path.
+	vtpmDir, err := os.MkdirTemp("", "vtpm-")
+	require.NoError(t, err)
+	t.Cleanup(func() { cleanupTestDir(t, vtpmDir) })
+
+	logger := logging.DefaultLogger()
+	service, err := vtpm.NewService(&vtpm.Config{
+		BaseDir:  vtpmDir,
+		OVMFCode: ovmfCodePath,
+		OVMFVars: ovmfVarsPath,
+	}, logger, nil)
+	require.NoError(t, err)
+	generator, err := vtpm.NewGenerator(nil, service, logger)
+	require.NoError(t, err)
+
+	orchestrator := createTestOrchestratorWithoutGenerator(t, workDir)
+	orchestrator.SetVTPMGenerator(generator)
+	return orchestrator
+}
+
+// createTestOrchestratorWithoutGenerator creates the orchestrator of
+// createTestOrchestrator with no vTPM generator.
+func createTestOrchestratorWithoutGenerator(t *testing.T, workDir string) *compute.QEMUOrchestrator {
 	t.Helper()
 
 	logger := logging.DefaultLogger()
@@ -589,6 +619,7 @@ func TestQEMUOrchestratorMultipleInstances(t *testing.T) {
 	// Create multiple instances
 	for i := 0; i < instanceCount; i++ {
 		profile := createTestDeviceProfile(fmt.Sprintf("test-vm-multi-%d", i))
+		profile.ID = uint64(i + 1)
 		instance, err := orchestrator.Create(ctx, profile)
 		require.NoError(t, err, "Failed to create instance %d", i)
 		instances = append(instances, instance)
@@ -674,12 +705,57 @@ func TestQEMUOrchestratorWithTPM(t *testing.T) {
 	_, err = os.Stat(tpmSocket)
 	assert.NoError(t, err, "TPM socket should exist after VM start")
 
+	// The TPM is the one of the generator's bundle, not one in the VM directory
+	assert.NoDirExists(t, filepath.Join(instance.Config.WorkDir, "tpm"))
+
 	// Allow swtpm to initialize; Start already waited for its socket, so this is elapsed time
 	require.NoError(t, testenv.Elapse(ctx, 2*time.Second))
 
 	// Stop the VM
 	err = orchestrator.Stop(ctx, instance.ID)
 	require.NoError(t, err)
+}
+
+// TestQEMUOrchestratorWithTPMNoGeneratorRefused tests that a VM with a TPM is
+// refused when no vTPM generator is configured, and that nothing is left behind.
+func TestQEMUOrchestratorWithTPMNoGeneratorRefused(t *testing.T) {
+	requireDevcontainer(t)
+	setupTestBridge(t)
+	defer cleanupTestBridge(t)
+
+	workDir := t.TempDir()
+	defer cleanupTestDir(t, workDir)
+
+	orchestrator := createTestOrchestratorWithoutGenerator(t, workDir)
+	defer orchestrator.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+
+	instance, err := orchestrator.Create(ctx, createTestDeviceProfile("test-vm-no-generator"))
+	require.ErrorIs(t, err, compute.ErrVTPMIdentityRequired)
+	assert.Nil(t, instance)
+
+	instances, err := orchestrator.List(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, instances)
+
+	// swtpm and QEMU both name a file in the work directory on their command line
+	cmdlines, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	require.NoError(t, err)
+	require.NotEmpty(t, cmdlines)
+	for _, path := range cmdlines {
+		cmdline, err := os.ReadFile(path)
+		if err != nil {
+			continue // the process has ended
+		}
+		assert.NotContains(t, string(cmdline), workDir, "no process should be started")
+	}
+
+	// The caller got no instance ID to delete, so nothing may be left behind
+	entries, err := os.ReadDir(workDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "a refused VM should leave the work directory empty")
 }
 
 // Helper functions for OVS operations

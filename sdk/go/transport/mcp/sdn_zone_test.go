@@ -30,7 +30,7 @@ func zoneViewResult() map[string]interface{} {
 		"port_classes":      []interface{}{"access"},
 		"allow_to":          []interface{}{map[string]interface{}{"zone": "mgmt", "services": []interface{}{"ssh"}}},
 		"privileged_access": map[string]interface{}{"reason": "bmc", "approved_by": "ops"},
-		"numbering":         map[string]interface{}{"vlan": 107, "subnet4": "10.7.0.0/24", "gateway": "10.7.0.1"},
+		"numbering":         map[string]interface{}{"vlan": 107, "subnet4": "192.0.2.0/24", "gateway": "192.0.2.1"},
 		"restart_required":  true,
 		"created_at":        "2026-01-02T03:04:05Z",
 		"updated_at":        "0001-01-01T00:00:00Z",
@@ -45,8 +45,8 @@ func requireZone(t *testing.T, zone *platformv1.NetworkZone) {
 		config.GetPrivilegedAccess().GetApprovedBy() != "ops" {
 		t.Errorf("config = %+v", config)
 	}
-	if numbering := zone.GetNumbering(); numbering.GetVlan() != 107 || numbering.GetSubnet4() != "10.7.0.0/24" ||
-		numbering.GetGateway() != "10.7.0.1" {
+	if numbering := zone.GetNumbering(); numbering.GetVlan() != 107 || numbering.GetSubnet4() != "192.0.2.0/24" ||
+		numbering.GetGateway() != "192.0.2.1" {
 		t.Errorf("numbering = %+v", numbering)
 	}
 	if !zone.GetRestartRequired() || zone.GetCreatedAt().AsTime().Year() != 2026 || zone.GetUpdatedAt() != nil {

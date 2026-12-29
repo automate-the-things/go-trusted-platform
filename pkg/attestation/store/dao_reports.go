@@ -66,7 +66,7 @@ func (s *DAOStore) Reports() ([]*reporting.Report, error) {
 		out = append(out, e.Report)
 	}
 	err := daoSnapshot(context.Background(), s, s.reports.EntityType(), s.reports.ShardID(), s.reports.RequestTimeout(),
-		func() *AttestationReportEntity { return &AttestationReportEntity{} }, add)
+		func() *AttestationReportEntity { return &AttestationReportEntity{} }, nil, add)
 	if err != nil {
 		return nil, err
 	}

@@ -101,13 +101,26 @@ func TestFormat_UnknownVersionIsTypedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A future envelope whose fields have another shape.
+	future := []byte(`{"v":3,"key_id":7,"ciphertext":{"parts":[]},"original_size":"large"}`)
 
-	_, err = decodeEncryptedLayer(changed)
-	var verr *ErrUnsupportedEnvelopeVersion
-	if !errors.As(err, &verr) {
-		t.Fatalf("want *ErrUnsupportedEnvelopeVersion, got %T: %v", err, err)
-	}
-	if verr.Found != 99 || verr.Want != encryptedLayerEnvelopeVersion {
-		t.Errorf("Found, Want = %d, %d, want 99, %d", verr.Found, verr.Want, encryptedLayerEnvelopeVersion)
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		version int
+	}{
+		{name: "version 99", data: changed, version: 99},
+		{name: "future shape", data: future, version: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := decodeEncryptedLayer(tc.data)
+			var verr *ErrUnsupportedEnvelopeVersion
+			if !errors.As(err, &verr) {
+				t.Fatalf("want *ErrUnsupportedEnvelopeVersion, got %T: %v", err, err)
+			}
+			if verr.Found != tc.version || verr.Want != encryptedLayerEnvelopeVersion {
+				t.Errorf("Found, Want = %d, %d, want %d, %d", verr.Found, verr.Want, tc.version, encryptedLayerEnvelopeVersion)
+			}
+		})
 	}
 }

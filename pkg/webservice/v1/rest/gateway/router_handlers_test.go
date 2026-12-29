@@ -145,7 +145,7 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "get bgp status", method: http.MethodGet, path: "/api/v1/gateway/bgp/status",
 			wantReq: &platformv1.GetBGPStatusRequest{},
 			reply: &platformv1.GetBGPStatusResponse{Status: &platformv1.BGPStatus{
-				LocalAsn: 64512, RouterId: "10.0.0.1", PeerCount: 2, EstablishedPeers: 1, Running: true,
+				LocalAsn: 64512, RouterId: "192.0.2.1", PeerCount: 2, EstablishedPeers: 1, Running: true,
 			}},
 			wantCode: http.StatusOK,
 		},
@@ -153,7 +153,7 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "list bgp peers", method: http.MethodGet, path: "/api/v1/gateway/bgp/peers",
 			wantReq: &platformv1.ListBGPPeersRequest{},
 			reply: &platformv1.ListBGPPeersResponse{Peers: []*platformv1.BGPPeer{
-				{Address: "10.0.0.2", Asn: 64513, State: "established", PrefixesReceived: 4},
+				{Address: "192.0.2.2", Asn: 64513, State: "established", PrefixesReceived: 4},
 			}},
 			wantCode: http.StatusOK,
 		},
@@ -161,14 +161,14 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "list announced prefixes", method: http.MethodGet, path: "/api/v1/gateway/bgp/prefixes",
 			wantReq: &platformv1.ListAnnouncedPrefixesRequest{},
 			reply: &platformv1.ListAnnouncedPrefixesResponse{Prefixes: []*platformv1.AnnouncedPrefix{
-				{Prefix: "203.0.113.0/24", NextHop: "10.0.0.1"},
+				{Prefix: "203.0.113.0/24", NextHop: "192.0.2.1"},
 			}},
 			wantCode: http.StatusOK,
 		},
 		{
 			name: "announce prefix", method: http.MethodPost, path: "/api/v1/gateway/bgp/prefixes",
-			body:     `{"prefix":"203.0.113.0/24","next_hop":"10.0.0.1"}`,
-			wantReq:  &platformv1.AnnouncePrefixRequest{Prefix: "203.0.113.0/24", NextHop: "10.0.0.1"},
+			body:     `{"prefix":"203.0.113.0/24","next_hop":"192.0.2.1"}`,
+			wantReq:  &platformv1.AnnouncePrefixRequest{Prefix: "203.0.113.0/24", NextHop: "192.0.2.1"},
 			reply:    &platformv1.AnnouncePrefixResponse{Status: &platformv1.Status{Success: true, Message: "announced"}},
 			wantCode: http.StatusCreated,
 		},
@@ -182,7 +182,7 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "list ipam pools", method: http.MethodGet, path: "/api/v1/gateway/ipam/pools",
 			wantReq: &platformv1.ListIPAMPoolsRequest{},
 			reply: &platformv1.ListIPAMPoolsResponse{Pools: []*platformv1.IPAMPool{
-				{Id: "prod-v4", Name: "prod-v4", Cidr: "10.0.0.0/24", Total: 254},
+				{Id: "prod-v4", Name: "prod-v4", Cidr: "192.0.2.0/24", Total: 254},
 			}},
 			wantCode: http.StatusOK,
 		},
@@ -190,7 +190,7 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "list allocations", method: http.MethodGet, path: "/api/v1/gateway/ipam/allocations",
 			wantReq: &platformv1.ListAllocationsRequest{},
 			reply: &platformv1.ListAllocationsResponse{Allocations: []*platformv1.IPAllocation{
-				{Ip: "10.0.0.10", PoolId: "prod-v4", Hostname: "node-03", Status: "active"},
+				{Ip: "192.0.2.10", PoolId: "prod-v4", Hostname: "node-03", Status: "active"},
 			}},
 			wantCode: http.StatusOK,
 		},
@@ -200,7 +200,7 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "list allocations in one pool", method: http.MethodGet, path: "/api/v1/gateway/ipam/allocations?poolId=prod-v4",
 			wantReq: &platformv1.ListAllocationsRequest{PoolId: "prod-v4"},
 			reply: &platformv1.ListAllocationsResponse{Allocations: []*platformv1.IPAllocation{
-				{Ip: "10.0.0.10", PoolId: "prod-v4", Hostname: "node-03", Status: "active"},
+				{Ip: "192.0.2.10", PoolId: "prod-v4", Hostname: "node-03", Status: "active"},
 			}},
 			wantCode: http.StatusOK,
 		},
@@ -208,7 +208,7 @@ func gatewayRouteCases() []gatewayRouteCase {
 			name: "list allocations in one pool by pool_id", method: http.MethodGet, path: "/api/v1/gateway/ipam/allocations?pool_id=prod-v4",
 			wantReq: &platformv1.ListAllocationsRequest{PoolId: "prod-v4"},
 			reply: &platformv1.ListAllocationsResponse{Allocations: []*platformv1.IPAllocation{
-				{Ip: "10.0.0.10", PoolId: "prod-v4", Hostname: "node-03", Status: "active"},
+				{Ip: "192.0.2.10", PoolId: "prod-v4", Hostname: "node-03", Status: "active"},
 			}},
 			wantCode: http.StatusOK,
 		},
@@ -217,13 +217,13 @@ func gatewayRouteCases() []gatewayRouteCase {
 			body:    `{"pool_id":"prod-v4","hostname":"node-04"}`,
 			wantReq: &platformv1.AllocateIPRequest{PoolId: "prod-v4", Hostname: "node-04"},
 			reply: &platformv1.AllocateIPResponse{Allocation: &platformv1.IPAllocation{
-				Ip: "10.0.0.11", PoolId: "prod-v4", Hostname: "node-04", Status: "active",
+				Ip: "192.0.2.11", PoolId: "prod-v4", Hostname: "node-04", Status: "active",
 			}},
 			wantCode: http.StatusCreated,
 		},
 		{
-			name: "release ip", method: http.MethodDelete, path: "/api/v1/gateway/ipam/allocations?ip=10.0.0.11",
-			wantReq:  &platformv1.ReleaseIPRequest{Ip: "10.0.0.11"},
+			name: "release ip", method: http.MethodDelete, path: "/api/v1/gateway/ipam/allocations?ip=192.0.2.11",
+			wantReq:  &platformv1.ReleaseIPRequest{Ip: "192.0.2.11"},
 			reply:    &platformv1.ReleaseIPResponse{Status: &platformv1.Status{Success: true, Message: "released"}},
 			wantCode: http.StatusOK,
 		},
