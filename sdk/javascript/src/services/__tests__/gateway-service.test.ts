@@ -9,8 +9,8 @@
 
 import { describe, it, expect, expectTypeOf, vi, beforeEach } from 'vitest';
 import { GatewayService } from '../gateway-service.js';
-import type { IPAMPoolCreateRequest, IPAMPoolUpdateRequest } from '../../types/gateway.js';
-import type { ApiClient } from '../../client/api-client.js';
+import type { IPAMPoolCreateRequest, IPAMPoolUpdateRequest, PerfFlowsRequest } from '../../types/gateway.js';
+import { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
   return {
@@ -671,6 +671,98 @@ describe('GatewayService', () => {
     });
   });
 
+  // POST /api/v1/sdn/gateway/perf/flows. TestSDKJSPerfFlowsBody
+  // (pkg/webservice/v1/rest/gateway/sdk_js_lb_body_test.go) sends the bodies
+  // below through the real router.
+  describe('flow measurement', () => {
+    const path = '/v1/sdn/gateway/perf/flows';
+    const once = { retry: { enabled: false }, timeout: 120_000 };
+    const wireFlows = {
+      installed: 5000,
+      duration_ns: 250_000_000,
+      flows_per_second: 20_000,
+      batched: true,
+      bridge: 'br-example',
+    };
+
+    /** A service on the real client, which would retry a network error twice. */
+    function serviceOn(fetch: (url: string, init: RequestInit) => Promise<Response>): GatewayService {
+      return new GatewayService(
+        new ApiClient({
+          baseUrl: 'https://platform.test/api',
+          fetch: fetch as unknown as typeof globalThis.fetch,
+          retry: { maxRetries: 2, initialDelayMs: 1, maxDelayMs: 1 },
+        })
+      );
+    }
+
+    it('getPerfFlows POSTs the request and maps the answer', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: wireFlows });
+
+      const result = await service.getPerfFlows({ count: 5000, batch: true, bridge: 'br-example' });
+
+      expectOnly('post');
+      expect(mockClient.post).toHaveBeenCalledWith(path, { count: 5000, batch: true, bridge: 'br-example' }, once);
+      expect(result).toStrictEqual({
+        success: true,
+        data: {
+          installed: 5000,
+          durationNs: 250_000_000,
+          flowsPerSecond: 20_000,
+          batched: true,
+          bridge: 'br-example',
+        },
+      });
+    });
+
+    it.each([
+      ['nothing', undefined, '{}'],
+      ['an empty request', {}, '{}'],
+      ['a field set to undefined', { count: undefined, batch: false }, '{"batch":false}'],
+      [
+        'every field',
+        { count: 5000, batch: true, bridge: 'br-example' },
+        '{"count":5000,"batch":true,"bridge":"br-example"}',
+      ],
+    ])('getPerfFlows given %s sends only the fields that are set', async (_name, request, body) => {
+      const fetch = vi.fn((_url: string, _init: RequestInit) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ code: 200, success: true, payload: wireFlows }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+
+      const result = await serviceOn(fetch).getPerfFlows(request as PerfFlowsRequest | undefined);
+
+      expect(result.data?.installed).toBe(5000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0]?.[0]).toBe(`https://platform.test/api${path}`);
+      expect(fetch.mock.calls[0]?.[1].method).toBe('POST');
+      expect(fetch.mock.calls[0]?.[1].body).toBe(body);
+    });
+
+    it('getPerfFlows returns a 403 as it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'FORBIDDEN', message: 'system tenant required', status: 403 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      await expect(service.getPerfFlows()).resolves.toBe(refusal);
+    });
+
+    it('getPerfFlows is sent once when the answer is lost, so one call cannot start two runs', async () => {
+      const fetch = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+
+      const result = await serviceOn(fetch).getPerfFlows();
+
+      expect(result.success).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('errors', () => {
     const cases: Array<[string, 'get' | 'post' | 'put' | 'delete', (s: GatewayService) => Promise<unknown>]> = [
       ['getStatus', 'get', (s) => s.getStatus()],
@@ -702,6 +794,7 @@ describe('GatewayService', () => {
       ['removeVIP', 'delete', (s) => s.removeVIP('tcp', '198.51.100.5', 443)],
       ['setVIPBackends', 'put', (s) => s.setVIPBackends('tcp', '198.51.100.5', 443, [])],
       ['getLBStatus', 'get', (s) => s.getLBStatus()],
+      ['getPerfFlows', 'post', (s) => s.getPerfFlows()],
       ['getPerfDatapath', 'get', (s) => s.getPerfDatapath()],
       ['getPerfConntrack', 'get', (s) => s.getPerfConntrack()],
     ];
