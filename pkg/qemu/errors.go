@@ -23,6 +23,11 @@ import (
 // are still there, and the removal can be asked for again.
 var ErrInterfaceHeldByGuest = errors.New("the guest still holds the network interface")
 
+// ErrSharedFolderRefused is returned for anything that would show a guest a
+// folder of its host: such a folder shows the host the files, and nothing
+// asks for evidence before it is opened.
+var ErrSharedFolderRefused = errors.New("a guest gets no folder of its host: mount a share from inside the guest instead")
+
 // ErrNoRootPort is returned when a machine has no PCIe root port left for
 // another hot-plugged device.
 type ErrNoRootPort struct {

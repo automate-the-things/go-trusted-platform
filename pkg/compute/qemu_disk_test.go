@@ -175,6 +175,24 @@ func TestAttachDisk_Errors(t *testing.T) {
 	}
 }
 
+// A directory as a disk is the way to a shared folder: it is refused before
+// an image is made or QEMU is asked.
+func TestAttachDisk_DirectoryIsASharedFolder(t *testing.T) {
+	orch := newOpsOrchestrator(t)
+	wd := t.TempDir()
+	insertVMInstance(t, orch, "vm1", true, &InstanceConfig{WorkDir: wd})
+	mon := &fakeDiskMon{}
+	imgCalls := installDiskSeams(t, mon, nil)
+
+	for _, path := range []string{wd, "fat:" + wd, "fat:rw:" + wd} {
+		_, err := orch.AttachDisk(context.Background(), "vm1", DiskAttachRequest{Path: path, SizeGB: 1})
+		require.ErrorIs(t, err, ErrSharedFolderRefused, path)
+	}
+	assert.Empty(t, *imgCalls)
+	assert.Empty(t, mon.blockdevAdd)
+	assert.Empty(t, mon.deviceAdd)
+}
+
 func TestAttachDisk_Duplicate(t *testing.T) {
 	orch := newOpsOrchestrator(t)
 	wd := t.TempDir()
