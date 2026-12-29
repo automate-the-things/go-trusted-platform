@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/dns"
@@ -227,6 +228,10 @@ func (h *QUICServiceHandler) handleDNSUpdateRecord(ctx context.Context, req *qui
 	if err := dns.ValidateRecordValue(updateReq.RecordType, updateReq.Value); err != nil {
 		return h.errorResponse(quicwire.StatusInvalidArgument, err)
 	}
+	// So is a TTL that AddRecord refuses.
+	if int64(updateReq.TTL) > math.MaxInt32 {
+		return h.errorResponse(quicwire.StatusInvalidArgument, dns.ErrInvalidTTL)
+	}
 
 	// Update is delete + add; a record that does not exist is not updated.
 	if err := h.dnsService.DeleteRecord(ctx, updateReq.Name, updateReq.RecordType); err != nil {
@@ -294,7 +299,15 @@ func (h *QUICServiceHandler) handleDNSGetRecord(ctx context.Context, req *quicwi
 		return h.errorResponse(quicwire.StatusNotFound, ErrQUICOperationFailed{Op: "DNSGetRecord", Cause: err})
 	}
 
+	// The wire record has no fields for SRV, CAA and TLSA data. Say so instead
+	// of answering OK without a record.
 	dnsRecord := convertToQUICRecord(record, getReq.RecordType)
+	if dnsRecord == nil {
+		return h.errorResponse(quicwire.StatusNotImplemented, ErrQUICOperationFailed{
+			Op:    "DNSGetRecord",
+			Cause: &dns.DetailError{Err: dns.ErrRecordTypeNotSupported, Detail: ": " + getReq.RecordType},
+		})
+	}
 
 	resp := &DNSGetRecordResponse{
 		Record:    dnsRecord,

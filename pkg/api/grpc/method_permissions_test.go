@@ -474,6 +474,14 @@ func TestGRPCMethodPermissions_AttestationIsAWrite(t *testing.T) {
 	}
 }
 
+// TestMethodPermissions_NetworkTopology pins that reading the network
+// topology needs sdn:read and nothing more.
+func TestMethodPermissions_NetworkTopology(t *testing.T) {
+	if got := ScopeForMethod(platformv1.SDNService_GetNetworkTopology_FullMethodName); got != "sdn:read" {
+		t.Errorf("ScopeForMethod(GetNetworkTopology) = %q, want sdn:read", got)
+	}
+}
+
 // =============================================================================
 // Interceptor-level scope enforcement (the Stage 5 gap closure)
 // =============================================================================

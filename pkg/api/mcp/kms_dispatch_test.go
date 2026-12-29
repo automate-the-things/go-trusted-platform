@@ -270,7 +270,7 @@ func TestExecuteKMSListKeys_DefaultLimit(t *testing.T) {
 	ctx := context.Background()
 	svc := newMockServiceProvider()
 	var capturedLimit int
-	svc.kmsListKeysFunc = func(ctx context.Context, limit, offset int) (interface{}, error) {
+	svc.kmsListKeysFunc = func(ctx context.Context, limit int, cursor string) (interface{}, error) {
 		capturedLimit = limit
 		return map[string]interface{}{"keys": []interface{}{}}, nil
 	}
@@ -290,6 +290,25 @@ func TestExecuteKMSListKeys_DefaultLimit(t *testing.T) {
 	}
 	if capturedLimit != 7 {
 		t.Errorf("explicit limit = %d, want 7", capturedLimit)
+	}
+}
+
+func TestExecuteKMSListKeys_HandsOnTheCursor(t *testing.T) {
+	svc := newMockServiceProvider()
+	var cursors []string
+	svc.kmsListKeysFunc = func(_ context.Context, _ int, cursor string) (interface{}, error) {
+		cursors = append(cursors, cursor)
+		return map[string]interface{}{"keys": []interface{}{}}, nil
+	}
+	registry := NewToolRegistry(svc, newTestLogger())
+
+	for _, args := range []map[string]interface{}{{}, {"cursor": "2"}} {
+		if _, err := registry.ExecuteTool(context.Background(), "kms_list_keys", args); err != nil {
+			t.Fatalf("ExecuteTool %v: %v", args, err)
+		}
+	}
+	if len(cursors) != 2 || cursors[0] != "" || cursors[1] != "2" {
+		t.Errorf("cursors = %q, want none and then \"2\"", cursors)
 	}
 }
 
@@ -594,6 +613,92 @@ func TestExecuteKMSVerify_DecodesAndCoercesHash(t *testing.T) {
 	}
 	if captured.KeyVersion != 5 {
 		t.Errorf("KeyVersion = %d, want 5", captured.KeyVersion)
+	}
+}
+
+// signHashTools returns kms_sign and kms_verify with their required arguments,
+// on a registry whose provider records the hash algorithm it is given.
+func signHashTools(captured *[]string) (*ToolRegistry, map[string]map[string]interface{}) {
+	svc := newMockServiceProvider()
+	svc.kmsSignFunc = func(_ context.Context, req *KMSSignRequest) (interface{}, error) {
+		*captured = append(*captured, req.HashAlgorithm)
+		return map[string]interface{}{"signature": "c2ln"}, nil
+	}
+	svc.kmsVerifyFunc = func(_ context.Context, req *KMSVerifyRequest) (interface{}, error) {
+		*captured = append(*captured, req.HashAlgorithm)
+		return map[string]interface{}{"valid": true}, nil
+	}
+	return NewToolRegistry(svc, newTestLogger()), map[string]map[string]interface{}{
+		"kms_sign":   {"key_id": "key-1", "message": "bWVzc2FnZQ=="},
+		"kms_verify": {"key_id": "key-1", "message": "bWVzc2FnZQ==", "signature": "c2ln"},
+	}
+}
+
+func TestKMSSignVerify_RefuseUnsupportedHash(t *testing.T) {
+	values := map[string]interface{}{
+		"SHA-1 number":    float64(1),
+		"SHA3-256 number": float64(5),
+		"SHA3-512 number": float64(7),
+		"unknown number":  float64(99),
+		"negative number": float64(-1),
+		"fraction":        2.5,
+		"SHA-1 name":      "SHA1",
+		"SHA3-256 name":   "SHA3-256",
+		"misspelled name": "SHA383",
+		"wrong type":      true,
+	}
+	var captured []string
+	registry, tools := signHashTools(&captured)
+	for tool, args := range tools {
+		for name, value := range values {
+			t.Run(tool+"/"+name, func(t *testing.T) {
+				captured = nil
+				args["hash_algorithm"] = value
+				_, err := registry.ExecuteTool(context.Background(), tool, args)
+				var invalid ErrInvalidArgument
+				if !errors.As(err, &invalid) {
+					t.Fatalf("err = %v, want ErrInvalidArgument", err)
+				}
+				if len(captured) != 0 {
+					t.Errorf("the provider was called with %q for a refused hash_algorithm", captured)
+				}
+			})
+		}
+	}
+}
+
+func TestKMSSignVerify_AcceptedHashSpellings(t *testing.T) {
+	values := map[string]struct {
+		value interface{}
+		want  string
+	}{
+		"null":           {nil, "SHA256"},
+		"empty":          {"", "SHA256"},
+		"unspecified":    {float64(0), "SHA256"},
+		"SHA-256 number": {float64(2), "SHA256"},
+		"SHA-384 number": {float64(3), "SHA384"},
+		"SHA-512 number": {float64(4), "SHA512"},
+		"number as text": {"3", "SHA384"},
+		"SHA256":         {"SHA256", "SHA256"},
+		"SHA384":         {"SHA384", "SHA384"},
+		"SHA512":         {"SHA512", "SHA512"},
+		"dash and case":  {" sha-512 ", "SHA512"},
+	}
+	var captured []string
+	registry, tools := signHashTools(&captured)
+	for tool, args := range tools {
+		for name, tt := range values {
+			t.Run(tool+"/"+name, func(t *testing.T) {
+				captured = nil
+				args["hash_algorithm"] = tt.value
+				if _, err := registry.ExecuteTool(context.Background(), tool, args); err != nil {
+					t.Fatalf("ExecuteTool: %v", err)
+				}
+				if len(captured) != 1 || captured[0] != tt.want {
+					t.Errorf("provider got %q, want [%q]", captured, tt.want)
+				}
+			})
+		}
 	}
 }
 

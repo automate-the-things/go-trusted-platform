@@ -79,7 +79,8 @@ func TestFormatFixtures_EveryListedFormatIsRead(t *testing.T) {
 // listed format with no fixture of its version, one whose fixture directory
 // is empty, and one whose package lacks a TestFormat_ test, or declares it in
 // a file CI does not build, without a test's signature, where the
-// Makefile test filters drop it, or in a package CI does not run.
+// Makefile test filters drop it, or in a package CI does not run (outside
+// its trees, under testdata, vendored, or in a nested module).
 func TestFormatFixtures_ReportsAMissingFixtureOrTest(t *testing.T) {
 	const bothTests = "package fake\n\nimport \"testing\"\n\n" +
 		"func TestFormat_ReadsEveryReleasedVersion(t *testing.T) {}\n\n" +
@@ -93,25 +94,32 @@ func TestFormatFixtures_ReportsAMissingFixtureOrTest(t *testing.T) {
 		"go.mod":                         "module example.com/fake\n\ngo 1.22\n",
 		"Makefile":                       "TEST_SKIP := TestOther\nTEST_EXCLUDE := pkg/dropped$$\nRACE_EXCLUDE := pkg/raced$$\nTEST_UNIT_PKGS := ./pkg/ok/\n",
 		"pkg/ok/format_fixtures_test.go": bothTests,
-		formatFixturesDir + "/ok-format/1/data.json":       "{}",
-		"pkg/nofixture/format_fixtures_test.go":            bothTests,
-		formatFixturesDir + "/no-fixture/2/data.json":      "{}",
-		"pkg/notest/format_fixtures_test.go":               readOnly,
-		formatFixturesDir + "/no-test/1/data.json":         "{}",
-		"pkg/empty/format_fixtures_test.go":                bothTests,
-		formatFixturesDir + "/empty-fixture/1/.keep.txt":   "",
-		"pkg/excluded/format_fixtures_test.go":             "//go:build format_fixture_never_set\n\n" + bothTests,
-		formatFixturesDir + "/build-excluded/1/data.json":  "{}",
-		"pkg/badsig/format_fixtures_test.go":               wrongSignature,
-		formatFixturesDir + "/wrong-signature/1/data.json": "{}",
-		"pkg/dropped/format_fixtures_test.go":              bothTests,
-		formatFixturesDir + "/ci-dropped/1/data.json":      "{}",
-		"pkg/raced/format_fixtures_test.go":                bothTests,
-		formatFixturesDir + "/race-dropped/1/data.json":    "{}",
-		"tools/outside/format_fixtures_test.go":            bothTests,
-		formatFixturesDir + "/not-discovered/1/data.json":  "{}",
-		"pkg/a/testdata/b/format_fixtures_test.go":         bothTests,
-		formatFixturesDir + "/in-testdata/1/data.json":     "{}",
+		formatFixturesDir + "/ok-format/1/data.json":              "{}",
+		"pkg/nofixture/format_fixtures_test.go":                   bothTests,
+		formatFixturesDir + "/no-fixture/2/data.json":             "{}",
+		"pkg/notest/format_fixtures_test.go":                      readOnly,
+		formatFixturesDir + "/no-test/1/data.json":                "{}",
+		"pkg/empty/format_fixtures_test.go":                       bothTests,
+		formatFixturesDir + "/empty-fixture/1/.keep.txt":          "",
+		"pkg/excluded/format_fixtures_test.go":                    "//go:build format_fixture_never_set\n\n" + bothTests,
+		formatFixturesDir + "/build-excluded/1/data.json":         "{}",
+		"pkg/badsig/format_fixtures_test.go":                      wrongSignature,
+		formatFixturesDir + "/wrong-signature/1/data.json":        "{}",
+		"pkg/dropped/format_fixtures_test.go":                     bothTests,
+		formatFixturesDir + "/ci-dropped/1/data.json":             "{}",
+		"pkg/raced/format_fixtures_test.go":                       bothTests,
+		formatFixturesDir + "/race-dropped/1/data.json":           "{}",
+		"tools/outside/format_fixtures_test.go":                   bothTests,
+		formatFixturesDir + "/not-discovered/1/data.json":         "{}",
+		"pkg/a/testdata/b/format_fixtures_test.go":                bothTests,
+		formatFixturesDir + "/in-testdata/1/data.json":            "{}",
+		"pkg/a/vendor/example.org/format/format_fixtures_test.go": bothTests,
+		formatFixturesDir + "/vendored/1/data.json":               "{}",
+		"pkg/nested/go.mod":                                       "module example.com/nested\n\ngo 1.22\n",
+		"pkg/nested/format/format_fixtures_test.go":               bothTests,
+		formatFixturesDir + "/nested-module/1/data.json":          "{}",
+		"pkg/vendor/format_fixtures_test.go":                      bothTests,
+		formatFixturesDir + "/named-vendor/1/data.json":           "{}",
 	})
 	if err := os.Remove(filepath.Join(root, formatFixturesDir, "empty-fixture", "1", ".keep.txt")); err != nil {
 		t.Fatal(err)
@@ -127,6 +135,9 @@ func TestFormatFixtures_ReportsAMissingFixtureOrTest(t *testing.T) {
 		{Name: "race-dropped", Version: "1", Owner: "pkg/raced", Guard: formatFixtureGuard},
 		{Name: "not-discovered", Version: "1", Owner: "tools/outside", Guard: formatFixtureGuard},
 		{Name: "in-testdata", Version: "1", Owner: "pkg/a/testdata/b", Guard: formatFixtureGuard},
+		{Name: "vendored", Version: "1", Owner: "pkg/a/vendor/example.org/format", Guard: formatFixtureGuard},
+		{Name: "nested-module", Version: "1", Owner: "pkg/nested/format", Guard: formatFixtureGuard},
+		{Name: "named-vendor", Version: "1", Owner: "pkg/vendor", Guard: formatFixtureGuard},
 		{Name: "other-guard", Version: "1", Owner: "pkg/none", Guard: "some-other-guard"},
 	}}
 	ci, err := loadCITestFilter(root)
@@ -143,10 +154,12 @@ func TestFormatFixtures_ReportsAMissingFixtureOrTest(t *testing.T) {
 		requireProblem(t, problems, "race-dropped: pkg/raced declares no "+name+" that CI runs: make test-race drops example.com/fake/pkg/raced")
 		requireProblem(t, problems, "not-discovered: tools/outside declares no "+name+" that CI runs: make test does not run example.com/fake/tools/outside")
 		requireProblem(t, problems, "in-testdata: pkg/a/testdata/b declares no "+name+" that CI runs: make test does not run example.com/fake/pkg/a/testdata/b")
+		requireProblem(t, problems, "vendored: pkg/a/vendor/example.org/format declares no "+name+" that CI runs: make test does not run example.com/fake/pkg/a/vendor/example.org/format")
+		requireProblem(t, problems, "nested-module: pkg/nested/format declares no "+name+" that CI runs: make test does not run example.com/fake/pkg/nested/format")
 	}
 	requireProblem(t, problems, "wrong-signature: pkg/badsig declares no TestFormat_ReadsEveryReleasedVersion that CI runs: pkg/badsig/format_fixtures_test.go declares it, but not as func(*testing.T)")
-	if len(problems) != 14 {
-		t.Fatalf("want exactly the fourteen problems, got %q", problems)
+	if len(problems) != 18 {
+		t.Fatalf("want exactly the eighteen problems, got %q", problems)
 	}
 }
 

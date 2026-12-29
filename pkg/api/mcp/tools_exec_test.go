@@ -18,12 +18,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
 func TestVTPMToolExecution(t *testing.T) {
@@ -1163,10 +1165,7 @@ func TestCAToolExecution(t *testing.T) {
 
 	t.Run("executeCAList success", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
-			if limit != 50 {
-				t.Errorf("limit = %d, want 50 (default)", limit)
-			}
+		svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return map[string]interface{}{"certificates": []interface{}{}}, nil
 		}
 		registry := NewToolRegistry(svc, log)
@@ -1182,7 +1181,7 @@ func TestCAToolExecution(t *testing.T) {
 
 	t.Run("executeCAList error", func(t *testing.T) {
 		svc := newMockServiceProvider()
-		svc.caListFunc = func(ctx context.Context, limit int, cursor string, status string) (interface{}, error) {
+		svc.caListFunc = func(ctx context.Context, req *platformv1.ListCertificatesRequest) (interface{}, error) {
 			return nil, ErrMockServiceError
 		}
 		registry := NewToolRegistry(svc, log)
@@ -2159,6 +2158,53 @@ func TestIAMTenantToolExecution(t *testing.T) {
 			t.Error("result should not be nil")
 		}
 	})
+
+	t.Run("executeIAMCreateTenant accepts the largest max_users", func(t *testing.T) {
+		svc := newMockServiceProvider()
+		var got *IAMTenantSettings
+		svc.iamCreateTenantFunc = func(ctx context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+			got = req.Settings
+			return map[string]interface{}{"id": req.ID}, nil
+		}
+		registry := NewToolRegistry(svc, log)
+
+		_, err := registry.ExecuteTool(ctx, "iam_create_tenant", map[string]interface{}{
+			"id":       "tenant-123",
+			"settings": map[string]interface{}{"max_users": float64(math.MaxInt32)},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got == nil || got.MaxUsers != math.MaxInt32 {
+			t.Errorf("settings = %+v, want max_users %d", got, math.MaxInt32)
+		}
+	})
+
+	for name, maxUsers := range map[string]interface{}{
+		"one above the range":     float64(math.MaxInt32) + 1,
+		"wraps to a small number": float64(1<<32 + 5),
+		"string above the range":  "4294967301",
+		"below the range":         float64(math.MinInt32) - 1,
+		"negative":                float64(-1),
+	} {
+		t.Run("executeIAMCreateTenant refuses max_users "+name, func(t *testing.T) {
+			svc := newMockServiceProvider()
+			svc.iamCreateTenantFunc = func(ctx context.Context, req *IAMCreateTenantRequest) (interface{}, error) {
+				t.Errorf("the tenant was created with settings %+v", req.Settings)
+				return nil, nil
+			}
+			registry := NewToolRegistry(svc, log)
+
+			_, err := registry.ExecuteTool(ctx, "iam_create_tenant", map[string]interface{}{
+				"id":       "tenant-123",
+				"settings": map[string]interface{}{"max_users": maxUsers},
+			})
+			var invalid ErrInvalidArgument
+			if !errors.As(err, &invalid) {
+				t.Errorf("error = %v (%T), want ErrInvalidArgument", err, err)
+			}
+		})
+	}
 
 	t.Run("executeIAMDeleteTenant success", func(t *testing.T) {
 		svc := newMockServiceProvider()

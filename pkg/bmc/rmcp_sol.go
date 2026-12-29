@@ -449,7 +449,8 @@ func (sol *SOLSession) Deactivate(ctx context.Context) error {
 		deactivateData[1] = sol.payloadInstance
 		// bytes 2-5: reserved
 
-		_, err := sol.session.Send(netFnApp, cmdDeactivatePayload, deactivateData)
+		// send, not Send: a lost session must still free the payload.
+		_, err := sol.session.send(netFnApp, cmdDeactivatePayload, deactivateData)
 		if err != nil {
 			return ErrSOLDeactivateFailed{Cause: err}
 		}

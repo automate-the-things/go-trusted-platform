@@ -246,6 +246,23 @@ func (e *ErrSerialization) Unwrap() error {
 	return e.Cause
 }
 
+// ErrPoolIDUnaddressable refuses to create a pool whose ID no REST path can
+// name: HTTP path cleaning rewrites an empty, "." or ".." segment before the
+// pool route sees it. errors.Is(err, ErrInvalidPoolID) holds for it.
+type ErrPoolIDUnaddressable struct {
+	ID string
+}
+
+// Error returns the error message.
+func (e *ErrPoolIDUnaddressable) Error() string {
+	return fmt.Sprintf(`%v %q: a "/"-separated part is empty, "." or ".."`, ErrInvalidPoolID, e.ID)
+}
+
+// Unwrap returns the underlying error.
+func (e *ErrPoolIDUnaddressable) Unwrap() error {
+	return ErrInvalidPoolID
+}
+
 // IsPoolError returns true if the error is related to pool operations.
 func IsPoolError(err error) bool {
 	if err == nil {

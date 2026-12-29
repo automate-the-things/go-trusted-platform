@@ -110,6 +110,53 @@ func TestTemplateHandler_TemplateLifecycle(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, "a deleted template is gone")
 }
 
+// TestTemplateHandler_UpdateTemplate_Envelope verifies an update accepts the
+// {template: {...}} envelope that create accepts: the wrapped fields are
+// stored, and the path id wins over the one in the envelope.
+func TestTemplateHandler_UpdateTemplate_Envelope(t *testing.T) {
+	h, _, _ := newServiceTemplateHandler(t)
+
+	rec := serveTemplateRoute(h.CreateTemplate, http.MethodPost, "/device/templates", "/device/templates",
+		`{"id":7101,"name":"workers","role":"worker","description":"d"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7101",
+		`{"template":{"id":7102,"name":"gateways","role":"gateway","description":"d2","match_rules":{"mac_prefix":"52:54:00"}}}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = serveTemplateRoute(h.GetTemplate, http.MethodGet, "/device/templates/{id}", "/device/templates/7101", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got := decodeTemplate(t, rec)
+	assert.Equal(t, uint64(7101), got.ID.Uint64())
+	assert.Equal(t, "gateways", got.Name)
+	assert.Equal(t, "gateway", got.Role)
+	assert.Equal(t, "d2", got.Description)
+	require.NotNil(t, got.MatchRules)
+	assert.Equal(t, "52:54:00", got.MatchRules.MACPrefix)
+
+	rec = serveTemplateRoute(h.GetTemplate, http.MethodGet, "/device/templates/{id}", "/device/templates/7102", "")
+	assert.Equal(t, http.StatusNotFound, rec.Code, "the envelope id names no template")
+}
+
+// TestTemplateHandler_UpdateTemplate_EnvelopeUnknownRole verifies a role
+// outside the vocabulary is refused in the envelope too, and the stored
+// template keeps its values.
+func TestTemplateHandler_UpdateTemplate_EnvelopeUnknownRole(t *testing.T) {
+	h, _, _ := newServiceTemplateHandler(t)
+
+	rec := serveTemplateRoute(h.CreateTemplate, http.MethodPost, "/device/templates", "/device/templates",
+		`{"id":7201,"name":"workers","role":"worker"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	rec = serveTemplateRoute(h.UpdateTemplate, http.MethodPut, "/device/templates/{id}", "/device/templates/7201",
+		`{"template":{"name":"x","role":"compute"}}`)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+	rec = serveTemplateRoute(h.GetTemplate, http.MethodGet, "/device/templates/{id}", "/device/templates/7201", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "workers", decodeTemplate(t, rec).Name)
+}
+
 // TestTemplateHandler_TemplateRequestErrors covers the boundary failures of
 // the template routes: a malformed id or body is the caller's fault, an
 // unknown template is not found, and nothing answers 200.

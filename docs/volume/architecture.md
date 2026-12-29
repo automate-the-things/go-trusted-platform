@@ -101,8 +101,8 @@ volume rule adds go-blockstore and go-objstore.
 ## 4. What is not built
 
 - **A block store provider.** No factory builds `drbd`, or any go-blockstore
-  provider on go-qrdb's volume pools. It waits for a volume API in the
-  go-quicbaas SDK (go-quicbaas#195) and the platform's adoption of the tag
+  provider. It waits for go-quicbaas's volume service (go-quicbaas
+  `volume-service`) in its SDK and the platform's adoption of the tag
   that carries it. The `replicated` class resolves to an error until then.
 - **A `volume` section in the platformd configuration.** platformd has no
   storage classes and builds no `Resolver`.
@@ -115,18 +115,23 @@ volume rule adds go-blockstore and go-objstore.
 - **Live migration on volumes.** Live migration of a QEMU guest is gated on a
   shared-storage declaration ([compute/engineering.md](../compute/engineering.md#vm-migration)),
   which names no volume.
-- **NFS root.** There is no NFS root; the boot models are `sd`, `diskless`
-  and `diskless-nbd`.
+- **A state volume for a diskless node.** A `diskless` node runs from a verified
+  image held in memory and keeps nothing over a restart. It is to take one
+  platform volume for its state: from the volume service, behind the same gate
+  and fence, encrypted by the node with the key sealed to its TPM, and mounted
+  at the state directories only. The programs stay the signed image's.
 
-How each of these is to be built, and the owner questions that hold them
-(which SDK tier carries volumes, whose attestation admits a mount, who
-changes a replica's role during a migration, what NFS root is), are in
-[docs/plans/92.md](../plans/92.md). This folder does not answer them.
+There is no NFS root, and none is planned: a root served by NFS cannot be
+verified block by block, and its server could change it while the node runs.
+
+How each of these is to be built is in [docs/plans/92.md](../plans/92.md).
 
 ## 5. Options not taken
 
 - **Import go-blockstore here and build its providers.** Refused by SPEC
   Boundaries; the import rule of §3 holds it.
+- **An NFS root.** The root of a diskless node stays the verified image; only
+  its state goes on a volume (§4).
 - **A volume service of the platform's own**, with placement, leases or
   replica roles. The coordination is go-blockstore's and go-qrdb's; the
   platform adds none.

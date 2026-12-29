@@ -15,6 +15,7 @@
 package tenant
 
 import (
+	"bytes"
 	"context"
 
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -82,8 +83,15 @@ func (c *Client) GetByName(ctx context.Context, name string) (*platformv1.Tenant
 	return resp.Tenant, nil
 }
 
-// Create creates a new tenant.
+// Create creates a new tenant. A request that names an isolation class is sent
+// only to a server that reads the class: an older one would ignore it and create
+// the tenant without one.
 func (c *Client) Create(ctx context.Context, req *platformv1.CreateTenantRequest) (*platformv1.Tenant, error) {
+	if req.GetIsolationClass() != platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED {
+		if err := c.requireIsolationClassSupport(ctx); err != nil {
+			return nil, &ErrCreateTenantFailed{Cause: err}
+		}
+	}
 	resp, err := c.grpc.CreateTenant(ctx, req)
 	if err != nil {
 		return nil, &ErrCreateTenantFailed{Cause: err}
@@ -213,29 +221,38 @@ func (c *Client) GetDEKStatus(ctx context.Context, tenantID string) (*platformv1
 //
 // These methods expose the platform's per-tenant barrier ops over the
 // platform's own gRPC TenantService. Each tenant has an independent
-// cryptographic barrier auto-initialized on Create and auto-sealed on Delete;
-// these methods give explicit lifecycle control.
+// cryptographic barrier: Create starts none, InitTenantBarrier starts it with
+// the operator's passphrase, and Delete seals it.
 
-// InitTenantBarrier explicitly initializes a per-tenant barrier with optional
-// Shamir threshold/shares configuration. Both zero means deterministic
-// non-Shamir init.
-func (c *Client) InitTenantBarrier(ctx context.Context, tenantID string, threshold, shares int32) error {
+// InitTenantBarrier initializes a per-tenant barrier with a passphrase. The
+// same passphrase unseals it; the platform neither derives nor stores one, and
+// refuses an empty one. Shamir sharing is not supported: threshold and shares
+// must be 0. The caller owns the passphrase slice and wipes it.
+func (c *Client) InitTenantBarrier(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int32) error {
+	// The embedded transport hands the request itself to the server, which
+	// wipes it; the copy keeps the caller's slice intact.
+	secret := bytes.Clone(passphrase)
+	defer clear(secret)
 	if _, err := c.grpc.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{
-		TenantId:  tenantID,
-		Threshold: threshold,
-		Shares:    shares,
+		TenantId:   tenantID,
+		Passphrase: secret,
+		Threshold:  threshold,
+		Shares:     shares,
 	}); err != nil {
 		return &ErrInitTenantBarrierFailed{ID: tenantID, Cause: err}
 	}
 	return nil
 }
 
-// UnsealTenantBarrier unseals a per-tenant barrier with the provided key
-// material. An empty key falls back to the deterministic init credential.
+// UnsealTenantBarrier unseals a per-tenant barrier with the passphrase it was
+// initialized with. An empty key is refused. The caller owns the key slice and
+// wipes it.
 func (c *Client) UnsealTenantBarrier(ctx context.Context, tenantID string, key []byte) error {
+	secret := bytes.Clone(key)
+	defer clear(secret)
 	if _, err := c.grpc.UnsealTenantBarrier(ctx, &platformv1.UnsealTenantBarrierRequest{
 		TenantId: tenantID,
-		Key:      key,
+		Key:      secret,
 	}); err != nil {
 		return &ErrUnsealTenantBarrierFailed{ID: tenantID, Cause: err}
 	}
@@ -304,7 +321,10 @@ func (c *Client) ListDomain(ctx context.Context, limit, offset int32) ([]*Tenant
 
 // CreateDomain creates a new tenant using domain parameters and returns a domain Tenant.
 func (c *Client) CreateDomain(ctx context.Context, params *CreateParams) (*Tenant, error) {
-	req := createParamsToProto(params)
+	req, err := createParamsToProto(params)
+	if err != nil {
+		return nil, err
+	}
 	proto, err := c.Create(ctx, req)
 	if err != nil {
 		return nil, err

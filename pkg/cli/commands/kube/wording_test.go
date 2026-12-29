@@ -18,8 +18,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,33 +66,21 @@ func helpTexts(t *testing.T, group *cobra.Command) map[string]string {
 	return texts
 }
 
-// errorTexts returns the string literals of every error the package's source
-// makes, by position: the arguments of errors.New and fmt.Errorf, and the
-// bodies of the Error methods. It reads the source, so the files of both tag
-// states are covered in either.
-func errorTexts(t *testing.T) map[string]string {
+// errorTexts returns the string literals of every error the source of the
+// package in dir makes, by position: the arguments of errors.New and
+// fmt.Errorf, and the bodies of the Error methods. A name in one of them
+// stands for the literals of the constants and variables the package declares
+// under it, in any file and any scope. It reads the source, so the files of
+// both tag states are covered in either.
+func errorTexts(t *testing.T, dir string) map[string]string {
 	t.Helper()
-	files, err := filepath.Glob("*.go")
+	names, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	texts := map[string]string{}
 	fset := token.NewFileSet()
-	collect := func(n ast.Node) {
-		ast.Inspect(n, func(n ast.Node) bool {
-			lit, ok := n.(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				return true
-			}
-			text, err := strconv.Unquote(lit.Value)
-			if err != nil {
-				t.Fatalf("%s: %v", fset.Position(lit.Pos()), err)
-			}
-			texts[fset.Position(lit.Pos()).String()] = text
-			return true
-		})
-	}
-	for _, name := range files {
+	var files []*ast.File
+	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
@@ -98,11 +88,50 @@ func errorTexts(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
+		files = append(files, file)
+	}
+
+	declared := map[string][]ast.Expr{}
+	for _, file := range files {
+		addDeclaredValues(declared, file)
+	}
+	texts := map[string]string{}
+	resolved := map[string]bool{}
+	var collect func(n ast.Node)
+	collect = func(n ast.Node) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				// The selected name is a field's, a method's or another
+				// package's, not one declared here.
+				collect(n.X)
+				return false
+			case *ast.Ident:
+				if !resolved[n.Name] {
+					resolved[n.Name] = true
+					for _, value := range declared[n.Name] {
+						collect(value)
+					}
+				}
+			case *ast.BasicLit:
+				if n.Kind != token.STRING {
+					return true
+				}
+				text, err := strconv.Unquote(n.Value)
+				if err != nil {
+					t.Fatalf("%s: %v", fset.Position(n.Pos()), err)
+				}
+				texts[fset.Position(n.Pos()).String()] = text
+			}
+			return true
+		})
+	}
+	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
-				if n.Recv != nil && n.Name.Name == "Error" {
-					collect(n)
+				if n.Recv != nil && n.Name.Name == "Error" && n.Body != nil {
+					collect(n.Body)
 				}
 			case *ast.CallExpr:
 				sel, ok := n.Fun.(*ast.SelectorExpr)
@@ -111,13 +140,48 @@ func errorTexts(t *testing.T) map[string]string {
 				}
 				pkg, ok := sel.X.(*ast.Ident)
 				if ok && (pkg.Name == "errors" && sel.Sel.Name == "New" || pkg.Name == "fmt" && sel.Sel.Name == "Errorf") {
-					collect(n)
+					for _, arg := range n.Args {
+						collect(arg)
+					}
 				}
 			}
 			return true
 		})
 	}
 	return texts
+}
+
+// addDeclaredValues adds to declared, by name, the value expressions of every
+// constant and variable declaration of the file. A name may have several: the
+// files of the two tag states may each declare it.
+func addDeclaredValues(declared map[string][]ast.Expr, file *ast.File) {
+	ast.Inspect(file, func(n ast.Node) bool {
+		decl, ok := n.(*ast.GenDecl)
+		if !ok {
+			return true
+		}
+		var values []ast.Expr
+		for _, spec := range decl.Specs {
+			spec, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			// A constant with no value repeats the one before it.
+			if len(spec.Values) > 0 || decl.Tok != token.CONST {
+				values = spec.Values
+			}
+			for i, name := range spec.Names {
+				switch {
+				case i < len(values):
+					declared[name.Name] = append(declared[name.Name], values[i])
+				case len(values) == 1:
+					// One call gives every name its value.
+					declared[name.Name] = append(declared[name.Name], values[0])
+				}
+			}
+		}
+		return true
+	})
 }
 
 // The API-compatible front is described as compatible, never as conformant:
@@ -132,7 +196,7 @@ func TestAPIFrontIsNeverCalledConformant(t *testing.T) {
 	})
 
 	t.Run("errors", func(t *testing.T) {
-		texts := errorTexts(t)
+		texts := errorTexts(t, ".")
 		var all strings.Builder
 		for pos, text := range texts {
 			all.WriteString(text + "\n")
@@ -146,6 +210,61 @@ func TestAPIFrontIsNeverCalledConformant(t *testing.T) {
 			if !strings.Contains(all.String(), want) {
 				t.Errorf("the scan of the package's errors did not find %q", want)
 			}
+		}
+	})
+
+	t.Run("a claim in a named message is found", func(t *testing.T) {
+		dir := t.TempDir()
+		for name, source := range map[string]string{
+			"messages.go": `package p
+
+const message = "The API front is certified"
+
+const (
+	prefix = "The front: " + detail
+	detail = "a conformant API"
+)
+
+var format = "%s is certified Kubernetes"
+
+const unused = "certified, in no error"
+`,
+			"errors.go": `package p
+
+import (
+	"errors"
+	"fmt"
+)
+
+type refusal struct{ unused string }
+
+func (r refusal) Error() string { return prefix + r.unused }
+
+var errFront = errors.New(message)
+
+func check() error {
+	const local = "conformance passed"
+	if errFront != nil {
+		return errors.New(local)
+	}
+	return fmt.Errorf(format, "it")
+}
+`,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var claims []string
+		for _, text := range errorTexts(t, dir) {
+			if conformanceClaim.MatchString(text) {
+				claims = append(claims, text)
+			}
+		}
+		slices.Sort(claims)
+		want := []string{"%s is certified Kubernetes", "The API front is certified", "a conformant API", "conformance passed"}
+		if !slices.Equal(claims, want) {
+			t.Errorf("claims found in %q, want %q", claims, want)
 		}
 	})
 

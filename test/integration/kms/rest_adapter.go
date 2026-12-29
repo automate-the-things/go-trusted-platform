@@ -207,6 +207,7 @@ func (r *RESTAdapter) KeyGenerate(ctx context.Context, opts KeyGenerateOptions) 
 	req := &service.GenerateKeyRequest{
 		Name:               keyName(opts),
 		Description:        opts.Description,
+		Tags:               opts.Tags,
 		Owner:              opts.Owner,
 		Exportable:         opts.Exportable,
 		DeletionProtection: opts.DeletionProtection,
