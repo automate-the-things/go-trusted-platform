@@ -26,3 +26,11 @@ condition = "AND"
 paths = ['''^pkg/provisioning/configdelivery/diskless_idevid_test\.go$''']
 regexTarget = "secret"
 regexes = ['''^b3ZlcmxheS1wcml2YXRlLWtleQ==$''']
+
+[[allowlists]]
+description = "the MCP decoder of sdk/go names the public algorithm CHACHA20-POLY1305, not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^sdk/go/transport/mcp/kms_keys\.go$''']
+regexTarget = "secret"
+regexes = ['''^CHACHA20-POLY1305$''']

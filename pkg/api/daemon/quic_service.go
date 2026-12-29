@@ -1050,6 +1050,8 @@ type QUICDaemonVersionResponse struct {
 	BuildTime string `codec:"build_time"`
 	GitCommit string `codec:"git_commit"`
 	GoVersion string `codec:"go_version"`
+	// WireVersion is the number of the platform's gRPC API contract.
+	WireVersion uint32 `codec:"wire_version"`
 }
 
 // QUICDaemonServiceInfo is the QUIC wire format for service information
@@ -1194,6 +1196,8 @@ func (h *QUICServiceHandler) handleDaemonVersion(ctx context.Context, req *quicw
 		BuildTime: versionResp.BuildTime,
 		GitCommit: versionResp.GitCommit,
 		GoVersion: versionResp.GoVersion,
+
+		WireVersion: versionResp.WireVersion,
 	}
 
 	payload, encErr := quicwire.EncodePayload(resp)
