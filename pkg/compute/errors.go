@@ -67,6 +67,23 @@ var (
 	// ErrNetworkDetachmentFailed is returned when network detachment fails
 	ErrNetworkDetachmentFailed = errors.New("network detachment failed")
 
+	// ErrInvalidInterface is returned when a network interface has a value
+	// the machine cannot take
+	ErrInvalidInterface = errors.New("invalid network interface")
+
+	// ErrInterfaceNotFound is returned when a machine has no network
+	// interface with the given id
+	ErrInterfaceNotFound = errors.New("network interface not found")
+
+	// ErrManagementInterface is returned when the management interface would
+	// be detached
+	ErrManagementInterface = errors.New("the management interface cannot be detached")
+
+	// ErrInterfaceHeldByGuest is returned when the guest has not given up an
+	// interface that is being detached. Its port is closed; the detach can be
+	// repeated
+	ErrInterfaceHeldByGuest = qemu.ErrInterfaceHeldByGuest
+
 	// ErrOrchestratorNotInitialized is returned when orchestrator is not properly initialized
 	ErrOrchestratorNotInitialized = errors.New("orchestrator not initialized")
 
@@ -114,6 +131,24 @@ var (
 	// or to a part of the log that is gone; LogPositionGoneError carries it
 	ErrLogPositionGone = errors.New("log position is gone")
 )
+
+// InterfaceModeError is returned when an interface is attached to a machine
+// whose network mode gives it no management interface. The first interface of
+// the list is always the management interface.
+type InterfaceModeError struct {
+	// Mode is the network mode of the machine.
+	Mode string
+}
+
+// Error implements the error interface.
+func (e *InterfaceModeError) Error() string {
+	return `a machine with network mode "` + e.Mode + `" takes no network interface`
+}
+
+// Unwrap returns ErrInvalidState.
+func (e *InterfaceModeError) Unwrap() error {
+	return ErrInvalidState
+}
 
 // LogPositionGoneError is ErrLogPositionGone with the oldest position left.
 type LogPositionGoneError struct {
