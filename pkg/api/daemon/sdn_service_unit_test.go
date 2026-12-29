@@ -678,6 +678,91 @@ func TestSDNServiceUnit_DeletePort_OVSError(t *testing.T) {
 	assert.Contains(t, svc.ports, "port0")
 }
 
+// deletePortFixture is a service that tracks bridge br0 (and br1) while OVS
+// lists the given ports on br0.
+func deletePortFixture(live ...*ovs.Port) (*SDNService, *ConfigurableMockOVSClient) {
+	mockClient := NewConfigurableMockOVSClient()
+	mockClient.OnListPorts(func(_ context.Context, bridge string) ([]*ovs.Port, error) {
+		if bridge == "br0" {
+			return live, nil
+		}
+		return nil, nil
+	})
+	svc := newTestSDNService(mockClient)
+	svc.bridges["br0"] = &bridgeResource{id: "uuid-br0", name: "br0"}
+	svc.bridges["br1"] = &bridgeResource{id: "uuid-br1", name: "br1"}
+	return svc, mockClient
+}
+
+// TestSDNServiceUnit_DeletePort_KnownOnlyToOVS pins that a port added before a
+// restart, listed by OVS and not tracked, is deleted by name and by UUID.
+func TestSDNServiceUnit_DeletePort_KnownOnlyToOVS(t *testing.T) {
+	for _, id := range []string{"port0", "uuid-port0"} {
+		t.Run(id, func(t *testing.T) {
+			svc, mockClient := deletePortFixture(&ovs.Port{UUID: "uuid-port0", Name: "port0"})
+			var deleted []string
+			mockClient.OnDeletePort(func(_ context.Context, bridge, port string) error {
+				deleted = append(deleted, bridge+"/"+port)
+				return nil
+			})
+			_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "uuid-br0", PortId: id})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"br0/port0"}, deleted)
+		})
+	}
+}
+
+// TestSDNServiceUnit_DeletePort_MissingInOVS pins that a tracked port OVS no
+// longer has answers NotFound and is forgotten, whether the lookup or the
+// delete finds it gone.
+func TestSDNServiceUnit_DeletePort_MissingInOVS(t *testing.T) {
+	for name, live := range map[string][]*ovs.Port{
+		"at the lookup": nil,
+		"at the delete": {{UUID: "uuid-port0", Name: "port0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, mockClient := deletePortFixture(live...)
+			mockClient.OnDeletePort(func(context.Context, string, string) error { return ovs.ErrPortNotFound })
+			svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "uuid-br0"}
+
+			_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
+			assert.Equal(t, codes.NotFound, status.Code(err))
+			assert.NotContains(t, svc.ports, "port0")
+		})
+	}
+}
+
+// TestSDNServiceUnit_DeletePort_OtherBridgeStaysTracked pins that asking the
+// wrong bridge does not forget a port tracked on another one.
+func TestSDNServiceUnit_DeletePort_OtherBridgeStaysTracked(t *testing.T) {
+	svc, _ := deletePortFixture(&ovs.Port{UUID: "uuid-port0", Name: "port0"})
+	svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "uuid-br0"}
+
+	_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br1", PortId: "port0"})
+	assert.Equal(t, codes.NotFound, status.Code(err))
+	assert.Contains(t, svc.ports, "port0")
+}
+
+// TestSDNServiceUnit_DeletePort_LookupFailureIsNotAbsence pins that an OVS
+// failure on the way to the port is never NotFound and forgets nothing.
+func TestSDNServiceUnit_DeletePort_LookupFailureIsNotAbsence(t *testing.T) {
+	boom := errors.New("ovsdb read failed")
+	t.Run("bridge", func(t *testing.T) {
+		svc, mockClient := deletePortFixture()
+		mockClient.OnListBridges(func(context.Context) ([]*ovs.Bridge, error) { return nil, boom })
+		_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br9", PortId: "port0"})
+		assert.Equal(t, codes.Internal, status.Code(err))
+	})
+	t.Run("ports", func(t *testing.T) {
+		svc, mockClient := deletePortFixture()
+		svc.ports["port0"] = &portResource{id: "uuid-port0", name: "port0", bridgeID: "br0"}
+		mockClient.OnListPorts(func(context.Context, string) ([]*ovs.Port, error) { return nil, boom })
+		_, err := svc.DeletePort(context.Background(), &platformv1.DeletePortRequest{BridgeId: "br0", PortId: "port0"})
+		assert.Equal(t, codes.Internal, status.Code(err))
+		assert.Contains(t, svc.ports, "port0")
+	})
+}
+
 // =============================================================================
 // GetPort Tests
 // =============================================================================
