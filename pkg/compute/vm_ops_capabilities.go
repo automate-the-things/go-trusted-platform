@@ -226,12 +226,43 @@ type VMDiskManager interface {
 	ResizeDisk(ctx context.Context, instanceID, diskID string, newSizeGB uint64) error
 }
 
+// InterfaceRequest describes a network interface to give a VM.
+type InterfaceRequest struct {
+	// Network is the network the interface is on.
+	Network string
+
+	// MACAddress is the address the guest sees. Empty means generated.
+	MACAddress string
+
+	// IPAddresses are the addresses the platform gave the interface.
+	IPAddresses []string
+}
+
+// VMNetworkManager is the capability interface for the network interfaces of
+// a VM. The list changes while the VM runs or is stopped, and survives a
+// stop, a start and a migration.
+type VMNetworkManager interface {
+	// AttachInterface adds an interface: at once to a running VM, at the next
+	// start to a stopped one. A VM without a management interface (network
+	// mode "none") is refused with InterfaceModeError.
+	AttachInterface(ctx context.Context, instanceID string, req InterfaceRequest) (*InstanceInterface, error)
+
+	// DetachInterface removes an interface. The management interface is
+	// refused with ErrManagementInterface, and one the guest does not give up
+	// with ErrInterfaceHeldByGuest.
+	DetachInterface(ctx context.Context, instanceID, interfaceID string) error
+
+	// ListInterfaces returns the interfaces, the management interface first.
+	ListInterfaces(ctx context.Context, instanceID string) ([]InstanceInterface, error)
+}
+
 // Compile-time proof that QEMUOrchestrator provides every VM operational
 // capability.
 var (
-	_ VMMetricsReader = (*QEMUOrchestrator)(nil)
-	_ VMLogStreamer   = (*QEMUOrchestrator)(nil)
-	_ VMLogReader     = (*QEMUOrchestrator)(nil)
-	_ VMConsole       = (*QEMUOrchestrator)(nil)
-	_ VMDiskManager   = (*QEMUOrchestrator)(nil)
+	_ VMMetricsReader  = (*QEMUOrchestrator)(nil)
+	_ VMLogStreamer    = (*QEMUOrchestrator)(nil)
+	_ VMLogReader      = (*QEMUOrchestrator)(nil)
+	_ VMConsole        = (*QEMUOrchestrator)(nil)
+	_ VMDiskManager    = (*QEMUOrchestrator)(nil)
+	_ VMNetworkManager = (*QEMUOrchestrator)(nil)
 )
