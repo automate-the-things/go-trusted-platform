@@ -537,8 +537,8 @@ surface (`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`,
 `/gateway/ipam/**`) and the fleet-wide control-plane state surface
 (`GET /gateway/state`, `GET|DELETE /gateway/state/{id}`). An anonymous BGP
 announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
-The `/gateway/bgp/**` routes also need a caller of the system tenant and the
-`sdn` scope of the verb ([BGP API](../bgp/api.md)).
+The BGP verbs need an `admin` of the system tenant and the `sdn` scope of the
+verb on every listener, not only this one ([BGP API](../bgp/api.md)).
 
 **gatewayd-facing half — NOT role-gated, because it is already
 authenticated:** `POST /gateway/telemetry`, `GET

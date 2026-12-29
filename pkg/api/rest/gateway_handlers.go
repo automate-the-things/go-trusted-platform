@@ -69,6 +69,13 @@ type ErrBGPPrefixReserved struct{ Reason string }
 // Error implements the error interface.
 func (e ErrBGPPrefixReserved) Error() string { return e.Reason }
 
+// ErrBGPForbidden is returned when the caller is not an administrator of the
+// system tenant. It is answered with 403.
+type ErrBGPForbidden struct{ Reason string }
+
+// Error implements the error interface.
+func (e ErrBGPForbidden) Error() string { return e.Reason }
+
 // ErrInvalidGatewayMode is returned when a gateway mode is invalid.
 type ErrInvalidGatewayMode struct {
 	Mode uint32
@@ -1165,6 +1172,8 @@ func (h *GatewayHandlers) writeGatewayError(w http.ResponseWriter, operation str
 		statusCode = http.StatusServiceUnavailable
 	case ErrBGPUnavailable:
 		statusCode = http.StatusServiceUnavailable
+	case ErrBGPForbidden:
+		statusCode = http.StatusForbidden
 	case ErrBGPPrefixReserved:
 		statusCode = http.StatusConflict
 	case ErrNAT64NotConfigured:

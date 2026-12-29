@@ -38,9 +38,12 @@ import (
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/auth"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -119,7 +122,7 @@ func newRoutedGatewayService(t *testing.T, supervisor, routing *fakeRouting) *Ga
 	opts, clients, err := gatewayBackendOptions(socket, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, clients.Close()) })
-	return NewGatewayService(opts...)
+	return NewGatewayService(append(opts, WithGatewaySystemTenant(iamRESTSystemTenant))...)
 }
 
 // bgpVerbs calls every BGP verb of a gateway service client.
@@ -145,7 +148,32 @@ var bgpRESTRoutes = []struct {
 	{http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/" + url.PathEscape(routedPrefix), "sdn:write", nil},
 }
 
-// scopedCallers is s6RESTCallers with the scope check the platform token
+// bgpAdminToken is an administrator of the system tenant.
+const bgpAdminToken = "system-admin"
+
+// bgpOperatorContext is a call from the operator's own shell: root on the
+// platform's Unix socket, with no token.
+func bgpOperatorContext() context.Context {
+	return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: 0})
+}
+
+// bgpCallers is s6RESTCallers with callers that hold every scope and differ
+// in tenant and role.
+func bgpCallers() iamRESTTokens {
+	callers := s6RESTCallers()
+	callers[bgpAdminToken] = platformtoken.AuthorizedContext{
+		Subject: bgpAdminToken, TenantID: iamRESTSystemTenant, Scopes: s6Scopes, Roles: []string{common.ROLE_ADMIN},
+	}
+	callers["system-user"] = platformtoken.AuthorizedContext{
+		Subject: "system-user", TenantID: iamRESTSystemTenant, Scopes: s6Scopes, Roles: []string{"user"},
+	}
+	callers["tenant-admin"] = platformtoken.AuthorizedContext{
+		Subject: "tenant-admin", TenantID: iamRESTTenantA, Scopes: s6Scopes, Roles: []string{common.ROLE_ADMIN},
+	}
+	return callers
+}
+
+// scopedCallers is bgpCallers with the scope check the platform token
 // validator makes: a caller without the scope the interceptor asks for is
 // refused.
 type scopedCallers struct{ iamRESTTokens }
@@ -171,7 +199,7 @@ func serveBGPOverGRPC(t *testing.T, svc *GatewayService) platformv1.GatewayServi
 	listener := bufconn.Listen(1 << 16)
 	serverTLS, clientTLS := testGRPCTLSCredentials(t)
 	srv := grpc.NewServer(grpc.Creds(serverTLS), grpc.UnaryInterceptor(grpcapi.OIDCUnaryInterceptor(
-		grpcapi.WithTokenValidator(scopedCallers{s6RESTCallers()}))))
+		grpcapi.WithTokenValidator(scopedCallers{bgpCallers()}))))
 	platformv1.RegisterGatewayServiceServer(srv, svc)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
@@ -192,7 +220,7 @@ func serveBGPOverGRPC(t *testing.T, svc *GatewayService) platformv1.GatewayServi
 func serveBGPOverREST(t *testing.T, svc *GatewayService) *RESTServer {
 	t.Helper()
 	s := newTestRESTServerForPhase35(t)
-	require.NoError(t, s.SetGatewayIPAMService(nil, nil, s6RESTGuard()))
+	require.NoError(t, s.SetGatewayIPAMService(nil, nil, rest.NewScopeGuard(bgpCallers(), nil, nil)))
 	require.NoError(t, s.SetGatewayBGPService(svc))
 	return s
 }
@@ -207,7 +235,7 @@ func asCaller(token string) context.Context {
 func TestGatewayBGP_AnswersFromTheRoutingProcess(t *testing.T) {
 	supervisor, routing := &fakeRouting{}, &fakeRouting{}
 	svc := newRoutedGatewayService(t, supervisor, routing)
-	client, ctx := serveBGPOverGRPC(t, svc), asCaller(s6OperatorToken)
+	client, ctx := serveBGPOverGRPC(t, svc), asCaller(bgpAdminToken)
 
 	st, err := client.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
 	require.NoError(t, err)
@@ -235,7 +263,7 @@ func TestGatewayBGP_AnswersFromTheRoutingProcess(t *testing.T) {
 
 	restServer := serveBGPOverREST(t, svc)
 	for _, route := range bgpRESTRoutes {
-		code, body := doJSONAs(t, restServer, s6OperatorToken, route.method, route.path, route.body)
+		code, body := doJSONAs(t, restServer, bgpAdminToken, route.method, route.path, route.body)
 		assert.Less(t, code, http.StatusMultipleChoices, "%s %s: %s", route.method, route.path, body)
 	}
 	assert.Equal(t, int32(10), routing.calls.Load())
@@ -254,7 +282,7 @@ func assertBGPRefusal(t *testing.T, want bgpRefusal) {
 	t.Helper()
 	svc := newRoutedGatewayService(t, want.supervisor, want.routing)
 
-	for verb, err := range bgpVerbs(asCaller(s6OperatorToken), serveBGPOverGRPC(t, svc)) {
+	for verb, err := range bgpVerbs(asCaller(bgpAdminToken), serveBGPOverGRPC(t, svc)) {
 		st := status.Convert(err)
 		assert.Equal(t, codes.Unavailable, st.Code(), "%s: %v", verb, err)
 		assert.Contains(t, st.Message(), want.text, verb)
@@ -271,7 +299,7 @@ func assertBGPRefusal(t *testing.T, want bgpRefusal) {
 	}
 	restServer := serveBGPOverREST(t, svc)
 	for _, route := range bgpRESTRoutes {
-		code, body := doJSONAs(t, restServer, s6OperatorToken, route.method, route.path, route.body)
+		code, body := doJSONAs(t, restServer, bgpAdminToken, route.method, route.path, route.body)
 		assert.Equal(t, http.StatusServiceUnavailable, code, "%s %s", route.method, route.path)
 		assert.Contains(t, string(body), restText, "%s %s", route.method, route.path)
 	}
@@ -319,11 +347,6 @@ func TestGatewayBGP_ARefusedCallerCausesNoCall(t *testing.T) {
 	for verb, err := range bgpVerbs(asCaller("dns-reader"), client) {
 		assert.Equal(t, codes.PermissionDenied, status.Code(err), "%s: %v", verb, err)
 	}
-	reader := bgpVerbs(asCaller("except:sdn:read"), client)
-	for _, verb := range []string{"status", "peers", "prefixes"} {
-		assert.Equal(t, codes.PermissionDenied, status.Code(reader[verb]), verb)
-	}
-	require.Equal(t, int32(2), routing.calls.Load(), "sdn:write admits announce and withdraw only")
 
 	restServer := serveBGPOverREST(t, svc)
 	for _, route := range bgpRESTRoutes {
@@ -332,8 +355,49 @@ func TestGatewayBGP_ARefusedCallerCausesNoCall(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, code, "%s %s as %s: %s", route.method, route.path, token, body)
 		}
 	}
-	assert.Equal(t, int32(2), routing.calls.Load())
+	assert.Zero(t, routing.calls.Load())
 	assert.Zero(t, supervisor.calls.Load())
+}
+
+// The routes belong to the whole deployment: holding both sdn scopes is not
+// enough on either listener without the admin role in the system tenant.
+func TestGatewayBGP_OnlyASystemTenantAdminIsAdmitted(t *testing.T) {
+	routing := &fakeRouting{}
+	svc := newRoutedGatewayService(t, nil, routing)
+	client, restServer := serveBGPOverGRPC(t, svc), serveBGPOverREST(t, svc)
+	for _, token := range []string{s6OperatorToken, "tenant-admin", "system-user"} {
+		for verb, err := range bgpVerbs(asCaller(token), client) {
+			assert.Equal(t, codes.PermissionDenied, status.Code(err), "%s as %s: %v", verb, token, err)
+		}
+		for _, route := range bgpRESTRoutes {
+			code, body := doJSONAs(t, restServer, token, route.method, route.path, route.body)
+			assert.Equal(t, http.StatusForbidden, code, "%s %s as %s: %s", route.method, route.path, token, body)
+		}
+	}
+	assert.Zero(t, routing.calls.Load())
+}
+
+// The service decides itself, whatever carried the call.
+func TestGatewayBGP_CallersWithoutATokenNeedTheOperatorsIdentity(t *testing.T) {
+	speaker := &fakeRouting{}
+	statusFor := func(ctx context.Context, tenant string) codes.Code {
+		svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant(tenant))
+		_, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+		return status.Code(err)
+	}
+	cert := func(tenant string) context.Context {
+		return context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{TenantID: tenant})
+	}
+	peer := func(uid uint32) context.Context {
+		return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: uid})
+	}
+	assert.Equal(t, codes.PermissionDenied, statusFor(context.Background(), iamRESTSystemTenant), "no identity")
+	assert.Equal(t, codes.PermissionDenied, statusFor(cert(iamRESTTenantA), iamRESTSystemTenant))
+	assert.Equal(t, codes.PermissionDenied, statusFor(cert(""), ""), "no system tenant configured")
+	assert.Equal(t, codes.PermissionDenied, statusFor(peer(uint32(os.Geteuid())+1), iamRESTSystemTenant))
+	require.Zero(t, speaker.calls.Load())
+	assert.Equal(t, codes.OK, statusFor(cert(iamRESTSystemTenant), iamRESTSystemTenant))
+	assert.Equal(t, codes.OK, statusFor(peer(0), iamRESTSystemTenant))
 }
 
 // The anycast prefix is refused as a conflict, not as a missing speaker.
@@ -341,7 +405,7 @@ func TestGatewayBGP_TheAnycastPrefixIsReserved(t *testing.T) {
 	routing := &fakeRouting{err: &gateway.ErrBGPPrefixReserved{Prefix: routedPrefix, Anycast: routedPrefix}}
 	svc := newRoutedGatewayService(t, nil, routing)
 
-	verbs := bgpVerbs(asCaller(s6OperatorToken), serveBGPOverGRPC(t, svc))
+	verbs := bgpVerbs(asCaller(bgpAdminToken), serveBGPOverGRPC(t, svc))
 	for _, verb := range []string{"announce", "withdraw"} {
 		assert.Equal(t, codes.FailedPrecondition, status.Code(verbs[verb]), "%s: %v", verb, verbs[verb])
 		assert.Contains(t, status.Convert(verbs[verb]).Message(), routedPrefix, verb)
@@ -351,7 +415,7 @@ func TestGatewayBGP_TheAnycastPrefixIsReserved(t *testing.T) {
 		if route.method == http.MethodGet {
 			continue
 		}
-		code, body := doJSONAs(t, restServer, s6OperatorToken, route.method, route.path, route.body)
+		code, body := doJSONAs(t, restServer, bgpAdminToken, route.method, route.path, route.body)
 		assert.Equal(t, http.StatusConflict, code, "%s %s: %s", route.method, route.path, body)
 	}
 }

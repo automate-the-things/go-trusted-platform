@@ -167,8 +167,8 @@ These are library code with no production caller:
   allowlist, unless the peer sets `import-default-accept`. EVPN routes are
   admitted only by route target. Each session has a per-family prefix limit,
   and the session is torn down at the limit.
-- **The control-plane API.** BGP verbs need `sdn:read` or `sdn:write`
-  ([api.md](api.md)). `platformd` checks the caller's permission before it
+- **The control-plane API.** BGP verbs need an `admin` of the system tenant
+  and `sdn:read` or `sdn:write` ([api.md](api.md)). `platformd` checks the caller's permission before it
   calls the gateway. The `routing` process admits root and the user IDs in
   `process.platform-uids`.
 

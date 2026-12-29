@@ -56,7 +56,11 @@ func newBGPWithdrawRESTClient(t *testing.T, speaker GatewayBGPInterface) (platfo
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent, api := newWebserviceRESTMux()
 	router := gatewayrest.NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
-	router.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	router.SetSystemTenantGuard(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(bgpOperatorContext()))
+		})
+	})
 	router.RegisterRoutes(api)
 
 	adapter := connectPhase35REST(t, parent)
@@ -104,7 +108,7 @@ func TestGatewayBGPWithdraw_RESTSDKRefusesBadPrefixLikeGRPC(t *testing.T) {
 			client, svc := newBGPWithdrawRESTClient(t, speaker)
 			req := &platformv1.WithdrawPrefixRequest{Prefix: tc.prefix}
 
-			_, grpcErr := svc.WithdrawPrefix(context.Background(), req)
+			_, grpcErr := svc.WithdrawPrefix(bgpOperatorContext(), req)
 			require.Error(t, grpcErr)
 			_, restErr := client.WithdrawPrefix(context.Background(), req)
 			require.Error(t, restErr)
