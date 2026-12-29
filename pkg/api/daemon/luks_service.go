@@ -16,6 +16,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -24,7 +25,7 @@ import (
 // LUKS service errors.
 
 // ErrLUKSNotConfigured indicates the LUKS backend is not available.
-var ErrLUKSNotConfigured = errors.New("luks: backend not configured")
+var ErrLUKSNotConfigured error = ErrServiceNotConfigured{Service: "luks", Detail: "luks: backend not configured"}
 
 // ErrLUKSDeviceRequired indicates the caller omitted the device path.
 var ErrLUKSDeviceRequired = errors.New("luks: device path is required")
@@ -52,6 +53,11 @@ var ErrLUKSRootRequired = errors.New("luks: operation requires root privileges")
 // for the operation. It carries no decoder detail, because a JSON syntax
 // error quotes the offending input and the body may hold a passphrase.
 var ErrLUKSMalformedBody = errors.New("luks: malformed request body")
+
+// ErrLUKSPCRInvalid refuses a TPM enrolment whose PCR list holds an index the
+// TPM does not have (outside 0 to 23) or the same index twice. The error
+// returned wraps it and names the index.
+var ErrLUKSPCRInvalid = errors.New("luks: tpm pcr index is invalid")
 
 // ErrLUKSFIDO2PINUnsupported refuses a FIDO2 enrolment that asks for a PIN.
 // The go-quicbaas SDK fido2 re-export offers only the PIN-less handler, so a
@@ -352,6 +358,25 @@ func (s *LUKSService) EnrollFIDO2(ctx context.Context, req *LUKSEnrollFIDO2Reque
 	return b.EnrollFIDO2(ctx, req)
 }
 
+// luksMaxPCR is the highest PCR index of a TPM 2.0 PCR bank.
+const luksMaxPCR = 23
+
+// checkLUKSPCRs refuses a PCR index outside 0 to luksMaxPCR and an index given
+// twice. An empty list is valid: it binds the keyslot to no PCR.
+func checkLUKSPCRs(pcrs []int32) error {
+	seen := make(map[int32]struct{}, luksMaxPCR+1)
+	for _, pcr := range pcrs {
+		if pcr < 0 || pcr > luksMaxPCR {
+			return fmt.Errorf("%w: %d is outside 0 to %d", ErrLUKSPCRInvalid, pcr, luksMaxPCR)
+		}
+		if _, repeated := seen[pcr]; repeated {
+			return fmt.Errorf("%w: %d is given twice", ErrLUKSPCRInvalid, pcr)
+		}
+		seen[pcr] = struct{}{}
+	}
+	return nil
+}
+
 // EnrollTPM adds a TPM2-sealed slot. Requires root.
 func (s *LUKSService) EnrollTPM(ctx context.Context, req *LUKSEnrollTPMRequest) (*LUKSEnrollTPMResult, error) {
 	if err := s.requireRoot(); err != nil {
@@ -359,6 +384,9 @@ func (s *LUKSService) EnrollTPM(ctx context.Context, req *LUKSEnrollTPMRequest) 
 	}
 	if req == nil || req.Device == "" {
 		return nil, ErrLUKSDeviceRequired
+	}
+	if err := checkLUKSPCRs(req.PCRs); err != nil {
+		return nil, err
 	}
 	if req.ExistingPassphrase == "" {
 		return nil, ErrLUKSPassphraseRequired
