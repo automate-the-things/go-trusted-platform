@@ -113,11 +113,11 @@ seconds.
 4. Apply the quotas: a section the request carries, else the default.
 5. With DEK isolation on, create the tenant's DEK (`ErrDEKOperationFailed` on
    failure).
-6. With a barrier client configured, initialise the barrier. A failure is logged
-   and does not stop the creation.
-7. Move the tenant to `active` and cache it.
+6. Move the tenant to `active` and cache it.
 
-No network resource is created.
+No network resource is created, and no barrier is started: only the operator
+holds the passphrase a tenant's barrier starts with, and gives it to
+`InitTenantBarrier` ([api.md](api.md) §5).
 
 ## Lifecycle
 

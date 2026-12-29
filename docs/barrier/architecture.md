@@ -38,7 +38,7 @@ repository and reached through the quicbaas SDK (`Security().Barrier()`,
 | | Platform barrier | Per-tenant barrier |
 |---|---|---|
 | Scope | One per platform store; gates daemon start-up | One per tenant namespace |
-| Created by | `/init` on the gate, `BarrierService.Init`, or `platformctl barrier init` | Automatically by tenant creation, or explicitly |
+| Created by | `/init` on the gate, `BarrierService.Init`, or `platformctl barrier init` | `InitTenantBarrier`, with the operator's passphrase; creating a tenant starts none |
 | Operator surface | `platformctl barrier` | `platformctl tenant barrier` |
 | Documented in | this folder | this folder for the model; [`docs/tenant/`](../tenant/) for the routes and verbs |
 
