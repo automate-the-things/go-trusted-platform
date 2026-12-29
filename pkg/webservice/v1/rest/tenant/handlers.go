@@ -15,10 +15,12 @@ package tenant
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
@@ -340,13 +342,44 @@ func (h *Handlers) GetTenantDEKStatus(w http.ResponseWriter, r *http.Request) {
 	protorest.WriteSuccess(w, r, h.respWriter, resp)
 }
 
+// ErrBarrierBodyMalformed is returned when a barrier init or unseal body does
+// not decode. It carries no cause: the decoder quotes the value it refuses,
+// and that value is the passphrase.
+type ErrBarrierBodyMalformed struct{}
+
+func (ErrBarrierBodyMalformed) Error() string {
+	return "the tenant barrier request is not valid JSON"
+}
+
+// decodeBarrierSecret decodes a barrier init or unseal body into msg and wipes
+// the bytes it read. An empty body leaves msg as it is; the service refuses a
+// request without a passphrase.
+func decodeBarrierSecret(r *http.Request, msg proto.Message) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	data, err := io.ReadAll(r.Body)
+	defer clear(data)
+	if err != nil {
+		return &protorest.ErrReadBodyFailed{Cause: err}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	if err := protorest.UnmarshalOptions.Unmarshal(data, msg); err != nil {
+		return ErrBarrierBodyMalformed{}
+	}
+	return nil
+}
+
 // InitBarrier handles POST /api/v1/tenants/{id}/barrier/init.
 func (h *Handlers) InitBarrier(w http.ResponseWriter, r *http.Request) {
 	if !h.ensure(w, r) {
 		return
 	}
 	req := &platformv1.InitTenantBarrierRequest{}
-	if err := protorest.DecodeRequest(r, req); err != nil {
+	if err := decodeBarrierSecret(r, req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
@@ -365,7 +398,7 @@ func (h *Handlers) UnsealBarrier(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := &platformv1.UnsealTenantBarrierRequest{}
-	if err := protorest.DecodeRequest(r, req); err != nil {
+	if err := decodeBarrierSecret(r, req); err != nil {
 		h.respWriter.Error400(w, r, err)
 		return
 	}
