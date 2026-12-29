@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
@@ -52,7 +53,6 @@ var suitesOutside = map[string]string{
 	"pkg/compute/aws/floci_integration_test.go":      "needs the Floci cloud emulator, a container only its make target starts",
 	"pkg/sdn/gateway/commands/*_netns_test.go":       "needs root and CAP_NET_ADMIN to make network namespaces",
 	"pkg/sdn/ovs/integration_test.go":                "needs root and an Open vSwitch database socket",
-	"pkg/webservice/v1/test/*_test.go":               "drives a whole web service on a TPM simulator and rewrites its own configuration; not green yet",
 	"test/integration/*/run-tests.sh":                "a hand wrapper: it starts the Go suite of its directory, which is judged on its own",
 	"test/integration/diskimage/*eventlog*_test.go":  "needs a signed measurement manifest and a recorded boot of real hardware",
 	"test/integration/nat64/*_test.go":               "needs a virtual machine image that only its make target builds",
@@ -479,7 +479,7 @@ func loadGateTargets(t *testing.T, root, makefile string) map[string]bool {
 // job, in no nightly job, and is not on the list with its reason (#4110).
 func TestEverySuiteHasAPlace(t *testing.T) {
 	places, makefile := loadSuitePlaces(t)
-	require.Empty(t, places.runProblems(makefile, loadGateTargets(t, places.root, makefile)),
+	assert.Empty(t, places.runProblems(makefile, loadGateTargets(t, places.root, makefile)),
 		"a run that suites are placed in does not run")
 
 	suites, err := findSuites(places.root)

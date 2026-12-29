@@ -1425,7 +1425,7 @@ test-nonbd:
 # one run compiles them once. pkg/arch/suiteplaces_test.go holds each test file
 # of the repository to a run or to its list of reasons.
 TAGGED_TAGS := integration e2e_seed standalone awscompute azurecompute gcpcompute tpm_simulator vector qrdb_vector
-TAGGED_PKGS := ./pkg/cli/commands/iso/ ./pkg/compute/aws/ ./pkg/compute/azure/ ./pkg/compute/gcp/ ./pkg/daemon/commands/ ./pkg/installer/alpine/ ./pkg/ipxe/ ./pkg/iso/ ./pkg/storage/quicbaas/ ./pkg/vtpm/
+TAGGED_PKGS := ./pkg/cli/commands/iso/ ./pkg/compute/aws/ ./pkg/compute/azure/ ./pkg/compute/gcp/ ./pkg/daemon/commands/ ./pkg/installer/alpine/ ./pkg/ipxe/ ./pkg/iso/ ./pkg/storage/quicbaas/ ./pkg/vtpm/ ./pkg/webservice/v1/test/
 
 .PHONY: test-tagged
 ## test-tagged: Tests behind the build tags no binary carries, on the packages that pass without root or a device (#4110)
@@ -3012,7 +3012,7 @@ coverage-vtpm:
 #   (docs/test/integration.md); TEST_UNIT_PKGS names those with unit tests
 # - sdk/go/gen, pkg/api/grpc/proto: generated protobuf code
 # - examples/: example code
-# - pkg/webservice/v1/test$$: every file carries the integration tag
+# - pkg/webservice/v1/test$$: every file carries the integration tag (in TAGGED_PKGS)
 TEST_EXCLUDE := test/integration|sdk/go/gen|pkg/api/grpc/proto|examples/|pkg/webservice/v1/test$$
 
 # TEST_UNIT_PKGS: the packages with unit tests outside ./pkg, ./cmd and
