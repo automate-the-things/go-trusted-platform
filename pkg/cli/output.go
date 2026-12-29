@@ -14,6 +14,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,12 +82,88 @@ func (p *Printer) printJSON(data interface{}) error {
 	return encoder.Encode(data)
 }
 
-// printYAML outputs data as YAML
+// printYAML outputs data as YAML with the field names of its JSON output, so
+// one golden file (pkg/cli/commands/surface/testdata/output) states both.
 func (p *Printer) printYAML(data interface{}) error {
-	encoder := yaml.NewEncoder(p.writer)
+	document, err := yamlDocument(data)
+	if err != nil {
+		return err
+	}
+	// The encoder drops the cause of a failed write, so it writes to memory.
+	var out bytes.Buffer
+	encoder := yaml.NewEncoder(&out)
 	encoder.SetIndent(2)
-	defer encoder.Close()
-	return encoder.Encode(data)
+	if err := encoder.Encode(document); err != nil {
+		return fmt.Errorf("encode the result as YAML: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("finish the YAML result: %w", err)
+	}
+	if _, err := p.writer.Write(out.Bytes()); err != nil {
+		return fmt.Errorf("write the YAML result: %w", err)
+	}
+	return nil
+}
+
+// yamlDocument is data as its JSON output has it, as a YAML node: the same
+// field names, the same fields left out, the same order and the same digits
+// in each number.
+func yamlDocument(data interface{}) (*yaml.Node, error) {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return nil, fmt.Errorf("encode the result for YAML: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.UseNumber()
+	node, err := yamlValue(decoder)
+	if err != nil {
+		return nil, fmt.Errorf("convert the result to YAML: %w", err)
+	}
+	return node, nil
+}
+
+// yamlValue reads the next JSON value of the decoder as a YAML node.
+func yamlValue(decoder *json.Decoder) (*yaml.Node, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch value := token.(type) {
+	case json.Delim:
+		node := &yaml.Node{Kind: yaml.SequenceNode}
+		if value == '{' {
+			node.Kind = yaml.MappingNode
+		}
+		// In an object the decoder returns each key as a value of its own,
+		// which is how a mapping node holds its content.
+		for decoder.More() {
+			child, err := yamlValue(decoder)
+			if err != nil {
+				return nil, err
+			}
+			node.Content = append(node.Content, child)
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		return node, nil
+	case json.Number:
+		// Untagged, so the digits are written as they are.
+		return &yaml.Node{Kind: yaml.ScalarNode, Value: value.String()}, nil
+	default:
+		if text, ok := value.(string); ok && (text == "<<" || strings.Contains(text, "\n") && strings.ContainsAny(text[:1], " \t\r\n")) {
+			// Unquoted, the first is the merge key. The second would be a
+			// block whose first character YAML reads as its indentation.
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Style: yaml.DoubleQuotedStyle, Value: text}, nil
+		}
+		// A string, a boolean or null: the encoder quotes a string that YAML
+		// would read as another type.
+		node := &yaml.Node{}
+		if err := node.Encode(value); err != nil {
+			return nil, err
+		}
+		return node, nil
+	}
 }
 
 // printTable outputs data as a formatted table
