@@ -34,13 +34,14 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
-// platformBGP is platformd's BGP backend over the sockets in dir.
+// platformBGP is platformd's BGP backend over the sockets in dir. The test
+// process is no root supervisor, so it is dialed without ipc.DialSupervised.
 func platformBGP(t *testing.T, dir string) *ipc.RoutingClient {
 	t.Helper()
-	routing, err := ipc.DialSupervised(filepath.Join(dir, "routing.sock"))
+	routing, err := ipc.Dial(filepath.Join(dir, "routing.sock"))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, routing.Close()) })
-	supervisor, err := ipc.DialSupervised(filepath.Join(dir, ipc.SupervisorSocket))
+	supervisor, err := ipc.Dial(filepath.Join(dir, ipc.SupervisorSocket))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, supervisor.Close()) })
 	return ipc.NewRoutingClient(routing, supervisor)
@@ -83,7 +84,7 @@ func TestServeConfiguration_RefusesAControlUIDEverythingButTheConfiguration(t *t
 	stop, err := supervisor.ServeConfiguration(gw, nil)
 	require.NoError(t, err)
 	t.Cleanup(stop)
-	client, err := ipc.DialSupervised(filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
+	client, err := ipc.Dial(filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	ctx := testContext(t)
@@ -107,7 +108,7 @@ func TestServeConfiguration_NamesTheRoutingProcessThatRuns(t *testing.T) {
 	stop, err := supervisor.ServeConfiguration(gw, nil)
 	require.NoError(t, err)
 	t.Cleanup(stop)
-	client, err := ipc.DialSupervised(filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
+	client, err := ipc.Dial(filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	ctx := testContext(t)

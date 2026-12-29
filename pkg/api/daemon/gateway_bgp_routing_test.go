@@ -120,12 +120,12 @@ func newRoutedGatewayService(t *testing.T, supervisor, routing *fakeRouting) *Ga
 	if routing != nil {
 		serveGatewaySocket(t, filepath.Join(dir, routingSocketName), routing)
 	}
-	// One process stands for all of gatewayd here, which ipc.DialRouting would
-	// refuse: the routing process has a user ID of its own.
-	routingClient, err := ipc.DialSupervised(filepath.Join(dir, routingSocketName))
+	// One process stands for all of gatewayd here, which ipc.DialRouting and
+	// ipc.DialSupervised would refuse.
+	routingClient, err := ipc.Dial(filepath.Join(dir, routingSocketName))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, routingClient.Close()) })
-	supervisorClient, err := ipc.DialSupervised(filepath.Join(dir, ipc.SupervisorSocket))
+	supervisorClient, err := ipc.Dial(filepath.Join(dir, ipc.SupervisorSocket))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, supervisorClient.Close()) })
 	return NewGatewayService(WithBGP(ipc.NewRoutingClient(routingClient, supervisorClient)), WithGatewaySystemTenant(iamRESTSystemTenant))
@@ -147,7 +147,7 @@ func TestGatewayBackendOptions_AnImpostorOfTheRoutingProcessIsNotCalled(t *testi
 			impostor, supervisor := &fakeRouting{}, &fakeRouting{err: tc.supervisor}
 			serveGatewaySocket(t, filepath.Join(dir, routingSocketName), impostor)
 			serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), supervisor)
-			opts, clients, err := gatewayBackendOptions(filepath.Join(dir, "datapath.sock"), nil)
+			opts, clients, err := gatewayBackends(filepath.Join(dir, "datapath.sock"), nil, ipc.Dial)
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, clients.Close()) })
 			svc := NewGatewayService(append(opts, WithGatewaySystemTenant(iamRESTSystemTenant))...)
@@ -163,6 +163,26 @@ func TestGatewayBackendOptions_AnImpostorOfTheRoutingProcessIsNotCalled(t *testi
 			assert.Equal(t, int32(5), supervisor.calls.Load())
 		})
 	}
+}
+
+// The supervisor's socket is not believed either when its listener is not a
+// supervisor, which this test's process is only with root's capabilities.
+func TestGatewayBackendOptions_AnImpostorOfTheSupervisorIsNotCalled(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root holds the supervisor's capability")
+	}
+	dir := shortSocketDir(t)
+	impostor := &fakeRouting{err: &gateway.ErrBGPNotConfigured{}}
+	serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), impostor)
+	opts, clients, err := gatewayBackendOptions(filepath.Join(dir, "datapath.sock"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, clients.Close()) })
+	svc := NewGatewayService(append(opts, WithGatewaySystemTenant(iamRESTSystemTenant))...)
+
+	for verb, err := range bgpVerbs(asCaller(bgpAdminToken), serveBGPOverGRPC(t, svc)) {
+		assert.Equal(t, codes.Unavailable, status.Code(err), "%s: %v", verb, err)
+	}
+	assert.Zero(t, impostor.calls.Load(), "the impostor was called")
 }
 
 // bgpVerbs calls every BGP verb of a gateway service client.
@@ -434,12 +454,13 @@ func TestGatewayBGP_CallersWithoutATokenNeedTheOperatorsIdentity(t *testing.T) {
 		{ID: "2", TenantID: iamRESTTenantA, Username: "root-admin", Roles: []string{storedAdminRoleID}},
 	}}
 	statusFor := func(ctx context.Context, tenant string) codes.Code {
-		svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant(tenant), WithGatewayCertificateUsers(users))
+		svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant(tenant),
+			WithGatewayCertificateUsers(users), WithGatewayPermissions(sdnPEP("read")))
 		_, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
 		return status.Code(err)
 	}
 	cert := func(tenant string) context.Context {
-		return context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "root-admin", TenantID: tenant})
+		return context.WithValue(context.Background(), ContextKeyIdentity, &auth.Identity{ID: "root-admin", Name: "root-admin", TenantID: tenant})
 	}
 	peer := func(uid uint32) context.Context {
 		return peercred.ContextWithUnixCredentials(context.Background(), peercred.UnixCredentials{UID: uid})

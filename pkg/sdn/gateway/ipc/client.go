@@ -70,18 +70,81 @@ func Dial(path string) (*Client, error) {
 	return dial(path)
 }
 
-// DialSupervised is Dial for a socket that belongs to gatewayd's supervisor:
-// one it bound, or a child's that it took over once it had verified the child.
-// Every connection is refused unless the socket's owner is the owner of its
-// directory, so no other process of a child's account can stand in for it.
+// DialSupervised is Dial for the socket gatewayd's supervisor binds itself.
+// The kernel processes run under the supervisor's user ID, so they can replace
+// the socket's directory entry, with one of their own or with another
+// gateway's. Every connection is therefore refused unless the kernel says that
+// the listener bound this very path, spelled the same way, and holds
+// CAP_SETPCAP: the supervisor needs it to start a child, and no child keeps
+// it. The supervisor has to be visible in this process's PID namespace.
 func DialSupervised(path string) (*Client, error) {
 	return dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-		conn, _, err := dialOwned(ctx, path)
-		return conn, err
+		return dialSupervisor(ctx, path, effectiveCapabilities)
 	}))
 }
 
-// DialRouting is DialSupervised for the routing process's socket, which the
+// dialSupervisor is dialOwned with the listener verified as the supervisor.
+func dialSupervisor(ctx context.Context, path string, capabilities func(pid int32) (uint64, error)) (net.Conn, error) {
+	conn, _, err := dialOwned(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifySupervisor(path, conn, capabilities); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return conn, nil
+}
+
+// verifySupervisor refuses a connection whose listener did not bind path, or
+// lacks the capability that only the supervisor keeps.
+func verifySupervisor(path string, conn net.Conn, capabilities func(pid int32) (uint64, error)) error {
+	// The address of the peer is the name it bound, which renaming the
+	// socket does not change.
+	if bound := conn.RemoteAddr().String(); filepath.Clean(bound) != filepath.Clean(path) {
+		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("its listener bound %q", bound)}
+	}
+	pidfd, _, err := peercred.ReadPeerPidfd(conn)
+	if err != nil {
+		return &ErrSocketPath{Path: path, Op: "identify the listener of", Cause: err}
+	}
+	defer func() { _ = pidfd.Close() }()
+	listener, err := peercred.ExtractUnixCredentials(conn)
+	if err != nil {
+		return &ErrSocketPath{Path: path, Op: "identify the listener of", Cause: err}
+	}
+	if listener.PID <= 0 {
+		return &ErrSocketUntrusted{Path: path, Reason: "its listener is in another PID namespace"}
+	}
+	effective, err := capabilities(listener.PID)
+	if err != nil {
+		return &ErrSocketPath{Path: path, Op: "read the capabilities of the listener of", Cause: err}
+	}
+	// A pidfd polls readable once its process has exited. Until then no other
+	// process has its PID, so the capabilities are the listener's.
+	exited, err := unix.Poll([]unix.PollFd{{Fd: int32(pidfd.Fd()), Events: unix.POLLIN}}, 0)
+	if err != nil {
+		return &ErrSocketPath{Path: path, Op: "check the listener of", Cause: err}
+	}
+	if exited != 0 {
+		return &ErrSocketUntrusted{Path: path, Reason: "its listener has exited"}
+	}
+	if effective&(1<<unix.CAP_SETPCAP) == 0 {
+		return &ErrSocketUntrusted{Path: path, Reason: "its listener lacks CAP_SETPCAP, which the supervisor holds"}
+	}
+	return nil
+}
+
+// effectiveCapabilities returns the effective capability set of process pid.
+func effectiveCapabilities(pid int32) (uint64, error) {
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3, Pid: pid}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&header, &data[0]); err != nil {
+		return 0, err
+	}
+	return uint64(data[1].Effective)<<32 | uint64(data[0].Effective), nil
+}
+
+// DialRouting is Dial for the routing process's socket, which the
 // supervisor takes over once the kernel has told it that the process it
 // launched listens there. Ownership alone does not prove that takeover: the
 // kernel processes run under the supervisor's user ID, so a socket they bind

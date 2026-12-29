@@ -41,8 +41,9 @@ func (c *gatewayIPCClients) Close() error {
 // three are the gatewayd datapath child, reached over live IPC on the #557
 // supervisor seam, and BGP is the routing child on the socket beside it, with
 // the supervisor's own socket there to say whether BGP is configured. Those
-// two are used only while gatewayd's supervisor owns them, and the routing
-// socket only while the routing process that the supervisor runs listens on it:
+// two are used only while gatewayd's supervisor owns them, the supervisor's
+// only while the supervisor itself listens on it (ipc.DialSupervised), and the
+// routing socket only while the routing process that the supervisor runs does:
 // every API read and control action goes to the process that owns the
 // state. A child that is not running reports unavailable; one that runs
 // without a service (perf, with no OVS runtime) says so, and that service's
@@ -54,6 +55,12 @@ func (c *gatewayIPCClients) Close() error {
 // The returned clients are nil when no socket is configured; the caller owns
 // them and closes them on shutdown.
 func gatewayBackendOptions(datapathSocket string, localPerf GatewayPerfInterface) ([]GatewayServiceOption, *gatewayIPCClients, error) {
+	return gatewayBackends(datapathSocket, localPerf, ipc.DialSupervised)
+}
+
+// gatewayBackends is gatewayBackendOptions with the dialer of the supervisor's
+// socket, which a test that is not a supervisor replaces.
+func gatewayBackends(datapathSocket string, localPerf GatewayPerfInterface, dialSupervisor func(path string) (*ipc.Client, error)) ([]GatewayServiceOption, *gatewayIPCClients, error) {
 	if datapathSocket == "" {
 		if localPerf == nil {
 			return nil, nil, nil
@@ -65,7 +72,7 @@ func gatewayBackendOptions(datapathSocket string, localPerf GatewayPerfInterface
 		return nil, nil, err
 	}
 	runtimeDir := filepath.Dir(datapathSocket)
-	supervisor, err := ipc.DialSupervised(filepath.Join(runtimeDir, ipc.SupervisorSocket))
+	supervisor, err := dialSupervisor(filepath.Join(runtimeDir, ipc.SupervisorSocket))
 	if err != nil {
 		return nil, nil, errors.Join(err, datapath.Close())
 	}
