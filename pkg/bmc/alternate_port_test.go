@@ -184,11 +184,18 @@ func TestRedfishClient_SetBootDevice_NonstandardPort(t *testing.T) {
 }
 
 // The Supermicro boot override of a Redfish controller on a nonstandard port
-// opens no IPMI session on 623.
+// opens no IPMI session on 623. TCP port 623 is such a port too.
 func TestVbootSmcOEMIPMI_NonstandardPortOpensNoSession(t *testing.T) {
+	for _, port := range []int{8443, ipmiBMCPort} {
+		assertOEMBootOpensNoSession(t, port)
+	}
+}
+
+func assertOEMBootOpensNoSession(t *testing.T, port int) {
+	t.Helper()
 	opened := false
 	rc := &redfishClient{
-		config: &Config{Address: "127.0.0.1", Port: 8443, Username: altPortUser, Password: altPortPassword},
+		config: &Config{Address: "127.0.0.1", Port: port, Protocol: ProtocolRedfish, Username: altPortUser, Password: altPortPassword},
 		logger: slog.Default(),
 		openIPMISession: func(context.Context, *Config, *slog.Logger) (ipmiSession, error) {
 			opened = true

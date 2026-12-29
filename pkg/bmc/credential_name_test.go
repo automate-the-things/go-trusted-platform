@@ -43,6 +43,29 @@ func TestCredentialName(t *testing.T) {
 	}
 }
 
+// Redfish on TCP port 623 is not the IPMI service on UDP port 623, whose
+// controller shares its account with Redfish on port 443.
+func TestConfigCredentialName_RedfishOnTheIPMIPort(t *testing.T) {
+	for _, tc := range []struct {
+		address  string
+		port     int
+		protocol Protocol
+		want     string
+	}{
+		{"192.0.2.10", 443, ProtocolRedfish, "192.0.2.10"},
+		{"192.0.2.10", 0, ProtocolRedfish, "192.0.2.10"},
+		{"192.0.2.10", 623, ProtocolIPMI, "192.0.2.10"},
+		{"192.0.2.10", 623, ProtocolRedfish, "192.0.2.10:623"},
+		{"2001:db8::10", 623, ProtocolRedfish, "[2001:db8::10]:623"},
+		{"192.0.2.10", 8443, ProtocolRedfish, "192.0.2.10:8443"},
+	} {
+		cfg := &Config{Address: tc.address, Port: tc.port, Protocol: tc.protocol}
+		if got := ConfigCredentialName(cfg); got != tc.want {
+			t.Errorf("ConfigCredentialName(%s, %d, %s) = %q, want %q", tc.address, tc.port, tc.protocol, got, tc.want)
+		}
+	}
+}
+
 // An IPv6 address that ends like a port never names another controller.
 func TestCredentialName_ControllersStayApart(t *testing.T) {
 	type controller struct {

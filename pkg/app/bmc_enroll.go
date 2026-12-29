@@ -223,7 +223,7 @@ type enrollCore struct {
 	credStore bmc.CredentialStore
 
 	// credName is the name the BMC's account is stored under:
-	// bmc.CredentialName of its address and port. Set with credStore.
+	// bmc.ConfigCredentialName of its config. Set with credStore.
 	credName string
 
 	// initialCreds returns a new copy of the profile's account on each call,
@@ -390,7 +390,7 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 			return app.updateTOFUPin(ctx, host, port, spkiPin, certFP)
 		},
 		credStore: credStore,
-		credName:  bmc.CredentialName(host, bmcCfg.Port),
+		credName:  bmc.ConfigCredentialName(bmcCfg),
 		initialCreds: func() *bmc.Credentials {
 			if bmcCfg.Password == "" {
 				return nil

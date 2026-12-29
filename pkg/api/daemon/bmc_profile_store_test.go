@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -223,6 +224,58 @@ func TestDeviceProfileStore_Get_AccountPerPort(t *testing.T) {
 				t.Fatalf("Get(%s, port %d): %v", address, tc.otherPort, err)
 			}
 			assertAccount(t, other, credFixtureProfileUser, credFixtureProfilePassword)
+		}
+	}
+}
+
+// Redfish on TCP port 623 is another controller than the one on 443. The
+// server of each gets the password of its own account and never the other's,
+// whichever of the two has a stored account.
+func TestBMCService_RedfishOn443And623KeepTheirPasswords(t *testing.T) {
+	ctx := context.Background()
+	names := map[int]string{443: credFixtureAddress, 623: credFixtureAddress + ":623"}
+	for _, stored := range [][]int{{443, 623}, {443}, {623}} {
+		profiles := newMockProfileService()
+		creds := bmc.NewMemoryStore()
+		t.Cleanup(creds.DestroyAll)
+		want := map[int]string{}
+		for port := range names {
+			profile := profileSvcWithBMCAccount(uint64(port)).profiles[uint64(port)]
+			profile.BMC.Port = port
+			profile.BMC.Password = fmt.Sprintf("profile-password-of-%d", port)
+			profiles.profiles[uint64(port)] = profile
+			want[port] = profile.BMC.Password
+		}
+		for _, port := range stored {
+			want[port] = fmt.Sprintf("stored-password-of-%d", port)
+			if err := creds.Put(ctx, names[port], bmc.NewCredentialsFromStrings(credFixtureStoredUser, want[port])); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}
+		// seen holds the passwords each server got, by the endpoint dialed.
+		seen := map[string][]string{}
+		svc, err := bmc.NewService(bmc.ServiceParams{
+			Factory: &bmc.MockClientFactory{ClientFn: func(cfg *bmc.Config) (bmc.Client, error) {
+				endpoint := bmc.HTTPSEndpoint(cfg)
+				seen[endpoint] = append(seen[endpoint], cfg.Password)
+				return bmc.NewMockClient(), nil
+			}},
+			Profiles: newDeviceProfileStore(profiles, nil, creds),
+		})
+		if err != nil {
+			t.Fatalf("NewService: %v", err)
+		}
+		for port := range names {
+			if _, err := svc.PowerStatus(ctx, uint64(port)); err != nil {
+				t.Fatalf("PowerStatus of port %d: %v", port, err)
+			}
+			endpoint := fmt.Sprintf("%s:%d", credFixtureAddress, port)
+			if got := seen[endpoint]; len(got) != 1 || got[0] != want[port] {
+				t.Errorf("stored for %v: the server on %d got %q, want only %q", stored, port, got, want[port])
+			}
+		}
+		if err := svc.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
 		}
 	}
 }

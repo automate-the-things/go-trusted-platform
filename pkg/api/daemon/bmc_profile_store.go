@@ -127,8 +127,8 @@ func (s *deviceProfileStore) Get(ctx context.Context, id uint64) (*bmc.Config, e
 // profileBMCConfig is the one place a device profile becomes the *bmc.Config
 // a BMC operation or an enrollment uses. It maps the profile with
 // profileBMCToConfig and, when credStore is non-nil, replaces the account
-// with the one stored under bmc.CredentialName of the profile's BMC address
-// and port: the name enrollment stores it under. With no record
+// with the one stored under bmc.ConfigCredentialName of the profile's BMC
+// config: the name enrollment stores it under. With no record
 // (bmc.ErrCredentialsNotFound) the profile's own account stays. Any other
 // store failure, and a record without a user name or a password, is
 // bmc.ErrProfileLookup and never falls back to the profile's password, which
@@ -139,7 +139,7 @@ func profileBMCConfig(ctx context.Context, id uint64, profile *entities.DevicePr
 	if credStore == nil || cfg.Address == "" {
 		return cfg, nil
 	}
-	creds, err := credStore.Get(ctx, bmc.CredentialName(cfg.Address, cfg.Port))
+	creds, err := credStore.Get(ctx, bmc.ConfigCredentialName(cfg))
 	if err != nil {
 		var notFound bmc.ErrCredentialsNotFound
 		if errors.As(err, &notFound) {

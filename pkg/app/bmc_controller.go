@@ -73,8 +73,12 @@ func (app *App) bmcControllers() bmcControllers {
 	return bmcControllers{devices: app.listDevicesForBMCTrust, profiles: app.listProfilesForBMCTrust}
 }
 
+// bmcHTTPSPort is the standard HTTPS port of a BMC.
+const bmcHTTPSPort = 443
+
 // bmcControllerPort returns the HTTPS port of cfg's controller. The standard
-// ports of one controller (0, 443 and 623) are all 443.
+// ports of one controller (0, 443 and 623) are all 443. Redfish on port 623
+// is another controller and keeps its port.
 func bmcControllerPort(cfg *bmc.Config) int {
 	return bmcEndpointPort(bmc.HTTPSEndpoint(cfg))
 }
@@ -93,10 +97,12 @@ func bmcEndpointPort(endpoint string) int {
 	return n
 }
 
-// ownsBareAddress reports whether the account of the controller at host and
-// port is stored under the address alone.
-func ownsBareAddress(host string, port int) bool {
-	return bmc.CredentialName(host, port) == host
+// ownsBareAddress reports whether the account of the controller on the HTTPS
+// port is stored under the address alone. Only the one on 443 is, which IPMI
+// on port 623 shares: bmcControllerPort gives 623 for Redfish on that port
+// alone, a controller of its own.
+func ownsBareAddress(port int) bool {
+	return port == 0 || port == bmcHTTPSPort
 }
 
 // enrolledDevice returns the device enrolled at the controller at host and
@@ -128,7 +134,7 @@ func (c bmcControllers) enrolledDevice(ctx context.Context, host string, port in
 	if len(noPort) == 0 {
 		return nil, nil
 	}
-	if len(noPort) > 1 || !ownsBareAddress(host, port) {
+	if len(noPort) > 1 || !ownsBareAddress(port) {
 		return nil, errBMCDeviceAmbiguous{host: host, port: port}
 	}
 	shared, err := c.hasOtherController(ctx, host)
@@ -152,7 +158,13 @@ func (c bmcControllers) hasOtherController(ctx context.Context, host string) (bo
 		return false, err
 	}
 	for _, p := range profiles {
-		if p != nil && p.BMC != nil && p.BMC.Address == host && !ownsBareAddress(host, p.BMC.EffectivePort()) {
+		if p == nil || p.BMC == nil || p.BMC.Address != host {
+			continue
+		}
+		port := bmcControllerPort(&bmc.Config{
+			Address: host, Port: p.BMC.EffectivePort(), Protocol: bmc.Protocol(p.BMC.Protocol),
+		})
+		if !ownsBareAddress(port) {
 			return true, nil
 		}
 	}
@@ -178,7 +190,7 @@ func (c bmcControllers) checkBareAccount(ctx context.Context, host string) error
 		if dev == nil || dev.BMCEnrollment == nil {
 			continue
 		}
-		if e := dev.BMCEnrollment; e.Host == host && e.Port != 0 && ownsBareAddress(host, e.Port) {
+		if e := dev.BMCEnrollment; e.Host == host && e.Port != 0 && ownsBareAddress(e.Port) {
 			return nil
 		}
 	}

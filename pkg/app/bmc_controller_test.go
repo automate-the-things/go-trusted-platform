@@ -16,6 +16,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
@@ -293,6 +294,56 @@ func TestEnrollBMC_DevicePerController(t *testing.T) {
 	}
 }
 
+// Redfish on TCP port 623 is another controller than the one on 443: each
+// enrollment stores the account of its own under a name of its own, and
+// Redfish on 623 is not the IPMI service that shares the account of 443.
+func TestEnrollBMC_RedfishOnTheIPMIPortHasItsOwnAccount(t *testing.T) {
+	ctx := context.Background()
+	a := sharedHostHarness(t)
+	sr, err := a.ServiceRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sr.ProfileService().Save(ctx, bmcProfile(13, sharedBMCHost, 623)); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	for port, device := range map[int]uint64{443: 1, 623: 2} {
+		_, err := a.EnrollBMC(ctx, 99, &bmc.Config{
+			Address: sharedBMCHost, Port: port, Protocol: bmc.ProtocolRedfish,
+			Username: fmt.Sprintf("admin-of-%d", port), Password: enrollTestPassword,
+		}, &BMCEnrollOptions{DeviceID: device, DNSRegister: &off, DANEPublish: &off})
+		if err != nil {
+			t.Fatalf("enroll port %d: %v", port, err)
+		}
+	}
+	for name, want := range map[string]string{sharedBMCHost: "admin-of-443", sharedBMCHost + ":623": "admin-of-623"} {
+		creds, err := a.BMCCredentialStore().Get(ctx, name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if creds.Username != want {
+			t.Errorf("%s: account = %q, want %q", name, creds.Username, want)
+		}
+		creds.Destroy()
+	}
+}
+
+// An account under the bare address can be the one of Redfish on 623 as well
+// as the one of 443, so neither gets it. IPMI on 623 is the controller on 443.
+func TestBMCControllers_RedfishOnTheIPMIPortSharesTheHost(t *testing.T) {
+	ctx := context.Background()
+	redfish := fixedControllers(nil, []*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), bmcProfile(2, sharedBMCHost, 623)})
+	if err := redfish.checkBareAccount(ctx, sharedBMCHost); !errors.As(err, new(errBMCAccountOwnerUnknown)) {
+		t.Errorf("Redfish on 443 and 623: err = %v, want errBMCAccountOwnerUnknown", err)
+	}
+	ipmi := fixedControllers(nil, []*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), ipmiProfile(2, sharedBMCHost)})
+	if err := ipmi.checkBareAccount(ctx, sharedBMCHost); err != nil {
+		t.Errorf("Redfish on 443 and IPMI: %v", err)
+	}
+}
+
 // Before the upgrade the controller on 8443 stored its account under the
 // bare address and its device recorded no port. Neither controller gets that
 // account, and nothing is enrolled, until the operator deletes the account
@@ -342,6 +393,13 @@ func TestBMCCredentialStore_AccountStoredBeforeTheUpgrade(t *testing.T) {
 	assertAccount(t, store, 8443)
 }
 
+// ipmiProfile is a profile of the IPMI service on UDP port 623 of host.
+func ipmiProfile(id uint64, host string) *entities.DeviceProfile {
+	p := bmcProfile(id, host, 623)
+	p.BMC.Protocol = entities.BMCProtocolIPMI
+	return p
+}
+
 // An address with one controller needs no upgrade step: the account stored
 // under it stays in use.
 func TestBMCCredentialStore_OneControllerKeepsItsAccount(t *testing.T) {
@@ -352,7 +410,7 @@ func TestBMCCredentialStore_OneControllerKeepsItsAccount(t *testing.T) {
 	}
 	store := &ownedCredentialStore{CredentialStore: inner, controllers: fixedControllers(
 		[]*entities.Device{enrolledAt(1, sharedBMCHost, 0)},
-		[]*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), bmcProfile(2, sharedBMCHost, 623)})}
+		[]*entities.DeviceProfile{bmcProfile(1, sharedBMCHost, 443), ipmiProfile(2, sharedBMCHost)})}
 	assertAccount(t, store, 443)
 	assertAccount(t, store, 623)
 }
