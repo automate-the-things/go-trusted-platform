@@ -1,6 +1,6 @@
 # DNS Configuration Reference
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The `dns:` section of the platform configuration (`Config`, `pkg/dns/config.go`).
 
 ## Where it is read
@@ -138,7 +138,19 @@ dns:
           - {name: "${HOSTNAME}", value: "${PRIVATE_IPv4}", ttl: 3600}
 ```
 
-Each record type's fields are in [Record types](engineering.md#record-types); owner names (`@`,
+Every record has a `name` and a `ttl`. The other fields of the types you write
+by hand:
+
+| List | Fields |
+|------|--------|
+| `a`, `aaaa`, `cname`, `ns`, `txt` | `value` |
+| `mx` | `priority`, `value` |
+| `srv` | `priority`, `weight`, `port`, `target` |
+| `caa` | `flags`, `tag`, `value` |
+| `tlsa` | `usage`, `selector`, `matching_type`, `data` |
+| `soa` | `mname`, `rname`, `serial`, `refresh`, `retry`, `expire`, `min_ttl` |
+
+The DNSSEC types are in [Record types](engineering.md#record-types); owner names (`@`,
 relative and fully qualified) are in [Owner names](engineering.md#owner-names). The
 zone model is in [Zones](engineering.md#zones).
 
@@ -155,7 +167,7 @@ SRV records. SOA, CAA, TLSA and DNSSEC records are not expanded.
 |-------|-------|
 | `${PRIVATE_IPv4}`, `${PRIVATE_IPv6}` | `dns.private-ipv4` / `-ipv6` |
 | `${PUBLIC_IPv4}`, `${PUBLIC_IPv6}` | `dns.public-ipv4` / `-ipv6` |
-| `${PREFERRED_IP}` | The host's preferred IPv4 address |
+| `${PREFERRED_IP}` | The host's preferred IPv4 address; empty on a host with no route |
 | `${HOSTNAME}` | `os.Hostname()` |
 | `${PUBLIC_DOMAIN}`, `${PRIVATE_DOMAIN}` | `dns.public.zone.name` / `dns.internal.zone.name` |
 | `${PUBLIC_FQDN}`, `${PRIVATE_FQDN}` | `<hostname>.<zone name>` |
@@ -166,10 +178,22 @@ from the zone and restored once the address is configured.
 
 ## DNSSEC
 
-`dnssec:` has `enabled`, `default-key` (the platform `KeyConfig`), `ksk` and
-`zsk` (`key`, `lifetime`, `ttl`), `signature-expiry`, `nsec-mode`,
-`nsec3-iterations` and `nsec3-salt`. Every key, its default and what reads it
-is in [Configuration](engineering.md#configuration). Two rules from the code:
+The keys of `dnssec:`. [Configuration](engineering.md#configuration) has a
+complete example.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | `false` | Sign the platform's zones |
+| `default-key` | map | ECDSA P-256 | The platform `KeyConfig` that sets the signing algorithm when neither `ksk.key` nor `zsk.key` is set |
+| `ksk.key`, `zsk.key` | map | none | A `KeyConfig` that sets the algorithm. One algorithm signs both roles: `ksk.key` wins over `zsk.key`, and a zone's own `ksk` or `zsk` wins over both |
+| `ksk.lifetime`, `zsk.lifetime` | string | none | Checked at startup, not acted on (below) |
+| `ksk.ttl`, `zsk.ttl` | uint32 | `0` | **Parsed, no effect**: nothing reads them |
+| `signature-expiry` | string | `30d` | How long a signature is valid. A value that does not parse means `30d` |
+| `nsec-mode` | string | NSEC | `nsec3`, in lower case, selects NSEC3. Any other value means NSEC |
+| `nsec3-iterations` | uint16 | `0` | Extra NSEC3 hash iterations |
+| `nsec3-salt` | string | empty | NSEC3 salt in hexadecimal. With `nsec3`, signing fails on any other text |
+
+Two rules from the code:
 
 - With `enabled`, every zone save re-signs the zone.
 - Under FIPS mode, `nsec-mode: nsec3` stops startup with
@@ -210,8 +234,14 @@ dns:
       - {name: secondary1., algorithm: hmac-sha256, secret: "<base64>"}
 ```
 
-AXFR to TSIG-authenticated secondaries; absent or disabled refuses every
-transfer. See [Zone transfer (AXFR)](engineering.md#zone-transfer-axfr).
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | `false` | Serve AXFR to TSIG-authenticated secondaries. Absent or disabled refuses every transfer |
+| `tsig-keys[].name` | string | none | TSIG key name, read as a lower-case fully qualified name |
+| `tsig-keys[].algorithm` | string | none | **Parsed, no effect**: the answer uses the algorithm of the request |
+| `tsig-keys[].secret` | string | none | Shared secret in base64 |
+
+A key without a name or a secret is ignored. See [Zone transfer (AXFR)](engineering.md#zone-transfer-axfr).
 
 ## DNS64
 
@@ -254,10 +284,12 @@ See [resolution.md](resolution.md).
 
 ## Attestation
 
-`attestation:` (`enabled`, `required`, `max-age`, `default-pcr-policy`,
-`fallback`, `pcr-policies`) is parsed into `Config.Attestation`, but no runtime
-code reads it: the `pkg/dns/attestation` package is not wired into any route.
-Setting it has no effect.
+`attestation:` is parsed into `Config.Attestation`, but no runtime code reads
+it: the `pkg/dns/attestation` package is not wired into any route. Setting it
+has no effect. Its keys are `enabled`, `required`, `max-age`,
+`default-pcr-policy`, `fallback` and `pcr-policies`. Each entry of
+`pcr-policies` has a `description` and a list `pcrs`, whose items have `index`,
+`description`, `any` and `expected`.
 
 ## See Also
 

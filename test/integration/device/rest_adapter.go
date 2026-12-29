@@ -317,7 +317,7 @@ func templateEntity(t *wsdevice.TemplateResponse) *entities.DeviceTemplate {
 
 // RegisterDevice registers a new device
 func (a *RESTAdapter) RegisterDevice(ctx context.Context, opts RegisterDeviceOptions) (*RegisterDeviceResult, error) {
-	path := "/api/v1/devices"
+	path := "/api/v1/platform/devices"
 
 	body, err := a.doRequest(ctx, http.MethodPost, path, opts)
 	if err != nil {
@@ -333,7 +333,7 @@ func (a *RESTAdapter) RegisterDevice(ctx context.Context, opts RegisterDeviceOpt
 
 // GetDevice retrieves a device by its key
 func (a *RESTAdapter) GetDevice(ctx context.Context, opts GetDeviceOptions) (*GetDeviceResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s", opts.DeviceID)
 
 	body, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -349,7 +349,7 @@ func (a *RESTAdapter) GetDevice(ctx context.Context, opts GetDeviceOptions) (*Ge
 
 // UpdateDevice updates an existing device
 func (a *RESTAdapter) UpdateDevice(ctx context.Context, opts UpdateDeviceOptions) (*UpdateDeviceResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s", opts.DeviceID)
 
 	body, err := a.doRequest(ctx, http.MethodPut, path, opts)
 	if err != nil {
@@ -365,7 +365,7 @@ func (a *RESTAdapter) UpdateDevice(ctx context.Context, opts UpdateDeviceOptions
 
 // DeleteDevice removes a device
 func (a *RESTAdapter) DeleteDevice(ctx context.Context, opts DeleteDeviceOptions) (*DeleteDeviceResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s", opts.DeviceID)
 
 	_, err := a.doRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -381,7 +381,7 @@ func (a *RESTAdapter) ListDevices(ctx context.Context, opts ListDevicesOptions) 
 		return nil, ErrRESTNoFilter{Operation: "ListDevices", Filter: "profile or status"}
 	}
 
-	body, err := a.doRequest(ctx, http.MethodGet, "/api/v1/devices"+pageQuery(opts.Limit, opts.Offset), nil)
+	body, err := a.doRequest(ctx, http.MethodGet, "/api/v1/platform/devices"+pageQuery(opts.Limit, opts.Offset), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +410,7 @@ func (a *RESTAdapter) ListDevices(ctx context.Context, opts ListDevicesOptions) 
 
 // FindBySerial finds a device by its serial number
 func (a *RESTAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions) (*FindBySerialResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/serial/%s", opts.Serial)
+	path := fmt.Sprintf("/api/v1/platform/devices/serial/%s", opts.Serial)
 
 	body, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -430,7 +430,7 @@ func (a *RESTAdapter) FindBySerial(ctx context.Context, opts FindBySerialOptions
 
 // CreateProfile creates a new device profile
 func (a *RESTAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptions) (*CreateProfileResult, error) {
-	path := "/api/v1/devices/profiles"
+	path := "/api/v1/platform/devices/profiles"
 
 	// The REST ProfileRequest carries the prefixes inside match_rules, as
 	// the MCP profile tools do (docs/device/api-reference-rest.md).
@@ -449,7 +449,7 @@ func (a *RESTAdapter) CreateProfile(ctx context.Context, opts CreateProfileOptio
 
 // GetProfile retrieves a profile by its key
 func (a *RESTAdapter) GetProfile(ctx context.Context, opts GetProfileOptions) (*GetProfileResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/profiles/%s", opts.ProfileID)
+	path := fmt.Sprintf("/api/v1/platform/devices/profiles/%s", opts.ProfileID)
 
 	body, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -465,7 +465,7 @@ func (a *RESTAdapter) GetProfile(ctx context.Context, opts GetProfileOptions) (*
 
 // UpdateProfile updates an existing profile
 func (a *RESTAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptions) (*UpdateProfileResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/profiles/%s", opts.ProfileID)
+	path := fmt.Sprintf("/api/v1/platform/devices/profiles/%s", opts.ProfileID)
 
 	reqBody := profileToolArgs(opts.Name, opts.Model, opts.Role, opts.DeviceClass, opts.MACPrefix, opts.SerialPrefix, opts.MatchRules)
 	body, err := a.doRequest(ctx, http.MethodPut, path, reqBody)
@@ -482,7 +482,7 @@ func (a *RESTAdapter) UpdateProfile(ctx context.Context, opts UpdateProfileOptio
 
 // DeleteProfile removes a profile
 func (a *RESTAdapter) DeleteProfile(ctx context.Context, opts DeleteProfileOptions) (*DeleteProfileResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/profiles/%s", opts.ProfileID)
+	path := fmt.Sprintf("/api/v1/platform/devices/profiles/%s", opts.ProfileID)
 
 	_, err := a.doRequest(ctx, http.MethodDelete, path, nil)
 	if err != nil {
@@ -498,7 +498,7 @@ func (a *RESTAdapter) ListProfiles(ctx context.Context, opts ListProfilesOptions
 		return nil, ErrRESTNoFilter{Operation: "ListProfiles", Filter: "role"}
 	}
 
-	body, err := a.doRequest(ctx, http.MethodGet, "/api/v1/devices/profiles"+pageQuery(opts.Limit, opts.Offset), nil)
+	body, err := a.doRequest(ctx, http.MethodGet, "/api/v1/platform/devices/profiles"+pageQuery(opts.Limit, opts.Offset), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -575,9 +575,9 @@ func (a *RESTAdapter) FindMatchingProfile(ctx context.Context, opts FindMatching
 // ============================================================================
 
 // RecordAttestCert records the device's attestation certificate via the
-// live admin route POST /api/v1/devices/{id}/attest-cert/record.
+// live admin route POST /api/v1/platform/devices/{id}/attest-cert/record.
 func (a *RESTAdapter) RecordAttestCert(ctx context.Context, opts RecordAttestCertOptions) (*RecordAttestCertResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s/attest-cert/record", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s/attest-cert/record", opts.DeviceID)
 
 	body, err := a.doRequest(ctx, http.MethodPost, path, map[string]bool{
 		"reissue":          opts.Reissue,
@@ -595,12 +595,12 @@ func (a *RESTAdapter) RecordAttestCert(ctx context.Context, opts RecordAttestCer
 }
 
 // AttestDevice submits quote evidence to the device attestation route and
-// returns the platform's verdict. The route is /api/v1/devices/{id}/attest,
+// returns the platform's verdict. The route is /api/v1/platform/devices/{id}/attest,
 // which is where the daemon actually serves it; the tenant-scoped path this
 // adapter used before existed on no router, so every call 404'd and the
 // suite's skip guard swallowed it (#403).
 func (a *RESTAdapter) AttestDevice(ctx context.Context, opts AttestDeviceOptions) (*AttestDeviceResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s/attest", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s/attest", opts.DeviceID)
 
 	request := struct {
 		Evidence    []byte `json:"evidence"`
@@ -622,10 +622,10 @@ func (a *RESTAdapter) AttestDevice(ctx context.Context, opts AttestDeviceOptions
 	return &result, nil
 }
 
-// IssueAttestationChallenge POSTs /api/v1/devices/{id}/attest/challenge,
+// IssueAttestationChallenge POSTs /api/v1/platform/devices/{id}/attest/challenge,
 // which answers {challenge_id, nonce, expires_at} (#2136).
 func (a *RESTAdapter) IssueAttestationChallenge(ctx context.Context, opts IssueAttestationChallengeOptions) (*IssueAttestationChallengeResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s/attest/challenge", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s/attest/challenge", opts.DeviceID)
 
 	body, err := a.doRequest(ctx, http.MethodPost, path, nil)
 	if err != nil {
@@ -821,15 +821,15 @@ type restLifecycleEnvelope struct {
 	} `json:"payload"`
 }
 
-// DisableDevice sends POST /api/v1/devices/{id}/disable.
+// DisableDevice sends POST /api/v1/platform/devices/{id}/disable.
 func (a *RESTAdapter) DisableDevice(ctx context.Context, opts DisableDeviceOptions) (*DeviceLifecycleResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s/disable", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s/disable", opts.DeviceID)
 	return a.deviceLifecycle(ctx, "DisableDevice", path, map[string]string{"reason": opts.Reason})
 }
 
-// EnableDevice sends POST /api/v1/devices/{id}/enable.
+// EnableDevice sends POST /api/v1/platform/devices/{id}/enable.
 func (a *RESTAdapter) EnableDevice(ctx context.Context, opts EnableDeviceOptions) (*DeviceLifecycleResult, error) {
-	path := fmt.Sprintf("/api/v1/devices/%s/enable", opts.DeviceID)
+	path := fmt.Sprintf("/api/v1/platform/devices/%s/enable", opts.DeviceID)
 	return a.deviceLifecycle(ctx, "EnableDevice", path, nil)
 }
 

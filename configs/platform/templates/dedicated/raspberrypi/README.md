@@ -36,7 +36,7 @@ prerequisites (SLB9670 TPM HAT, serial console) are those of
 | gateway | `rpi4/gateway.yaml` (+ `rpi4/gatewayd.yaml`) | Loads and validates against the reference network; one WAN uplink; NAT64 ships commented out as on the x10; not validated on hardware ([below](#gateway)) |
 
 The Pi 3 Model B+ has no template: `--model rpi3b+ --role compute` is refused,
-because the compute default VM does not fit in its 1 GB
+because the VM size a compute node must hold does not fit in its 1 GB
 ([below](#raspberry-pi-3-model-b)).
 
 ## What `rpi4/compute.yaml` changes against `supermicro/x10/compute.yaml`
@@ -131,7 +131,7 @@ network-configuration failure during install is logged rather than fatal
 (`pkg/installer/installer.go`). The kernel default — no forwarding — still
 applies.
 
-It changes only `network:` — `dns.resolver`, `trust.bmc`, `ntp` and `acme`
+It changes only `os.hostname` and `network:` — `dns.resolver`, `trust.bmc`, `ntp` and `acme`
 still point at the rack's control plane and need the site's values.
 
 ## Secrets
@@ -159,15 +159,27 @@ HSM).
 
 ## Compute VMs
 
-The Pi 4 runs **aarch64** compute VMs. On an arm64 host the compute `arch`
-defaults to `aarch64`, so the template needs no compute keys for it. Each VM:
+The template installs what **aarch64** compute VMs need but has no `compute:`
+section, and without one platformd runs containers. To run VMs, add this to
+the node's entry in `bootstrap.yaml`, or its `compute:` part to the file given
+with `--overrides`:
 
-- runs under KVM with `-cpu host` on the `virt` machine;
+```yaml
+overrides:
+  compute:
+    provider: local-qemu
+    enablekvm: true
+```
+
+On an arm64 host the compute `arch` defaults to `aarch64`. Each VM:
+
+- runs under KVM with `-cpu host` on the `virt` machine; without `enablekvm`,
+  QEMU emulates the CPU;
 - boots UEFI from the AAVMF firmware in `/usr/share/AAVMF`, from the `aavmf`
   package;
-- gets an swtpm vTPM as `tpm-tis-device`.
+- gets an swtpm vTPM as `tpm-tis-device`, unless the request turns it off.
 
-Every default can be overridden under `compute:`. The keys and defaults are in
+The other keys and the defaults are in
 [docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration).
 
 ## Raspberry Pi 5 (experimental)
@@ -214,21 +226,19 @@ What is unvalidated — no Pi 5 has booted the image:
 
 ## Raspberry Pi 3 Model B+
 
-The 3B+ has 1 GB of RAM, which is not enough for a compute node: it must hold
-at least one VM of the compute default
-size, `defaultmemory` 4096 MB
-([docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration)),
-and a 3B+ template would be `rpi4/compute.yaml` with the 3B+'s names, which
-sets no VM size of its own. 4096 MB is four times the board's whole RAM,
-before the kernel, platformd, the vTPM and QEMU take any of it. No `rpi3b+/compute.yaml`
-ships, and `platformctl diskimage create --target rpi --model rpi3b+ --role
+The 3B+ has 1 GB of RAM. The template rule is that a compute node must hold at
+least one VM of the size `DefaultOrchestratorConfig` in `pkg/compute/config.go`
+gives, 4096 MB, which is four times the board's whole RAM. (platformd itself
+starts from a `defaultmemory` of 512 MB:
+[docs/compute/engineering.md §4](../../../../../docs/compute/engineering.md#4-configuration).)
+No `rpi3b+/compute.yaml` ships, and `platformctl diskimage create --target rpi --model rpi3b+ --role
 compute` is refused (`ErrRoleTemplate`). The image builder still knows the
 `rpi3b+` model for the single-node image.
 
 `TestRaspberryPi3BPlus_NoComputeTemplate` (`pkg/app`) guards this: it
-fails when the default VM fits in 1 GB, when `rpi4/compute.yaml` sets its own
-`defaultmemory`, or when a 3B+ compute template is added while the default
-does not fit.
+fails when that VM size fits in 1 GB, when `rpi4/compute.yaml` sets
+`defaultmemory`, the key `platformd` reads, or `default_memory`, which it ignores, under
+`compute:`, or when a 3B+ compute template is added while the default does not fit.
 
 ## Boot, and the diskless-nbd root
 

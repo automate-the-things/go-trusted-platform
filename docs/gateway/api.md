@@ -143,6 +143,24 @@ The `/sdn/gateway/ipam` surface wraps the documented snake_case objects in
 the standard platform response envelope (`{code, error, success, payload}`);
 the reduced `/gateway/ipam` surface keeps its protojson payloads.
 
+On the web service both surfaces are for an administrator of the system tenant
+whose token holds the scope of the RPC (§10):
+
+| Route | Scope |
+|---|---|
+| List pools, Get pool, List allocations | `sdn:read` |
+| Create pool, Update pool, Allocate IP, Release IP | `sdn:write` |
+| Delete pool | `sdn:delete` |
+
+QUIC alone pages the two lists, with `limit` and `offset`; each reply carries
+the page's `count` and the `total`. Pools are sorted by ID, allocations by pool
+then address, both as text. A `limit` of zero, or none, is every entry from `offset` on;
+a negative one is 100, and the cap is 1000. A reply larger than the 16 MiB a
+frame carries is refused with `StatusResourceExhausted`: ask for pages. The Go
+SDK's QUIC client pages until it holds the `total`, so it returns the whole
+list on every transport. The pages are separate reads, so a list that changes
+while it is paged can repeat or miss an entry.
+
 **Every IPAM verb is served from the allocator `platformd` owns**, on every
 transport; the MCP tools live in `pkg/api/daemon/gateway_ipam_tools.go`.
 A pool update changes only what it names on REST, QUIC and MCP. The gRPC
@@ -251,6 +269,11 @@ the checks and the not-configured answer are as for the load balancer (§5).
 >   `StatusUnavailable` on QUIC, and "service not available" from MCP. The
 >   backend is configured, so the answer carries no `SERVICE_NOT_CONFIGURED`
 >   detail (§11).
+> - **Child without the service.** A child that answers but does not have the
+>   service (perf when it runs without an OVS runtime, or a load balancer or
+>   NAT64 section its configuration does not enable) says so in its refusal
+>   (`ServiceRefusal.not_configured`), and the call answers
+>   `SERVICE_NOT_CONFIGURED` (§11).
 > - **No datapath socket (single-process mode).** The load balancer and
 >   NAT64 answer `SERVICE_NOT_CONFIGURED` (§11); perf falls back to
 >   `platformd`'s local OVS perf service.
@@ -326,7 +349,10 @@ kernel's reason is in the message on every transport.
 **Flow measurement mutates the bridge.** It installs ephemeral flows into the
 dedicated perf table 250 under cookie `0xF1BE00FF00000000`, times the install,
 and removes them with one cookie-scoped delete
-(`pkg/sdn/gateway/services/perf/service.go`). That is why it is a REST `POST`
+(`pkg/sdn/gateway/services/perf/service.go`). Each flow carries an OpenFlow hard
+timeout of 60 seconds (`FlowHardTimeout`, not a setting): a run whose delete
+fails returns an error, and the switch removes the flows it left by itself.
+The flow table changes, which is why the measurement is a REST `POST`
 and why its MCP tool needs `sdn:write` while the two read verbs need
 `sdn:read` (`pkg/api/mcp/authz.go`).
 
@@ -336,8 +362,16 @@ any other value is 400), admin of the system tenant only, with `sdn:read`
 (`pkg/webservice/v1/rest/gateway/perf.go`, #2052). A query string that does not
 parse is 400 and never reaches the service, so a malformed `?zone=` cannot read
 every zone. The order of the checks and the not-configured answer are as for
-the load balancer (§5). The flow measurement stays on the daemon's REST server
-alone.
+the load balancer (§5).
+
+The web service serves the flow measurement at the daemon's path and with its
+JSON, behind the same checks but with `sdn:write`. The body is one JSON object
+of at most 4 KiB with the fields `count`, `batch` and `bridge`, all optional:
+`{}` measures 1000 flows, one by one, on the default bridge. An unknown field,
+or anything after the object, is 400 and never reaches the service. A run gets
+60 seconds; one that is cut short is an error, and its flows are removed. The
+reply may take two minutes, whatever the server's write timeout is, so a client
+waits that long.
 
 The perf sub-opcodes are served by the same shared perf service as the other
 transports; when the perf backend is not wired, they return
@@ -378,9 +412,9 @@ consumed by gateways:
 
 | Method | Path | Purpose | Authorization |
 |---|---|---|---|
-| GET | `/api/v1/gateway/state` | List reported gateway state | operator surface (see below) |
-| GET | `/api/v1/gateway/state/{id}` | One gateway's state | operator surface (see below) |
-| DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | operator surface (see below) |
+| GET | `/api/v1/gateway/state` | List reported gateway state | `admin` of the system tenant with `sdn:read` |
+| GET | `/api/v1/gateway/state/{id}` | One gateway's state | `admin` of the system tenant with `sdn:read` |
+| DELETE | `/api/v1/gateway/state/{id}` | Forget a gateway's state | `admin` of the system tenant with `sdn:delete` |
 | POST | `/api/v1/gateway/telemetry` | Gateway pushes telemetry | body `gateway_id` **must equal** the client certificate CN |
 | GET | `/api/v1/gateway/desired-config/{id}` | Gateway fetches its desired configuration | `{id}` **must equal** the client certificate CN |
 | PUT | `/api/v1/gateway/vpn-leases/{id}` | Gateway records a management VPN lease it admitted or renewed ([docs/vpn/api.md](../vpn/api.md) §6) | `{id}` **must equal** the client certificate CN |
@@ -441,8 +475,10 @@ listener. Rationale and the field choice:
 [`docs/gateway/engineering.md`](engineering.md) §5.
 
 The three `state` routes are the WebUI's fleet-wide read and admin surface, so
-they are not bound to a gateway certificate; choosing the operator authorization
-they carry is tracked separately.
+they are not bound to a gateway certificate. They take the operator checks of
+§10: `sdn:read` for the reads, as `GetGatewaySnapshot` and
+`ListGatewaySnapshots` require, and `sdn:delete` to forget a gateway's state,
+which has no RPC.
 
 ---
 
@@ -483,7 +519,7 @@ The gRPC scope catalog (`pkg/api/grpc/method_permissions.go`) is
 **`GatewayService` is fully scoped** under resource `sdn`: the VIP, snapshot,
 perf, IPAM, BGP, status and mode RPCs all carry `sdn:read`, `sdn:write` or
 `sdn:delete`. `GetPerfFlows` needs `sdn:write` because it installs and removes
-ephemeral flows. **`ProxyService` is fully scoped** under `proxy`
+ephemeral flows; its web service route checks the same scope (§6). **`ProxyService` is fully scoped** under `proxy`
 ([`docs/proxy/api.md`](../proxy/api.md) §7).
 
 On MCP, the `gateway_ipam_*`, `gateway_lb_*`, `gateway_nat64_status`,
@@ -510,11 +546,25 @@ identities.
 
 ### REST is split by principal, and only the operator half is role-gated (#165)
 
-**Operator half — requires an authenticated `admin`:** the `GatewayService`
-surface (`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`,
-`/gateway/ipam/**`) and the fleet-wide control-plane state surface
+**Operator half — requires an authenticated `admin` of the system tenant with
+the scope of the route's RPC:** the `GatewayService` surface
+(`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`, `/gateway/ipam/**`,
+`/sdn/gateway/ipam/**`) and the fleet-wide control-plane state surface
 (`GET /gateway/state`, `GET|DELETE /gateway/state/{id}`). An anonymous BGP
 announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
+
+| Route | Scope |
+|---|---|
+| `GET /gateway/status`, `GET /gateway/bgp/{status,peers,prefixes}` | `sdn:read` |
+| `POST /gateway/mode`, `POST /gateway/bgp/prefixes`, `DELETE /gateway/bgp/prefixes` | `sdn:write` |
+| `/gateway/ipam/**`, `/sdn/gateway/ipam/**` | per verb, see §4 |
+| `GET /gateway/state`, `GET /gateway/state/{id}` | `sdn:read` |
+| `DELETE /gateway/state/{id}` | `sdn:delete` |
+
+The checks run in the order of §5: the role, the system tenant, the scope. Each
+refusal is 403 with no call to the service. A web service built without a scope
+authorizer refuses every one of these routes with 403, and
+`/api/v1/capabilities` lists them as not configured, naming `platform-token`.
 
 **gatewayd-facing half — NOT role-gated, because it is already
 authenticated:** `POST /gateway/telemetry`, `GET
@@ -534,7 +584,7 @@ and it is enforced by `ControlPlane.RegisterRoutes` versus
 disjointness in that package's tests.
 
 The `/gateway/state` routes carry the same RBAC role guard as the rest of the
-API (#159, #165).
+API (#159, #165), then the tenant and scope checks above.
 
 This changes the REST position only. The gRPC, Unix, MCP and embedded
 positions described above are unchanged. See
@@ -611,8 +661,9 @@ Two conditions share that 503, and they are told apart by a
 | Configured but stopped, or a transient backend failure | none | an error to surface |
 
 The load balancer, NAT64 translator and perf backends are each optional
-inside a gateway service. A call to one the service was built without
-answers `Unavailable` with the same `SERVICE_NOT_CONFIGURED` detail
+inside a gateway service. A call to one the service was built without,
+or that a reachable datapath child reports it does not have, answers
+`Unavailable` with the same `SERVICE_NOT_CONFIGURED` detail
 (`metadata.service: gateway`); a backend that is configured but fails, for
 example an unreachable datapath child, answers plain `Unavailable` with no
 detail. On the web service, that call answers 503 with `reason`
@@ -620,7 +671,9 @@ detail. On the web service, that call answers 503 with `reason`
 backend as disabled, separately for each one, with the reason
 `not-configured: gateway-load-balancer`, `not-configured: gateway-nat64` or
 `not-configured: gateway-perf`; the routes of the backends that are present
-stay enabled.
+stay enabled. The listing asks each backend again on every request, so it
+follows a datapath child that starts after `platformd`; while the child is
+unreachable its routes stay enabled.
 
 REST lifts the detail into the error body's `reason`/`service` fields, so the
 same rule holds on every transport. The `error` prose is operator-facing and is

@@ -96,6 +96,11 @@ Field names per transport:
 The service does not range-check `slot`. For RemoveKey and ChangePassphrase
 go-luks2 refuses a slot that is out of range or does not exist, which answers
 as *any other error* (§4). On REST and QUIC an omitted `slot` decodes as `0`.
+The MCP tools refuse a `slot` that is missing, not a whole number, negative or
+larger than an int32 with `ErrLUKSSlotRequired` (`InvalidArgument`): the MCP
+server hands them the number as the caller wrote it, so a fraction is never
+rounded to a keyslot, and a number written with an exponent is refused. The SDK
+always sends `slot`, keyslot `0` included.
 
 `key_size` is the volume key size in bits in the Info response and the keyslot
 key size in bytes in `slots[]`. `metadata_json` is the parsed header metadata
@@ -105,6 +110,10 @@ token ([engineering.md](engineering.md) §2.6).
 
 `handle` is the persistent handle of the TPM key to seal under (default
 `0x81000001`). An empty `pcrs` binds the keyslot to no PCR.
+Each index is 0 to 23 and is given once. EnrollTPM refuses any other list with
+`ErrLUKSPCRInvalid`, which names the index, before anything is sealed or
+written. The MCP tool also answers `ErrLUKSPCRInvalid` for a `pcrs` that is not
+a list of whole numbers, so no entry is dropped or rounded.
 
 EnrollFIDO2 with `require_pin: true` is refused with
 `ErrLUKSFIDO2PINUnsupported` before any keyslot or token is written: the SDK
@@ -124,6 +133,7 @@ alone. `require_uv` is honoured, and the token's `fido2-up-required` records it.
 | `ErrLUKSRootRequired` | 403 | `PermissionDenied` | `StatusPermissionDenied` |
 | `ErrLUKS{Device,Passphrase,NewPassphrase,CredentialID,Slot}Required` | 400 | `InvalidArgument` | `StatusInvalidArgument` |
 | `ErrLUKSConfirmRequired` (RemoveKey without `confirm`) | 400 | `InvalidArgument` | `StatusInvalidArgument` |
+| `ErrLUKSPCRInvalid` (EnrollTPM, a PCR outside 0 to 23 or given twice) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
 | `ErrLUKSFIDO2PINUnsupported` (EnrollFIDO2 with `require_pin`) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
 | any other error | 500 | `Internal` | `StatusInternalError` |
 | `ErrLUKSMalformedBody` (REST body that is not valid JSON) | 400 | — | — |

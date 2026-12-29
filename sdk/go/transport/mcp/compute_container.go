@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package mcp
 
 import (
@@ -38,10 +51,13 @@ var containerStates = map[string]platformv1.ContainerState{
 // containerWire is one container as the container tools answer it: the
 // instance's fields at the top level, not a platform.v1.Container message.
 type containerWire struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	State     string `json:"state"`
-	CreatedAt string `json:"created_at"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	State     string            `json:"state"`
+	Image     string            `json:"image"`
+	Labels    map[string]string `json:"labels"`
+	CreatedAt string            `json:"created_at"`
+	StartedAt string            `json:"started_at"`
 }
 
 // containerStatusWire is the create status container_create answers beside
@@ -76,8 +92,15 @@ func (w containerWire) toPb() (*platformv1.Container, error) {
 		}
 		container.CreatedAt = timestamppb.New(createdAt)
 	}
-	if w.Name != "" {
-		container.Config = &platformv1.ContainerConfig{Name: w.Name}
+	if w.StartedAt != "" {
+		startedAt, err := time.Parse(time.RFC3339, w.StartedAt)
+		if err != nil {
+			return nil, ErrUnmarshalFailed{Err: err}
+		}
+		container.StartedAt = timestamppb.New(startedAt)
+	}
+	if w.Name != "" || w.Image != "" || len(w.Labels) > 0 {
+		container.Config = &platformv1.ContainerConfig{Name: w.Name, Image: w.Image, Labels: w.Labels}
 	}
 	return container, nil
 }

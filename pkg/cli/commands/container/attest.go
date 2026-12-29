@@ -17,12 +17,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	computesvc "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/compute"
 )
 
@@ -41,9 +44,13 @@ func newAttestCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Attest container integrity",
 		Long: `Attest the integrity of a container using TPM measurements.
 
-This command collects attestation data for the specified container,
-including its PCR 14 chain measurements that represent the container's
-image and configuration digest.
+This command asks the server to attest the specified container and prints
+the TPM quote, its signature and the PCR values the server answers, with the
+container's image and configuration digest. The PCR 14 chain measurements
+represent both digests. Binary values are hex-encoded.
+
+The command fails when the server refuses, answers no signed quote, or does
+not verify the evidence.
 
 The attestation can be used to verify that the container is running
 the expected image and configuration.
@@ -118,59 +125,135 @@ func runAttest(flags *cli.CommonFlags, containerID string, opts *attestOptions) 
 		return err
 	}
 
-	// Build attestation result
-	printer := base.Printer()
-
-	result := &containerAttestationResult{
-		ContainerID:   containerID,
-		ContainerName: "",
-		ImageID:       "",
-		ImageDigest:   "",
-		State:         formatContainerState(container.State),
-		Nonce:         hex.EncodeToString(nonce),
-		PCRIndices:    pcrIndices,
-	}
-
-	if container.Config != nil {
-		result.ContainerName = container.Config.Name
-		result.ImageID = container.Config.Image
-		result.ImageDigest = container.Config.ImageHash
-	}
-
 	switch flags.OutputFormat {
-	case cli.OutputFormatJSON, cli.OutputFormatYAML:
-		return printer.Print(result)
-
-	case cli.OutputFormatTable:
-		printer.PrintSuccess(fmt.Sprintf("Container attestation collected: %s", containerID))
-		fmt.Println()
-		printer.PrintKeyValue("Container ID", result.ContainerID)
-		printer.PrintKeyValue("Name", result.ContainerName)
-		printer.PrintKeyValue("Image", result.ImageID)
-		if result.ImageDigest != "" {
-			printer.PrintKeyValue("Image Digest", result.ImageDigest)
-		}
-		printer.PrintKeyValue("State", result.State)
-		printer.PrintKeyValue("Nonce", result.Nonce)
-		if len(result.PCRIndices) > 0 {
-			printer.PrintKeyValue("PCR Indices", formatPCRIndices(result.PCRIndices))
-		}
-		return nil
-
+	case cli.OutputFormatJSON, cli.OutputFormatYAML, cli.OutputFormatTable:
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
+
+	resp, err := sdkClient.AttestContainer(ctx, containerID, nonce, pcrIndices, platformv1.PCRBank_PCR_BANK_SHA256)
+	if err != nil {
+		return ErrAttestationFailed{ID: containerID, Err: err}
+	}
+	report := computesvc.ContainerAttestationFromProto(resp)
+	if len(report.Quote) == 0 || len(report.Signature) == 0 {
+		return ErrAttestationFailed{ID: containerID, Err: ErrAttestationRefused{Reason: "the server answered no signed quote"}}
+	}
+
+	// Build attestation result
+	result := newContainerAttestationResult(container, report)
+	result.ContainerID = containerID
+	result.Nonce = hex.EncodeToString(nonce)
+	result.PCRIndices = pcrIndices
+
+	refused := !report.Verified || (report.Status != nil && !report.Status.Success)
+
+	printer := base.Printer()
+	if flags.OutputFormat == cli.OutputFormatTable {
+		if !refused {
+			printer.PrintSuccess(fmt.Sprintf("Container attestation collected: %s", containerID))
+			fmt.Println()
+		}
+		printContainerAttestation(printer, result)
+	} else if err := printer.Print(result); err != nil {
+		return err
+	}
+
+	if refused {
+		return ErrAttestationFailed{ID: containerID, Err: ErrAttestationRefused{Reason: "the server did not verify the evidence"}}
+	}
+	return nil
 }
 
-// containerAttestationResult holds the attestation result for display
+// containerAttestationResult holds the attestation result for display. The
+// quote, the signature, the register values and the attestation key are
+// hex-encoded.
 type containerAttestationResult struct {
-	ContainerID   string   `json:"container_id" yaml:"container_id"`
-	ContainerName string   `json:"container_name" yaml:"container_name"`
-	ImageID       string   `json:"image_id" yaml:"image_id"`
-	ImageDigest   string   `json:"image_digest,omitempty" yaml:"image_digest,omitempty"`
-	State         string   `json:"state" yaml:"state"`
-	Nonce         string   `json:"nonce" yaml:"nonce"`
-	PCRIndices    []uint32 `json:"pcr_indices,omitempty" yaml:"pcr_indices,omitempty"`
+	ContainerID   string              `json:"container_id" yaml:"container_id"`
+	ContainerName string              `json:"container_name" yaml:"container_name"`
+	ImageID       string              `json:"image_id" yaml:"image_id"`
+	ImageDigest   string              `json:"image_digest,omitempty" yaml:"image_digest,omitempty"`
+	ConfigDigest  string              `json:"config_digest,omitempty" yaml:"config_digest,omitempty"`
+	State         string              `json:"state" yaml:"state"`
+	Nonce         string              `json:"nonce" yaml:"nonce"`
+	PCRIndices    []uint32            `json:"pcr_indices,omitempty" yaml:"pcr_indices,omitempty"`
+	Quote         string              `json:"quote" yaml:"quote"`
+	Signature     string              `json:"signature" yaml:"signature"`
+	PCRValues     []containerPCRValue `json:"pcr_values,omitempty" yaml:"pcr_values,omitempty"`
+	AKPublic      string              `json:"ak_public,omitempty" yaml:"ak_public,omitempty"`
+	Verified      bool                `json:"verified" yaml:"verified"`
+	Timestamp     time.Time           `json:"timestamp" yaml:"timestamp"`
+}
+
+// containerPCRValue is one register value of an attestation
+type containerPCRValue struct {
+	Index uint32 `json:"index" yaml:"index"`
+	Bank  string `json:"bank,omitempty" yaml:"bank,omitempty"`
+	Value string `json:"value" yaml:"value"`
+}
+
+// newContainerAttestationResult joins the container's record with the evidence
+// the server answered. The register values are in the order of their index.
+func newContainerAttestationResult(container *computesvc.Container, report *computesvc.ContainerAttestation) *containerAttestationResult {
+	result := &containerAttestationResult{
+		ImageDigest:  string(report.ImageDigest),
+		ConfigDigest: string(report.ConfigDigest),
+		State:        formatContainerState(container.State),
+		Quote:        hex.EncodeToString(report.Quote),
+		Signature:    hex.EncodeToString(report.Signature),
+		AKPublic:     hex.EncodeToString(report.AKPublic),
+		Verified:     report.Verified,
+		Timestamp:    report.Timestamp,
+	}
+	if container.Config != nil {
+		result.ContainerName = container.Config.Name
+		result.ImageID = container.Config.Image
+		if result.ImageDigest == "" {
+			result.ImageDigest = container.Config.ImageHash
+		}
+	}
+	for _, pcr := range report.PCRValues {
+		if pcr == nil {
+			continue
+		}
+		result.PCRValues = append(result.PCRValues, containerPCRValue{
+			Index: pcr.Index,
+			Bank:  pcr.Bank,
+			Value: hex.EncodeToString(pcr.Value),
+		})
+	}
+	sort.Slice(result.PCRValues, func(i, j int) bool {
+		return result.PCRValues[i].Index < result.PCRValues[j].Index
+	})
+	return result
+}
+
+// printContainerAttestation prints an attestation as key-value lines
+func printContainerAttestation(printer *cli.Printer, result *containerAttestationResult) {
+	printer.PrintKeyValue("Container ID", result.ContainerID)
+	printer.PrintKeyValue("Name", result.ContainerName)
+	printer.PrintKeyValue("Image", result.ImageID)
+	if result.ImageDigest != "" {
+		printer.PrintKeyValue("Image Digest", result.ImageDigest)
+	}
+	if result.ConfigDigest != "" {
+		printer.PrintKeyValue("Config Digest", result.ConfigDigest)
+	}
+	printer.PrintKeyValue("State", result.State)
+	printer.PrintKeyValue("Nonce", result.Nonce)
+	if len(result.PCRIndices) > 0 {
+		printer.PrintKeyValue("PCR Indices", formatPCRIndices(result.PCRIndices))
+	}
+	printer.PrintKeyValue("Verified", formatBool(result.Verified))
+	printer.PrintKeyValue("Timestamp", formatTimestamp(result.Timestamp))
+	printer.PrintKeyValue("Quote", result.Quote)
+	printer.PrintKeyValue("Signature", result.Signature)
+	if result.AKPublic != "" {
+		printer.PrintKeyValue("Attestation Key", result.AKPublic)
+	}
+	for _, pcr := range result.PCRValues {
+		printer.PrintKeyValue(fmt.Sprintf("PCR %d", pcr.Index), pcr.Value)
+	}
 }
 
 // parsePCRIndices parses a comma-separated list of PCR indices

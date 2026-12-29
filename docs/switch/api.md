@@ -1,6 +1,6 @@
 # Managed Switch Provisioning — API
 
-> **Status: NORMATIVE** · Scope: physical-switch routes on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: physical-switch routes on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -305,8 +305,9 @@ and wires it into:
 
 An unsupported `vendor`, an invalid connection config, an entry with neither
 `name` nor `host`, or two entries with the same name stops startup with the `switch service` phase;
-the node does not start with a half-built switch surface. The service is
-closed at shutdown, after the daemon stops.
+the node does not start with a half-built switch surface. At
+shutdown the service is closed first, before the daemon's transports stop, so a
+call that waits on a switch returns an error and cannot hold up the shutdown.
 
 A node with **no `switches:` block** builds no service, and every transport
 stays dark:

@@ -30,7 +30,7 @@ import (
 //
 //   - #531 — the REST adapter addressed a tenant-scoped route family
 //     (/api/v1/tenants/{tenant}/devices) the server does not serve. #493
-//     moved it to the routes the daemon registers (POST /api/v1/devices);
+//     moved it to the routes the daemon registers (POST /api/v1/platform/devices);
 //     a 404 now means the adapter and the router drifted apart again.
 //   - #532 — the Unix adapter dials the plaintext gRPC UDS with TLS
 //     credentials, so it fails at connect.

@@ -1,6 +1,6 @@
 # Trusted Registry — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Task-oriented guide for operators and developers who publish and consume
 > images from the platform's registry. How it is built is in
 > [architecture.md](architecture.md) and [engineering.md](engineering.md).
@@ -29,7 +29,8 @@ layers as they are, holds no layer key and never decrypts.
    `registry:write` to push and `registry:delete` to delete. Over REST you need
    the `admin` role as well.
 4. **A gRPC or Unix connection for push and pull.** Over REST and MCP
-   `platformctl` can list, inspect, delete and show the status only.
+   `platformctl` can list, inspect, delete and show the status only. Over REST,
+   add `--sort-by "" --sort-desc` to `registry list`.
 
 ---
 
@@ -131,7 +132,8 @@ The command asks you to confirm; `--force` skips the question. `--dry-run` print
 what the command would act on and changes nothing.
 
 Deleting removes the manifest and every layer that no other image uses. It cannot
-be undone.
+be undone. An image pushed with container tooling is also stored under its
+digest; that copy and its layers stay.
 
 ---
 

@@ -126,15 +126,15 @@ type record struct {
 func NewReconciler(deps ReconcilerDeps) (*Reconciler, error) {
 	switch {
 	case deps.Source == nil:
-		return nil, fmt.Errorf("%w: source", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: source", errMissingDependency)
 	case deps.Programmer == nil:
-		return nil, fmt.Errorf("%w: programmer", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: programmer", errMissingDependency)
 	case deps.Addresses == nil:
-		return nil, fmt.Errorf("%w: addresses", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: addresses", errMissingDependency)
 	case deps.Names == nil:
-		return nil, fmt.Errorf("%w: name writer", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: name writer", errMissingDependency)
 	case deps.VRFs == nil:
-		return nil, fmt.Errorf("%w: VRF numbers", ErrMissingDependency)
+		return nil, fmt.Errorf("%w: VRF numbers", errMissingDependency)
 	}
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
@@ -246,7 +246,7 @@ func (r *Reconciler) apply(ctx context.Context, snapshot Snapshot) error {
 	)
 	for _, svc := range snapshot.Services {
 		if _, dup := listed[svc.Key]; dup {
-			fail(svc.Key, fmt.Errorf("%w: listed twice", ErrConflict))
+			fail(svc.Key, fmt.Errorf("%w: listed twice", errConflict))
 			continue
 		}
 		listed[svc.Key] = struct{}{}

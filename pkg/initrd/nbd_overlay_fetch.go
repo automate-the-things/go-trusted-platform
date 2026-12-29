@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,8 +47,12 @@ type HTTPDeviceConfigFetcher struct {
 
 	MACAddress string
 	EKSerial   string
-	EABKeyID   string
-	EABHMAC    string
+	// EKCert is the node's TPM Endorsement Key certificate. The server
+	// releases a configuration bound to an EK only to the node presenting
+	// that EK's certificate.
+	EKCert   *x509.Certificate
+	EABKeyID string
+	EABHMAC  string
 
 	// Timeout bounds the fetch; DefaultDeviceConfigTimeout when zero.
 	Timeout time.Duration
@@ -56,6 +61,7 @@ type HTTPDeviceConfigFetcher struct {
 type deviceConfigRequest struct {
 	EKSerial   string `json:"ek_serial,omitempty"`
 	MACAddress string `json:"mac_address,omitempty"`
+	EKCert     string `json:"ek_cert,omitempty"`
 	EABKeyID   string `json:"eab_key_id"`
 	EABHMAC    string `json:"eab_hmac"`
 	Nonce      string `json:"nonce"`
@@ -96,9 +102,14 @@ func (f *HTTPDeviceConfigFetcher) FetchDeviceConfig(ctx context.Context, idevid 
 	if nonce.Nonce == "" {
 		return nil, &MessageError{Msg: "nonce: the server returned no nonce"}
 	}
+	var ekCert string
+	if f.EKCert != nil {
+		ekCert = base64.StdEncoding.EncodeToString(f.EKCert.Raw)
+	}
 	body, err := json.Marshal(deviceConfigRequest{
 		EKSerial:   f.EKSerial,
 		MACAddress: f.MACAddress,
+		EKCert:     ekCert,
 		EABKeyID:   f.EABKeyID,
 		EABHMAC:    f.EABHMAC,
 		Nonce:      nonce.Nonce,

@@ -150,6 +150,22 @@ func TestTemplateService_Save_NameRequired(t *testing.T) {
 	assert.Zero(t, count)
 }
 
+func TestTemplateService_Update_NameRequired(t *testing.T) {
+	ds := testTemplateServiceDatastore(t)
+	ctx := context.Background()
+
+	service, err := NewTemplateService(ds)
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.DeviceTemplate{ID: 1, Name: "workers"}))
+
+	err = service.Update(ctx, &entities.DeviceTemplate{ID: 1})
+	assert.IsType(t, ErrTemplateNameRequired{}, err)
+
+	stored, err := service.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "workers", stored.Name, "a refused update keeps the stored name")
+}
+
 func TestTemplateService_Save_DAOError(t *testing.T) {
 	ds, mockStorage := testTemplateServiceDatastoreWithMock(t)
 	ctx := context.Background()

@@ -156,7 +156,7 @@ A released key is wrapped to a public key the evidence binds and is unwrapped in
 
 ### 4.5 Isolation: per-node confidential VMs by default
 
-The default for native units and for Pods is **one confidential VM per node, each node dedicated to one tenant**. A per-unit confidential VM is the `confidential-vm` isolation class on the same unit model, behind a sandbox-provider seam (go-quicbaas `unit-isolation`); the descriptor carries the class. A node is a local QEMU/KVM guest or a cloud confidential VM instance.
+The default for native units and for Pods is **one confidential VM per node, each node dedicated to one tenant**. The tenant may be the system tenant: its store and the platform's own units then run in confidential VMs of their own, closed to the host and to every customer tenant. A per-unit confidential VM is the `confidential-vm` isolation class on the same unit model, behind a sandbox-provider seam (go-quicbaas `unit-isolation`); the descriptor carries the class. A node is a local QEMU/KVM guest or a cloud confidential VM instance.
 
 | | Per-node CVM, tenant-dedicated (default) | Per-unit CVM (`confidential-vm` class) |
 |---|---|---|
@@ -168,6 +168,17 @@ The default for native units and for Pods is **one confidential VM per node, eac
 | Key release bound to workload evidence | yes | yes |
 | Cost | one guest per node | one guest per unit, in memory and start time |
 | Kubernetes semantics | complete | node-level features (host paths, host access for DaemonSets) lost |
+
+On a node that is not confidential, two tenants may have their stores open at the same time; that is the default. A tenant that must be kept apart says so in its own signed placement policy, with `dedicated_node` (go-qrdb `serving-set-placement`), and takes one of these forms:
+
+| Form | How it is asked for | What it keeps out |
+|---|---|---|
+| A node of its own | `dedicated_node` in the tenant's policy | every other tenant's stores and keys, the system tenant's own included |
+| A container on that node | The same, with units of class `node`; the tenant's own go-quicbaas node may itself be a measured container (go-quicbaas `tenant-node-container`) | the same. The node's operator is not kept out |
+| A confidential VM of its own | The same, with `require_attestation` and a selector on the platform class | every other tenant, the host and its operator |
+| A container inside that confidential VM | The line above, with units of class `node` on it; or the class `confidential-vm` for one unit | the same, with the hardware, the confidential VM and the container in one manifest, which says whether the host under it is `declared` or `verified` (`host-guest-linkage`) |
+
+In a cluster a dedicated node does not hold the system tenant's home either, once that home is a store of its own; a standalone node keeps it, since there is no other node. A dedicated node still holds what every node of the cluster holds of a tenant, the residual list of [§6.5](#65-where-a-tenants-control-plane-and-datastore-run). The node names its tenant in its own measured configuration too (`tenant.dedicated_to`), so its evidence shows for whom it runs.
 
 Rejected: per-unit CVMs as the default (cost, and lost Kubernetes semantics, for a threat, the tenant's own administrator, that signed policy already bounds); shared multi-tenant confidential nodes (a kernel escape would cross tenants).
 
@@ -198,7 +209,7 @@ A node without confidential hardware is attested, not confidential, and is never
 | Property | What provides it | Limit |
 |---|---|---|
 | Confidentiality | In use: the confidential VM (SEV-SNP, TDX). At rest: the go-qrdb tenant barrier and DEK, LUKS2 volumes opened in the guest. In transit: go-quicraft QUIC with mutual TLS, encrypted node tunnels, SVID mutual TLS | Only on confidential hardware |
-| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume is confidential, not integrity-protected ([§5.2](#52-storage)) |
+| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume whose integrity mode is set to none is confidential only ([§5.2](#52-storage)) |
 | Availability | Raft groups over three or more nodes on different hosts, replicas with anti-affinity, a second gateway | A host can always stop a guest: availability is a service level backed by replication, never a cryptographic claim |
 | Attestability | Node evidence to the tenant's Verifier, per-unit launch measurements, the auditor bundle | A unit is attested through its node unless it has its own guest |
 | Recoverability | [§4.8](#48-recovery) | |
@@ -235,18 +246,19 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 
 ### 5.2 Storage
 
-- A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with no integrity mode): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
-- With the default a volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity comes only with an integrity mode (go-luks2 `integrity`). No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
+- A volume is a go-blockstore volume through go-quicbaas's volume service, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with HMAC-SHA-256): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
+- With the default a volume on a confidential node is confidential and integrity-protected (go-luks2 `integrity`): whoever holds the storage cannot read it, and a changed block fails to read. The tenant may set the mode to none for a volume; its record and the node's attestation manifest state it, and a tenant's policy may refuse it. No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
 - Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). On the API front a PersistentVolumeClaim becomes a volume claim in a native document (plugin `quicbaas.kube`), served by the same volume row.
-- Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
+- A claim for many writers is served by a share of go-quicbaas's file service, through the same driver with a StorageClass of type `share` (`kubernetes-shared-files`): the files are sealed by the node that mounts them, inside the guest on a confidential node, and the service and the storage hold ciphertext. An old copy of a file or of a share put back is refused, which no volume can promise.
+- A volume has one writer. Out of scope: many writers on a volume, and snapshots through the Kubernetes API.
 
 ### 5.3 Identity and authorization
 
 - **One workload identity**: an x509-SVID `spiffe://<tenant>/svc/<name>.<namespace>`, the tenant CA as trust bundle, issued to an instance only on evidence, valid for one hour by default and 24 hours at most, renewal re-appraised. Native units and Pods get the same certificate at the same path in the unit. The contract is workload identity (go-xkms `docs/attested-workload-identity/engineering.md`). On full Kubernetes, on minors that serve the stable pod certificate API, the same identity also reaches a Pod as a pod certificate issued by go-xkms as an outside signer (go-xkms `kubernetes-pod-certificates`).
 - **Pods also get** the Kubernetes projected token for API-server access, signed in go-xkms through the API server's external service-account signer. The token's subject and the SVID name the same service, so a relying party may accept either.
 - **Authorization.** Platform APIs: go-qrdb's RBAC and ABAC decision point, one decision point. Network level: the selector policy by identity. HTTP level, for workloads without their own authorization: the trusted reverse proxy. Kubernetes RBAC governs only the tenant's Kubernetes API and cannot widen launch, key-release or network policy set outside it.
-- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`.
+- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`. (`kubernetes-credential-plugin`)
 
 ## 6. The entry paths
 
@@ -321,9 +333,11 @@ The platform supports the three newest upstream minors, none older than 1.36, as
 
 ### 6.5 Where a tenant's control plane and datastore run
 
-A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes.
+A tenant that uses the API front or full Kubernetes has control nodes of its own: confidential VMs running the platform node software, admitted by attestation. Every Raft group of the tenant, its home group and the etcd-enabled database included, has replicas only on those nodes, the tenant's serving set (go-qrdb `serving-set-placement`, `strict-tenant-isolation`). The tenant's policy names them with `dedicated_node`, so no other tenant's group, store or key rests on them. The API server talks to the etcd listener on its own node. A node outside the serving set relays a tenant connection unterminated and never terminates, authenticates or forwards on behalf for it. Tenant plaintext, the tenant barrier key and the cluster's state stay inside the tenant's confidential VMs, and the deployment keeps one cluster engine. A tenant cluster has three control nodes.
 
 A node of the same cluster outside a tenant's serving set holds the residual list go-qrdb `serving-set-placement` states: the tenant's identifier and display name, its isolation type, plan and usage counters, the placement of its groups, its public CA certificate, and the tenant name in relayed connections. That is the shared-network isolation class. A tenant for which the residual is not acceptable takes the `dedicated-cluster` class: a cluster engine of its own with no shared system store (`tenant-isolation-class`).
+
+The system tenant can have nodes of its own in the same way: a placement policy of its own keeps its home store on them and every customer tenant's off them, and they may be confidential nodes ([§4.5](#45-isolation-per-node-confidential-vms-by-default)). What every node of the cluster replicates is go-qrdb's to state and does not follow from this.
 
 Rejected: the provider's nodes holding the tenant's groups (plaintext outside the boundary); a separate go-qrdb cluster per tenant as the default (a second engine per deployment; it is the `dedicated-cluster` class).
 
@@ -436,7 +450,7 @@ The deployment is layered, and every object kind has exactly one writer class, r
 | Writer class | Writes | Through |
 |---|---|---|
 | seed | Cluster-wide settings, the first tenants with their first administrator, the automation principal | A signed seed applied once at first boot (go-quicbaas `seed`, `seed-bootstrap`) |
-| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; and the platform's own kinds: compute hosts, node pools, networks, gateway objects, DNS zones, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
+| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; and the platform's own kinds: compute hosts, node pools, networks, gateway objects, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
 | descriptor | Workloads: services, jobs, service policy, volumes a service claims, exposure | The signed native descriptor only |
 
 The provider has no resource that applies a descriptor, `apply --prune` removes only descriptor objects, and a delete from another writer class is refused.

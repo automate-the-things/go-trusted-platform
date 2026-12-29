@@ -1,6 +1,6 @@
 # Vendor Quirks Architecture
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > The vendor-specific hardware behaviour the platform handles, and the `pkg/quirks` package; [../bmc/](../bmc/) is normative.
 
 Server vendors differ in serial-console wiring, SMB support and Redfish

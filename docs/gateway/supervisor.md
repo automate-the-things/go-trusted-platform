@@ -11,13 +11,15 @@ implemented".
 
 ## Current state
 
-`gatewayd serve` is the supervisor. It launches one child per process class,
-each child runs `gatewayd service run <process>`, and the supervisor talks to
-each child over a Unix socket in the runtime directory. With
-`process.enabled: false` the services run inside the `serve` process.
+With `process.enabled: true`, `gatewayd serve` is the supervisor. It launches
+one child per process class, each child runs `gatewayd service run <process>`,
+and the supervisor talks to each child over a Unix socket in the runtime
+directory. The default is `process.enabled: false`: the services run inside the
+`serve` process.
 
-On a node installed from the platform image, OpenRC supervises `gatewayd serve`
-itself. First boot writes the init script (`gatewaydOpenRCScript`), which runs
+On a node installed from the platform image whose configuration enables the
+gateway role, OpenRC supervises `gatewayd serve` itself. First boot writes the
+init script (`gatewaydOpenRCScript`), which runs
 `serve --config /etc/gatewayd/config.yaml` after `platformd`. `platformd` does
 not start, watch or restart `gatewayd`.
 
@@ -39,8 +41,8 @@ Nothing in the platform installs the links.
 
 ## (b) One OS process per service
 
-`Definitions` in `pkg/sdn/gateway/process` holds the nine process classes. The
-supervisor runs all nine.
+`Definitions` in `pkg/sdn/gateway/process` holds the ten process classes. The
+supervisor launches a process only when at least one of its services is enabled.
 
 | Process | Services | Class | Capabilities | Address families | Memory | CPU |
 |---|---|---|---|---|---|---|
@@ -52,6 +54,7 @@ supervisor runs all nine.
 | `edge` | `edge` | parser | none | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
 | `dhcp` | `dhcp` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
 | `pxe` | `pxe` | parser | `CAP_NET_BIND_SERVICE` | Unix, IPv4, IPv6, netlink | 256 MiB | 1 core |
+| `inspection` | `inspection` | parser | none | Unix, IPv4, IPv6, netlink | 1 GiB | 2 cores |
 | `vpn` | `management-vpn` | parser | none | Unix, IPv4, IPv6 | 256 MiB | 1 core |
 
 A **kernel** process programs the kernel and runs as user ID 0 with the
@@ -124,9 +127,11 @@ children. It runs in the `gatewayd serve` process.
   `exhausted` (`ProcessState`).
 - A relaunched child gets the last desired state again (`restoreDesired`).
 - When `wireguard` exits, the supervisor deletes the WireGuard hub interface
-  (`childExitHook`), and tries again until that succeeds.
+  (`childExitHook`), and tries again until that succeeds. A `wireguard` child
+  that starts also deletes a hub left behind, before it reads its configuration.
 - When `vpn` is given up, the supervisor withdraws the peers it had installed
-  (`withdrawFollowerPeers`).
+  (`withdrawFollowerPeers`), and tries again until that succeeds or `vpn` is
+  started again.
 - The parent-death signal of every child is `SIGKILL`, so no child outlives its
   supervisor.
 
@@ -135,13 +140,19 @@ children. It runs in the `gatewayd serve` process.
 kernel's credentials message and drops a datagram that the child itself did not
 send. `ParseNotify` accepts `READY=1`, `STATUS=`, `WATCHDOG=1`, `STOPPING=1` and
 `ERRNO=`. It also parses `X_PRODUCER=`, which no process sends or acts on. The
-child sends `READY=1` once its services have started. The supervisor then
-confirms the state with a `Status` call.
+child sends `READY=1` once its services have started.
+
+The answer to a `Status` call decides whether a child is up. The supervisor
+repeats the call until the service is active, the child reports a start error or
+`process.ready-timeout` passes; `READY=1` only makes it ask at once. A child
+whose services fail to start sends no `READY=1`. It keeps its control socket open
+so that the supervisor can read the start error.
 
 **Watchdog.** `process.watchdog-interval` sets the interval for every process;
-0 turns it off. `wireguard` has its own interval of 10 seconds. The child sends
-`WATCHDOG=1` at half the interval. A child that misses the interval is stopped
-with `ErrWatchdogMissed` and restarted as after a crash.
+0 turns it off, and a negative value or one below 1 microsecond is refused.
+`wireguard` has its own interval of 10 seconds. The child sends `WATCHDOG=1` at
+half the interval. A child that misses the interval is stopped with
+`ErrWatchdogMissed` and restarted as after a crash.
 
 The `process:` keys and their defaults are in [user.md](user.md).
 
@@ -152,7 +163,7 @@ crash withdraws no route. There is no `rib` process and no RPC that adds, syncs,
 withdraws or watches routes.
 
 The `tunnels` service in `datapath` writes the kernel routes of the uplinks and
-tunnels (`UplinkManager` in `pkg/sdn/gateway/tunnel`). The BGP speaker in
+tunnels (`UplinkManager` in `pkg/sdn/tunnel`). The BGP speaker in
 `pkg/sdn/bgp` writes no kernel route.
 
 ### Retention across `rib` failure
