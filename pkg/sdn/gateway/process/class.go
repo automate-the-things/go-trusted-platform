@@ -26,6 +26,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/rib"
 )
 
 // Class is a privilege class. There are two, and the split is the whole
@@ -86,6 +87,10 @@ type Definition struct {
 	// reported up again; when it gives up on this one, it withdraws that
 	// state from the named process. Empty follows nothing.
 	Follows string
+	// Admits names the processes whose calls this one admits beside the
+	// supervisor's. The supervisor registers each live one's identity with
+	// it (SetPeers). Empty admits the supervisor alone.
+	Admits []string
 	// StateDir is the directory under the gatewayd data directory
 	// (--data-dir) the process writes its own state to. The supervisor
 	// creates it before every launch, owned by the credentials the process
@@ -128,6 +133,10 @@ var datapathFamilies = append(slices.Clone(serviceFamilies), unix.AF_PACKET)
 // WireGuardProcess is the `wireguard` process row: the one process that
 // owns the management VPN's WireGuard hub and serves VPNPlaneService.
 const WireGuardProcess = "wireguard"
+
+// RIBProcess is the `rib` process row: the one process that writes kernel
+// routes and rules and serves RouteService.
+const RIBProcess = gateway.ServiceRIB
 
 var definitions = []Definition{
 	{
@@ -183,6 +192,21 @@ var definitions = []Definition{
 		Supervised:      true,
 	},
 	{
+		// The one writer of kernel routes and rules, enabled with any
+		// service that produces routes. It parses nothing from the network:
+		// AF_UNIX for its IPC and AF_NETLINK for the routes.
+		Name:            RIBProcess,
+		Class:           ClassKernel,
+		Services:        []string{gateway.ServiceRIB},
+		Capabilities:    []uintptr{unix.CAP_NET_ADMIN},
+		AddressFamilies: []uint32{unix.AF_UNIX, unix.AF_NETLINK},
+		MemoryMax:       128 << 20,
+		CPUMax:          "100000 100000",
+		Supervised:      true,
+		// The route producers' processes: tunnels and BGP.
+		Admits: []string{"datapath", "routing"},
+	},
+	{
 		Name:     WireGuardProcess,
 		Class:    ClassKernel,
 		Services: []string{gateway.ServiceVPNWireGuard},
@@ -198,6 +222,8 @@ var definitions = []Definition{
 		// A hung plane is restarted like a crashed one; the supervisor's
 		// exit hook deletes the hub before the relaunch.
 		WatchdogInterval: 10 * time.Second,
+		// The vpn process installs its leases' peers here.
+		Admits: []string{"vpn"},
 	},
 	{
 		Name:            "routing",
@@ -366,6 +392,17 @@ func (d Definition) ServicesFor(enabled []string) []string {
 		}
 	}
 	return out
+}
+
+// Producer returns the route producer the process hosts; ok is false for a
+// process that hosts none. No process hosts two: its connection names one.
+func (d Definition) Producer() (producer rib.Producer, ok bool) {
+	for _, service := range d.Services {
+		if producer, ok = gateway.RouteProducer(service); ok {
+			return producer, true
+		}
+	}
+	return "", false
 }
 
 // Processes returns the processes needed to host the enabled services, in

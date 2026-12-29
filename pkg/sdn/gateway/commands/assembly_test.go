@@ -342,7 +342,7 @@ func TestEnabledServices(t *testing.T) {
 				Gateway: &gateway.GatewayConfig{Enabled: true, Transit: &gateway.TransitServiceConfig{Enabled: true}},
 				Proxy:   publicProxyConfig(),
 			},
-			want: []string{gateway.ServiceTransit, gateway.ServiceProxy},
+			want: []string{gateway.ServiceRIB, gateway.ServiceTransit, gateway.ServiceProxy},
 		},
 		{
 			name: "the proxy alone, with no gateway section",
@@ -355,7 +355,7 @@ func TestEnabledServices(t *testing.T) {
 				Gateway: &gateway.GatewayConfig{Enabled: true, Transit: &gateway.TransitServiceConfig{Enabled: true}},
 				Proxy:   &proxysvc.Config{Enabled: false},
 			},
-			want: []string{gateway.ServiceTransit},
+			want: []string{gateway.ServiceRIB, gateway.ServiceTransit},
 		},
 		{
 			name: "nothing configured",
