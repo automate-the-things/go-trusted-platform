@@ -97,7 +97,9 @@ directory, or the build fails with `InstallerKeyMissingError`. `iso create` and
 `iso customize` have no KMS client, so they cannot sign with an `install-db`
 key held in a KMS and stop. They also cannot read a DB certificate from the KMS:
 put it in the keys directory as `DB.crt`, so that the build can compare the two
-keys, or it fails with `DBCertificateUnreadableError`. See
+keys, or it fails with `DBCertificateUnreadableError`. Pin the certificate in
+`db.cert-uri` (`kms://<ref>#sha256=<fingerprint>`) and the build refuses a
+`DB.crt` that is another certificate; without a pin it cannot tell. See
 [Key Structure](../firmware/secure-boot.md#key-structure).
 
 If you add the installer's key to an existing key set, enroll `INSTALL-DB.crt`
