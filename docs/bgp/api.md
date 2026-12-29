@@ -48,7 +48,9 @@ Where each column is defined:
   `pkg/api/daemon/gateway_bgp_grpc.go`). A client certificate proves the
   tenant, not a role: its holder has the roles of the one active IAM user of
   the system tenant with its email address or, without one, its common name,
-  and is refused when there is no such user. Root on the node's own Unix socket is
+  and is refused when there is no such user. A certificate with neither name is
+  refused too. That user also needs the permission in the table, `sdn:read` or
+  `sdn:write`, from IAM: a certificate carries no scope that could grant it. Root on the node's own Unix socket is
   the operator.
 - **REST authorization:** the webservice's `/gateway/bgp/**` routes are gated to
   `admin` ([auth architecture](../auth/architecture.md)). They also need a
@@ -105,7 +107,13 @@ unreachable. A process that accepts the call and does not answer within ten
 seconds counts as unreachable.
 
 `platformd` uses either socket only while the owner of its directory, the
-supervisor, owns it too. On every connection to `routing.sock` it also compares
+supervisor, owns it too. On every connection to `supervisor.sock` it asks the
+kernel which path the listener bound and which capabilities it holds, and
+refuses one that bound another path, or that lacks `CAP_SETPCAP`, which the
+supervisor needs and no process it starts keeps (`ipc.DialSupervised`). The
+directory of `sdn.gateway.datapath-socket` therefore has to be spelled as
+gatewayd's `runtime-dir` is, and gatewayd has to run in `platformd`'s PID
+namespace or one below it. On every connection to `routing.sock` it also compares
 the listening process with the routing process that the supervisor names on
 `supervisor.sock` at that moment, and refuses any other. The kernel processes
 share the supervisor's user ID, so a listener under that ID is refused as well

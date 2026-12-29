@@ -554,16 +554,160 @@ func TestConfigurationServer_AnswersOnlyTheConfiguration(t *testing.T) {
 	}
 }
 
-func TestDialSupervised_ReachesASocketOfTheDirectorysOwner(t *testing.T) {
+// asSupervisor reports the capability only the supervisor keeps, which this
+// test's process may lack.
+func asSupervisor(int32) (uint64, error) { return 1 << unix.CAP_SETPCAP, nil }
+
+// dialAsSupervisor is DialSupervised for a listener asSupervisor vouches for.
+func dialAsSupervisor(t *testing.T, path string) *Client {
+	t.Helper()
+	client, err := dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return dialSupervisor(ctx, path, asSupervisor)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func TestDialSupervised_ReachesOnlyAProcessWithTheSupervisorsCapability(t *testing.T) {
+	requirePidfs(t)
 	path := serveBGP(t, &fakeBGP{}, selfPolicy()).path
+	if got, err := dialAsSupervisor(t, path).BGPStatus(testContext(t)); err != nil || got != testStatus {
+		t.Errorf("BGPStatus = %+v, %v", got, err)
+	}
+
+	// A kernel process keeps the network capabilities at most.
+	kernelProcess := func(int32) (uint64, error) {
+		return 1<<unix.CAP_NET_ADMIN | 1<<unix.CAP_NET_RAW | 1<<unix.CAP_NET_BIND_SERVICE, nil
+	}
+	var untrusted *ErrSocketUntrusted
+	if _, err := dialSupervisor(testContext(t), path, kernelProcess); !errors.As(err, &untrusted) {
+		t.Errorf("a kernel process: %v, want *ErrSocketUntrusted", err)
+	}
+	unreadable := func(int32) (uint64, error) { return 0, unix.ESRCH }
+	if _, err := dialSupervisor(testContext(t), path, unreadable); !errors.Is(err, unix.ESRCH) {
+		t.Errorf("a listener whose capabilities cannot be read: %v", err)
+	}
+
+	// DialSupervised reads the listener's real capabilities: this process's.
+	self, err := effectiveCapabilities(int32(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	client, err := DialSupervised(path)
 	if err != nil {
 		t.Fatalf("DialSupervised: %v", err)
 	}
 	defer client.Close()
-	if got, err := client.BGPStatus(testContext(t)); err != nil || got != testStatus {
-		t.Errorf("BGPStatus = %+v, %v", got, err)
+	_, err = client.BGPStatus(testContext(t))
+	if holds := self&(1<<unix.CAP_SETPCAP) != 0; holds != (err == nil) {
+		t.Errorf("this process holds CAP_SETPCAP: %t, BGPStatus: %v", holds, err)
 	}
+}
+
+func TestDialSupervised_RefusesAListenerThatExited(t *testing.T) {
+	requirePidfs(t)
+	path := filepath.Join(gatewayDir(t), SupervisorSocket)
+	listener := startRoutingHelper(t, path)
+	exits := func(pid int32) (uint64, error) {
+		if int(pid) != listener.pid {
+			t.Errorf("capabilities of process %d were read, want the listener %d", pid, listener.pid)
+		}
+		listener.kill()
+		return asSupervisor(pid)
+	}
+	var untrusted *ErrSocketUntrusted
+	if _, err := dialSupervisor(testContext(t), path, exits); !errors.As(err, &untrusted) || untrusted.Reason != "its listener has exited" {
+		t.Errorf("%v, want the exited listener refused", err)
+	}
+}
+
+// gatewayDir is a gateway's runtime directory. A socket path holds 107 bytes,
+// which t.TempDir under a long TMPDIR exceeds.
+func gatewayDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "gwrt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// startGateway runs a routing process and a supervisor that names it, on the
+// sockets of a runtime directory of their own. stop ends the supervisor.
+func startGateway(t *testing.T) (dir string, routing routingHelper, stop func()) {
+	t.Helper()
+	dir = gatewayDir(t)
+	routing = startRoutingHelper(t, filepath.Join(dir, "routing.sock"))
+	srv := NewConfigurationServer(&fakeBGP{}, func() peercred.PidfdIdentity { return routing.identity }, selfPolicy())
+	if err := srv.Listen(filepath.Join(dir, SupervisorSocket), 0o600, -1); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
+	stop = sync.OnceFunc(func() {
+		srv.Stop()
+		if err := <-served; err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+	t.Cleanup(stop)
+	return dir, routing, stop
+}
+
+// Two gateways run under one account. Once both sockets of the first are
+// replaced with the second's, the supervisor and the routing process that
+// answer there match each other, and neither is the first gateway's.
+func TestDialSupervised_RefusesTheSocketsOfAnotherGateway(t *testing.T) {
+	requirePidfs(t)
+	dir, own, stop := startGateway(t)
+	otherDir, other, _ := startGateway(t)
+	supervisorPath, routingPath := filepath.Join(dir, SupervisorSocket), filepath.Join(dir, "routing.sock")
+	supervisor := dialAsSupervisor(t, supervisorPath)
+	if got, err := supervisor.RoutingProcess(testContext(t)); err != nil || got != own.identity {
+		t.Fatalf("RoutingProcess = %+v, %v, want the gateway's own", got, err)
+	}
+
+	stop()
+	for _, name := range []string{SupervisorSocket, "routing.sock"} {
+		if err := os.Rename(filepath.Join(otherDir, name), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Without the check on the supervisor, the pair is accepted.
+	unchecked, err := Dial(supervisorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unchecked.Close()
+	if got, err := unchecked.RoutingProcess(testContext(t)); err != nil || got != other.identity {
+		t.Fatalf("RoutingProcess = %+v, %v, want the other gateway's", got, err)
+	}
+	conn, _, err := dialVerified(testContext(t), routingPath, unchecked)
+	if err != nil {
+		t.Fatalf("the replaced sockets do not match each other: %v", err)
+	}
+	_ = conn.Close()
+
+	var untrusted *ErrSocketUntrusted
+	if _, err := dialSupervisor(testContext(t), supervisorPath, asSupervisor); !errors.As(err, &untrusted) || !strings.Contains(untrusted.Reason, otherDir) {
+		t.Errorf("%v, want the other gateway's supervisor refused", err)
+	}
+	if got, err := supervisor.RoutingProcess(testContext(t)); err == nil {
+		t.Errorf("the client of the first gateway reached another: %+v", got)
+	}
+	if conn, _, err := dialVerified(testContext(t), routingPath, supervisor); err == nil {
+		_ = conn.Close()
+		t.Error("the other gateway's routing process was accepted")
+	}
+}
+
+func TestDialOwned_RefusesASocketAnotherAccountCouldReplace(t *testing.T) {
+	path := serveBGP(t, &fakeBGP{}, selfPolicy()).path
 
 	link := filepath.Join(t.TempDir(), "routing.sock")
 	if err := os.Symlink(path, link); err != nil {
@@ -694,19 +838,9 @@ func startRoutingHelper(t *testing.T, path string) routingHelper {
 // after a restart only its successor.
 func TestDialRouting_AcceptsOnlyTheProcessTheSupervisorRuns(t *testing.T) {
 	requirePidfs(t)
-	// A socket path holds 107 bytes, which t.TempDir under a long TMPDIR
-	// exceeds.
-	socketPath := func() string {
-		dir, err := os.MkdirTemp("/tmp", "gwrt")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(dir) })
-		return filepath.Join(dir, "routing.sock")
-	}
-	path := socketPath()
+	path := filepath.Join(gatewayDir(t), "routing.sock")
 	verified := startRoutingHelper(t, path)
-	otherPath := socketPath()
+	otherPath := filepath.Join(gatewayDir(t), "routing.sock")
 	other := startRoutingHelper(t, otherPath)
 
 	var routing atomic.Pointer[peercred.PidfdIdentity]

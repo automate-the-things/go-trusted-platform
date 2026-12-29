@@ -215,6 +215,13 @@ the next connection therefore reaches the new process and no earlier one.
 `platformd` also refuses a listener that runs under the supervisor's user ID,
 so a kernel process cannot stand in either (`ipc.DialRouting`).
 
+A kernel process could replace the name `supervisor.sock` itself, with a socket
+of its own or another gateway's. `platformd` therefore accepts a listener there
+only if the kernel reports that it bound exactly that path and holds
+`CAP_SETPCAP`, which every child gives up before it serves
+(`ipc.DialSupervised`). Spell the runtime directory the same way in both
+configurations, and run gatewayd where `platformd` can see its process ID.
+
 A method that the policy does not name fails with `ErrUnknownService`. A caller
 the policy does not admit fails with `ErrPeerDenied`.
 
