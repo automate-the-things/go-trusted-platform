@@ -341,6 +341,13 @@ func runAuthFactorList(ctx context.Context, flags *cli.CommonFlags, user string)
 		return err
 	}
 
+	if isStructuredOutput(flags) {
+		if resp == nil {
+			resp = &authsvc.ListResult{}
+		}
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(resp)
+	}
+
 	out := os.Stdout
 	if resp == nil || len(resp.Enrollments) == 0 {
 		fmt.Fprintln(out, "(no enrolled factors)")
@@ -359,6 +366,31 @@ func runAuthFactorList(ctx context.Context, flags *cli.CommonFlags, user string)
 	return nil
 }
 
+// enrollmentResult is what "auth factor add" and "auth factor rotate" print
+// with --output json or yaml.
+type enrollmentResult struct {
+	EnrollmentID string    `json:"enrollment_id"`
+	FactorName   string    `json:"factor_name"`
+	UserID       string    `json:"user_id"`
+	TenantID     string    `json:"tenant_id,omitempty"`
+	EnrolledAt   time.Time `json:"enrolled_at"`
+	Label        string    `json:"label,omitempty"`
+	// RevokedID is the enrollment that a rotation replaced.
+	RevokedID string `json:"revoked_id,omitempty"`
+}
+
+func newEnrollmentResult(resp *authsvc.EnrollmentResult, label, revokedID string) enrollmentResult {
+	return enrollmentResult{
+		EnrollmentID: resp.EnrollmentID,
+		FactorName:   resp.FactorName,
+		UserID:       resp.UserID,
+		TenantID:     resp.TenantID,
+		EnrolledAt:   resp.EnrolledAt,
+		Label:        label,
+		RevokedID:    revokedID,
+	}
+}
+
 // runAuthFactorAdd enrolls a factor.
 func runAuthFactorAdd(ctx context.Context, flags *cli.CommonFlags, req *authsvc.AddFactorRequest) error {
 	svc, err := authClientFactory(ctx, flags)
@@ -371,6 +403,10 @@ func runAuthFactorAdd(ctx context.Context, flags *cli.CommonFlags, req *authsvc.
 	if err != nil {
 		return err
 	}
+	if isStructuredOutput(flags) {
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(newEnrollmentResult(resp, req.Label, ""))
+	}
+
 	out := os.Stdout
 	fmt.Fprintf(out, "Enrollment ID: %s\n", resp.EnrollmentID)
 	fmt.Fprintf(out, "Type:          %s\n", resp.FactorName)
@@ -412,6 +448,10 @@ func runAuthFactorRotate(ctx context.Context, flags *cli.CommonFlags, oldID stri
 	if err != nil {
 		return err
 	}
+	if isStructuredOutput(flags) {
+		return cli.NewPrinter(flags.OutputFormat, flags.NoColor).Print(newEnrollmentResult(resp, req.Label, oldID))
+	}
+
 	out := os.Stdout
 	fmt.Fprintf(out, "Old factor revoked: %s\n", oldID)
 	fmt.Fprintf(out, "New enrollment ID:  %s\n", resp.EnrollmentID)

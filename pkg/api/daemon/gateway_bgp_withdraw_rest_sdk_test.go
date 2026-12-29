@@ -61,10 +61,18 @@ func newBGPWithdrawRESTClient(t *testing.T, speaker GatewayBGPInterface) (platfo
 			next.ServeHTTP(w, r.WithContext(bgpOperatorContext()))
 		})
 	})
+	router.SetScopeAuthorizer(admitGatewayScopes{})
 	router.RegisterRoutes(api)
 
 	adapter := connectPhase35REST(t, parent)
 	return platformv1.NewGatewayServiceClient(adapter.Connection()), svc
+}
+
+// admitGatewayScopes is a scope authorizer that admits every caller.
+type admitGatewayScopes struct{}
+
+func (admitGatewayScopes) RequireScope(string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler { return next }
 }
 
 // newWebserviceRESTMux returns a root router that answers the /health probe

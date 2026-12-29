@@ -234,7 +234,7 @@ func newGatewayTestRouter(svc platformv1.GatewayServiceServer) *mux.Router {
 	logger := logging.NewLogger(slog.LevelError, io.Discard)
 	parent := mux.NewRouter()
 	r := NewGatewayRouter(logger, svc, response.NewResponseWriter(logger, nil))
-	r.SetSystemTenantGuard(func(next http.Handler) http.Handler { return next })
+	admitOperators(r)
 	r.RegisterRoutes(parent.PathPrefix("/api/v1").Subrouter())
 	return parent
 }

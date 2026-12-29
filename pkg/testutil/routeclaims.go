@@ -48,11 +48,10 @@ var DaemonOnlyPrefixes = map[string]string{
 	"services": "RESTServer.registerRoutes (pkg/api/daemon/rest_service.go)",
 	"version":  "RESTServer.registerRoutes, handleVersion (pkg/api/daemon/rest_service.go)",
 
-	// The webservice router serves /sdn/gateway/ipam, lb, nat64 and the perf
-	// status reads, so the gateway surface is listed by the sub-prefixes only
-	// the daemon serves.
-	"sdn/gateway/overlay":    "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
-	"sdn/gateway/perf/flows": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
+	// The webservice router serves /sdn/gateway/ipam, lb, nat64 and perf, so
+	// the gateway surface is listed by the one sub-prefix only the daemon
+	// serves.
+	"sdn/gateway/overlay": "RESTServer.SetGatewayIPAMService (pkg/api/daemon/rest_sdn.go)",
 
 	// The webservice router serves the rest of /kms by key name in the path;
 	// export and the batch operations are the daemon's alone. A

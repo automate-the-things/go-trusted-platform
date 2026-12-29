@@ -29,7 +29,7 @@ verb builds a `switchsdk.Client` over an `*http.Client`
 | `--server` | **Ignored.** Use `--server-url` (§1.3). |
 | `--server-name` | **Ignored.** |
 | `--context` | Used **only** to resolve TLS material — `Remote.CACert`, `Remote.ClientCert`, `Remote.ClientKey`. |
-| `--output` / `-o` | Honoured: `table`, `json`, `yaml` (`yaml` on the two read verbs only, §6). |
+| `--output` / `-o` | Honoured: `table`, `json`, `yaml` (§6). |
 | `--no-color` | Honoured on table output. |
 | `--config`, `--verbose` | Parsed at the root; no local effect. |
 
@@ -215,11 +215,9 @@ It takes the port down immediately. There is also no dry-run.
 All five verbs set `SilenceUsage: true`, so a runtime failure prints the error
 without dumping the help text.
 
-`--output yaml` applies to `list-ports` and `port-status`. The three verbs that
-change a port print their text form for it.
-
-`--output json` is the form to parse. The table renderer is for humans and its
-columns are not a stable interface.
+`--output json` and `--output yaml` are the forms to parse, on all five verbs and
+with the same field names. The table renderer is for humans and its columns are
+not a stable interface.
 
 ---
 

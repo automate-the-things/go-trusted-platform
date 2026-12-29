@@ -145,7 +145,11 @@ func TestInit_SelectedCAIsCheckedBeforeTheStores(t *testing.T) {
 		params   *AppInitParams
 		index    int
 		refused  bool
+		noIDs    bool
 	}{
+		{name: "selected-ca without identities", selected: 1, index: 1, refused: true, noIDs: true},
+		{name: "unset without identities", refused: true, noIDs: true},
+		{name: "flag without identities", params: &AppInitParams{PlatformCA: 1}, index: 1, refused: true, noIDs: true},
 		{name: "selected-ca past the identities", selected: 7, index: 7, refused: true},
 		{name: "negative selected-ca", selected: -1, index: -1, refused: true},
 		{name: "flag past the identities", selected: 1, params: &AppInitParams{PlatformCA: 5}, index: 5, refused: true},
@@ -157,6 +161,9 @@ func TestInit_SelectedCAIsCheckedBeforeTheStores(t *testing.T) {
 			a.CAConfig = &trustedca.CAConfig{
 				SelectedCA: tc.selected,
 				Identity:   make([]quicbaasca.CAIdentity, 2),
+			}
+			if tc.noIDs {
+				a.CAConfig.Identity = nil
 			}
 			starts, seen := 0, 0
 			stubStoresFn(t, func(a *App) {
@@ -178,6 +185,50 @@ func TestInit_SelectedCAIsCheckedBeforeTheStores(t *testing.T) {
 			assert.Zero(t, starts, "no datastore starts")
 		})
 	}
+}
+
+// TestInit_FailedAttemptKeepsTheConfiguredCA: the --intermediate flag of a
+// startup that fails after the check does not reach a retry on the same App
+// without the flag, which is refused for the file's own index. Not parallel:
+// it replaces initStoresFn.
+func TestInit_FailedAttemptKeepsTheConfiguredCA(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	a.CAConfig = &trustedca.CAConfig{
+		SelectedCA: 7,
+		Identity:   make([]quicbaasca.CAIdentity, 2),
+	}
+	starts, seen := 0, 0
+	stubStoresFn(t, func(a *App) {
+		starts++
+		seen = a.CAConfig.SelectedCA
+	})
+	stopAtWebServices(a)
+
+	_, err := a.Init(context.Background(), &AppInitParams{PlatformCA: 1})
+	require.ErrorAs(t, err, new(ErrWebServiceValidation), "Init gets past the stores")
+	assert.Equal(t, 1, seen, "the attempt uses the flag")
+	assert.Equal(t, 7, a.CAConfig.SelectedCA, "the configured index is back")
+
+	_, err = a.Init(context.Background(), &AppInitParams{})
+	var target *ErrSelectedCAOutOfRange
+	require.ErrorAs(t, err, &target)
+	assert.Equal(t, 7, target.Index)
+	assert.Equal(t, 1, starts, "the retry starts no datastore")
+}
+
+// TestInit_NoCAConfiguration: an absent certificate-authority section selects
+// no issuing CA, so Init starts the stores. Not parallel: it replaces
+// initStoresFn.
+func TestInit_NoCAConfiguration(t *testing.T) {
+	a := secretsFileBackendApp(t, "memory")
+	require.Nil(t, a.CAConfig)
+	starts := 0
+	stubStoresFn(t, func(*App) { starts++ })
+	stopAtWebServices(a)
+
+	_, err := a.Init(context.Background(), &AppInitParams{PlatformCA: 1})
+	require.ErrorAs(t, err, new(ErrWebServiceValidation), "Init gets past the stores")
+	assert.Equal(t, 1, starts)
 }
 
 // TestInitStores_SelectedCAOutOfRange: initStores itself returns the typed
