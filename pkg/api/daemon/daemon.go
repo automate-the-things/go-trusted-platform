@@ -566,10 +566,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 	}
 
-	// Create a default in-memory IPAM allocator. This allows IPAM pool CRUD to
-	// work over all transports even when no persistent backend is configured.
-	// Production deployments replace this with a QuicBaaS-backed allocator.
-	defaultIPAM := ipambackends.NewMemoryBackend()
+	// Every transport serves the one IPAM allocator the application filled at
+	// start: a second one would hide the seeded pools and keep a pool made
+	// through the API out of the configured backend. Without one (the SDN
+	// start built no IPAM) pool CRUD still works, from memory.
+	ipamAllocator := config.IPAMAllocator
+	if ipamAllocator == nil {
+		ipamAllocator = ipambackends.NewMemoryBackend()
+	}
 
 	// Build the local gateway perf backend when the daemon has OVS access.
 	// The perf service measures REAL flow programming (timed
@@ -605,7 +609,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			"socket", config.GatewayDatapathSocket)
 	}
 	gatewayService := NewGatewayService(append(gatewayOpts,
-		WithIPAMAllocator(defaultIPAM),
+		WithIPAMAllocator(ipamAllocator),
 		WithGatewaySystemTenant(config.PlatformTenantID),
 		WithGatewayCertificateUsers(iamService.Client()),
 		gatewayPermissionOption(config, iamService.PEP()),
@@ -1348,9 +1352,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 		// Wire the full gateway QUIC adapter so that IPAM pool CRUD (sub-opcodes
 		// 0x08, 0x0C-0x0F) and zone operations (0x10-0x14) are both served over QUIC.
-		// defaultIPAM is the in-memory allocator created above. zoneSvcInstance may
-		// be nil — zone methods degrade to StatusUnavailable in that case.
-		quicGatewaySvc := newFullGatewayQUICAdapter(defaultIPAM, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
+		// ipamAllocator is the one the gRPC, REST and MCP transports serve.
+		// zoneSvcInstance may be nil — zone methods degrade to
+		// StatusUnavailable in that case.
+		quicGatewaySvc := newFullGatewayQUICAdapter(ipamAllocator, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
 		gatewayQUICHandler := quic.NewGatewayHandler(quicLogger, quicGatewaySvc)
 		// The perf sub-opcodes (0x36-0x38) read the shared gateway service's
 		// perf backend like every other transport; with none wired they
