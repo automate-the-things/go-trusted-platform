@@ -315,7 +315,8 @@ func (v DesiredVIP) Key() string {
 }
 
 func (v DesiredVIP) validate(i int) error {
-	if _, err := netip.ParseAddr(v.Address); err != nil {
+	address, err := netip.ParseAddr(v.Address)
+	if err != nil {
 		return &ErrDesiredConfigInvalid{Field: vipField(i, "address"), Reason: err.Error()}
 	}
 	if v.Port == 0 {
@@ -330,8 +331,12 @@ func (v DesiredVIP) validate(i int) error {
 		return &ErrDesiredConfigInvalid{Field: vipField(i, "backends"), Reason: "at least one backend is required"}
 	}
 	for j, b := range v.Backends {
-		if _, err := netip.ParseAddr(b.Address); err != nil {
+		backend, err := netip.ParseAddr(b.Address)
+		if err != nil {
 			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].address", Reason: err.Error()}
+		}
+		if backend.Is4() != address.Is4() {
+			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].address", Reason: "must be of the VIP's IP version"}
 		}
 		if b.Port == 0 {
 			return &ErrDesiredConfigInvalid{Field: vipField(i, "backends") + "[" + itoa(j) + "].port", Reason: "must be non-zero"}

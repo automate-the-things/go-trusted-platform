@@ -14,7 +14,6 @@
 package loadbalancer
 
 import (
-	"fmt"
 	"net/netip"
 	"time"
 )
@@ -73,7 +72,7 @@ var ipProtocols = map[string]uint8{
 
 // Backend is one load-balanced endpoint behind a VIP.
 type Backend struct {
-	// Address is the backend IPv4 address.
+	// Address is the backend address, of the VIP's IP version.
 	Address netip.Addr
 
 	// Port is the backend L4 port.
@@ -98,7 +97,7 @@ func (b Backend) addrPort() netip.AddrPort {
 
 // Validate checks the backend address and port.
 func (b Backend) Validate() error {
-	if !b.Address.IsValid() || !b.Address.Is4() {
+	if !servable(b.Address) {
 		return ErrInvalidBackend
 	}
 	if b.Port == 0 {
@@ -109,7 +108,8 @@ func (b Backend) Validate() error {
 
 // VIP is a virtual IP:port whose traffic is distributed across backends.
 type VIP struct {
-	// Address is the virtual IPv4 address.
+	// Address is the virtual address, IPv4 or IPv6. A service with both is
+	// two VIPs.
 	Address netip.Addr
 
 	// Port is the virtual L4 port.
@@ -134,7 +134,7 @@ func (v VIP) key() vipKey {
 // Validate checks the VIP definition against the configured backend limit.
 // A zero maxBackends disables the limit check.
 func (v VIP) Validate(maxBackends int) error {
-	if !v.Address.IsValid() || !v.Address.Is4() {
+	if !servable(v.Address) {
 		return ErrInvalidVIPAddress
 	}
 	if v.Port == 0 {
@@ -159,6 +159,9 @@ func (v VIP) Validate(maxBackends int) error {
 		if err := b.Validate(); err != nil {
 			return err
 		}
+		if familyOf(b.Address) != familyOf(v.Address) {
+			return ErrBackendFamily
+		}
 		ap := b.addrPort()
 		if _, dup := seen[ap]; dup {
 			return ErrDuplicateBackend
@@ -175,10 +178,10 @@ type vipKey struct {
 	port  uint16
 }
 
-// String renders the key as "<proto>/<addr>:<port>", the form used as the
-// conntrack zone allocator key and in log messages.
+// String renders the key as "<proto>/<addr>:<port>", with an IPv6 address in
+// brackets: the text the group ID is derived from, also used in log messages.
 func (k vipKey) String() string {
-	return fmt.Sprintf("%s/%s:%d", k.proto, k.addr, k.port)
+	return k.proto + "/" + netip.AddrPortFrom(k.addr, k.port).String()
 }
 
 // Config is the load balancer service configuration.
@@ -214,7 +217,8 @@ type Config struct {
 	// segment as the backend it is balanced to would otherwise get the
 	// backend's reply straight from the backend, bypassing the gateway
 	// and its reverse translation, and drop it. Clients outside these
-	// prefixes keep their own source address.
+	// prefixes keep their own source address. IPv4 and IPv6 prefixes stand
+	// in one list; a VIP uses those of its own IP version.
 	HairpinPrefixes []netip.Prefix
 
 	// VIPs are the config-driven virtual IPs installed at Start.
@@ -261,7 +265,7 @@ func (c Config) Validate() error {
 		return ErrInvalidMaxBackends
 	}
 	for _, p := range c.HairpinPrefixes {
-		if !p.IsValid() || !p.Addr().Is4() {
+		if !validHairpinPrefix(p) {
 			return ErrInvalidHairpinPrefix
 		}
 	}
