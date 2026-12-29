@@ -91,7 +91,7 @@ type declared struct {
 func requireEnv(t *testing.T, name string) string {
 	t.Helper()
 	v := os.Getenv(name)
-	require.NotEmptyf(t, v, "%s is unset: run the suite with make integration-test-writerclass", name)
+	require.NotEmptyf(t, v, "%s is unset: build/docker/devcontainer/run-integration-tests.sh sets it for the writerclass target", name)
 	return v
 }
 
