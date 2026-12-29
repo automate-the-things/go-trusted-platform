@@ -27,6 +27,7 @@ import (
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	dbfactory "github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
@@ -239,31 +240,54 @@ func (a *KMSServerAdapter) GenerateKey(ctx context.Context, req *pb.GenerateKeyR
 	}, nil
 }
 
+// generatedKeyCleanupTimeout bounds the delete of a key whose metadata could
+// not be recorded.
+const generatedKeyCleanupTimeout = 10 * time.Second
+
 // recordGeneratedKeyMetadata applies a generate request's description and
 // tags to the key just generated and returns the metadata the KMS recorded.
 // The SDK GenerateKeyRequest has no description or tags, so they travel as a
-// metadata update; with neither, the metadata is read back as it stands. The
-// SDK has no field for a key owner at all: the owner returned is the one the
-// KMS recorded, never the requested one.
+// metadata update; when that update fails the key is deleted, so the failed
+// generate leaves no key behind. With neither, the metadata is read back as it
+// stands. The SDK has no field for a key owner at all: the owner returned is
+// the one the KMS recorded, never the requested one.
 func recordGeneratedKeyMetadata(ctx context.Context, client quicbaas.KMSClient, keyID, description string, tags map[string]string) (*kms.KeyMetadataResponse, error) {
-	var meta *kms.KeyMetadataResponse
-	var err error
 	if description == "" && len(tags) == 0 {
-		meta, err = client.GetKeyMetadata(ctx, keyID)
-	} else {
-		meta, err = client.UpdateKeyMetadata(ctx, &kms.UpdateKeyMetadataRequest{
-			KeyID:       keyID,
-			Description: description,
-			Tags:        tags,
-		})
+		meta, err := client.GetKeyMetadata(ctx, keyID)
+		if err == nil && meta == nil {
+			err = ErrKMSNilMetadata{}
+		}
+		if err != nil {
+			return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: err}
+		}
+		return meta, nil
+	}
+
+	meta, err := client.UpdateKeyMetadata(ctx, &kms.UpdateKeyMetadataRequest{
+		KeyID:       keyID,
+		Description: description,
+		Tags:        tags,
+	})
+	if err == nil && meta == nil {
+		err = ErrKMSNilMetadata{}
 	}
 	if err != nil {
-		return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: err}
-	}
-	if meta == nil {
-		return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: ErrKMSNilMetadata{}}
+		deleteErr := deleteGeneratedKey(ctx, client, keyID)
+		return nil, ErrKMSGeneratedKeyMetadata{KeyID: keyID, Err: err, deleted: deleteErr == nil, deleteErr: deleteErr}
 	}
 	return meta, nil
+}
+
+// deleteGeneratedKey deletes a key whose generate request failed after the KMS
+// made it. It runs even when the request was cancelled or timed out, which may
+// be why the request failed. A key that is already gone is not an error.
+func deleteGeneratedKey(ctx context.Context, client quicbaas.KMSClient, keyID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), generatedKeyCleanupTimeout)
+	defer cancel()
+	if err := client.DeleteKey(ctx, keyID); err != nil && !sdkerrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // GetKey implements pb.KeyManagementServer.GetKey.

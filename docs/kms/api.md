@@ -101,8 +101,10 @@ and the reply's `metadata` is what the KMS recorded, read back, never an echo
 of the request. `owner` cannot be set: the SDK `GenerateKeyRequest` and
 `UpdateKeyMetadataRequest` have no owner field (go-quicbaas
 `sdk/go@v0.12.0-alpha` `client/kms/client.go:100` and `:431`), so the reply
-carries the owner the KMS recorded. A key whose metadata cannot be recorded
-fails the request with the metadata error's class; the key itself exists.
+carries the owner the KMS recorded. A generate whose
+`description` or `tags` cannot be recorded fails with the metadata error's
+class and the key is deleted. If that delete fails too, as it does for a key
+generated with `deletion_protection`, the error says that the key still exists.
 
 `POST /api/v1/kms/keys` reads a flat body: `name`, `algorithm` as a name
 (`AES-256-GCM`, `CHACHA20-POLY1305`, `RSA-2048`, `RSA-4096`, `ECDSA-P256`,
