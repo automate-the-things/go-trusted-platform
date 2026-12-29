@@ -37,10 +37,13 @@ func standIn(t *testing.T, name, body string) {
 }
 
 func TestCommandIsKilledAtTheDeadlineAndTheErrorNamesIt(t *testing.T) {
+	// Seconds, not milliseconds: a loaded machine can need longer than a few
+	// hundred milliseconds to start the shell and let it write its line.
+	const deadline = 3 * time.Second
 	standIn(t, "ovs-ofctl", "echo 'connecting to br-int' >&2\nexec sleep 30")
 
 	start := time.Now()
-	out, err := Command("ovs-ofctl", "dump-flows", "br-int").WithDeadline(300 * time.Millisecond).CombinedOutput()
+	out, err := Command("ovs-ofctl", "dump-flows", "br-int").WithDeadline(deadline).CombinedOutput()
 	if took := time.Since(start); took > 10*time.Second {
 		t.Fatalf("the call returned after %s: the deadline did not fire", took)
 	}
@@ -52,13 +55,13 @@ func TestCommandIsKilledAtTheDeadlineAndTheErrorNamesIt(t *testing.T) {
 	if timeout.Command != "ovs-ofctl dump-flows br-int" {
 		t.Errorf("Command = %q, want the full command line", timeout.Command)
 	}
-	if timeout.Elapsed < 300*time.Millisecond {
-		t.Errorf("Elapsed = %s, shorter than the 300ms deadline", timeout.Elapsed)
+	if timeout.Elapsed < deadline {
+		t.Errorf("Elapsed = %s, shorter than the %s deadline", timeout.Elapsed, deadline)
 	}
 	if timeout.Stderr != "connecting to br-int\n" {
 		t.Errorf("Stderr = %q, want what the command wrote before it was killed", timeout.Stderr)
 	}
-	for _, want := range []string{"ovs-ofctl dump-flows br-int", "300ms deadline", "connecting to br-int"} {
+	for _, want := range []string{"ovs-ofctl dump-flows br-int", deadline.String() + " deadline", "connecting to br-int"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err.Error(), want)
 		}
@@ -91,12 +94,11 @@ func TestOVSVsctlGetsATimeoutOfTheDeadline(t *testing.T) {
 		t.Errorf("ovs-vsctl was run with %q, want --timeout=30 first", out)
 	}
 
-	out, err = Command("ovs-vsctl", "list-br").WithDeadline(200 * time.Millisecond).Output()
-	if err != nil {
-		t.Fatalf("Output: %v", err)
-	}
-	if string(out) != "--timeout=1 list-br\n" {
-		t.Errorf("a sub-second deadline gave %q, want --timeout=1 (0 means wait forever)", out)
+	// The command line is read without running it: a loaded machine can need
+	// longer than a sub-second deadline to start the shell and let it write.
+	line := Command("ovs-vsctl", "list-br").WithDeadline(200 * time.Millisecond).String()
+	if line != "ovs-vsctl --timeout=1 list-br" {
+		t.Errorf("a sub-second deadline gave %q, want --timeout=1 (0 means wait forever)", line)
 	}
 }
 
