@@ -29,6 +29,7 @@ import (
 	tpconfig "github.com/jeremyhahn/go-trusted-platform/pkg/config"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ipam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/vtpm"
@@ -196,6 +197,13 @@ type Config struct {
 	// serves the gateway load-balancer, NAT64 and perf verbs from gatewayd
 	// over live IPC (#660); empty leaves them unavailable.
 	GatewayDatapathSocket string `yaml:"gateway_datapath_socket"`
+
+	// IPAMAllocator is the allocator every transport serves the IPAM verbs
+	// from. serve hands over the application's own (App.IPAMAllocator), which
+	// holds the pools seeded at start and writes to the configured backend.
+	// Nil, on a node whose SDN start built no allocator, selects an empty
+	// in-memory one.
+	IPAMAllocator ipam.Allocator `yaml:"-" json:"-"`
 }
 
 // csrKMS returns the platform KMS a CSR's key is checked against before the
