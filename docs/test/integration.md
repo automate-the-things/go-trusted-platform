@@ -741,6 +741,8 @@ builds (`platformd`, `platformctl`, `gatewayd`, `platformctl-static` and
 `platform-initrd`) go there. The daemon's state, its logs and its socket stay
 below `/tmp`. A test that writes more than 4 GB below `/tmp` fails with "no
 space left on device": write large files below `t.TempDir()`.
+The ISO suites remove a subtest's own folder and images when the subtest ends,
+whether it passes or fails; `ISO_TEST_SKIP_CLEANUP=1` keeps them.
 
 Those containers also run under the host's `ci.slice` cgroup parent, so the host
 bounds them together. The Makefile's `CI_CGROUP_PARENT` (default `ci.slice`) is

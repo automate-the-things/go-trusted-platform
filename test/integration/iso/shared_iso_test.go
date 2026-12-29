@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -135,4 +137,94 @@ func countWrapped(err error) int {
 		return len(multi.Unwrap())
 	}
 	return 0
+}
+
+const (
+	// envCleanupChildMode makes TestSubtestCleanup run one subtest that ends
+	// as the mode says, in a child process: a failing subtest would fail this
+	// suite.
+	envCleanupChildMode = "ISO_TEST_CLEANUP_CHILD_MODE"
+	cleanupChildPass    = "pass"
+	cleanupChildFail    = "fail"
+
+	cleanupOwnDir       = "own"
+	cleanupCreatedImage = "trusted-alpine-dev-x86_64.iso"
+	cleanupEarlierImage = "trusted-alpine-earlier-x86_64.iso"
+	cleanupSharedISO    = "shared.iso"
+	cleanupReport       = "after-subtest"
+)
+
+// TestSubtestCleanup runs a subtest with SubtestWorkDir and
+// RemoveCreatedImages in a child process and reads what the child saw right
+// after the subtest ended, before its suite did.
+func TestSubtestCleanup(t *testing.T) {
+	if mode := os.Getenv(envCleanupChildMode); mode != "" {
+		runCleanupChild(t, mode)
+		return
+	}
+
+	for _, tc := range []struct {
+		name, mode, skip string
+		kept             bool
+	}{
+		{"passing subtest", cleanupChildPass, "", false},
+		{"failing subtest", cleanupChildFail, "", false},
+		{"passing subtest, cleanup off", cleanupChildPass, "1", true},
+		{"failing subtest, cleanup off", cleanupChildFail, "1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range []string{cleanupSharedISO, cleanupEarlierImage} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600))
+			}
+			self, err := os.Executable()
+			require.NoError(t, err)
+			child := exec.CommandContext(t.Context(), self, "-test.run=^TestSubtestCleanup$")
+			child.Dir = dir
+			child.Env = append(os.Environ(), envCleanupChildMode+"="+tc.mode, EnvISOTestSkipCleanup+"="+tc.skip)
+
+			out, err := child.CombinedOutput()
+
+			if tc.mode == cleanupChildFail {
+				require.Error(t, err, "the child's subtest fails: %s", out)
+				assert.Contains(t, string(out), "planned failure")
+			} else {
+				require.NoError(t, err, "%s", out)
+			}
+			report, err := os.ReadFile(filepath.Join(dir, cleanupReport))
+			require.NoError(t, err, "%s", out)
+			assert.Equal(t, cleanupState(tc.kept, tc.kept), string(report))
+			for _, name := range []string{cleanupSharedISO, cleanupEarlierImage} {
+				content, err := os.ReadFile(filepath.Join(dir, name))
+				require.NoError(t, err, "%s is not the subtest's own", name)
+				assert.Equal(t, name, string(content))
+			}
+		})
+	}
+}
+
+// runCleanupChild runs the subtest in the current directory, then writes to
+// cleanupReport whether the subtest's directory and image are still there.
+func runCleanupChild(t *testing.T, mode string) {
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+
+	t.Run("subtest", func(t *testing.T) {
+		RemoveCreatedImages(t)
+		dir := SubtestWorkDir(t, cwd, cleanupOwnDir)
+		require.NoError(t, linkOrCopy(filepath.Join(cwd, cleanupSharedISO), alpineISOPath(dir)))
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "iso", "boot"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(cwd, cleanupCreatedImage), []byte("image"), 0o600))
+		if mode == cleanupChildFail {
+			t.Fatal("planned failure")
+		}
+	})
+
+	state := cleanupState(DirExists(filepath.Join(cwd, cleanupOwnDir)), FileExists(filepath.Join(cwd, cleanupCreatedImage)))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, cleanupReport), []byte(state), 0o600))
+}
+
+// cleanupState is the text of a cleanupReport.
+func cleanupState(dirKept, imageKept bool) string {
+	return fmt.Sprintf("directory kept: %t, image kept: %t", dirKept, imageKept)
 }
