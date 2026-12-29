@@ -43,6 +43,16 @@ type ManifestEntry struct {
 	// that boots the set's diskless root, empty for one that installs to its
 	// disk.
 	BootModel string `yaml:"boot_model,omitempty" json:"boot_model,omitempty"`
+	// StateVolume is the volume that keeps a diskless node's state; nil for
+	// a node without one, and in a manifest written before the field.
+	StateVolume *ManifestStateVolume `yaml:"state_volume,omitempty" json:"state_volume,omitempty"`
+}
+
+// ManifestStateVolume is a node's state volume: its size in bytes and its
+// storage class, empty for the default class.
+type ManifestStateVolume struct {
+	Size  int64  `yaml:"size" json:"size"`
+	Class string `yaml:"class,omitempty" json:"class,omitempty"`
 }
 
 // DiscoveredNodeInfo holds the minimal fields needed to build manifest
@@ -56,6 +66,7 @@ type DiscoveredNodeInfo struct {
 	Architecture string
 	MediaSet     string
 	BootModel    string
+	StateVolume  *ManifestStateVolume
 }
 
 // BuildManifest creates a manifest from discovered node info. One entry is
@@ -76,6 +87,7 @@ func BuildManifest(nodes []DiscoveredNodeInfo) *Manifest {
 				Architecture: node.Architecture,
 				MediaSet:     node.MediaSet,
 				BootModel:    node.BootModel,
+				StateVolume:  node.StateVolume,
 			})
 		}
 	}
