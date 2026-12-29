@@ -270,7 +270,8 @@ profiles.
 Both clients (`provisioning.GetConfiguration`) refuse a server URL that is not
 `https` before they send anything, follow a redirect only within the scheme,
 host and port of that URL (`ErrConfigurationOrigin`), and refuse a response
-above 1 MiB (`ErrInvalidResponse`).
+above 1 MiB (`ErrInvalidResponse`). Hosts are compared in their ASCII form
+(IDNA), the name the client connects to; a host that has none is refused.
 
 Status codes: `401` no client certificate, or one the platform CA did not issue;
 `403` no device records the certificate as its IDevID, or the device

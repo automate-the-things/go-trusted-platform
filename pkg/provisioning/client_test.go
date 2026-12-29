@@ -709,6 +709,18 @@ func TestSameHTTPSOrigin(t *testing.T) {
 		{"https://cp.example", "https://cp.example:8443", false},
 		{"https://cp.example", "https://cp.example.evil", false},
 		{"https://cp.example", "http://cp.example:443", false},
+		// EqualFold calls the final and the medial sigma equal; IDNA gives
+		// them two ASCII names.
+		{"https://βόλος.example", "https://βόλοσ.example", false},
+		{"https://βόλος.example", "https://ΒΌΛΟς.example:443/x", true},
+		{"https://βόλος.example", "https://xn--nxasmm1c.example", true},
+		{"https://βόλος.example", "https://xn--nxasmq6b.example", false},
+		{"https://bücher.example", "https://BÜCHER.example", true},
+		{"https://bücher.example", "https://XN--bcher-kva.example", true},
+		// A joiner outside its context has no ASCII form, on either side.
+		{"https://a\u200db.example", "https://a\u200db.example", false},
+		{"https://[2001:DB8::1]", "https://[2001:db8::1]:443", true},
+		{"https://cp_1.example", "https://CP_1.example", true},
 	} {
 		a, err := url.Parse(tc.a)
 		require.NoError(t, err)
