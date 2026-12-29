@@ -206,3 +206,25 @@ func TestShutdown_NoSwitchServiceStillStops(t *testing.T) {
 	require.NoError(t, closeErr)
 	require.NoError(t, stopErr)
 }
+
+type orderedWebServer struct{ order *[]string }
+
+func (w orderedWebServer) Shutdown() { *w.order = append(*w.order, "web") }
+
+// TestServeStop_StopsEverythingOnceInOrder pins the stop a failed startup step
+// and a signal share: web servers, Noise, switches, daemon, each one time, and
+// an error in one does not keep the next from stopping.
+func TestServeStop_StopsEverythingOnceInOrder(t *testing.T) {
+	var order []string
+	step := func(name string) error { order = append(order, name); return errors.New(name) }
+	stop := &serveStop{
+		logger:        newTestLogger(),
+		webServers:    []webServer{orderedWebServer{&order}},
+		stopNoise:     func(context.Context) error { return step("noise") },
+		closeSwitches: func() error { return step("switches") },
+		stopDaemon:    func(context.Context) error { return step("daemon") },
+	}
+	stop.run(context.Background())
+	stop.run(context.Background()) // the deferred call after a clean shutdown
+	require.Equal(t, []string{"web", "noise", "switches", "daemon"}, order)
+}
