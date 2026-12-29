@@ -265,6 +265,9 @@ func (i *installer) Install(ctx context.Context) (err error) {
 		return err
 	}
 	i.bootModel = bootModel
+	if err := i.checkInstallerCertificate(); err != nil {
+		return err
+	}
 	if bootModel == disklessroot.BootModelNBD {
 		if err := i.attachNBDExport(ctx); err != nil {
 			return err
@@ -379,7 +382,8 @@ func (i *installer) Install(ctx context.Context) (err error) {
 	// verifies against the db cert AND the firmware is in Setup Mode, and PK is
 	// written last so a failed/misconfigured enable can never strand the node.
 	// Best-effort — a failure is logged but never aborts an otherwise-bootable
-	// install.
+	// install. A certificate of the installer that cannot be used was refused in
+	// step 0, before the install changed anything.
 	if err := firmware.EnforceSecureBoot(ctx, i, diskInfo); err != nil {
 		i.logger.Warnf("[INSTALLER] Secure Boot enforcement failed: %v (system will boot unsigned)", err)
 	}
@@ -1511,27 +1515,22 @@ func (i *installer) signUKI(ctx context.Context, diskInfo *DiskInfo) error {
 // node: Secure Boot activates only when PK is written, and PK is written only
 // after the signed UKI is confirmed to verify against the db certificate being
 // enrolled. Foreseeable failures warn-and-skip (return nil). An installer
-// certificate that the configuration names and that does not resolve returns an
-// error before anything is written to the firmware, and an unexpected failure
-// after every guard returns one too; the caller logs both without aborting the
-// install.
+// certificate that does not resolve returns an error before anything is written
+// to the firmware; Install refused it before it started (checkInstallerCertificate),
+// so here it is a medium that changed since. An unexpected failure after every
+// guard returns an error too. Install logs an error of this step and goes on: the
+// machine boots, and does not enforce.
 func (i *installer) enforceSecureBoot(ctx context.Context, diskInfo *DiskInfo) error {
-	if i.config.SecureBoot == nil || !i.config.SecureBoot.Enabled || !i.config.SecureBoot.Enforce {
+	if !i.secureBootEnforced() {
 		return nil
 	}
 	i.logger.Info("[SECUREBOOT] Enforcement requested — running verify-before-enforce gate")
 
-	// Step 1: the certificate of the installer. One the configuration names and
-	// that does not resolve is an error of the configuration, not a state of the
-	// firmware, so the caller learns that this machine is not enforcing. Nothing
-	// has been written to the firmware here: the machine boots as before.
+	// Step 1: the certificate of the installer. Nothing has been written to the
+	// firmware here: without it the machine boots as before.
 	installCerts, err := i.resolveInstallerEnrollCerts()
 	if err != nil {
-		if i.config.SecureBoot.InstallDB.CertURI != "" {
-			return err
-		}
-		i.logger.Warn("[SECUREBOOT] could not resolve the certificate of the installer; skipping Secure Boot enforcement", "error", err)
-		return nil
+		return err
 	}
 
 	// Step 2: resolve the DB signer + certificate exactly as signUKI did. The
@@ -1613,6 +1612,33 @@ func (i *installer) resolveSecureBootEnrollCerts() (*x509.Certificate, *x509.Cer
 		return nil, nil, ErrSecureBoot("resolve KEK certificate", err)
 	}
 	return pkCert, kekCert, nil
+}
+
+// secureBootEnforced reports whether the configuration asks for the Secure Boot
+// keys to be enrolled into the firmware.
+func (i *installer) secureBootEnforced() bool {
+	return i.config.SecureBoot != nil && i.config.SecureBoot.Enabled && i.config.SecureBoot.Enforce
+}
+
+// checkInstallerCertificate refuses, before Install changes anything, an install
+// that has to enforce Secure Boot with a certificate of the installer that is
+// named and missing, or that is not a certificate: the enforcement step could
+// only skip, and the install would end well on a machine that does not enforce.
+// U-Boot has its keys built in and enrolls none, and an image build has the
+// firmware of the build host, so nothing is checked for them. A named file on the
+// target's root that is not there yet is left to the enforcement step: the
+// install may bring it.
+func (i *installer) checkInstallerCertificate() error {
+	if i.bootFirmwareType() != BootFirmwareUEFI || i.config.Target == InstallTargetImage || !i.secureBootEnforced() {
+		return nil
+	}
+	_, err := i.resolveInstallerEnrollCerts()
+	path := filepath.Clean(fileURIPath(i.config.SecureBoot.InstallDB.CertURI))
+	if errors.Is(err, fs.ErrNotExist) && strings.HasPrefix(path, targetMountPoint+"/") {
+		i.logger.Warn("[SECUREBOOT] the certificate of the installer is not on the target yet; the enforcement step reads it", "path", path)
+		return nil
+	}
+	return err
 }
 
 // resolveInstallerEnrollCerts returns the certificate of the installer, which

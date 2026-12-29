@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
@@ -243,8 +245,82 @@ func TestResolveInstallerEnrollCerts(t *testing.T) {
 	assert.Equal(t, ErrorTypeSecureBoot, ierr.Type)
 }
 
-// TestFileURIPath covers the case-insensitive file:// scheme extraction and the
-// non-file:// (kms://, empty) cases.
+// TestInstall_ChecksTheInstallerCertificateFirst: an install that has to enforce
+// Secure Boot with a certificate of the installer it cannot use ends with the
+// typed error before the TPM is cleared or the disk is written. Every other
+// install reaches the disk, also without the certificate.
+func TestInstall_ChecksTheInstallerCertificateFirst(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.crt")
+	writeTestCertPEM(t, valid, "INSTALL-DB")
+	malformed := filepath.Join(dir, "malformed.crt")
+	require.NoError(t, os.WriteFile(malformed, []byte("not a certificate"), 0o644))
+	absent := filepath.Join(dir, "absent.crt")
+
+	// The keys directory of a machine without media is below the target's
+	// mount point, so a DB key-uri that climbs out of it names a test directory.
+	keysDirWith := func(t *testing.T, content string) string {
+		keysDir := t.TempDir()
+		if content != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(keysDir, SecureBootInstallCertFile), []byte(content), 0o644))
+		}
+		return "file://.." + filepath.Join(keysDir, "DB.key")
+	}
+
+	const diskNode = "alpine_start=autoinstall"
+	for name, tc := range map[string]struct {
+		certURI string
+		inKeys  string
+		cmdline string
+		change  func(*Config)
+		refused bool
+	}{
+		"named and missing":              {certURI: "file://" + absent, refused: true},
+		"named and malformed":            {certURI: "file://" + malformed, refused: true},
+		"in a KMS and none staged":       {certURI: "kms://platform/installer-cert", refused: true},
+		"default and malformed":          {inKeys: "not a certificate", refused: true},
+		"default and missing":            {},
+		"named and valid":                {certURI: "file://" + valid},
+		"named on the target, not there": {certURI: "file://" + targetMountPoint + "/" + filepath.Base(dir) + "/absent.crt"},
+		"not to be enforced":             {certURI: "file://" + absent, change: func(c *Config) { c.SecureBoot.Enforce = false }},
+		"Secure Boot is off":             {certURI: "file://" + absent, change: func(c *Config) { c.SecureBoot.Enabled = false }},
+		"U-Boot":                         {certURI: "file://" + absent, change: func(c *Config) { c.Boot = &BootConfig{Firmware: BootFirmwareUBoot} }},
+		"image build":                    {certURI: "file://" + absent, change: func(c *Config) { c.Target = InstallTargetImage }},
+		"diskless":                       {certURI: "file://" + absent, cmdline: diskNode + " platform_boot_model=" + disklessroot.BootModel},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmdline := tc.cmdline
+			if cmdline == "" {
+				cmdline = diskNode
+			}
+			r := newInstallRecorder(t, cmdline)
+			r.disk.On("CreatePartitionTable", mock.Anything, mock.Anything).Return(errors.New("disk touched")).Maybe()
+			r.installer.config.SecureBoot = &SecureBootConfig{
+				Enabled:   true,
+				Enforce:   true,
+				DB:        SecureBootKeyRef{KeyURI: keysDirWith(t, tc.inKeys)},
+				InstallDB: SecureBootKeyRef{CertURI: tc.certURI},
+			}
+			if tc.change != nil {
+				tc.change(r.installer.config)
+			}
+
+			err := r.installer.Install(context.Background())
+
+			if !tc.refused {
+				require.ErrorContains(t, err, "disk touched")
+				return
+			}
+			var installErr *InstallerError
+			require.ErrorAs(t, err, &installErr)
+			assert.Equal(t, ErrorTypeSecureBoot, installErr.Type)
+			assert.Empty(t, *r.modprobes, "the TPM was not cleared")
+			r.disk.AssertNotCalled(t, "CreatePartitionTable", mock.Anything, mock.Anything)
+			r.os.AssertNotCalled(t, "InstallBase", mock.Anything, mock.Anything)
+		})
+	}
+}
+
 // TestEnforceSecureBoot_ConfiguredInstallerCertificate: a configured
 // certificate of the installer that cannot be read reaches the caller as a
 // typed error, and the step stops there, before it resolves or writes any key.
@@ -296,6 +372,8 @@ func TestEnforceSecureBoot_ConfiguredInstallerCertificate(t *testing.T) {
 	})
 }
 
+// TestFileURIPath covers the case-insensitive file:// scheme extraction and the
+// non-file:// (kms://, empty) cases.
 func TestFileURIPath(t *testing.T) {
 	assert.Equal(t, "/etc/secureboot/PK.crt", fileURIPath("file:///etc/secureboot/PK.crt"))
 	assert.Equal(t, "/etc/secureboot/PK.crt", fileURIPath("FILE:///etc/secureboot/PK.crt"))
