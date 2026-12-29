@@ -13,4 +13,4 @@ DMTF publishes DSP0268 at <https://www.dmtf.org/dsp/DSP0268> and the schemas at 
 
 What the platform uses of `ComponentIntegrity`: the resources whose `ComponentIntegrityType` is `SPDM`, and their action `SPDMGetSignedMeasurements`. The action takes a nonce of 32 bytes in hexadecimal. Its answer has the signed statement (`SignedMeasurements`), the SPDM version, the hash and signature algorithms and a link to the certificate chain.
 
-The answer with the chain in place of the link is go-xkms's format for a device's statement (row `device-evidence`), and go-xkms pins SPDM itself (DMTF DSP0274).
+go-xkms has the format of a device's statement (row `device-evidence`) and pins SPDM itself (DMTF DSP0274).
