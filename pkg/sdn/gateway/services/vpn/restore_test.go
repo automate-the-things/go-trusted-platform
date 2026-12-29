@@ -1105,6 +1105,213 @@ func restartWithConfig(t *testing.T, h *harness, deps Deps, cfg Config) error {
 	return svc.Restore(ctx)
 }
 
+const reinstallFailed = "vpn: peer reinstall failed; owed to the sweep"
+
+// A reinstall that fails is logged and owed to the Sweep; the other leases
+// are installed, and a peer the plane refuses is never counted as installed.
+func TestReinstall_AFailureIsRetriedByTheSweep(t *testing.T) {
+	ctx := context.Background()
+	r := newRestartHarness(t)
+	r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+	r.admitted(t, "l2", "mini-2", "100.64.0.8/32", time.Hour)
+	r.peers.fail("l1", errors.New("connection reset"))
+
+	r.restartProcess(t)
+	r.settle(t)
+	assert.False(t, r.plane.hosts("l1"))
+	assert.True(t, r.plane.hosts("l2"))
+	failed := r.logs.events(reinstallFailed)
+	require.Len(t, failed, 1)
+	assert.Equal(t, "l1", failed[0]["lease"])
+
+	r.svc.Sweep(ctx)
+	assert.False(t, r.plane.hosts("l1"))
+	assert.Len(t, r.logs.events(reinstallFailed), 2, "a failure stays owed")
+
+	r.peers.fail("l1", nil)
+	before := r.peers.installCount()
+	r.svc.Sweep(ctx)
+	assert.True(t, r.plane.hosts("l1"))
+	r.svc.Sweep(ctx)
+	assert.Equal(t, before+1, r.peers.installCount(), "only the owed peer is installed, once")
+}
+
+func TestReinstall_APeerThePlaneRefusesStaysOut(t *testing.T) {
+	ctx := context.Background()
+	r := newRestartHarness(t)
+	r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Minute)
+	next := newManagedFakePlane(DataPlaneMASQUE, new([]string))
+	next.installErr = &ErrInvalidRequest{Field: "address", Reason: "outside the hub network"}
+	r.restartProcess(t)
+	r.settle(t)
+	r.plane = next
+	r.peers.mu.Lock()
+	r.peers.host = hostOf(t, next)
+	r.peers.host.now = r.clock.Now
+	r.peers.number++
+	close(r.peers.changed)
+	r.peers.changed = make(chan struct{})
+	r.peers.mu.Unlock()
+	r.settle(t)
+	r.svc.Sweep(ctx)
+	assert.Zero(t, next.count())
+	assert.Len(t, r.logs.events(reinstallFailed), 2)
+
+	r.clock.Advance(time.Minute)
+	r.svc.Sweep(ctx)
+	_, err := r.store.Get(ctx, "l1")
+	var nf *ErrLeaseNotFound
+	require.ErrorAs(t, err, &nf, "the lease still ends at its deadline")
+	r.svc.Sweep(ctx)
+	assert.Len(t, r.logs.events(reinstallFailed), 2, "an ended lease owes no reinstall")
+}
+
+// failingListStore is a lease store whose List fails while err is set.
+type failingListStore struct {
+	LeaseStore
+	err atomic.Pointer[error]
+}
+
+func (s *failingListStore) List(ctx context.Context) ([]*Lease, error) {
+	if err := s.err.Load(); err != nil {
+		return nil, *err
+	}
+	return s.LeaseStore.List(ctx)
+}
+
+func TestReinstall_AFailedLeaseListIsRetriedByTheSweep(t *testing.T) {
+	r := newRestartHarness(t)
+	r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+	store := &failingListStore{LeaseStore: r.store}
+	cause := errors.New("store down")
+	store.err.Store(&cause)
+	r.settle(t) // the follower is parked: nothing reads the store
+	r.svc.deps.Leases = store
+
+	r.restartProcess(t)
+	r.settle(t)
+	assert.Zero(t, r.plane.count())
+	store.err.Store(nil)
+	r.svc.Sweep(context.Background())
+	assert.True(t, r.plane.hosts("l1"))
+}
+
+// A lease whose rejected peer still waits for its removal, or whose address
+// another device holds, gets no peer although its record is stored.
+func TestReinstall_SkipsALeaseThatLostItsPlace(t *testing.T) {
+	r := newRestartHarness(t)
+	rejected := r.admitted(t, "rejected", "mini-1", "100.64.0.7/32", time.Hour)
+	moved := r.admitted(t, "moved", "mini-2", "100.64.0.8/32", time.Hour)
+	r.svc.owePeerRetry(DataPlaneMASQUE, rejected)
+	r.ipam.mu.Lock()
+	r.ipam.allocated[moved.Address.Addr()] = "mini-3"
+	r.ipam.mu.Unlock()
+
+	r.restartProcess(t)
+	r.settle(t)
+	assert.Zero(t, r.plane.count())
+}
+
+// A client refused its renewal still holds its older deadline: the new host
+// gets the peer at that deadline and the owed extension moves it. Past that
+// deadline nothing is installed, and the Sweep ends the lease.
+func TestReinstall_ARefusedRenewalKeepsTheClientsDeadline(t *testing.T) {
+	ctx := context.Background()
+	refused := func(t *testing.T) (*restartHarness, *Lease) {
+		r := newRestartHarness(t)
+		lease := r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+		lease.ClientExpiresAt = r.clock.Now().Add(time.Minute)
+		require.NoError(t, r.store.Put(ctx, lease))
+		return r, lease
+	}
+
+	t.Run("before it", func(t *testing.T) {
+		r, lease := refused(t)
+		r.restartProcess(t)
+		r.settle(t)
+		require.True(t, r.plane.hosts("l1"))
+		assert.True(t, lease.ClientExpiresAt.Equal(r.plane.installed["l1"].ExpiresAt))
+		r.svc.Sweep(ctx)
+		require.NoError(t, r.peers.current().host.ExpirePeers(ctx, lease.ClientExpiresAt))
+		assert.True(t, r.plane.hosts("l1"), "the sweep extended the peer to the stored deadline")
+	})
+
+	t.Run("after it", func(t *testing.T) {
+		r, _ := refused(t)
+		r.clock.Advance(time.Minute)
+		r.restartProcess(t)
+		r.settle(t)
+		assert.Zero(t, r.plane.count())
+		r.svc.Sweep(ctx)
+		_, err := r.store.Get(ctx, "l1")
+		var nf *ErrLeaseNotFound
+		require.ErrorAs(t, err, &nf)
+	})
+}
+
+// The host answers the extension of a peer it does not hold yet as if the
+// lease had expired: the extension waits, and the lease is not revoked.
+func TestReinstall_AnOwedExtensionWaitsForThePeer(t *testing.T) {
+	ctx := context.Background()
+	r := newRestartHarness(t)
+	lease := r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+	r.svc.oweExtension(lease)
+	r.peers.fail("l1", errors.New("connection reset"))
+	r.restartProcess(t)
+	r.settle(t)
+
+	r.svc.Sweep(ctx)
+	_, err := r.store.Get(ctx, "l1")
+	require.NoError(t, err, "the lease is kept while its peer waits")
+	assert.True(t, r.svc.extensionOwed("l1"))
+
+	r.peers.fail("l1", nil)
+	r.svc.Sweep(ctx)
+	assert.True(t, r.plane.hosts("l1"))
+	assert.False(t, r.svc.extensionOwed("l1"))
+}
+
+// A new process that answers an extension before the service has seen its
+// connection does not end the lease.
+func TestReinstall_AnExtensionAheadOfTheReinstallKeepsTheLease(t *testing.T) {
+	ctx := context.Background()
+	r := newRestartHarness(t)
+	lease := r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+	r.svc.oweExtension(lease)
+	require.NoError(t, r.svc.Stop(ctx)) // nothing follows the connection
+	r.restartProcess(t)
+
+	r.svc.Sweep(ctx)
+	_, err := r.store.Get(ctx, "l1")
+	require.NoError(t, err)
+	assert.True(t, r.svc.extensionOwed("l1"))
+
+	require.NoError(t, r.svc.Start(ctx))
+	r.settle(t)
+	assert.True(t, r.plane.hosts("l1"))
+}
+
+// A connection replaced while the service is stopped is seen at its Start.
+func TestReinstall_AReplacementWhileStoppedIsSeenAtStart(t *testing.T) {
+	ctx := context.Background()
+	r := newRestartHarness(t)
+	r.admitted(t, "l1", "mini-1", "100.64.0.7/32", time.Hour)
+	require.NoError(t, r.svc.Stop(ctx))
+	r.restartProcess(t)
+	assert.Zero(t, r.plane.count())
+	require.NoError(t, r.svc.Start(ctx))
+	r.settle(t)
+	assert.True(t, r.plane.hosts("l1"))
+}
+
+// A client that does not report its connections is named in the log.
+func TestReinstall_AClientWithoutConnectionsIsReported(t *testing.T) {
+	h, _, _, _ := hostedHarness(t)
+	require.Eventually(t, func() bool {
+		return len(h.logs.events("vpn: a replaced data plane connection will not be seen; its peers are not reinstalled")) == 1
+	}, 5*time.Second, time.Millisecond)
+}
+
 // A lease the host already expired is dead: when the store cannot record
 // its revocation, the deletion stays owed, a restart does not reinstall
 // the peer, and a later Sweep records the deletion once the store heals.

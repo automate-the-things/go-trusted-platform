@@ -63,7 +63,7 @@ func pivErrorToHTTP(err error) int {
 func (h *pivRESTHandlers) listDevices(w http.ResponseWriter, r *http.Request) {
 	devices, err := h.service.ListDevices(r.Context())
 	if err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]interface{}{"devices": devices})
@@ -72,7 +72,7 @@ func (h *pivRESTHandlers) listDevices(w http.ResponseWriter, r *http.Request) {
 func (h *pivRESTHandlers) listSlots(w http.ResponseWriter, r *http.Request) {
 	slots, err := h.service.ListSlots(r.Context(), mux.Vars(r)["device"])
 	if err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]interface{}{"slots": slots})
@@ -81,7 +81,7 @@ func (h *pivRESTHandlers) listSlots(w http.ResponseWriter, r *http.Request) {
 func (h *pivRESTHandlers) slotInfo(w http.ResponseWriter, r *http.Request) {
 	out, err := h.service.SlotInfo(r.Context(), r.URL.Query().Get("device"), mux.Vars(r)["slot"])
 	if err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, out)
@@ -104,7 +104,7 @@ func (h *pivRESTHandlers) generate(w http.ResponseWriter, r *http.Request) {
 	defer req.Destroy()
 	out, err := h.service.Generate(r.Context(), req)
 	if err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]string{"public_key_pem": out.PublicKeyPEM})
@@ -126,7 +126,7 @@ func (h *pivRESTHandlers) doImport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer req.Destroy()
 	if err := h.service.Import(r.Context(), req); err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]bool{"imported": true})
@@ -149,7 +149,7 @@ func (h *pivRESTHandlers) sign(w http.ResponseWriter, r *http.Request) {
 	defer req.Destroy()
 	sig, err := h.service.Sign(r.Context(), req)
 	if err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string][]byte{"signature": sig})
@@ -158,7 +158,7 @@ func (h *pivRESTHandlers) sign(w http.ResponseWriter, r *http.Request) {
 func (h *pivRESTHandlers) attest(w http.ResponseWriter, r *http.Request) {
 	out, err := h.service.Attest(r.Context(), mux.Vars(r)["slot"])
 	if err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]string{
@@ -169,7 +169,7 @@ func (h *pivRESTHandlers) attest(w http.ResponseWriter, r *http.Request) {
 
 func (h *pivRESTHandlers) reset(w http.ResponseWriter, r *http.Request) {
 	if err := h.service.Reset(r.Context(), mux.Vars(r)["device"]); err != nil {
-		writeRESTJSON(w, pivErrorToHTTP(err), map[string]string{"error": err.Error()})
+		writeRESTJSON(w, pivErrorToHTTP(err), restErrorBody(err))
 		return
 	}
 	writeRESTJSON(w, http.StatusOK, map[string]bool{"reset": true})

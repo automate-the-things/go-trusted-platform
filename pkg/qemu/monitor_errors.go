@@ -66,6 +66,16 @@ func (e ErrMonitorHandshakeFailed) Unwrap() error {
 }
 
 // ErrMonitorCommandFailed is returned when a QMP command execution fails.
+// ErrMonitorNoGreeting is returned when no connection to the QMP socket began
+// with the greeting of a QEMU server within the monitor's timeout.
+type ErrMonitorNoGreeting struct {
+	SocketPath string
+}
+
+func (e ErrMonitorNoGreeting) Error() string {
+	return fmt.Sprintf("no QMP greeting from socket %s", e.SocketPath)
+}
+
 type ErrMonitorCommandFailed struct {
 	Command string
 	Cause   error
