@@ -218,7 +218,7 @@ func (f *fakeBridge) forward(t *testing.T, addr string, port uint16) []string {
 		for _, bucket := range group.Buckets {
 			action, ok := bucket.Actions[0].(*openflow.ActionCT)
 			require.True(t, ok)
-			out = append(out, bucketNAT(t, bucket, action.Zone, testConfig().Tables.Hairpin).IPv4Min.String())
+			out = append(out, bucketNAT(t, bucket, action.Zone, testConfig().Tables.Hairpin).AddrMin.String())
 		}
 		return out
 	}
@@ -270,7 +270,7 @@ func bound(name, address string, endpoints ...string) Bound {
 			Instance: fmt.Sprintf("%s-%d", name, i), Address: netip.MustParseAddr(endpoint),
 		})
 	}
-	return Bound{VRF: testVRF, Service: svc}
+	return Bound{VRF: testVRF.Number, Service: svc}
 }
 
 func TestNewProgrammer_RefusesMissingDependency(t *testing.T) {
@@ -301,7 +301,7 @@ func TestProgrammer_SyncConverges(t *testing.T) {
 	onePort := bound("web", vipA, ep1)
 	onePort.Service.Ports = onePort.Service.Ports[:1]
 	otherVRF := bound("other", vipA, ep2)
-	otherVRF.VRF = testVRF + 1
+	otherVRF.VRF = testVRF.Number + 1
 
 	steps := []struct {
 		name    string
@@ -310,19 +310,19 @@ func TestProgrammer_SyncConverges(t *testing.T) {
 		wantB   []string
 		zones   int
 	}{
-		{"one service", []Bound{bound("web", vipA, ep1, ep2)}, []string{ep1, ep2}, nil, 1},
-		{"endpoint removed", []Bound{bound("web", vipA, ep2)}, []string{ep2}, nil, 1},
-		{"no endpoint drops", []Bound{bound("web", vipA)}, nil, nil, 1},
-		{"endpoint back", []Bound{bound("web", vipA, ep1)}, []string{ep1}, nil, 1},
-		{"port removed", []Bound{onePort}, []string{ep1}, nil, 1},
-		{"second service shares the endpoint", []Bound{bound("web", vipA, ep1), bound("api", vipB, ep1)}, []string{ep1}, []string{ep1}, 1},
-		{"the sharing service leaves", []Bound{bound("web", vipA, ep1)}, []string{ep1}, nil, 1},
-		{"it comes back and the first leaves", []Bound{bound("api", vipB, ep1)}, nil, []string{ep1}, 1},
-		{"the first is back and takes over the shared flows", []Bound{bound("web", vipA, ep1), bound("api", vipB, ep1)}, []string{ep1}, []string{ep1}, 1},
-		{"it leaves the shared flows to the other", []Bound{bound("api", vipB, ep1)}, nil, []string{ep1}, 1},
-		{"an address moves to another service", []Bound{bound("web", vipB, ep2)}, nil, []string{ep2}, 1},
+		{"one service", []Bound{bound("web", vipA, ep1, ep2)}, []string{ep1, ep2}, nil, 2},
+		{"endpoint removed", []Bound{bound("web", vipA, ep2)}, []string{ep2}, nil, 2},
+		{"no endpoint drops", []Bound{bound("web", vipA)}, nil, nil, 2},
+		{"endpoint back", []Bound{bound("web", vipA, ep1)}, []string{ep1}, nil, 2},
+		{"port removed", []Bound{onePort}, []string{ep1}, nil, 2},
+		{"second service shares the endpoint", []Bound{bound("web", vipA, ep1), bound("api", vipB, ep1)}, []string{ep1}, []string{ep1}, 2},
+		{"the sharing service leaves", []Bound{bound("web", vipA, ep1)}, []string{ep1}, nil, 2},
+		{"it comes back and the first leaves", []Bound{bound("api", vipB, ep1)}, nil, []string{ep1}, 2},
+		{"the first is back and takes over the shared flows", []Bound{bound("web", vipA, ep1), bound("api", vipB, ep1)}, []string{ep1}, []string{ep1}, 2},
+		{"it leaves the shared flows to the other", []Bound{bound("api", vipB, ep1)}, nil, []string{ep1}, 2},
+		{"an address moves to another service", []Bound{bound("web", vipB, ep2)}, nil, []string{ep2}, 2},
 		{"headless has nothing", []Bound{headless}, nil, nil, 0},
-		{"a second VRF has its own zone", []Bound{bound("web", vipB, ep1), otherVRF}, []string{ep2}, []string{ep1}, 2},
+		{"a second VRF has its own zones", []Bound{bound("web", vipB, ep1), otherVRF}, []string{ep2}, []string{ep1}, 4},
 		{"empty", nil, nil, nil, 0},
 	}
 
@@ -373,7 +373,7 @@ func TestProgrammer_RestartSweepsPreviousProcess(t *testing.T) {
 	ctx := context.Background()
 	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
 	gone := bound("gone", "198.51.100.11", "192.0.2.12")
-	gone.VRF = testVRF + 1
+	gone.VRF = testVRF.Number + 1
 	kept := bound("web", "198.51.100.10", "192.0.2.11")
 	require.NoError(t, newTestProgrammer(t, bridge, allocator).Sync(ctx, []Bound{kept, gone}))
 
@@ -381,7 +381,7 @@ func TestProgrammer_RestartSweepsPreviousProcess(t *testing.T) {
 
 	assert.Equal(t, []string{"192.0.2.11"}, bridge.forward(t, "198.51.100.10", 80))
 	assert.Nil(t, bridge.forward(t, "198.51.100.11", 80))
-	assert.Len(t, allocator.Snapshot(), 1)
+	assert.Len(t, allocator.Snapshot(), 2)
 	bridge.requireSame(t, allocator, kept)
 }
 
@@ -412,7 +412,7 @@ func TestProgrammer_RestartKeepsPreviousUntilReplaced(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
 			gone := bound("gone", "198.51.100.11", old)
-			gone.VRF = testVRF + 1
+			gone.VRF = testVRF.Number + 1
 			require.NoError(t, newTestProgrammer(t, bridge, allocator).Sync(ctx, []Bound{bound("web", vip, old), gone}))
 
 			p := newTestProgrammer(t, bridge, allocator)
@@ -428,13 +428,13 @@ func TestProgrammer_RestartKeepsPreviousUntilReplaced(t *testing.T) {
 				groups = append(groups, len(bridge.groups))
 			}
 			assert.Equal(t, groups[1], groups[3], "a repeated failure uses up group IDs")
-			assert.Len(t, allocator.Snapshot(), 2)
+			assert.Len(t, allocator.Snapshot(), 4)
 
 			bridge.addGroupErr, bridge.failFlow, bridge.onFlush = nil, nil, nil
 			require.NoError(t, p.Sync(ctx, desired))
 			assert.Equal(t, []string{fresh}, bridge.forward(t, vip, 80))
 			assert.Equal(t, []string{fresh}, bridge.forward(t, vip, 53))
-			assert.Len(t, allocator.Snapshot(), 1)
+			assert.Len(t, allocator.Snapshot(), 2)
 			bridge.requireSame(t, allocator, desired...)
 		})
 	}
@@ -515,10 +515,14 @@ func TestProgrammer_ReinstallsWhatTheBridgeLost(t *testing.T) {
 func TestProgrammer_FailedInstallRollsBack(t *testing.T) {
 	ctx := context.Background()
 	bad := bound("bad", "198.51.100.11", "192.0.2.12")
-	bad.VRF = testVRF + 1
-	v6 := bad
-	v6.Service.Address = netip.MustParseAddr("2001:db8::10")
-	v6.Service.Endpoints = []Endpoint{{Instance: "v6", Address: netip.MustParseAddr("2001:db8:1::1")}}
+	bad.VRF = testVRF.Number + 1
+	large := bad
+	large.Service.Endpoints = nil
+	for i := range 1024 {
+		large.Service.Endpoints = append(large.Service.Endpoints, Endpoint{
+			Instance: fmt.Sprintf("large-%d", i), Address: netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)}),
+		})
+	}
 	sctp := bad
 	sctp.Service.Ports = []Port{{Name: "s", Protocol: "sctp", Port: 1, TargetPort: 1}}
 	good := bound("web", "198.51.100.10", "192.0.2.11")
@@ -533,7 +537,7 @@ func TestProgrammer_FailedInstallRollsBack(t *testing.T) {
 		wantErr error
 	}{
 		{"flow refused half way", bad, func(b *fakeBridge) { b.failFlow = isBad }, errSwitch},
-		{"IPv6 is refused by the switch path", v6, func(*fakeBridge) {}, nil},
+		{"more endpoints than a group holds", large, func(*fakeBridge) {}, ErrTooManyEndpoints},
 		{"unsupported protocol", sctp, func(*fakeBridge) {}, ErrProtocol},
 	}
 	for _, tt := range tests {
@@ -545,10 +549,8 @@ func TestProgrammer_FailedInstallRollsBack(t *testing.T) {
 			err := p.Sync(ctx, []Bound{tt.bad, good})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "acme/shop/bad")
-			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-			}
-			assert.Len(t, allocator.Snapshot(), 1, "the failed service's zone is released")
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Len(t, allocator.Snapshot(), 2, "the failed service's zones are released")
 			bridge.failFlow = nil
 			bridge.requireSame(t, allocator, good)
 
@@ -566,6 +568,64 @@ func TestProgrammer_FailedInstallRollsBack(t *testing.T) {
 		assert.Empty(t, bridge.groups)
 		assert.Empty(t, allocator.Snapshot())
 	})
+}
+
+// TestProgrammer_InstallsIPv6Service puts an IPv6 service on a bridge that
+// accepts what the switch client can encode.
+func TestProgrammer_InstallsIPv6Service(t *testing.T) {
+	ctx := context.Background()
+	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+	p := newTestProgrammer(t, bridge, allocator)
+	require.NoError(t, p.Sync(ctx, []Bound{bound("web", "2001:db8::10", "2001:db8:1::1")}))
+	assert.NotEmpty(t, bridge.flows)
+	assert.Len(t, bridge.groups, 2)
+	require.NoError(t, p.Stop(ctx))
+	assert.Empty(t, bridge.flows)
+	assert.Empty(t, bridge.groups)
+}
+
+// TestProgrammer_FamiliesKeepTheirHairpinLookup removes the last service of
+// one IP family from a VRF: the hairpin lookup of that family goes and the
+// one the services of the other family share stays.
+func TestProgrammer_FamiliesKeepTheirHairpinLookup(t *testing.T) {
+	const reply4, reply6 = "reg5=7,ct_zone=%d,dl_type=0x0800", "reg5=7,ct_zone=%d,dl_type=0x86dd"
+	web4 := bound("web4", "198.51.100.10", "192.0.2.11")
+	api4 := bound("api4", "198.51.100.11", "192.0.2.12")
+	web6 := bound("web6", "2001:db8::10", "2001:db8:1::11")
+	api6 := bound("api6", "2001:db8::11", "2001:db8:1::12")
+	for name, tc := range map[string]struct {
+		first, last []Bound
+		kept, gone  string
+	}{
+		"IPv4 removed": {first: []Bound{web4, web6, api6}, last: []Bound{api6}, kept: reply6, gone: reply4},
+		"IPv6 removed": {first: []Bound{web6, web4, api4}, last: []Bound{api4}, kept: reply4, gone: reply6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
+			p := newTestProgrammer(t, bridge, allocator)
+			lookups := func(match string) int {
+				found := 0
+				for zone := range 1 << 16 {
+					if _, ok := bridge.flows[flowName(zoneflows.FlowRule{
+						Table: 42, Priority: prioHairpin, Match: fmt.Sprintf(match, zone),
+					})]; ok {
+						found++
+					}
+				}
+				return found
+			}
+
+			require.NoError(t, p.Sync(ctx, tc.first))
+			assert.Equal(t, 1, lookups(tc.kept))
+			assert.Equal(t, 1, lookups(tc.gone))
+
+			require.NoError(t, p.Sync(ctx, tc.last))
+			assert.Equal(t, 1, lookups(tc.kept))
+			assert.Zero(t, lookups(tc.gone))
+			bridge.requireSame(t, allocator, tc.last...)
+		})
+	}
 }
 
 // TestProgrammer_FailedUpdateKeepsPrevious fails the update of a programmed
@@ -621,38 +681,50 @@ func TestProgrammer_FailedCleanupIsRetried(t *testing.T) {
 }
 
 // TestProgrammer_FlushesZoneBeforeRelease keeps the conntrack entries of one
-// VRF out of the next that gets its zone: the zone is flushed once nothing
-// adds to it, while it is still reserved, and stays reserved when that fails.
+// VRF out of the next that gets one of its zones: each zone is flushed once
+// nothing adds to it, while it is still reserved, and stays reserved when that
+// fails.
 func TestProgrammer_FlushesZoneBeforeRelease(t *testing.T) {
 	ctx := context.Background()
 	bridge, allocator := newFakeBridge(), ct.NewZoneAllocator(nil)
 	p := newTestProgrammer(t, bridge, allocator)
 	kept := bound("web", "198.51.100.10", "192.0.2.11")
 	leaving := bound("api", "198.51.100.11", "192.0.2.12")
-	leaving.VRF = testVRF + 1
+	leaving.VRF = testVRF.Number + 1
+	require.NoError(t, p.Sync(ctx, []Bound{kept}))
+	before := allocator.Snapshot()
 	require.NoError(t, p.Sync(ctx, []Bound{kept, leaving}))
-	zoneKey := fmt.Sprintf("vrf-%d", leaving.VRF)
-	zone, ok := allocator.Lookup(AllocatorOwner, zoneKey)
-	require.True(t, ok)
+	zones := make(map[uint16]string)
+	for _, key := range vrfZoneKeys(leaving.VRF) {
+		zone, ok := allocator.Lookup(AllocatorOwner, key)
+		require.True(t, ok)
+		zones[zone] = key
+	}
+	require.Len(t, zones, 2)
 
 	bridge.flushErr = errSwitch
 	require.ErrorIs(t, p.Sync(ctx, []Bound{kept}), errSwitch)
-	held, ok := allocator.Lookup(AllocatorOwner, zoneKey)
-	require.True(t, ok, "a zone that was not flushed was released")
-	assert.Equal(t, zone, held)
+	for zone, key := range zones {
+		held, ok := allocator.Lookup(AllocatorOwner, key)
+		require.True(t, ok, "a zone that was not flushed was released")
+		assert.Equal(t, zone, held)
+	}
 
 	var flushed []uint16
 	bridge.flushErr = nil
 	bridge.onFlush = func(id uint16) {
 		flushed = append(flushed, id)
-		_, reserved := allocator.Lookup(AllocatorOwner, zoneKey)
+		_, reserved := allocator.Lookup(AllocatorOwner, zones[id])
 		assert.True(t, reserved, "the zone was released before the flush")
 		assert.Nil(t, bridge.forward(t, "198.51.100.11", 80), "the service still adds entries")
 	}
 	require.NoError(t, p.Sync(ctx, []Bound{kept}))
-	assert.Equal(t, []uint16{zone}, flushed)
-	_, ok = allocator.Lookup(AllocatorOwner, zoneKey)
-	assert.False(t, ok)
+	want := make([]uint16, 0, len(zones))
+	for zone := range zones {
+		want = append(want, zone)
+	}
+	assert.ElementsMatch(t, want, flushed)
+	assert.Equal(t, before, allocator.Snapshot())
 }
 
 // TestProgrammer_RefusesConflicts refuses what would silently replace
