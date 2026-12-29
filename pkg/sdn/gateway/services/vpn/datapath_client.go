@@ -28,6 +28,18 @@ type DatapathPeers interface {
 	ReconcileVPNPeers(ctx context.Context, req *ipcv1.ReconcileVPNPeersRequest) (*ipcv1.ReconcileVPNPeersResponse, error)
 }
 
+// PeerConnectionWaiter reports the connections to the process that holds a
+// plane's peers. Connections are numbered from one: WaitPeerConnection
+// returns the number of the established connection once it is above after,
+// and reconnects by itself while it waits. It returns a connection that is
+// already there also when ctx has ended. A replaced connection may reach a
+// new process, which holds no peer, so the Service then installs the peers of
+// the live leases again (see reinstallPeers). *ipc.Client and DatapathPlane
+// satisfy it.
+type PeerConnectionWaiter interface {
+	WaitPeerConnection(ctx context.Context, after uint64) (uint64, error)
+}
+
 // DatapathPlane is the DataPlane of a process that does not own the plane:
 // each peer is forwarded to the datapath child that does (#557). It fails
 // closed: a child that does not answer is ErrDataPlaneUnavailable, never an
@@ -109,6 +121,17 @@ func (p *DatapathPlane) ReconcilePeers(ctx context.Context, keep []LeaseID) erro
 		return &ErrDataPlaneUnavailable{Kind: p.kind, Cause: err}
 	}
 	return errorOfRefusal(p.kind, "", resp.GetRefusal())
+}
+
+// WaitPeerConnection implements PeerConnectionWaiter through the client's
+// connection. DatapathPeers that do not report theirs are refused with
+// ErrDataPlaneUnavailable.
+func (p *DatapathPlane) WaitPeerConnection(ctx context.Context, after uint64) (uint64, error) {
+	w, ok := p.peers.(PeerConnectionWaiter)
+	if !ok {
+		return 0, &ErrDataPlaneUnavailable{Kind: p.kind, Reason: "the datapath client does not report its connections"}
+	}
+	return w.WaitPeerConnection(ctx, after)
 }
 
 // peerOf is the wire form of lease for the plane of kind.

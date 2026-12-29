@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -408,10 +409,7 @@ func (s *Service) restore(ctx context.Context, l *Lease) error {
 					// the client's deadline is a no-op on a host that still
 					// holds the peer (PlaneHost.install keeps the later
 					// deadline), and the extension stays owed.
-					replay := *l
-					replay.ExpiresAt = l.ClientExpiresAt
-					peer = &replay
-					s.oweExtension(l)
+					peer = s.replayAtClientDeadline(l)
 					s.logger.Warn("vpn.restore: host check failed before the client's deadline; peer replayed at it",
 						slog.String("lease", string(l.ID)),
 						slog.Time("client_expires_at", l.ClientExpiresAt),
@@ -458,6 +456,233 @@ func (s *Service) restore(ctx context.Context, l *Lease) error {
 		slog.String("tenant", l.TenantID),
 		slog.Time("expires_at", l.ExpiresAt))
 	return nil
+}
+
+// replayAtClientDeadline is l as a host that may be empty is given it while
+// its client holds an older deadline (Lease.ClientExpiresAt): the peer ends
+// at the client's deadline, and the extension to the stored one stays owed.
+func (s *Service) replayAtClientDeadline(l *Lease) *Lease {
+	replay := *l
+	replay.ExpiresAt = l.ClientExpiresAt
+	s.oweExtension(l)
+	return &replay
+}
+
+// firstPeerConnection is the number of a plane's first connection. No peer
+// was installed before it, so it replaces nothing.
+const firstPeerConnection = 1
+
+// followPeerConnection installs the peers of the live leases of one plane
+// again each time the connection to the process holding them is replaced,
+// until ctx ends. The last connection seen is kept across a Stop and Start,
+// so a replacement while the service was stopped is seen at the next Start.
+func (s *Service) followPeerConnection(ctx context.Context, kind DataPlaneKind, plane PeerConnectionWaiter) {
+	for {
+		s.mu.Lock()
+		seen := max(s.peerConnection[kind], firstPeerConnection)
+		s.mu.Unlock()
+		number, err := plane.WaitPeerConnection(ctx, seen)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.logger.Warn("vpn: a replaced data plane connection will not be seen; its peers are not reinstalled",
+					slog.String("data_plane", string(kind)), slog.Any("error", err))
+			}
+			return
+		}
+		s.mu.Lock()
+		if s.peerConnection == nil {
+			s.peerConnection = map[DataPlaneKind]uint64{}
+		}
+		s.peerConnection[kind] = number
+		if s.reinstallDue == nil {
+			s.reinstallDue = map[DataPlaneKind]struct{}{}
+		}
+		s.reinstallDue[kind] = struct{}{}
+		s.mu.Unlock()
+		s.logger.Info("vpn.reconnect", slog.String("data_plane", string(kind)))
+		s.reinstallPeers(ctx)
+	}
+}
+
+// reinstallPeers installs again the peer of every live lease whose plane's
+// connection was replaced, and retries the reinstalls that failed before. A
+// failure stays owed to the next Sweep, which calls it too.
+func (s *Service) reinstallPeers(ctx context.Context) {
+	s.oweDueReinstalls(ctx)
+	s.mu.Lock()
+	ids := slices.Collect(maps.Keys(s.reinstallOwed))
+	s.mu.Unlock()
+	for _, id := range ids {
+		if err := s.reinstallPeer(ctx, id); err != nil {
+			s.logger.Warn("vpn: peer reinstall failed; owed to the sweep",
+				slog.String("lease", string(id)), slog.Any("error", err))
+		}
+	}
+}
+
+// oweDueReinstalls owes a reinstall to each stored lease of a plane whose
+// connection was replaced. It lists the leases under the enrolment gate, so
+// no admission is between installing a peer over the old connection and
+// storing its lease. A failed list keeps the planes due.
+func (s *Service) oweDueReinstalls(ctx context.Context) {
+	s.mu.Lock()
+	pending := len(s.reinstallDue) > 0
+	s.mu.Unlock()
+	if !pending {
+		return
+	}
+	s.enrolGate.Lock()
+	defer s.enrolGate.Unlock()
+	s.mu.Lock()
+	due := maps.Clone(s.reinstallDue)
+	s.mu.Unlock()
+	leases, err := s.deps.Leases.List(ctx)
+	if err != nil {
+		s.logger.Warn("vpn: peer reinstall could not list leases; owed to the sweep", slog.Any("error", err))
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reinstallOwed == nil {
+		s.reinstallOwed = map[LeaseID]struct{}{}
+	}
+	for _, l := range leases {
+		if _, ok := due[l.DataPlane]; ok {
+			s.reinstallOwed[l.ID] = struct{}{}
+		}
+	}
+	for kind := range due {
+		delete(s.reinstallDue, kind)
+	}
+}
+
+// reinstallPeer pays the owed reinstall of one lease. It holds what a
+// revocation holds (the enrolment gate, then the device lock) and reads the
+// lease again under both, so a lease that ended meanwhile is not installed
+// and one that ends later removes the peer after it. A failed reinstall is
+// owed again, and a peer the plane refuses stays out of it.
+func (s *Service) reinstallPeer(ctx context.Context, id LeaseID) error {
+	probe, err := s.deps.Leases.Get(ctx, id)
+	if err != nil {
+		var nf *ErrLeaseNotFound
+		if errors.As(err, &nf) {
+			s.takeReinstall(id)
+			return nil
+		}
+		return &ErrLeaseStoreUnavailable{Cause: err}
+	}
+	s.enrolGate.RLock()
+	defer s.enrolGate.RUnlock()
+	unlock := s.devices.lock(deviceKey(probe.TenantID, probe.DeviceID))
+	defer unlock()
+	// Taken before the install: a connection replaced while it runs owes
+	// the reinstall anew, and that obligation must outlive this one.
+	if !s.takeReinstall(id) {
+		return nil
+	}
+	if err := s.reinstallLocked(ctx, id); err != nil {
+		s.mu.Lock()
+		s.reinstallOwed[id] = struct{}{}
+		s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// reinstallLocked installs the peer of lease id when the lease is live. The
+// caller holds enrolGate and the lease's device lock.
+func (s *Service) reinstallLocked(ctx context.Context, id LeaseID) error {
+	l, err := s.deps.Leases.Get(ctx, id)
+	if err != nil {
+		var nf *ErrLeaseNotFound
+		if errors.As(err, &nf) {
+			return nil
+		}
+		return &ErrLeaseStoreUnavailable{Cause: err}
+	}
+	plane, ok := s.deps.DataPlanes[l.DataPlane]
+	now := s.deps.Clock.Now()
+	// An expired lease is revoked by the Sweep. The others are leases
+	// Restore would drop, and a rejected lease whose record is still stored.
+	if l.Expired(now) || !ok || !s.cfg.Offers(l.DataPlane) || !s.ZonesAllowed(l.Zones) || s.peerRemovalOwed(l) {
+		return nil
+	}
+	held, err := s.holdsAddress(ctx, l)
+	if err != nil {
+		return err
+	}
+	if !held {
+		s.logger.Warn("vpn: peer not reinstalled: its device no longer holds the lease's address",
+			slog.String("lease", string(l.ID)), slog.String("device", l.DeviceID))
+		return nil
+	}
+	peer := l
+	if !l.ClientExpiresAt.IsZero() {
+		if !now.Before(l.ClientExpiresAt) {
+			// The client was refused its renewal and its deadline has
+			// passed, so the old host may have expired the peer. The owed
+			// extension lets the Sweep ask the host, as after a Restore.
+			s.oweExtension(l)
+			return nil
+		}
+		peer = s.replayAtClientDeadline(l)
+	}
+	if err := plane.InstallPeer(ctx, peer); err != nil {
+		return err
+	}
+	s.logger.Info("vpn.reinstall",
+		slog.String("lease", string(l.ID)),
+		slog.String("device", l.DeviceID),
+		slog.String("tenant", l.TenantID),
+		slog.Time("expires_at", peer.ExpiresAt))
+	return nil
+}
+
+// takeReinstall clears the owed reinstall of lease id and reports whether
+// there was one.
+func (s *Service) takeReinstall(id LeaseID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, owed := s.reinstallOwed[id]
+	delete(s.reinstallOwed, id)
+	return owed
+}
+
+// reinstallPending reports whether the host may lack l's peer because the
+// connection to it was replaced and the peer is not installed again yet.
+func (s *Service) reinstallPending(l *Lease) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, due := s.reinstallDue[l.DataPlane]
+	_, owed := s.reinstallOwed[l.ID]
+	return due || owed
+}
+
+// peerConnectionReplaced reports whether the plane of kind is connected over
+// a connection followPeerConnection has not seen yet. Ask it before
+// reinstallPending: a connection seen in between is due there.
+func (s *Service) peerConnectionReplaced(ctx context.Context, kind DataPlaneKind) bool {
+	w, ok := s.deps.DataPlanes[kind].(PeerConnectionWaiter)
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	seen := max(s.peerConnection[kind], firstPeerConnection)
+	s.mu.Unlock()
+	// An ended context makes the wait a look: it returns a connection that
+	// is there, and does not wait for one.
+	look, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := w.WaitPeerConnection(look, seen)
+	return err == nil
+}
+
+// peerRemovalOwed reports whether the removal of l's peer is owed to the
+// Sweep: its lease was rejected or revoked, whatever the store still holds.
+func (s *Service) peerRemovalOwed(l *Lease) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.peerRetry[l.DataPlane], func(owed *Lease) bool { return owed.ID == l.ID })
 }
 
 // holdAddress gives the lease its recorded address back. An allocation the
