@@ -532,7 +532,7 @@ func (s *ProfileService) FindProfileForDevice(ctx context.Context, dev *entities
 // is answered by that profile while it holds the key, and by none after that:
 // ErrNoProfileForDevice, whichever other profile holds the key. For a device
 // that records none, a single profile with the key is the bound one, and
-// several are ErrAmbiguousProfileForDevice: the EK does not tell them apart.
+// several are an error that names them: the EK does not tell them apart.
 func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Device) (*entities.DeviceProfile, error) {
 	if dev == nil {
 		return nil, ErrDeviceRequired{}
@@ -589,7 +589,7 @@ func (s *ProfileService) FindBoundProfile(ctx context.Context, dev *entities.Dev
 	case 1:
 		return holders[0], nil
 	}
-	ambiguous := ErrAmbiguousProfileForDevice{DeviceID: dev.ID, Serial: dev.Serial}
+	ambiguous := ambiguousProfileError{DeviceID: dev.ID, Serial: dev.Serial}
 	for _, profile := range holders {
 		ambiguous.ProfileIDs = append(ambiguous.ProfileIDs, profile.ID)
 	}

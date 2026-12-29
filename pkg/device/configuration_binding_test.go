@@ -70,7 +70,7 @@ func TestProfileService_FindBoundProfile(t *testing.T) {
 		assert.Equal(t, uint64(2), profile.ID)
 
 		_, err = service.FindBoundProfile(ctx, owner)
-		var ambiguous ErrAmbiguousProfileForDevice
+		var ambiguous ambiguousProfileError
 		require.ErrorAs(t, err, &ambiguous)
 		assert.ElementsMatch(t, []uint64{1, 2, 3}, ambiguous.ProfileIDs)
 	})
@@ -132,7 +132,7 @@ func TestProfileService_FindBoundProfile_ServesTheVerifiedProfile(t *testing.T) 
 			requireServed()
 
 			_, err = service.FindBoundProfile(ctx, &entities.Device{ID: 76, Serial: "old", EKCert: ek})
-			require.ErrorAs(t, err, new(ErrAmbiguousProfileForDevice))
+			require.ErrorAs(t, err, new(ambiguousProfileError))
 
 			// The recorded profile left the device: the other holder of the key
 			// does not take its place, whether the record was unassigned or is

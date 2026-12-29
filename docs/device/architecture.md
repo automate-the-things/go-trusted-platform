@@ -150,7 +150,7 @@ records that profile on the device (`Device.ProfileID`), and it is the one
 served. Once that profile is gone or no longer holds the key, the device is
 bound to no profile: another one with the key does not take its place. For a
 device without such a record a single profile with the key is served, and
-several are refused with `ErrAmbiguousProfileForDevice`.
+several are a server fault whose log entry names them.
 
 **The boot fetch is unauthenticated by design, and its listener is its trust
 boundary.** Its caller is a machine still booting, with no credential
