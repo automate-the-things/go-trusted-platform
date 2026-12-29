@@ -36,6 +36,10 @@ var (
 	// ErrEndorsementKey is returned when the NitroTPM endorsement key cannot
 	// be retrieved or parsed.
 	ErrEndorsementKey = errors.New("aws compute: failed to obtain NitroTPM endorsement key")
+
+	// errSizeNotReported is returned when EC2 does not say how large an
+	// instance type or an image is.
+	errSizeNotReported = errors.New("aws compute: EC2 reports no size")
 )
 
 // ConfigError is a typed error describing an invalid AWS provider

@@ -41,6 +41,7 @@ type fakeEC2 struct {
 	stopInstances      func(context.Context, *ec2.StopInstancesInput) (*ec2.StopInstancesOutput, error)
 	terminateInstances func(context.Context, *ec2.TerminateInstancesInput) (*ec2.TerminateInstancesOutput, error)
 	describeInstances  func(context.Context, *ec2.DescribeInstancesInput) (*ec2.DescribeInstancesOutput, error)
+	instanceTypes      func(context.Context, *ec2.DescribeInstanceTypesInput) (*ec2.DescribeInstanceTypesOutput, error)
 	describeImages     func(context.Context, *ec2.DescribeImagesInput) (*ec2.DescribeImagesOutput, error)
 	attachNIC          func(context.Context, *ec2.AttachNetworkInterfaceInput) (*ec2.AttachNetworkInterfaceOutput, error)
 	detachNIC          func(context.Context, *ec2.DetachNetworkInterfaceInput) (*ec2.DetachNetworkInterfaceOutput, error)
@@ -88,6 +89,13 @@ func (f *fakeEC2) DescribeInstances(ctx context.Context, in *ec2.DescribeInstanc
 		return f.describeInstances(ctx, in)
 	}
 	return &ec2.DescribeInstancesOutput{}, nil
+}
+
+func (f *fakeEC2) DescribeInstanceTypes(ctx context.Context, in *ec2.DescribeInstanceTypesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error) {
+	if f.instanceTypes != nil {
+		return f.instanceTypes(ctx, in)
+	}
+	return &ec2.DescribeInstanceTypesOutput{}, nil
 }
 
 func (f *fakeEC2) DescribeImages(ctx context.Context, in *ec2.DescribeImagesInput, _ ...func(*ec2.Options)) (*ec2.DescribeImagesOutput, error) {

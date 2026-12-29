@@ -48,6 +48,10 @@ const (
 // request that caused it is already cancelled.
 const settleTimeout = 30 * time.Second
 
+// undoTimeout bounds the removal of what a failed create may have left at a
+// provider.
+const undoTimeout = 5 * time.Minute
+
 // refTenant separates the allocation ID from the tenant ID in a reference.
 const refTenant = " tenant="
 
@@ -321,6 +325,41 @@ func (h *Hold) End(ctx context.Context, gone bool) {
 	}
 	h.guard.logger.Warnf("quota stays taken until its resource is known to be gone: allocation %s", h.id)
 	h.Abandon()
+}
+
+// Undo settles the hold of a create whose outcome the provider did not report.
+// It looks the resource up and, when it exists, runs remove for it, which
+// reports whether it is known to be gone. In every other case the amounts stay
+// taken: a resource that is not there yet may still appear. Undo also runs when
+// ctx is already cancelled.
+func (h *Hold) Undo(ctx context.Context, remove func(ctx context.Context) (gone bool, err error)) {
+	if h == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoTimeout)
+	defer cancel()
+	h.End(ctx, h.undone(ctx, remove))
+}
+
+func (h *Hold) undone(ctx context.Context, remove func(ctx context.Context) (gone bool, err error)) bool {
+	if h.guard.lookup == nil {
+		return false
+	}
+	_, place, _ := strings.Cut(h.purpose.ID, "@")
+	id := strings.TrimPrefix(place, h.guard.scope+"/")
+	found, err := h.guard.lookup(ctx, id, h.Ref())
+	if err != nil || !found {
+		if err != nil {
+			h.guard.logger.Error(err, "the resource of a failed create could not be looked up", "id", id)
+		}
+		return false
+	}
+	gone, err := remove(ctx)
+	if err != nil {
+		h.guard.logger.Error(err, "the resource of a failed create could not be removed", "id", id)
+		return false
+	}
+	return gone
 }
 
 // Ref is the reference to the allocation, as text to keep with the resource,
