@@ -1181,7 +1181,7 @@ func (b *enrollBootBackend) FindProfileForDevice(_ context.Context, _ *deviceent
 	return &deviceentities.DeviceProfile{}, nil
 }
 
-func (b *enrollBootBackend) AttestDevice(_ context.Context, _ *platformv1.AttestDeviceRequest) (*platformv1.AttestDeviceResponse, error) {
+func (b *enrollBootBackend) AttestBootDevice(_ context.Context, _ *platformv1.AttestDeviceRequest, _ []byte) (*platformv1.AttestDeviceResponse, error) {
 	return &platformv1.AttestDeviceResponse{}, nil
 }
 

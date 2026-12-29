@@ -1,6 +1,6 @@
 # Attestation — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > What an operator does with attestation, in the order they do it. Package names
 > and internals are in [engineering.md](engineering.md).
 
@@ -18,6 +18,10 @@ Three things can be attested:
    baseline in its device profile.
 2. **VMs on that host**, each against its own virtual TPM.
 3. **Containers on that host**, measured into a platform PCR before they start.
+
+Only the host has a verified report today. The platform measures containers but
+no command or endpoint returns a verified result for one, and a request to
+collect evidence from a VM or a container is refused ([cli.md](cli.md) §6).
 
 A container or VM is only as trustworthy as the host below it, so read the
 host's report first.
@@ -43,7 +47,8 @@ host's report first.
 Two settings decide how a deployment behaves. Check both before you rely on it:
 
 - **Whether evidence is collected.** `platformctl attestation reports list` on
-  the control plane shows one row per device with its verdict and age.
+  the control plane shows one row per device that has a report, with its verdict
+  and age. A device that was never collected has no row.
 - **Who may ask a node for a quote.** `platformctl attestation callers` on the
   node shows the policy it applies ([below](#who-may-ask-this-node-for-a-quote)).
 
@@ -147,8 +152,9 @@ line for exactly that reason (`Verdict: verified (fresh, age 42s)`):
   `cryptographic_failure` saying whether a check ran and failed (the only kind
   that quarantines; the table says `failed`) or could not run (`not verified`).
 - **`fresh` and `age_seconds`** — how old the evidence is. A report past its
-  TTL is kept and served as `stale`; expiry means the evidence is old, not that
-  the device has none.
+  TTL (`attestation.reporting.ttl`, twice the interval by default) is kept and
+  served as `stale`; expiry means the evidence is old, not that the device has
+  none.
 - **`pcr_baseline_source`** — `signed` or `tofu`. A TOFU pass is a weaker
   claim than a signed-baseline pass and must not be read the same way. A
   baseline is taken from the first quote that passes every other check.
@@ -181,6 +187,31 @@ quote. Read the report again for the new verdict and its age. Repeated
 refreshes coalesce into one collection per device, so pressing the button
 twice cannot put two quote requests on one TPM.
 
+### Watching verdicts as they arrive
+
+```bash
+platformctl attestation verdicts follow       # until Ctrl-C
+```
+
+It prints each verdict the platform records from that moment on. Earlier
+verdicts are not repeated; read them with `reports`.
+
+### Checking evidence you already hold
+
+The control plane can also verify a quote that you bring to it. It does not ask
+the device for one:
+
+```bash
+platformctl device attest-challenge <device-id> --output json
+# have the device quote over the challenge's nonce, then:
+platformctl device attest <device-id> \
+    --evidence-file quote.json --challenge-id <challenge-id>
+```
+
+A challenge works once and expires. A failed check is a result, not a command
+error, so read `verified` and not the exit code. The file format is in
+[device/cli.md](../device/cli.md).
+
 ### In the web console
 
 The console shows the same reports, with the verdict beside its age. Its pages
@@ -189,8 +220,8 @@ are described in the [web console guide](../web/user.md).
 ## The control plane appears in its own fleet
 
 The control plane registers itself as a device in its own registry on every
-start where `attestation.reporting.enabled` is true, with the keys and
-certificates from its own TPM. It then appears in `platformctl device list` and in
+start where `attestation.reporting.enabled` is true and its TPM is open, with
+the keys and certificates from that TPM. It then appears in `platformctl device list` and in
 `attestation reports list` like any node, with the same columns, verdict and age.
 
 Find it by the hostname its IDevID certificate carries:
@@ -211,8 +242,8 @@ Two things to know when reading it:
   `reporting-servers` identity set has to name the control plane's own
   certificate name. `platformctl attestation callers` prints the effective
   policy; if you replaced the derived list, the control plane's own name has
-  to be on the replacement, or its own report reads `Never collected` while
-  every node's is fine.
+  to be on the replacement, or it is never collected and has no report while
+  every node has one.
 
 Bind a profile to it once, the same step every enrolled device needs, so the
 verifier has a PCR baseline and the collector a `tls-server-name` if the
@@ -355,7 +386,9 @@ attestation:
 With nothing set, the node admits the control plane it enrolled against (the
 host of `acme.client.directory`) and trusts the CA in `heartbeat.ca-file`, or
 failing that the platform anchor — the root that issued its IDevID, reported as
-anchor source `platform-anchor`. Check what is actually enforced
+anchor source `platform-anchor`. A CA file that is named but cannot be read, or
+that holds no CA certificate, is not skipped: the node then admits no machine,
+and only operators can ask for a quote. Check what is actually enforced
 on the node:
 
 ```bash

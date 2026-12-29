@@ -1,6 +1,6 @@
 # Zero-Touch Provisioning — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Bringing a new machine onto the platform, in the order it happens. Internals
 > are in [engineering.md](engineering.md).
 
@@ -91,9 +91,16 @@ the ISO was built, or from the ISO itself. It does not use the EAB credential. A
 client that does calls the config delivery API, described with its requests and
 answers in [config-delivery.md](config-delivery.md#api-endpoints-rest). The
 commands `platformctl provision fetch-config` and `provision interactive` are
-such clients; read [their limits](cli.md#2-platformctl-provision) first.
+such clients ([cli.md](cli.md#2-platformctl-provision)). Give them the device's
+EK certificate with `--ek-cert`: a server with its default settings requires it.
 
 ### 4. The machine installs
+
+**The automatic install erases the disk named by `disk.device` in its
+configuration.** It looks for a disk itself only when the configuration names
+none. When the named disk is not there, the install stops.
+A `diskless-nbd` node installs onto its network block device instead
+([autoinstall](../installer/autoinstall.md)).
 
 Two things an ordinary installer does not do:
 
@@ -139,6 +146,11 @@ does not refuse a machine that matches no profile. It opens a **session**
 instead, and an operator decides. The same happens on a server with no device
 profile service, but there a fulfilled session has no configuration to deliver.
 
+On the machine, `platformctl provision interactive` shows the session's URL as a
+QR code, with the URL below it, and waits. The last part of the URL is the
+session ID. The code holds the URL and no credential; a terminal too narrow for
+the code shows the URL alone. The operator then runs, elsewhere:
+
 ```bash
 platformctl provision session list
 platformctl provision session get <session-id>
@@ -147,7 +159,8 @@ platformctl provision session fulfill <session-id> --profile-id 42
 
 `--profile-id` is a decimal number, not a name. Compare the session's EK serial
 and MAC address with the machine in front of you before you fulfil it: on such a
-server this step is the authorization.
+server this step is the authorization. The waiting command writes the profile's
+configuration to its `--output` file within 5 seconds.
 
 A session expires after 30 minutes and does not survive a restart of the server.
 The machine then has to ask again.
@@ -291,8 +304,14 @@ already used. See [`docs/eab/`](../eab/user.md#troubleshooting).
 **`403` on a config request.**
 The credential is valid and something else does not fit: no profile matches the
 machine, the credential was issued for another profile, the profile has no EK
-certificate, or the machine presented none or a different one. The message says
-which.
+certificate, or the machine presented none or a different one. The message
+narrows it down:
+
+| Message | Check |
+|---|---|
+| `eab credential is not bound to this device's profile` | That a profile matches the machine's EK serial or MAC address, and that the credential was issued for that profile |
+| `ek certificate required for hardware-bound profile` | That the profile stores an EK certificate, and that the machine sent one |
+| `ek certificate public key mismatch` | That the profile stores this machine's EK certificate |
 
 **`400` with a nonce error.**
 The exchange took longer than five minutes, or the nonce was already used. Get a

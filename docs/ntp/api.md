@@ -1,6 +1,6 @@
 # Time Synchronization — API
 
-> **Status: NORMATIVE** · Scope: NTP capabilities on every transport · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: NTP capabilities on every transport · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -130,7 +130,7 @@ Returned inside `GetNTPStatusResponse.status` and `StepNTPClockResponse.status`.
 | `sources_total` | uint32 | `SourcesTotal` |
 | `anomaly` | bool | `Anomaly` |
 | `anomaly_reason` | string | `AnomalyReason` |
-| `serve_name_findings` | repeated `NTSServeNameFinding` | `ServeNameFindings`; **absent** when there is no mismatch |
+| `serve_name_findings` | repeated `NTSServeNameFinding` | `ServeNameFindings`; empty when there is no mismatch: absent in the protobuf message, `[]` in a REST body |
 
 **`last_sync_unix` is seconds, not RFC 3339, and `0` means "never".** That is
 the one field clients get wrong.
@@ -168,7 +168,7 @@ Returned as a repeated field in `ListNTPSourcesResponse.sources`.
 
 | Field | Type | Notes |
 |---|---|---|
-| `address` | string | |
+| `address` | string | The IP address chronyd uses, also when the configuration names a host |
 | `mode` | string | `server`, `peer`, `refclock`, `unknown` |
 | `state` | string | `selected`, `combined`, `excluded`, `unreachable`, `falseticker`, `jittery`, `unknown` |
 | `stratum` | uint32 | |
@@ -183,7 +183,8 @@ Returned as a repeated field in `ListNTPSourcesResponse.sources`.
 `protojson` with `EmitUnpopulated: true` and **lowerCamelCase** field names
 (`UseProtoNames: false`) on both listeners, so absent values appear as zeros
 rather than being omitted, and the proto field `last_sync_unix` appears on the
-wire as `lastSyncUnix`.
+wire as `lastSyncUnix`. `protojson` writes an int64 as a **string**, so
+`lastSyncUnix` and `lastRxSeconds` are quoted: `"lastSyncUnix": "0"`.
 
 | Route | Marshalled message |
 |---|---|
@@ -301,7 +302,7 @@ REST under `/api/v1`; gRPC package `platform.v1`; QUIC `ProtocolVersion`
 
 **Opcode note.** `OpNTPCategory` is `0x50`; provisioning uses
 `OpProvisioningCategory`, `0xCF`. `0x51` is `OpIAMCategory` (IAM tenant
-records), `0x52` is `OpVPNCategory`, and `0x53`–`0x55` are the cache, scheduler and messaging
+records and invitations), `0x52` is `OpVPNCategory`, and `0x53`–`0x55` are the cache, scheduler and messaging
 categories ([../sdk/api.md](../sdk/api.md) §3.5). `0x60` is object storage
 ([../objectstorage/api.md](../objectstorage/api.md)).
 [`docs/daemon/api.md`](../daemon/api.md) §4 explains why opcode values repeat
@@ -309,7 +310,7 @@ across categories.
 
 ## 8. Related
 
-- [`docs/health/api.md`](../health/api.md) — the `ntp` health component, and the
-  only NTP signal that reaches an unauthenticated probe
+- [`docs/health/api.md`](../health/api.md) — the `ntp` health component. The
+  unauthenticated health probes name no component, so they do not show it
 - [`docs/daemon/api.md`](../daemon/api.md) — transports, QUIC frame format,
   status bytes, platform-wide authorization

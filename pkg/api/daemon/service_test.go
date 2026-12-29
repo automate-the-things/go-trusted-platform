@@ -19,12 +19,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/wireversion"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/spf13/viper"
@@ -482,6 +485,10 @@ func TestService_GetVersion(t *testing.T) {
 	if resp.Components == nil {
 		t.Error("components map should not be nil")
 	}
+
+	if resp.WireVersion != wireversion.WireVersion {
+		t.Errorf("wire version = %d, want %d", resp.WireVersion, wireversion.WireVersion)
+	}
 }
 
 func TestService_ListServices(t *testing.T) {
@@ -852,6 +859,27 @@ func TestService_Shutdown(t *testing.T) {
 		}
 	})
 
+	t.Run("a stopped service is not a shutdown error", func(t *testing.T) {
+		svc, err := NewService(DefaultConfig())
+		if err != nil {
+			t.Fatalf("NewService() error: %v", err)
+		}
+		if err := svc.RegisterService(newMockService("tpm")); err != nil {
+			t.Fatalf("RegisterService() error: %v", err)
+		}
+
+		resp, err := svc.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+			Graceful:       true,
+			TimeoutSeconds: 5,
+		})
+		if err != nil {
+			t.Fatalf("Shutdown() error: %v", err)
+		}
+		if !resp.GetStatus().GetSuccess() {
+			t.Errorf("shutdown status = %v, want success", resp.GetStatus())
+		}
+	})
+
 	t.Run("shutdown stops all services", func(t *testing.T) {
 		svc, err := NewService(DefaultConfig())
 		if err != nil {
@@ -1100,6 +1128,81 @@ func TestService_UpdateConfig_UndecodableValueIsInvalidArgument(t *testing.T) {
 	}
 	if strings.Contains(st.Message(), badValue) {
 		t.Fatalf("error message leaks the value: %q", st.Message())
+	}
+}
+
+// TestService_UpdateConfig_RefusesKeysStartupRefuses: a persisted update must
+// not leave a config file that platformd refuses at its next start.
+func TestService_UpdateConfig_RefusesKeysStartupRefuses(t *testing.T) {
+	const (
+		fileBody = "network:\n  ip-forward: false\n"
+		value    = "value-7f3a"
+	)
+	tests := []struct {
+		name    string
+		section string
+		key     string
+		value   string
+		want    codes.Code
+	}{
+		{"misspelt key", "network", "ip-forwarding", value, codes.InvalidArgument},
+		{"key inside a list element", "network", "bridges.0.name", value, codes.InvalidArgument},
+		{"retired key", "certificate-authority", "platform-ca", value, codes.InvalidArgument},
+		{"value of the wrong type", "network", "ip-forward", value, codes.InvalidArgument},
+		{"known key", "network", "ip-forward", "true", codes.OK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+			defer viper.Reset()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(fileBody), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			viper.SetConfigFile(path)
+			if err := viper.ReadInConfig(); err != nil {
+				t.Fatalf("read config: %v", err)
+			}
+			cfg := DefaultConfig()
+			cfg.App = &app.App{}
+			svc, err := NewService(cfg)
+			if err != nil {
+				t.Fatalf("NewService() error: %v", err)
+			}
+
+			_, err = svc.UpdateConfig(context.Background(), &platformv1.UpdateConfigRequest{
+				Section: &platformv1.ConfigSection{
+					Section: tt.section,
+					Values:  map[string]string{tt.key: tt.value},
+				},
+				Persist: true,
+			})
+			if got := status.Code(err); got != tt.want {
+				t.Fatalf("UpdateConfig() code = %v, want %v (error %v)", got, tt.want, err)
+			}
+			if tt.want != codes.OK {
+				if strings.Contains(err.Error(), value) {
+					t.Fatalf("error message leaks the value: %q", err)
+				}
+				body, readErr := os.ReadFile(path)
+				if readErr != nil {
+					t.Fatalf("read config: %v", readErr)
+				}
+				if string(body) != fileBody {
+					t.Fatalf("a refused update changed the config file:\n%s", body)
+				}
+			}
+
+			// What the next start reads must pass the startup check.
+			next := viper.New()
+			next.SetConfigFile(path)
+			if err := next.ReadInConfig(); err != nil {
+				t.Fatalf("read config: %v", err)
+			}
+			if err := app.CheckPlatformConfigViper(next); err != nil {
+				t.Fatalf("the config file is refused at the next start: %v", err)
+			}
+		})
 	}
 }
 

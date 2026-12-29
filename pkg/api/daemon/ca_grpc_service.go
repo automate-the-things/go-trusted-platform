@@ -20,7 +20,6 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +28,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -36,11 +36,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
-)
-
-const (
-	caDefaultPageSize uint32 = 50
-	caMaxPageSize     uint32 = 1000
 )
 
 // ErrCANotInitialized is the FailedPrecondition every CA call answers when
@@ -345,59 +340,7 @@ func (s *CAGRPCService) ListCertificates(ctx context.Context, req *platformv1.Li
 	if ca == nil {
 		return nil, status.Error(codes.FailedPrecondition, ErrCANotInitialized{}.Error())
 	}
-
-	pagination := req.GetPagination()
-	pageSize := caDefaultPageSize
-	if pagination != nil && pagination.GetPageSize() > 0 {
-		pageSize = pagination.GetPageSize()
-	}
-	if pageSize > caMaxPageSize {
-		pageSize = caMaxPageSize
-	}
-
-	certStore := ca.CertStore()
-	if certStore == nil {
-		return nil, status.Error(codes.FailedPrecondition, "certificate store not available")
-	}
-
-	// Collect certificates (root and intermediate for now)
-	var certificates []*platformv1.CertificateSummary
-
-	rootCert, err := ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		certificates = append(certificates, s.certToSummaryProto(rootCert))
-	}
-
-	intermediateCert, err := ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		certificates = append(certificates, s.certToSummaryProto(intermediateCert))
-	}
-
-	// Get certificates from cert store
-	certs, listErr := certStore.ListCertificates()
-	if listErr == nil {
-		for _, cert := range certs {
-			certificates = append(certificates, s.certToSummaryProto(cert))
-		}
-	}
-
-	// Apply pagination
-	totalItems := uint64(len(certificates))
-	totalPages := uint32((totalItems + uint64(pageSize) - 1) / uint64(pageSize))
-	if uint32(len(certificates)) > pageSize {
-		certificates = certificates[:pageSize]
-	}
-
-	return &platformv1.ListCertificatesResponse{
-		Certificates: certificates,
-		Pagination: &platformv1.PaginationResponse{
-			Page:       1,
-			PageSize:   pageSize,
-			TotalPages: totalPages,
-			TotalItems: totalItems,
-		},
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return certlist.List(ca, ca.CertStore(), req)
 }
 
 // RevokeCertificate revokes a certificate.
@@ -585,13 +528,13 @@ func (s *CAGRPCService) VerifyCertificate(ctx context.Context, req *platformv1.V
 	// Check CRL revocation status if requested
 	var revoked bool
 	if req.GetVerifyRevocation() {
-		revoked, _ = ca.IsRevoked(cert.SerialNumber)
-		// Workaround: go-trusted-ca's IsRevoked() delegates to go-xkms's
-		// in-memory map which is not updated by Revoke(). Check the object store
-		// directly using the same key pattern that Revoke() uses to persist
-		// revocation information.
-		if !revoked {
-			revoked = s.checkRevocationViaObjectStore(cert)
+		var revErr error
+		revoked, revErr = issuance.IsRevoked(ctx, ca, s.objStorage, cert.SerialNumber)
+		if revErr != nil {
+			if s.logger != nil {
+				s.logger.Error(revErr, "failed to look up certificate revocation")
+			}
+			return nil, status.Error(codes.Unavailable, issuance.ErrRevocationStatusUnknown.Error())
 		}
 		if revoked {
 			errors = append(errors, "certificate has been revoked")
@@ -799,18 +742,6 @@ func (s *CAGRPCService) findCertByIdentifier(ca quicbaasca.CACertificateAuthorit
 // =============================================================================
 // Revocation Helpers
 // =============================================================================
-
-// checkRevocationViaObjectStore checks if a certificate has been revoked by
-// querying the QuicBaaS ObjectStorage directly. Revocation records are written
-// by go-xkms CA at "revocations/<serial-decimal>.json".
-func (s *CAGRPCService) checkRevocationViaObjectStore(cert *x509.Certificate) bool {
-	if s.objStorage == nil {
-		return false
-	}
-	key := fmt.Sprintf("revocations/%s.json", cert.SerialNumber.Text(10))
-	_, err := s.objStorage.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: key})
-	return err == nil
-}
 
 // Helper functions
 
