@@ -115,7 +115,13 @@ The server side still serves TLS inside NBD on the provisioning segment
 The node side is partly built:
 
 - **Built:** `bootstrap.yaml` accepts `boot_model: diskless-nbd` on a
-  Raspberry Pi, and the bootstrap server puts `platform_boot_model=diskless-nbd`
+  Raspberry Pi (aarch64) and on a generic x86_64 node, and refuses it on a
+  generic aarch64 node. When `platformctl` runs in FIPS mode it refuses the
+  model on every node: on aarch64 because the FIPS kernel and OpenSSL provider
+  are built for x86_64 only, on x86_64 because a FIPS build has no tunnel for
+  the root device. Each refusal is an `ErrInvalidNodePlatform` that names what
+  is missing (`validateDisklessNBD`, `pkg/bootstrap/node_platform.go`). The
+  bootstrap server puts `platform_boot_model=diskless-nbd`
   on that node's installer command line. The installer accepts that value only
   with exactly one well-formed `platform_nbd_server`; any other unknown model is
   still refused as its first step, before it clears the TPM or touches a disk.

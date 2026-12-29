@@ -155,6 +155,22 @@ every node's DNS forwarder follows it. Unset, it is `9053`.
 `supermicro/x10` and `raspberrypi/rpi4`. `raspberrypi/rpi5` has control-plane
 and compute templates, and `raspberrypi/cm4` has a control-plane template only.
 
+**A node with no local disk names its boot model.** `boot_model: diskless` runs
+the node from a verified image in memory, on every platform. `boot_model:
+diskless-nbd` gives the node a root of its own, which the boot server exports
+over NBD. It depends on the platform and the architecture:
+
+| Node | `diskless-nbd` | `diskless-nbd` in a FIPS build |
+|---|---|---|
+| Generic, `x86_64` (the default) | accepted | refused: no approved tunnel for the root device |
+| Generic, `aarch64` | refused: needs `x86_64` | refused: needs `x86_64` |
+| Raspberry Pi (`platform: raspberrypi`, `aarch64`) | accepted | refused: needs `x86_64` |
+
+The FIPS column applies when `platformctl` itself runs in FIPS mode. A refusal
+comes when the file is validated and names the node and what is missing. An
+accepted `diskless-nbd` node cannot finish its install yet
+([installer](../installer/user.md#a-node-whose-root-is-an-nbd-export-diskless-nbd)).
+
 **A node's EK can be named in the file.** Give a node its TPM's EK
 certificate as inline PEM in `ek_cert`, or as a path in `ek_cert_file`
 (relative to `bootstrap.yaml`), not both. Read it on the node with
