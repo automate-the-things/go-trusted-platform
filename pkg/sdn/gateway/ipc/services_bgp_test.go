@@ -475,17 +475,57 @@ func TestDialSupervised_ReachesASocketOfTheDirectorysOwner(t *testing.T) {
 		t.Fatalf("Symlink: %v", err)
 	}
 	var untrusted *ErrSocketUntrusted
-	if _, err := dialOwned(testContext(t), link); !errors.As(err, &untrusted) {
+	if _, _, err := dialOwned(testContext(t), link); !errors.As(err, &untrusted) {
 		t.Errorf("a link to the socket: %v, want *ErrSocketUntrusted", err)
 	}
 	if err := os.Chmod(filepath.Dir(path), 0o777); err != nil {
 		t.Fatalf("Chmod: %v", err)
 	}
-	if _, err := dialOwned(testContext(t), path); !errors.As(err, &untrusted) {
+	if _, _, err := dialOwned(testContext(t), path); !errors.As(err, &untrusted) {
 		t.Errorf("a directory anyone may write: %v, want *ErrSocketUntrusted", err)
 	}
-	if _, err := dialOwned(testContext(t), path+".absent"); !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := dialOwned(testContext(t), path+".absent"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an absent socket: %v", err)
+	}
+}
+
+// A kernel process runs under the supervisor's user ID, as this test's server
+// runs under the user ID that owns the directory.
+func TestDialRouting_RefusesAnotherProcessOfTheSupervisorsUID(t *testing.T) {
+	fake := &fakeBGP{}
+	path := serveBGP(t, fake, selfPolicy()).path
+	client, err := DialRouting(path)
+	if err != nil {
+		t.Fatalf("DialRouting: %v", err)
+	}
+	defer client.Close()
+	for name, err := range everyBGPCall(testContext(t), client) {
+		var unreachable *ErrServiceUnreachable
+		if !errors.As(err, &unreachable) {
+			t.Errorf("%s: %v, want the routing process unreachable", name, err)
+		}
+	}
+	if fake.calls != 0 {
+		t.Errorf("the impostor was called %d times", fake.calls)
+	}
+
+	var untrusted *ErrSocketUntrusted
+	if _, err := dialRouting(testContext(t), path); !errors.As(err, &untrusted) {
+		t.Errorf("%v, want *ErrSocketUntrusted", err)
+	}
+	if _, err := dialRouting(testContext(t), path+".absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an absent socket: %v", err)
+	}
+}
+
+func TestRoutingListener_IsTheServiceAccounts(t *testing.T) {
+	const supervisor, parser = 0, 990
+	if err := routingListener("routing.sock", supervisor, parser); err != nil {
+		t.Errorf("the routing process the supervisor verified: %v", err)
+	}
+	var untrusted *ErrSocketUntrusted
+	if err := routingListener("routing.sock", supervisor, supervisor); !errors.As(err, &untrusted) {
+		t.Errorf("a kernel process: %v, want *ErrSocketUntrusted", err)
 	}
 }
 

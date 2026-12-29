@@ -76,32 +76,77 @@ func Dial(path string) (*Client, error) {
 // directory, so no other process of a child's account can stand in for it.
 func DialSupervised(path string) (*Client, error) {
 	return dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-		return dialOwned(ctx, path)
+		conn, _, err := dialOwned(ctx, path)
+		return conn, err
 	}))
 }
 
+// DialRouting is DialSupervised for the routing process's socket, which the
+// supervisor takes over once the kernel has told it that the process it
+// launched listens there. Ownership alone does not prove that takeover: the
+// kernel processes run under the supervisor's user ID, so a socket they bind
+// is the supervisor's too. The routing process runs under the service account,
+// and a kernel process holds no capability to become it, so every connection
+// is also refused when the listener runs under the socket's owner. What is
+// left is the socket the supervisor verified and gave its ownership to.
+func DialRouting(path string) (*Client, error) {
+	return dial(path, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return dialRouting(ctx, path)
+	}))
+}
+
+// dialRouting is dialOwned with the listener's identity checked before a byte
+// is sent to it.
+func dialRouting(ctx context.Context, path string) (net.Conn, error) {
+	conn, owner, err := dialOwned(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	listener, err := peercred.ExtractUnixCredentials(conn)
+	if err != nil {
+		err = &ErrSocketPath{Path: path, Op: "identify the listener of", Cause: err}
+	} else {
+		err = routingListener(path, owner, listener.UID)
+	}
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	return conn, nil
+}
+
+// routingListener refuses a listener that runs under the user ID of the
+// socket's owner, the supervisor.
+func routingListener(path string, owner, listener uint32) error {
+	if listener == owner {
+		return &ErrSocketUntrusted{Path: path, Reason: fmt.Sprintf("a process of uid %d listens on it, not the routing process the supervisor verified", listener)}
+	}
+	return nil
+}
+
 // dialOwned connects to the socket at path if the owner of its directory owns
-// it. The connection is made through the file that was checked, not its name.
-func dialOwned(ctx context.Context, path string) (conn net.Conn, err error) {
+// it, and returns that owner. The connection is made through the file that was
+// checked, not its name.
+func dialOwned(ctx context.Context, path string) (conn net.Conn, owner uint32, err error) {
 	dir, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, &ErrSocketPath{Path: filepath.Dir(path), Op: "open", Cause: err}
+		return nil, 0, &ErrSocketPath{Path: filepath.Dir(path), Op: "open", Cause: err}
 	}
 	defer func() { _ = unix.Close(dir) }()
 	socket, err := unix.Openat(dir, filepath.Base(path), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, &ErrSocketPath{Path: path, Op: "open", Cause: err}
+		return nil, 0, &ErrSocketPath{Path: path, Op: "open", Cause: err}
 	}
 	defer func() { _ = unix.Close(socket) }()
 
 	var dirStat, socketStat unix.Stat_t
 	if err := errors.Join(unix.Fstat(dir, &dirStat), unix.Fstat(socket, &socketStat)); err != nil {
-		return nil, &ErrSocketPath{Path: path, Op: "stat", Cause: err}
+		return nil, 0, &ErrSocketPath{Path: path, Op: "stat", Cause: err}
 	}
 	if err := ownedSocket(path, dirStat, socketStat); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return (&net.Dialer{}).DialContext(ctx, "unix", "/proc/self/fd/"+strconv.Itoa(socket))
+	conn, err = (&net.Dialer{}).DialContext(ctx, "unix", "/proc/self/fd/"+strconv.Itoa(socket))
+	return conn, dirStat.Uid, err
 }
 
 // ownedSocket refuses a file that is not a socket of the directory's owner,

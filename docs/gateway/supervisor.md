@@ -206,6 +206,8 @@ because the kernel processes share the supervisor's user ID
 (`ipc.NewConfigurationServer`). The supervisor also takes ownership of `routing.sock`
 once the kernel confirms that the launched process listens on it, so another
 process of the parsers' account cannot stand in for the routing process.
+`platformd` refuses a listener on that socket that runs under the supervisor's
+user ID, so a kernel process cannot either (`ipc.DialRouting`).
 
 A method that the policy does not name fails with `ErrUnknownService`. A caller
 the policy does not admit fails with `ErrPeerDenied`.

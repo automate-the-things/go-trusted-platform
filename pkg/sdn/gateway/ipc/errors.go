@@ -68,8 +68,9 @@ func (e *ErrSocketPath) Unwrap() error {
 	return e.Cause
 }
 
-// ErrSocketUntrusted reports a socket the client did not connect to because
-// the supervisor does not own it.
+// ErrSocketUntrusted reports a socket the client did not use because the
+// supervisor does not own it, or because the process listening on it is not
+// the one the supervisor verified.
 type ErrSocketUntrusted struct {
 	Path   string
 	Reason string

@@ -113,17 +113,55 @@ func serveGatewaySocket(t *testing.T, path string, speaker ipc.BGP) {
 func newRoutedGatewayService(t *testing.T, supervisor, routing *fakeRouting) *GatewayService {
 	t.Helper()
 	dir := t.TempDir()
-	socket := filepath.Join(dir, "datapath.sock")
 	if supervisor != nil {
 		serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), supervisor)
 	}
 	if routing != nil {
 		serveGatewaySocket(t, filepath.Join(dir, routingSocketName), routing)
 	}
-	opts, clients, err := gatewayBackendOptions(socket, nil)
+	// One process stands for all of gatewayd here, which ipc.DialRouting would
+	// refuse: the routing process has a user ID of its own.
+	routingClient, err := ipc.DialSupervised(filepath.Join(dir, routingSocketName))
 	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, clients.Close()) })
-	return NewGatewayService(append(opts, WithGatewaySystemTenant(iamRESTSystemTenant))...)
+	t.Cleanup(func() { assert.NoError(t, routingClient.Close()) })
+	supervisorClient, err := ipc.DialSupervised(filepath.Join(dir, ipc.SupervisorSocket))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, supervisorClient.Close()) })
+	return NewGatewayService(WithBGP(ipc.NewRoutingClient(routingClient, supervisorClient)), WithGatewaySystemTenant(iamRESTSystemTenant))
+}
+
+// The backends platformd runs with refuse a routing.sock served by another
+// process of the supervisor's user ID, which is how this test serves it, and
+// still take the supervisor's word on whether BGP is configured.
+func TestGatewayBackendOptions_AnImpostorOfTheRoutingProcessIsNotCalled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		supervisor error
+		reason     string
+	}{
+		"bgp configured":     {&gateway.ErrServiceNotActive{Service: gateway.ServiceTransit}, response.ReasonBGPRoutingUnreachable},
+		"bgp not configured": {&gateway.ErrBGPNotConfigured{}, response.ReasonServiceNotConfigured},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			impostor, supervisor := &fakeRouting{}, &fakeRouting{err: tc.supervisor}
+			serveGatewaySocket(t, filepath.Join(dir, routingSocketName), impostor)
+			serveGatewaySocket(t, filepath.Join(dir, ipc.SupervisorSocket), supervisor)
+			opts, clients, err := gatewayBackendOptions(filepath.Join(dir, "datapath.sock"), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, clients.Close()) })
+			svc := NewGatewayService(append(opts, WithGatewaySystemTenant(iamRESTSystemTenant))...)
+
+			for verb, err := range bgpVerbs(asCaller(bgpAdminToken), serveBGPOverGRPC(t, svc)) {
+				assert.Equal(t, codes.Unavailable, status.Code(err), "%s: %v", verb, err)
+				details := status.Convert(err).Details()
+				if assert.Len(t, details, 1, verb) {
+					assert.Equal(t, tc.reason, details[0].(*errdetails.ErrorInfo).GetReason(), verb)
+				}
+			}
+			assert.Zero(t, impostor.calls.Load(), "the impostor was called")
+			assert.Equal(t, int32(5), supervisor.calls.Load())
+		})
+	}
 }
 
 // bgpVerbs calls every BGP verb of a gateway service client.

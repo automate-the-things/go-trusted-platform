@@ -41,7 +41,8 @@ func (c *gatewayIPCClients) Close() error {
 // three are the gatewayd datapath child, reached over live IPC on the #557
 // supervisor seam, and BGP is the routing child on the socket beside it, with
 // the supervisor's own socket there to say whether BGP is configured. Those
-// two are used only while gatewayd's supervisor owns them:
+// two are used only while gatewayd's supervisor owns them, and the routing
+// socket only while the process the supervisor verified listens on it:
 // every API read and control action goes to the process that owns the
 // state. A child that is not running reports unavailable; one that runs
 // without a service (perf, with no OVS runtime) says so, and that service's
@@ -64,7 +65,7 @@ func gatewayBackendOptions(datapathSocket string, localPerf GatewayPerfInterface
 		return nil, nil, err
 	}
 	runtimeDir := filepath.Dir(datapathSocket)
-	routing, err := ipc.DialSupervised(filepath.Join(runtimeDir, routingSocketName))
+	routing, err := ipc.DialRouting(filepath.Join(runtimeDir, routingSocketName))
 	if err != nil {
 		return nil, nil, errors.Join(err, datapath.Close())
 	}

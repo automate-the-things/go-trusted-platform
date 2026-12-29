@@ -38,7 +38,7 @@ const platformSocketMode = 0o660
 // socket over once the process serves on it. platformd acts on what the
 // routing process answers, and every parser process shares its account, so
 // the socket's owner is what tells platformd which process it reached
-// (ipc.DialSupervised).
+// (ipc.DialRouting).
 func claimsSocket(def Definition) bool {
 	return slices.Contains(def.Services, gateway.ServiceTransit)
 }
@@ -84,7 +84,7 @@ func (s *Supervisor) claimLaunched(proc *supervised) error {
 // kernel says that process pid listens on it. The file is held open from the
 // check to the change, so the socket changed is the one checked: another
 // process that bound the name keeps its own ownership and is refused by
-// ipc.DialSupervised. Group and mode stay as they are.
+// ipc.DialRouting. Group and mode stay as they are.
 func claimSocket(path string, pid int) (err error) {
 	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
