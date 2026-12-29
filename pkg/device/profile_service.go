@@ -17,9 +17,11 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/dao"
@@ -95,6 +97,14 @@ const (
 	// device's own FQDN again (#462). Without it an empty TLSServerName
 	// keeps the stored name (#430).
 	ClearTLSServerName ProfileUpdateOption = iota + 1
+
+	// ClearEKCert removes the stored EK certificate. Without it an empty
+	// EKCert is an omission.
+	ClearEKCert
+
+	// ClearEKFirstUse disarms a profile that waits for its first EK. Without
+	// it a false EKFirstUse is an omission.
+	ClearEKFirstUse
 )
 
 // ApplyTLSServerName applies an update request's tri-state tls_server_name
@@ -179,6 +189,11 @@ func validateNetworkPhases(profile *entities.DeviceProfile) error {
 type ProfileService struct {
 	profileDAO dao.DeviceProfileDAO
 
+	// writes makes the read and the save of one profile change a single step
+	// among the changes of this service: a change decides on the record it
+	// replaces, not on one another change has replaced since.
+	writes sync.Mutex
+
 	// firstUse guards PinFirstUseEK across every process sharing the
 	// store: a guarded create of the profile's first-use pin key, taken
 	// before the save, which only one caller cluster-wide can win. Nil
@@ -214,6 +229,8 @@ func (s *ProfileService) Save(ctx context.Context, profile *entities.DeviceProfi
 	if profile.ID == 0 {
 		return ErrInvalidProfileID{}
 	}
+	s.writes.Lock()
+	defer s.writes.Unlock()
 
 	return s.saveValidated(ctx, profile, "failed to save profile")
 }
@@ -301,6 +318,8 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 		return ErrInvalidProfileID{}
 	}
 
+	s.writes.Lock()
+	defer s.writes.Unlock()
 	if err := s.profileDAO.Delete(ctx, profile); err != nil {
 		return &WrappedError{Msg: "failed to delete profile", Err: err}
 	}
@@ -313,9 +332,14 @@ func (s *ProfileService) Delete(ctx context.Context, profile *entities.DevicePro
 // Update updates an existing device profile. An empty TLSServerName keeps
 // the stored name unless opts carries ClearTLSServerName.
 //
-// An edit that names another EK serial or MAC address and sends the stored EK
-// certificate back moves the profile to another device: the certificate stays
-// only when it belongs to that device (certStays), as in AssignToDeviceWithEK.
+// EKSerial, MACAddress, EKCert and EKFirstUse decide which device may fetch the
+// profile's configuration. The caller sets them only to what its request
+// supplied: an empty one is an omission and is filled from the record stored at
+// the save, so a copy read earlier never brings an old value back. ClearEKCert
+// and ClearEKFirstUse ask for the empty value. An edit that changes the EK
+// serial or the MAC address and brings no new certificate moves the profile to
+// another device: the stored certificate stays only when it belongs to that
+// device (certStays), as in AssignToDeviceWithEK.
 func (s *ProfileService) Update(ctx context.Context, profile *entities.DeviceProfile, opts ...ProfileUpdateOption) error {
 	if profile == nil || profile.ID == 0 {
 		return ErrInvalidProfileID{}
@@ -332,6 +356,9 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 	if err := validateNetworkPhases(profile); err != nil {
 		return err
 	}
+
+	s.writes.Lock()
+	defer s.writes.Unlock()
 
 	// Verify profile exists before updating
 	existing, err := s.profileDAO.Get(ctx, profile.ID)
@@ -395,27 +422,43 @@ func (s *ProfileService) Update(ctx context.Context, profile *entities.DevicePro
 		profile.WorkloadPCR = existing.WorkloadPCR
 	}
 
-	// The certificate the profile already held, sent back by a caller that
-	// merged its edit onto the stored record, stays under the same rule as in
-	// an assignment. Another certificate is the caller's own and is stored.
-	if bindingChanged(existing, profile) && sameEKCert(existing.EKCert, profile.EKCert) &&
-		!certStays(existing, profile.EKSerial, profile.MACAddress) {
-		dropEKCert(profile)
-	}
-	// A stored record may still carry the first-use flag beside its
-	// certificate. An edit that clears that certificate sends the flag back
-	// with the rest of the record, which is no request to arm the profile.
-	if existing.EKCert != "" && existing.EKFirstUse && profile.EKCert == "" {
-		profile.EKFirstUse = false
-	}
+	mergeEKBinding(existing, profile, slices.Contains(opts, ClearEKCert), slices.Contains(opts, ClearEKFirstUse))
 
 	return s.saveValidated(ctx, profile, "failed to update profile")
 }
 
-// bindingChanged reports whether profile names another EK serial or MAC
-// address than stored does.
-func bindingChanged(stored, profile *entities.DeviceProfile) bool {
-	return stored.EKSerial != profile.EKSerial || macDigits(stored.MACAddress) != macDigits(profile.MACAddress)
+// mergeEKBinding fills the binding fields the edit omits from stored and
+// decides whether the stored EK certificate stays. Only a serial or a MAC
+// address the edit changes names a device: one that repeats the stored value
+// says nothing about the other.
+func mergeEKBinding(stored, edit *entities.DeviceProfile, clearCert, clearFirstUse bool) {
+	newSerial, newMAC := edit.EKSerial, edit.MACAddress
+	if newSerial == stored.EKSerial {
+		newSerial = ""
+	}
+	if macDigits(newMAC) == macDigits(stored.MACAddress) {
+		newMAC = ""
+	}
+	if edit.EKSerial == "" {
+		edit.EKSerial = stored.EKSerial
+	}
+	if edit.MACAddress == "" {
+		edit.MACAddress = stored.MACAddress
+	}
+	edit.EKFirstUse = !clearFirstUse && (edit.EKFirstUse || stored.EKFirstUse)
+
+	switch {
+	case clearCert:
+		edit.EKCert = stored.EKCert
+		dropEKCert(edit)
+	case edit.EKCert != "" && !sameEKCert(stored.EKCert, edit.EKCert):
+		// A certificate the request brings is the caller's own decision.
+	default:
+		edit.EKCert = stored.EKCert
+		if (newSerial != "" || newMAC != "") && !certStays(stored, newSerial, newMAC) {
+			dropEKCert(edit)
+		}
+	}
 }
 
 // sameEKCert reports whether both PEM texts hold one certificate, whatever
@@ -655,8 +698,8 @@ func (s *ProfileService) AssignToDevice(ctx context.Context, profileID uint64, e
 // to the hardware EK. With an empty ekCertPEM the stored EKCert stays only when
 // it belongs to the device the assignment names: its own serial is ekSerial,
 // or, without an ekSerial, mac is the address recorded before (certStays).
-// Otherwise it is cleared, and FindBoundProfile answers for nobody until the EK certificate of the new
-// device is recorded.
+// Otherwise it is cleared, and FindBoundProfile answers for nobody until the EK
+// certificate of the new device is recorded.
 func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uint64, ekSerial, mac, ekCertPEM string) error {
 	if ekSerial == "" && mac == "" {
 		return ErrDeviceIdentityRequired{}
@@ -666,6 +709,8 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 		return ErrInvalidProfileID{}
 	}
 
+	s.writes.Lock()
+	defer s.writes.Unlock()
 	profile, err := s.profileDAO.Get(ctx, profileID)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get profile for assignment", Err: err}
@@ -694,15 +739,29 @@ func (s *ProfileService) AssignToDeviceWithEK(ctx context.Context, profileID uin
 // the change. An EK serial decides alone: the certificate stays when the serial
 // is its own. Without an EK serial it stays only when mac is exactly the
 // address recorded before. A profile without a recorded address says nothing
-// about which device the certificate came from, and a MAC rule may match
-// several, so neither keeps it.
+// about which device the certificate came from, and a MAC rule or a partial
+// address may match several, so none of them keeps it.
 func certStays(stored *entities.DeviceProfile, ekSerial, mac string) bool {
 	if ekSerial != "" {
 		own, err := entities.EKSerialFromCertPEM(stored.EKCert)
 		return err == nil && own == ekSerial
 	}
-	recorded := macDigits(stored.MACAddress)
-	return recorded != "" && macDigits(mac) == recorded
+	return isDeviceMAC(mac) && macDigits(mac) == macDigits(stored.MACAddress)
+}
+
+// isDeviceMAC reports whether mac is the complete hardware address of one
+// device: not a prefix, a group address or the zero address.
+func isDeviceMAC(mac string) bool {
+	mac = strings.TrimSpace(mac)
+	hw, err := net.ParseMAC(mac)
+	if err != nil && len(mac) == 12 {
+		// Twelve digits without separators are a complete address too.
+		hw, err = net.ParseMAC(mac[:4] + "." + mac[4:8] + "." + mac[8:])
+	}
+	if err != nil || hw[0]&1 != 0 {
+		return false
+	}
+	return slices.ContainsFunc(hw, func(b byte) bool { return b != 0 })
 }
 
 // dropEKCert clears the EK certificate stored on profile. A profile that held
@@ -750,6 +809,8 @@ func (s *ProfileService) PinFirstUseEK(ctx context.Context, profileID uint64, ek
 		return ErrEKFirstUseUnguarded{ProfileID: profileID}
 	}
 
+	s.writes.Lock()
+	defer s.writes.Unlock()
 	profile, err := s.profileDAO.Get(ctx, profileID)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get profile for the first-use EK", Err: err}
@@ -786,6 +847,8 @@ func (s *ProfileService) UnassignFromDevice(ctx context.Context, profileID uint6
 		return ErrInvalidProfileID{}
 	}
 
+	s.writes.Lock()
+	defer s.writes.Unlock()
 	profile, err := s.profileDAO.Get(ctx, profileID)
 	if err != nil {
 		return &WrappedError{Msg: "failed to get profile for unassignment", Err: err}

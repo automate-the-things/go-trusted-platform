@@ -581,6 +581,12 @@ same holds for the read-only `pcr_baseline` the fetched profile carries: it
 travels back unchanged and the server ignores it on the way in
 ([api.md](api.md) §3.6).
 
+**The device binding goes out only as the flags name it.** Without `--ek-serial`,
+`--mac` or `--ek-cert` the server keeps what is stored when it saves, so an
+assignment made since the fetch stays. `--mac` or `--ek-serial` with the value
+of another device drops the stored certificate of the former one
+([api.md](api.md) §3.3).
+
 ### 3.4 `device profile assign <profile-id>`
 
 Binds a profile to a device identity.

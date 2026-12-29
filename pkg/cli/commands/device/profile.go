@@ -318,8 +318,11 @@ func runProfileUpdate(flags *cli.CommonFlags, id uint64, pf *profileFlags) error
 // profile. An unset flag leaves the field as the server returned it, so the
 // full-replace UpdateProfile that follows writes back everything the caller
 // did not name — including tls_server_name and the read-only pcr_baseline,
-// which the server ignores on the way in and restores from its own record.
+// which the server ignores on the way in and restores from its own record. The
+// device binding goes out only as the flags name it: the server keeps what is
+// empty, and the fetched copy may be older than an assignment.
 func applyProfileUpdateFlags(profile *platformv1.DeviceProfile, pf *profileFlags, ekCertPEM string, configJSON []byte) error {
+	profile.EkSerial, profile.MacAddress, profile.EkCert = "", "", ""
 	if pf.name != "" {
 		profile.Name = pf.name
 	}

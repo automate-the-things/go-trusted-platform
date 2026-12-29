@@ -100,17 +100,22 @@ type ProfileRequest struct {
 
 	// EKSerial is the exact TPM EK certificate serial number used for
 	// device identity resolution at boot time.
+	// On PUT an empty value keeps the stored one; unassign clears it.
 	EKSerial string `json:"ek_serial,omitempty"`
 	// EKCert prestages the PEM-encoded TPM EK certificate that binds
 	// pre-enrollment config delivery and remote UKI signing to the
 	// device's hardware EK. A non-empty value must parse as a PEM
-	// X.509 certificate or the request is rejected with 400.
-	EKCert string `json:"ek_cert,omitempty"`
+	// X.509 certificate or the request is rejected with 400. On PUT an
+	// omitted (or null) value keeps the stored certificate, unless the edit
+	// names another device, and an explicit "" clears it.
+	EKCert *string `json:"ek_cert,omitempty"`
 	// EKFirstUse marks a profile whose node's EK is not known: config
 	// delivery accepts the first EK the node presents, pins it and clears
-	// the flag. Only the admin-gated routes take it.
-	EKFirstUse bool `json:"ek_first_use,omitempty"`
+	// the flag. Only the admin-gated routes take it. On PUT an omitted (or
+	// null) value keeps the stored flag and an explicit false clears it.
+	EKFirstUse *bool `json:"ek_first_use,omitempty"`
 	// MACAddress is the exact MAC address for non-TPM device identification.
+	// On PUT an empty value keeps the stored one; unassign clears it.
 	MACAddress string `json:"mac_address,omitempty"`
 	// Config is the full merged platform config delivered to the device.
 	Config any `json:"config,omitempty"`

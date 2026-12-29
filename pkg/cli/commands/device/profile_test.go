@@ -357,6 +357,32 @@ func TestApplyProfileUpdateFlags_SetAndPreserve(t *testing.T) {
 	}
 }
 
+// TestApplyProfileUpdateFlags_BindingFollowsTheFlags proves that the update
+// sends the device binding only as the flags name it, never the fetched copy,
+// which may be older than an assignment.
+func TestApplyProfileUpdateFlags_BindingFollowsTheFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		flags             profileFlags
+		cert              string
+		serial, mac, want string
+	}{
+		{name: "none", flags: profileFlags{name: "renamed"}},
+		{name: "a MAC", flags: profileFlags{mac: "aa:bb:cc:dd:ee:0b"}, mac: "aa:bb:cc:dd:ee:0b"},
+		{name: "a serial and a certificate", flags: profileFlags{ekSerial: "2"}, cert: "new", serial: "2", want: "new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := &platformv1.DeviceProfile{Id: 7, Name: "compute", EkSerial: "1", MacAddress: "aa:bb:cc:dd:ee:0a", EkCert: "old"}
+			if err := applyProfileUpdateFlags(profile, &tc.flags, tc.cert, nil); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if profile.GetEkSerial() != tc.serial || profile.GetMacAddress() != tc.mac || profile.GetEkCert() != tc.want {
+				t.Fatalf("binding sent: serial %q, MAC %q, certificate %q", profile.GetEkSerial(), profile.GetMacAddress(), profile.GetEkCert())
+			}
+		})
+	}
+}
+
 // TestApplyProfileUpdateFlags_ClearTLSServerName pins #462 in the merge:
 // --clear-tls-server-name blanks the fetched name before it goes back.
 func TestApplyProfileUpdateFlags_ClearTLSServerName(t *testing.T) {

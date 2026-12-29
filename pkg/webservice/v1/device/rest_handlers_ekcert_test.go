@@ -69,7 +69,7 @@ func TestCRUDHandler_CreateProfile_EKPrestageFields(t *testing.T) {
 		Name:       "ek-profile",
 		Role:       "server",
 		EKSerial:   "EK-WS-1",
-		EKCert:     certPEM,
+		EKCert:     &certPEM,
 		MACAddress: "aa:bb:cc:dd:ee:11",
 		Config:     map[string]any{"hostname": "node-02"},
 		Assigned:   true,
@@ -130,7 +130,7 @@ func TestCRUDHandler_UpdateProfile_EKPrestageFields(t *testing.T) {
 	reqBody := ProfileRequest{
 		Name:       "prestage-target",
 		EKSerial:   "EK-WS-2",
-		EKCert:     certPEM,
+		EKCert:     &certPEM,
 		MACAddress: "aa:bb:cc:dd:ee:22",
 		Config:     map[string]any{"hostname": "node-03"},
 	}

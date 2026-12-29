@@ -1333,6 +1333,11 @@ func (h *DeviceHandlers) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// The binding fields go to the service only when supplied: it fills an
+	// omitted one from the record stored when it saves. The values read above
+	// would undo an assignment or a prestaged EK made since.
+	existing.EKSerial, existing.MACAddress, existing.EKCert, existing.EKFirstUse = "", "", "", false
+
 	// Apply updates
 	if req.Name != "" {
 		existing.Name = req.Name
