@@ -14,8 +14,10 @@
 package bmc
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,6 +73,9 @@ func TestUser_SlotAndChannelRange(t *testing.T) {
 
 			_, err := runBMC(t, tableGetFlags(), withArgs(tt.args, standaloneIPMIArgs...)...)
 
+			var invalid *pflag.InvalidValueError
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, strings.TrimPrefix(tt.flag, "--"), invalid.GetFlag().Name)
 			require.ErrorContains(t, err, tt.flag)
 			assert.Nil(t, *opened, "the user manager was opened")
 			assert.Nil(t, mgr.created)
