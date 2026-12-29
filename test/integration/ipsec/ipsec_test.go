@@ -472,9 +472,10 @@ func TestPortFormCarriesOnePortAndNoCleartext(t *testing.T) {
 	wireA.cleartext(t, httpPort)
 	restPasses("with the tunnel up")
 	assert.Positive(t, wireA.cleartext(t, httpPort), "the other port crosses in cleartext")
-	// Closing the first connection may still add packets to the SAs, so the
-	// comparison allows its last segments and not a whole connection more.
-	assert.Less(t, carried(a), carriedA+4, "the other port went through the SAs")
+	// Closing the first connection may still add packets to the SAs: a FIN
+	// and its ACK each way, four in all. Another connection takes at least
+	// seven.
+	assert.LessOrEqual(t, carried(a), carriedA+4, "the other port went through the SAs")
 
 	// charon stops: its SAs and policies go, the floors stay.
 	for _, p := range []*peer{a, b} {
