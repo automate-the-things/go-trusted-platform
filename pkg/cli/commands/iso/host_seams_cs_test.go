@@ -480,6 +480,26 @@ func TestHostSeams_ClientServerVMFailures(t *testing.T) {
 	}
 }
 
+// A client-only run that finds no network sets one up, and so removes it.
+func TestHostSeams_ClientServerClientOnlyRemovesItsOwnNetwork(t *testing.T) {
+	withFirmware(t)
+	net := withCSFake(t)
+	net.exists = false
+	withPipelineFake(t)
+	withCommandFake(t)
+	withInstallingVMs(t)
+	flags := csFlagsFor(t)
+	flags.clientOnly = true
+	bundle := filepath.Join(t.TempDir(), "ca-bundle.pem")
+	require.NoError(t, os.WriteFile(bundle, []byte("ca"), 0o600))
+	csServerCABundlePath = bundle
+
+	require.NoError(t, runClientServerTest(getTestFlags(), flags))
+
+	assert.Equal(t, 1, net.network.setups)
+	assert.Equal(t, 1, net.network.cleanups, "the run that set the network up removes it")
+}
+
 func TestHostSeams_ClientServerUserNetwork(t *testing.T) {
 	userFlags := func(t *testing.T) *clientServerFlags {
 		flags := csFlagsFor(t)

@@ -11,12 +11,13 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build platform_web
+//go:build webui
 
 package embed
 
 import (
 	"io/fs"
+	"os"
 	"testing"
 	"testing/fstest"
 
@@ -50,20 +51,24 @@ func TestHasConsole(t *testing.T) {
 	})
 }
 
-// A placeholder-only dist, as produced by `go build -tags platform_web`
-// without _web-embed-prepare, must not report a console (#323).
-func TestIsEmbedded_PlaceholderOnlyDist(t *testing.T) {
-	entries, err := fs.ReadDir(WebFS, ".")
+// A build with the webui tag has a console, whatever dist held: without
+// dist/index.html it does not compile (scripts/build-webui_test.sh).
+func TestIsEmbedded_AlwaysWithTheTag(t *testing.T) {
+	assert.True(t, IsEmbedded())
+
+	page, err := fs.ReadFile(WebFS, indexPage)
 	assert.NoError(t, err)
-	onlyPlaceholder := true
-	for _, e := range entries {
-		if e.Name() != placeholderName {
-			onlyPlaceholder = false
-		}
-	}
-	// A developer who ran WITH_WEB=1 has a populated dist; the invariant
-	// holds either way: IsEmbedded is false exactly when only the placeholder exists.
-	assert.Equal(t, !onlyPlaceholder, IsEmbedded())
+	assert.NotEmpty(t, page)
+}
+
+// The files a console's build puts under a name with a leading underscore are
+// embedded too: a pattern without all: leaves them out.
+func TestWebFS_HoldsUnderscoreFiles(t *testing.T) {
+	want, err := fs.Glob(os.DirFS("dist"), "_next/*")
+	assert.NoError(t, err)
+	got, err := fs.Glob(WebFS, "_next/*")
+	assert.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 // failingFS fails every open, standing in for an unreadable embedded root.

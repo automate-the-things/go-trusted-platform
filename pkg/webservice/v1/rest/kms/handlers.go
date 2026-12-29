@@ -26,19 +26,26 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"google.golang.org/grpc/codes"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/errclass"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/internal/keymaterial"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	kmssdk "github.com/jeremyhahn/go-trusted-platform/sdk/go/services/kms"
+	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/restwire"
 
 	cryptoclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 )
+
+// maxRewrapBodyBytes caps a rewrap body. It holds the base64 of a 4 MiB
+// request, the SDK's default message size, with room for the JSON around it.
+const maxRewrapBodyBytes = 6 << 20
 
 // Handlers serves /api/v1/kms by delegating to QuicBaaS SDK clients.
 type Handlers struct {
@@ -140,6 +147,15 @@ func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		h.respWriter.Error500(w, r, err)
 	}
+}
+
+// writeError answers err with a status the response writer has no method for.
+func (h *Handlers) writeError(w http.ResponseWriter, r *http.Request, status int, err error) {
+	h.respWriter.Write(w, r, status, restwire.WebServiceResponse{
+		Code:    status,
+		Error:   err.Error(),
+		Success: false,
+	})
 }
 
 // =============================================================================
@@ -806,7 +822,13 @@ func (h *Handlers) Rewrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req RewrapRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxRewrapBodyBytes)
 	if err := h.decodeJSON(r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			h.writeError(w, r, http.StatusRequestEntityTooLarge, &ErrRequestTooLarge{Limit: tooLarge.Limit})
+			return
+		}
 		h.respWriter.Error400(w, r, err)
 		return
 	}
@@ -823,10 +845,17 @@ func (h *Handlers) Rewrap(w http.ResponseWriter, r *http.Request) {
 		Nonce:      req.SourceNonce,
 	})
 	if err != nil {
+		// The error's type decides the status; only an error that names no
+		// class is mapped by its text.
+		if errclass.Code(err) != codes.Internal {
+			h.writeError(w, r, errclass.HTTPStatus(err), err)
+			return
+		}
 		h.fail(w, r, err)
 		return
 	}
-	h.success200(w, r, &RewrapResponse{
+	// The debug log records response bodies; a wrapped copy stays out of it.
+	h.success200(w, r, keymaterial.Wrap(&RewrapResponse{
 		SourceKeyID:      req.SourceKeyID,
 		DestinationKeyID: req.DestinationKeyID,
 		SourceKeyVersion: resp.OldKeyVersion,
@@ -834,7 +863,7 @@ func (h *Handlers) Rewrap(w http.ResponseWriter, r *http.Request) {
 		Ciphertext:       resp.Ciphertext,
 		Nonce:            resp.Nonce,
 		Timestamp:        time.Now().Unix(),
-	})
+	}))
 }
 
 // validate reports the first field the crypto service's rewrap cannot honour.

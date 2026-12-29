@@ -1,6 +1,6 @@
 # Certificate Authority (re-export frontage) — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/ca/`, `pkg/acme/`, the CA transport layer · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/ca/`, `pkg/acme/`, the CA transport layer · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > Design and boundaries: [architecture.md](architecture.md). Transport matrix:
 > [api.md](api.md).
@@ -178,7 +178,8 @@ certificate-authority:
   # Upstream field; platformd does NOT forward it (see note below)
   default-validity-days: 365
 
-  # Add localhost and 127.0.0.1 to every issued certificate (development)
+  # Add localhost names and the host's local addresses to the TLS certificates
+  # of the web services (development). Other certificates do not get them.
   include-localhost-sans: true
 
   # Refuse a software-backed CA key with an empty password. Read but not yet
@@ -310,9 +311,9 @@ Each CA in the hierarchy is configured as an entry in the `identity` array.
 | Field        | Type   | Description                      | Required |
 |--------------|--------|----------------------------------|----------|
 | cn           | string | Common Name                      | Yes      |
-| organization | string | Organization (O)                 | Yes      |
+| organization | string | Organization (O)                 | No       |
 | organizational-unit | string | Organizational Unit (OU)  | No       |
-| country      | string | Country (C) - 2-letter code      | Yes      |
+| country      | string | Country (C) - 2-letter code      | No       |
 | province     | string | State/Province (ST)              | No       |
 | locality     | string | Locality/City (L)                | No       |
 | address      | string | Street Address                   | No       |
@@ -420,7 +421,9 @@ identity:
 
 ### Intermediate CA Configuration
 
-Intermediate CAs are additional entries in the `identity` array after the root CA:
+The intermediate CA is the second entry in the `identity` array, after the root
+CA. Only identity 0 and identity 1 are built: a `selected-ca` above 1 is refused,
+and 0 with an intermediate configured selects 1.
 
 ```yaml
 certificate-authority:
@@ -533,8 +536,7 @@ webservices:
     # TLS certificate configuration
     certificate:
       acme:
-        challenge: http-01    # Challenge type for auto-renewal
-        renew: 15             # Renew when N days remain
+        challenge: http-01    # Used only when this service's own ACME server is off
       subject:
         cn: server.example.com
         organization: Example Corp
@@ -578,7 +580,7 @@ The platform root is never an anchor. An EK certificate signed directly by the
 root is refused, as is one that chains to any CA outside the set.
 
 The platform issues EK certificates only through the `endorse-01` ACME
-challenge and the platform provisioning paths. Each issuance follows a
+challenge and the platform provisioning paths. Each issuance must follow a
 residency challenge.
 
 Provisioning follows TCG *TPM 2.0 Keys for Device Identity and Attestation*
@@ -591,12 +593,12 @@ v1.10 §6.1.2:
 
 #### The `ak-root` endorsement
 
-The attestation verifier is seeded with an `ak-root` endorsement that names the
-platform's AK issuer. The seed is set in production code and replaces the
-test-only `reference-signer`. Without an `ak-root`, the verifier cannot check
-AKs and refuses admission. The verifier accepts only AK certificates from that
-issuer. TPM residency is verified before the verifier relies on any certificate
-that carries TCG OIDs (TCG DevID v1.10 §4).
+No code sets an `ak-root` today. The attestation verifier must be seeded with an
+`ak-root` endorsement that names the platform's AK issuer. Production code must
+set the seed. Without an `ak-root`, the verifier must refuse admission, because
+it cannot check AKs. It must accept only AK certificates from that issuer. TPM
+residency must be verified before the verifier relies on any certificate that
+carries TCG OIDs (TCG DevID v1.10 §4).
 
 ### Revocation and Extensions
 
@@ -760,8 +762,8 @@ certificate-authority:
 ### Configuration Validation
 
 There is no `platformctl ca validate-config` and `ca init` has no `--dry-run`.
-`platformctl ca init` initializes the CA from the loaded configuration
-(`--force` re-initializes); see [cli.md](cli.md).
+`platformctl ca init` initializes the CA from the loaded configuration. It never
+replaces a CA that exists: `--force` is refused then. See [cli.md](cli.md).
 
 ---
 

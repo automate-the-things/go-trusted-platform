@@ -1,6 +1,6 @@
 # Platform Authentication — Engineering Contract
 
-> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/auth/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -216,14 +216,15 @@ needing the strict form must inspect `cert.Extensions` itself.
    server-auth-only certificate fails with `ErrChainValidationFailed` even
    though its chain is sound.
 3. **`ValidateChain` treats `certs[0]` as the leaf** and every later element as
-   an intermediate. It does **not** check dates itself beyond
+   an intermediate. `Authenticate` gets the leaf alone and passes no
+   intermediates, so they must be in `TrustedRoots`. It does **not** check dates itself beyond
    `CurrentTime: time.Now()` inside `Verify`.
 4. **`ExtractIdentity` never returns a nil identity with a nil error.** If the
    configured field is empty it falls back (email → CN → `Subject.SerialNumber`
    → first DNS SAN) and returns `ErrIdentityNotFound` when all are empty.
 5. **`ExtractTenant` returns `Subject.OrganizationalUnit[0]`** regardless of
-   `TenantField` and `DefaultTenant`. Without one it returns
-   `ErrTenantNotFound`.
+   `TenantField` and `DefaultTenant`. With no OU, or with an empty first OU, it
+   returns `ErrTenantNotFound`.
 6. **`Authenticate` sets `Identity.TenantID`; `ExtractIdentity` does not.**
    Calling `ExtractIdentity` directly yields an identity with an empty tenant.
 7. **`Identity.UserID` is never populated by this package.** It exists for the
@@ -391,7 +392,7 @@ pass-through that authenticates nothing.
 | Route gating | `pkg/webservice/v1/rest/iam/router_test.go` | Every route authenticates and requires `admin`; tenant records demand the system tenant; tenant-scoped collections demand the caller's own tenant. `TestRegisterRoutes_RealGuardsDenyEndToEnd` uses the real guard and asserts the wire response; `TestRegisterRoutes_EveryTenantScopedRouteIsGuarded` walks the route table so a new route cannot skip the guard |
 | Session publish | `pkg/webservice/v1/jwt/handler_test.go` | `Verify` publishes roles/tenant, publishes none for an unprivileged token, and a refresh preserves the tenant/roles a guard acts on |
 | Login ceremony | `pkg/webservice/v1/login/driver_test.go` | The one driver every login route runs on: the fido2 challenge is usernameless and tenant-scoped; the credential id is submitted as the lookup key and the assertion as the proof; a single-shot factor completes in one request with no signature; the mtls binder declines both verbs and reaches no backbone (403); an error-free ceremony with no bearer is refused 401; a bearer naming nobody is refused 401 and mints nothing; a failed mint is a 500, not a rejected login; the backbone's bearer and refresh never reach the client; a missing backbone refuses 403; an unregistered factor is a 500; a browser login is minted into the principal's workspace, not the ceremony's operating tenant, without mutating the backbone's identity (`TestDriverLandsABrowserLoginInThePrincipalsWorkspace`); a principal whose workspace cannot be resolved, is empty, or is the operating tenant is refused 403 and nothing is minted (`TestDriverRefusesABrowserLoginWithNoWorkspace`); a workspace session carries the roles the resolver reports for the workspace and the subject, never the backbone's (`TestDriverGivesAWorkspaceSessionTheWorkspaceRolesOnly`), none without a resolver (`TestDriverGivesAWorkspaceSessionNoRolesWithoutAResolver`), and a failed role lookup is a 500 that mints nothing (`TestDriverRefusesAWorkspaceSessionWhoseRolesCannotBeResolved`). Fixtures come from `login/logintest` |
-| Workspace roles | `pkg/webservice/v1/rest/iam/workspace_roles_test.go` | The resolver reads the workspace's IAM user by email and returns its roles; a user the workspace does not hold (`NotFound`) has no roles and no error; any other lookup failure is returned; a nil IAM client is refused with `ErrRoleResolverClientMissing` |
+| Workspace roles | `pkg/webservice/v1/rest/iam/workspace_roles_test.go` | The resolver reads the workspace's IAM user by email and returns the names of its roles; a user the workspace does not hold (`NotFound`) has no roles and no error; any other lookup failure is returned; a nil IAM client is refused with `ErrRoleResolverClientMissing` |
 | Workspace resolution | `pkg/platform/service/tenant_user_test.go` | `TestTenantUserService_Workspace_ReturnsTheUsersOwnTenant`: the user's own tenant, confirmed through the tenant manager. `TestTenantUserService_Workspace_RefusesAPrincipalWithNoWorkspace`: no email, an unknown user, a user in no tenant and a deleted workspace each fail with a typed error, never a fallback tenant |
 | Session issuance | `pkg/webservice/v1/jwt/session_issuer_test.go` | Which claims a backbone-issued session carries and which it deliberately omits (`uid`); an incomplete identity is refused rather than minted weaker; a signing failure returns no credential; a credential from a foreign signer is rejected by the seam (the control that makes the acceptance test mean something) |
 | User-id claim exactness | `pkg/webservice/v1/jwt/service_test.go`, `.../handler_test.go`, `pkg/webservice/v1/middleware/tenant/context_test.go` | A user id above 2^53 survives the real issuer and the real validator exactly; a schemaless (`jwt.MapClaims`) decode sees `uid`/`user_id`/`sub` as the exact decimal string, not a float64 (fails on the numeric claim); `PlatformUserID` and the tenant middleware refuse a missing, numeric, non-decimal or overflowing `uid`; refresh (401) and session creation (400) refuse a backbone session whose numeric subject would otherwise name a platform user |
@@ -422,7 +423,7 @@ match with `errors.As` on the value type.
 | `ErrCertificateRevoked` | — | The CA reports the serial number as revoked (`IsRevoked`) |
 | `ErrChainValidationFailed` | `Cause` (unwraps) | `cert.Verify` / `leaf.Verify` failed |
 | `ErrIdentityNotFound` | — | No identity field and no fallback yielded a value |
-| `ErrTenantNotFound` | — | The certificate subject has no OU |
+| `ErrTenantNotFound` | — | The certificate subject has no OU, or its first OU is empty |
 | `ErrTPMAttestationFailed` | `Reason` | Certificate carries neither IDevID/IAK nor TPM OIDs |
 | `ErrNilCertificate` | — | nil `*x509.Certificate` |
 | `ErrNilLogger` | — | nil logger at construction |
@@ -443,7 +444,7 @@ part of the exported vocabulary for callers; `Authenticate` does not produce it.
 - No root pool, or a chain that does not verify → refused.
 - Revocation check on: a revoked certificate, or a lookup that fails → refused.
 - No extractable identity → refused.
-- No subject OU, so no tenant → refused.
+- No subject OU, or an empty first OU, so no tenant → refused.
 - `NewMTLSAdapterFromRoots` + `WithRequireRevocation` → refused **at
   construction**, so a misconfiguration cannot degrade into an unchecked
   request path.
@@ -581,9 +582,9 @@ func WithQUICAuthorizationChecker(c AuthorizationChecker) AuthMiddlewareOption
 func WithQUICRequireAuth(require bool) AuthMiddlewareOption // default true
 func WithQUICPeerAuthenticated() AuthMiddlewareOption        // mTLS: the peer certificate authenticates
 
-func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *Request) (context.Context, *Response)
-func (m *AuthMiddleware) AuthenticateRequest(ctx context.Context, req *Request) (context.Context, *Response)
-func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action string) *Response
+func (m *AuthMiddleware) GuardRequest(ctx context.Context, req *quicwire.Request) (context.Context, *quicwire.Response)
+func (m *AuthMiddleware) AuthenticateRequest(ctx context.Context, req *quicwire.Request) (context.Context, *quicwire.Response)
+func (m *AuthMiddleware) AuthorizeRequest(ctx context.Context, resource, action string) *quicwire.Response
 
 // opcode_permissions.go — the operation catalog
 type OpcodePermission struct { Resource, Action string }
@@ -625,7 +626,10 @@ still validated.
 
 ```go
 type AuthorizationChecker struct { /* authService, authManager, toolPermissions */ }
-func NewAuthorizationChecker(authService AuthorizationService, authManager AuthManager) *AuthorizationChecker
+func NewAuthorizationChecker(authService AuthorizationService, authManager AuthManager, opts ...AuthorizationCheckerOption) *AuthorizationChecker
+func WithPEPClient(pep iam.PEPClient) AuthorizationCheckerOption // decides a permission when the token was checked without a scope
+func WithToolPermissions(module quicbaas.ModuleMCPToolPermissions) AuthorizationCheckerOption
+func (c *AuthorizationChecker) Authenticate(ctx context.Context, token string) *AuthorizationError // the listing methods
 func (c *AuthorizationChecker) AuthorizeTool(ctx context.Context, toolName, token string) (context.Context, *AuthorizationError)
 func (c *AuthorizationChecker) CheckToolAuthorization(ctx context.Context, toolName, token string) *AuthorizationError
 
@@ -673,7 +677,8 @@ Address precedence when no env var is set: local context →
 
 `pkg/auth` persists nothing.
 
-The only thing this feature writes to disk is the session token from
+The admin claim can write its trust anchor (`WriteTrustAnchor`, §3b). The only
+other file this feature writes is the session token from
 `platformctl auth login --save-token`: `$HOME/.platformctl/session.token` by
 default, file mode `0600`, directory mode `0700`, contents `<token>\n`.
 `ErrTokenWrite` (from `sdk/go/services/auth`) wraps failures.

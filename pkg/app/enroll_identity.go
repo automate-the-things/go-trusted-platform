@@ -33,6 +33,13 @@ var _ installer.IdentityEnroller = (*App)(nil)
 // enrollmentTimeout bounds one ACME device enrollment.
 const enrollmentTimeout = 5 * time.Minute
 
+const (
+	// preferredIPMacro asks for the host's preferred IPv4 address.
+	preferredIPMacro = "${PREFERRED_IP}"
+	// enrollmentIPSetting is the setting enrollmentAddress reads.
+	enrollmentIPSetting = "acme.client.enrollment.ip"
+)
+
 // enrolledIdentity is what ACME device enrollment issued: the IAK and IDevID
 // certificates and the chain of the CA that issued them.
 type enrolledIdentity struct {
@@ -72,6 +79,34 @@ func (app *App) enrollmentReady() error {
 	return nil
 }
 
+// ekCertRequestFunc requests an EK certificate by endorse-01. It is the
+// go-quicbaas SDK client's RequestEndorsementKeyCertificate unless a test
+// replaces it.
+type ekCertRequestFunc func(ctx context.Context, config *trustedca.ACMEEnrollmentConfig) (*x509.Certificate, error)
+
+// enrollmentAddress returns the address an enrollment request carries: the
+// configured one, with ${PREFERRED_IP} replaced by the host's preferred IPv4
+// address, because the ACME client takes plain addresses only. A host that has
+// none gets ErrNoPreferredIPv4. The caller has checked that the enrollment
+// configuration is present.
+func (app *App) enrollmentAddress() (string, error) {
+	address := app.ACMEConfig.Client.Enrollment.IPAddress
+	if address != preferredIPMacro {
+		return address, nil
+	}
+	preferred := app.preferredIPv4
+	if preferred == nil {
+		preferred = util.PreferredIPv4
+	}
+	ip := preferred()
+	if ip == nil {
+		return "", ErrNoPreferredIPv4{Setting: enrollmentIPSetting}
+	}
+	address = ip.String()
+	app.Logger.Info("Resolved PREFERRED_IP for ACME enrollment", "ip", address)
+	return address, nil
+}
+
 // EnrollIdentity enrols the device with the OEM Enterprise / Privacy CA over
 // ACME (enroll-01 or endorse-01, as acme.client.enrollment.challenge selects)
 // through the go-quicbaas SDK client, stores the issued IAK and IDevID
@@ -80,6 +115,12 @@ func (app *App) enrollmentReady() error {
 // installer's IdentityEnroller for a diskless-nbd install.
 func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 	if err := app.enrollmentReady(); err != nil {
+		return nil, err
+	}
+	// Resolved before the ACME client is built: building it registers an
+	// account with the server.
+	enrollmentIP, err := app.enrollmentAddress()
+	if err != nil {
 		return nil, err
 	}
 	enroll := app.enrollDevice
@@ -94,14 +135,6 @@ func (app *App) EnrollIdentity(ctx context.Context) (*x509.Certificate, error) {
 
 	enrollCtx, cancelEnroll := context.WithTimeout(ctx, enrollmentTimeout)
 	defer cancelEnroll()
-
-	// Resolve ${PREFERRED_IP} macro before passing to go-trusted-ca
-	// go-trusted-ca accepts plain IP addresses
-	enrollmentIP := app.ACMEConfig.Client.Enrollment.IPAddress
-	if enrollmentIP == "${PREFERRED_IP}" {
-		enrollmentIP = util.PreferredIPv4().String()
-		app.Logger.Info("Resolved PREFERRED_IP for ACME enrollment", "ip", enrollmentIP)
-	}
 
 	enrollConfig := &trustedca.ACMEEnrollmentConfig{
 		Challenge:  app.ACMEConfig.Client.Enrollment.Challenge,

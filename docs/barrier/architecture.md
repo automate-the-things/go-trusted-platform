@@ -1,6 +1,6 @@
 # Barrier Architecture
 
-> **Status: NORMATIVE** · Scope: the platform barrier (`pkg/barrier/`, the barrier gate, `platform.v1.BarrierService`, `platformctl barrier`) and the per-tenant barrier frontage · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the platform barrier (`pkg/barrier/`, the barrier gate, `platform.v1.BarrierService`, `platformctl barrier`) and the per-tenant barrier frontage · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: architecture (this file) · [engineering.md](engineering.md) ·
 > [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
@@ -38,7 +38,7 @@ repository and reached through the quicbaas SDK (`Security().Barrier()`,
 | | Platform barrier | Per-tenant barrier |
 |---|---|---|
 | Scope | One per platform store; gates daemon start-up | One per tenant namespace |
-| Created by | `/init` on the gate, `BarrierService.Init`, or `platformctl barrier init` | Automatically by tenant creation, or explicitly |
+| Created by | `/init` on the gate, `BarrierService.Init`, or `platformctl barrier init` | `InitTenantBarrier`, with the operator's passphrase; creating a tenant starts none |
 | Operator surface | `platformctl barrier` | `platformctl tenant barrier` |
 | Documented in | this folder | this folder for the model; [`docs/tenant/`](../tenant/) for the routes and verbs |
 
@@ -197,7 +197,7 @@ See [api.md §2](api.md#post-init) for the contract.
 `platform.v1.BarrierService` (`Init`, `GetStatus`, `Unseal`, `Seal`, `Rekey`)
 is registered on platformd's TCP gRPC server and on its gRPC-over-Unix server.
 It is reachable only after the gate releases, so in practice it serves status,
-seal and rekey on a running node. It has no REST, QUIC or MCP binding; see
+seal, rekey, and the unseal that follows a seal, on a running node. It has no REST, QUIC or MCP binding; see
 [api.md](api.md).
 
 ## What this feature deliberately does not do

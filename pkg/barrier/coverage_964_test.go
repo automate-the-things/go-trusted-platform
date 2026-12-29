@@ -165,7 +165,7 @@ func (c covSDK) Security() quicbaassdk.SecurityService { return c.security }
 // covManager builds a Manager through NewManager over fresh fakes.
 func covManager(t *testing.T, cfg *Config) (*Manager, *covSecurity) {
 	t.Helper()
-	sec := &covSecurity{barrier: &covBarrier{}, ceremony: &covCeremony{}}
+	sec := &covSecurity{barrier: &covBarrier{status: &quicbaassdk.QRDBBarrierStatusResponse{Sealed: true}}, ceremony: &covCeremony{}}
 	m, err := NewManager(covSDK{security: sec}, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)

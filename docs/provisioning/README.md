@@ -1,6 +1,6 @@
 # Device Provisioning
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > How a bare machine becomes a platform device: an index of this folder.
 
 | Page | What it holds |
@@ -35,6 +35,7 @@ request body.
 |----------|--------|-------------|
 | `/api/v1/device/profile` | GET | Fetch the device profile |
 | `/api/v1/device/activate` | POST | Activate the device |
+| `/api/v1/device/heartbeat` | POST | Report that the device is alive |
 
 ## Network settings a device receives
 
