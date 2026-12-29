@@ -1637,7 +1637,7 @@ func (o *Orchestrator) fetchCABundleFrom(ctx context.Context, host, tlsName stri
 				// impossible here — the CA bundle is what we are fetching.
 				// VerifyConnection captures the chain for the post-hoc
 				// verification against the fetched bundle below.
-				InsecureSkipVerify:     true, //nolint:gosec // chain captured via VerifyConnection and verified against the fetched bundle below
+				InsecureSkipVerify:     true, // #nosec G402 -- certificate capture only: the served chain is verified below against the bundle this request fetches
 				MinVersion:             tls.VersionTLS13,
 				ServerName:             tlsName,
 				SessionTicketsDisabled: true,
