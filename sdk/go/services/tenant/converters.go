@@ -14,6 +14,7 @@
 package tenant
 
 import (
+	"fmt"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -112,11 +113,41 @@ func storageQuotaFromProto(p *platformv1.StorageQuota) *StorageQuota {
 	}
 }
 
+// errUnknownIsolationClass is returned when a creation asks for an isolation
+// class that names none. Its message starts as the server's refusal does.
+type errUnknownIsolationClass struct {
+	class IsolationClass
+}
+
+func (e errUnknownIsolationClass) Error() string {
+	return fmt.Sprintf("%s: %q (want %s or %s)", invalidIsolationClass,
+		string(e.class), IsolationClassSharedNetwork, IsolationClassDedicatedCluster)
+}
+
+// isolationClassToProto converts an IsolationClass to its platformv1 value. A
+// word that names no class has none, and is an error.
+func isolationClassToProto(class IsolationClass) (platformv1.TenantIsolationClass, error) {
+	if class == "" {
+		return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, nil
+	}
+	for value, known := range protoIsolationClassToIsolationClass {
+		if class == known {
+			return value, nil
+		}
+	}
+	return platformv1.TenantIsolationClass_TENANT_ISOLATION_CLASS_UNSPECIFIED, errUnknownIsolationClass{class: class}
+}
+
 // createParamsToProto converts CreateParams to a platformv1.CreateTenantRequest.
-func createParamsToProto(params *CreateParams) *platformv1.CreateTenantRequest {
+func createParamsToProto(params *CreateParams) (*platformv1.CreateTenantRequest, error) {
+	class, err := isolationClassToProto(params.IsolationClass)
+	if err != nil {
+		return nil, err
+	}
 	req := &platformv1.CreateTenantRequest{
-		Name:        params.Name,
-		DisplayName: params.DisplayName,
+		Name:           params.Name,
+		DisplayName:    params.DisplayName,
+		IsolationClass: class,
 	}
 
 	if params.ComputeQuota != nil {
@@ -131,7 +162,7 @@ func createParamsToProto(params *CreateParams) *platformv1.CreateTenantRequest {
 		req.StorageQuota = storageQuotaToProto(params.StorageQuota)
 	}
 
-	return req
+	return req, nil
 }
 
 // updateQuotasParamsToProto converts UpdateQuotasParams to a platformv1.UpdateQuotasRequest.
