@@ -41,6 +41,8 @@ func TestParseActions_RegisterLoadResubmitSetField(t *testing.T) {
 		"resubmit(3,28)":                       "ffff001000002320000e00031c000000",
 		"resubmit(in_port,9)":                  "ffff001000002320000efff809000000",
 		"set_field:0e:1b:00:00:00:aa->eth_src": "00190010800008060e1b000000aa0000",
+		"set_field:2001:db8::1->ipv6_src":      "001900188000341020010db8000000000000000000000001",
+		"set_field:2001:db8::1->ipv6_dst":      "001900188000361020010db8000000000000000000000001",
 	}
 	for spec, golden := range tests {
 		actions, err := parseActionsString(spec)
@@ -68,6 +70,8 @@ func TestParseActions_RefusesWhatItCannotEncode(t *testing.T) {
 		"set_field:1.2.3.4->tun_dst",   // destination
 		"set_field:not-a-mac->eth_dst", // value
 		"set_field:2001:db8::1->ip_src",
+		"set_field:192.0.2.1->ipv6_src",
+		"set_field:::ffff:192.0.2.1->ipv6_dst",
 		"set_field:eth_src",
 		"mod_nw_dst=192.0.2.1", // the typo the old parser hid
 	} {

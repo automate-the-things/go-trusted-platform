@@ -103,8 +103,16 @@ func controlPlaneRouter(cp *ControlPlane) *mux.Router {
 	parent := mux.NewRouter()
 	sub := parent.PathPrefix("/api/v1").Subrouter()
 	cp.RegisterGatewayFacingRoutes(sub)
+	admitOperators(cp)
 	cp.RegisterRoutes(sub)
 	return parent
+}
+
+func TestControlPlane_OperatorRoutesWithoutAGuardRefuse(t *testing.T) {
+	assertRefusesWithoutAGuard(t, func() operatorRouter {
+		// A request that reaches the store answers 200 or 404, not 403.
+		return newControlPlane(newMemStore(), nil)
+	}, 3)
 }
 
 // registeredControlPlanePaths returns the "METHOD /path" set one
