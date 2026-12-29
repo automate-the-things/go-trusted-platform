@@ -276,6 +276,12 @@ func (m *ConfigurableMockOVSClient) DeletePort(ctx context.Context, bridgeName, 
 	return nil
 }
 
+// DeletePortByUUID records the UUID, then behaves as DeletePort with it.
+func (m *ConfigurableMockOVSClient) DeletePortByUUID(ctx context.Context, bridgeName, portUUID string) error {
+	m.recordCall("DeletePortByUUID", bridgeName, portUUID)
+	return m.DeletePort(ctx, bridgeName, portUUID)
+}
+
 func (m *ConfigurableMockOVSClient) GetPort(ctx context.Context, name string) (*ovs.Port, error) {
 	m.recordCall("GetPort", name)
 	if m.getPortFunc != nil {

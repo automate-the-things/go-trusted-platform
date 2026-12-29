@@ -256,7 +256,9 @@ func TestSetSDNService_RefusesANilGuard(t *testing.T) {
 
 func TestSDNREST_EveryRouteNeedsItsScope(t *testing.T) {
 	s := &RESTServer{router: mux.NewRouter(), logger: slog.Default()}
-	require.NoError(t, s.SetSDNService(newTestSDNService(NewConfigurableMockOVSClient()), sdnRESTGuard()))
+	svc := newTestSDNService(NewConfigurableMockOVSClient())
+	svc.systemTenantID = iamRESTTenantA // host ports answer the system tenant only
+	require.NoError(t, s.SetSDNService(svc, sdnRESTGuard()))
 	for _, tc := range sdnRouteScopes {
 		name := tc.method + " " + tc.route
 		assert.Equal(t, http.StatusUnauthorized, serveIAM(s, tc.method, tc.path, "").Code, name)

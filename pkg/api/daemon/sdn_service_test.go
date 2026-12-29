@@ -300,14 +300,6 @@ func TestSDNService_DeletePort_ValidationErrors(t *testing.T) {
 			},
 			errorContains: "port_id is required",
 		},
-		{
-			name: "bridge not found",
-			req: &platformv1.DeletePortRequest{
-				BridgeId: "nonexistent",
-				PortId:   "port0",
-			},
-			errorContains: "bridge not found",
-		},
 	}
 
 	for _, tt := range tests {
@@ -332,13 +324,7 @@ func TestSDNService_DeletePort_NoOVSIsUnavailable(t *testing.T) {
 		vlans:   make(map[string]*vlanResource),
 	}
 
-	// Add a bridge but no ports
-	svc.bridges["br0"] = &bridgeResource{
-		id:         "uuid-1",
-		name:       "br0",
-		bridgeType: platformv1.BridgeType_BRIDGE_TYPE_OVS,
-	}
-
+	// The zone-only daemon registers a service that knows no bridge.
 	ctx := context.Background()
 
 	req := &platformv1.DeletePortRequest{
@@ -378,12 +364,12 @@ func TestSDNService_GetPort_ValidationErrors(t *testing.T) {
 			errorContains: "port_id is required",
 		},
 		{
-			name: "port not found",
+			name: "no Open vSwitch",
 			req: &platformv1.GetPortRequest{
 				BridgeId: "br0",
 				PortId:   "nonexistent",
 			},
-			errorContains: "port not found",
+			errorContains: errOVSUnavailable.Error(),
 		},
 	}
 
@@ -864,9 +850,9 @@ func TestSDNService_GetPortStats_ValidationErrors(t *testing.T) {
 			errorContains: "port_id is required",
 		},
 		{
-			name:          "port not found",
+			name:          "no Open vSwitch",
 			req:           &platformv1.GetPortStatsRequest{BridgeId: "br0", PortId: "nonexistent"},
-			errorContains: "port not found",
+			errorContains: errOVSUnavailable.Error(),
 		},
 	}
 

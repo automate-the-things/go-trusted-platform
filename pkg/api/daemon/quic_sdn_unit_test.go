@@ -314,6 +314,9 @@ func (s *stubOVSClient) AddPortWithType(ctx context.Context, bridgeName, portNam
 	return s.AddPort(ctx, bridgeName, portName)
 }
 func (s *stubOVSClient) DeletePort(_ context.Context, _, _ string) error { return nil }
+func (s *stubOVSClient) DeletePortByUUID(_ context.Context, _, _ string) error {
+	return nil
+}
 func (s *stubOVSClient) GetPort(_ context.Context, name string) (*ovs.Port, error) {
 	return &ovs.Port{UUID: "stub-" + name, Name: name}, nil
 }

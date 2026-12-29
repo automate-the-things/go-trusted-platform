@@ -229,6 +229,20 @@ func (m *MockOVSClientInterface) DeletePort(ctx context.Context, bridgeName, por
 	return nil
 }
 
+func (m *MockOVSClientInterface) DeletePortByUUID(_ context.Context, _, portUUID string) error {
+	if m.deletePortErr != nil {
+		return m.deletePortErr
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, port := range m.ports {
+		if port.UUID == portUUID {
+			delete(m.ports, name)
+		}
+	}
+	return nil
+}
+
 func (m *MockOVSClientInterface) GetPort(ctx context.Context, name string) (*ovs.Port, error) {
 	if m.getPortErr != nil {
 		return nil, m.getPortErr
@@ -1038,6 +1052,33 @@ func TestHandleSDNDeletePort_Success(t *testing.T) {
 	err = quicwire.DecodePayload(resp.Payload, &deleteResp)
 	require.NoError(t, err)
 	assert.True(t, deleteResp.GetStatus().GetSuccess())
+}
+
+// TestHandleSDNDeletePort_Status pins that a missing port and an unavailable
+// switch reach a QUIC client as what they are.
+func TestHandleSDNDeletePort_Status(t *testing.T) {
+	for name, tc := range map[string]struct {
+		port string
+		err  error
+		want byte
+	}{
+		"missing port":       {port: "eth9", want: quicwire.StatusNotFound},
+		"switch unavailable": {port: "eth0", err: ovs.ErrConnectionClosed, want: quicwire.StatusUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockSDN := NewMockOVSClientInterface()
+			mockSDN.deletePortErr = tc.err
+			sdnSvc := newTestSDNServiceWithMock(t, mockSDN)
+			seedBridge(t, sdnSvc, "br0")
+			seedPort(t, sdnSvc, "br0", "eth0")
+			handler := newTestQUICServiceHandler(logging.DefaultLogger(), WithQUICSDNService(sdnSvc))
+
+			payload, err := quicwire.EncodePayload(&platformv1.DeletePortRequest{BridgeId: "br0", PortId: tc.port})
+			require.NoError(t, err)
+			resp := handler.handleSDNDeletePort(context.Background(), &quicwire.Request{Opcode: quicwire.OpSDNDeletePort, Payload: payload})
+			assert.Equal(t, tc.want, resp.Status)
+		})
+	}
 }
 
 func TestHandleSDNDeletePort_MissingFields(t *testing.T) {

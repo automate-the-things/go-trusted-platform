@@ -179,6 +179,63 @@ func TestClient_DeletePort(t *testing.T) {
 	})
 }
 
+// TestClient_DeletePortByUUID pins that the port is matched by its UUID on the
+// bridge, so one re-created under the name or carried by another bridge stays.
+func TestClient_DeletePortByUUID(t *testing.T) {
+	client, server := setupPortTest(t)
+	defer server.Close()
+	defer client.Close()
+	ctx := context.Background()
+	_, err := client.CreateBridge(ctx, "br-other")
+	require.NoError(t, err)
+
+	old, err := client.AddPort(ctx, "br-port-test", "eth-uuid")
+	require.NoError(t, err)
+	require.ErrorIs(t, client.DeletePortByUUID(ctx, "br-other", old.UUID), ErrPortNotFound)
+	require.NoError(t, client.DeletePort(ctx, "br-port-test", "eth-uuid"))
+	port, err := client.AddPort(ctx, "br-port-test", "eth-uuid")
+	require.NoError(t, err)
+
+	require.ErrorIs(t, client.DeletePortByUUID(ctx, "br-port-test", old.UUID), ErrPortNotFound)
+	bridge, err := client.GetBridge(ctx, "br-port-test")
+	require.NoError(t, err)
+	require.Contains(t, bridge.Ports, port.UUID)
+
+	require.NoError(t, client.DeletePortByUUID(ctx, "br-port-test", port.UUID))
+	bridge, err = client.GetBridge(ctx, "br-port-test")
+	require.NoError(t, err)
+	assert.NotContains(t, bridge.Ports, port.UUID)
+
+	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "br-gone", port.UUID), ErrBridgeNotFound)
+	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "", port.UUID), ErrInvalidBridgeName)
+	assert.ErrorIs(t, client.DeletePortByUUID(ctx, "br-port-test", ""), ErrInvalidPortUUID)
+}
+
+// TestClient_ConnectionLostDuringRequest pins that a switch that closes the
+// connection on a request is told from one that answers an error.
+func TestClient_ConnectionLostDuringRequest(t *testing.T) {
+	socketPath := filepath.Join(shortSocketDir(t), "db.sock")
+	listener, err := net.Listen("unix", socketPath)
+	require.NoError(t, err)
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Read(make([]byte, 1))
+			_ = conn.Close()
+		}
+	}()
+
+	client, err := NewClient(socketPath)
+	require.NoError(t, err)
+	defer client.Close()
+	_, err = client.ListPorts(context.Background(), "br0")
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+}
+
 func TestClient_GetPort(t *testing.T) {
 	client, server := setupPortTest(t)
 	defer server.Close()
