@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
@@ -61,10 +62,27 @@ type clusterServicerRef struct {
 // daemon's ClusterServicer. It holds the servicer behind an atomic pointer:
 // the gRPC service is registered before the servicer exists, and requests
 // read it without a lock. Until a servicer is set every operation returns
-// grpcapi.ErrClusterServiceUnavailable (gRPC Unavailable, REST 503).
+// grpcapi.ErrClusterServiceUnavailable (gRPC Unavailable, REST 503) with the
+// reason SERVICE_NOT_CONFIGURED.
 type clusterGRPCBackend struct {
 	ref atomic.Pointer[clusterServicerRef]
 	now func() time.Time
+}
+
+// errClusterServicerAbsent is the ErrClusterServiceUnavailable of a node that
+// has no cluster servicer. It carries the reason SERVICE_NOT_CONFIGURED, which
+// an operation that a wired servicer does not support must not carry.
+type errClusterServicerAbsent struct{}
+
+// Error returns the text of the error it wraps.
+func (e errClusterServicerAbsent) Error() string { return e.Unwrap().Error() }
+
+// Unwrap returns the class of the error.
+func (errClusterServicerAbsent) Unwrap() error { return grpcapi.ErrClusterServiceUnavailable{} }
+
+// GRPCStatus classifies the error as Unavailable with the typed reason.
+func (errClusterServicerAbsent) GRPCStatus() *status.Status {
+	return ErrClusterNotConfigured{}.GRPCStatus()
 }
 
 func newClusterGRPCBackend() *clusterGRPCBackend {
@@ -84,7 +102,7 @@ func (b *clusterGRPCBackend) set(svc ClusterServicer) {
 func (b *clusterGRPCBackend) servicer() (ClusterServicer, error) {
 	ref := b.ref.Load()
 	if ref == nil {
-		return nil, grpcapi.ErrClusterServiceUnavailable{}
+		return nil, errClusterServicerAbsent{}
 	}
 	return ref.svc, nil
 }
@@ -305,9 +323,8 @@ func paginateClusterNodes(nodes []*grpcapi.ClusterNodeInfo, page, pageSize uint3
 	}
 }
 
-// clusterStates maps ClusterStatusInfo.State (the pkg/cluster
-// ClusterState values) to the gRPC cluster state. Unknown states map to
-// ClusterStateUnspecified.
+// clusterStates maps ClusterStatusInfo.State to the gRPC cluster state.
+// Unknown states map to ClusterStateUnspecified.
 var clusterStates = map[string]grpcapi.ClusterStateType{
 	"bootstrapping": grpcapi.ClusterStateInitializing,
 	"joining":       grpcapi.ClusterStateInitializing,
@@ -324,9 +341,8 @@ type clusterNodeCondition struct {
 	health grpcapi.HealthStatusType
 }
 
-// clusterNodeConditions maps ClusterNodeInfo.State (the pkg/cluster
-// NodeState strings) to the gRPC node state and health. Unknown states map
-// to the unspecified values.
+// clusterNodeConditions maps ClusterNodeInfo.State to the gRPC node state and
+// health. Unknown states map to the unspecified values.
 var clusterNodeConditions = map[string]clusterNodeCondition{
 	"healthy":   {grpcapi.NodeStateActive, grpcapi.HealthStatusHealthy},
 	"suspect":   {grpcapi.NodeStateUnreachable, grpcapi.HealthStatusDegraded},

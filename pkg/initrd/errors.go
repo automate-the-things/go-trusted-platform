@@ -114,3 +114,41 @@ func (e *ResealStoreError) Error() string {
 	return fmt.Sprintf("reseal refused for TPM-PCR slot(s) %v: the resealed data cannot be stored, "+
 		"the initrd has no writer for %s and %s", e.Slots, pcrPublicFile, pcrPrivateFile)
 }
+
+// RootDiskMissingError reports that no disk with the serial number of one part
+// of the root appeared in time.
+type RootDiskMissingError struct {
+	Serial string
+}
+
+// Error implements the error interface.
+func (e *RootDiskMissingError) Error() string {
+	return "confidential root: no disk with serial number " + e.Serial
+}
+
+// RootDiskAmbiguousError reports two disks with the serial number of one part
+// of the root.
+type RootDiskAmbiguousError struct {
+	Serial string
+	Disks  [2]string
+}
+
+// Error implements the error interface.
+func (e *RootDiskAmbiguousError) Error() string {
+	return "confidential root: " + e.Disks[0] + " and " + e.Disks[1] + " both have serial number " + e.Serial
+}
+
+// RootDiskSizeError reports a root disk whose size is not the one the kernel
+// command line states.
+type RootDiskSizeError struct {
+	Serial string
+	Disk   string
+	Want   int64
+	Got    int64
+}
+
+// Error implements the error interface.
+func (e *RootDiskSizeError) Error() string {
+	return fmt.Sprintf("confidential root: disk %s (serial number %s) has %d bytes, the kernel command line states %d",
+		e.Disk, e.Serial, e.Got, e.Want)
+}

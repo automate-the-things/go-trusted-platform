@@ -261,3 +261,159 @@ func TestDetectProtocol_TLS12ControllerIsRedfish(t *testing.T) {
 		t.Errorf("%d requests reached the TLS 1.2 controller, want none", n)
 	}
 }
+
+// TestIPMIVirtualMediaStatus_TLS12ControllerRefused: the media state of a
+// controller that refuses TLS 1.3 is unknown, so the status is the refusal
+// and never "not mounted".
+func TestIPMIVirtualMediaStatus_TLS12ControllerRefused(t *testing.T) {
+	c := newTLS12OnlyController(t)
+	redfish, err := newRedfishClient(c.redfishConfig(t), discardLogger())
+	if err != nil {
+		t.Fatalf("newRedfishClient: %v", err)
+	}
+	client := &ipmiClient{logger: discardLogger(), redfishClient: redfish}
+	info, err := client.VirtualMediaStatus(context.Background())
+	if info != nil {
+		t.Errorf("status = %+v, want none", info)
+	}
+	requireTLS13Refused(t, c, err)
+	var media ErrVirtualMedia
+	if !errors.As(err, &media) || media.Operation != "status" {
+		t.Errorf("error %v is not ErrVirtualMedia for the status operation", err)
+	}
+}
+
+// TestIPMIVirtualMediaStatus_OtherFailureIsNotMounted: a controller whose
+// Redfish service does not answer still reports an unmounted drive.
+func TestIPMIVirtualMediaStatus_OtherFailureIsNotMounted(t *testing.T) {
+	cfg := newTLS12OnlyController(t).redfishConfig(t)
+	cfg.Port = closedTCPPort(t)
+	redfish, err := newRedfishClient(cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("newRedfishClient: %v", err)
+	}
+	client := &ipmiClient{logger: discardLogger(), redfishClient: redfish}
+	info, err := client.VirtualMediaStatus(context.Background())
+	if err != nil || info == nil || info.Mounted {
+		t.Fatalf("status = (%+v, %v), want not mounted and no error", info, err)
+	}
+}
+
+// TestDialTLS13_VerifiesTheDialledHost: with no ServerName from the caller the
+// peer's certificate is checked against the dialled host, an IPv6 literal
+// included, and the caller's configuration is not modified.
+func TestDialTLS13_VerifiesTheDialledHost(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &tls.Config{RootCAs: x509.NewCertPool()}
+	cfg.RootCAs.AddCert(server.Certificate())
+	dial := DialTLS13(cfg)
+	// The IPv4-mapped literal needs no IPv6 on the host.
+	for _, host := range []string{"127.0.0.1", "::ffff:127.0.0.1"} {
+		conn, err := dial(context.Background(), "tcp", net.JoinHostPort(host, port))
+		if err != nil {
+			t.Errorf("dial %s: %v", host, err)
+			continue
+		}
+		if err := conn.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	}
+	if cfg.ServerName != "" {
+		t.Errorf("the caller's ServerName became %q", cfg.ServerName)
+	}
+	named := cfg.Clone()
+	named.ServerName = "other.invalid"
+	conn, err := DialTLS13(named)(context.Background(), "tcp", server.Listener.Addr().String())
+	if conn != nil {
+		_ = conn.Close()
+	}
+	var mismatch x509.HostnameError
+	if !errors.As(err, &mismatch) || mismatch.Host != "other.invalid" {
+		t.Errorf("error = %v, want a mismatch with the caller's ServerName", err)
+	}
+}
+
+// TestDialTLS13_FailedHandshakeClosesTheConnection: a peer whose certificate
+// is not trusted sees the connection end.
+func TestDialTLS13_FailedHandshakeClosesTheConnection(t *testing.T) {
+	certs := newTLS12OnlyController(t).server.TLS.Certificates
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+	ended := make(chan error, 1)
+	go func() {
+		raw, err := lis.Accept()
+		if err != nil {
+			ended <- err
+			return
+		}
+		defer raw.Close()
+		if err := raw.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			ended <- err
+			return
+		}
+		// The client refuses the certificate, so this handshake fails too.
+		_ = tls.Server(raw, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: certs}).Handshake()
+		_, err = io.Copy(io.Discard, raw)
+		ended <- err
+	}()
+	conn, err := DialTLS13(&tls.Config{RootCAs: x509.NewCertPool()})(context.Background(), "tcp", lis.Addr().String())
+	if err == nil {
+		_ = conn.Close()
+		t.Fatal("an untrusted peer must not connect")
+	}
+	if err := <-ended; err != nil {
+		t.Errorf("the connection stayed open: %v", err)
+	}
+}
+
+// TestDialTLS13_SilentPeerTimesOut: a peer that accepts the connection and
+// never answers the handshake fails the dial, with no deadline from the caller.
+func TestDialTLS13_SilentPeerTimesOut(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+
+	done := make(chan error, 1)
+	go func() {
+		conn, err := dialTLS13(nil, 50*time.Millisecond)(context.Background(), "tcp", lis.Addr().String())
+		if conn != nil {
+			_ = conn.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the handshake has no timeout")
+	}
+}
+
+// TestNewTLS13Transport_KeepsTheDefaultTimeouts: the custom dial replaces the
+// one of http.DefaultTransport, so the transport sets that one's bounds itself.
+func TestNewTLS13Transport_KeepsTheDefaultTimeouts(t *testing.T) {
+	want := http.DefaultTransport.(*http.Transport).TLSHandshakeTimeout
+	got := NewTLS13Transport(nil)
+	if got.TLSHandshakeTimeout != want || tlsHandshakeTimeout != want {
+		t.Errorf("handshake timeout = %v (dial %v), want %v", got.TLSHandshakeTimeout, tlsHandshakeTimeout, want)
+	}
+	if got.DialContext == nil {
+		t.Error("plain and proxy connections have no dial timeout")
+	}
+	if d := tcpDialer(); d.Timeout != 30*time.Second || d.KeepAlive != 30*time.Second {
+		t.Errorf("connect timeout = %v, keep-alive = %v, want 30s each", d.Timeout, d.KeepAlive)
+	}
+}

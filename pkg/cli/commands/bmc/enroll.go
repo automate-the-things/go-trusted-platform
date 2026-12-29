@@ -284,7 +284,7 @@ func finishEnroll(getFlags func() *cli.CommonFlags, result *bmcsvc.EnrollResult,
 	backupDir, backupErr := writeEnrollBackup(result, backupsDir)
 
 	out := &enrollJSONOutput{EnrollResult: result, BackupDir: backupDir}
-	done, emitErr := emitJSON(getFlags, out)
+	done, emitErr := emitStructured(getFlags, out)
 	if emitErr != nil {
 		return errors.Join(backupErr, emitErr)
 	}

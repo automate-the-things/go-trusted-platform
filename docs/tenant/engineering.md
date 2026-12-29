@@ -14,11 +14,12 @@
 | `manager.go` | `Manager` — the service; `NewManager(cfg *ManagerConfig)` |
 | `entity.go` | The tenant entity |
 | `state.go` | The five-state lifecycle and its transition map |
-| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today |
+| `isolation_class.go` | `IsolationClass` and `ParseIsolationClass`: how a tenant's records are kept apart, `shared-network` or `dedicated-cluster`. Empty means no class. The entity and the read APIs carry the field, but nothing sets it today: `CreateTenant` takes a class and refuses each one that is not in `ManagerConfig.IsolationClasses`, and `NewManager` refuses a list that is not empty |
 | `access.go` | The access rules every transport shares: `AuthorizeTenantAccess`, `AuthorizeCrossTenant`, `AuthorizeNameLookup` |
 | `quotas.go` | `ComputeQuota`, `NetworkQuota`, `StorageQuota`: limits and usage |
 | `vrf_quota.go` | `VRFQuota`: VRFs, networks and services; no `TenantEntity` field and no API carries it |
-| `quota/` | `Enforcer` (checks and reservations) and `Tracker` (usage) |
+| `quota/` | `Enforcer` (checks and reservations), `Tracker` (usage) and `Record`, the stored quota record (§6). `quicbaas.QuotaStore` (`pkg/storage/quicbaas/quota_store.go`) stores it |
+| `admission/` | Payment of a sign-up: `PaymentProvider`, the interface to a payment provider, and `Asker`, which asks it for the state of a payment. A provider error, a timeout or an unknown answer is an error, never a state. No part of platformd uses the package yet |
 | `keyspace.go` | Key paths under `tenants/{tenant}/{kind}/{id}`; the kinds are `nodes`, `networks`, `clusters`, `ca` |
 | `dek_client.go` | Per-tenant DEK operations; `NewTenantDEKClient(dek quicbaas.DEKClient) TenantDEKClient` |
 | `config.go` | `Config` (§9) |
@@ -110,7 +111,14 @@ through `SetLimits`, which copies the `Max*` fields and leaves the `Used*`
 counters alone; usage moves only through `Reserve` and `Release`.
 `TenantGRPCServer.UpdateQuotas` starts from `GetQuotas` and overwrites only the
 limits the request carries, so an absent section keeps its limits and
-`MaxDiskGB`, which the gRPC message cannot carry, keeps its value.
+`MaxDiskGB`, which the gRPC message cannot carry, keeps its value. A limit below
+what the tenant has in use is accepted.
+
+**Limits are stored.** With a quota store, `UpdateQuotas` writes the tenant's
+record (§6) before it changes anything in memory, and `GetQuotas` reads the
+limits from that record on every call. A tenant with no stored limits has the
+defaults (§9). A store that cannot answer is `ErrStorageFailed`, never the
+defaults.
 
 Exceeding a quota is `ErrQuotaExceeded`.
 
@@ -122,7 +130,8 @@ Typed structs, plus two sentinels:
 `ErrNilBarrierStatus` (a value of `ErrNilBarrierStatusType`).
 
 **Typed:** `ErrTenantExists`, `ErrTenantNotFound`, `ErrInvalidRequest`,
-`ErrInvalidState`, `ErrInvalidIsolationClass`, `ErrInvalidTransition`,
+`ErrInvalidState`, `ErrInvalidIsolationClass`,
+`ErrIsolationClassUnavailable`, `ErrInvalidTransition`,
 `ErrStorageFailed`, `ErrQuotaExceeded`, `ErrResourceLimitReached`,
 `ErrDEKOperationFailed`, `ErrDefaultRolesFailed`, `ErrConfigValidation`,
 `ErrBarrierOperationFailed`, `ErrBarrierNotSupported`, `MessageError`,
@@ -153,8 +162,10 @@ unusual; compare it with `errors.Is` like any other sentinel.
    caller can ask before acting. An exceeded quota is an answer
    (`available: false` with the reason); any other failure, such as an unknown
    tenant, is an error on every transport. Without a quota enforcer (the
-   IAM-only manager platformd runs) the tenant's own quotas, set by
-   `CreateTenant` and `UpdateQuotas`, are the limits; `volumes` is refused
+   IAM-only manager platformd runs) the quotas in the manager's memory, set by
+   `CreateTenant` and `UpdateQuotas`, are the limits. The check does not read
+   the stored record: after a restart, until the next `UpdateQuotas`, it admits
+   nothing, and it does not see limits another node set. `volumes` is refused
    there because the entity tracks volume capacity in GB, not a count.
    `GetUsage` likewise refuses an unknown tenant.
 4. **DEK rotation makes a new key version.** `RotateTenantDEKWithOptions` returns
@@ -169,13 +180,69 @@ unusual; compare it with `errors.Is` like any other sentinel.
 
 ## 6. Persistence
 
-The IAM tenant record is the only stored part of a tenant: `CreateTenant` writes
-it through `iam.TenantClient`, and `ErrStorageFailed` wraps a failure there. It
-holds the ID, the name, the display name and the timestamps.
+Two parts of a tenant are stored: its IAM tenant record and, when quotas were
+set, its quota record. `CreateTenant` writes the IAM record through
+`iam.TenantClient`, and `ErrStorageFailed` wraps a failure there. It holds the
+ID, the name, the display name and the timestamps.
 
-A tenant's lifecycle state, quotas, labels and annotations live only in the
-`Manager`'s in-memory cache. A tenant rebuilt from IAM, after a restart, starts
-as `created` with no quotas, labels or annotations (`FromIAM`, `entity.go`). The
+The **quota record** (`quota.Record`) holds the tenant's limits and its amounts
+in use, one record per tenant ID. `UpdateQuotas`, and a `CreateTenant` that
+carries quotas, write the limits; no part of platformd writes the amounts in use
+yet. The record is in the system tenant's store, not in the tenant's own
+keyspace, so a tenant's admin cannot raise the limits there. Every read is
+linearizable, so every client of the store sees the same limits. An update reads
+the record, changes it and writes it back only if the stored record is still the
+one it read. After a lost attempt it waits a random time of at most 64 ms, which
+the context can end, and after 32 lost attempts (`quota.UpdateAttempts`) it
+returns `quota.ErrRecordConflict`. That
+guard holds among the writers of one platformd process. QuicBaaS compares and
+writes in two steps, so two nodes that update the same tenant at the same moment
+can still both succeed, and the later write stands. The store needs the embedded
+QuicBaaS service. Deleting a tenant leaves its quota record; tenant IDs are
+never reused.
+
+The record also holds the open **reservations**. platformd runs no enforcer yet;
+an `Enforcer` on this store works as follows:
+
+- `ReserveFor` checks the limit and adds the reservation in one update. A tenant
+  without stored limits has those of `WithDefaultLimits`. A reservation carries
+  its resource type and amount, the kind and ID of the resource it is for, and
+  its times. `Reserve` is the same without a kind and ID.
+- `Commit` turns the reserved amount into use, and `Release` drops it, each in
+  one update. The reservation ID carries the tenant ID, so any enforcer on the
+  store can end the reservation. Ending it a second time changes no amount and
+  returns `ErrReservationNotFound`.
+- `ReleaseUsage` lowers the amount in use in one update, never below zero.
+- A reservation that nobody ended still counts after its expiry (5 minutes
+  unless `WithReservationTTL` sets another time). `SettleExpired` asks the
+  function given to `WithResourceExists` whether the resource exists. If not, or
+  if the reservation names none, the amount is given back. If it exists, the
+  amount becomes use, and for one more such time `Commit` and `Release` of that
+  reservation return `ErrReservationAlreadyCommitted`; a create that then fails
+  calls `ReleaseUsage`. If the function returns an error, or none was given, the
+  reservation stays and is asked about again.
+- `SettleExpired` runs when a reservation meets the limit, and in
+  `CleanupExpiredReservations` for the tenants this enforcer reserved for.
+- A limit below the present use stops nothing. A further reservation is
+  `ErrQuotaExceeded` with `Available` 0.
+
+Creates of one tenant write the same record, so they collide.
+`TestReserve_AttemptsUnderContention` starts them at the same moment, on a store
+in memory where one attempt takes 2 ms. Over five runs:
+
+| Creates | Attempts per reservation, average | Most attempts of one | All done after |
+|---|---|---|---|
+| 2 | 1.5 | 2 | 4 to 5 ms |
+| 8 | 3.2 to 3.5 | 5 to 6 | 23 to 36 ms |
+| 32 | 5.4 to 5.8 | 8 to 10 | 117 to 171 ms |
+
+An attempt is lost only to another write of the record, so 32 creates that write
+once each cannot use up the 32 attempts.
+
+A tenant's lifecycle state, labels and annotations live only in the `Manager`'s
+in-memory cache. A tenant rebuilt from IAM, after a restart, starts as `created`
+with no labels or annotations, and its entity carries no quotas (`FromIAM`,
+`entity.go`); `GetQuotas` takes the limits from the quota record. The
 SDK's tenant update rewrites the IAM name to the display name, so a by-name
 lookup that falls back to IAM never replaces a cached record: a name the cached
 record does not carry is `ErrTenantNotFound`.
@@ -262,19 +329,22 @@ outside 0-100 — only when `EnableDEKIsolation` is true.
 ### How platformd builds the manager
 
 `platformd serve` builds the manager in `newIAMOnlyTenantManager`
-(`pkg/daemon/commands/serve_tenant.go`), over the quicbaas IAM tenant client,
-from `tenant.DefaultConfig()` with `EnableDEKIsolation` turned off. It passes no
+(`pkg/daemon/commands/serve_tenant.go`), over the quicbaas IAM tenant client and
+the quota store, from `tenant.DefaultConfig()` with `EnableDEKIsolation` turned
+off. Without an embedded QuicBaaS service it logs a warning and keeps the limits
+in memory. It passes no
 DEK client, no tenant barrier client, no quota enforcer and no usage tracker:
 
 | Operation | Result on platformd |
 |---|---|
-| Create, read, update, delete, quotas | Work |
+| Create, read, update, delete | Work |
+| Quotas | Work; the limits are stored and survive a restart |
 | Suspend, resume | Work until a restart; after it the tenant is `created` and both are refused (§2) |
 | Rotate DEK, DEK status | `ErrInvalidRequest` *"DEK isolation is not enabled"* |
 | Barrier init, barrier unseal | `ErrInvalidRequest` *"tenant barrier client is not configured"* |
 | Barrier seal, barrier status | `ErrBarrierNotSupported` |
 | Usage | Zero for every resource |
-| Quota check | Compares the amount with the tenant's own limit; refuses `volumes` |
+| Quota check | Compares the amount with the limit in the manager's memory (§5); refuses `volumes` |
 | Sync | Succeeds with nothing to do |
 
 ## 10. Related

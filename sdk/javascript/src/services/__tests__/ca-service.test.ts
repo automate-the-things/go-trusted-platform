@@ -10,7 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CAService } from '../ca-service.js';
-import type { ApiClient } from '../../client/api-client.js';
+import { ApiClient } from '../../client/api-client.js';
 import type { CertificateType, KeyAlgorithm, RevocationReason } from '../../types/ca.js';
 
 function createMockApiClient(): ApiClient {
@@ -130,26 +130,62 @@ describe('CAService request bodies', () => {
   // validDays); TestSDKJSSignCSRBody sends this exact body through the
   // real handler.
   describe('signCSR', () => {
+    const noRetry = { retry: { enabled: false } };
     const csrPem = '-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n';
 
     it('posts csrPem and validDays to /v1/ca/sign-csr and returns the certificate answer', async () => {
       const answer = {
         success: true,
-        data: { certificate: { serial: '0a1b', pem: 'LS0tLS1CRUdJTg==' } },
+        data: {
+          status: { success: true, message: 'certificate issued' },
+          certificate: {
+            serial: '0a1b',
+            status: 'CERTIFICATE_STATUS_VALID',
+            keyAlgorithm: 'KEY_ALGORITHM_ECDSA_P256',
+            isCa: false,
+            pem: 'LS0tLS1CRUdJTg==',
+          },
+        },
       };
       vi.mocked(mockClient.post).mockResolvedValue(answer);
 
       const result = await service.signCSR({ csrPem, validDays: 30 });
 
       expect(mockClient.post).toHaveBeenCalledTimes(1);
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 });
-      expect(result).toBe(answer);
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem, validDays: 30 }, noRetry);
+      expect(result).toEqual({
+        success: true,
+        data: {
+          status: { success: true, message: 'certificate issued' },
+          certificate: {
+            serial: '0a1b',
+            status: 'VALID',
+            keyAlgorithm: 'ECDSA_P256',
+            isCA: false,
+            pem: '-----BEGIN',
+          },
+        },
+      });
     });
 
     it('leaves validDays out when it is not given', async () => {
       await service.signCSR({ csrPem });
 
-      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem });
+      expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/sign-csr', { csrPem }, noRetry);
+    });
+
+    it('is sent once when the answer is lost, so one call cannot sign twice', async () => {
+      const fetch = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+      const client = new ApiClient({
+        baseUrl: 'https://api.example.com',
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        retry: { maxRetries: 2, initialDelayMs: 1, maxDelayMs: 1 },
+      });
+
+      const result = await new CAService(client).signCSR({ csrPem, validDays: 30 });
+
+      expect(result.success).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(1);
     });
 
     it('returns the 403 of a caller without the ca:sign-csr scope as it is', async () => {
@@ -165,7 +201,7 @@ describe('CAService request bodies', () => {
 
       const result = await service.signCSR({ csrPem, validDays: 30 });
 
-      expect(result).toBe(refusal);
+      expect(result).toEqual(refusal);
     });
   });
 
@@ -188,10 +224,63 @@ describe('CAService request bodies', () => {
       const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
 
       expect(mockClient.post).toHaveBeenCalledWith('/v1/ca/certificates/verify', {
-        certificatePem: 'pem',
+        certificatePem: 'cGVt',
         verifyRevocation: true,
       });
       expect(result.data?.revoked).toBe(true);
+    });
+
+    // certificate_pem is a bytes field: TestSDKJSVerifyCertificateBody sends
+    // this encoding through the real decoder and has PEM text refused.
+    it('sends a PEM certificate as the base64 of its text and leaves the request alone', async () => {
+      const certificatePem = `-----BEGIN CERTIFICATE-----
+MIIBTzCCAQGgAwIBAgIUEA9HqXq0vBM0A34mJanuUUlS+uwwBQYDK2VwMB0xGzAZ
+BgNVBAMMEnZlcmlmeS5leGFtcGxlLmNvbTAeFw0yNjEyMjMxMTQ5NTNaFw0zNjEy
+MjAxMTQ5NTNaMB0xGzAZBgNVBAMMEnZlcmlmeS5leGFtcGxlLmNvbTAqMAUGAytl
+cAMhAM+mmbML1oNLMzQAjRGNWet8EkY5DEUSb76KQAkU8ynIo1MwUTAdBgNVHQ4E
+FgQUSq9TR4lAj9WlXG0ebZEtONZ9+owwHwYDVR0jBBgwFoAUSq9TR4lAj9WlXG0e
+bZEtONZ9+owwDwYDVR0TAQH/BAUwAwEB/zAFBgMrZXADQQCqW83FPg2oi3vImFhu
+OSJz9xoumKOe4YiP+wadEtgnuQiNqS848gmcD1c+2NDi+idqcaUhnSqHDMjnFqjy
++nEN
+-----END CERTIFICATE-----
+`;
+      const request = { certificatePem, trustedRoots: ['MAA='] };
+
+      await service.verifyCertificate(request);
+
+      const body = vi.mocked(mockClient.post).mock.calls[0]?.[1] as typeof request;
+      expect(body.certificatePem).toMatch(/^[A-Za-z0-9+/]+=*$/);
+      expect(atob(body.certificatePem)).toBe(certificatePem);
+      expect(body.trustedRoots).toEqual(['MAA=']);
+      expect(request.certificatePem).toBe(certificatePem);
+    });
+
+    it('reports false when the requested check found no revocation', async () => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { valid: true } });
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
+
+      expect(result.data?.revoked).toBe(false);
+    });
+
+    it.each([{}, { verifyRevocation: false }])('gives no verdict when the request is %j', async (options) => {
+      vi.mocked(mockClient.post).mockResolvedValue({ success: true, data: { valid: true, revoked: false } });
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', ...options });
+
+      expect(result.data).toEqual({ valid: true });
+    });
+
+    it('returns a failed revocation lookup as the error it is', async () => {
+      const refusal = {
+        success: false,
+        error: { code: 'UNAVAILABLE', message: 'certificate revocation status could not be established', status: 503 },
+      };
+      vi.mocked(mockClient.post).mockResolvedValue(refusal);
+
+      const result = await service.verifyCertificate({ certificatePem: 'pem', verifyRevocation: true });
+
+      expect(result).toBe(refusal);
     });
   });
 });

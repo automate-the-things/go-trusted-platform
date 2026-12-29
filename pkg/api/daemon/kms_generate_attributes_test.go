@@ -17,8 +17,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/gorilla/mux"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -26,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	restapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -322,4 +327,39 @@ func TestPlatformKMSBackendGenerateKeyAttributes(t *testing.T) {
 			t.Fatalf("err = %v (code %v), want ErrKMSGeneratedKeyMetadata, NotFound", err, status.Code(err))
 		}
 	})
+}
+
+// TestDaemonRESTGenerateKeyMetadata drives the daemon REST routes: one
+// generate with a description, tags and an owner, then a lookup of the key,
+// which answers with its metadata. The requested owner is not recorded, because
+// the SDK has no field for it (docs/kms/api.md).
+func TestDaemonRESTGenerateKeyMetadata(t *testing.T) {
+	t.Parallel()
+	var updates int
+	backend := newTestPlatformKMSBackend(newRecordingKMSClient(&updates), &platformMockCryptoClient{})
+	router := mux.NewRouter()
+	restapi.NewKMSHandlers(NewPlatformKMSRESTFacade(backend), slog.Default()).RegisterRoutes(router)
+
+	do := func(method, path, body string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+			t.Fatalf("%s %s = %d: %s", method, path, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	do(http.MethodPost, "/api/v1/kms/keys", `{"name":"rest-kek","description":"a rest description",`+
+		`"tags":{"team":"rest-team"},"owner":"requested-owner",`+
+		`"key_spec":{"algorithm":"AES-256-GCM","usage":["ENCRYPT"]}}`)
+
+	got := do(http.MethodGet, "/api/v1/kms/keys/rest-kek", "")
+	for _, want := range []string{"a rest description", "rest-team", recordingKMSOwner} {
+		if !strings.Contains(got, want) {
+			t.Errorf("metadata %s does not carry %q", got, want)
+		}
+	}
+	if strings.Contains(got, "requested-owner") {
+		t.Errorf("metadata %s claims the requested owner, which the SDK cannot record", got)
+	}
 }

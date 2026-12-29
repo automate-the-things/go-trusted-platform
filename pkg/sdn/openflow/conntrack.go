@@ -15,6 +15,7 @@ package openflow
 
 import (
 	"context"
+	"net"
 	"net/netip"
 )
 
@@ -76,12 +77,40 @@ const (
 	NXMFieldCTLabel uint8 = 108
 )
 
+// NXM1 fields of the original direction of a connection (Nicira extension,
+// class 0x0001, Open vSwitch 2.8 and later). They hold the tuple of the packet
+// that opened the connection, before any NAT and also on a reply.
+const (
+	// NXMFieldCTNwProto is the IP protocol of the original direction (1 byte)
+	NXMFieldCTNwProto uint8 = 119
+
+	// NXMFieldCTNwSrc is the IPv4 source of the original direction (4 bytes, maskable)
+	NXMFieldCTNwSrc uint8 = 120
+
+	// NXMFieldCTNwDst is the IPv4 destination of the original direction (4 bytes, maskable)
+	NXMFieldCTNwDst uint8 = 121
+
+	// NXMFieldCTIPv6Src is the IPv6 source of the original direction (16 bytes, maskable)
+	NXMFieldCTIPv6Src uint8 = 122
+
+	// NXMFieldCTIPv6Dst is the IPv6 destination of the original direction (16 bytes, maskable)
+	NXMFieldCTIPv6Dst uint8 = 123
+
+	// NXMFieldCTTpDst is the transport destination port of the original direction (2 bytes, maskable)
+	NXMFieldCTTpDst uint8 = 125
+)
+
 // Conntrack field lengths
 const (
 	CTStateLength = 4  // 32-bit ct_state bitmap
 	CTZoneLength  = 2  // 16-bit ct_zone
 	CTMarkLength  = 4  // 32-bit ct_mark
 	CTLabelLength = 16 // 128-bit ct_label
+
+	CTNwProtoLength = 1  // 8-bit ct_nw_proto
+	CTNwAddrLength  = 4  // 32-bit ct_nw_src and ct_nw_dst
+	CTIPv6Length    = 16 // 128-bit ct_ipv6_src and ct_ipv6_dst
+	CTTpLength      = 2  // 16-bit ct_tp_dst
 )
 
 // ct_state bits (CS_* in OVS)
@@ -216,12 +245,13 @@ func (a *ActionCT) MarshalBinary() ([]byte, error) {
 }
 
 // ActionNAT represents the Nicira NAT action (struct nx_action_nat). It is
-// only legal nested inside an ActionCT with the commit flag set.
+// only legal nested inside an ActionCT with the commit flag set. The address
+// range is IPv4 or IPv6, as RangePresent says; the two never mix.
 type ActionNAT struct {
 	Flags        uint16 // Zero or more NXNATF* flags
 	RangePresent uint16 // NXNATRange* bits describing the variable part
-	IPv4Min      netip.Addr
-	IPv4Max      netip.Addr
+	AddrMin      netip.Addr
+	AddrMax      netip.Addr
 	ProtoMin     uint16
 	ProtoMax     uint16
 }
@@ -233,8 +263,8 @@ type ActionNAT struct {
 func NewActionNATSrc(min, max netip.Addr, pmin, pmax uint16) *ActionNAT {
 	a := &ActionNAT{
 		Flags:    NXNATFSrc,
-		IPv4Min:  min,
-		IPv4Max:  max,
+		AddrMin:  min,
+		AddrMax:  max,
 		ProtoMin: pmin,
 		ProtoMax: pmax,
 	}
@@ -247,7 +277,7 @@ func NewActionNATSrc(min, max netip.Addr, pmin, pmax uint16) *ActionNAT {
 func NewActionNATDst(addr netip.Addr, port uint16) *ActionNAT {
 	a := &ActionNAT{
 		Flags:    NXNATFDst,
-		IPv4Min:  addr,
+		AddrMin:  addr,
 		ProtoMin: port,
 	}
 	a.RangePresent = natRangePresent(addr, netip.Addr{}, port, 0)
@@ -258,10 +288,10 @@ func NewActionNATDst(addr netip.Addr, port uint16) *ActionNAT {
 func natRangePresent(min, max netip.Addr, pmin, pmax uint16) uint16 {
 	var present uint16
 	if min.IsValid() {
-		present |= NXNATRangeIPv4Min
+		present |= natAddrBit(min, NXNATRangeIPv4Min, NXNATRangeIPv6Min)
 	}
 	if max.IsValid() && max != min {
-		present |= NXNATRangeIPv4Max
+		present |= natAddrBit(max, NXNATRangeIPv4Max, NXNATRangeIPv6Max)
 	}
 	if pmin > 0 {
 		present |= NXNATRangeProtoMin
@@ -272,6 +302,44 @@ func natRangePresent(min, max netip.Addr, pmin, pmax uint16) uint16 {
 	return present
 }
 
+// natAddrBit picks the range bit of the address's family
+func natAddrBit(addr netip.Addr, v4, v6 uint16) uint16 {
+	if addr.Is4() {
+		return v4
+	}
+	return v6
+}
+
+// natAddrs returns the encoded address range. It refuses a range of two
+// families, and an address that is not of the family its range bit names.
+func (a *ActionNAT) natAddrs() ([]byte, error) {
+	const (
+		v4Bits = NXNATRangeIPv4Min | NXNATRangeIPv4Max
+		v6Bits = NXNATRangeIPv6Min | NXNATRangeIPv6Max
+	)
+	if a.RangePresent&v4Bits != 0 && a.RangePresent&v6Bits != 0 {
+		return nil, ErrInvalidAction
+	}
+	var data []byte
+	for _, bound := range []struct {
+		addr   netip.Addr
+		v4, v6 uint16
+	}{
+		{a.AddrMin, NXNATRangeIPv4Min, NXNATRangeIPv6Min},
+		{a.AddrMax, NXNATRangeIPv4Max, NXNATRangeIPv6Max},
+	} {
+		is4 := a.RangePresent&bound.v4 != 0
+		is6 := a.RangePresent&bound.v6 != 0
+		if is4 && !bound.addr.Is4() || is6 && (!bound.addr.Is6() || bound.addr.Is4In6()) {
+			return nil, ErrInvalidAction
+		}
+		if is4 || is6 {
+			data = append(data, bound.addr.AsSlice()...)
+		}
+	}
+	return data, nil
+}
+
 // Length returns the action length (fixed part plus range values, padded to 8 bytes)
 func (a *ActionNAT) Length() uint16 {
 	length := natActionFixedLength
@@ -280,6 +348,12 @@ func (a *ActionNAT) Length() uint16 {
 	}
 	if a.RangePresent&NXNATRangeIPv4Max != 0 {
 		length += 4
+	}
+	if a.RangePresent&NXNATRangeIPv6Min != 0 {
+		length += 16
+	}
+	if a.RangePresent&NXNATRangeIPv6Max != 0 {
+		length += 16
 	}
 	if a.RangePresent&NXNATRangeProtoMin != 0 {
 		length += 2
@@ -292,14 +366,9 @@ func (a *ActionNAT) Length() uint16 {
 
 // MarshalBinary encodes the NAT action
 func (a *ActionNAT) MarshalBinary() ([]byte, error) {
-	if a.RangePresent&(NXNATRangeIPv6Min|NXNATRangeIPv6Max) != 0 {
-		return nil, ErrInvalidAction
-	}
-	if a.RangePresent&NXNATRangeIPv4Min != 0 && !a.IPv4Min.Is4() {
-		return nil, ErrInvalidAction
-	}
-	if a.RangePresent&NXNATRangeIPv4Max != 0 && !a.IPv4Max.Is4() {
-		return nil, ErrInvalidAction
+	addrs, err := a.natAddrs()
+	if err != nil {
+		return nil, err
 	}
 
 	length := a.Length()
@@ -317,16 +386,7 @@ func (a *ActionNAT) MarshalBinary() ([]byte, error) {
 
 	// Variable range values, in range_present bit order
 	offset := natActionFixedLength
-	if a.RangePresent&NXNATRangeIPv4Min != 0 {
-		ipBytes := a.IPv4Min.As4()
-		copy(data[offset:offset+4], ipBytes[:])
-		offset += 4
-	}
-	if a.RangePresent&NXNATRangeIPv4Max != 0 {
-		ipBytes := a.IPv4Max.As4()
-		copy(data[offset:offset+4], ipBytes[:])
-		offset += 4
-	}
+	offset += copy(data[offset:], addrs)
 	if a.RangePresent&NXNATRangeProtoMin != 0 {
 		ByteOrder.PutUint16(data[offset:offset+2], a.ProtoMin)
 		offset += 2
@@ -386,6 +446,63 @@ func (m *Match) AddCTMark(mark, mask uint32) {
 	maskBytes := make([]byte, CTMarkLength)
 	ByteOrder.PutUint32(maskBytes, mask)
 	m.AddField(OFPXMCNxm1, NXMFieldCTMark, valueBytes, maskBytes)
+}
+
+// AddCTNwProto adds a match on the IP protocol of the connection's original
+// direction. The switch takes it only after a match on the IPv4 or IPv6
+// ethertype and a ct_state that implies a valid connection, such as +est, +new
+// or +trk-inv; +trk alone is not enough.
+func (m *Match) AddCTNwProto(proto uint8) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTNwProto, []byte{proto}, nil)
+}
+
+// AddCTNwSrc adds a match on the IPv4 source of the connection's original
+// direction; a nil mask matches the address exactly. The switch takes it only
+// after a match on the IPv4 ethertype and a ct_state that implies a valid
+// connection (see AddCTNwProto).
+func (m *Match) AddCTNwSrc(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTNwSrc, ip.To4(), []byte(mask))
+}
+
+// AddCTNwDst adds a match on the IPv4 destination of the connection's original
+// direction; a nil mask matches the address exactly. The switch takes it only
+// after a match on the IPv4 ethertype and a ct_state that implies a valid
+// connection (see AddCTNwProto).
+func (m *Match) AddCTNwDst(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTNwDst, ip.To4(), []byte(mask))
+}
+
+// AddCTIPv6Src adds a match on the IPv6 source of the connection's original
+// direction; a nil mask matches the address exactly. The switch takes it only
+// after a match on the IPv6 ethertype and a ct_state that implies a valid
+// connection (see AddCTNwProto).
+func (m *Match) AddCTIPv6Src(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTIPv6Src, ip.To16(), []byte(mask))
+}
+
+// AddCTIPv6Dst adds a match on the IPv6 destination of the connection's
+// original direction; a nil mask matches the address exactly. The switch takes
+// it only after a match on the IPv6 ethertype and a ct_state that implies a
+// valid connection (see AddCTNwProto).
+func (m *Match) AddCTIPv6Dst(ip net.IP, mask net.IPMask) {
+	m.AddField(OFPXMCNxm1, NXMFieldCTIPv6Dst, ip.To16(), []byte(mask))
+}
+
+// AddCTTpDst adds a match on the transport destination port of the
+// connection's original direction; the mask 0xffff matches the port exactly.
+// The switch takes it only after a match on the IPv4 or IPv6 ethertype and a
+// ct_state that implies a valid connection (see AddCTNwProto). It needs no
+// match on the packet's own IP protocol: match ct_nw_proto beside it to say
+// which protocol the port belongs to.
+func (m *Match) AddCTTpDst(port, mask uint16) {
+	value := make([]byte, CTTpLength)
+	ByteOrder.PutUint16(value, port)
+	var maskBytes []byte
+	if mask != 0xffff {
+		maskBytes = make([]byte, CTTpLength)
+		ByteOrder.PutUint16(maskBytes, mask)
+	}
+	m.AddField(OFPXMCNxm1, NXMFieldCTTpDst, value, maskBytes)
 }
 
 // MatchCTState adds a masked conntrack state match

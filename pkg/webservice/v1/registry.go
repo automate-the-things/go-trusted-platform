@@ -2009,8 +2009,8 @@ func (registry *HandlerRegistry) DeviceRestHandler() device.RestHandler {
 }
 
 // DeviceBootHandler returns the handler for a diskless node's per-boot
-// routes (#690), or nil when the device service, profile service, quote
-// verifier or CA is missing — the routes are then not registered.
+// routes (#690), or nil when the device service, profile service, boot
+// attestor or CA is missing — the routes are then not registered.
 func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 	if registry.params.ServiceRegistry == nil || registry.params.DeviceServiceServer == nil || registry.params.CA == nil {
 		return nil
@@ -2020,7 +2020,11 @@ func (registry *HandlerRegistry) DeviceBootHandler() device.BootHandler {
 	if devices == nil || profiles == nil {
 		return nil
 	}
-	service := device.NewBootService(devices, profiles, registry.params.DeviceServiceServer, registry.params.CA)
+	attestor, ok := registry.params.DeviceServiceServer.(device.BootAttestor)
+	if !ok {
+		return nil
+	}
+	service := device.NewBootService(devices, profiles, attestor, registry.params.CA)
 	if service != nil && registry.params.WebServiceConfig != nil {
 		service.SetDeliverWindow(registry.params.WebServiceConfig.BootDeliverWindow)
 	}
@@ -2061,6 +2065,11 @@ func (registry *HandlerRegistry) configDeliveryParams() configdelivery.ServicePa
 	if registry.params.ServiceRegistry != nil {
 		if ps := registry.params.ServiceRegistry.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service or the CA the checker stays unset
+			// and diskless configurations are refused.
+			if ds := registry.params.ServiceRegistry.DeviceService(); ds != nil && registry.params.CA != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, registry.params.CA)
+			}
 		}
 		cdParams.EABService = registry.params.ServiceRegistry.EABService()
 	}
@@ -2406,7 +2415,7 @@ func (registry *HandlerRegistry) AttestationServiceServer() platformv1.Attestati
 
 // DeviceServiceServer returns the in-process DeviceService gRPC
 // implementation, or nil. The REST device router delegates
-// POST /devices/{id}/attest to it so device attestation has exactly one
+// POST /platform/devices/{id}/attest to it so device attestation has exactly one
 // verifier behind every transport (#226).
 func (registry *HandlerRegistry) DeviceServiceServer() platformv1.DeviceServiceServer {
 	return registry.params.DeviceServiceServer

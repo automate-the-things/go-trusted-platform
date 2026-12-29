@@ -209,6 +209,11 @@ message CreateTenantRequest {
   ComputeQuota compute_quota = 7;
   NetworkQuota network_quota = 8;
   StorageQuota storage_quota = 9;
+  // The isolation class the tenant is created with. Unspecified creates a
+  // tenant that shows no class. A class this deployment does not give is
+  // refused with FAILED_PRECONDITION, a number that names none with
+  // INVALID_ARGUMENT.
+  TenantIsolationClass isolation_class = 10;
 }
 
 message CreateTenantResponse {

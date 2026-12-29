@@ -78,10 +78,12 @@ func (bootFetchEAB) Validate(_ context.Context, keyID string, hmacKey []byte) (*
 func TestDeviceRouter_DisklessClientPresentsItsEABCredential(t *testing.T) {
 	logger := logging.NewLogger(slog.LevelError, nil)
 	requireEKMatch := false
+	idevid, key, clientCAs := selfSignedClientCert(t)
 	service, err := configdelivery.NewService(configdelivery.ServiceParams{
 		ProfileService: bootFetchProfiles{},
 		EABService:     bootFetchEAB{},
 		RequireEKMatch: &requireEKMatch,
+		IDevIDChecker:  enrolledFleet{firstID: bootFetchProfile, idevids: []*x509.Certificate{idevid}}.checker(),
 		Logger:         logger,
 	})
 	require.NoError(t, err)
@@ -97,7 +99,6 @@ func TestDeviceRouter_DisklessClientPresentsItsEABCredential(t *testing.T) {
 	root := mux.NewRouter()
 	deviceRouter.RegisterMachineFacingRoutes(root.PathPrefix("/api/v1").Subrouter())
 
-	idevid, key, clientCAs := selfSignedClientCert(t)
 	srv := httptest.NewUnstartedServer(root)
 	srv.TLS = &tls.Config{
 		ClientAuth: tls.RequireAndVerifyClientCert,

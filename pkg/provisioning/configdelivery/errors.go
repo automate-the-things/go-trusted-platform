@@ -230,6 +230,16 @@ func (e ErrEABProfileMismatch) Error() string {
 	return "configdelivery: eab credential is not bound to this device's profile"
 }
 
+// ErrRecordedIDevIDRequired indicates a diskless configuration requested without
+// the IDevID recorded for the node it belongs to. The text names no device; the
+// reason is in the server's log only.
+type ErrRecordedIDevIDRequired struct{}
+
+// Error returns the error message.
+func (e ErrRecordedIDevIDRequired) Error() string {
+	return "configdelivery: a diskless configuration requires the node's recorded IDevID over mutual TLS"
+}
+
 // ErrEKCertParseFailed indicates an EK certificate could not be decoded or
 // parsed into an x509 certificate.
 type ErrEKCertParseFailed struct {

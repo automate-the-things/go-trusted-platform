@@ -253,6 +253,9 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		vm.logger.Info("PXE boot mode enabled - VM will boot from network")
 	}
 
+	if err := ValidateNetwork(c.NetworkMode, c.TapDevice, c.MACAddress); err != nil {
+		return nil, err
+	}
 	args = append(args, vm.networkArgs()...)
 
 	firmwareArgs, err := p.firmware(c)
@@ -294,6 +297,12 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		"-device", "virtio-rng-pci,rng=rng0",
 	)
 
+	// The root ports come after every other device of the root bus: QEMU
+	// hands out PCI addresses in this order, and the guest knows its
+	// hardware by them.
+	args = append(args, rootPortArgs()...)
+	args = append(args, interfaceArgs(c.Interfaces)...)
+
 	// QMP socket configuration for runtime control
 	// This enables graceful shutdown, pause/resume, and status queries
 	qmpSocketPath := c.GetQMPSocketPath()
@@ -324,6 +333,12 @@ func (vm *VM) buildQEMUCommand(ctx context.Context, mode BootMode) (*exec.Cmd, e
 		args = append(args, "-nographic")
 	} else if c.VNCDisplay > 0 {
 		args = append(args, "-vnc", fmt.Sprintf(":%d", c.VNCDisplay))
+	}
+
+	// The finished command is checked, not the code that made it, so a device
+	// added above later meets the same check.
+	if err := refuseSharedFolders(args); err != nil {
+		return nil, err
 	}
 
 	qemuBinary := c.qemuBinary(p)
@@ -418,7 +433,7 @@ func (vm *VM) networkArgs() []string {
 			deviceArg = fmt.Sprintf("virtio-net-pci,netdev=net0,mac=%s", c.MACAddress)
 		}
 		return []string{"-netdev", netdevArg, "-device", deviceArg}
-	case "user":
+	case NetworkModeUser, "":
 		// User mode networking (NAT) - QEMU's built-in networking
 		// Build netdev string with optional port forwarding
 		netdevArg := "user,id=net0"
@@ -429,8 +444,8 @@ func (vm *VM) networkArgs() []string {
 		}
 		return []string{"-netdev", netdevArg, "-device", "virtio-net-pci,netdev=net0"}
 	default:
-		// Use the specified network mode directly (for custom configurations)
-		return []string{"-netdev", fmt.Sprintf("%s,id=net0", c.NetworkMode), "-device", "virtio-net-pci,netdev=net0"}
+		// buildQEMUCommand has refused every other mode.
+		return nil
 	}
 }
 
@@ -553,16 +568,20 @@ func (vm *VM) Start(ctx context.Context, mode string) error {
 	// Bring up TAP device after QEMU opens it
 	// QEMU with script=no,downscript=no doesn't run helper scripts to bring the TAP up
 	// so we must do it ourselves after QEMU has opened the device
-	if vm.config.TapDevice != "" {
+	raiseLink := vm.config.RaiseLink
+	if raiseLink == nil {
+		raiseLink = bringTapUp
+	}
+	for _, tap := range vm.config.startupTAPs() {
 		// QEMU creates the TAP device when it opens it
-		tapPath := filepath.Join(sysClassNet, vm.config.TapDevice)
+		tapPath := filepath.Join(sysClassNet, tap)
 		if !waitForPath(ctx, tapPath, tapOpenTimeout) {
-			vm.logger.Warnf("TAP device %s did not appear within %s", vm.config.TapDevice, tapOpenTimeout)
+			vm.logger.Warnf("TAP device %s did not appear within %s", tap, tapOpenTimeout)
 		}
-		if err := vm.bringTapUp(); err != nil {
-			vm.logger.Warnf("Failed to bring up TAP device %s: %v", vm.config.TapDevice, err)
+		if err := raiseLink(tap); err != nil {
+			vm.logger.Warnf("Failed to bring up TAP device %s: %v", tap, err)
 		} else {
-			vm.logger.Infof("TAP device %s is UP", vm.config.TapDevice)
+			vm.logger.Infof("TAP device %s is UP", tap)
 		}
 	}
 
@@ -633,8 +652,8 @@ func bufferText(b *bytes.Buffer) string {
 
 // bringTapUp brings up the TAP device using the ip command
 // This is needed because QEMU with script=no doesn't bring up the TAP device
-func (vm *VM) bringTapUp() error {
-	cmd := exec.Command("ip", "link", "set", vm.config.TapDevice, "up")
+func bringTapUp(tap string) error {
+	cmd := exec.Command("ip", "link", "set", tap, "up")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return &CommandOutputError{Msg: "failed to bring up TAP device", Err: err, Detail: ": " + string(output)}

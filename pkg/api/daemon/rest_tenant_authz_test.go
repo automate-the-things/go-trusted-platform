@@ -58,7 +58,8 @@ var restTenantRoutes = map[string]restTenantRoute{
 	"tenant_delete":     {method: http.MethodDelete, path: "/api/v1/tenants/{subject}"},
 	"tenant_get_quotas": {method: http.MethodGet, path: "/api/v1/tenants/{subject}/quotas"},
 	"tenant_update_quotas": {method: http.MethodPut, path: "/api/v1/tenants/{subject}/quotas", body: func(string) interface{} {
-		return restapi.UpdateQuotasRequest{Compute: &restapi.ComputeQuotaRequest{MaxVMs: 7}}
+		maxVMs := int64(7)
+		return restapi.UpdateQuotasRequest{Compute: &restapi.ComputeQuotaRequest{MaxVMs: &maxVMs}}
 	}},
 	"tenant_get_usage": {method: http.MethodGet, path: "/api/v1/tenants/{subject}/usage"},
 	"tenant_check_quota": {method: http.MethodPost, path: "/api/v1/tenants/{subject}/check-quota", body: func(string) interface{} {

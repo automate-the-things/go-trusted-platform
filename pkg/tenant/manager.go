@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -150,6 +152,12 @@ type Manager struct {
 	quotaEnforcer *quota.Enforcer
 	usageTracker  *quota.Tracker
 
+	// Stored quota records; nil keeps the limits in memory only
+	quotaStore quota.RecordStore
+
+	// Isolation classes a creation may name
+	isolationClasses []IsolationClass
+
 	// Configuration
 	config *Config
 	logger *slog.Logger
@@ -173,8 +181,15 @@ type ManagerConfig struct {
 	BarrierManager      *barrier.Manager
 	QuotaEnforcer       *quota.Enforcer
 	UsageTracker        *quota.Tracker
-	Config              *Config
-	Logger              *slog.Logger
+	// QuotaStore keeps each tenant's limits across restarts and shares them
+	// between nodes. Without it they live in this manager's memory.
+	QuotaStore quota.RecordStore
+	// IsolationClasses lists the classes this deployment gives; CreateTenant
+	// refuses any other. No class can be enforced yet, so NewManager refuses
+	// a list that is not empty.
+	IsolationClasses []IsolationClass
+	Config           *Config
+	Logger           *slog.Logger
 }
 
 // CreateTenantRequest contains parameters for creating a new tenant.
@@ -183,6 +198,10 @@ type CreateTenantRequest struct {
 	DisplayName string
 	Labels      map[string]string
 	Annotations map[string]string
+
+	// IsolationClass is the class the tenant is created with. Empty creates a
+	// tenant that shows no class.
+	IsolationClass IsolationClass
 
 	// Optional custom quotas (use defaults if nil)
 	ComputeQuota *ComputeQuota
@@ -226,9 +245,27 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		return nil, err
 	}
 
+	// An interface holding a nil pointer is no client. Dropping it here keeps
+	// the typed refusal of every operation that needs the client.
+	if isNilPointer(cfg.DEKClient) {
+		cfg.DEKClient = nil
+	}
+	if isNilPointer(cfg.TenantBarrierClient) {
+		cfg.TenantBarrierClient = nil
+	}
+
 	// Validate DEK client is provided when DEK isolation is enabled
 	if cfg.Config.EnableDEKIsolation && cfg.DEKClient == nil {
 		return nil, ErrInvalidRequest{Reason: "DEK client is required when EnableDEKIsolation is true"}
+	}
+
+	// CreateTenant has no way to apply a class, so a listed one would create a
+	// tenant that silently has none.
+	if len(cfg.IsolationClasses) > 0 {
+		return nil, ErrConfigValidation{
+			Field:  "IsolationClasses",
+			Reason: fmt.Sprintf("class %q cannot be enforced", cfg.IsolationClasses[0]),
+		}
 	}
 
 	if cfg.Logger == nil {
@@ -236,6 +273,7 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	}
 
 	m := &Manager{
+		isolationClasses:    cfg.IsolationClasses,
 		iamTenantClient:     cfg.IAMTenantClient,
 		iamRoleClient:       cfg.IAMRoleClient,
 		dekClient:           cfg.DEKClient,
@@ -243,11 +281,18 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		barrierManager:      cfg.BarrierManager,
 		quotaEnforcer:       cfg.QuotaEnforcer,
 		usageTracker:        cfg.UsageTracker,
+		quotaStore:          cfg.QuotaStore,
 		config:              cfg.Config,
 		logger:              cfg.Logger,
 	}
 
 	return m, nil
+}
+
+// isNilPointer reports whether v is an interface holding a nil pointer.
+func isNilPointer(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // rollbackTimeout bounds the undo of a failed CreateTenant.
@@ -260,6 +305,7 @@ const rollbackTimeout = 30 * time.Second
 // 2. Initialize quotas
 // 3. Create DEK (if enabled)
 // 4. Initialize per-tenant barrier (if barrier client configured)
+// 5. Store the requested quotas (if a quota store is configured)
 func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*TenantEntity, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest{Reason: "create request is required"}
@@ -267,6 +313,16 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 
 	if req.Name == "" {
 		return nil, ErrInvalidRequest{Reason: "tenant name is required"}
+	}
+
+	if req.IsolationClass != "" {
+		class, err := ParseIsolationClass(string(req.IsolationClass))
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(m.isolationClasses, class) {
+			return nil, ErrIsolationClassUnavailable{Class: class}
+		}
 	}
 
 	m.logger.Info("creating tenant",
@@ -402,6 +458,14 @@ func (m *Manager) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*
 			m.logger.Info("per-tenant barrier initialized",
 				slog.String("tenant_id", tenantID),
 			)
+		}
+	}
+
+	// Step 5: Store the quotas the request carries. A tenant with none keeps
+	// no record and has the defaults. Last, so an undone create leaves none.
+	if req.ComputeQuota != nil || req.NetworkQuota != nil || req.StorageQuota != nil {
+		if err := m.storeLimits(ctx, entity); err != nil {
+			return nil, err
 		}
 	}
 
@@ -775,10 +839,90 @@ func (m *Manager) ResumeTenant(ctx context.Context, id string) error {
 	return nil
 }
 
-// GetQuotas returns tenant quotas.
+// storeLimits writes the entity's limits to the tenant's stored quota record
+// and leaves the rest of the record as it is. Without a quota store it does
+// nothing.
+func (m *Manager) storeLimits(ctx context.Context, entity *TenantEntity) error {
+	if m.quotaStore == nil {
+		return nil
+	}
+	err := m.quotaStore.UpdateRecord(ctx, entity.ID, func(record *quota.Record) error {
+		// The entity has no volume count, so a stored one is kept.
+		limits := quota.TenantQuotas{}
+		if record.Limits != nil {
+			limits = *record.Limits
+		}
+		limits.TenantID = entity.ID
+		limits.Compute = quota.ComputeQuota{
+			MaxVMs:        entity.ComputeQuota.MaxVMs,
+			MaxContainers: entity.ComputeQuota.MaxContainers,
+			MaxVCPUs:      entity.ComputeQuota.MaxVCPUs,
+			MaxMemoryMB:   entity.ComputeQuota.MaxMemoryMB,
+		}
+		limits.Network = quota.NetworkQuota{
+			MaxBridges:       entity.NetworkQuota.MaxBridges,
+			MaxPorts:         entity.NetworkQuota.MaxPorts,
+			MaxBandwidthMbps: entity.NetworkQuota.MaxBandwidthMbps,
+		}
+		limits.Storage.MaxDiskGB = entity.ComputeQuota.MaxDiskGB
+		limits.Storage.MaxSnapshots = entity.StorageQuota.MaxSnapshots
+		limits.UpdatedAt = time.Now().UTC()
+		record.Limits = &limits
+		record.MaxVolumesGB = entity.StorageQuota.MaxVolumesGB
+		return nil
+	})
+	if err != nil {
+		return ErrStorageFailed{Operation: "store tenant quotas", Err: err}
+	}
+	return nil
+}
+
+// loadLimits sets the entity's limits from the tenant's stored quota record,
+// or from the configured defaults when no limits are stored. Without a quota
+// store the entity keeps the limits it has.
+func (m *Manager) loadLimits(ctx context.Context, entity *TenantEntity) error {
+	if m.quotaStore == nil {
+		return nil
+	}
+	record, err := m.quotaStore.GetRecord(ctx, entity.ID)
+	var absent quota.ErrTenantNotFound
+	if err != nil && !errors.As(err, &absent) {
+		return ErrStorageFailed{Operation: "read tenant quotas", Err: err}
+	}
+	if err != nil || record.Limits == nil {
+		entity.ComputeQuota.SetLimits(m.config.DefaultComputeQuota)
+		entity.NetworkQuota.SetLimits(m.config.DefaultNetworkQuota)
+		entity.StorageQuota.SetLimits(m.config.DefaultStorageQuota)
+		return nil
+	}
+	limits := record.Limits
+	entity.ComputeQuota.SetLimits(ComputeQuota{
+		MaxVMs:        limits.Compute.MaxVMs,
+		MaxContainers: limits.Compute.MaxContainers,
+		MaxVCPUs:      limits.Compute.MaxVCPUs,
+		MaxMemoryMB:   limits.Compute.MaxMemoryMB,
+		MaxDiskGB:     limits.Storage.MaxDiskGB,
+	})
+	entity.NetworkQuota.SetLimits(NetworkQuota{
+		MaxBridges:       limits.Network.MaxBridges,
+		MaxPorts:         limits.Network.MaxPorts,
+		MaxBandwidthMbps: limits.Network.MaxBandwidthMbps,
+	})
+	entity.StorageQuota.SetLimits(StorageQuota{
+		MaxVolumesGB: record.MaxVolumesGB,
+		MaxSnapshots: limits.Storage.MaxSnapshots,
+	})
+	return nil
+}
+
+// GetQuotas returns tenant quotas. With a quota store the limits are the
+// stored ones, or the configured defaults for a tenant that has none.
 func (m *Manager) GetQuotas(ctx context.Context, tenantID string) (*TenantQuotas, error) {
 	entity, err := m.GetTenant(ctx, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.loadLimits(ctx, entity); err != nil {
 		return nil, err
 	}
 
@@ -810,6 +954,11 @@ func (m *Manager) UpdateQuotas(ctx context.Context, tenantID string, quotas *Ten
 	entity.NetworkQuota.SetLimits(quotas.Network)
 	entity.StorageQuota.SetLimits(quotas.Storage)
 	entity.UpdatedAt = time.Now()
+
+	// The stored record first: limits the store refused are not in force.
+	if err := m.storeLimits(ctx, entity); err != nil {
+		return err
+	}
 
 	// Update cache
 	m.cache.Store(tenantID, entity)
@@ -1160,6 +1309,19 @@ func (m *Manager) TenantBarrierStatus(ctx context.Context, tenantID string) (*Te
 // BarrierManager returns the platform barrier manager, or nil if not configured.
 func (m *Manager) BarrierManager() *barrier.Manager {
 	return m.barrierManager
+}
+
+// BarrierConfigured reports whether the manager has a tenant barrier client.
+// Without one it refuses every tenant barrier operation.
+func (m *Manager) BarrierConfigured() bool {
+	return m != nil && m.tenantBarrierClient != nil
+}
+
+// TenantKeyConfigured reports whether the manager can rotate and describe a
+// tenant's data encryption key: DEK isolation is enabled and there is a DEK
+// client. Otherwise it refuses both operations.
+func (m *Manager) TenantKeyConfigured() bool {
+	return m != nil && m.config.EnableDEKIsolation && m.dekClient != nil
 }
 
 // ---------------------------------------------------------------------------

@@ -652,7 +652,7 @@ make integration-test-ntp  # multi-protocol suite in the devcontainer
 ```
 
 `NTP_TAGS` pins the build-tag set the surface needs:
-`iam rest quic mcp cluster codec_json codec_msgpack codec_cbor`.
+`iam rest quic mcp codec_json codec_msgpack codec_cbor`.
 
 **The integration chronyd.** `test/integration/config.yaml` carries an `ntp:`
 section (consume mode, one loopback upstream, no startup gate), so the shared

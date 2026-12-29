@@ -85,7 +85,7 @@ func TestBuildUmbrellaCloudProviders(t *testing.T) {
 	}
 
 	defaults := printBuildTags(t)
-	for _, base := range []string{"iam", "rest", "quic", "mcp", "cluster", "gms_pure_go", "opa"} {
+	for _, base := range []string{"iam", "rest", "quic", "mcp", "gms_pure_go", "opa"} {
 		require.Contains(t, defaults, base, "default build")
 	}
 	for _, p := range cloudUmbrellas {

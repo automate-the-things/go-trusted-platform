@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 )
 
-const deviceClassProfilesPath = "/api/v1/devices/profiles"
+const deviceClassProfilesPath = "/api/v1/platform/devices/profiles"
 
 // setupDeviceClassHandler serves the profile routes over a real
 // ProfileService, so a class is validated and stored as it is in production.
@@ -87,6 +87,50 @@ func TestDeviceHandlers_DeviceClass_UpdateKeepsOrReplaces(t *testing.T) {
 	got = restProfileCall(t, router, http.MethodGet, path, nil, http.StatusOK)
 	assert.Equal(t, "nrf54l15", got.DeviceClass)
 	assert.Equal(t, "devkit", got.Model)
+}
+
+// interleavedProfileService runs afterGet once, after the next Get has read
+// the profile and before its caller sees it.
+type interleavedProfileService struct {
+	*device.ProfileService
+	afterGet func()
+}
+
+func (s *interleavedProfileService) Get(ctx context.Context, id uint64) (*entities.DeviceProfile, error) {
+	profile, err := s.ProfileService.Get(ctx, id)
+	if run := s.afterGet; run != nil {
+		s.afterGet = nil
+		run()
+	}
+	return profile, err
+}
+
+// TestDeviceHandlers_DeviceClass_OmissionKeepsAClassSetMeanwhile pins that an
+// update without a class does not write back the class it read: another update
+// that changes the class in between keeps its effect.
+func TestDeviceHandlers_DeviceClass_OmissionKeepsAClassSetMeanwhile(t *testing.T) {
+	_, profiles := setupDeviceClassHandler(t)
+	service := &interleavedProfileService{ProfileService: profiles}
+	_, router := setupDeviceTestHandlerWithInterfaces(newMockDeviceService(), service)
+
+	created := restProfileCall(t, router, http.MethodPost, deviceClassProfilesPath,
+		map[string]string{"name": "mcu", "role": "iot", "device_class": "avr"}, http.StatusCreated)
+	path := fmt.Sprintf("%s/%d", deviceClassProfilesPath, created.ID)
+
+	changed := false
+	service.afterGet = func() {
+		restProfileCall(t, router, http.MethodPut, path, map[string]string{"device_class": "rp2350"}, http.StatusOK)
+		changed = true
+	}
+	renamed := restProfileCall(t, router, http.MethodPut, path, map[string]string{"name": "mcu-renamed"}, http.StatusOK)
+	require.True(t, changed, "the class must change between the read and the save of the rename")
+	assert.Equal(t, "mcu-renamed", renamed.Name)
+	assert.Equal(t, "rp2350", renamed.DeviceClass)
+
+	stored, err := profiles.Get(context.Background(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "mcu-renamed", stored.Name)
+	assert.Equal(t, entities.DeviceClassRP2350, stored.DeviceClass)
 }
 
 func TestDeviceHandlers_DeviceClass_UnknownIsRefused(t *testing.T) {

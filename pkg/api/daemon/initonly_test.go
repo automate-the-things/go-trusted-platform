@@ -38,6 +38,7 @@ import (
 
 type fakeStateProvider struct {
 	state atomic.Value
+	reads atomic.Int32
 }
 
 func newFakeStateProvider(s rest.PlatformState) *fakeStateProvider {
@@ -46,9 +47,10 @@ func newFakeStateProvider(s rest.PlatformState) *fakeStateProvider {
 	return p
 }
 
-func (p *fakeStateProvider) State(_ context.Context) rest.PlatformState {
+func (p *fakeStateProvider) State(_ context.Context) (rest.PlatformState, error) {
+	p.reads.Add(1)
 	v, _ := p.state.Load().(rest.PlatformState)
-	return v
+	return v, nil
 }
 
 type fakeInit struct {

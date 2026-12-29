@@ -91,6 +91,17 @@ func (e ErrInvalidAmount) Error() string {
 	return fmt.Sprintf("quota: invalid amount %d for resource %s", e.Amount, e.Resource)
 }
 
+// ErrInvalidPurpose indicates a purpose that has a kind or an identifier but
+// not both, so nobody could ask whether the resource exists.
+type ErrInvalidPurpose struct {
+	Purpose Purpose
+}
+
+func (e ErrInvalidPurpose) Error() string {
+	return fmt.Sprintf("quota: a reservation's purpose needs a kind and an id, got kind %q and id %q",
+		e.Purpose.Kind, e.Purpose.ID)
+}
+
 // ErrNilStore indicates the store is nil.
 type ErrNilStore struct{}
 
