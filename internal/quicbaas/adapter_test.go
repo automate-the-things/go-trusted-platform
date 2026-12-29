@@ -1409,6 +1409,49 @@ func TestAdapter_StopRetriesAFailedClose(t *testing.T) {
 	}
 }
 
+// blockingClose is a client whose Close waits to be released.
+type blockingClose struct {
+	quicbaas.Client
+	closing, release chan struct{}
+}
+
+func (c *blockingClose) Close() error {
+	close(c.closing)
+	<-c.release
+	return nil
+}
+
+// TestAdapter_ClientDuringStop pins that a lookup made while the client closes
+// does not get that client.
+func TestAdapter_ClientDuringStop(t *testing.T) {
+	adapter, err := NewAdapter(DefaultConfig(), logging.NewLogger(slog.LevelDebug, nil))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	client := &blockingClose{Client: NewMockClient(), closing: make(chan struct{}), release: make(chan struct{})}
+	adapter.client = client
+	adapter.started.Store(true)
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- adapter.Stop(context.Background()) }()
+	<-client.closing
+
+	found := make(chan quicbaas.Client, 1)
+	go func() { found <- adapter.Client() }()
+	select {
+	case got := <-found:
+		t.Fatalf("the lookup did not wait for the close: %v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(client.release)
+	if err := <-stopped; err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if got := <-found; got != nil {
+		t.Fatal("the lookup returned a closed client")
+	}
+}
+
 func TestAdapter_StartWithRESTTransport(t *testing.T) {
 	logger := logging.NewLogger(slog.LevelDebug, nil)
 	cfg := &Config{

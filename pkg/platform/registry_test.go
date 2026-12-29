@@ -14,6 +14,7 @@
 package platform
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -689,6 +690,44 @@ func TestRegistry_Stop_WithAllAdapters(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, registry.IsClosed())
+}
+
+// TestRegistry_Stop_RetriesAFailedClose pins that the registry counts as closed
+// only once every adapter stopped, and that one failure keeps no other open.
+func TestRegistry_Stop_RetriesAFailedClose(t *testing.T) {
+	registry, err := NewRegistry(&RegistryConfig{
+		Logger:         logging.NewLogger(slog.LevelDebug, nil),
+		QuicBaaSConfig: &quicbaas.Config{Transport: quicbaas.TransportEmbedded},
+		CAConfig:       &ca.Config{Transport: ca.TransportEmbedded},
+		XKMSConfig:     &xkms.Config{Transport: xkms.TransportEmbedded},
+	})
+	require.NoError(t, err)
+
+	errClose := errors.New("close failed")
+	stopped := map[string]int{}
+	var order []string
+	for i, adapter := range registry.stops {
+		order = append(order, adapter.name)
+		registry.stops[i].stop = func(context.Context) error {
+			stopped[adapter.name]++
+			if adapter.name == "XKMS" && stopped[adapter.name] == 1 {
+				return errClose
+			}
+			return nil
+		}
+	}
+	assert.Equal(t, []string{"XKMS", "CA", "QuicBaaS"}, order, "the reverse of the start order")
+
+	require.ErrorIs(t, registry.Stop(t.Context()), errClose)
+	assert.False(t, registry.IsClosed(), "one adapter is still open")
+	assert.Equal(t, map[string]int{"XKMS": 1, "CA": 1, "QuicBaaS": 1}, stopped)
+
+	require.NoError(t, registry.Stop(t.Context()))
+	assert.True(t, registry.IsClosed())
+	assert.Equal(t, 2, stopped["XKMS"], "the second stop closed the adapter that failed")
+
+	require.NoError(t, registry.Stop(t.Context()))
+	assert.Equal(t, 2, stopped["XKMS"], "a closed registry has nothing left to stop")
 }
 
 // =============================================================================

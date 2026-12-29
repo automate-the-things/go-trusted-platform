@@ -1856,6 +1856,86 @@ func TestAdapter_FailedConnectClosesTheClient(t *testing.T) {
 	}
 }
 
+// TestAdapter_FailedConnectAndCloseKeepsTheClient pins that a client that
+// neither connects nor closes is kept, and closed before another is created.
+func TestAdapter_FailedConnectAndCloseKeepsTheClient(t *testing.T) {
+	mock := newMockClient()
+	mock.connectErr = errors.New("refused")
+	mock.closeErr = errors.New("close failed")
+	adapter := createTestAdapterWithMock(t, mock)
+	adapter.client = nil
+	adapter.started.Store(false)
+	ctx := context.Background()
+
+	err := adapter.connect(ctx, mock)
+	var failed ErrConnectionFailed
+	if !errors.As(err, &failed) || !errors.Is(err, mock.connectErr) || !errors.Is(err, mock.closeErr) {
+		t.Fatalf("expected the connect and the close error, got %v", err)
+	}
+	if adapter.Client() != nil {
+		t.Fatal("a client that is not connected was handed out")
+	}
+
+	if err := adapter.Stop(ctx); !errors.Is(err, mock.closeErr) {
+		t.Fatalf("stop: expected the close error, got %v", err)
+	}
+	// Start gets no further than the open client: the embedded service it
+	// needs is missing too, and that error would name it.
+	if err := adapter.Start(ctx, nil); !errors.Is(err, mock.closeErr) {
+		t.Fatalf("start: expected the close error, got %v", err)
+	}
+
+	mock.closeErr = nil
+	if err := adapter.Stop(ctx); err != nil {
+		t.Fatalf("second stop: %v", err)
+	}
+	if !mock.closed || adapter.client != nil {
+		t.Fatal("the second stop did not close the client")
+	}
+	if err := adapter.Start(ctx, nil); !errors.Is(err, ErrEmbeddedServiceRequired) {
+		t.Fatalf("start after the clean-up: expected ErrEmbeddedServiceRequired, got %v", err)
+	}
+}
+
+// blockingClose is a client whose Close waits to be released.
+type blockingClose struct {
+	*mockClient
+	closing, release chan struct{}
+}
+
+func (c *blockingClose) Close() error {
+	close(c.closing)
+	<-c.release
+	return c.mockClient.Close()
+}
+
+// TestAdapter_ClientDuringStop pins that a lookup made while the client closes
+// does not get that client.
+func TestAdapter_ClientDuringStop(t *testing.T) {
+	client := &blockingClose{mockClient: newMockClient(), closing: make(chan struct{}), release: make(chan struct{})}
+	adapter := createTestAdapterWithMock(t, client.mockClient)
+	adapter.client = client
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- adapter.Stop(context.Background()) }()
+	<-client.closing
+
+	found := make(chan xkms.Client, 1)
+	go func() { found <- adapter.Client() }()
+	select {
+	case got := <-found:
+		t.Fatalf("the lookup did not wait for the close: %v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(client.release)
+	if err := <-stopped; err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if got := <-found; got != nil {
+		t.Fatal("the lookup returned a closed client")
+	}
+}
+
 func TestAdapter_OperationsWithMockedClient(t *testing.T) {
 	ctx := context.Background()
 

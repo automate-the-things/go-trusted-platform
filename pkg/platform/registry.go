@@ -23,6 +23,8 @@ package platform
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -53,6 +55,9 @@ type Registry struct {
 	caAdapter       *ca.Adapter
 	xkmsAdapter     *xkms.Adapter
 
+	// stops closes the SDK adapters, in the reverse order of their start.
+	stops []adapterStop
+
 	// Native Services (always embedded)
 	deviceService *device.Service
 	dnsService    *dns.Service
@@ -63,6 +68,12 @@ type Registry struct {
 	started atomic.Bool
 	closed  atomic.Bool
 	mu      sync.RWMutex
+}
+
+// adapterStop closes one SDK adapter.
+type adapterStop struct {
+	name string
+	stop func(context.Context) error
 }
 
 // RegistryConfig holds configuration for creating a Registry.
@@ -104,6 +115,7 @@ func NewRegistry(config *RegistryConfig) (*Registry, error) {
 			return nil, ErrAdapterCreationFailed{Adapter: "QuicBaaS", Cause: err}
 		}
 		registry.quicbaasAdapter = adapter
+		registry.stops = append([]adapterStop{{"QuicBaaS", adapter.Stop}}, registry.stops...)
 	}
 
 	if config.CAConfig != nil {
@@ -112,6 +124,7 @@ func NewRegistry(config *RegistryConfig) (*Registry, error) {
 			return nil, ErrAdapterCreationFailed{Adapter: "CA", Cause: err}
 		}
 		registry.caAdapter = adapter
+		registry.stops = append([]adapterStop{{"CA", adapter.Stop}}, registry.stops...)
 	}
 
 	if config.XKMSConfig != nil {
@@ -120,6 +133,7 @@ func NewRegistry(config *RegistryConfig) (*Registry, error) {
 			return nil, ErrAdapterCreationFailed{Adapter: "XKMS", Cause: err}
 		}
 		registry.xkmsAdapter = adapter
+		registry.stops = append([]adapterStop{{"XKMS", adapter.Stop}}, registry.stops...)
 	}
 
 	return registry, nil
@@ -196,7 +210,8 @@ func (r *Registry) Start(ctx context.Context, params *StartParams) error {
 	return nil
 }
 
-// Stop gracefully shuts down all SDK adapters.
+// Stop shuts down all SDK adapters. The registry counts as closed once every
+// adapter has stopped: after an error the next Stop tries again.
 func (r *Registry) Stop(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -204,35 +219,22 @@ func (r *Registry) Stop(ctx context.Context) error {
 	if r.closed.Load() {
 		return nil
 	}
+
+	var errs []error
+	for _, adapter := range r.stops {
+		if err := adapter.stop(ctx); err != nil {
+			r.logger.Warn(adapter.name+" adapter stop error", "error", err)
+			errs = append(errs, fmt.Errorf("stop %s adapter: %w", adapter.name, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+
 	r.closed.Store(true)
-
-	var firstErr error
-
-	// Stop in reverse order of start
-	if r.xkmsAdapter != nil {
-		if err := r.xkmsAdapter.Stop(ctx); err != nil && firstErr == nil {
-			firstErr = err
-			r.logger.Warn("XKMS adapter stop error", "error", err)
-		}
-	}
-
-	if r.caAdapter != nil {
-		if err := r.caAdapter.Stop(ctx); err != nil && firstErr == nil {
-			firstErr = err
-			r.logger.Warn("CA adapter stop error", "error", err)
-		}
-	}
-
-	if r.quicbaasAdapter != nil {
-		if err := r.quicbaasAdapter.Stop(ctx); err != nil && firstErr == nil {
-			firstErr = err
-			r.logger.Warn("QuicBaaS adapter stop error", "error", err)
-		}
-	}
-
 	r.started.Store(false)
 	r.logger.Info("Platform registry stopped")
-	return firstErr
+	return nil
 }
 
 // IsStarted returns true if the registry has been started.
