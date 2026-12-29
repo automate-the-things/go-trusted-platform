@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-trusted-platform/internal/fipsmode"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/bootstrap/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/disklessroot"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ipxe"
@@ -48,20 +49,23 @@ const (
 // 0xf21 — so an installed node never asks the boot server again).
 // BootModelDiskless boots any node from the media set's dm-verity squashfs
 // root, held in RAM under a tmpfs overlay; its identity lives in its TPM.
-// BootModelDisklessNBD boots a Raspberry Pi with no local disk from its own
-// LUKS-encrypted root, exported by the boot server over NBD-over-TLS.
+// BootModelDisklessNBD boots a Raspberry Pi or a generic x86_64 node with no
+// local disk from its own LUKS-encrypted root, an NBD export of the boot
+// server; validateDisklessNBD holds which nodes may use it.
 const (
 	BootModelSD          = "sd"
 	BootModelDiskless    = disklessroot.BootModel
 	BootModelDisklessNBD = disklessroot.BootModelNBD
 )
 
-// validPlatforms, validArchitectures and validPiBootModels are the accepted
-// values; validation reports them in its errors.
+// validPlatforms, validArchitectures, validPiBootModels and
+// validGenericBootModels are the accepted values; validation reports them in
+// its errors.
 var (
-	validPlatforms     = []string{PlatformRaspberryPi}
-	validArchitectures = []string{ArchitectureX86_64, ArchitectureAArch64}
-	validPiBootModels  = []string{BootModelSD, BootModelDiskless, BootModelDisklessNBD}
+	validPlatforms         = []string{PlatformRaspberryPi}
+	validArchitectures     = []string{ArchitectureX86_64, ArchitectureAArch64}
+	validPiBootModels      = []string{BootModelSD, BootModelDiskless, BootModelDisklessNBD}
+	validGenericBootModels = []string{BootModelDiskless, BootModelDisklessNBD}
 )
 
 // EffectiveArchitecture is the node's architecture with its default: a
@@ -213,10 +217,10 @@ func (n *NodeConfig) validatePlatform() error {
 				return ErrInvalidNodePlatform{Hostname: n.Hostname, Field: f.field, Value: f.value, Reason: "only a node with a platform (" + strings.Join(validPlatforms, ", ") + ") takes " + f.field}
 			}
 		}
-		if n.BootModel != "" && n.BootModel != BootModelDiskless {
-			return ErrInvalidNodePlatform{Hostname: n.Hostname, Field: "boot_model", Value: n.BootModel, Reason: "expected " + BootModelDiskless + " for a generic diskless node"}
+		if n.BootModel != "" && !slices.Contains(validGenericBootModels, n.BootModel) {
+			return ErrInvalidNodePlatform{Hostname: n.Hostname, Field: "boot_model", Value: n.BootModel, Reason: "expected one of " + strings.Join(validGenericBootModels, ", ") + " for a generic diskless node"}
 		}
-		return nil
+		return n.validateDisklessNBD()
 	case PlatformRaspberryPi:
 		return n.validateRaspberryPi()
 	default:
@@ -250,7 +254,38 @@ func (n *NodeConfig) validateRaspberryPi() error {
 			return ErrInvalidNodePlatform{Hostname: n.Hostname, Field: "serial", Value: n.Serial, Reason: "up to eight hex digits, as in /proc/cpuinfo's Serial (low 32 bits)"}
 		}
 	}
-	return nil
+	return n.validateDisklessNBD()
+}
+
+// validateDisklessNBD holds a diskless-nbd node to the platforms that can
+// attach its root. A generic node must be x86_64; a Raspberry Pi may use the
+// model as well. A FIPS process refuses every diskless-nbd node: the FIPS
+// kernel and OpenSSL provider are built for x86_64 only, and on x86_64 the
+// FIPS build has no tunnel for the root device, so platform-initrd would
+// refuse the attach (initrd.ErrNBDOverlayUnavailable). The node boots over the
+// network, the default boot method: its NBD boot parameters come from the boot
+// server's iPXE script, which virtual media does not read. Any other boot model
+// passes.
+func (n *NodeConfig) validateDisklessNBD() error {
+	if n.EffectiveBootModel() != BootModelDisklessNBD {
+		return nil
+	}
+	arch := n.EffectiveArchitecture()
+	fips := fipsmode.Enabled()
+	var reason string
+	switch {
+	case fips && arch != ArchitectureX86_64:
+		reason = "a FIPS build needs architecture " + ArchitectureX86_64 + ", the only one its kernel and OpenSSL provider are built for; this node is " + arch
+	case fips:
+		reason = "a FIPS build has no approved tunnel for the root device, and NBD is never sent outside a tunnel"
+	case !n.IsRaspberryPi() && arch != ArchitectureX86_64:
+		reason = "a generic node needs architecture " + ArchitectureX86_64 + "; this node is " + arch
+	case n.EffectiveBootMethod() == BootMethodVirtualMedia:
+		reason = "boot_method " + BootMethodVirtualMedia + " cannot hand the node its NBD boot parameters, which the boot server sends over network boot; use boot_method " + BootMethodPXE
+	default:
+		return nil
+	}
+	return ErrInvalidNodePlatform{Hostname: n.Hostname, Field: "boot_model", Value: n.BootModel, Reason: reason}
 }
 
 // ErrInvalidNodePlatform is returned when a node's platform fields
