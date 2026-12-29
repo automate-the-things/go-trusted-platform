@@ -10,6 +10,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	trustedca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/acme"
 	v1 "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1"
+	restattestation "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/attestation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,7 +35,8 @@ func newRunErrorServer(t *testing.T, cfg *v1.Config, ca trustedca.CACertificateA
 // runErrorRegistry serves neither ACME nor tokens.
 type runErrorRegistry struct{ jwtRegistry964 }
 
-func (runErrorRegistry) ACMERestService() trustedca.ACMERestServicer { return nil }
+func (runErrorRegistry) ACMERestService() trustedca.ACMERestServicer      { return nil }
+func (runErrorRegistry) AttestationReporting() *restattestation.Reporting { return nil }
 
 // TestNewWebServerV1_ReturnsConfigErrors pins that a web service that cannot
 // be built is returned as an error: the process goes on to its own stop.
