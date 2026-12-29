@@ -24,6 +24,9 @@ import (
 // path: gRPC would otherwise accept the target and fail on the first RPC.
 var ErrEmptySocketPath = errors.New("socket path is empty")
 
+// ErrClientClosed is returned by a wait on a Client that was closed.
+var ErrClientClosed = errors.New("gatewayd ipc: client is closed")
+
 // ErrPeerDenied reports a Unix socket caller whose kernel-verified uid is
 // not admitted to the method it called.
 type ErrPeerDenied struct {
