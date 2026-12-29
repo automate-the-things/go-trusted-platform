@@ -3,6 +3,8 @@
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
 # build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
+print pkg/cli/commands/iam.permissionDecision
+print pkg/cli/commands/iam.verifiedToken
 print sdk/go/services/iam.App
 print sdk/go/services/iam.Group
 print sdk/go/services/iam.ListAppsResult
@@ -20,6 +22,8 @@ print sdk/go/services/iam.TestPolicyResult
 print sdk/go/services/iam.User
 print sdk/go/services/iam.ValidatePolicyResult
 
+result pkg/cli/commands/iam.permissionDecision: pkg/cli/commands/iam.permissionDecision
+result pkg/cli/commands/iam.verifiedToken: pkg/cli/commands/iam.verifiedToken
 result sdk/go/services/iam.App: sdk/go/services/iam.App
 result sdk/go/services/iam.Group: sdk/go/services/iam.Group
 result sdk/go/services/iam.ListAppsResult: sdk/go/services/iam.ListAppsResult
@@ -36,6 +40,19 @@ result sdk/go/services/iam.Tenant: sdk/go/services/iam.Tenant
 result sdk/go/services/iam.TestPolicyResult: sdk/go/services/iam.TestPolicyResult
 result sdk/go/services/iam.User: sdk/go/services/iam.User
 result sdk/go/services/iam.ValidatePolicyResult: sdk/go/services/iam.ValidatePolicyResult
+
+type pkg/cli/commands/iam.permissionDecision
+  allowed bool
+  matched_policy string omitempty
+  matched_rule string omitempty
+  reason string omitempty
+  evaluation_time_ns number
+
+type pkg/cli/commands/iam.verifiedToken
+  subject string
+  tenant_id string
+  scopes array of string
+  expires_at string(time) omitempty
 
 type sdk/go/services/iam.App
   client_id string
