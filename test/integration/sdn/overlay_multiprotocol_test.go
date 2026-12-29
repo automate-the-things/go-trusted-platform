@@ -26,10 +26,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/netplan"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/mcpwire"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/jeremyhahn/go-trusted-platform/test/integration/helpers"
@@ -572,17 +575,17 @@ func testBGPOperations(t *testing.T, ctx context.Context, adapter OverlayCommand
 
 func testBGPStatus(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	result, err := adapter.BGPStatus(ctx)
-	requireBGPRefusal(t, adapter, "BGPStatus", result, err)
+	requireBGPRefusal(t, "BGPStatus", result, err)
 }
 
 func testBGPPeers(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	result, err := adapter.BGPPeers(ctx)
-	requireBGPRefusal(t, adapter, "BGPPeers", result, err)
+	requireBGPRefusal(t, "BGPPeers", result, err)
 }
 
 func testBGPPrefixes(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	result, err := adapter.BGPPrefixes(ctx)
-	requireBGPRefusal(t, adapter, "BGPPrefixes", result, err)
+	requireBGPRefusal(t, "BGPPrefixes", result, err)
 }
 
 func testBGPAnnounceWithdraw(t *testing.T, ctx context.Context, adapter OverlayCommands) {
@@ -594,10 +597,10 @@ func testBGPAnnounceWithdraw(t *testing.T, ctx context.Context, adapter OverlayC
 		Prefix:  testPrefix,
 		NextHop: "198.51.100.1",
 	})
-	requireBGPRefusal(t, adapter, "BGPAnnounce", announced, err)
+	requireBGPRefusal(t, "BGPAnnounce", announced, err)
 
 	withdrawn, err := adapter.BGPWithdraw(ctx, testPrefix)
-	requireBGPRefusal(t, adapter, "BGPWithdraw", withdrawn, err)
+	requireBGPRefusal(t, "BGPWithdraw", withdrawn, err)
 }
 
 func testBGPAnnounceInvalidPrefix(t *testing.T, ctx context.Context, adapter OverlayCommands) {
@@ -605,12 +608,69 @@ func testBGPAnnounceInvalidPrefix(t *testing.T, ctx context.Context, adapter Ove
 		Prefix:  "invalid-prefix",
 		NextHop: "198.51.100.1",
 	})
-	requireInvalidBGPPrefixRefusal(t, adapter, "BGPAnnounce", announced, err)
+	requireInvalidBGPPrefixRefusal(t, "BGPAnnounce", announced, err)
 }
 
 func testBGPWithdrawInvalidPrefix(t *testing.T, ctx context.Context, adapter OverlayCommands) {
 	withdrawn, err := adapter.BGPWithdraw(ctx, "invalid-prefix")
-	requireInvalidBGPPrefixRefusal(t, adapter, "BGPWithdraw", withdrawn, err)
+	requireInvalidBGPPrefixRefusal(t, "BGPWithdraw", withdrawn, err)
+}
+
+// TestOverlayBGP_AnotherTenantIsRefused holds every BGP verb to a permission
+// refusal for a caller that is not the platform's operator: the holder of
+// another tenant's certificate, the only one of the harness without the admin
+// role in the system tenant. A malformed prefix is refused for the caller too,
+// not for the prefix.
+func TestOverlayBGP_AnotherTenantIsRefused(t *testing.T) {
+	ctx, cancel := LongRunningTestContext()
+	defer cancel()
+
+	restAdapter := NewOverlayRESTAdapter()
+	restAdapter.client = helpers.NewTenantHTTPClient(60 * time.Second)
+
+	quicAdapter := NewOverlayQUICAdapter()
+	quicAdapter.tlsConfig = helpers.TenantQUICTLSConfig()
+	if err := quicAdapter.Setup(ctx); err != nil {
+		t.Fatalf("QUIC setup: %v", err)
+	}
+	defer func() {
+		if err := quicAdapter.Teardown(); err != nil {
+			t.Logf("Warning: QUIC teardown failed: %v", err)
+		}
+	}()
+
+	// Setup of the gRPC adapter dials with the admin certificate, so the
+	// connection is made here.
+	grpcAdapter := NewOverlayGRPCAdapter()
+	conn, err := grpc.NewClient(grpcAdapter.endpoint,
+		grpc.WithTransportCredentials(credentials.NewTLS(helpers.TenantTLSConfig())))
+	if err != nil {
+		t.Fatalf("gRPC setup: %v", err)
+	}
+	grpcAdapter.conn = conn
+	grpcAdapter.gatewayClient = platformv1.NewGatewayServiceClient(conn)
+	defer func() {
+		if err := grpcAdapter.Teardown(); err != nil {
+			t.Logf("Warning: gRPC teardown failed: %v", err)
+		}
+	}()
+
+	for _, adapter := range []OverlayCommands{restAdapter, grpcAdapter, quicAdapter} {
+		t.Run(adapter.Name(), func(t *testing.T) {
+			status, err := adapter.BGPStatus(ctx)
+			requireBGPPermissionRefusal(t, "BGPStatus", status, err)
+			peers, err := adapter.BGPPeers(ctx)
+			requireBGPPermissionRefusal(t, "BGPPeers", peers, err)
+			prefixes, err := adapter.BGPPrefixes(ctx)
+			requireBGPPermissionRefusal(t, "BGPPrefixes", prefixes, err)
+			for _, prefix := range []string{"192.0.2.0/24", "invalid-prefix"} {
+				announced, err := adapter.BGPAnnounce(ctx, BGPAnnounceOptions{Prefix: prefix, NextHop: "198.51.100.1"})
+				requireBGPPermissionRefusal(t, "BGPAnnounce "+prefix, announced, err)
+				withdrawn, err := adapter.BGPWithdraw(ctx, prefix)
+				requireBGPPermissionRefusal(t, "BGPWithdraw "+prefix, withdrawn, err)
+			}
+		})
+	}
 }
 
 // =============================================================================
@@ -1117,67 +1177,44 @@ func requireNotConfiguredOnPlatformd(t *testing.T, op string, result any, err er
 }
 
 // bgpRoleRefusal is the message every transport carries for a BGP verb of a
-// caller whose stored user lacks the admin role in the system tenant.
+// system-tenant caller whose stored user lacks the admin role.
 const bgpRoleRefusal = "needs the admin role in the system tenant"
 
-// bgpCallerIsOperator reports whether the caller behind adapter may use the BGP
-// verbs. The CLI and Unix adapters dial platformd's Unix socket without a token
-// and are the node's operator on their peer credentials. The others present the
-// harness's admin certificate. It proves the system tenant, not the role: a
-// certificate carries no roles, and the roles of its stored user are the
-// identifiers the IAM store gave them, among which platformd finds no "admin".
-// The harness has no other system-tenant certificate and no way to mint a
-// token, so no caller of a network listener has the role here; the daemon's
-// unit tests cover one that has.
-func bgpCallerIsOperator(adapter OverlayCommands) bool {
-	switch adapter.(type) {
-	case *OverlayCLIAdapter, *OverlayUnixAdapter:
-		return true
-	default:
-		return false
-	}
-}
-
-// requireBGPRefusal fails unless the well-formed BGP verb op was refused the
-// way platformd refuses the caller behind adapter: as not configured for the
-// operator, for the missing role for anyone else.
-func requireBGPRefusal(t *testing.T, adapter OverlayCommands, op string, result any, err error) {
+// requireBGPRefusal fails unless the well-formed BGP verb op of the platform's
+// operator was refused as not configured. Every adapter of the suite is the
+// operator. The CLI and Unix adapters dial platformd's Unix socket without a
+// token and are admitted on their peer credentials. The others present the
+// harness's admin certificate, whose common name is the username of the admin
+// that IAM's first boot stores in the system tenant with the admin role;
+// platformd resolves that role to its ID and finds it among the user's roles.
+func requireBGPRefusal(t *testing.T, op string, result any, err error) {
 	t.Helper()
-	if !bgpCallerIsOperator(adapter) {
-		requireBGPRoleRefusal(t, op, result, err)
-		return
-	}
 	requireNotConfiguredOnPlatformd(t, op, result, err)
 	requireRefusalCode(t, op, err, codes.Unavailable)
 }
 
-// requireBGPRoleRefusal fails unless op was refused for the missing admin role,
-// by status code and by message.
-func requireBGPRoleRefusal(t *testing.T, op string, result any, err error) {
+// requireBGPPermissionRefusal fails unless the BGP verb op, of a caller that is
+// not the platform's operator, was refused with PermissionDenied (403 over
+// REST).
+func requireBGPPermissionRefusal(t *testing.T, op string, result any, err error) {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("%s succeeded for a caller without the admin role: %+v", op, result)
 	}
-	if isNotConfiguredOnPlatformd(err) || !strings.Contains(err.Error(), bgpRoleRefusal) {
-		t.Fatalf("%s: want the refusal for the missing admin role, got: %v", op, err)
+	if isNotConfiguredOnPlatformd(err) {
+		t.Fatalf("%s: want the caller refused before the speaker is looked for, got: %v", op, err)
 	}
-	requireRefusalCode(t, op, err, codes.PermissionDenied)
+	if got, carried := refusalCode(err); !carried || got != codes.PermissionDenied {
+		t.Fatalf("%s: refused with %s, want %s: %v", op, got, codes.PermissionDenied, err)
+	}
 }
 
-// requireInvalidBGPPrefixRefusal fails unless the write verb op, sent with a
-// malformed prefix, was refused the way platformd refuses the caller behind
-// adapter. The gateway service asks for the role before it reads the prefix,
-// and reads the prefix before it looks for a speaker. The QUIC handler parses
-// the prefix before it calls the service, so over QUIC a caller without the
-// role is told of the prefix as well. The REST and MCP handlers refuse only an
-// empty prefix themselves, so there the role comes first.
-func requireInvalidBGPPrefixRefusal(t *testing.T, adapter OverlayCommands, op string, result any, err error) {
+// requireInvalidBGPPrefixRefusal fails unless the write verb op, sent by the
+// operator with a malformed prefix, was refused for the prefix. The gateway
+// service asks for the role before it reads the prefix, and reads the prefix
+// before it looks for a speaker.
+func requireInvalidBGPPrefixRefusal(t *testing.T, op string, result any, err error) {
 	t.Helper()
-	_, isQUIC := adapter.(*OverlayQUICAdapter)
-	if !bgpCallerIsOperator(adapter) && !isQUIC {
-		requireBGPRoleRefusal(t, op, result, err)
-		return
-	}
 	if err == nil {
 		t.Fatalf("%s with an invalid prefix succeeded: %+v", op, result)
 	}
@@ -1227,10 +1264,7 @@ func refusalCode(err error) (codes.Code, bool) {
 		}
 		return codes.Unknown, true
 	case errors.As(err, &mcpErr):
-		if mcpErr.Code == mcpwire.PermissionDenied {
-			return codes.PermissionDenied, true
-		}
-		return codes.Unknown, true
+		return mcpwire.ClassForCode(mcpErr.Code), true
 	}
 	if st, ok := status.FromError(err); ok {
 		return st.Code(), true
