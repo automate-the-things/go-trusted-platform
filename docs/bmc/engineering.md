@@ -293,8 +293,10 @@ Precedence on the CLI: **flag > environment > built-in default.**
    `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence:
    a `protocol: ipmi` profile (an IPMI client under (5)) can still use virtual
    media, and then requires HTTPS reachability on 443. `VirtualMediaStatus`
-   answers "not mounted" when Redfish fails, except for a controller without
-   TLS 1.3, which is `ErrVirtualMedia` wrapping `ErrTLS13Required`.
+   answers "not mounted" when Redfish fails, with two exceptions: a controller
+   without TLS 1.3 is `ErrVirtualMedia` wrapping `ErrTLS13Required`, and a
+   profile whose port is not 0, 443 or 623 gets the `ErrInvalidConfig` refusal,
+   because the controller behind 443 can be a different one.
 7. **Cert and user managers are per call, never cached.** `certManagerFor` and
    `userManagerFor` build a fresh manager each time and the `Service` methods
    `defer mgr.Close()`. Cert managers hold short-lived TLS state; user managers
@@ -416,10 +418,14 @@ no such surface: no Redfish `LogServices`, or no SEL among them.
 
 Two carry design intent worth stating:
 
-- **`ErrBootOverrideUnsupported{Backend, Vendor, Device, Reason}`** is a *soft*
-  failure. The Redfish dispatch layer treats it as "try the standard DMTF PATCH
-  instead", so a vendor backend that is a documented stub does not block the
-  orchestrator's boot flow.
+- **`ErrBootOverrideUnsupported{Backend, Vendor, Device, Reason, Cause}`** is a
+  *soft* failure without a `Cause`. The Redfish dispatch layer treats it as "try
+  the standard DMTF PATCH instead", so a vendor backend that is a documented stub
+  does not block the orchestrator's boot flow. With a `Cause` the backend routes
+  the device but was refused: the Supermicro OEM command on a Redfish port other
+  than 443, because UDP 623 can be another controller's. `SetBootDevice` then
+  fails a PXE request and sends no PATCH, which X10 ATEN firmware ignores when
+  the disk has a UEFI entry. A clear still goes out as a PATCH.
 - **`ErrUEFIBootClearUnsupported{Manufacturer, Model, Cause}`** is what
   `ClearUEFIBootEntries` returns when the BMC advertises no `BiosReset` action
   and no vendor fallback is wired. The caller routes to a vendor CGI path or
@@ -495,7 +501,7 @@ are in [api.md](api.md) §7.
 | What | Where | Shape |
 |---|---|---|
 | BMC connection settings | Device profile entity | `entities.BMCConfig`, five fields |
-| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password"}`); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
+| BMC account credentials | QuicBaaS secrets service | key `bmc/<name>` (`CredentialPath`); value is `credentialRecord` JSON (`{"username","password","controller"}`; `controller` is the owner's `host:port` and is left out when it is not known); **versioned**, `Put` creates a new version, `Delete` is a soft delete preserving history, `History` returns newest-first |
 | Enrollment outcome | `Device.BMCEnrollment` (`entities.BMCEnrollment`) | `Host`, `Port`, `DNSName`, SPKI pin, `FactoryCertSHA256`, TLSA state |
 | Managed cert targets | `CertTargetRegistry`, in memory | `CertTarget` named `bmc.<nodeID>` |
 | Factory certificate backup | **client side only**, under `<backups-dir>/<hostname>/bmc/` | `factory-cert.pem`, `factory-cert.json`, `enrollment.json`; directory `0700`, files `0600` |
@@ -508,9 +514,11 @@ and rotation. Both rules are stated in `pkg/bmc/CLAUDE.md`.
 profile into a `bmc.Config` in one place (`profileBMCConfig` in
 `pkg/api/daemon/bmc_profile_store.go`), used by every profile operation and by
 REST and gRPC enrollment and restore. It looks up the record named by
-`bmc.CredentialName` for the profile's BMC address and port (the address alone
-for ports 0, 443 and 623, `address:port` for any other) in the store `App.BMCCredentialStore` builds from the
-secrets service. A record replaces the profile's `username` and `password`;
+`bmc.ConfigCredentialName` for the profile's controller (the address alone for
+HTTPS port 443, `address:port` for any other) in the store
+`App.BMCCredentialStore` builds from the secrets service. An IPMI profile on
+port 623 is the controller on 443; a Redfish profile on 623 is a controller of
+its own, stored as `address:623`. A record replaces the profile's `username` and `password`;
 `ErrCredentialsNotFound` keeps the profile's own account; any other store error
 fails the lookup with `ErrProfileLookup{ProfileID, Cause}` and never falls back
 to the profile's password. Neither error carries a password. With no App or no
@@ -520,17 +528,21 @@ incomplete or cannot be read fails the operation, and one that changed builds a
 new client.
 
 **Which controller a record belongs to.** A controller is a BMC host and its
-HTTPS port. `BMCEnrollment.Port` records that port (443 for ports 0, 443 and
-623), and enrollment, restore, certificate replacement and the renewal's DNS
+HTTPS port. `BMCEnrollment.Port` records that port (443 for ports 0 and 443
+and for IPMI on 623; 623 for Redfish on 623), and enrollment, restore, certificate replacement and the renewal's DNS
 name match a device on host and port (`bmcControllers` in
 `pkg/app/bmc_controller.go`). An enrollment with no port is from before the port
 was recorded. It matches only the controller on the standard port, and only when
 it is the one such enrollment at the host and no profile puts a controller on
 another port there. Any other match is refused; naming the device enrolls it
-again and records the port. In the same way `App.BMCCredentialStore` refuses the
-account stored under a bare address while a profile puts a controller on another
-port at that address and no device is recorded as enrolled there on the standard
-port. Both refusals are the caller's precondition: REST answers 409, gRPC
+again and records the port. The pin and the TLSA records are kept under the
+same HTTPS port. A stored account records its controller in the `controller`
+field, written when enrollment stores the account and kept by rotation.
+`App.BMCCredentialStore` releases an account that names its controller without
+listing any record. An account under a bare address that names none is refused
+while a profile or an enrollment puts a controller on another port at that
+address; a device enrolled on 443 does not settle it, because enrollment stamps
+the port also when it stored no account. Both refusals are the caller's precondition: REST answers 409, gRPC
 `FailedPrecondition`. The operator's procedure is in
 [user.md](user.md#one-address-several-controllers).
 
@@ -562,8 +574,12 @@ Non-negotiable, and enforced by signature rather than convention:
 
 ## 9. Concurrency
 
-- `Service.clients` is a `sync.Map`; `clientFor` uses `LoadOrStore` and closes
-  the losing duplicate. No mutex is held across a network dial.
+- `Service.clients` is a `sync.Map` whose writes `cacheMu` guards. `clientFor`
+  builds a client without the mutex and stores it under it. It closes its own
+  client when another caller stored one of the same settings first, and closes it
+  and reads the profile again when the cache entry changed to other settings or
+  was invalidated meanwhile, so a client of an older account never replaces a
+  newer one. No mutex is held across a network dial.
 - `ipmiClient` is shared by every caller of a profile, so its lifecycle is
   locked in two layers. `openMu` serialises lazy establishment (`ensureOpen`,
   `ensureRedfishClient`), so concurrent first callers open exactly one RMCP+
@@ -720,7 +736,7 @@ Structured events emitted by this feature:
 | `bmc: autocert: primary backend unsupported, trying fallback` | `ReplaceWebCertificate` | `primary`, `fallback`, `error` |
 | `bmc: autocert: fallback backend succeeded` | same | `backend` |
 | `bmc: created Redfish fallback client for virtual media` | `ipmiClient.ensureRedfishClient` | `address` |
-| `bmc: failed to close duplicate client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close duplicate client`, `bmc: failed to close stale client` | `Service.clientFor` | `profile_id`, `error` (warn) |
 | `bmc: rotation: new password stored, applying to BMC` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: verified` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: apply or verify failed, attempting rollback` | `RotateOnce` | `name`, `slot`, `cause` |

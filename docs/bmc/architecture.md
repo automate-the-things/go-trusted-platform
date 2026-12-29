@@ -137,9 +137,10 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
                                    └─ IPMI 2.0 RMCP+ Chassis Control  (UDP 623)
 ```
 
-The client cache is `sync.Map` with `LoadOrStore`: two concurrent requests for
-the same profile may both construct a client, and the loser closes its own copy
-rather than taking a lock across a network dial.
+Two concurrent requests for the same profile may both construct a client, and
+the loser closes its own copy rather than taking a lock across a network dial.
+When the winner has other settings, such as a rotated password, the loser reads
+the profile again.
 
 **What crosses a host boundary:** the RMCP+ / HTTPS leg to the BMC, on the
 out-of-band management network. **What is persisted:** nothing on this path —
@@ -277,8 +278,8 @@ see [engineering.md](engineering.md) §6.
    - A daemon profile operation, and both enrollment entry points (REST and
      gRPC) with restore, connect with the account stored for the profile's
      controller (`bmc/<address>`, or `bmc/<address>:<port>` when the port is not
-     443 or 623; the name enrollment stores it under) when there is one, and with the profile's own `username`/`password` when there
-     is none. When the secrets service cannot answer, the lookup fails
+     443, or 623 for IPMI; the name enrollment stores it under) when there is
+     one, and with the profile's own `username`/`password` when there is none. When the secrets service cannot answer, the lookup fails
      (`ErrProfileLookup`); it never falls back to the profile's password,
      which can be an old one. A daemon with no secrets service uses the
      profile's account. An account whose controller is not known is refused

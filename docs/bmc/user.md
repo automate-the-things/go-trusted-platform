@@ -177,6 +177,12 @@ would boot from disk and you would watch an install that never started. The
 bootstrap orchestrator clears the override explicitly when it finishes; if you
 set one by hand, clear it by hand.
 
+**A PXE boot fails on a Supermicro board whose Redfish port is not 443.** The
+board needs an IPMI command for it, and the platform does not send the account to
+port 623 of that address, because another controller can answer there. The
+platform reports the refusal instead of a boot that the firmware would ignore.
+Use an IPMI profile or virtual media for such a board.
+
 **Virtual media needs HTTPS to the BMC even on an IPMI profile.** If mounting
 fails while power control works, check that port 443 is reachable, not port 623.
 In standalone mode pass `--bmc-protocol redfish` for the media commands:
@@ -297,15 +303,18 @@ nothing is broken in the meantime.
 A controller is an address and an HTTPS port. When port forwarding puts several
 BMCs behind one address, give each its own profile and its own device. The
 account of the controller on the standard port is stored as `bmc/<address>`, any
-other as `bmc/<address>:<port>`.
+other as `bmc/<address>:<port>`. An IPMI profile on port 623 is the controller on
+443 and shares its account. A Redfish profile on port 623 is a controller of its
+own.
 
-Older releases stored every account as `bmc/<address>` and did not record the
-port of an enrolled device. After an upgrade, the platform cannot tell which
-controller such a record belongs to when a profile puts a controller on a port
-other than 443 or 623 at that address. It then refuses the stored account for
-every controller at the address, and refuses to guess the enrolled device, with
-an error that says so (REST `409`, gRPC `FailedPrecondition`). Nothing is sent
-to a BMC. An address with one controller on the standard port needs no action.
+Older releases stored every account as `bmc/<address>` and recorded neither the
+account's controller nor the port of an enrolled device. After an upgrade, the
+platform cannot tell which controller such a record belongs to when a profile or
+an enrollment puts a controller on another port at that address. It then refuses
+the stored account for every controller at the address, and refuses to guess the
+enrolled device, with an error that says so (REST `409`, gRPC
+`FailedPrecondition`). Nothing is sent to a BMC. The steps below record
+the controller with its account, which settles it for good. An address with one controller on the standard port needs no action.
 
 To upgrade such an address:
 
@@ -325,9 +334,9 @@ To upgrade such an address:
    platformctl bmc enroll --profile-id 8 --device-id 21
    ```
 
-If the enrollment of the controller on the standard port fails after its
-`credentials` step, its account is refused again: repeat from step 2. Do this
-while the profiles of all controllers at the address exist. If the profile of
+An enrollment that fails after its `credentials` step has already stored the
+account with its controller, so repeat only that enrollment. Do this while the
+profiles of all controllers at the address exist. If the profile of
 the controller on the other port was deleted before the upgrade, nothing shows
 the platform that the address was shared, so delete `bmc/<address>` yourself.
 
@@ -516,7 +525,7 @@ mode.
 The next operation reads the profile and the stored account again, so no restart
 is needed. But an account stored by enrollment replaces the profile's: change or
 delete the stored one (`bmc/<address>`, or `bmc/<address>:<port>` for a port
-other than 443 or 623).
+other than 443, or 623 with IPMI).
 
 ---
 
