@@ -636,6 +636,41 @@ func TestClient_FetchConfiguration(t *testing.T) {
 	}
 }
 
+// TestClient_FetchConfiguration_TruncatedBody proves that the status decides a
+// refusal whose body is cut, and that a cut configuration is never delivered,
+// even when what arrived decodes.
+func TestClient_FetchConfiguration_TruncatedBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   error
+	}{
+		{"none bound", http.StatusNotFound, ErrConfigurationNotBound},
+		{"refused", http.StatusForbidden, ErrServerError},
+		{"delivered", http.StatusOK, ErrConnectionFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cert, key := generateTestCertificate(t, "cfg-device")
+			server, caPool := startTLSTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "4096")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"serialNumber":"CFG-1","config":{"hostname":"cut"}}`))
+			}))
+			client, err := NewClient(&ClientConfig{
+				ServerURL:   server.URL,
+				Certificate: cert,
+				PrivateKey:  key,
+				CACertPool:  caPool,
+			}, logging.NewLogger(slog.LevelDebug, io.Discard))
+			require.NoError(t, err)
+
+			got, err := client.FetchConfiguration(context.Background())
+			require.ErrorIs(t, err, tc.want)
+			assert.Nil(t, got)
+		})
+	}
+}
+
 // TestGetConfiguration_HTTPSOriginOnly proves that nothing is sent to, or
 // accepted from, a peer that is not the configured https origin.
 func TestGetConfiguration_HTTPSOriginOnly(t *testing.T) {

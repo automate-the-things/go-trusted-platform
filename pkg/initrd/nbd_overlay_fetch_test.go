@@ -264,6 +264,39 @@ func TestHTTPDeviceConfigFetcher_Refuses(t *testing.T) {
 			t.Fatalf("err = %v, want the server's error", err)
 		}
 	})
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"truncated refusal", http.StatusNotFound, "HTTP 404: Not Found"},
+		{"truncated configuration", http.StatusOK, provisioning.ErrConnectionFailed.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "4096")
+				w.WriteHeader(tc.status)
+				if tc.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"config":` + string(deliveredConfigJSON(nil)) + `}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"code":404,"err`))
+			}))
+			srv.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs, MinVersion: tls.VersionTLS12}
+			srv.StartTLS()
+			defer srv.Close()
+			pool := x509.NewCertPool()
+			pool.AddCert(srv.Certificate())
+			f := &HTTPDeviceConfigFetcher{BaseURL: srv.URL, Key: key, RootCAs: pool}
+			got, err := f.FetchDeviceConfig(context.Background(), idevid)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to name %q", err, tc.want)
+			}
+			if got != nil {
+				t.Fatal("a truncated answer delivered a configuration")
+			}
+		})
+	}
 }
 
 // A device-configuration response carries the overlay private key in
