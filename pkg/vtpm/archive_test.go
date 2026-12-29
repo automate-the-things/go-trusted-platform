@@ -155,7 +155,7 @@ func TestArchiver_Export_WithSubdirectories(t *testing.T) {
 	os.MkdirAll(filepath.Join(bundlePath, "secure-boot-keys"), 0700)
 
 	// Create files
-	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte("{}"), 0600)
+	os.WriteFile(filepath.Join(bundlePath, "manifest.json"), []byte(`{"version":"`+ManifestVersion+`"}`), 0600)
 	os.WriteFile(filepath.Join(bundlePath, "tpm", "state.bin"), []byte("tpm"), 0600)
 	os.WriteFile(filepath.Join(bundlePath, "ovmf", "VARS.fd"), []byte("ovmf"), 0600)
 	os.WriteFile(filepath.Join(bundlePath, "secure-boot-keys", "PK.key"), []byte("pk"), 0600)
@@ -1619,5 +1619,86 @@ func TestArchiver_Import_WithSecureBootEnabled(t *testing.T) {
 
 	if bundle.Manifest.SecureBootEnabled != true {
 		t.Error("SecureBootEnabled should be true")
+	}
+}
+
+// changeOnFirstWrite runs change once, before the first archive byte is
+// written: Export has checked the manifest by then and has not archived it.
+type changeOnFirstWrite struct {
+	bytes.Buffer
+	change func() error
+}
+
+func (w *changeOnFirstWrite) Write(p []byte) (int, error) {
+	if w.change != nil {
+		change := w.change
+		w.change = nil
+		if err := change(); err != nil {
+			return 0, err
+		}
+	}
+	return w.Buffer.Write(p)
+}
+
+// TestArchiver_ExportArchivesTheCheckedManifest replaces manifest.json with
+// one of an unsupported version after the version check: the archive holds
+// the manifest that was checked.
+func TestArchiver_ExportArchivesTheCheckedManifest(t *testing.T) {
+	tmpDir := t.TempDir()
+	const bundleID = "checked-bundle"
+	bundlePath := filepath.Join(tmpDir, "bundles", bundleID)
+	if err := os.MkdirAll(bundlePath, 0700); err != nil {
+		t.Fatalf("create the bundle directory: %v", err)
+	}
+	manifestPath := filepath.Join(bundlePath, "manifest.json")
+	encode := func(version, hostname string) []byte {
+		data, err := json.Marshal(&Manifest{
+			Version:   version,
+			ID:        bundleID,
+			Mode:      BundleModePreAssigned,
+			Hostname:  hostname,
+			CreatedAt: time.Now(),
+			Checksums: map[string]string{},
+		})
+		if err != nil {
+			t.Fatalf("encode the manifest: %v", err)
+		}
+		return data
+	}
+	if err := os.WriteFile(manifestPath, encode(ManifestVersion, "checked.example.com"), 0600); err != nil {
+		t.Fatalf("write the manifest: %v", err)
+	}
+	changed := encode("99", "changed.example.com")
+
+	w := &changeOnFirstWrite{change: func() error { return os.WriteFile(manifestPath, changed, 0600) }}
+	if err := NewArchiver(&Config{BaseDir: tmpDir}, nil).Export(context.Background(), bundleID, w); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if onDisk, err := os.ReadFile(manifestPath); err != nil || !bytes.Equal(onDisk, changed) {
+		t.Fatalf("the manifest was not changed during the export: %v", err)
+	}
+
+	gzr, err := gzip.NewReader(&w.Buffer)
+	if err != nil {
+		t.Fatalf("open the archive: %v", err)
+	}
+	tr := tar.NewReader(gzr)
+	for {
+		header, err := tr.Next()
+		if err != nil {
+			t.Fatalf("no manifest.json in the archive: %v", err)
+		}
+		if filepath.Base(header.Name) != "manifest.json" {
+			continue
+		}
+		var got Manifest
+		if err := json.NewDecoder(tr).Decode(&got); err != nil {
+			t.Fatalf("decode the archived manifest: %v", err)
+		}
+		if got.Version != ManifestVersion || got.Hostname != "checked.example.com" {
+			t.Fatalf("archived manifest has version %q and hostname %q, want the checked %q and checked.example.com",
+				got.Version, got.Hostname, ManifestVersion)
+		}
+		return
 	}
 }

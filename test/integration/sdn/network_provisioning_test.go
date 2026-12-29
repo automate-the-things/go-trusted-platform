@@ -423,8 +423,8 @@ func createTestDeviceProfile() *entities.DeviceProfile {
 			entities.DefaultEnrollmentNetwork: {
 				VLAN:       100,
 				AuthMethod: entities.AuthMethodNone,
-				Gateway:    "10.0.100.1",
-				DNS:        []string{"10.0.100.1"},
+				Gateway:    "198.18.100.1",
+				DNS:        []string{"198.18.100.1"},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 1000,
@@ -470,12 +470,12 @@ func createTestDeviceProfile() *entities.DeviceProfile {
 			entities.DefaultPostEnrollmentNetwork: {
 				VLAN:       200,
 				AuthMethod: entities.AuthMethod802_1X,
-				Gateway:    "10.0.200.1",
-				DNS:        []string{"10.0.200.1", "8.8.8.8"},
+				Gateway:    "198.18.200.1",
+				DNS:        []string{"198.18.200.1", "8.8.8.8"},
 				DHCPPool: &entities.DHCPPoolConfig{
-					Network:    "10.0.200.0/24",
-					RangeStart: "10.0.200.100",
-					RangeEnd:   "10.0.200.200",
+					Network:    "198.18.200.0/24",
+					RangeStart: "198.18.200.100",
+					RangeEnd:   "198.18.200.200",
 					LeaseTime:  3600,
 				},
 				ACLs: []entities.ACLConfig{
@@ -499,7 +499,7 @@ func createTestDeviceProfile() *entities.DeviceProfile {
 						Priority: 900,
 						Protocol: "tcp",
 						SrcIP:    "any",
-						DstIP:    "10.0.200.0/24",
+						DstIP:    "198.18.200.0/24",
 						DstPort:  22,
 						Action:   "allow",
 					},
@@ -515,8 +515,8 @@ func createTestDeviceProfile() *entities.DeviceProfile {
 			entities.DefaultFailureNetwork: {
 				VLAN:       999,
 				AuthMethod: entities.AuthMethodNone,
-				Gateway:    "10.0.999.1",
-				DNS:        []string{"10.0.999.1"},
+				Gateway:    "198.18.999.1",
+				DNS:        []string{"198.18.999.1"},
 				ACLs: []entities.ACLConfig{
 					{
 						Priority: 1000,

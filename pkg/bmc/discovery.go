@@ -139,6 +139,9 @@ func DiscoverMACs(ctx context.Context, config *Config, logger *slog.Logger) ([]s
 		logger.Debug("bmc: Redfish fallthrough MAC discovery failed",
 			slog.String("address", config.Address),
 			slog.String("error", err.Error()))
+		if refused, ok := tls13Refused(err); ok {
+			return nil, refused
+		}
 		return nil, ErrMACDiscoveryUnsupported{Protocol: ProtocolIPMI}
 	default:
 		return nil, ErrInvalidConfig{Field: "protocol", Reason: "unsupported protocol: " + string(config.Protocol)}
@@ -186,6 +189,9 @@ func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger 
 		logger.Debug("bmc: endpoint did not answer as a Redfish service; withholding BMC credentials",
 			slog.String("address", config.Address),
 			slog.String("error", err.Error()))
+		if refused, ok := tls13Refused(err); ok {
+			return nil, refused
+		}
 		return nil, ErrMACNotFound{Address: config.Address}
 	}
 
@@ -196,6 +202,9 @@ func discoverMACsRedfishSpeculative(ctx context.Context, config *Config, logger 
 // EthernetInterfaces collection and returns every valid MAC it advertises.
 func macsFromRedfish(ctx context.Context, rc *redfishClient, config *Config, logger *slog.Logger) ([]string, error) {
 	if err := rc.ensureDiscovered(ctx); err != nil {
+		if refused, ok := tls13Refused(err); ok {
+			return nil, refused
+		}
 		return nil, ErrMACNotFound{Address: config.Address}
 	}
 
@@ -282,7 +291,8 @@ var ipmiProbePort = "623"
 
 // probeRedfish attempts an HTTPS connection to the Redfish service root on
 // redfishProbePort. The dial performs standard certificate verification —
-// no InsecureSkipVerify. Two outcomes report "Redfish present":
+// no InsecureSkipVerify — and offers TLS 1.3 only. Three outcomes report
+// "Redfish present":
 //
 //  1. The request completes with a 2xx-4xx status (verifiable cert chain).
 //  2. The handshake fails certificate verification. Reaching certificate
@@ -290,16 +300,14 @@ var ipmiProbePort = "623"
 //     BMCs ship self-signed certificates by default, so a verification
 //     failure is the expected signature of an unprovisioned BMC. No
 //     request body is sent on this path — the handshake is abandoned.
+//  3. The peer refuses TLS 1.3 (ErrTLS13Required). A TLS stack answered;
+//     the Redfish client refuses it with the same typed error.
 //
 // Connection failures, timeouts, and 5xx responses report unreachable.
 func probeRedfish(ctx context.Context, address string, timeout time.Duration) bool {
 	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12,
-			},
-		},
+		Timeout:   timeout,
+		Transport: NewTLS13Transport(nil),
 	}
 	defer client.CloseIdleConnections()
 
@@ -311,7 +319,11 @@ func probeRedfish(ctx context.Context, address string, timeout time.Duration) bo
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return isCertVerificationError(err)
+		// A refused version, like a failed verification, still proves a
+		// TLS service answered: the Redfish client then refuses it with
+		// ErrTLS13Required rather than falling back to IPMI.
+		var refused ErrTLS13Required
+		return isCertVerificationError(err) || errors.As(err, &refused)
 	}
 	resp.Body.Close()
 	return resp.StatusCode >= 200 && resp.StatusCode < 500
@@ -336,6 +348,15 @@ func isCertVerificationError(err error) bool {
 	}
 	var invalidErr x509.CertificateInvalidError
 	return errors.As(err, &invalidErr)
+}
+
+// tls13Refused returns the ErrTLS13Required in err's chain, if any. MAC
+// discovery reports a controller without TLS 1.3 as that typed error,
+// not as a MAC that was not found.
+func tls13Refused(err error) (ErrTLS13Required, bool) {
+	var refused ErrTLS13Required
+	ok := errors.As(err, &refused)
+	return refused, ok
 }
 
 // probeIPMI attempts a UDP connection to the standard IPMI/RMCP port.

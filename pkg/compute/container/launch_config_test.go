@@ -257,7 +257,7 @@ func TestLaunchConfig_MeasurementCoverage(t *testing.T) {
 		"DNS": {
 			reason: "needs orchestration.ContainerSpec.DNS upstream; also dropped " +
 				"at the podman adapter today, so it reaches nothing",
-			mutate: func(c *PodmanContainerConfig) { c.DNS = []string{"10.0.0.1"} },
+			mutate: func(c *PodmanContainerConfig) { c.DNS = []string{"192.0.2.1"} },
 		},
 		"DNSSearch": {
 			reason: "needs orchestration.ContainerSpec.DNSSearch upstream; also " +

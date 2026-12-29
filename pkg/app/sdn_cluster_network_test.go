@@ -147,8 +147,8 @@ func TestInitSDN_SkipsLinksAlreadyUp(t *testing.T) {
 	a.NetworkConfig.Bonds[0].Mode = "balance-tcp"
 	a.QuicBaaSConfig = &quicbaas.Config{
 		NodeID:        1,
-		RaftAddress:   "10.4.6.10:63000",
-		JoinAddresses: []string{"1=10.4.6.10:63000", "2=10.4.6.11:63000", "3=10.4.6.12:63000"},
+		RaftAddress:   "198.18.6.10:63000",
+		JoinAddresses: []string{"1=198.18.6.10:63000", "2=198.18.6.11:63000", "3=198.18.6.12:63000"},
 	}
 	bridge := stubOVSBridge(t)
 	stubZonePorts(t, newFakeZonePorts())
@@ -172,8 +172,8 @@ func TestInitClusterNetwork_FailedZoneAddressRetried(t *testing.T) {
 	a.NetworkConfig.Bonds[0].Mode = "balance-tcp"
 	a.QuicBaaSConfig = &quicbaas.Config{
 		NodeID:        1,
-		RaftAddress:   "10.4.6.10:63000",
-		JoinAddresses: []string{"1=10.4.6.10:63000", "2=10.4.6.11:63000", "3=10.4.6.12:63000"},
+		RaftAddress:   "198.18.6.10:63000",
+		JoinAddresses: []string{"1=198.18.6.10:63000", "2=198.18.6.11:63000", "3=198.18.6.12:63000"},
 	}
 	bridge := stubOVSBridge(t)
 	stubZonePorts(t, newFakeZonePorts())
@@ -236,8 +236,8 @@ func TestInitNetworkAndStores_RaftAddressUpAtDatastoreStart(t *testing.T) {
 	a.NetworkConfig.Bonds[0].Mode = "balance-tcp"
 	a.QuicBaaSConfig = &quicbaas.Config{
 		NodeID:        1,
-		RaftAddress:   "10.4.6.10:63000",
-		JoinAddresses: []string{"1=10.4.6.10:63000", "2=10.4.6.11:63000", "3=10.4.6.12:63000"},
+		RaftAddress:   "198.18.6.10:63000",
+		JoinAddresses: []string{"1=198.18.6.10:63000", "2=198.18.6.11:63000", "3=198.18.6.12:63000"},
 	}
 	stubOVSBridge(t)
 	stubZonePorts(t, newFakeZonePorts())
@@ -267,8 +267,8 @@ func TestInitNetworkAndStores_BondCreatedBeforeStores(t *testing.T) {
 	a.NetworkConfig.Bonds[0].Mode = "balance-tcp"
 	a.QuicBaaSConfig = &quicbaas.Config{
 		NodeID:        1,
-		RaftAddress:   "10.4.6.10:63000",
-		JoinAddresses: []string{"1=10.4.6.10:63000", "2=10.4.6.11:63000", "3=10.4.6.12:63000"},
+		RaftAddress:   "198.18.6.10:63000",
+		JoinAddresses: []string{"1=198.18.6.10:63000", "2=198.18.6.11:63000", "3=198.18.6.12:63000"},
 	}
 	_, client := stubOVSBridgeClient(t)
 	stubZonePorts(t, newFakeZonePorts())
@@ -298,8 +298,8 @@ func TestInitNetworkAndStores_FailedBondFailsBeforeStores(t *testing.T) {
 	a.NetworkConfig.Bonds[0].Mode = "balance-tcp"
 	a.QuicBaaSConfig = &quicbaas.Config{
 		NodeID:        1,
-		RaftAddress:   "10.4.6.10:63000",
-		JoinAddresses: []string{"1=10.4.6.10:63000", "2=10.4.6.11:63000", "3=10.4.6.12:63000"},
+		RaftAddress:   "198.18.6.10:63000",
+		JoinAddresses: []string{"1=198.18.6.10:63000", "2=198.18.6.11:63000", "3=198.18.6.12:63000"},
 	}
 	_, client := stubOVSBridgeClient(t)
 	client.addBondErr = errors.New("ovsdb: bond member eth7 busy")
@@ -340,8 +340,8 @@ func TestInitNetworkAndStores_FailedZoneAddressFailsBeforeStores(t *testing.T) {
 	a.NetworkConfig.Bonds[0].Mode = "balance-tcp"
 	a.QuicBaaSConfig = &quicbaas.Config{
 		NodeID:        1,
-		RaftAddress:   "10.4.6.10:63000",
-		JoinAddresses: []string{"1=10.4.6.10:63000", "2=10.4.6.11:63000", "3=10.4.6.12:63000"},
+		RaftAddress:   "198.18.6.10:63000",
+		JoinAddresses: []string{"1=198.18.6.10:63000", "2=198.18.6.11:63000", "3=198.18.6.12:63000"},
 	}
 	stubOVSBridge(t)
 	stubZonePorts(t, newFakeZonePorts())
@@ -350,7 +350,7 @@ func TestInitNetworkAndStores_FailedZoneAddressFailsBeforeStores(t *testing.T) {
 
 	ok := assignBridgeAddrFn
 	assignBridgeAddrFn = func(_ context.Context, port, addr string) error {
-		if addr == "10.4.6.10/24" {
+		if addr == "198.18.6.10/24" {
 			return errors.New("netlink: address assignment refused")
 		}
 		return ok(context.Background(), port, addr)
@@ -370,7 +370,7 @@ func TestInitNetworkAndStores_FailedZoneAddressFailsBeforeStores(t *testing.T) {
 	var clusterErr ErrClusterNetworkLinkSetup
 	require.ErrorAs(t, err, &clusterErr)
 	assert.ErrorAs(t, err, new(ErrSDNLinkSetup))
-	assert.Contains(t, err.Error(), "zone address 10.4.6.10/24 on ", "error does not name the link")
+	assert.Contains(t, err.Error(), "zone address 198.18.6.10/24 on ", "error does not name the link")
 	assert.False(t, a.sdnLinksUp)
 	assert.False(t, started, "datastore started after a failed zone address")
 }

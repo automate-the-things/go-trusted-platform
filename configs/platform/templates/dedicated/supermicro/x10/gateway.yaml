@@ -606,8 +606,8 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
-      is-root: true
       max-path-length: 1  # one CA, the intermediate, may follow the root
+      is-root: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -826,8 +826,8 @@ gateway:
     # The control plane's provisioning listener (a webservice with
     # surface: provisioning, bind-host in the provisioning zone), not its
     # general :8443 listener: only that listener serves
-    # /api/v1/devices/config (#177, docs/web/user.md).
-    config-server-url: "https://cp-provisioning.example.internal:9443/api/v1/devices/config"
+    # /api/v1/platform/devices/config (#177, docs/web/user.md).
+    config-server-url: "https://cp-provisioning.example.internal:9443/api/v1/platform/devices/config"
 
   # NAT gateway
   nat:

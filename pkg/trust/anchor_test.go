@@ -172,8 +172,8 @@ func TestAnchor_TLSConfig(t *testing.T) {
 	if cfg.RootCAs == nil {
 		t.Fatal("TLSConfig() must carry the anchor as RootCAs")
 	}
-	if cfg.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %x, want TLS 1.2", cfg.MinVersion)
+	if cfg.MinVersion != tls.VersionTLS13 {
+		t.Errorf("MinVersion = %x, want TLS 1.3", cfg.MinVersion)
 	}
 	if cfg.InsecureSkipVerify {
 		t.Error("TLSConfig() must verify the server")

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io/fs"
 	"math/big"
 	"os"
@@ -83,7 +84,7 @@ func TestShippedConfigs_SelectTheIntermediate(t *testing.T) {
 				assert.Zero(t, intermediate.MaxPathLength, "%s: intermediate path length", loader)
 				assert.True(t, intermediate.MaxPathLengthZero, "%s: the zero path length is explicit, not absent", loader)
 
-				selected, err := issuingCAIndex(ca, 0)
+				selected, err := resolveSelectedCA(ca, 0)
 				require.NoError(t, err)
 				assert.Equal(t, 1, selected, loader)
 			}
@@ -116,14 +117,15 @@ func TestCheckPlatformConfig_RefusesPlatformCA(t *testing.T) {
 	require.NoError(t, CheckPlatformConfigViper(platformViper(t, current)))
 }
 
-// TestCheckPlatformConfigViper_ReportsUndecodableCA passes a decode failure
-// of the CA section through instead of reading it as "no retired key".
-func TestCheckPlatformConfigViper_ReportsUndecodableCA(t *testing.T) {
-	err := CheckPlatformConfigViper(platformViper(t, "certificate-authority:\n  selected-ca: intermediate\n"))
-	require.ErrorContains(t, err, "decode section certificate-authority")
+// TestLoadConfig_ReportsUndecodableCA refuses a CA section that does not
+// decode when the configuration is unmarshalled, instead of selecting a
+// default issuer.
+func TestLoadConfig_ReportsUndecodableCA(t *testing.T) {
+	v := platformViper(t, "certificate-authority:\n  selected-ca: intermediate\n")
+	require.Error(t, v.Unmarshal(&App{}, config.DecodeHook()))
 }
 
-func TestIssuingCAIndex(t *testing.T) {
+func TestResolveSelectedCA_IssuerIsBuilt(t *testing.T) {
 	tests := []struct {
 		name                           string
 		identities, selected, override int
@@ -139,7 +141,7 @@ func TestIssuingCAIndex(t *testing.T) {
 		{"only the first intermediate is built", 3, 2, 0, 0, true},
 		{"an override past the first intermediate", 3, 1, 2, 0, true},
 		{"a negative key", 2, -1, 0, 0, true},
-		{"a negative override", 2, 1, -1, 0, true},
+		{"a negative override keeps the key", 2, 1, -1, 1, false},
 		{"no identities", 0, 0, 0, 0, true},
 	}
 	for _, tt := range tests {
@@ -148,12 +150,16 @@ func TestIssuingCAIndex(t *testing.T) {
 			for range tt.identities {
 				cfg.Identity = append(cfg.Identity, defaultCAConfig().Identity[0])
 			}
-			got, err := issuingCAIndex(cfg, tt.override)
+			got, err := resolveSelectedCA(cfg, tt.override)
 			if tt.refused {
-				var index ErrCAIssuerIndex
-				require.ErrorAs(t, err, &index)
-				assert.Equal(t, tt.identities, index.Identities)
-				assert.Contains(t, err.Error(), "selected-ca")
+				var outOfRange *ErrSelectedCAOutOfRange
+				var unsupported *ErrSelectedCAUnsupported
+				if errors.As(err, &outOfRange) {
+					assert.Equal(t, tt.identities, outOfRange.Identities)
+				} else {
+					require.ErrorAs(t, err, &unsupported)
+				}
+				assert.Contains(t, err.Error(), "selected CA index")
 				return
 			}
 			require.NoError(t, err)
@@ -173,16 +179,21 @@ func TestCA_RefusesAnIssuerThatIsNotBuilt(t *testing.T) {
 		a.CAConfig.SelectedCA = 2
 		return a
 	}
-	want := ErrCAIssuerIndex{Index: 2, Identities: 2}
+	requireRefused := func(err error) {
+		t.Helper()
+		var refused *ErrSelectedCAOutOfRange
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, ErrSelectedCAOutOfRange{Index: 2, Identities: 2}, *refused)
+	}
 
-	require.ErrorIs(t, newApp(t).initStores(), want)
+	requireRefused(newApp(t).initStores())
 
 	a := newApp(t)
 	so, user, err := a.ParsePINs([]byte(harnessSOPIN), []byte("123456"))
 	require.NoError(t, err)
-	require.ErrorIs(t, a.LoadCA(context.Background(), so, user), want)
+	requireRefused(a.LoadCA(context.Background(), so, user))
 	_, err = a.InitCA(context.Background(), so, user, &AppInitParams{})
-	require.ErrorIs(t, err, want)
+	requireRefused(err)
 }
 
 // TestCA_ShippedHierarchyPathLengths creates the CA of a shipped

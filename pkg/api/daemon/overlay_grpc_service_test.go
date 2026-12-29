@@ -50,19 +50,19 @@ func newMockOverlayController() *mockOverlayController {
 		vnis:    make(map[uint32]*overlay.VNIInfo),
 		config: &overlay.Config{
 			NodeID: "test-node-1",
-			VTEPIP: netip.MustParseAddr("10.0.0.1"),
+			VTEPIP: netip.MustParseAddr("198.18.0.1"),
 		},
 		vteps: []overlay.VTEPInfo{
 			{
 				NodeID:   "test-node-1",
-				IP:       netip.MustParseAddr("10.0.0.1"),
+				IP:       netip.MustParseAddr("198.18.0.1"),
 				Healthy:  true,
 				LastSeen: time.Now(),
 			},
 		},
 		state: &overlay.State{
 			NodeID:          "test-node-1",
-			VTEPIP:          netip.MustParseAddr("10.0.0.1"),
+			VTEPIP:          netip.MustParseAddr("198.18.0.1"),
 			ControllerState: overlay.ControllerStateRunning,
 			VTEPs:           []overlay.VTEPInfo{},
 			VNIs:            []overlay.VNIInfo{},
@@ -202,8 +202,8 @@ func TestOverlayService_ListVTEPs(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.vteps = []overlay.VTEPInfo{
-					{NodeID: "node-1", IP: netip.MustParseAddr("10.0.0.1"), Healthy: true},
-					{NodeID: "node-2", IP: netip.MustParseAddr("10.0.0.2"), Healthy: true},
+					{NodeID: "node-1", IP: netip.MustParseAddr("198.18.0.1"), Healthy: true},
+					{NodeID: "node-2", IP: netip.MustParseAddr("198.18.0.2"), Healthy: true},
 				}
 				return mock
 			},
@@ -280,7 +280,7 @@ func TestOverlayService_GetVTEP(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.vteps = []overlay.VTEPInfo{
-					{NodeID: "node-1", IP: netip.MustParseAddr("10.0.0.1"), Healthy: true},
+					{NodeID: "node-1", IP: netip.MustParseAddr("198.18.0.1"), Healthy: true},
 				}
 				return mock
 			},
@@ -299,7 +299,7 @@ func TestOverlayService_GetVTEP(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.vteps = []overlay.VTEPInfo{
-					{NodeID: "node-1", IP: netip.MustParseAddr("10.0.0.1"), Healthy: true},
+					{NodeID: "node-1", IP: netip.MustParseAddr("198.18.0.1"), Healthy: true},
 				}
 				return mock
 			},
@@ -604,8 +604,8 @@ func TestOverlayService_ListTunnels(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.state.Tunnels = []overlay.TunnelInfo{
-					{VNI: 1000, LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.2"), State: vxlan.TunnelStatusUp},
-					{VNI: 2000, LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.3"), State: vxlan.TunnelStatusUp},
+					{VNI: 1000, LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.2"), State: vxlan.TunnelStatusUp},
+					{VNI: 2000, LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.3"), State: vxlan.TunnelStatusUp},
 				}
 				return mock
 			},
@@ -618,8 +618,8 @@ func TestOverlayService_ListTunnels(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.state.Tunnels = []overlay.TunnelInfo{
-					{VNI: 1000, LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.2"), State: vxlan.TunnelStatusUp},
-					{VNI: 2000, LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.3"), State: vxlan.TunnelStatusUp},
+					{VNI: 1000, LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.2"), State: vxlan.TunnelStatusUp},
+					{VNI: 2000, LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.3"), State: vxlan.TunnelStatusUp},
 				}
 				return mock
 			},
@@ -670,12 +670,12 @@ func TestOverlayService_GetTunnelStats(t *testing.T) {
 	}{
 		{
 			name:       "success",
-			remoteVTEP: "10.0.0.2",
+			remoteVTEP: "198.18.0.2",
 			vni:        0,
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.state.Tunnels = []overlay.TunnelInfo{
-					{VNI: 1000, LocalVTEP: netip.MustParseAddr("10.0.0.1"), RemoteVTEP: netip.MustParseAddr("10.0.0.2"), State: vxlan.TunnelStatusUp, BytesTx: 1000, BytesRx: 2000},
+					{VNI: 1000, LocalVTEP: netip.MustParseAddr("198.18.0.1"), RemoteVTEP: netip.MustParseAddr("198.18.0.2"), State: vxlan.TunnelStatusUp, BytesTx: 1000, BytesRx: 2000},
 				}
 				return mock
 			},
@@ -697,7 +697,7 @@ func TestOverlayService_GetTunnelStats(t *testing.T) {
 		},
 		{
 			name:       "not found",
-			remoteVTEP: "10.0.0.99",
+			remoteVTEP: "198.18.0.99",
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.state.Tunnels = []overlay.TunnelInfo{}
@@ -754,8 +754,8 @@ func TestOverlayService_ListRemoteMACs(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.state.RemoteMACs = []overlay.RemoteMACEntry{
-					{MAC: mac1, VNI: 1000, RemoteVTEP: netip.MustParseAddr("10.0.0.2")},
-					{MAC: mac2, VNI: 2000, RemoteVTEP: netip.MustParseAddr("10.0.0.3")},
+					{MAC: mac1, VNI: 1000, RemoteVTEP: netip.MustParseAddr("198.18.0.2")},
+					{MAC: mac2, VNI: 2000, RemoteVTEP: netip.MustParseAddr("198.18.0.3")},
 				}
 				return mock
 			},
@@ -768,8 +768,8 @@ func TestOverlayService_ListRemoteMACs(t *testing.T) {
 			setupMock: func() *mockOverlayController {
 				mock := newMockOverlayController()
 				mock.state.RemoteMACs = []overlay.RemoteMACEntry{
-					{MAC: mac1, VNI: 1000, RemoteVTEP: netip.MustParseAddr("10.0.0.2")},
-					{MAC: mac2, VNI: 2000, RemoteVTEP: netip.MustParseAddr("10.0.0.3")},
+					{MAC: mac1, VNI: 1000, RemoteVTEP: netip.MustParseAddr("198.18.0.2")},
+					{MAC: mac2, VNI: 2000, RemoteVTEP: netip.MustParseAddr("198.18.0.3")},
 				}
 				return mock
 			},
@@ -983,14 +983,14 @@ func TestVtepInfoToProto(t *testing.T) {
 		now := time.Now()
 		info := &overlay.VTEPInfo{
 			NodeID:   "test-node",
-			IP:       netip.MustParseAddr("10.0.0.1"),
+			IP:       netip.MustParseAddr("198.18.0.1"),
 			Healthy:  true,
 			LastSeen: now,
 		}
 		result := vtepInfoToProto(info)
 		require.NotNil(t, result)
 		assert.Equal(t, "test-node", result.NodeId)
-		assert.Equal(t, "10.0.0.1", result.Ip)
+		assert.Equal(t, "198.18.0.1", result.Ip)
 		assert.True(t, result.Healthy)
 	})
 }
@@ -1026,8 +1026,8 @@ func TestTunnelInfoToProto(t *testing.T) {
 
 	t.Run("valid input", func(t *testing.T) {
 		info := &overlay.TunnelInfo{
-			LocalVTEP:  netip.MustParseAddr("10.0.0.1"),
-			RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+			LocalVTEP:  netip.MustParseAddr("198.18.0.1"),
+			RemoteVTEP: netip.MustParseAddr("198.18.0.2"),
 			VNI:        1000,
 			State:      vxlan.TunnelStatusUp,
 			BytesTx:    1000,
@@ -1035,8 +1035,8 @@ func TestTunnelInfoToProto(t *testing.T) {
 		}
 		result := tunnelInfoToProto(info)
 		require.NotNil(t, result)
-		assert.Equal(t, "10.0.0.1", result.LocalVtep)
-		assert.Equal(t, "10.0.0.2", result.RemoteVtep)
+		assert.Equal(t, "198.18.0.1", result.LocalVtep)
+		assert.Equal(t, "198.18.0.2", result.RemoteVtep)
 		assert.Equal(t, uint32(1000), result.Vni)
 		assert.Equal(t, uint64(1000), result.BytesTx)
 		assert.Equal(t, uint64(2000), result.BytesRx)
@@ -1055,13 +1055,13 @@ func TestRemoteMACEntryToProto(t *testing.T) {
 		entry := &overlay.RemoteMACEntry{
 			MAC:        mac,
 			VNI:        1000,
-			RemoteVTEP: netip.MustParseAddr("10.0.0.2"),
+			RemoteVTEP: netip.MustParseAddr("198.18.0.2"),
 			LearnedAt:  now,
 		}
 		result := remoteMACEntryToProto(entry)
 		require.NotNil(t, result)
 		assert.Equal(t, "aa:bb:cc:dd:ee:ff", result.Mac)
 		assert.Equal(t, uint32(1000), result.Vni)
-		assert.Equal(t, "10.0.0.2", result.RemoteVtep)
+		assert.Equal(t, "198.18.0.2", result.RemoteVtep)
 	})
 }

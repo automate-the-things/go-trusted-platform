@@ -33,6 +33,7 @@ func TestCapabilities_KMSPartiallyConfiguredListsOnlyWhatItServes(t *testing.T) 
 		"POST /api/v1/kms/data-keys/wrapped",
 		"POST /api/v1/kms/hmac/{name}",
 		"POST /api/v1/kms/encrypt/{name}",
+		"POST /api/v1/kms/rewrap",
 	} {
 		c, found := caps[op]
 		require.Truef(t, found, "%s is missing from the capabilities", op)

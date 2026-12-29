@@ -67,6 +67,8 @@ func TestNewCommand_Subcommands(t *testing.T) {
 		"get",
 		"list",
 		"migrate",
+		"attest",
+		"verify-attestation",
 	}
 
 	subcommands := cmd.Commands()

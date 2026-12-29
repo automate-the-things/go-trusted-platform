@@ -43,7 +43,7 @@ func TestHubNetworkPlane_AFailedStopKeepsTheEnforcement(t *testing.T) {
 	ctx := context.Background()
 	conn := &recordingHubConn{}
 	plane, inner := hubPlaneWithFilter(conn)
-	require.NoError(t, plane.InstallPeer(ctx, hubLease("a", "10.99.0.7/32")))
+	require.NoError(t, plane.InstallPeer(ctx, hubLease("a", "192.0.2.7/32")))
 
 	errLinkDel := errors.New("link delete refused")
 	failing := plane

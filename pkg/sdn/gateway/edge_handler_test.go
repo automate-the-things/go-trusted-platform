@@ -54,7 +54,7 @@ func TestBuildEdge_WithoutAVerifierIsRuntimeMissing(t *testing.T) {
 
 func TestEdgeConfig_P2PIsRefused(t *testing.T) {
 	valid := func() *EdgeConfig {
-		return &EdgeConfig{Enabled: true, Listen: "10.0.5.1:9443", MaxDevices: 10, MaxServices: 10}
+		return &EdgeConfig{Enabled: true, Listen: "192.0.2.1:9443", MaxDevices: 10, MaxServices: 10}
 	}
 	require.NoError(t, valid().Validate())
 
@@ -62,9 +62,9 @@ func TestEdgeConfig_P2PIsRefused(t *testing.T) {
 		"p2p":                 func(c *EdgeConfig) { c.P2PEnabled = true },
 		"service discovery":   func(c *EdgeConfig) { c.ServiceDiscoveryEnabled = true },
 		"no listen":           func(c *EdgeConfig) { c.Listen = "" },
-		"listen without port": func(c *EdgeConfig) { c.Listen = "10.0.5.1" },
-		"listen port zero":    func(c *EdgeConfig) { c.Listen = "10.0.5.1:0" },
-		"listen bad port":     func(c *EdgeConfig) { c.Listen = "10.0.5.1:70000" },
+		"listen without port": func(c *EdgeConfig) { c.Listen = "192.0.2.1" },
+		"listen port zero":    func(c *EdgeConfig) { c.Listen = "192.0.2.1:0" },
+		"listen bad port":     func(c *EdgeConfig) { c.Listen = "192.0.2.1:70000" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := valid()

@@ -74,7 +74,7 @@ func TestCollector_EndToEnd_VerdictReachesDeviceQuoteVerifier(t *testing.T) {
 		Certificates: []tls.Certificate{pki.server},
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		ClientCAs:    pki.pool,
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}
 	node.StartTLS()
 	t.Cleanup(node.Close)
@@ -82,7 +82,7 @@ func TestCollector_EndToEnd_VerdictReachesDeviceQuoteVerifier(t *testing.T) {
 	source, err := reporting.NewNodeQuoteSource(reporting.NodeQuoteSourceConfig{
 		Addresses: fixedEndpoints{{Address: strings.TrimPrefix(node.URL, "https://"), ServerName: "node-1.example.test", Source: reporting.SourceHeartbeatPeer}},
 		TLS: func(context.Context, reporting.Endpoint) (*tls.Config, error) {
-			return &tls.Config{Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool, MinVersion: tls.VersionTLS12}, nil
+			return &tls.Config{Certificates: []tls.Certificate{pki.client}, RootCAs: pki.pool, MinVersion: tls.VersionTLS13}, nil
 		},
 	})
 	require.NoError(t, err)

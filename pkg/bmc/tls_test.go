@@ -107,7 +107,7 @@ func TestBuildTLSConfig_ProviderErrorPropagates(t *testing.T) {
 }
 
 // TestBuildTLSConfig_NoProviderSystemRoots verifies that when no TLSProvider
-// is set the returned config uses system roots (no InsecureSkipVerify, TLS 1.2+).
+// is set the returned config uses system roots (no InsecureSkipVerify, TLS 1.3 only).
 func TestBuildTLSConfig_NoProviderSystemRoots(t *testing.T) {
 	cfg := &Config{Address: "192.0.2.1", Port: 443}
 	got, err := BuildTLSConfig(context.Background(), cfg)
@@ -117,8 +117,8 @@ func TestBuildTLSConfig_NoProviderSystemRoots(t *testing.T) {
 	if got.InsecureSkipVerify {
 		t.Error("system-roots default must not set InsecureSkipVerify")
 	}
-	if got.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %d, want TLS12", got.MinVersion)
+	if got.MinVersion != tls.VersionTLS13 || got.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", got.MinVersion, got.MaxVersion)
 	}
 	// RootCAs nil = system roots in the standard library.
 	if got.RootCAs != nil {
@@ -137,8 +137,8 @@ func TestBuildTLSConfig_EmptyConfig(t *testing.T) {
 	if got.InsecureSkipVerify {
 		t.Error("empty config must not produce InsecureSkipVerify")
 	}
-	if got.MinVersion != tls.VersionTLS12 {
-		t.Errorf("MinVersion = %d, want TLS12", got.MinVersion)
+	if got.MinVersion != tls.VersionTLS13 || got.MaxVersion != tls.VersionTLS13 {
+		t.Errorf("versions = %#x..%#x, want TLS 1.3 only", got.MinVersion, got.MaxVersion)
 	}
 }
 
@@ -182,6 +182,65 @@ func TestHTTPSEndpoint_Port443(t *testing.T) {
 	cfg := &Config{Address: "bmc.example.com", Port: 443}
 	if got := httpsEndpoint(cfg); got != "bmc.example.com:443" {
 		t.Errorf("httpsEndpoint(443) = %q, want bmc.example.com:443", got)
+	}
+}
+
+// TestBuildTLSConfig_ProviderEndpointByProtocol verifies trust is resolved
+// for the port that is dialled: a Redfish config keeps 623, while an IPMI
+// config on 623 and any config on port 0 resolve 443.
+func TestBuildTLSConfig_ProviderEndpointByProtocol(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol Protocol
+		port     int
+		want     string
+	}{
+		{"redfish on 623 keeps 623", ProtocolRedfish, ipmiBMCPort, "192.0.2.7:623"},
+		{"ipmi on 623 resolves 443", ProtocolIPMI, ipmiBMCPort, "192.0.2.7:443"},
+		{"unset protocol on 623 resolves 443", "", ipmiBMCPort, "192.0.2.7:443"},
+		{"redfish on 0 resolves 443", ProtocolRedfish, 0, "192.0.2.7:443"},
+		{"ipmi on 0 resolves 443", ProtocolIPMI, 0, "192.0.2.7:443"},
+		{"redfish on 8443 keeps 8443", ProtocolRedfish, 8443, "192.0.2.7:8443"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &recordingTLSProvider{}
+			cfg := &Config{Address: "192.0.2.7", Port: tt.port, Protocol: tt.protocol, TLS: rec}
+			if _, err := BuildTLSConfig(context.Background(), cfg); err != nil {
+				t.Fatalf("BuildTLSConfig: %v", err)
+			}
+			if rec.endpoint != tt.want {
+				t.Fatalf("provider endpoint = %q, want %q", rec.endpoint, tt.want)
+			}
+			if got := HTTPSEndpoint(cfg); got != tt.want {
+				t.Fatalf("HTTPSEndpoint = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRedfishTransport_Port623 verifies a Redfish config on 623 asks the
+// provider for host:623 and connects there.
+func TestRedfishTransport_Port623(t *testing.T) {
+	rec := &recordingTLSProvider{}
+	cfg := &Config{
+		Address:  "192.0.2.7",
+		Port:     ipmiBMCPort,
+		Protocol: ProtocolRedfish,
+		Username: "admin",
+		Password: "password",
+		TLS:      rec,
+	}
+	tr, err := newRedfishTransport(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("newRedfishTransport: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	if rec.endpoint != "192.0.2.7:623" {
+		t.Fatalf("provider endpoint = %q, want 192.0.2.7:623", rec.endpoint)
+	}
+	if got := tr.BaseURL(); got != "https://192.0.2.7:623" {
+		t.Fatalf("BaseURL = %q, want https://192.0.2.7:623", got)
 	}
 }
 

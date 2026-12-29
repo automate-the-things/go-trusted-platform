@@ -86,7 +86,7 @@ func TestPacketRoundTrip(t *testing.T) {
 		SenderHardwareAddr: responderMAC,
 		SenderProtocolAddr: probedIP,
 		TargetHardwareAddr: localMAC,
-		TargetProtocolAddr: net.IPv4(10, 4, 200, 2),
+		TargetProtocolAddr: net.IPv4(192, 0, 2, 2),
 	}
 	frame := mustFrame(t, original, responderMAC, localMAC)
 	if len(frame) != frameLen {
@@ -157,11 +157,11 @@ func TestPacketMarshalErrors(t *testing.T) {
 			localMAC, broadcastHardwareAddr, ErrInvalidMAC,
 		},
 		"ipv6 target": {
-			&Packet{TargetProtocolAddr: net.ParseIP("fd00::1")},
+			&Packet{TargetProtocolAddr: net.ParseIP("2001:db8::1")},
 			localMAC, broadcastHardwareAddr, ErrNotIPv4,
 		},
 		"ipv6 sender": {
-			&Packet{SenderProtocolAddr: net.ParseIP("fd00::1"), TargetProtocolAddr: probedIP},
+			&Packet{SenderProtocolAddr: net.ParseIP("2001:db8::1"), TargetProtocolAddr: probedIP},
 			localMAC, broadcastHardwareAddr, ErrNotIPv4,
 		},
 	}
@@ -264,7 +264,7 @@ func TestProbeSessionSendProbeErrors(t *testing.T) {
 	}
 
 	// An IPv6 target never reaches the socket.
-	if err := session.SendProbe(net.ParseIP("fd00::1")); !errors.Is(err, ErrNotIPv4) {
+	if err := session.SendProbe(net.ParseIP("2001:db8::1")); !errors.Is(err, ErrNotIPv4) {
 		t.Fatalf("expected ErrNotIPv4, got %v", err)
 	}
 }
@@ -367,7 +367,7 @@ func TestDefendsRejectsMalformedPackets(t *testing.T) {
 		"nil packet":       nil,
 		"no sender MAC":    {Operation: OperationReply, SenderProtocolAddr: probedIP},
 		"unknown opcode":   {Operation: 42, SenderHardwareAddr: responderMAC, SenderProtocolAddr: probedIP},
-		"different sender": {Operation: OperationReply, SenderHardwareAddr: responderMAC, SenderProtocolAddr: net.IPv4(10, 0, 0, 1)},
+		"different sender": {Operation: OperationReply, SenderHardwareAddr: responderMAC, SenderProtocolAddr: net.IPv4(198, 51, 100, 1)},
 	}
 	for name, packet := range tests {
 		t.Run(name, func(t *testing.T) {

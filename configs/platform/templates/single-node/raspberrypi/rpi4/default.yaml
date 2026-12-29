@@ -725,8 +725,8 @@ certificate-authority:
   quantum-safe: true
   identity:
     - # Root Certificate Authority
-      is-root: true
       max-path-length: 1  # one CA, the intermediate, may follow the root
+      is-root: true
       key-algorithm: RSA
       key-size: 2048
       keystore-type: software
@@ -909,14 +909,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     rewrite:
     - pattern: "^/test.html$"
       target: /swagger/
@@ -995,14 +990,9 @@ webservices:
       terms-of-service: /tos.html
       challenges:
         - enroll-01
-        - device-attest-01
         - dns-01
         - endorse-01
         - http-01
-        - http-8080
-        - http-8081
-        - enroll-8080
-        - enroll-8081
     jwt:
       expiration: 60
       issuer: trusted-platform

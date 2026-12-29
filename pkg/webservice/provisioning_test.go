@@ -95,7 +95,7 @@ func TestProvisioningSurface_AnswersTheConfigRoute(t *testing.T) {
 	server := newSurfaceServer(t, provisioningConfig(t, testPlan(t)), provisioningRegistryFor(t))
 	server.buildRoutes()
 
-	rec := get(server.router, "10.0.0.1", "/api/v1/devices/config?mac="+bootMAC)
+	rec := get(server.router, "192.0.2.1", "/api/v1/platform/devices/config?mac="+bootMAC)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "application/x-yaml", rec.Header().Get("Content-Type"))
 	assert.Contains(t, rec.Body.String(), "hostname: node-01")
@@ -109,20 +109,20 @@ func TestProvisioningSurface_RouteSetIsTheConfigRouteAlone(t *testing.T) {
 	server.buildRoutes()
 
 	for _, tmpl := range walk(t, server.router) {
-		allowed := tmpl == "/api/v1/devices/config" || tmpl == "/api/v1" || tmpl == "/"
+		allowed := tmpl == "/api/v1/platform/devices/config" || tmpl == "/api/v1" || tmpl == "/"
 		assert.True(t, allowed, "provisioning surface mounted %q", tmpl)
 	}
-	unknown := get(server.router, "10.0.0.1", "/api/v1/no-such-route")
+	unknown := get(server.router, "192.0.2.1", "/api/v1/no-such-route")
 	assert.Equal(t, http.StatusNotFound, unknown.Code)
-	for _, path := range []string{"/api/v1/devices", "/api/v1/devices/templates", "/api/v1/login", "/v2/", "/"} {
-		rec := get(server.router, "10.0.0.1", path)
+	for _, path := range []string{"/api/v1/platform/devices", "/api/v1/platform/devices/templates", "/api/v1/login", "/v2/", "/"} {
+		rec := get(server.router, "192.0.2.1", path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
 		assert.NotContains(t, rec.Body.String(), "<html", path)
 	}
 }
 
 // TestFullSurface_ConfigRouteIsAnUnknownRoute is the general listener's side
-// of #177: the full surface's catch-all answers GET /api/v1/devices/config
+// of #177: the full surface's catch-all answers GET /api/v1/platform/devices/config
 // exactly as it answers a route that never existed. That the full route
 // table does not match the path is TestRegisterRoutes_ConfigRouteIsNotMounted
 // in package v1.
@@ -131,12 +131,12 @@ func TestFullSurface_ConfigRouteIsAnUnknownRoute(t *testing.T) {
 	fallback := server.serveStaticFiles(t.TempDir(), "index.html", nil)
 
 	unknown := get(fallback, "cp.example.com", "/api/v1/no-such-route?mac="+bootMAC)
-	config := get(fallback, "cp.example.com", "/api/v1/devices/config?mac="+bootMAC)
+	config := get(fallback, "cp.example.com", "/api/v1/platform/devices/config?mac="+bootMAC)
 	assert.Equal(t, http.StatusNotFound, config.Code)
 	assert.Equal(t, unknown.Code, config.Code)
 	assert.Equal(t, unknown.Header().Get("Content-Type"), config.Header().Get("Content-Type"))
 	// The body names the requested path; apart from that it is the same.
-	assert.Equal(t, strings.Replace(unknown.Body.String(), "/api/v1/no-such-route", "/api/v1/devices/config", 1), config.Body.String())
+	assert.Equal(t, strings.Replace(unknown.Body.String(), "/api/v1/no-such-route", "/api/v1/platform/devices/config", 1), config.Body.String())
 }
 
 func TestProvisioningSurface_LimitsAreTheEdgeDefaults(t *testing.T) {
