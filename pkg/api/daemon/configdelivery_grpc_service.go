@@ -73,7 +73,7 @@ func NewConfigDeliveryGRPCService(service *configdelivery.Service, logger *slog.
 // delivery service is not configured.
 func (s *ConfigDeliveryGRPCService) requireService() error {
 	if s.service == nil {
-		return status.Error(codes.Unavailable, ErrConfigDeliveryServiceNotAvailable{}.Error())
+		return ErrConfigDeliveryServiceNotAvailable{}.GRPCStatus().Err()
 	}
 	return nil
 }
