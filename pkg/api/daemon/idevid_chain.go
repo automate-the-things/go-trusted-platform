@@ -14,6 +14,7 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -32,13 +33,19 @@ func (s *IDevIDGRPCService) SetPlatformDir(dir string) {
 }
 
 // parseIDevIDIssuers reads the certificates that follow the device
-// certificate in an install request. Blocks of other types are skipped.
+// certificate in an install request. Blocks of other types are skipped. A
+// damaged certificate block, which pem.Decode passes over in silence, is
+// refused: the chain would be kept without it.
 func parseIDevIDIssuers(rest []byte) ([]*x509.Certificate, error) {
+	begun := bytes.Count(rest, []byte("-----BEGIN CERTIFICATE-----"))
 	var issuers []*x509.Certificate
 	for {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
+			if len(issuers) != begun {
+				return nil, status.Error(codes.InvalidArgument, "an issuer certificate in the request is damaged")
+			}
 			return issuers, nil
 		}
 		if block.Type != "CERTIFICATE" {

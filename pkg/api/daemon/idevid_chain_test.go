@@ -16,6 +16,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -195,6 +196,28 @@ func TestInstallIDevIDCertificate_ChainNotKept(t *testing.T) {
 
 		assert.Equal(t, codes.InvalidArgument, status.Code(err))
 		assert.Nil(t, f.tpm.installed)
+	})
+	t.Run("an issuer block is damaged", func(t *testing.T) {
+		f := newChainFixture(t)
+		whole := pemCertificates(f.intermediate)
+		for name, damaged := range map[string][]byte{
+			"cut short":  whole[:len(whole)/2],
+			"bad base64": bytes.Replace(whole, []byte("MII"), []byte("M!!"), 1),
+		} {
+			request := append(pemCertificates(f.device), damaged...)
+
+			err := f.install(append(request, pemCertificates(f.root)...))
+
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), name)
+			assert.ErrorContains(t, err, "damaged", name)
+			assert.Nil(t, f.tpm.installed, name)
+			assert.Empty(t, f.files(t), name)
+
+			err = f.install(request)
+
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), name)
+			assert.Nil(t, f.tpm.installed, name)
+		}
 	})
 	t.Run("no platform directory", func(t *testing.T) {
 		f := newChainFixture(t)

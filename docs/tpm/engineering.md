@@ -280,7 +280,8 @@ downgrade is invisible in every downstream artefact.
    with the installed one, because an install that does not go through
    `IDevIDService` leaves the record as it was. `EnrollIdentity` keeps the chain
    the enrollment server sent; `InstallIDevIDCertificate` keeps the certificates
-   that follow the device certificate in `certificate_pem`, in any order.
+   that follow the device certificate in `certificate_pem`, in any order, and
+   refuses a request in which one of them is damaged.
    `StageIDevIDChain` (`pkg/app/enroll_identity.go`) follows names and
    signatures from the device certificate upwards and refuses any certificate
    that is not on that path with `ErrForeignChainCertificate`, before anything is
