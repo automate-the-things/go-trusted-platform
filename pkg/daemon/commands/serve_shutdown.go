@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformrest "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/rest/platform"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -104,4 +105,42 @@ func stopWithSwitchesFirst(ctx context.Context, closeSwitches func() error, stop
 		stopErr = stop(ctx)
 	}
 	return closeErr, stopErr
+}
+
+// serveStop stops what runWithWebservices has running, in the order a clean
+// shutdown needs. runWithWebservices defers run as soon as the daemon has
+// started, so a startup step that fails later stops the daemon before the
+// application it uses is closed.
+type serveStop struct {
+	logger        *logging.Logger
+	webServers    []webServer
+	stopNoise     func(context.Context) error // nil when the server is not running
+	closeSwitches func() error                // nil when there is no switch service
+	stopDaemon    func(context.Context) error
+	done          bool
+}
+
+// run stops everything once; a second call does nothing.
+func (s *serveStop) run(ctx context.Context) {
+	if s.done {
+		return
+	}
+	s.done = true
+
+	// The web handlers use the switches and the daemon, so drain them first.
+	drainWebServers(s.webServers)
+
+	if s.stopNoise != nil {
+		if err := s.stopNoise(ctx); err != nil {
+			s.logger.Warn("failed to stop Noise bootstrap server", "error", err)
+		}
+	}
+
+	closeErr, stopErr := stopWithSwitchesFirst(ctx, s.closeSwitches, s.stopDaemon)
+	if closeErr != nil {
+		s.logger.Warn("Error closing the switch service", "error", closeErr)
+	}
+	if stopErr != nil {
+		s.logger.Warn("Error stopping platform daemon", "error", stopErr)
+	}
 }

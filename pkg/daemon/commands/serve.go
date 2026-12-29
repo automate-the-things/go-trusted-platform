@@ -1172,6 +1172,13 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	}
 	logger.Info("Platform daemon started", "socket", platformDaemon.SocketPath())
 
+	// Every return from here on stops the daemon and the web servers.
+	stop := &serveStop{logger: logger, stopDaemon: platformDaemon.Stop}
+	if switchSvc != nil {
+		stop.closeSwitches = switchSvc.Close
+	}
+	defer stop.run(ctx)
+
 	// The web services, and the ACME server some of them carry, run here
 	// rather than in the daemon. Count the ones serving so the daemon's
 	// service status reports them as they are. A listener failure is fatal
@@ -1185,7 +1192,6 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	})
 
 	var wg sync.WaitGroup
-	var webServers []webServer // drained after the stop signal
 	for _, wsConfig := range App.WebServices {
 		wg.Add(1)
 
@@ -1361,7 +1367,9 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			ensureCtx, ensureCancel := context.WithTimeout(context.Background(), 15*time.Second)
 			if err := App.EnsureOperatingTenant(ensureCtx); err != nil {
 				ensureCancel()
-				logger.FatalError(err)
+				logger.Error(err, "Failed to adopt the operating tenant")
+				cmd.PrintErrln(fmt.Sprintf("Failed to adopt the operating tenant: %v", err))
+				return ErrServeStartup{Phase: "operating tenant", Cause: err}
 			}
 			ensureCancel()
 		}
@@ -1621,7 +1629,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			wsConfig,
 			restHandlerRegistry,
 			wsKeyAttrs)
-		webServers = append(webServers, webserver)
+		stop.webServers = append(stop.webServers, webserver)
 
 		// Let certificate renewal put a new certificate into service on this
 		// listener. Without it the sweep issues certificates the endpoint never
@@ -1655,6 +1663,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 				logger.Warn("failed to start Noise bootstrap server", "error", startErr)
 				noiseServer = nil
 			} else {
+				stop.stopNoise = noiseServer.Stop
 				logger.Info("Noise bootstrap server started",
 					"addr", noiseServer.Addr().String(),
 					"public_key_hex", hex.EncodeToString(noiseServer.PublicKey()))
@@ -1677,30 +1686,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	logger.Info("Shutdown signal received")
 	cmd.Println("\nShutting down...")
 
-	// The web handlers use the switches and the daemon, so drain them first.
-	drainWebServers(webServers)
-
-	if noiseServer != nil {
-		if stopErr := noiseServer.Stop(ctx); stopErr != nil {
-			logger.Warn("failed to stop Noise bootstrap server", "error", stopErr)
-		}
-	}
-
-	var closeSwitches func() error
-	if switchSvc != nil {
-		closeSwitches = switchSvc.Close
-	}
-	var stopDaemon func(context.Context) error
-	if platformDaemon != nil {
-		stopDaemon = platformDaemon.Stop
-	}
-	closeErr, stopErr := stopWithSwitchesFirst(ctx, closeSwitches, stopDaemon)
-	if closeErr != nil {
-		logger.Warn("Error closing the switch service", "error", closeErr)
-	}
-	if stopErr != nil {
-		logger.Warn("Error stopping platform daemon", "error", stopErr)
-	}
+	stop.run(ctx)
 
 	logger.Info("Graceful shutdown complete")
 	cmd.Println("Platform daemon stopped.")
