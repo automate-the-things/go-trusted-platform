@@ -83,6 +83,9 @@ type restCoreSources struct {
 	PIV      *PIVGRPCService
 	LUKS     *LUKSGRPCService
 	FIDO2    *FIDO2GRPCService
+
+	// ServiceReads are the in-process gRPC servers the SDK's REST reads run.
+	ServiceReads restapi.ServiceReadServers
 }
 
 // newRESTCoreRoutes assembles the daemon's REST core groups from src. A
@@ -109,6 +112,7 @@ func newRESTCoreRoutes(src restCoreSources) *RESTCoreRoutes {
 		Gateway:         src.Gateway,
 		VTPM:            src.VTPM,
 		Cluster:         src.Cluster,
+		ServiceReads:    src.ServiceReads,
 	}
 	// A gated group's field is set only from a non-nil service: a nil
 	// pointer in an interface field would mount the group.

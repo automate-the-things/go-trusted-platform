@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 )
 
 // =============================================================================
@@ -229,6 +230,7 @@ var protoParamParsers = map[protoreflect.Kind]protoParamParser{
 	protoreflect.StringKind: parseStringParam,
 	protoreflect.EnumKind:   parseEnumParam,
 	protoreflect.Uint32Kind: parseUint32Param,
+	protoreflect.Uint64Kind: parseUint64Param,
 }
 
 func parseBoolParam(_ protoreflect.FieldDescriptor, raw string) (protoreflect.Value, bool) {
@@ -263,6 +265,14 @@ func parseUint32Param(_ protoreflect.FieldDescriptor, raw string) (protoreflect.
 	return protoreflect.ValueOfUint32(uint32(n)), true
 }
 
+func parseUint64Param(_ protoreflect.FieldDescriptor, raw string) (protoreflect.Value, bool) {
+	n, err := strconv.ParseUint(raw, 0, 64)
+	if err != nil {
+		return protoreflect.Value{}, false
+	}
+	return protoreflect.ValueOfUint64(n), true
+}
+
 // =============================================================================
 // Responses
 // =============================================================================
@@ -290,11 +300,16 @@ func (p protoResponder) writeJSON(w http.ResponseWriter, status int, data interf
 
 // writeError writes an error response with the given status code.
 func (p protoResponder) writeError(w http.ResponseWriter, status int, err error) {
-	p.writeJSON(w, status, ErrorResponse{
+	body := ErrorResponse{
 		Error:     err.Error(),
 		Code:      status,
 		Timestamp: time.Now().UTC(),
-	})
+	}
+	if service, absent := notConfiguredService(err); absent {
+		body.Reason = response.ReasonServiceNotConfigured
+		body.Service = service
+	}
+	p.writeJSON(w, status, body)
 }
 
 // decodeProto reads a protojson request body into msg. An empty body leaves

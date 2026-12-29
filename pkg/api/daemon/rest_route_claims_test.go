@@ -164,7 +164,6 @@ var daemonDivergentClaims = map[string]string{
 	"/platform.v1.IDevIDService/GetIAKCertificate":        idevidOnTPMPrefix,
 	"/platform.v1.IDevIDService/GetIAKInfo":               idevidOnTPMPrefix,
 	"/platform.v1.IDevIDService/GetIDevIDCertificate":     idevidOnTPMPrefix,
-	"/platform.v1.IDevIDService/GetIDevIDInfo":            idevidOnTPMPrefix,
 	"/platform.v1.IDevIDService/HasIAK":                   idevidOnTPMPrefix,
 	"/platform.v1.IDevIDService/HasIDevID":                idevidOnTPMPrefix,
 	"/platform.v1.IDevIDService/InstallIAKCertificate":    idevidOnTPMPrefix,
@@ -195,12 +194,48 @@ var daemonDivergentClaims = map[string]string{
 
 	"/platform.v1.VTPMService/ReadVTPMPCR":   "#452: the daemon reads one PCR at GET /api/v1/vtpm/bundles/{id}/pcr/{index}; the claim is the webservice's /pcrs",
 	"/platform.v1.VTPMService/ExtendVTPMPCR": "#452: the daemon's vTPM routes have no PCR extend",
+
+	"/platform.v1.EABService/CleanupExpiredCredentials": serviceReadOnly,
+	"/platform.v1.EABService/CreateCredential":          serviceReadOnly,
+	"/platform.v1.EABService/DeleteCredential":          serviceReadOnly,
+	"/platform.v1.EABService/GetCredential":             serviceReadOnly,
+	"/platform.v1.EABService/GetCredentialByKeyID":      serviceReadOnly,
+	"/platform.v1.EABService/GetCredentialQRCode":       serviceReadOnly,
+	"/platform.v1.EABService/GetEnrollmentURL":          serviceReadOnly,
+	"/platform.v1.EABService/MarkCredentialUsed":        serviceReadOnly,
+	"/platform.v1.EABService/RevokeCredential":          serviceReadOnly,
+	"/platform.v1.EABService/ValidateCredential":        serviceReadOnly,
+
+	"/platform.v1.GatewayService/AnnouncePrefix":        serviceReadOnly,
+	"/platform.v1.GatewayService/GetBGPStatus":          serviceReadOnly,
+	"/platform.v1.GatewayService/ListAnnouncedPrefixes": serviceReadOnly,
+	"/platform.v1.GatewayService/ListBGPPeers":          serviceReadOnly,
+	"/platform.v1.GatewayService/SetGatewayMode":        serviceReadOnly,
+	"/platform.v1.GatewayService/WithdrawPrefix":        serviceReadOnly,
+
+	"/platform.v1.InvitationService/AcceptInvitation":     serviceReadOnly,
+	"/platform.v1.InvitationService/CreateInvitation":     serviceReadOnly,
+	"/platform.v1.InvitationService/DeleteInvitation":     serviceReadOnly,
+	"/platform.v1.InvitationService/GetInvitation":        serviceReadOnly,
+	"/platform.v1.InvitationService/GetInvitationByToken": serviceReadOnly,
+	"/platform.v1.InvitationService/RevokeInvitation":     serviceReadOnly,
+
+	"/platform.v1.OverlayService/CreateVNI":      serviceReadOnly,
+	"/platform.v1.OverlayService/DeleteVNI":      serviceReadOnly,
+	"/platform.v1.OverlayService/ForgetMAC":      serviceReadOnly,
+	"/platform.v1.OverlayService/GetTunnelStats": serviceReadOnly,
+	"/platform.v1.OverlayService/GetVTEP":        serviceReadOnly,
+	"/platform.v1.OverlayService/ListRemoteMACs": serviceReadOnly,
+	"/platform.v1.OverlayService/ListTunnels":    serviceReadOnly,
+	"/platform.v1.OverlayService/ListVNIs":       serviceReadOnly,
+	"/platform.v1.OverlayService/ListVTEPs":      serviceReadOnly,
 }
 
 const (
 	idevidOnTPMPrefix      = "#452: the daemon serves IDevID and IAK under /api/v1/tpm/idevid and /api/v1/tpm/iak (rest_idevid.go, registerIDevIDRoutes); the claim is the webservice's /api/v1/idevid shape"
 	kmsKeyInBody           = "#452: the daemon takes the key in the body at POST /api/v1/kms/{encrypt,decrypt,sign,verify}; the claim is the webservice's /{name} path"
 	pxeGatewayOnWebservice = "#452: the per-MAC PXE gateway routes are the webservice's (rest/pxe/gateway.go); the daemon mounts none"
+	serviceReadOnly        = "#452: the daemon serves one read of this service (rest.RegisterServiceReadRoutes); its other routes are the webservice's"
 	// registryImagesOnWebservice: the registry Inspect read is served by the
 	// webservice under /api/v1/compute/images (rest/registry, #1970); the
 	// daemon now serves List and Status itself.

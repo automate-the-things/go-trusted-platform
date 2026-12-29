@@ -57,6 +57,7 @@ func fullRESTCoreSources(t *testing.T) restCoreSources {
 	src.Zones = coreSourceZones{}
 	src.Cluster = platformv1.UnimplementedClusterServiceServer{}
 	src.TenantServer = NewTenantGRPCServer()
+	src.ServiceReads = restapi.ServiceReadServers{EAB: platformv1.UnimplementedEABServiceServer{}}
 	return src
 }
 
@@ -205,6 +206,7 @@ func TestNew_MountsRESTCoreGroups(t *testing.T) {
 		"SDN":          "GET /api/v1/sdn/bridges",
 		"Zones":        "GET /api/v1/sdn/zones",
 		"Cluster":      "GET /api/v1/cluster/status",
+		"ServiceReads": "GET /api/v1/overlay/status",
 		"TenantServer": "POST /api/v1/tenants/{id}/initial-admin-invitation",
 	}
 	// Sources this test does not check, each with the reason.
