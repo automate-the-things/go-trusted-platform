@@ -122,12 +122,26 @@ func newTestZoneFlowManager(ovsCtrl *mockOVSPortController) *policy.ZoneFlowMana
 	if err != nil {
 		panic(err)
 	}
+	mgr.SetPortDecider(embeddedDecider())
+	return mgr
+}
+
+// refusingDecider answers every question with err.
+type refusingDecider struct{ err error }
+
+func (d refusingDecider) DecidePort(context.Context, policy.PortEvidence) (*policy.PortDecision, error) {
+	return nil, d.err
+}
+
+// embeddedDecider returns the embedded policy's decider. A build without the
+// opa tag has no engine: every decision is then refused with that error, so a
+// test that needs an answer carries the tag and the rest run in both builds.
+func embeddedDecider() policy.PortDecider {
 	decider, err := policy.NewEmbeddedPortDecider(context.Background())
 	if err != nil {
-		panic(err)
+		return refusingDecider{err}
 	}
-	mgr.SetPortDecider(decider)
-	return mgr
+	return decider
 }
 
 // ---------------------------------------------------------------------------
