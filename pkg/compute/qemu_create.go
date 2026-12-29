@@ -16,18 +16,17 @@ package compute
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 // archDiskBus is the bus each architecture attaches the boot disk on: AHCI
@@ -102,249 +101,39 @@ func (o *QEMUOrchestrator) instanceConfig(instanceID string, spec VMSpec) *Insta
 	return cfg
 }
 
-// Kinds of resource a compute reservation names in its quota.Purpose.
-const (
-	QuotaKindVM        = "vm"
-	QuotaKindContainer = "container"
-)
-
-// quotaSettleTimeout bounds one commit or give-back, which also runs when the
-// request that caused it is already cancelled.
-const quotaSettleTimeout = 30 * time.Second
-
-// QuotaReserver is the part of the quota enforcer a create and a delete use.
-// *quota.Enforcer implements it.
-type QuotaReserver interface {
-	ReserveFor(ctx context.Context, tenantID string, resource quota.ResourceType, amount int64, purpose quota.Purpose) (*quota.Reservation, error)
-	Commit(ctx context.Context, reservationID string) error
-	Release(ctx context.Context, reservationID string) error
-	ReleaseUsage(ctx context.Context, tenantID string, resource quota.ResourceType, amount int64) error
-}
-
-// QuotaGuard reserves what a create takes from the quota of the caller's
-// tenant. A nil guard reserves nothing: an orchestrator that is used as a
-// library, without tenants, has none.
-type QuotaGuard struct {
-	quotas   QuotaReserver
-	tenantOf func(ctx context.Context) (string, error)
-	logger   *logging.Logger
-
-	// deletes holds the IDs that Delete is running for.
-	deletes sync.Map
-}
-
-// NewQuotaGuard returns a guard over quotas. tenantOf names the tenant of the
-// authenticated caller; its error refuses the create.
-func NewQuotaGuard(quotas QuotaReserver, tenantOf func(ctx context.Context) (string, error), logger *logging.Logger) *QuotaGuard {
-	return &QuotaGuard{quotas: quotas, tenantOf: tenantOf, logger: logger}
-}
-
-// QuotaGuarded is an orchestrator that reserves its creates through a guard.
-// SetQuotaGuard is called once, before the orchestrator serves requests.
-type QuotaGuarded interface {
-	SetQuotaGuard(guard *QuotaGuard)
-}
-
-// QuotaHold is what one machine or container takes of its tenant's quota. The
-// orchestrator keeps it with the instance and gives it back at the delete. A
-// nil hold takes nothing.
-type QuotaHold struct {
-	guard *QuotaGuard
-	mu    sync.Mutex
-	parts []quotaPart
-}
-
-type quotaPart struct {
-	reservation *quota.Reservation
-	committed   bool
-}
-
-// Reserve takes one unit of the kind's count and the given vCPUs, memory (MB)
-// and disk (GB) from the quota of the caller's tenant, for the resource kind
-// and id name. Amounts of zero are not reserved. It takes all of them or none.
-func (g *QuotaGuard) Reserve(ctx context.Context, kind, id string, cpus, memoryMB, diskGB int) (*QuotaHold, error) {
-	if g == nil {
-		return nil, nil
-	}
-	tenantID, err := g.tenantOf(ctx)
-	if err != nil {
-		return nil, err
-	}
-	count := quota.ResourceVMs
-	if kind == QuotaKindContainer {
-		count = quota.ResourceContainers
-	}
-	hold := &QuotaHold{guard: g}
-	for _, want := range []struct {
-		resource quota.ResourceType
-		amount   int
-	}{
-		{count, 1},
-		{quota.ResourceVCPUs, cpus},
-		{quota.ResourceMemory, memoryMB},
-		{quota.ResourceDisk, diskGB},
-	} {
-		if want.amount == 0 {
-			continue
-		}
-		reservation, err := g.quotas.ReserveFor(ctx, tenantID, want.resource, int64(want.amount), quota.Purpose{Kind: kind, ID: id})
-		if err != nil {
-			hold.GiveBack(ctx)
-			return nil, err
-		}
-		hold.parts = append(hold.parts, quotaPart{reservation: reservation})
-	}
-	return hold, nil
-}
-
-// Commit makes the reserved amounts use. After an error the caller removes
-// what it created and calls GiveBack.
-func (h *QuotaHold) Commit(ctx context.Context) error {
-	if h == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaSettleTimeout)
-	defer cancel()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for i := range h.parts {
-		part := &h.parts[i]
-		if part.committed {
-			continue
-		}
-		// A create that outlived its reservation finds the amount already
-		// counted as use.
-		err := h.guard.quotas.Commit(ctx, part.reservation.ID)
-		if err != nil && !errors.As(err, new(quota.ErrReservationAlreadyCommitted)) {
-			return err
-		}
-		part.committed = true
-	}
-	return nil
-}
-
-// GiveBack returns every amount the hold still has, reserved or in use. A
-// repeated call returns nothing twice. An amount the store does not take back
-// is logged and stays with the hold.
-func (h *QuotaHold) GiveBack(ctx context.Context) {
-	if h == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaSettleTimeout)
-	defer cancel()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	var kept []quotaPart
-	for _, part := range h.parts {
-		if err := h.guard.giveBack(ctx, part); err != nil {
-			h.guard.logger.Error(err, "quota amount not given back",
-				"tenant_id", part.reservation.TenantID,
-				"resource", string(part.reservation.Resource),
-				"amount", part.reservation.Amount,
-				"id", part.reservation.Purpose.ID)
-			kept = append(kept, part)
-		}
-	}
-	h.parts = kept
-}
-
-// quotaRecordTenant starts the last field of a quota record, the tenant ID.
-const quotaRecordTenant = "tenant="
-
-// Record is what the hold takes, as text to store with a resource whose record
-// outlives this process, for example "vms=1 disk=20 tenant=<id>". It is empty
-// for a hold that takes nothing. HoldOf reads it.
-func (h *QuotaHold) Record() string {
-	if h == nil {
-		return ""
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.parts) == 0 {
-		return ""
-	}
-	var record strings.Builder
-	for _, part := range h.parts {
-		record.WriteString(string(part.reservation.Resource) + "=" + strconv.FormatInt(part.reservation.Amount, 10) + " ")
-	}
-	record.WriteString(quotaRecordTenant + h.parts[0].reservation.TenantID)
-	return record.String()
-}
-
-// HoldOf is the hold of an existing resource, from the Record stored with it.
-// A resource without a record holds nothing.
-func (g *QuotaGuard) HoldOf(kind, id, record string) (*QuotaHold, error) {
-	if g == nil || record == "" {
-		return nil, nil
-	}
-	amounts, tenantID, ok := strings.Cut(record, quotaRecordTenant)
-	if !ok || tenantID == "" {
-		return nil, &MessageError{Msg: "quota record " + strconv.Quote(record) + " names no tenant"}
-	}
-	hold := &QuotaHold{guard: g}
-	for _, field := range strings.Fields(amounts) {
-		resource, value, _ := strings.Cut(field, "=")
-		amount, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || amount <= 0 || !quota.ResourceType(resource).IsValid() {
-			return nil, &MessageError{Msg: "quota record " + strconv.Quote(record) + " has the invalid amount " + strconv.Quote(field)}
-		}
-		hold.parts = append(hold.parts, quotaPart{committed: true, reservation: &quota.Reservation{
-			TenantID: tenantID,
-			Resource: quota.ResourceType(resource),
-			Amount:   amount,
-			Purpose:  quota.Purpose{Kind: kind, ID: id},
-		}})
-	}
-	return hold, nil
-}
-
-// Delete runs remove for the VM id and then gives back what the VM holds. The
-// record of that is read before the VM is gone; a VM that does not exist
-// (ErrInstanceNotFound) holds nothing. When a delete of the same VM is already
-// running here, that one gives the amount back.
-func (g *QuotaGuard) Delete(ctx context.Context, id string, record func() (string, error), remove func() error) error {
-	if g == nil {
-		return remove()
-	}
-	if _, running := g.deletes.LoadOrStore(id, struct{}{}); running {
-		return remove()
-	}
-	defer g.deletes.Delete(id)
-	stored, err := record()
-	if err != nil && !errors.Is(err, ErrInstanceNotFound) {
-		return err
-	}
-	if err := remove(); err != nil {
-		return err
-	}
-	hold, err := g.HoldOf(QuotaKindVM, id, stored)
-	if err != nil {
-		g.logger.Error(err, "quota amount not given back", "id", id)
-		return nil
-	}
-	hold.GiveBack(ctx)
-	return nil
-}
-
-func (g *QuotaGuard) giveBack(ctx context.Context, part quotaPart) error {
-	r := part.reservation
-	if !part.committed {
-		err := g.quotas.Release(ctx, r.ID)
-		if !errors.As(err, new(quota.ErrReservationAlreadyCommitted)) {
-			return err
-		}
-	}
-	return g.quotas.ReleaseUsage(ctx, r.TenantID, r.Resource, r.Amount)
-}
-
 // SetQuotaGuard makes every create reserve through guard. Set it once, before
 // the orchestrator handles requests.
-func (o *QEMUOrchestrator) SetQuotaGuard(guard *QuotaGuard) {
+func (o *QEMUOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		o.logger.Warnf("quota allocations are kept without the host's name: %v", err)
+	}
+	guard.Bind("qemu:"+hostname+":"+filepath.Clean(o.config.WorkDir), o.vmDirExists)
 	o.quotaGuard = guard
 }
 
+// vmDirExists reports whether the VM with the work directory dir exists: a
+// create makes the directory first and a delete removes it last, so the disk in
+// it counts as long as it is there, also after a restart that forgot the VM.
+func (o *QEMUOrchestrator) vmDirExists(_ context.Context, dir, _ string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(o.config.WorkDir, filepath.Base(dir)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// endHold settles the hold of a VM after its work directory was removed, or was
+// not when removeErr is set: the disk in it still takes its tenant's quota then.
+func (o *QEMUOrchestrator) endHold(ctx context.Context, instanceID string, hold *computequota.Hold, removeErr error) {
+	if removeErr != nil {
+		o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, removeErr)
+	}
+	hold.End(ctx, removeErr == nil)
+}
+
 // reserveVM reserves what the VM of cfg takes.
-func (o *QEMUOrchestrator) reserveVM(ctx context.Context, instanceID string, cfg *InstanceConfig) (*QuotaHold, error) {
+func (o *QEMUOrchestrator) reserveVM(ctx context.Context, instanceID string, cfg *InstanceConfig) (*computequota.Hold, error) {
 	if o.quotaGuard == nil {
 		return nil, nil
 	}
@@ -352,7 +141,7 @@ func (o *QEMUOrchestrator) reserveVM(ctx context.Context, instanceID string, cfg
 	if err != nil {
 		return nil, err
 	}
-	return o.quotaGuard.Reserve(ctx, QuotaKindVM, instanceID, cfg.CPUs, cfg.Memory, diskGB)
+	return o.quotaGuard.Reserve(ctx, computequota.KindVM, instanceID, cfg.CPUs, cfg.Memory, diskGB)
 }
 
 // diskSizeGB reads a qemu-img size ("20G", "512M", a number of bytes) in

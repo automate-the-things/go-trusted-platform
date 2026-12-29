@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/ovs"
@@ -98,7 +99,7 @@ type QEMUOrchestrator struct {
 	openGPUConfig func(path string) (pciConfigSpace, error)
 
 	// quotaGuard reserves each VM from its tenant's quota: see SetQuotaGuard.
-	quotaGuard *QuotaGuard
+	quotaGuard *computequota.Guard
 
 	// netMonitorFor returns a running VM's monitor for interface management.
 	// Overridable seam for tests; defaults to defaultNetMonitorFor.
@@ -137,7 +138,7 @@ type qemuInstance struct {
 	logs              serialLog
 
 	// hold is what the VM takes of its tenant's quota; nil takes nothing.
-	hold *QuotaHold
+	hold *computequota.Hold
 
 	// ports are the host ports of the running machine's interfaces beside
 	// the management interface.
@@ -397,7 +398,7 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	}
 	defer func() {
 		if !created {
-			hold.GiveBack(ctx)
+			o.endHold(ctx, instanceID, hold, os.RemoveAll(instanceConfig.WorkDir))
 		}
 	}()
 
@@ -518,9 +519,6 @@ func (o *QEMUOrchestrator) CreateWithSpec(ctx context.Context, profile *entities
 	// A VM whose amounts could not be made use is not kept.
 	if err := hold.Commit(ctx); err != nil {
 		o.lifecycle.SetState(instanceID, StateError)
-		if rmErr := os.RemoveAll(instanceConfig.WorkDir); rmErr != nil {
-			o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, rmErr)
-		}
 		return nil, err
 	}
 
@@ -1005,9 +1003,7 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	}
 
 	// Remove work directory. The TPM state is in the profile's vTPM bundle, which is kept.
-	if err := os.RemoveAll(qemuInst.instance.Config.WorkDir); err != nil {
-		o.logger.Warnf("Failed to remove work directory for instance %s: %v", instanceID, err)
-	}
+	removeErr := os.RemoveAll(qemuInst.instance.Config.WorkDir)
 
 	// Remove from lifecycle manager
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {
@@ -1028,7 +1024,7 @@ func (o *QEMUOrchestrator) Delete(ctx context.Context, instanceID string) error 
 	o.mu.Unlock()
 
 	// The VM is gone: its tenant gets the amounts back.
-	qemuInst.hold.GiveBack(ctx)
+	o.endHold(ctx, instanceID, qemuInst.hold, removeErr)
 
 	o.logger.Infof("Deleted VM instance: %s", instanceID)
 

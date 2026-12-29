@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
@@ -341,7 +343,10 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 	if tr.spec.Config != nil {
 		*config = *tr.spec.Config
 		config.Interfaces = cloneInterfaces(config.Interfaces)
+		config.Metadata = maps.Clone(config.Metadata)
 	}
+	quotaRef := config.Metadata[computequota.RefKey]
+	delete(config.Metadata, computequota.RefKey)
 	if qcfg := vm.GetConfig(); qcfg != nil {
 		config.WorkDir = qcfg.WorkDir
 		config.DiskPath = qcfg.DiskPath
@@ -448,8 +453,14 @@ func (o *QEMUOrchestrator) adoptReceived(tr *trackedReceiver) (string, error) {
 		}
 		o.recordExit(instanceID, qemuInst)
 	}()
+	hold, err := o.quotaGuard.HoldOf(computequota.KindVM, filepath.Base(config.WorkDir), quotaRef)
+	if err != nil {
+		o.logger.Warnf("Received VM %s counts against no quota: %v", instanceID, err)
+	}
+	qemuInst.hold = hold
 	o.instances[instanceID] = qemuInst
 	o.mu.Unlock()
+	hold.Adopt(context.Background())
 
 	if hook := receiverAdoptedHook; hook != nil {
 		hook(instanceID)

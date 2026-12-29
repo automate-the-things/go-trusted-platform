@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 )
 
@@ -218,6 +219,14 @@ func (o *QEMUOrchestrator) MigrateVM(ctx context.Context, instanceID, destinatio
 		Arch:       o.config.Arch.OrDefault(),
 		Config:     cloneInstance(inst.instance).Config,
 	}
+	// The VM's quota allocation moves with it: the destination releases it
+	// when it deletes the VM.
+	if ref := inst.hold.Ref(); ref != "" && spec.Config != nil {
+		if spec.Config.Metadata == nil {
+			spec.Config.Metadata = map[string]string{}
+		}
+		spec.Config.Metadata[computequota.RefKey] = ref
+	}
 	inst.migrations++
 	inst.mu.Unlock()
 	defer func() {
@@ -336,6 +345,7 @@ func (o *QEMUOrchestrator) retireMigratedInstance(instanceID string, mode Migrat
 	delete(o.instances, instanceID)
 	delete(o.instanceToPort, instanceID)
 	o.mu.Unlock()
+	inst.hold.Abandon() // the destination holds it now
 
 	o.closeConsole(instanceID)
 	if err := o.lifecycle.DeleteInstance(instanceID); err != nil {

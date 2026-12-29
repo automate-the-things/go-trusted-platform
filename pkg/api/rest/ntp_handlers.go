@@ -142,6 +142,7 @@ var protorestHTTPStatus = map[codes.Code]int{
 	codes.Aborted:            http.StatusConflict,
 	codes.AlreadyExists:      http.StatusConflict,
 	codes.FailedPrecondition: http.StatusConflict,
+	codes.ResourceExhausted:  http.StatusTooManyRequests,
 	codes.Unavailable:        http.StatusServiceUnavailable,
 	codes.DeadlineExceeded:   http.StatusGatewayTimeout,
 	codes.Unimplemented:      http.StatusNotImplemented,

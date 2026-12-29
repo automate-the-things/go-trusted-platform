@@ -687,7 +687,7 @@ func (s *TenantGRPCServer) UpdateQuotas(
 	if req.GetTenantId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := s.authorizeTenant(ctx, req.GetTenantId()); err != nil {
+	if err := s.authorizeSystemTenant(ctx, "UpdateQuotas"); err != nil {
 		return nil, err
 	}
 

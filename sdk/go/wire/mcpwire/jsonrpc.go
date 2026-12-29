@@ -41,6 +41,8 @@ const (
 	// DeadlineExceeded answers a change the backend accepted but has not
 	// finished inside the wait budget (a pending Redfish task, for one).
 	DeadlineExceeded = -32008
+	// resourceExhausted answers a create over a tenant's quota.
+	resourceExhausted = -32009
 )
 
 // JSONRPCRequest represents a JSON-RPC 2.0 request.

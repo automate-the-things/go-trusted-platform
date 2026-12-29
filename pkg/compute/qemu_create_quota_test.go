@@ -16,125 +16,58 @@ package compute
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
-	"math"
-	"sync"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/internal/quotatest"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/qemu"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
-const quotaTestTenant = "tenant-a"
+// quotaDiskGB is the disk the tenant of the tests may have: two machines of
+// createQuotaVM and 10 GB more.
+const quotaDiskGB = 50
 
-// quotaRecords is a quota.RecordStore in memory. failUpdate, when set, is the
-// answer to the update with that number, counted from one.
-type quotaRecords struct {
-	mu         sync.Mutex
-	record     quota.Record
-	updates    int
-	failUpdate map[int]error
-}
-
-func (r *quotaRecords) copyRecord() *quota.Record {
-	c := r.record
-	if c.Usage != nil {
-		usage := *c.Usage
-		c.Usage = &usage
-	}
-	c.Reservations = append([]*quota.Reservation(nil), c.Reservations...)
-	return &c
-}
-
-func (r *quotaRecords) GetRecord(context.Context, string) (*quota.Record, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.copyRecord(), nil
-}
-
-func (r *quotaRecords) UpdateRecord(ctx context.Context, _ string, change func(*quota.Record) error) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.updates++
-	if err := r.failUpdate[r.updates]; err != nil {
-		return err
-	}
-	next := r.copyRecord()
-	if err := change(next); err != nil {
-		return err
-	}
-	r.record = *next
-	return nil
-}
-
-func (r *quotaRecords) GetQuota(context.Context, string) (*quota.TenantQuotas, error) {
-	return r.record.Limits, nil
-}
-
-func (r *quotaRecords) GetUsage(context.Context, string) (*quota.TenantUsage, error) {
-	return r.record.Usage, nil
-}
-
-func (r *quotaRecords) UpdateUsage(context.Context, string, *quota.TenantUsage) error {
-	return errors.New("not used with records")
-}
-
-func (r *quotaRecords) UpdateQuota(context.Context, string, *quota.TenantQuotas) error {
-	return errors.New("not used with records")
-}
-
-// taken is what the tenant's record holds of the resource, and how many
-// reservations are open.
-func (r *quotaRecords) taken(resource quota.ResourceType) (used int64, open int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.record.Usage != nil {
-		used = r.record.Usage.GetUsage(resource)
-	}
-	return used, len(r.record.Reservations)
-}
-
-// newQuotaVMOrchestrator is a QEMU orchestrator on a fake host whose caller is
-// of quotaTestTenant, which may have maxVMs machines.
-func newQuotaVMOrchestrator(t *testing.T, maxVMs int64) (*QEMUOrchestrator, *quotaRecords) {
+// newQuotaVMOrchestrator is a QEMU orchestrator on a fake host whose caller may
+// have maxVMs machines.
+func newQuotaVMOrchestrator(t *testing.T, maxVMs int64) (*QEMUOrchestrator, *quotatest.Store) {
 	t.Helper()
-	limits := &quota.TenantQuotas{TenantID: quotaTestTenant}
-	limits.SetLimit(quota.ResourceVMs, maxVMs)
-	for _, resource := range []quota.ResourceType{quota.ResourceVCPUs, quota.ResourceMemory, quota.ResourceDisk} {
-		limits.SetLimit(resource, math.MaxInt32)
-	}
-	records := &quotaRecords{record: quota.Record{TenantID: quotaTestTenant, Limits: limits}}
-	enforcer, err := quota.NewEnforcer(records, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	require.NoError(t, err)
+	store, guard := quotatest.New(t, map[quota.ResourceType]int64{
+		quota.ResourceVMs:    maxVMs,
+		quota.ResourceVCPUs:  100,
+		quota.ResourceMemory: 100000,
+		quota.ResourceDisk:   quotaDiskGB,
+	})
+	return quotaVMOrchestratorIn(t, t.TempDir(), guard), store
+}
 
+// quotaVMOrchestratorIn is an orchestrator of the work directory, as a daemon
+// that was started again has it when dir is in use already.
+func quotaVMOrchestratorIn(t *testing.T, dir string, guard *computequota.Guard) *QEMUOrchestrator {
+	t.Helper()
 	config := DefaultOrchestratorConfig(ComputeTypeVM)
-	config.WorkDir = t.TempDir()
-	logger := logging.DefaultLogger()
-	orch, _, err := newFakeHostOrchestratorWith(t, config, logger, &fakeHost{})
+	config.WorkDir = dir
+	orch, _, err := newFakeHostOrchestratorWith(t, config, logging.DefaultLogger(), &fakeHost{})
 	require.NoError(t, err)
-	orch.SetQuotaGuard(NewQuotaGuard(enforcer, func(context.Context) (string, error) { return quotaTestTenant, nil }, logger))
-	return orch, records
+	orch.SetQuotaGuard(guard)
+	return orch
 }
 
-var quotaVMResources = []quota.ResourceType{quota.ResourceVMs, quota.ResourceVCPUs, quota.ResourceMemory, quota.ResourceDisk}
-
-// requireNothingTaken fails when the tenant's record holds anything.
-func requireNothingTaken(t *testing.T, records *quotaRecords) {
+// requireVMsTaken fails unless exactly count machines of createQuotaVM are in
+// use and nothing is reserved.
+func requireVMsTaken(t *testing.T, store *quotatest.Store, count int64) {
 	t.Helper()
-	for _, resource := range quotaVMResources {
-		used, open := records.taken(resource)
-		require.Zero(t, used, "%s in use", resource)
-		require.Zero(t, open, "open reservations")
-	}
+	store.RequireTaken(t, quota.ResourceVMs, count)
+	store.RequireTaken(t, quota.ResourceVCPUs, 2*count)
+	store.RequireTaken(t, quota.ResourceMemory, 1024*count)
+	store.RequireTaken(t, quota.ResourceDisk, 20*count)
 }
 
 func createQuotaVM(ctx context.Context, orch *QEMUOrchestrator) (*Instance, error) {
@@ -143,21 +76,17 @@ func createQuotaVM(ctx context.Context, orch *QEMUOrchestrator) (*Instance, erro
 }
 
 func TestCreateVM_AtTheLimitRefused(t *testing.T) {
-	orch, records := newQuotaVMOrchestrator(t, 1)
+	orch, store := newQuotaVMOrchestrator(t, 1)
 	_, err := createQuotaVM(context.Background(), orch)
 	require.NoError(t, err)
-	for i, want := range []int64{1, 2, 1024, 20} {
-		used, open := records.taken(quotaVMResources[i])
-		assert.Equal(t, want, used, "%s in use", quotaVMResources[i])
-		assert.Zero(t, open, "a created VM leaves no reservation")
-	}
+	requireVMsTaken(t, store, 1)
 
 	disks := 0
 	orch.createDisk = func(*qemu.VM) error { disks++; return nil }
 	_, err = createQuotaVM(context.Background(), orch)
 	var exceeded quota.ErrQuotaExceeded
 	require.ErrorAs(t, err, &exceeded)
-	assert.Equal(t, quota.ErrQuotaExceeded{TenantID: quotaTestTenant, Resource: quota.ResourceVMs, Requested: 1}, exceeded)
+	assert.Equal(t, quota.ErrQuotaExceeded{TenantID: quotatest.Tenant, Resource: quota.ResourceVMs, Requested: 1}, exceeded)
 	assert.Zero(t, disks, "a refused VM gets no disk")
 	assert.Len(t, orch.instances, 1)
 }
@@ -166,49 +95,49 @@ func TestCreateVM_FailureGivesBack(t *testing.T) {
 	refused := errors.New("refused")
 
 	t.Run("a step of the create fails", func(t *testing.T) {
-		orch, records := newQuotaVMOrchestrator(t, 1)
+		orch, store := newQuotaVMOrchestrator(t, 1)
 		orch.createDisk = func(*qemu.VM) error { return refused }
 		_, err := createQuotaVM(context.Background(), orch)
 		require.ErrorIs(t, err, refused)
-		requireNothingTaken(t, records)
+		requireVMsTaken(t, store, 0)
 	})
 	t.Run("the request is cancelled during the create", func(t *testing.T) {
-		orch, records := newQuotaVMOrchestrator(t, 1)
+		orch, store := newQuotaVMOrchestrator(t, 1)
 		ctx, cancel := context.WithCancel(context.Background())
 		orch.createDisk = func(*qemu.VM) error { cancel(); return ctx.Err() }
 		_, err := createQuotaVM(ctx, orch)
 		require.ErrorIs(t, err, context.Canceled)
-		requireNothingTaken(t, records)
+		requireVMsTaken(t, store, 0)
 	})
 	t.Run("the store fails at the second reservation", func(t *testing.T) {
-		orch, records := newQuotaVMOrchestrator(t, 1)
-		records.failUpdate = map[int]error{2: refused}
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		store.FailUpdate = map[int]error{2: refused}
 		_, err := createQuotaVM(context.Background(), orch)
 		require.ErrorAs(t, err, new(quota.ErrStoreFailed))
 		assert.Empty(t, orch.instances)
-		requireNothingTaken(t, records)
+		requireVMsTaken(t, store, 0)
 	})
 	t.Run("the store fails at the second commit", func(t *testing.T) {
-		orch, records := newQuotaVMOrchestrator(t, 1)
+		orch, store := newQuotaVMOrchestrator(t, 1)
 		// Four reservations, then the first commit.
-		records.failUpdate = map[int]error{6: refused}
+		store.FailUpdate = map[int]error{6: refused}
 		_, err := createQuotaVM(context.Background(), orch)
 		require.ErrorAs(t, err, new(quota.ErrStoreFailed))
 		assert.Empty(t, orch.instances)
-		requireNothingTaken(t, records)
+		requireVMsTaken(t, store, 0)
 	})
 	t.Run("the caller has no tenant", func(t *testing.T) {
-		orch, records := newQuotaVMOrchestrator(t, 1)
-		orch.quotaGuard.tenantOf = func(context.Context) (string, error) { return "", refused }
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		orch.SetQuotaGuard(store.Guard(t, computequota.CallerTenant("platform")))
 		_, err := createQuotaVM(context.Background(), orch)
-		require.ErrorIs(t, err, refused)
+		require.ErrorAs(t, err, new(computequota.ErrNoTenant))
 		assert.Empty(t, orch.instances)
-		requireNothingTaken(t, records)
+		requireVMsTaken(t, store, 0)
 	})
 }
 
 func TestDeleteVM_Frees(t *testing.T) {
-	orch, records := newQuotaVMOrchestrator(t, 2)
+	orch, store := newQuotaVMOrchestrator(t, 2)
 	first, err := createQuotaVM(context.Background(), orch)
 	require.NoError(t, err)
 	second, err := createQuotaVM(context.Background(), orch)
@@ -216,8 +145,7 @@ func TestDeleteVM_Frees(t *testing.T) {
 
 	require.NoError(t, orch.Delete(context.Background(), first.ID))
 	require.ErrorIs(t, orch.Delete(context.Background(), first.ID), ErrInstanceNotFound)
-	used, _ := records.taken(quota.ResourceVMs)
-	require.EqualValues(t, 1, used, "a repeated delete gives nothing back twice")
+	requireVMsTaken(t, store, 1)
 
 	_, err = createQuotaVM(context.Background(), orch)
 	require.NoError(t, err, "the freed VM can be created again")
@@ -225,34 +153,97 @@ func TestDeleteVM_Frees(t *testing.T) {
 	// A VM in a state that cannot be deleted keeps its amounts.
 	require.NoError(t, orch.lifecycle.DeleteInstance(second.ID))
 	require.Error(t, orch.Delete(context.Background(), second.ID))
-	used, _ = records.taken(quota.ResourceVMs)
-	require.EqualValues(t, 2, used, "a failed delete gives nothing back")
+	requireVMsTaken(t, store, 2)
 }
 
-func TestQuotaHold_Record(t *testing.T) {
-	orch, records := newQuotaVMOrchestrator(t, 1)
-	guard := orch.quotaGuard
-	hold, err := guard.Reserve(context.Background(), QuotaKindVM, "vm-1", 2, 1024, 20)
-	require.NoError(t, err)
-	require.NoError(t, hold.Commit(context.Background()))
-	record := hold.Record()
-	require.Equal(t, "vms=1 vcpus=2 memory=1024 disk=20 tenant="+quotaTestTenant, record)
+func TestDeleteVM_StoreDownIsMadeGood(t *testing.T) {
+	for name, restart := range map[string]bool{"at the next create": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			orch, store := newQuotaVMOrchestrator(t, 1)
+			created, err := createQuotaVM(ctx, orch)
+			require.NoError(t, err)
 
-	read, err := guard.HoldOf(QuotaKindVM, "vm-1", record)
-	require.NoError(t, err)
-	require.Equal(t, record, read.Record())
-	read.GiveBack(context.Background())
-	requireNothingTaken(t, records)
-	require.Empty(t, read.Record())
+			store.Unavailable = errors.New("down")
+			require.NoError(t, orch.Delete(ctx, created.ID))
+			store.Unavailable = nil
+			requireVMsTaken(t, store, 1)
 
-	none, err := guard.HoldOf(QuotaKindVM, "vm-1", "")
-	require.NoError(t, err)
-	require.Nil(t, none)
-	require.Empty(t, none.Record())
-	for _, bad := range []string{"vms=1", "vms=1 tenant=", "vms=0 tenant=a", "vms=-1 tenant=a", "vms tenant=a", "cars=1 tenant=a"} {
-		_, err = guard.HoldOf(QuotaKindVM, "vm-1", bad)
-		require.Error(t, err, bad)
+			if restart {
+				orch = quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
+				store.Expire(t)
+			}
+			_, err = createQuotaVM(ctx, orch)
+			require.NoError(t, err, "the deleted VM's amounts were returned")
+			requireVMsTaken(t, store, 1)
+		})
 	}
+}
+
+func TestRestart_DecidesWhatADaemonLeftBehind(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a create that never finished is returned", func(t *testing.T) {
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		_, err := orch.quotaGuard.Reserve(ctx, computequota.KindVM, "vm-lost", 2, 1024, 20)
+		require.NoError(t, err)
+
+		restarted := quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
+		_, err = createQuotaVM(ctx, restarted)
+		require.ErrorAs(t, err, new(quota.ErrQuotaExceeded), "another process may still be making it")
+		store.Expire(t)
+		_, err = createQuotaVM(ctx, restarted)
+		require.NoError(t, err)
+		requireVMsTaken(t, store, 1)
+	})
+	t.Run("a VM that is still there keeps its amounts until it is gone", func(t *testing.T) {
+		orch, store := newQuotaVMOrchestrator(t, 1)
+		created, err := createQuotaVM(ctx, orch)
+		require.NoError(t, err)
+
+		restarted := quotaVMOrchestratorIn(t, orch.config.WorkDir, store.Guard(t, quotatest.Caller))
+		store.Expire(t)
+		_, err = createQuotaVM(ctx, restarted)
+		require.ErrorAs(t, err, new(quota.ErrQuotaExceeded))
+		requireVMsTaken(t, store, 1)
+
+		require.NoError(t, os.RemoveAll(filepath.Join(orch.config.WorkDir, created.ID)))
+		_, err = createQuotaVM(ctx, restarted)
+		require.NoError(t, err)
+		requireVMsTaken(t, store, 1)
+	})
+}
+
+func TestResizeDisk_TakesTheGrowth(t *testing.T) {
+	ctx := context.Background()
+	original := execQemuImg
+	t.Cleanup(func() { execQemuImg = original })
+	resizes := 0
+	var resizeErr error
+	execQemuImg = func(context.Context, ...string) error { resizes++; return resizeErr }
+
+	orch, store := newQuotaVMOrchestrator(t, 1)
+	created, err := createQuotaVM(ctx, orch)
+	require.NoError(t, err)
+
+	// The owner pays, whoever asks.
+	orch.quotaGuard = store.Guard(t, computequota.CallerTenant("platform"))
+	require.ErrorAs(t, orch.ResizeDisk(ctx, created.ID, "", quotaDiskGB+1), new(quota.ErrQuotaExceeded))
+	assert.Zero(t, resizes, "a refused disk does not grow")
+	store.RequireTaken(t, quota.ResourceDisk, 20)
+
+	resizeErr = errors.New("no space")
+	require.ErrorIs(t, orch.ResizeDisk(ctx, created.ID, "", 30), resizeErr)
+	store.RequireTaken(t, quota.ResourceDisk, 20)
+
+	resizeErr = nil
+	require.NoError(t, orch.ResizeDisk(ctx, created.ID, "", 30))
+	store.RequireTaken(t, quota.ResourceDisk, 30)
+	require.NoError(t, orch.ResizeDisk(ctx, created.ID, "", quotaDiskGB))
+	store.RequireTaken(t, quota.ResourceDisk, quotaDiskGB)
+
+	require.NoError(t, orch.Delete(ctx, created.ID))
+	requireVMsTaken(t, store, 0)
 }
 
 func TestDiskSizeGB(t *testing.T) {

@@ -23,7 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant"
@@ -42,9 +42,9 @@ import (
 // /api/v1/tenants route and refused tenant requests on QUIC (#730).
 //
 // The manager is IAM-only: DEK isolation and the VLAN and bridge subsystems
-// stay off until they are constructed at startup too (#721). The tenants'
-// limits and the amounts they use are kept in the platform's store (#4112).
-func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
+// stay off until they are constructed at startup too (#721). quotas are the
+// tenants' limits and the amounts they use, see platformQuotas.
+func platformTenantManager(logger *logging.Logger, a *app.App, quotas computequota.Quotas) *tenant.Manager {
 	if a == nil {
 		return nil
 	}
@@ -58,15 +58,7 @@ func platformTenantManager(logger *logging.Logger, a *app.App) *tenant.Manager {
 		logger.Warn("platform tenant manager not wired: QuicBaaS IAM client unavailable")
 		return nil
 	}
-	// quotaStore stays an untyped nil without a store, which
-	// newIAMOnlyTenantManager reads as quotas kept in memory.
-	var quotaStore quota.RecordStore
-	if store, err := quicbaas.NewQuotaStore(a.QuicBaaSService()); err != nil {
-		logger.Warn("tenant quotas are not stored and are lost at a restart", "error", err)
-	} else {
-		quotaStore = store
-	}
-	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), quotaStore)
+	mgr, err := newIAMOnlyTenantManager(iamClient.Tenant(), iamClient.Role(), quotas)
 	if err != nil {
 		logger.Warn("failed to construct platform tenant manager", "error", err)
 		return nil
@@ -87,26 +79,44 @@ func platformTenantID(a *app.App) string {
 	return a.TenantID
 }
 
+// platformQuotas are the tenants' quotas, which the tenant manager and the
+// compute orchestrator share: the limits and the amounts in use, kept in the
+// platform's store (#4112). Without a store they are kept in memory.
+func platformQuotas(logger *logging.Logger, a *app.App) (computequota.Quotas, error) {
+	var records quota.RecordStore = newMemoryQuotas()
+	if a != nil {
+		store, err := quicbaas.NewQuotaStore(a.QuicBaaSService())
+		if err != nil {
+			logger.Warn("tenant quotas are not stored and are lost at a restart", "error", err)
+		} else {
+			records = store
+		}
+	}
+	return newQuotas(records)
+}
+
+// newQuotas returns the quotas over the records, with the default limits of a
+// tenant that has none of its own.
+func newQuotas(records quota.RecordStore) (computequota.Quotas, error) {
+	enforcer, err := newQuotaEnforcer(records, tenant.DefaultConfig())
+	if err != nil {
+		return computequota.Quotas{}, ErrServeStartup{Phase: "tenant quota wiring", Cause: err}
+	}
+	return computequota.Quotas{Enforcer: enforcer, Records: records}, nil
+}
+
 // newIAMOnlyTenantManager constructs a tenant.Manager over the IAM tenant
-// client and the quota store with the subsystems that are not yet constructed
-// at startup turned off, so NewManager does not refuse it for a missing DEK,
-// VLAN or bridge dependency. The manager and its quota enforcer share the
-// store; a nil one keeps the limits and the use in memory.
-func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, qs quota.RecordStore) (*tenant.Manager, error) {
+// client and the quotas with the subsystems that are not yet constructed at
+// startup turned off, so NewManager does not refuse it for a missing DEK, VLAN
+// or bridge dependency.
+func newIAMOnlyTenantManager(tc iam.TenantClient, rc tenant.RoleReconciler, quotas computequota.Quotas) (*tenant.Manager, error) {
 	cfg := tenant.DefaultConfig()
 	cfg.EnableDEKIsolation = false
-	if qs == nil {
-		qs = newMemoryQuotas()
-	}
-	enforcer, err := newQuotaEnforcer(qs, cfg)
-	if err != nil {
-		return nil, err
-	}
 	return tenant.NewManager(&tenant.ManagerConfig{
-		QuotaEnforcer:   enforcer,
+		QuotaEnforcer:   quotas.Enforcer,
 		IAMTenantClient: tc,
 		IAMRoleClient:   rc,
-		QuotaStore:      qs,
+		QuotaStore:      quotas.Records,
 		Config:          cfg,
 		Logger:          slog.Default(),
 	})
@@ -195,43 +205,30 @@ func (m *memoryQuotas) UpdateRecord(_ context.Context, tenantID string, change f
 // platform tenant creates.
 const unnamedPlatformTenant = "platform"
 
-// guardCompute makes every create of the daemon's compute orchestrator reserve
-// from the quota of its caller's tenant. Both serve paths call it once the
-// orchestrator and the tenant manager are set. It uses the tenant manager's
-// enforcer, so there is one count; a daemon without a tenant manager checks the
-// default limits in memory.
-// ErrComputeWithoutQuota is returned when the compute orchestrator cannot
+// errComputeWithoutQuota is returned when the compute orchestrator cannot
 // reserve its creates from a quota.
-type ErrComputeWithoutQuota struct{}
+type errComputeWithoutQuota struct{}
 
-func (ErrComputeWithoutQuota) Error() string {
+func (errComputeWithoutQuota) Error() string {
 	return "the compute orchestrator does not reserve creates from tenant quotas"
 }
 
-func guardCompute(logger *logging.Logger, cfg *daemon.Config) error {
-	guarded, ok := cfg.ComputeOrchestrator.(compute.QuotaGuarded)
+// guardCompute makes every create of the daemon's compute orchestrator reserve
+// from the quota of its caller's tenant. Both serve paths call it once the
+// orchestrator is set, with the quotas the tenant manager uses, so there is one
+// count.
+func guardCompute(logger *logging.Logger, cfg *daemon.Config, quotas computequota.Quotas) error {
+	guarded, ok := cfg.ComputeOrchestrator.(computequota.Guarded)
 	if !ok {
 		if cfg.ComputeOrchestrator == nil {
 			return nil
 		}
-		return ErrServeStartup{Phase: "compute quota wiring", Cause: ErrComputeWithoutQuota{}}
-	}
-	var enforcer *quota.Enforcer
-	if cfg.PlatformTenantManager != nil {
-		enforcer = cfg.PlatformTenantManager.QuotaEnforcer()
-	}
-	if enforcer == nil {
-		var err error
-		if enforcer, err = newQuotaEnforcer(newMemoryQuotas(), tenant.DefaultConfig()); err != nil {
-			return ErrServeStartup{Phase: "compute quota wiring", Cause: err}
-		}
+		return ErrServeStartup{Phase: "compute quota wiring", Cause: errComputeWithoutQuota{}}
 	}
 	platformTenant := cfg.PlatformTenantID
 	if platformTenant == "" {
 		platformTenant = unnamedPlatformTenant
 	}
-	guarded.SetQuotaGuard(compute.NewQuotaGuard(enforcer, func(ctx context.Context) (string, error) {
-		return daemon.ComputeTenant(ctx, platformTenant)
-	}, logger))
+	guarded.SetQuotaGuard(computequota.New(quotas, computequota.CallerTenant(platformTenant), logger))
 	return nil
 }

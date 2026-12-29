@@ -15,61 +15,18 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"io"
 	"time"
-
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute/container"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
-	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 )
 
 // OrchestratorAdapter bridges the interface mismatch between compute.Orchestrator
 // and container.ContainerOrchestrator. The daemon has a compute.Orchestrator but
 // the Unix handler expects a container.ContainerOrchestrator.
-// ErrComputeTenantUnknown is returned when an authenticated caller whose
-// identity names no tenant creates a machine or a container: there is no quota
-// to take it from.
-type ErrComputeTenantUnknown struct{}
-
-func (ErrComputeTenantUnknown) Error() string {
-	return "caller has no tenant to create a machine or container for"
-}
-
-// GRPCStatus gives the refusal its class on every transport.
-func (e ErrComputeTenantUnknown) GRPCStatus() *status.Status {
-	return status.New(codes.PermissionDenied, e.Error())
-}
-
-// ComputeTenant returns the tenant whose quota a create by the caller of ctx
-// takes from: the tenant the caller is authenticated for, never one a request
-// names. A caller with no tenant-bound identity is the platform itself or its
-// operator on the Unix socket, and counts as platformTenant.
-// isQuotaRefusal reports whether err refuses a create for its tenant's quota:
-// the limit is reached, the quota could not be read or written, or the caller
-// has no tenant. errclass.Code names the class of each.
-func isQuotaRefusal(err error) bool {
-	return errors.As(err, new(quota.ErrQuotaExceeded)) ||
-		errors.As(err, new(quota.ErrStoreFailed)) ||
-		errors.As(err, new(quota.ErrRecordConflict)) ||
-		errors.As(err, new(ErrComputeTenantUnknown))
-}
-
-func ComputeTenant(ctx context.Context, platformTenant string) (string, error) {
-	caller, bound := callerTenant(ctx)
-	if !bound {
-		return platformTenant, nil
-	}
-	if caller == "" {
-		return "", ErrComputeTenantUnknown{}
-	}
-	return caller, nil
-}
-
 type OrchestratorAdapter struct {
 	orchestrator compute.Orchestrator
 }
@@ -119,6 +76,20 @@ type containerImageVerifier interface {
 	VerifyImage(ctx context.Context, ref string) (*container.ImageVerification, error)
 }
 
+// withComputeCaller returns ctx with who the create is for, as the quota guard
+// reads it: the tenant the transport verified, or the platform for a local
+// operator the kernel's peer credentials identify. A caller that is neither
+// stays unnamed, and the guard refuses its creates.
+func withComputeCaller(ctx context.Context) context.Context {
+	if tenantID, bound := callerTenant(ctx); bound {
+		return computequota.WithCaller(ctx, tenantID)
+	}
+	if admitUnboundCaller(ctx) == nil {
+		return computequota.WithOperator(ctx)
+	}
+	return ctx
+}
+
 // Create creates a new container from a specification.
 // This method converts OrchestratorContainerSpec to DeviceProfile and delegates
 // to the underlying orchestrator.
@@ -133,6 +104,11 @@ func (a *OrchestratorAdapter) Create(ctx context.Context, spec *container.Orches
 
 	profile := specToDeviceProfile(spec)
 
+	ctx = computequota.WithContainerLimits(withComputeCaller(ctx), computequota.ContainerLimits{
+		CPUs:   spec.Resources.CPULimit,
+		Memory: spec.Resources.MemoryLimit,
+		Pids:   spec.Resources.PidsLimit,
+	})
 	instance, err := a.orchestrator.Create(ctx, profile)
 	if err != nil {
 		return nil, &ErrContainerOperationFailed{
