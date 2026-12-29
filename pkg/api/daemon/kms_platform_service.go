@@ -157,14 +157,28 @@ func (e ErrKMSNilMetadata) GRPCStatus() *status.Status {
 
 // ErrKMSGeneratedKeyMetadata is returned when a key was generated but the
 // description and tags of the request could not be recorded on it, or its
-// metadata could not be read back.
+// metadata could not be read back. A key whose description or tags could not
+// be recorded is deleted; the message says whether the key still exists.
 type ErrKMSGeneratedKeyMetadata struct {
 	KeyID string
 	Err   error
+
+	// deleted reports that the key was deleted after the failure.
+	deleted bool
+	// deleteErr is why that delete failed, leaving the key in the KMS.
+	deleteErr error
 }
 
 func (e ErrKMSGeneratedKeyMetadata) Error() string {
-	return "KMS key " + e.KeyID + " was generated but its metadata could not be recorded: " + e.Err.Error()
+	msg := "KMS key " + e.KeyID + " was generated but its metadata could not be recorded: " + e.Err.Error()
+	switch {
+	case e.deleted:
+		return msg + "; the key was deleted"
+	case e.deleteErr != nil:
+		return msg + "; the key still exists, deleting it failed: " + e.deleteErr.Error()
+	default:
+		return msg
+	}
 }
 
 func (e ErrKMSGeneratedKeyMetadata) Unwrap() error {

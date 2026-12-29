@@ -95,6 +95,7 @@ func NewKMSRouter(
 //	# Crypto operations
 //	POST   /api/v1/kms/encrypt/{name}           - Encrypt
 //	POST   /api/v1/kms/decrypt/{name}           - Decrypt
+//	POST   /api/v1/kms/rewrap                   - Rewrap (key named in the body)
 //	POST   /api/v1/kms/sign/{name}              - Sign
 //	POST   /api/v1/kms/verify/{name}            - Verify
 //	POST   /api/v1/kms/hmac/{name}              - HMAC
@@ -169,6 +170,7 @@ func (r *KMSRouter) RegisterRoutes(parent *mux.Router) {
 	crypto := handle(serviceCrypto, h.crypto != nil)
 	crypto("/encrypt/{name}", h.Encrypt, "POST")
 	crypto("/decrypt/{name}", h.Decrypt, "POST")
+	crypto("/rewrap", h.Rewrap, "POST")
 	crypto("/sign/{name}", h.Sign, "POST")
 	crypto("/verify/{name}", h.Verify, "POST")
 	crypto("/hmac/{name}/verify", h.VerifyHMAC, "POST")

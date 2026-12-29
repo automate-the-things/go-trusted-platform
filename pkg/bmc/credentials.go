@@ -35,6 +35,12 @@ const CredentialPrefix = "bmc/"
 type Credentials struct {
 	Username string
 	Password Secret
+
+	// Controller is the controller that owns the account, as HTTPSEndpoint
+	// writes it. It is set by whoever stores the account for a controller it
+	// knows. Empty means the owner was never recorded: an account name can
+	// be an address that more than one controller uses.
+	Controller string
 }
 
 // CredentialVersion represents a point-in-time snapshot of credentials.
@@ -84,6 +90,13 @@ func (c *Credentials) IsAlive() bool {
 	return c.Password.IsAlive()
 }
 
+// checkHeld returns nil while c holds its password, and otherwise why it does
+// not: the lock error of a password that could not be put in locked memory, or
+// ErrSecretDestroyed.
+func (c *Credentials) checkHeld() error {
+	return c.Password.Open(func([]byte) error { return nil })
+}
+
 // Clone returns an independent copy of c whose password lives in a
 // fresh locked buffer. The returned value has its own lifecycle;
 // destroying the clone has no effect on the source.
@@ -93,8 +106,9 @@ func (c *Credentials) Clone() *Credentials {
 	}
 	pwBytes := append([]byte(nil), c.Password.Bytes()...)
 	return &Credentials{
-		Username: c.Username,
-		Password: NewSecret(pwBytes),
+		Username:   c.Username,
+		Password:   NewSecret(pwBytes),
+		Controller: c.Controller,
 	}
 }
 
@@ -116,6 +130,13 @@ type CredentialStore interface {
 	// reference creds again unless they have explicitly retained
 	// another handle via Clone.
 	Put(ctx context.Context, name string, creds *Credentials) error
+
+	// Create stores credentials for the given name only when the name
+	// has no stored account. It answers ErrCredentialsExist when one
+	// is stored and writes nothing. The store takes ownership of creds
+	// only when Create returns nil; on any error the caller still owns
+	// creds and must destroy them.
+	Create(ctx context.Context, name string, creds *Credentials) error
 
 	// Delete soft-deletes the current version of credentials for the
 	// given name. Previous versions are preserved for audit history.
@@ -151,8 +172,9 @@ func NameFromCredentialPath(path string) string {
 // a plaintext string here only for the marshaled byte slice's brief
 // lifetime; the marshaled bytes are zeroed after the store write.
 type credentialRecord struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	Controller string `json:"controller,omitempty"`
 }
 
 // MarshalCredentials serializes creds into a byte slice suitable for
@@ -164,7 +186,7 @@ func MarshalCredentials(creds *Credentials) ([]byte, error) {
 	}
 	var out []byte
 	err := creds.Password.Open(func(pw []byte) error {
-		rec := credentialRecord{Username: creds.Username, Password: string(pw)}
+		rec := credentialRecord{Username: creds.Username, Password: string(pw), Controller: creds.Controller}
 		// #nosec G117 -- the secret in the marshaled struct is the point.
 		// This is the serialization format written into the secret store,
 		// not a log line or an API response; the store is what protects it.
@@ -184,7 +206,8 @@ func MarshalCredentials(creds *Credentials) ([]byte, error) {
 }
 
 // UnmarshalCredentials parses stored bytes back into a Credentials
-// value with the password restored to locked memory. The input slice
+// value with the password restored to locked memory. When the memory cannot
+// be locked it returns that error and no credentials. The input slice
 // b is zeroed before return regardless of outcome.
 func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	defer zero(b)
@@ -194,13 +217,17 @@ func UnmarshalCredentials(b []byte) (*Credentials, error) {
 	}
 	pwBytes := []byte(rec.Password)
 	creds := &Credentials{
-		Username: rec.Username,
-		Password: NewSecret(pwBytes),
+		Username:   rec.Username,
+		Password:   NewSecret(pwBytes),
+		Controller: rec.Controller,
 	}
 	// Scrub the intermediate string backing via the []byte view.
 	// Go strings are immutable so we can only zero the copy we owned
 	// via []byte(rec.Password); that slice already became part of the
 	// memguard.MemoryEnclave and was wiped as "source" by memguard.New.
+	if err := creds.checkHeld(); err != nil {
+		return nil, err
+	}
 	return creds, nil
 }
 
@@ -234,7 +261,11 @@ func (s *MemoryStore) Get(_ context.Context, name string) (*Credentials, error) 
 	if !ok || !c.IsAlive() {
 		return nil, ErrCredentialsNotFound{Name: name}
 	}
-	return c.Clone(), nil
+	clone := c.Clone()
+	if err := clone.checkHeld(); err != nil {
+		return nil, err
+	}
+	return clone, nil
 }
 
 // Put stores or replaces the credentials for name. Any previously
@@ -250,6 +281,26 @@ func (s *MemoryStore) Put(_ context.Context, name string, creds *Credentials) er
 	defer s.mu.Unlock()
 	if existing, ok := s.data[name]; ok {
 		existing.Destroy()
+	}
+	s.data[name] = creds
+	return nil
+}
+
+// Create stores creds under name only when no live entry exists. The
+// check and the write happen under the store's lock, so of concurrent
+// creates of one name exactly one succeeds; the others answer
+// ErrCredentialsExist and keep ownership of their creds.
+func (s *MemoryStore) Create(_ context.Context, name string, creds *Credentials) error {
+	if name == "" {
+		return ErrInvalidCredentials{Reason: "empty name"}
+	}
+	if creds == nil || !creds.IsAlive() {
+		return ErrInvalidCredentials{Reason: "credentials are nil or destroyed"}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.data[name]; ok && existing.IsAlive() {
+		return ErrCredentialsExist{Name: name}
 	}
 	s.data[name] = creds
 	return nil

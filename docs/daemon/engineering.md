@@ -7,27 +7,29 @@
 
 ---
 
-## 1. The six binaries
+## 1. The seven binaries
 
-Node **roles are configuration, not binaries**. There are six binaries:
+Node **roles are configuration, not binaries**. There are seven binaries:
 
 | Binary | `cmd/` | What it is |
 |---|---|---|
 | `platformd` | `platformd/main.go` | The platform daemon. Runs as a **control-plane** node or a **worker** by configuration. |
 | `gatewayd` | `gatewayd/main.go` | The **edge** role — [`docs/gateway/`](../gateway/). Has its own import-closure guard (`pkg/arch/gatewayguard_test.go`). |
-| `platformctl` | `platformctl/` — 31 files | The CLI **and** the desktop GUI. |
+| `platformctl` | `platformctl/` — 34 files | The CLI **and** the desktop GUI. |
 | `pxeboot` | `pxeboot/main.go`, `errors.go` | *"a minimal container entrypoint that runs the PXE bootstrap server… delegates to `container.Server` for DHCP, TFTP, and HTTP boot services."* |
 | `platform-initrd` | `platform-initrd/main.go` | *"a minimal binary optimized for initramfs boot operations… `boot`: Unlock encrypted root filesystem using TPM-sealed keys; `recovery`: Recovery mode for boot failures. **This binary is NOT user-facing.** It is called by dracut hooks during the early boot process. After `switch_root`, firstboot provisioning runs via `platformctl firstboot`."* |
 | `deployer-pin` | `deployer-pin/main.go` | Deployer pin management; the doc comment notes a pin is *"rotated (removed then re-added)"*. |
+| `deploy-agent` | `deploy-agent/main.go` | The QUIC deploy agent. It runs on a deploy target in place of an SSH server and serves the bootstrap deployer over mutually authenticated TLS 1.3 ([bootstrap/remote-deploy.md](../bootstrap/remote-deploy.md)). `make build-deploy-agent` builds it; `make build` does not. |
 
 `platformd` and `gatewayd` are each a single `main.go`. All the substance is in
 `pkg/`.
 
 ### `platformctl` is two products in one binary
 
-31 files, of which **22 are `bindings_*.go`** — attestation, ca, cluster,
-compute, daemon, desktop, device, dns, gateway, iam, idevid, kms, ntp, overlay,
-pxe, registry, sdn, server, tenant, tpm, types, plus `bindings.go`. Those are
+34 non-test files, of which **25 are `bindings_*.go`** — attestation, bmc, ca,
+cluster, compute, daemon, desktop, device, dns, eab, gateway, iam, idevid,
+invitation, kms, ntp, overlay, pxe, registry, sdn, server, tenant, tpm, types,
+vtpm — plus `bindings.go`. Those are
 the **desktop GUI bindings**.
 
 `gui_desktop.go` and `gui_stub.go` are a build-tagged pair, and
@@ -136,7 +138,7 @@ it is REST-only.
    `cluster_service_stub.go` are the mechanism.
 3. **A panicking handler becomes an error response**, not a dropped connection.
 4. **Roles are configuration.** Do not add a binary for a role.
-5. **The GUI bindings must track the service surface.** 22 `bindings_*.go` files
+5. **The GUI bindings must track the service surface.** The `bindings_*.go` files
    are the coupling.
 6. **`gatewayd`'s import closure is guarded separately** and the guard is
    normative — a failure is an architecture violation, not a flaky test.
@@ -244,14 +246,12 @@ with `DeleteKeys` deletes under key attributes that lack the key type and
 store, discards every delete error, and on a second call stops at
 `ErrAlreadyRevoked`, so a failed delete would never be retried.
 
-**Upgrade from the PEM-backed identity (before #33).** The old provisioner
-signed an externally generated CSR for `platformd.localhost`. `SignCSR` stored
-the certificate in the CA certificate store, but the key existed only in the
-PEM bundle under `/tmp/platformd-integration/tls`. On the first boot after the
-upgrade neither slot loads, because the keystore has no key. The new identity
-is issued into `platformd-alt.localhost`, and the legacy certificate in
-`platformd.localhost` is then revoked and removed from the store. The old PEM
-bundle is not read and not migrated: its key is not imported into the keystore.
+**A certificate whose key is not in the keystore.** The CA certificate store can
+hold a `platformd.localhost` certificate signed from an externally generated
+CSR, whose key was never in the keystore. Neither slot loads then. The new
+identity is issued into `platformd-alt.localhost`, and the certificate in
+`platformd.localhost` is then revoked and removed from the store. No key is read
+from a PEM file or imported into the keystore.
 
 **A failure before the swap touches nothing that serves.** A failure to clear
 the other slot, to issue or to load returns `ErrTLSIdentityKeystore{Op}`, with
@@ -338,21 +338,18 @@ surface nor runtime behaviour.
 
 It exists because registration happens inside a goroutine the caller does not
 control, and publishing before it completes fans out to **nobody** — not to
-fewer subscribers, to none. `streaming_test.go` used to bridge that with `//
-Give stream time to initialize` plus `time.Sleep(50ms)`, stating the condition
-in a comment and then guessing a duration for it. Under CI load 50ms was not
-enough and the assertion saw 0 of 2, failing a PR whose diff was in another
-package entirely (issue #255).
+fewer subscribers, to none. A fixed sleep only guesses how long registration
+takes, and fails under load.
 
-Both halves of every streaming test now wait on the event: `observeSubscriptions`
+Both halves of every streaming test wait on the event: `observeSubscriptions`
 for registration, and a per-mock send signal for delivery, each with a generous
 deadline as a liveness backstop rather than a timing assumption. The failure
 messages name what was awaited — "streams registered: got 0 of 1" rather than
 "sent log count = 0, want 2" — which points at the cause instead of the
 symptom.
 
-**Known repo-wide gap:** no `CommandDefinition` type exists in this repository
-(grepped 2026-08-18), so the CLI parity requirement in
+**Known repo-wide gap:** no `CommandDefinition` type exists in this repository,
+so the CLI parity requirement in
 `conventions/feature-docs.md` §4 is unmet repo-wide — which is a
 daemon-and-CLI-level observation, not a per-feature one.
 
@@ -387,10 +384,7 @@ wire a load balancer to the wrong one.
 
 - [architecture.md](architecture.md) · [api.md](api.md) · [cli.md](cli.md) · [user.md](user.md)
 - [`docs/gateway/`](../gateway/) — the `gatewayd` binary and the edge role
-- [`docs/cluster/`](../cluster/) — control-plane cluster and node state (not
-  converted in this pass)
+- [`docs/cluster/`](../cluster/) — control-plane cluster and node state
 - [`docs/provisioning/`](../provisioning/) — `pxeboot` and `platform-initrd` in context
 - [configuration.md](configuration.md) — the listen-address keys and
-  `platformd serve` flags, checked against the code 2026-10-13. The older
-  api-reference.md and the five per-transport
-  `api-reference-*.md` files are deleted; [api.md](api.md) holds their content.
+  `platformd serve` flags

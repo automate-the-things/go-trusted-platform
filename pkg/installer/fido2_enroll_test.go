@@ -14,10 +14,23 @@
 package installer
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-luks2/pkg/luks2"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/initrd"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	storageluks "github.com/jeremyhahn/go-trusted-platform/pkg/storage/luks"
 )
 
 func TestNewFIDO2Enrollment(t *testing.T) {
@@ -131,4 +144,172 @@ func TestIsFIDO2Available(t *testing.T) {
 		// Result depends on system configuration
 		_ = available
 	})
+}
+
+// testAuthenticator models a CTAP2 hmac-secret authenticator: the secret
+// depends on the device, the credential, the salt, the relying party and
+// whether user verification was asked, so an unlock that rebuilds any of them
+// differently derives a different key.
+type testAuthenticator struct {
+	fido2.Handler
+
+	device       string
+	credentialID []byte
+	requests     []*fido2.AuthenticationConfig
+}
+
+func (a *testAuthenticator) UnlockWithKey(cfg *fido2.AuthenticationConfig) ([]byte, error) {
+	a.requests = append(a.requests, cfg)
+	if !bytes.Equal(cfg.CredentialID, a.credentialID) || len(cfg.Salt) == 0 {
+		return nil, &MessageError{Msg: "authenticator: unknown credential or no salt"}
+	}
+	h := sha256.New()
+	for _, part := range [][]byte{[]byte(a.device), cfg.CredentialID, cfg.Salt, []byte(cfg.RelyingPartyID)} {
+		h.Write(part)
+	}
+	if cfg.RequireUserVerification {
+		h.Write([]byte{1})
+	}
+	return h.Sum(nil), nil
+}
+
+// keyCheckingLUKS is the boot LUKS handler with Open replaced by a check that
+// the key opens the volume: device-mapper is not available in a unit test,
+// the header and the token area are real.
+type keyCheckingLUKS struct {
+	*storageluks.CryptsetupHandler
+	openedSlot int
+}
+
+func (l *keyCheckingLUKS) Open(_ context.Context, device, _ string, key []byte, opts *storageluks.OpenOptions) error {
+	if opts == nil || opts.KeySlot == nil {
+		return &MessageError{Msg: "boot opened without naming a keyslot"}
+	}
+	if err := luks2.TestKey(device, key); err != nil {
+		return err
+	}
+	l.openedSlot = *opts.KeySlot
+	return nil
+}
+
+const testVolumePassphrase = "volume-passphrase"
+
+// newTestVolume formats a sparse file as a LUKS2 volume whose keyslot 0 opens
+// with testVolumePassphrase. Header I/O needs no block device.
+func newTestVolume(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "volume.img")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, 32<<20))
+	require.NoError(t, luks2.Format(luks2.FormatOptions{
+		Device:        path,
+		Passphrase:    []byte(testVolumePassphrase),
+		KDFType:       "pbkdf2",
+		PBKDFIterTime: 1,
+	}))
+	return path
+}
+
+// newTestEnrollment returns an enrollment of device that derives with auth.
+func newTestEnrollment(t *testing.T, device string, auth *testAuthenticator) *FIDO2Enrollment {
+	t.Helper()
+	enrollment, err := NewFIDO2Enrollment(&FIDO2EnrollmentConfig{
+		LUKSDevice:     device,
+		LUKSPassphrase: testVolumePassphrase,
+		FIPSMode:       true,
+	})
+	require.NoError(t, err)
+	enrollment.handler = auth
+	return enrollment
+}
+
+// enrollTestCredential enrolls the credential of auth on enrollment's volume.
+func enrollTestCredential(enrollment *FIDO2Enrollment, auth *testAuthenticator) error {
+	return enrollment.enrollWithCredentialID(context.Background(),
+		base64.StdEncoding.EncodeToString(auth.credentialID),
+		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+}
+
+// keyslotIDs returns the occupied keyslots of device.
+func keyslotIDs(t *testing.T, device string) []int {
+	t.Helper()
+	slots, err := luks2.ListKeyslots(device)
+	require.NoError(t, err)
+	ids := make([]int, 0, len(slots))
+	for _, slot := range slots {
+		ids = append(ids, slot.ID)
+	}
+	return ids
+}
+
+// TestFIDO2Enrollment_UnlocksAtBoot opens a keyslot the installer enrolled
+// with the initrd's FIDO2 strategy, from the header's token alone.
+func TestFIDO2Enrollment_UnlocksAtBoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	device := newTestVolume(t)
+	auth := &testAuthenticator{device: "first", credentialID: []byte("installer-enrolled-credential-01")}
+	enrollment := newTestEnrollment(t, device, auth)
+	require.NoError(t, enrollTestCredential(enrollment, auth))
+	assert.ElementsMatch(t, []int{0, 3}, keyslotIDs(t, device))
+
+	cryptsetup, err := storageluks.NewCryptsetupHandlerImpl(storageluks.DefaultConfig(), nil)
+	require.NoError(t, err)
+	boot := &keyCheckingLUKS{CryptsetupHandler: cryptsetup, openedSlot: -1}
+	unlock := func(key *testAuthenticator) error {
+		strategy := initrd.NewFIDO2Strategy(&initrd.Platform{
+			LUKS:   boot,
+			FIDO2:  key,
+			Config: &initrd.Config{RootDevice: device},
+		}, logging.DefaultLogger())
+		// The boot configuration names no FIDO2 slot: only the token does.
+		volume := &storageluks.VolumeConfig{DevicePath: device, MappingName: "root"}
+		require.True(t, strategy.CanUnlock(ctx, volume))
+		return strategy.Unlock(ctx, volume)
+	}
+
+	other := &testAuthenticator{device: "second", credentialID: auth.credentialID}
+	require.Error(t, unlock(other), "another authenticator opened the volume")
+	assert.Equal(t, -1, boot.openedSlot)
+
+	auth.requests = nil
+	require.NoError(t, unlock(auth))
+	assert.Equal(t, 3, boot.openedSlot)
+	assert.Len(t, auth.requests, 1, "boot needed more than one touch")
+}
+
+// TestFIDO2Enrollment_TokenWriteFailureRemovesKeyslot checks that a keyslot
+// whose token cannot be written is removed and the enrollment fails.
+func TestFIDO2Enrollment_TokenWriteFailureRemovesKeyslot(t *testing.T) {
+	t.Parallel()
+	t.Run("no free token slot", func(t *testing.T) {
+		t.Parallel()
+		device := newTestVolume(t)
+		for id := range luks2.MaxTokenSlots {
+			require.NoError(t, luks2.ImportToken(device, id, &luks2.Token{Type: "filler", Keyslots: []string{}}))
+		}
+		auth := &testAuthenticator{device: "first", credentialID: []byte("credential")}
+		requireKeyslotRemoved(t, device, enrollTestCredential(newTestEnrollment(t, device, auth), auth))
+	})
+
+	t.Run("token larger than the metadata area", func(t *testing.T) {
+		t.Parallel()
+		device := newTestVolume(t)
+		auth := &testAuthenticator{device: "first", credentialID: bytes.Repeat([]byte("c"), 16<<10)}
+		err := enrollTestCredential(newTestEnrollment(t, device, auth), auth)
+		requireKeyslotRemoved(t, device, err)
+		assert.ErrorIs(t, err, luks2.ErrMetadataTooLarge)
+	})
+}
+
+// requireKeyslotRemoved checks that err reports a failed token write and that
+// device has only the keyslot it was formatted with, which still opens it.
+func requireKeyslotRemoved(t *testing.T, device string, err error) {
+	t.Helper()
+	var tokenErr *FIDO2TokenWriteError
+	require.ErrorAs(t, err, &tokenErr)
+	assert.Equal(t, 3, tokenErr.Keyslot)
+	assert.NoError(t, tokenErr.RollbackErr)
+	assert.Equal(t, []int{0}, keyslotIDs(t, device))
+	assert.NoError(t, luks2.TestKey(device, []byte(testVolumePassphrase)))
 }

@@ -28,6 +28,7 @@ func NewCreateCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 	var (
 		name             string
 		displayName      string
+		isolationClass   string
 		maxVMs           int64
 		maxContainers    int64
 		maxVCPUs         int64
@@ -72,6 +73,7 @@ Examples:
 			return runTenantCreate(flags, &createTenantOptions{
 				Name:             name,
 				DisplayName:      displayName,
+				IsolationClass:   isolationClass,
 				MaxVMs:           maxVMs,
 				MaxContainers:    maxContainers,
 				MaxVCPUs:         maxVCPUs,
@@ -90,6 +92,9 @@ Examples:
 
 	// Optional flags
 	cmd.Flags().StringVar(&displayName, "display-name", "", "human-readable display name")
+	cmd.Flags().StringVar(&isolationClass, "isolation-class", "", fmt.Sprintf(
+		"isolation class the tenant asks for: %s or %s; refused if the deployment does not give it",
+		sdktenant.IsolationClassSharedNetwork, sdktenant.IsolationClassDedicatedCluster))
 
 	// Compute quota flags
 	cmd.Flags().Int64Var(&maxVMs, "max-vms", 0, "maximum number of VMs (0 = use default)")
@@ -112,6 +117,7 @@ Examples:
 type createTenantOptions struct {
 	Name             string
 	DisplayName      string
+	IsolationClass   string
 	MaxVMs           int64
 	MaxContainers    int64
 	MaxVCPUs         int64
@@ -140,8 +146,9 @@ func runTenantCreate(flags *cli.CommonFlags, opts *createTenantOptions) error {
 	}
 
 	params := &sdktenant.CreateParams{
-		Name:        opts.Name,
-		DisplayName: displayName,
+		Name:           opts.Name,
+		DisplayName:    displayName,
+		IsolationClass: sdktenant.IsolationClass(opts.IsolationClass),
 	}
 
 	// Add compute quota if any values specified

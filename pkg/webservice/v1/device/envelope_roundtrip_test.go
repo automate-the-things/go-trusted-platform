@@ -31,7 +31,7 @@ import (
 func readBackThroughTheEnvelope(t *testing.T, sent, received any) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/devices", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/platform/devices", nil)
 	newTestResponseWriter().Success200(recorder, request, sent)
 	require.Equal(t, http.StatusOK, recorder.Code)
 

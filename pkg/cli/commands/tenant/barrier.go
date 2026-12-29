@@ -93,8 +93,9 @@ func newBarrierInitCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Initialize a per-tenant barrier",
 		Long: `Initialize a per-tenant cryptographic barrier.
 
-The barrier initializes with a deterministic credential derived from the
-tenant ID, and the init returns no shares. Shamir sharing is not supported:
+The barrier initializes with a passphrase, and the daemon refuses an init
+without one. This command sends none: initialize the barrier over the API
+(REST, gRPC, QUIC or MCP). Shamir sharing is not supported:
 --threshold and --shares must stay 0 (the default), and the daemon refuses any
 other value with InvalidArgument.`,
 		Args: cobra.ExactArgs(1),
@@ -121,10 +122,10 @@ func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier init", tenantName, err)
 	}
 
-	if err := tenantClient.InitTenantBarrier(ctx, t.ID, threshold, shares); err != nil {
+	if err := tenantClient.InitTenantBarrier(ctx, t.ID, nil, threshold, shares); err != nil {
 		return ErrOperationFailed{Operation: "barrier init", TenantID: t.ID, Err: err}
 	}
 
@@ -215,7 +216,7 @@ func runBarrierUnseal(flags *cli.CommonFlags, tenantName, keyHex, keyB64 string)
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier unseal", tenantName, err)
 	}
 
 	if err := tenantClient.UnsealTenantBarrier(ctx, t.ID, key); err != nil {
@@ -275,7 +276,7 @@ func runBarrierSeal(flags *cli.CommonFlags, tenantName string) error {
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier seal", tenantName, err)
 	}
 
 	if err := tenantClient.SealTenantBarrier(ctx, t.ID); err != nil {
@@ -336,7 +337,7 @@ func runBarrierStatus(flags *cli.CommonFlags, tenantName string) error {
 
 	t, err := tenantClient.GetByNameDomain(ctx, tenantName)
 	if err != nil {
-		return ErrTenantNotFound{Name: tenantName}
+		return lookupError("barrier status", tenantName, err)
 	}
 
 	st, err := tenantClient.GetTenantBarrierStatus(ctx, t.ID)

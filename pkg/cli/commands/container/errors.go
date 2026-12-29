@@ -155,6 +155,45 @@ func (e ErrAttestationFailed) Unwrap() error {
 	return e.Err
 }
 
+// ErrAttestationRefused is returned when the server answers an attestation
+// without evidence, or with evidence it did not verify
+type ErrAttestationRefused struct {
+	Reason string
+}
+
+func (e ErrAttestationRefused) Error() string {
+	return e.Reason
+}
+
+// ErrExecUsage is returned when exec is not given one container and, after the
+// two dashes, a command
+type ErrExecUsage struct{}
+
+func (e ErrExecUsage) Error() string {
+	return "exec takes one container ID and a command after two dashes: exec <container-id> [flags] -- <command> [args...]"
+}
+
+// ErrExecExited is returned when the command exec ran in a container ended
+// with a status other than 0
+type ErrExecExited struct {
+	ID   string
+	Code int
+}
+
+func (e ErrExecExited) Error() string {
+	return fmt.Sprintf("the command in container %s ended with status %d", e.ID, e.Code)
+}
+
+// ErrMetricsMissingFromResponse is returned when the daemon answers a request
+// for a container's metrics without any
+type ErrMetricsMissingFromResponse struct {
+	ID string
+}
+
+func (e ErrMetricsMissingFromResponse) Error() string {
+	return fmt.Sprintf("container metrics %s: the daemon answered no metrics", e.ID)
+}
+
 // ErrInvalidFilter is returned when an invalid filter is specified
 type ErrInvalidFilter struct {
 	Filter string

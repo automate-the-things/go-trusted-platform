@@ -52,20 +52,20 @@ func sdkLBAgainstRoutes(t *testing.T, svc *mockGatewayService) platformv1.Gatewa
 // a silently empty VIP.
 func TestLBVIPResponse_DecodesThroughTheSDK(t *testing.T) {
 	served := &LBVIPResponse{
-		Address:   "10.100.0.10",
+		Address:   "203.0.113.10",
 		Port:      443,
 		Protocol:  "tcp",
 		Algorithm: "hash",
 		CTZone:    7,
 		GroupID:   12,
 		Backends: []LBBackendStatus{
-			{Backend: LBBackend{Address: "10.0.1.5", Port: 8443, Weight: 2}, Healthy: true},
+			{Backend: LBBackend{Address: "198.51.100.5", Port: 8443, Weight: 2}, Healthy: true},
 		},
 	}
 	client := sdkLBAgainstRoutes(t, &mockGatewayService{getVIPResp: served, listVIPsResp: []LBVIPResponse{*served}})
 	ctx := context.Background()
 
-	got, err := client.GetVIP(ctx, &platformv1.GetVIPRequest{Protocol: "tcp", Address: "10.100.0.10", Port: 443})
+	got, err := client.GetVIP(ctx, &platformv1.GetVIPRequest{Protocol: "tcp", Address: "203.0.113.10", Port: 443})
 	require.NoError(t, err)
 	vip := got.GetVip()
 	cfg := vip.GetVip()
@@ -78,7 +78,7 @@ func TestLBVIPResponse_DecodesThroughTheSDK(t *testing.T) {
 	require.Len(t, vip.GetBackends(), 1)
 	be := vip.GetBackends()[0]
 	require.True(t, be.GetHealthy())
-	require.Equal(t, "10.0.1.5", be.GetBackend().GetAddress())
+	require.Equal(t, "198.51.100.5", be.GetBackend().GetAddress())
 	require.Equal(t, uint32(8443), be.GetBackend().GetPort())
 	require.Equal(t, uint32(2), be.GetBackend().GetWeight())
 

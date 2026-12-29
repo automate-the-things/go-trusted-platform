@@ -11,10 +11,10 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !platform_web
+//go:build !webui
 
 // Package embed provides optional embedding of the web frontend.
-// When built without the platform_web tag, no web assets are embedded.
+// When built without the webui tag, no web assets are embedded.
 package embed
 
 import "io/fs"

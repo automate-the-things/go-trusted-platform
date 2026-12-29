@@ -7,6 +7,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
@@ -70,6 +71,30 @@ func TestObjStoreAdapter_formatKey(t *testing.T) {
 		key := adapter.formatKey("/path/to/file")
 		assert.Equal(t, "platform:path/to/file", key)
 	})
+}
+
+// failingGetClient answers every read with err.
+type failingGetClient struct {
+	objectstorage.Client
+	err error
+}
+
+func (c failingGetClient) GetObject(context.Context, *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error) {
+	return nil, c.err
+}
+
+// The object storage service words an outage as "not found" too, so the
+// adapter hands on the client's error for the caller to tell them apart.
+func TestObjStoreAdapter_GetKeepsTheCauseOfNotFound(t *testing.T) {
+	cause := errors.New("object not found: CATALOG_CLOSED: catalog is closed")
+	adapter := NewObjStoreAdapter(failingGetClient{err: cause})
+
+	_, err := adapter.GetWithContext(context.Background(), "a.json")
+	var notFound *ObjectNotFoundError
+	require.ErrorAs(t, err, &notFound)
+	assert.Equal(t, "a.json", notFound.Key)
+	assert.Equal(t, "object not found: a.json", err.Error())
+	require.ErrorIs(t, err, cause)
 }
 
 func TestObjStoreAdapter_PutAndGet(t *testing.T) {

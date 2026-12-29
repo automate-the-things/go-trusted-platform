@@ -19,21 +19,17 @@
 //   - vTPM-based AIK/AK quote generation
 //   - Quote signature verification
 //   - EK certificate chain validation (signed by Platform CA)
-//   - VM-to-host binding verification via EK certificate subject
 //   - PCR value matching against expected state
 //
 // Key components:
 //   - VMAttestor: Generates TPM quotes from a VM's vTPM
 //   - VMVerifier: Verifies quotes and validates attestation claims
 //
-// VM Identity Format:
+// VM Identity:
 //
-// The vTPM EK certificate subject CN contains the VM-to-host binding:
-//
-//	CN = "vm:<vmID>@host:<hostID>"
-//
-// This enables verification that a quote came from a specific VM running on
-// a specific trusted host.
+// A VM is identified by the instance ID its caller gives the attestor
+// (AttestorConfig.VMID) together with its vTPM EK certificate. The certificate
+// subject is not parsed: this package does not check which host runs the VM.
 //
 // Quote Generation Process:
 //  1. Load AIK/AK from vTPM
@@ -44,8 +40,18 @@
 //
 // Quote Verification Process:
 //  1. Verify AIK/AK signature on quote
-//  2. Validate EK certificate chain (must chain to Platform CA)
-//  3. Parse VM identity from EK certificate subject
-//  4. Compare PCR values against expected state
-//  5. Verify nonce matches expected value
+//  2. Validate EK certificate chain (must chain to Platform CA) and that the
+//     certificate is marked as an EK certificate (tcg-kp-EKCertificate)
+//  3. Compare PCR values against expected state
+//  4. Verify nonce matches expected value
+//  5. Verify the age of the quote, when a maximum age is configured
+//
+// What a verified status does not say:
+//
+// The verifier does not vouch for the VM ID of an identity. The ID is what the
+// attesting side was configured with; a verified status says only that the
+// quote, the certificate chain, the nonce, the PCR values and the age are good.
+// The verifier does not check that the quote key belongs to the EK certificate
+// either. A caller must not select a policy, a baseline or a credential by the
+// VM ID.
 package vm

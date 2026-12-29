@@ -272,15 +272,6 @@ func (c *Client) FindConfigForDevice(ctx context.Context, ekSerial, macAddress s
 	return resp.Profile, nil
 }
 
-// AttestDevice takes no challenge, so it always returns
-// ErrAttestChallengeIDRequired without a call: every attest answers a
-// server-issued challenge. Use IssueAttestationChallenge and
-// AttestDeviceWithChallenge. The method is kept so existing callers still
-// compile.
-func (c *Client) AttestDevice(ctx context.Context, id uint64, evidence []byte) (*platformv1.AttestDeviceResponse, error) {
-	return c.AttestDeviceWithChallenge(ctx, id, "", evidence)
-}
-
 // AttestDeviceWithChallenge verifies the device's attestation evidence against
 // a server-issued challenge. challengeID is the challenge_id returned by
 // IssueAttestationChallenge, and the evidence's qualifying data must be that

@@ -5,11 +5,12 @@
 //
 // go-trusted-platform is dual-licensed:
 //
-//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
-//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
 //
-//  2. Commercial License
-//     Contact licensing@automatethethings.com for commercial licensing options.
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package rest
 
 import (
@@ -47,7 +48,6 @@ func init() {
 
 	sdnRoutes := map[string]templatedRoute{
 		platformv1.SDNService_GetBridge_FullMethodName:        itemRoute("/api/v1/sdn/bridges/{id}", http.MethodGet, "{id}", "id"),
-		platformv1.SDNService_DeleteBridge_FullMethodName:     itemRoute("/api/v1/sdn/bridges/{id}", http.MethodDelete, "{id}", "id"),
 		platformv1.SDNService_AddPort_FullMethodName:          itemRoute("/api/v1/sdn/bridges/{id}/ports", http.MethodPost, "{id}", "bridge_id"),
 		platformv1.SDNService_ListPorts_FullMethodName:        itemRoute("/api/v1/sdn/bridges/{id}/ports", http.MethodGet, "{id}", "bridge_id"),
 		platformv1.SDNService_DeletePort_FullMethodName:       sdnPortRoute("", http.MethodDelete),
@@ -56,6 +56,14 @@ func init() {
 		platformv1.SDNService_GetPortStats_FullMethodName:     sdnPortRoute("/stats", http.MethodGet),
 		platformv1.SDNService_AuthenticatePort_FullMethodName: sdnPortRoute("/auth", http.MethodPost),
 		platformv1.SDNService_RevokePortAuth_FullMethodName:   sdnPortRoute("/auth", http.MethodDelete),
+		// The server reads force from ?force= only: sent in the DELETE body
+		// it was never seen, and a bridge with ports was always refused.
+		platformv1.SDNService_DeleteBridge_FullMethodName: {
+			path:        "/api/v1/sdn/bridges/{id}",
+			method:      http.MethodDelete,
+			pathParams:  []pathParam{{placeholder: "{id}", field: "id"}},
+			queryParams: []queryParam{{name: "force", field: "force"}},
+		},
 		platformv1.SDNService_ListVLANs_FullMethodName: {
 			path:        "/api/v1/sdn/vlans",
 			method:      http.MethodGet,
