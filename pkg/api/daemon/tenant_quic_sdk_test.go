@@ -37,7 +37,7 @@ func connectTenantQUIC(t *testing.T, h *tenantParityHarness, asSystem bool) grpc
 	if asSystem {
 		h.server.SetSystemTenant(leafOf(t, bundle.ClientCert).Subject.Organization[0])
 	}
-	handler := newTestQUICServiceHandler(logging.DefaultLogger(), mtlsQUICAuth(t, bundle))
+	handler := newTestQUICServiceHandler(logging.NewFromSlog(h.logger), mtlsQUICAuth(t, bundle))
 	handler.SetTenantGRPCServer(h.server)
 	return newPhase35QUICClient(t, handler, bundle).Connection()
 }

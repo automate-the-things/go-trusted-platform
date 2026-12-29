@@ -198,6 +198,17 @@ func (e ErrBarrierOperationFailed) Unwrap() error {
 	return e.Err
 }
 
+// ErrBarrierPassphraseRequired is returned when a tenant barrier is initialized
+// without a passphrase. The platform derives none: the operator chooses the
+// passphrase and presents the same one to unseal.
+type ErrBarrierPassphraseRequired struct {
+	TenantID string
+}
+
+func (e ErrBarrierPassphraseRequired) Error() string {
+	return fmt.Sprintf("tenant %s: a passphrase is required to initialize the barrier", e.TenantID)
+}
+
 // ErrBarrierNotSupported is returned when a barrier operation is not supported
 // by the current SDK version or when no barrier client has been configured.
 type ErrBarrierNotSupported struct {

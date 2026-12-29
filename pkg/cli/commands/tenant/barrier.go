@@ -93,8 +93,9 @@ func newBarrierInitCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Initialize a per-tenant barrier",
 		Long: `Initialize a per-tenant cryptographic barrier.
 
-The barrier initializes with a deterministic credential derived from the
-tenant ID, and the init returns no shares. Shamir sharing is not supported:
+The barrier initializes with a passphrase, and the daemon refuses an init
+without one. This command sends none: initialize the barrier over the API
+(REST, gRPC, QUIC or MCP). Shamir sharing is not supported:
 --threshold and --shares must stay 0 (the default), and the daemon refuses any
 other value with InvalidArgument.`,
 		Args: cobra.ExactArgs(1),
@@ -124,7 +125,7 @@ func runBarrierInit(flags *cli.CommonFlags, tenantName string, threshold, shares
 		return lookupError("barrier init", tenantName, err)
 	}
 
-	if err := tenantClient.InitTenantBarrier(ctx, t.ID, threshold, shares); err != nil {
+	if err := tenantClient.InitTenantBarrier(ctx, t.ID, nil, threshold, shares); err != nil {
 		return ErrOperationFailed{Operation: "barrier init", TenantID: t.ID, Err: err}
 	}
 

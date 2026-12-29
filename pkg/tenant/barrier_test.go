@@ -16,6 +16,7 @@ package tenant
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -29,6 +30,8 @@ import (
 type testBarrierClient struct {
 	mu       sync.Mutex
 	barriers map[string]bool // tenantID -> unsealed (true = unsealed)
+	// inits holds the passphrase of every init the client was called with.
+	inits []string
 
 	initErr   error
 	unsealErr error
@@ -43,11 +46,12 @@ func newTestBarrierClient() *testBarrierClient {
 }
 
 func (c *testBarrierClient) TenantBarrierInit(ctx context.Context, req *quicbaassdk.QRDBTenantBarrierInitRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.inits = append(c.inits, string(req.Passphrase))
 	if c.initErr != nil {
 		return c.initErr
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.barriers[req.TenantID] = false // initialized but sealed
 	return nil
 }
@@ -202,9 +206,13 @@ func TestBarrierManager_ReturnsNilWhenNotConfigured(t *testing.T) {
 // CreateTenant barrier integration
 // ---------------------------------------------------------------------------
 
-// TestCreateTenant_InitializesBarrier verifies that CreateTenant calls
-// TenantBarrierInit when a barrier client is configured.
-func TestCreateTenant_InitializesBarrier(t *testing.T) {
+// testPassphrase is the operator's passphrase the barrier tests start with.
+var testPassphrase = []byte("correct horse battery staple")
+
+// TestCreateTenant_StartsNoBarrier verifies that CreateTenant leaves the
+// barrier client alone: only the operator holds the passphrase a barrier
+// starts with. The tenant itself is created active.
+func TestCreateTenant_StartsNoBarrier(t *testing.T) {
 	m, _, bc := newTestManagerWithBarrier(t)
 	ctx := context.Background()
 
@@ -214,14 +222,24 @@ func TestCreateTenant_InitializesBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTenant failed: %v", err)
 	}
+	if entity.State != StateActive {
+		t.Errorf("tenant state = %s, want %s", entity.State, StateActive)
+	}
 
-	if !bc.isInitialized(entity.ID) {
-		t.Error("expected per-tenant barrier to be initialized")
+	if len(bc.inits) != 0 {
+		t.Errorf("CreateTenant called TenantBarrierInit %d times, want none", len(bc.inits))
+	}
+	st, err := m.TenantBarrierStatus(ctx, entity.ID)
+	if err != nil {
+		t.Fatalf("TenantBarrierStatus failed: %v", err)
+	}
+	if st.Initialized || !st.Sealed {
+		t.Errorf("barrier after create = %+v, want uninitialized and sealed", st)
 	}
 }
 
 // TestCreateTenant_BarrierInitFailureNonFatal verifies that CreateTenant
-// succeeds even when barrier initialization fails.
+// succeeds when the barrier client cannot initialize a barrier.
 func TestCreateTenant_BarrierInitFailureNonFatal(t *testing.T) {
 	m, _, bc := newTestManagerWithBarrier(t)
 	bc.initErr = errors.New("simulated barrier init failure")
@@ -263,8 +281,11 @@ func TestDeleteTenant_ProceedsWithBarrierClient(t *testing.T) {
 		t.Fatalf("CreateTenant failed: %v", err)
 	}
 
+	if err := m.InitTenantBarrier(ctx, entity.ID, testPassphrase); err != nil {
+		t.Fatalf("InitTenantBarrier failed: %v", err)
+	}
 	if !bc.isInitialized(entity.ID) {
-		t.Error("barrier should be initialized after create")
+		t.Error("barrier should be initialized after init")
 	}
 
 	err = m.DeleteTenant(ctx, entity.ID)
@@ -282,7 +303,6 @@ func TestInitTenantBarrier_Success(t *testing.T) {
 	m, _, bc := newTestManagerWithBarrier(t)
 	ctx := context.Background()
 
-	// Create tenant first (barrier init will succeed during create)
 	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{
 		Name: "explicit-init-tenant",
 	})
@@ -290,12 +310,7 @@ func TestInitTenantBarrier_Success(t *testing.T) {
 		t.Fatalf("CreateTenant failed: %v", err)
 	}
 
-	// Reset barrier state to simulate re-initialization
-	bc.mu.Lock()
-	delete(bc.barriers, entity.ID)
-	bc.mu.Unlock()
-
-	err = m.InitTenantBarrier(ctx, entity.ID)
+	err = m.InitTenantBarrier(ctx, entity.ID, testPassphrase)
 	if err != nil {
 		t.Fatalf("InitTenantBarrier failed: %v", err)
 	}
@@ -305,12 +320,74 @@ func TestInitTenantBarrier_Success(t *testing.T) {
 	}
 }
 
+// TestInitTenantBarrier_EmptyPassphraseRefused verifies that an init without a
+// passphrase is refused with a typed error before the client is called.
+func TestInitTenantBarrier_EmptyPassphraseRefused(t *testing.T) {
+	m, _, bc := newTestManagerWithBarrier(t)
+	ctx := context.Background()
+
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{
+		Name: "no-passphrase-tenant",
+	})
+	if err != nil {
+		t.Fatalf("CreateTenant failed: %v", err)
+	}
+
+	for name, passphrase := range map[string][]byte{"nil": nil, "empty": {}} {
+		t.Run(name, func(t *testing.T) {
+			err := m.InitTenantBarrier(ctx, entity.ID, passphrase)
+			var required ErrBarrierPassphraseRequired
+			if !errors.As(err, &required) {
+				t.Fatalf("InitTenantBarrier error = %v (%T), want ErrBarrierPassphraseRequired", err, err)
+			}
+			if required.TenantID != entity.ID {
+				t.Errorf("error names tenant %q, want %q", required.TenantID, entity.ID)
+			}
+			if len(bc.inits) != 0 {
+				t.Errorf("the client was called %d times, want none", len(bc.inits))
+			}
+		})
+	}
+}
+
+// TestInitTenantBarrier_PassphraseReachesTheClient verifies that the client is
+// handed the operator's passphrase byte for byte, and that a refusal by the
+// client does not repeat it.
+func TestInitTenantBarrier_PassphraseReachesTheClient(t *testing.T) {
+	m, _, bc := newTestManagerWithBarrier(t)
+	ctx := context.Background()
+
+	entity, err := m.CreateTenant(ctx, &CreateTenantRequest{
+		Name: "passphrase-tenant",
+	})
+	if err != nil {
+		t.Fatalf("CreateTenant failed: %v", err)
+	}
+
+	passphrase := []byte(" p\x00ss\xffphrase\n")
+	if err := m.InitTenantBarrier(ctx, entity.ID, passphrase); err != nil {
+		t.Fatalf("InitTenantBarrier failed: %v", err)
+	}
+	if len(bc.inits) != 1 || bc.inits[0] != string(passphrase) {
+		t.Errorf("the client got passphrases %q, want exactly %q", bc.inits, passphrase)
+	}
+
+	bc.initErr = errors.New("sdk connection lost")
+	err = m.InitTenantBarrier(ctx, entity.ID, testPassphrase)
+	if err == nil {
+		t.Fatal("expected the client's error")
+	}
+	if strings.Contains(err.Error(), string(testPassphrase)) {
+		t.Errorf("the error repeats the passphrase: %v", err)
+	}
+}
+
 // TestInitTenantBarrier_EmptyTenantID verifies proper error for empty ID.
 func TestInitTenantBarrier_EmptyTenantID(t *testing.T) {
 	m, _, _ := newTestManagerWithBarrier(t)
 	ctx := context.Background()
 
-	err := m.InitTenantBarrier(ctx, "")
+	err := m.InitTenantBarrier(ctx, "", testPassphrase)
 	if err == nil {
 		t.Fatal("expected error for empty tenant ID")
 	}
@@ -327,7 +404,7 @@ func TestInitTenantBarrier_NilBarrierClient(t *testing.T) {
 	m, _ := newTestManager(t) // no barrier client
 	ctx := context.Background()
 
-	err := m.InitTenantBarrier(ctx, "some-tenant-id")
+	err := m.InitTenantBarrier(ctx, "some-tenant-id", testPassphrase)
 	if err == nil {
 		t.Fatal("expected error for nil barrier client")
 	}
@@ -344,7 +421,7 @@ func TestInitTenantBarrier_TenantNotFound(t *testing.T) {
 	m, _, _ := newTestManagerWithBarrier(t)
 	ctx := context.Background()
 
-	err := m.InitTenantBarrier(ctx, "nonexistent-tenant")
+	err := m.InitTenantBarrier(ctx, "nonexistent-tenant", testPassphrase)
 	if err == nil {
 		t.Fatal("expected error for nonexistent tenant")
 	}
@@ -370,7 +447,7 @@ func TestInitTenantBarrier_SDKError(t *testing.T) {
 	// Inject error after creation
 	bc.initErr = errors.New("sdk connection lost")
 
-	err = m.InitTenantBarrier(ctx, entity.ID)
+	err = m.InitTenantBarrier(ctx, entity.ID, testPassphrase)
 	if err == nil {
 		t.Fatal("expected error from SDK")
 	}
