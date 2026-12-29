@@ -353,6 +353,7 @@ func TestGatewayBGP_TheEmbeddedIAMDecidesByTheStoredAdminRole(t *testing.T) {
 		want   codes.Code
 	}{
 		"an administrator":                {"root-admin", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.OK},
+		"the first boot's administrator":  {"admin", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.OK},
 		"every role but admin":            {"root-user", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.PermissionDenied},
 		"no stored user":                  {"stranger", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.PermissionDenied},
 		"neither option":                  {"root-admin", nil, codes.PermissionDenied},
