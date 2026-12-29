@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -291,7 +292,42 @@ func (s *testGatewayService) AnnouncePrefix(ctx context.Context, prefix string, 
 	if s.announcePrefixErr != nil {
 		return s.announcePrefixErr
 	}
+	return testPrefixErr(prefix)
+}
+
+// testPrefixErr refuses a prefix the way the gateway service does: after its
+// own refusal of the caller, which the *PrefixErr fields stand for.
+func testPrefixErr(prefix string) error {
+	if prefix == "" {
+		return grpcstatus.Error(codes.InvalidArgument, "prefix is required")
+	}
+	if _, err := netip.ParsePrefix(prefix); err != nil {
+		return grpcstatus.Errorf(codes.InvalidArgument, "invalid prefix: %v", err)
+	}
 	return nil
+}
+
+// TestGatewayHandler_RoleRefusalComesBeforeThePrefixRefusal proves a caller
+// the gateway service refuses is told so whatever prefix it sent.
+func TestGatewayHandler_RoleRefusalComesBeforeThePrefixRefusal(t *testing.T) {
+	t.Parallel()
+	refused := grpcstatus.Error(codes.PermissionDenied, "needs the admin role")
+	for _, prefix := range []string{"", "not-a-prefix", "198.51.100.0/24"} {
+		for name, call := range map[string]struct {
+			opcode  byte
+			request any
+		}{
+			"announce": {quicwire.OpGatewayAnnouncePrefix, &GatewayAnnouncePrefixRequest{Prefix: prefix}},
+			"withdraw": {quicwire.OpGatewayWithdrawPrefix, &GatewayWithdrawPrefixRequest{Prefix: prefix}},
+		} {
+			handler, service := createTestGatewayHandler()
+			service.announcePrefixErr, service.withdrawPrefixErr = refused, refused
+			payload, err := quicwire.EncodePayload(call.request)
+			require.NoError(t, err)
+			resp := handler.HandleRequest(context.Background(), &quicwire.Request{Opcode: call.opcode, Payload: payload})
+			assert.Equal(t, quicwire.StatusPermissionDenied, resp.Status, "%s %q: %s", name, prefix, resp.Payload)
+		}
+	}
 }
 
 func (s *testGatewayService) WithdrawPrefix(ctx context.Context, prefix string) error {
@@ -299,7 +335,7 @@ func (s *testGatewayService) WithdrawPrefix(ctx context.Context, prefix string) 
 	if s.withdrawPrefixErr != nil {
 		return s.withdrawPrefixErr
 	}
-	return nil
+	return testPrefixErr(prefix)
 }
 
 func (s *testGatewayService) ListPrefixes(ctx context.Context) ([]*PrefixInfo, error) {
