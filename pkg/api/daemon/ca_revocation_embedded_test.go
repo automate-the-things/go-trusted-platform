@@ -77,7 +77,7 @@ func newEmbeddedObjects(t *testing.T) objectstorage.Client {
 
 // storedCAParams returns the parameters of a root CA that keeps its objects
 // in store, as the daemon's CA does. Opening them twice opens the same CA: the
-// key and certificate stores are shared.
+// key, certificate and revocation stores are shared.
 func storedCAParams(t *testing.T, store objectstorage.Client) *quicbaasca.Params {
 	t.Helper()
 	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
@@ -104,7 +104,9 @@ func storedCAParams(t *testing.T, store objectstorage.Client) *quicbaasca.Params
 			}},
 			IsRoot: true,
 		}},
+		RevocationStore:  xkmssdk.NewStorageMemory(),
 		KeyStoreFactory:  func(string) (xkmsbackend.Backend, error) { return keys, nil },
+		BackendForStore:  func(string, xkmssdk.StoreType) (xkmsbackend.Backend, error) { return keys, nil },
 		CertStoreFactory: func(string) (xkmscertstore.CertStore, error) { return certs, nil },
 		ObjectStoreFactory: func(cn string) (xkmssdk.ObjectStorage, error) {
 			records := object.NewObjStoreAdapter(store)
