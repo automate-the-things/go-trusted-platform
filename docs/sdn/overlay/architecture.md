@@ -592,9 +592,11 @@ needs no link ICMPv6 exemption. Two things beside the port are judged:
 The server matches the port at every address, IPv4 and IPv6, so a listener
 bound to all of them does not answer in cleartext on another one. The port is
 served by a process on the server host itself. `fabric_fwd` holds a port that
-is routed on, to a container for one, to the same rules, so it fails closed.
+is routed on under the same number to the same rules. It matches the number
+after destination NAT, so a mapping to another port of a container is outside
+the floor: do not publish the port that way.
 
-Both need CAP_NET_ADMIN. `NewFilter` takes nftables connection options
+Both floor layers need CAP_NET_ADMIN. `NewFilter` takes nftables connection options
 and `NewBlockPolicy` takes a network namespace, so either can be pinned
 to a namespace.
 
