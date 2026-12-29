@@ -77,7 +77,8 @@ func newEmbeddedObjects(t *testing.T) objectstorage.Client {
 
 // storedCAParams returns the parameters of a root CA that keeps its objects
 // in store, as the daemon's CA does. Opening them twice opens the same CA: the
-// key and certificate stores are shared.
+// key, certificate and revocation stores are shared. The revocation store is
+// in memory here; pkg/app tests the durable one the daemon passes.
 func storedCAParams(t *testing.T, store objectstorage.Client) *quicbaasca.Params {
 	t.Helper()
 	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
@@ -100,10 +101,10 @@ func storedCAParams(t *testing.T, store objectstorage.Client) *quicbaasca.Params
 				KeyAlgorithm:       "RSA",
 				Hash:               "SHA-256",
 				SignatureAlgorithm: "SHA256-RSAPSS",
+				StoreType:          xkmssdk.StoreSoftware,
 				RSAConfig:          &xkmssdk.KeyRSAConfig{KeySize: 2048},
 			}},
-			KeystoreType: xkmssdk.StoreSoftware,
-			IsRoot:       true,
+			IsRoot: true,
 		}},
 		KeyStoreFactory:  func(string) (xkmsbackend.Backend, error) { return keys, nil },
 		CertStoreFactory: func(string) (xkmscertstore.CertStore, error) { return certs, nil },
@@ -111,13 +112,16 @@ func storedCAParams(t *testing.T, store objectstorage.Client) *quicbaasca.Params
 			records := object.NewObjStoreAdapter(store)
 			return records, records.Configure(map[string]string{"path": "/platform/ca/" + cn})
 		},
+		RevocationStore: xkmssdk.NewStorageMemory(),
+		BackendForStore: func(string, xkmssdk.StoreType) (xkmsbackend.Backend, error) { return keys, nil },
 	}
 }
 
-// TestVerifyCertificate_RevokedInTheEmbeddedStore revokes a certificate and
+// TestVerifyCertificate_RevocationOutlivesTheCA revokes a certificate and
 // verifies it with the CA that revoked it and with that CA opened anew, which
-// is what a daemon restart does.
-func TestVerifyCertificate_RevokedInTheEmbeddedStore(t *testing.T) {
+// is what a daemon restart does. The good certificate is looked up in the
+// embedded object store too, which has no record of it.
+func TestVerifyCertificate_RevocationOutlivesTheCA(t *testing.T) {
 	ctx := context.Background()
 	store := newEmbeddedObjects(t)
 	params := storedCAParams(t, store)

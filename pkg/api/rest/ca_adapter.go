@@ -157,8 +157,8 @@ func (a *CAAuthorityAdapter) IsRevoked(serial *big.Int) (bool, error) {
 	return a.ca.IsRevoked(serial)
 }
 
-// ObjectStore returns the store the CA writes its revocation records to, or
-// nil when the CA has none. The verify endpoint reads the records there.
+// ObjectStore returns the CA's object store, or nil when the CA has none. The
+// verify endpoint reads the revocation records of earlier versions there.
 func (a *CAAuthorityAdapter) ObjectStore() xkmssdk.ObjectStorage {
 	keeper, ok := a.ca.(issuance.RevocationRecordKeeper)
 	if !ok {

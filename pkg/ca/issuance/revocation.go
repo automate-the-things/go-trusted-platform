@@ -52,13 +52,15 @@ type RevocationChecker interface {
 	IsRevoked(serial *big.Int) (bool, error)
 }
 
-// RevocationObjects reads the records the CA writes when it revokes.
+// RevocationObjects reads the revocation records kept as objects.
 type RevocationObjects interface {
 	GetObject(ctx context.Context, req *objectstorage.GetObjectRequest) (*objectstorage.GetObjectResponse, error)
 }
 
-// RevocationRecordKeeper is a CA that exposes the object store it writes its
-// revocation records to. The store adds the CA's own namespace and path.
+// RevocationRecordKeeper is a CA that exposes its object store, which holds
+// the revocation records written before go-xkms v0.49; the CA keeps the later
+// ones in its revocation store. The object store adds the CA's own namespace
+// and path.
 type RevocationRecordKeeper interface {
 	ObjectStore() xkmssdk.ObjectStorage
 }
@@ -69,11 +71,11 @@ type RevocationRecordKeeper interface {
 // source saying "revoked" decides it; "not revoked" needs every source to
 // have given it, and any failed lookup is a *RevocationLookupError.
 //
-// The CA's own store is asked because the CA answers from memory, and a CA
-// opened anew does not read back the revocations made before. For the same
-// reason a refusal of the bare name by objects, which the embedded catalog
-// always gives, is no answer: it is passed over only when the CA's own store
-// was asked and has no record.
+// The CA answers from its revocation store. Its object store is asked as well
+// because it can hold a record of an earlier version that was not carried over
+// yet, as during a rolling upgrade. A refusal of the bare name by objects,
+// which the embedded catalog always gives, is no answer: it is passed over
+// only when the CA's own object store was asked and has no record.
 func IsRevoked(ctx context.Context, ca RevocationChecker, objects RevocationObjects, serial *big.Int) (bool, error) {
 	if ca == nil && objects == nil {
 		return false, &RevocationLookupError{Cause: errNoRevocationSource}
@@ -112,8 +114,7 @@ func IsRevoked(ctx context.Context, ca RevocationChecker, objects RevocationObje
 	return false, nil
 }
 
-// recordStore returns the store the CA writes its revocation records to, or
-// nil when the CA has none.
+// recordStore returns the object store of the CA, or nil when the CA has none.
 func recordStore(ca RevocationChecker) xkmssdk.ObjectStorage {
 	keeper, ok := ca.(RevocationRecordKeeper)
 	if !ok {
