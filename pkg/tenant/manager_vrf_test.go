@@ -24,9 +24,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+
+	"github.com/jeremyhahn/go-trusted-platform/pkg/tenant/quota"
 )
 
 var errVRFStore = errors.New("vrf store unavailable")
@@ -133,21 +134,22 @@ func TestManager_CreateTenant_VRFFailureRollsBack(t *testing.T) {
 	assert.Zero(t, m.GetCacheSize())
 }
 
-// panickingBarrier fails tenant creation in the step after the VRF. A barrier
-// error is not fatal to a creation, so a panic is what ends one there.
-type panickingBarrier struct{ TenantBarrierClient }
+// panickingQuotaStore ends tenant creation in the step after the VRF with a
+// panic, which the create's undo has to survive.
+type panickingQuotaStore struct{ quota.RecordStore }
 
-func (panickingBarrier) TenantBarrierInit(context.Context, *quicbaassdk.QRDBTenantBarrierInitRequest) error {
-	panic("barrier init")
+func (panickingQuotaStore) UpdateRecord(context.Context, string, func(*quota.Record) error) error {
+	panic("store quotas")
 }
 
 func TestManager_CreateTenant_LaterFailureDetachesVRF(t *testing.T) {
 	net := newFakeNetwork()
 	m, iamClient, dekClient := newVRFManager(t, net)
-	m.tenantBarrierClient = panickingBarrier{}
+	m.quotaStore = panickingQuotaStore{}
+	compute := customQuotas().Compute
 
-	assert.PanicsWithValue(t, "barrier init", func() {
-		_, _ = m.CreateTenant(context.Background(), &CreateTenantRequest{Name: "acme"})
+	assert.PanicsWithValue(t, "store quotas", func() {
+		_, _ = m.CreateTenant(context.Background(), &CreateTenantRequest{Name: "acme", ComputeQuota: &compute})
 	})
 	assert.Equal(t, uint32(10400002), net.next, "the VRF was attached first")
 	assert.Empty(t, net.vrfs, "the VRF is detached")

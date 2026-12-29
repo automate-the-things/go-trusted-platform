@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -189,14 +190,16 @@ func (s *recordingTenantServer) GetTenantDEKStatus(_ context.Context, req *platf
 }
 
 func (s *recordingTenantServer) InitTenantBarrier(_ context.Context, req *platformv1.InitTenantBarrierRequest) (*platformv1.InitTenantBarrierResponse, error) {
-	if err := s.record("InitTenantBarrier", req); err != nil {
+	// The tool wipes the passphrase it sent once the call returns.
+	if err := s.record("InitTenantBarrier", proto.Clone(req)); err != nil {
 		return nil, err
 	}
 	return &platformv1.InitTenantBarrierResponse{Status: okStatus()}, nil
 }
 
 func (s *recordingTenantServer) UnsealTenantBarrier(_ context.Context, req *platformv1.UnsealTenantBarrierRequest) (*platformv1.UnsealTenantBarrierResponse, error) {
-	if err := s.record("UnsealTenantBarrier", req); err != nil {
+	// The tool wipes the key it sent once the call returns.
+	if err := s.record("UnsealTenantBarrier", proto.Clone(req)); err != nil {
 		return nil, err
 	}
 	return &platformv1.UnsealTenantBarrierResponse{Status: okStatus()}, nil
@@ -460,6 +463,32 @@ func TestTenantBarrierInitPassesShamirParameters(t *testing.T) {
 	req := server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest)
 	assert.Equal(t, int32(2), req.GetThreshold())
 	assert.Equal(t, int32(3), req.GetShares())
+}
+
+// TestTenantBarrierInitDecodesPassphrase: the base64 passphrase reaches the
+// RPC decoded, and one that is not base64 is refused before the RPC by an
+// error that does not repeat it. An absent one is left to the RPC to refuse.
+func TestTenantBarrierInitDecodesPassphrase(t *testing.T) {
+	server := newRecordingTenantServer()
+	registry := newTenantToolRegistry(server)
+	passphrase := []byte("p\x00ss\xffphrase")
+
+	_, err := registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1", "passphrase": base64.StdEncoding.EncodeToString(passphrase)})
+	require.NoError(t, err)
+	assert.Equal(t, passphrase, server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest).GetPassphrase())
+
+	_, err = registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1"})
+	require.NoError(t, err)
+	assert.Empty(t, server.requests["InitTenantBarrier"].(*platformv1.InitTenantBarrierRequest).GetPassphrase())
+
+	server.calls = nil
+	_, err = registry.ExecuteTool(boundContext("t1"), "platform_tenant_barrier_init",
+		map[string]interface{}{"tenant_id": "t1", "passphrase": "!not base64!"})
+	assert.Equal(t, ErrTenantBarrierPassphraseDecode, err)
+	assert.NotContains(t, err.Error(), "not base64!")
+	assert.Empty(t, server.calls)
 }
 
 // TestTenantBarrierUnsealDecodesKey: the base64 key reaches the RPC decoded;

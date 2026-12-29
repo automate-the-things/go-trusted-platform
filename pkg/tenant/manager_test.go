@@ -1240,15 +1240,16 @@ func TestCreateTenant_CancelledRequestStillDetachesVRF(t *testing.T) {
 		defer cancel()
 		network := &cancellingNetwork{fakeNetwork: newFakeNetwork(), cancel: cancel}
 		manager, iamClient, dekClient := newVRFManager(t, network)
-		manager.tenantBarrierClient = panickingBarrier{}
+		manager.quotaStore = panickingQuotaStore{}
+		compute := customQuotas().Compute
 
 		func() {
 			defer func() {
 				if recover() == nil {
-					t.Error("the create did not reach the barrier step")
+					t.Error("the create did not reach the quota step")
 				}
 			}()
-			_, _ = manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled"})
+			_, _ = manager.CreateTenant(ctx, &CreateTenantRequest{Name: "cancelled", ComputeQuota: &compute})
 		}()
 		assertUndone(t, network, iamClient, dekClient)
 	})
