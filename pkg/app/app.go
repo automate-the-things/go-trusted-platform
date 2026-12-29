@@ -137,7 +137,12 @@ var (
 )
 
 func defaultCAConfig() *trustedca.CAConfig {
-	return quicbaasca.DefaultMultiIdentityCAConfig()
+	cfg := quicbaasca.DefaultMultiIdentityCAConfig()
+	// The common name is part of the CA's KMS key name and of its object
+	// paths, and both refuse the space in the SDK's default, "Root CA". Dev
+	// placeholder, like SPIFFETrustDomain; deployments set their own.
+	cfg.Identity[0].Subject.CommonName = "root-ca.example.internal"
+	return cfg
 }
 
 // newKeyBackend creates a new KeyBackend using go-xkms native file storage.
@@ -595,6 +600,12 @@ type App struct {
 	// enrollDevice replaces ACMEClient.EnrollDevice in EnrollIdentity; nil
 	// in production.
 	enrollDevice deviceEnrollFunc
+	// requestEKCert replaces ACMEClient.RequestEndorsementKeyCertificate in
+	// ImportEndorsementKeyCertificate; nil in production.
+	requestEKCert ekCertRequestFunc
+	// preferredIPv4 replaces util.PreferredIPv4 in enrollmentAddress; nil in
+	// production.
+	preferredIPv4 func() net.IP
 	// nodeIdentity is a diskless node's EK-derived identity
 	// (applyDisklessNodeIdentity). Every node built from one media set boots
 	// the same hostname, so a diskless node enrolls and recovers its
@@ -817,7 +828,7 @@ func NewApp() *App {
 
 // Initialize and start the platform based on the provided
 // initialization parameters.
-func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, error) {
+func (app *App) Init(ctx context.Context, initParams *AppInitParams) (_ *App, initErr error) {
 	// Override config file with CLI options FIRST (matching original behavior)
 	// The config file is loaded next and will overwrite these with config values
 	// This allows config file settings (like debug: true) to take effect
@@ -883,6 +894,22 @@ func (app *App) Init(ctx context.Context, initParams *AppInitParams) (*App, erro
 	// A file:// reference is resolved and checked here; a reference that
 	// needs the datastores (kms://) is checked after ProcessSecrets below.
 	if err := app.preflightSDNBackend(ctx); err != nil {
+		return nil, err
+	}
+
+	// The issuing CA names the directory initStores keeps the CA keys in,
+	// so an index that selects no usable identity is refused before it too.
+	// The effective index holds for this attempt only: a retry on this App
+	// does not read the file again, so a failure puts the configured one back.
+	if cfg := app.CAConfig; cfg != nil {
+		configured := cfg.SelectedCA
+		defer func() {
+			if initErr != nil {
+				cfg.SelectedCA = configured
+			}
+		}()
+	}
+	if err := app.preflightSelectedCA(initParams); err != nil {
 		return nil, err
 	}
 
@@ -2256,9 +2283,9 @@ func (app *App) initStores() error {
 	// QuicBaaS's second Initialize() call becomes a no-op, and all KMS
 	// operations use persistent filesystem storage that survives reboots.
 	if app.CAConfig != nil && len(app.CAConfig.Identity) > 0 {
-		selectedCA := app.CAConfig.SelectedCA
-		if selectedCA == 0 && len(app.CAConfig.Identity) > 1 {
-			selectedCA = 1
+		selectedCA, err := resolveSelectedCA(app.CAConfig, 0)
+		if err != nil {
+			return err
 		}
 		issuingIdentity := app.CAConfig.Identity[selectedCA]
 		caRoot := fmt.Sprintf("%s/ca/%s", app.PlatformDir, issuingIdentity.Subject.CommonName)
@@ -3034,6 +3061,9 @@ func (app *App) InitPlatformKeyStore(soPIN, userPIN xkmssdk.Password) error {
 
 		app.PlatformKS = ks
 	}
+	// Every Init reaches this point, also one that loads no CA and one whose
+	// CA is already published: neither calls initXKMSService (#3668).
+	app.reattachXKMSTPM2Backend()
 	return nil
 }
 
@@ -3367,9 +3397,13 @@ func (app *App) CompletePlatformIdentity(
 	}
 	// The builder takes no digest since go-xkms #355: platform policy is
 	// conveyed by IDevIDConfig.PlatformPolicy, not a passed-in value.
-	idevidAttrs, err := xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
-	if err != nil {
-		return nil, err
+	// A platform without an IDevID section has no attributes to report.
+	var idevidAttrs *xkmssdk.KeyAttributes
+	if app.TPMConfig.IDevID != nil {
+		idevidAttrs, err = xkmssdk.IDevIDAttributesFromConfig(*app.TPMConfig.IDevID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Create IAK & IDevID keys and certificates
@@ -3678,10 +3712,9 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 				app.Logger.Info("Requesting EK certificate from Enterprise CA via endorse-01")
 
 				// Resolve IP address macro before passing to ACME client
-				enrollmentIP := app.ACMEConfig.Client.Enrollment.IPAddress
-				if enrollmentIP == "${PREFERRED_IP}" {
-					enrollmentIP = util.PreferredIPv4().String()
-					app.Logger.Info("Resolved PREFERRED_IP for endorse-01 enrollment", "ip", enrollmentIP)
+				enrollmentIP, addrErr := app.enrollmentAddress()
+				if addrErr != nil {
+					return nil, addrErr
 				}
 
 				// Create context with timeout for EK certificate request
@@ -3695,7 +3728,11 @@ func (app *App) ImportEndorsementKeyCertificate(ctx context.Context) (*x509.Cert
 					TPMModule:  trustedca.NewACMEXKMSTPMAdapter(app.TPM),
 					CommonName: app.enrollmentName(),
 				}
-				ekCert, err = app.ACMEClient.RequestEndorsementKeyCertificate(ctx, ekConfig)
+				requestEKCert := app.requestEKCert
+				if requestEKCert == nil {
+					requestEKCert = app.ACMEClient.RequestEndorsementKeyCertificate
+				}
+				ekCert, err = requestEKCert(ctx, ekConfig)
 				if err != nil {
 					return nil, &WrappedError{Msg: "failed to request EK certificate via endorse-01", Err: err}
 				}
@@ -4145,10 +4182,29 @@ func (e *ErrSelectedCAOutOfRange) Error() string {
 	return fmt.Sprintf("certificate-authority: selected CA index %d is outside the %d configured identities", e.Index, e.Identities)
 }
 
+// maxSelectedCA is the highest identity index that can issue: the SDK's NewCA
+// builds the root from identity 0 and one intermediate from identity 1, and
+// reads no further identity.
+const maxSelectedCA = 1
+
+// ErrSelectedCAUnsupported is returned when the issuing CA index names a
+// configured identity the SDK builds no CA from (an index above 1).
+type ErrSelectedCAUnsupported struct {
+	// Index is the selected index.
+	Index int
+}
+
+// Error implements the error interface.
+func (e *ErrSelectedCAUnsupported) Error() string {
+	return fmt.Sprintf("certificate-authority: selected CA index %d cannot issue: only identity 0 (the root) and identity %d (its intermediate) are built", e.Index, maxSelectedCA)
+}
+
 // resolveSelectedCA returns the index of the issuing CA identity: flag when
 // it is above 0 (the --intermediate flag), else certificate-authority's
 // selected-ca. Index 0 with more than one identity is 1, the intermediate.
-// An index outside the identities is *ErrSelectedCAOutOfRange.
+// An index outside the identities is *ErrSelectedCAOutOfRange, and one above
+// maxSelectedCA is *ErrSelectedCAUnsupported: no CA is built from it, so
+// identity 1 would issue in its name.
 func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 	selected := cfg.SelectedCA
 	if flag > 0 {
@@ -4160,7 +4216,31 @@ func resolveSelectedCA(cfg *trustedca.CAConfig, flag int) (int, error) {
 	if selected < 0 || selected >= len(cfg.Identity) {
 		return 0, &ErrSelectedCAOutOfRange{Index: selected, Identities: len(cfg.Identity)}
 	}
+	if selected > maxSelectedCA {
+		return 0, &ErrSelectedCAUnsupported{Index: selected}
+	}
 	return selected, nil
+}
+
+// preflightSelectedCA settles the issuing CA index before the datastores
+// start: it writes the effective index (see resolveSelectedCA) to
+// CAConfig.SelectedCA, so the stores and the CA constructors use the same
+// identity. An absent CA configuration selects nothing; one without
+// identities has no usable index and is refused like any other.
+func (app *App) preflightSelectedCA(initParams *AppInitParams) error {
+	if app.CAConfig == nil {
+		return nil
+	}
+	flag := 0
+	if initParams != nil {
+		flag = initParams.PlatformCA
+	}
+	selected, err := resolveSelectedCA(app.CAConfig, flag)
+	if err != nil {
+		return err
+	}
+	app.CAConfig.SelectedCA = selected
+	return nil
 }
 
 // mustTCGCA narrows a TrustedCA to its TCGCA interface. The native pkg/ca
@@ -4470,10 +4550,15 @@ func (app *App) issueWebServiceCertificate(
 			"acme_directory", wsConfig.ACME.DirectoryURL)
 	}
 
-	// Build SANS from webservice config
+	// Build SANS from a copy of the webservice config: a renewal runs with the
+	// same config again, so the localhost names added below must not stay in it.
 	var sans *quicbaasca.CASubjectAlternativeNames
 	if wsConfig.Certificate.SANS != nil {
-		sans = wsConfig.Certificate.SANS
+		configured := *wsConfig.Certificate.SANS
+		configured.DNS = append([]string(nil), configured.DNS...)
+		configured.IPs = append([]string(nil), configured.IPs...)
+		configured.Email = append([]string(nil), configured.Email...)
+		sans = &configured
 	} else {
 		sans = &quicbaasca.CASubjectAlternativeNames{
 			DNS:   []string{keyAttrs.CN},

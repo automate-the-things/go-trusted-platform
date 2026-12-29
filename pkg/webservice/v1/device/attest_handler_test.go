@@ -77,7 +77,7 @@ func (s *stubAttestDeviceService) AttestDevice(
 
 func attestPost(t *testing.T, h AttestHandler, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/devices/"+id+"/attest", bytes.NewBufferString(body))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/"+id+"/attest", bytes.NewBufferString(body))
 	req = mux.SetURLVars(req, map[string]string{"id": id})
 	rr := httptest.NewRecorder()
 	h.HandleAttestDevice(rr, req)
@@ -140,7 +140,7 @@ func TestAttestHandler_IssuesAChallenge(t *testing.T) {
 	ch, ok := h.(AttestChallengeHandler)
 	require.True(t, ok, "the attest handler must serve the challenge route")
 
-	req := httptest.NewRequest(http.MethodPost, "/devices/42/attest/challenge", nil)
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/42/attest/challenge", nil)
 	req = mux.SetURLVars(req, map[string]string{"id": "42"})
 	rr := httptest.NewRecorder()
 	ch.HandleIssueAttestationChallenge(rr, req)

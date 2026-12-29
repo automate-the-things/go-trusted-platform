@@ -1,6 +1,6 @@
 # ACME External Account Binding — Using It
 
-> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/eab/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -119,6 +119,10 @@ curl -s https://platform.example.com:8443/api/v1/eab/credentials/1234567890/url 
   -H "Authorization: Bearer $PLATFORM_TOKEN"
 ```
 
+The URL is the platform's own address with `kid`, `hmac` and `profile` in the
+query string. Add `?path=/some/path` to the call to put a path in the URL; that
+form leaves `profile` out.
+
 The HMAC key travels in the query string of that URL. Query strings end up in
 proxy logs, browser history and `Referer` headers — prefer the QR code.
 
@@ -202,8 +206,9 @@ curl -sX POST https://platform.example.com:8443/api/v1/eab/credentials/validate 
 ```
 
 **A rejection comes back as HTTP 200** with `"valid": false` and an
-`errorMessage` in `payload`. Check `payload.valid`, not the status code. Validating does
-**not** consume the credential — only `used` does that.
+`errorMessage` in `payload`. Check `payload.valid`, not the status code. An
+`hmac_key` that cannot be decoded as base64 is a bad request and returns 400.
+Validating does **not** consume the credential — only `used` does that.
 
 ---
 

@@ -1,6 +1,6 @@
 # Cluster — CLI
 
-> **Status: NORMATIVE** · Scope: `pkg/cli/commands/cluster/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/cli/commands/cluster/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -126,12 +126,12 @@ platformctl cluster join \
 
 ### `cluster leave`
 
-Remove a node from the cluster.
+Remove the node that answers from the cluster.
 
 | Flag | Type | Default | Required | Meaning |
 |---|---|---|---|---|
 | `--force` | bool | `false` | no | Force leave without graceful shutdown |
-| `--node-id` | string | `""` | no | Node to remove; empty means the local node |
+| `--node-id` | string | `""` | no | ID of the node that answers, a decimal number; empty means the same node. The daemon refuses the ID of any other node |
 | `--timeout` | uint32 | **`30`** | no | Seconds to allow for a graceful leave |
 
 `--timeout` is a plain integer of **seconds**, not a duration string. `--timeout
@@ -140,7 +140,7 @@ Remove a node from the cluster.
 ```bash
 platformctl cluster leave
 platformctl cluster leave --force
-platformctl cluster leave --node-id node-b --timeout 60
+platformctl cluster leave --node-id 2 --timeout 60
 ```
 
 ### `cluster status`
@@ -157,30 +157,33 @@ platformctl cluster status --include-nodes
 platformctl cluster status -o json
 ```
 
-Table output:
+Table output of `cluster status --include-nodes` against `platformd`, which
+sends no cluster ID, term, node health or heartbeat time:
 
 ```
-Cluster is healthy
+Cluster health degraded
 
 Cluster Information:
-  Cluster ID     cluster-a
-  Node ID        node-a
+  Cluster ID
+  Node ID        1
   Node Count     3
-  Voter Count    3
+  Voter Count    0
 
 Raft State:
   State          LEADER
-  Term           7
+  Term           0
   Commit Index   0
   Applied Index  0
 
 Leader Information:
-  Leader ID      node-a
-  Leader Address node-a.example.com:7000
-  Last Contact   2026-01-01T09:14:22Z
+  Leader ID      1
+  Leader Address 192.0.2.11:7000
+  Last Contact   1970-01-01T00:00:00Z
 
 Timestamp        2026-01-01T09:14:23Z
 ```
+
+Without `--include-nodes` the leader address is empty.
 
 **`Commit Index` and `Applied Index` are always `0`.** `runStatus` hard-codes
 both to zero; the `GetClusterStatusResponse` message carries neither. They are
@@ -194,7 +197,10 @@ list: the printed `ClusterStatusSummary` has no nodes field. Use `cluster nodes`
 to see nodes.
 
 The first line is `Cluster is healthy` only when the cluster state is healthy;
-otherwise it is `Cluster health degraded`.
+otherwise it is `Cluster health degraded`. The daemon does not know node health
+and never reports a healthy state ([user.md](user.md)), so against today's daemon
+the first line is `Cluster health degraded` and `Voter Count` is `0`, also for a
+cluster that works.
 
 ### `cluster nodes`
 
@@ -210,7 +216,156 @@ The table has the columns `NODE_ID`, `ADDRESS`, `STATE`, `RAFT_STATE` and
 and leader. `json` and `yaml` also carry `is_voter`, `is_leader` and `last_seen`
 for each node. A node is counted as a voter when its role is **not**
 `NodeRoleObserver`. `last_seen` and `uptime` are `N/A` when the response omits
-the timestamps.
+the timestamps. `platformd` always sends them, but as the zero time: see
+[Machine-readable output](#machine-readable-output).
+
+## Machine-readable output
+
+`--output json` prints JSON and `--output yaml` prints YAML, with the same field
+names. No field is ever left out: a value the daemon does not send is printed as
+an empty string, `0` or `false`.
+
+The daemon sends no cluster ID, so `cluster_id` is always `""` in the documents
+that have it. Node IDs are decimal numbers written as strings.
+
+`bootstrap`, `join` and `leave` print their document only when the call
+succeeds. The `platformd` of today refuses all three ([api.md](api.md) §3), so
+against it they end in an error.
+
+### `cluster status`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `node_id` | string | ID of the node that answers | never |
+| `raft_state` | string | Role of that node: `leader`, `follower`, `candidate` or `unknown` | never |
+| `leader_id` | string | ID of the leader; `""` when there is none | never |
+| `leader_addr` | string | Address of the leader, `host:port`; `""` without `--include-nodes` | never |
+| `term` | integer | Raft term; `platformd` does not supply it and sends `0` | never |
+| `last_contact` | string | Last heartbeat of the node that answers, RFC 3339 in UTC, or `N/A`; `platformd` does not measure it and the value is `1970-01-01T00:00:00Z` | never |
+| `node_count` | integer | Number of cluster members | never |
+| `voter_count` | integer | Number of healthy nodes, not of voters; `platformd` does not measure health and sends `0` | never |
+| `healthy` | boolean | `true` when the cluster state is healthy; `platformd` does not measure health, so it is `false` | never |
+| `timestamp` | string | Time of the answer, RFC 3339 in UTC | never |
+
+`commit_index` and `applied_index` are printed too and are always `0`.
+
+```json
+{
+  "cluster_id": "",
+  "node_id": "1",
+  "raft_state": "leader",
+  "leader_id": "1",
+  "leader_addr": "192.0.2.11:7000",
+  "term": 0,
+  "commit_index": 0,
+  "applied_index": 0,
+  "last_contact": "1970-01-01T00:00:00Z",
+  "node_count": 3,
+  "voter_count": 0,
+  "healthy": false,
+  "timestamp": "2026-01-01T09:14:23Z"
+}
+```
+
+### `cluster nodes`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `nodes[].node_id` | string | ID of the node | never |
+| `nodes[].address` | string | Address of the node, `host:port` | never |
+| `nodes[].state` | string | `alive`, `suspect`, `dead`, `left` or `unknown`; `platformd` does not measure it, so it is `unknown` | never |
+| `nodes[].raft_state` | string | `leader`, `follower`, `candidate` or `unknown` | never |
+| `nodes[].is_voter` | boolean | `true` unless the node is an observer | never |
+| `nodes[].is_leader` | boolean | `true` for the leader | never |
+| `nodes[].last_seen` | string | Last heartbeat, RFC 3339 in UTC, or `N/A`; `platformd` does not measure it and the value is `1970-01-01T00:00:00Z` | never |
+| `nodes[].uptime` | string | Time since the node joined, such as `3d4h10m5s`, or `N/A`; `platformd` does not know the join time, so the value counts from 1970 and means nothing | never |
+| `total_count` | integer | Number of nodes | never |
+| `voter_count` | integer | Number of nodes with `is_voter` `true` | never |
+| `leader_id` | string | ID of the leader; `""` when there is none | never |
+
+```json
+{
+  "nodes": [
+    {
+      "node_id": "1",
+      "address": "192.0.2.11:7000",
+      "state": "unknown",
+      "raft_state": "leader",
+      "is_voter": true,
+      "is_leader": true,
+      "last_seen": "1970-01-01T00:00:00Z",
+      "uptime": "20454d9h14m23s"
+    }
+  ],
+  "total_count": 1,
+  "voter_count": 1,
+  "leader_id": "1"
+}
+```
+
+### `cluster bootstrap`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `node_id` | string | ID of the node that answers, from its own configuration; the value of `--node-id` when the daemon sends none | never |
+| `listen_addr` | string | The value of `--advertise-addr`, or of `--listen-addr` when that flag is not set | never |
+| `data_dir` | string | The value of `--data-dir`; `""` when it is not set | never |
+| `success` | boolean | Always `true`: a failure prints an error instead | never |
+| `message` | string | Message for the operator | never |
+
+```json
+{
+  "cluster_id": "",
+  "node_id": "1",
+  "listen_addr": "192.0.2.11:7000",
+  "data_dir": "",
+  "success": true,
+  "message": "cluster bootstrapped successfully"
+}
+```
+
+### `cluster join`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `node_id` | string | ID of the node that answers, from its own configuration; the value of `--node-id` when the daemon sends none | never |
+| `leader_id` | string | ID of the leader; `""` when there is none | never |
+| `joined_from` | array of strings | The addresses given with `--join` | never |
+| `success` | boolean | Always `true`: a failure prints an error instead | never |
+| `message` | string | Message for the operator | never |
+
+`leader_addr` is printed too and is always `""`: the answer to a join carries no
+leader address.
+
+```json
+{
+  "node_id": "2",
+  "cluster_id": "",
+  "leader_id": "1",
+  "leader_addr": "",
+  "joined_from": ["192.0.2.11:7000"],
+  "success": true,
+  "message": "node joined cluster successfully"
+}
+```
+
+### `cluster leave`
+
+| Field | Type | Meaning | Left out |
+|---|---|---|---|
+| `node_id` | string | The value of `--node-id`; `""` when it is not set | never |
+| `force` | boolean | The value of `--force` | never |
+| `success` | boolean | Always `true`: a failure prints an error instead | never |
+| `message` | string | Message for the operator | never |
+
+```json
+{
+  "node_id": "",
+  "force": false,
+  "success": true,
+  "message": "node 2 left the cluster"
+}
+```
 
 ## 4. Exit codes and output
 

@@ -136,6 +136,14 @@ Profiles: `GetProfile`, `GetProfileWithDescription`, `ListProfiles`,
 
 FIDO2: `NewFIDO2Enrollment(*FIDO2EnrollmentConfig)`, `DetectFIDO2Device`,
 `IsFIDO2Available`, `NewFIDO2Unlock(luksDevice string, debug bool)`.
+Both types derive the keyslot key with the SDK's `fido2.Handler.UnlockWithKey`
+from the credential, the salt and the relying party in the header's
+`fido2-manual` token, without user verification, as `platformd` and the initrd
+do, so the initrd `FIDO2Strategy` opens a keyslot the installer enrolled.
+`fido2-token` and `fido2-cred` only find the device and create the credential.
+A token without one of the three fields is refused with
+`FIDO2TokenInvalidError`. If the token cannot be written, the new keyslot is
+removed again and the enrollment fails with `FIDO2TokenWriteError`.
 
 Network (host addressing by role, §7): `NetworkConfig.Validate(*netplan.Plan)`,
 `Config.Plan`, `HostRole` (`HostRoleGateway`, `HostRoleControlPlane`,
@@ -634,7 +642,7 @@ carry, laid down by the installer and firstboot:
 | Path | Written by | Purpose |
 |---|---|---|
 | `/usr/bin/gatewayd`, `/usr/sbin/gatewayd` → symlink | installer (`installGatewaydBinary`, from the ISO's `platformd-bin/`) | the edge daemon |
-| `/etc/init.d/gatewayd` | firstboot (`installGatewaydService`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
+| `/etc/init.d/gatewayd` | firstboot (`installGatewaydInRoot`) | OpenRC service, default runlevel, after `platformd`; `start_pre` runs `modprobe jool` only when the config has `gateway.nat64.enabled: true` |
 | apk `jool-modules-lts` (`jool-modules-rpi` on `linux-rpi`), `jool-tools`, `jool-tools-openrc` | installer (`InstallPackages`, from `os.packages`: the gateway templates list them, and a gateway-role medium on `linux-lts` or `linux-rpi` adds them to its baked `configs/installer.yaml`) | the NAT64 translator gatewayd's `nat64:` section drives |
 | `/etc/gatewayd/config.yaml` (0600) | firstboot (`renderGatewaydConfig`) | the `gateway:`, `proxy:`, `trust:`, `sdn:`, `control-plane:` sections of the platform config |
 | `/etc/gatewayd/{client.pem,client-key.pem,cp-ca.pem}` | **operator** (nothing in this repository produces them) | control-plane reporter mTLS identity; absent ⇒ reporter rendered disabled |
@@ -753,6 +761,17 @@ override the per-node `network.conf`. After mounting the overlay, and before
 `switch_root`, `platformd_seed_node_settings` writes the node's hostname,
 interface (static or DHCP) and resolver into the tmpfs upper layer, replacing
 any symlink; the shared root is never written.
+
+With `platform_boot_image=network` on the command line
+([kernel-cmdline](../reference/kernel-cmdline.md)) the image came from the boot
+server, and the same hook mounts no local partition and reads no
+`network.conf`. It asks for a DHCP lease on each Ethernet interface that has a
+link, in the order of their MAC addresses, and tries to fetch the root over
+each lease until one brings it. When none does, the boot stops with
+`No network interface brought the root`. The host name in the lease
+(option 12, which the boot server sends to the devices in its manifest) is for
+display only: it is used when it is one DNS label and otherwise ignored with
+one line on the console.
 
 **`diskless-nbd` node side — install, overlay attach and boot of the installed UKI built; device configuration source at boot open.** The NBD export server is built
 (`pkg/bootstrap/nbd`, [bootstrap engineering](../bootstrap/engineering.md#nbd-export-server-pkgbootstrapnbd));
@@ -936,8 +955,14 @@ On this model `nbd_install_target` (`nbdInstallTargetFunction`) sets
 `INSTALL_DISK` to `/dev/nbd0`, and the local-disk scan does not run, so a node
 with no local disk does not stop at "No suitable installation disk found". It
 matches only the whole word `platform_boot_model=diskless-nbd`; every other
-node scans its disks as before. The installer validates the rest of the line
-(`checkBootModel`) and checks the attachment (`useNBDTarget`).
+node installs onto the `disk.device` of its configuration
+(`installDiskSelection`). The script reads it with `platformctl install
+configured-disk`, which loads the file as `install system` does
+(`loadUnifiedConfig`), so both name the same disk. It stops when the
+configuration cannot be read, or when the disk is not a block device the kernel
+lists under that name (`kernel_disk`), and scans its disks only when
+`disk.device` is empty. The installer validates the rest of
+the line (`checkBootModel`) and checks the attachment (`useNBDTarget`).
 
 The attach itself is `initrd.AttachNBDOverlay` ([above](#the-overlay-attach)),
 the code `platform-initrd` uses. The installer runs it inside `Install`, before

@@ -233,6 +233,7 @@ export {
   getErrorCodeFromStatus,
   SERVICE_NOT_CONFIGURED,
   isServiceNotConfigured,
+  UnsafeIntegerError,
 } from './errors/index.js';
 
 // =============================================================================
@@ -625,6 +626,7 @@ export type {
   GetKeyVersionsRequest,
   EncryptRequest,
   DecryptRequest,
+  RewrapRequest,
   SignRequest,
   VerifyRequest,
   HashRequest,
@@ -645,6 +647,7 @@ export type {
   GetKeyVersionsResponse,
   EncryptResponse,
   DecryptResponse,
+  RewrapResponse,
   SignResponse,
   VerifyResponse as KMSVerifyResponse,
   HashResponse,
@@ -886,8 +889,22 @@ export type {
 // Gateway IPAM pool CRUD types (/api/v1/sdn/gateway/ipam/pools).
 export type {
   IPAMPoolRecord,
-  IPAMPoolWriteRequest,
+  IPAMPoolCreateRequest,
+  IPAMPoolUpdateRequest,
   IPAMPoolActionResponse,
+} from './types/gateway.js';
+
+// Gateway load balancer and datapath counter types
+// (/api/v1/sdn/gateway/lb and /api/v1/sdn/gateway/perf).
+export type {
+  LBBackend,
+  AddVIPRequest,
+  LBBackendStatus,
+  LBVIP,
+  ListVIPsResponse,
+  LBStatus,
+  PerfDatapath,
+  PerfConntrack,
 } from './types/gateway.js';
 
 // Tenant barrier types: the three barrier calls of TenantService.

@@ -1,6 +1,6 @@
 # BGP Speaker — Engineering
 
-> **Status: NORMATIVE** · Scope: `pkg/sdn/bgp/` and the gatewayd services that run it · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `pkg/sdn/bgp/` and the gatewayd services that run it · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -120,7 +120,7 @@ Secret flow in gatewayd's transit service (`transitBackend.Start`):
 
 1. The config is cloned (`cloneBGPConfig`).
 2. `defer zeroizeBGPSecrets(cfg)` is armed before resolution, so a resolution
-   that fails halfway still wipes the keys it filled.
+   that fails halfway still wipes the TCP-AO master keys it filled.
 3. `ResolveSecrets` fills `AuthKey` and `MasterKey` from the references.
 
 The overlay speaker arms the same wipe before it resolves its secrets. One
@@ -150,7 +150,7 @@ overlay speaker is built from the overlay section's `overlay-asn` and
 | `announce` | empty | `ipv4` / `ipv6` prefix lists. They are the default export allowlist only (§2) |
 | `peers` | — | The neighbor list (`Neighbors` field) |
 | `keychains` | — | TCP-AO keychains (§4) |
-| `tier` | — | **Validated only** |
+| `tier` | — | **Validated only.** `backbone`, `datacenter`, `coordinator`, or empty |
 | `capabilities` | — | **Decoded, not programmed.** Keys `evpn`, `ipv4-unicast`, `ipv6-unicast`, `rpki-validation`, `announce-ipv6-block`, `announce-ipv4-block` |
 | `multipath` | — | **Decoded, not programmed** |
 | `families` | — | **Decoded, not programmed** globally; the per-peer `families` is what counts |
@@ -167,12 +167,12 @@ overlay speaker sets them, in code.
 | `address` | required (`ErrInvalidPeerAddress`) |
 | `asn` | required (`ErrInvalidPeerASN`) |
 | `auth-type`, `auth-key-ref`, `keychain` | `none` (§4) |
-| `hold-time` | 90 s; must be 0 or ≥ 3 (`ErrInvalidHoldTime`) |
+| `hold-time` | 90 s, also for 0; otherwise at least 3 s (`ErrInvalidHoldTime`) |
 | `keepalive-interval` | 30 s |
 | `connect-retry` | 120 s |
 | `passive` | false |
 | `route-reflector-client` | false |
-| `ebgp-multihop` | — |
+| `ebgp-multihop` | 0: the peer is directly connected. Any other value is the TTL of the session's packets |
 | `families` | `ipv4-unicast`/`ipv4`, `ipv6-unicast`/`ipv6`, `evpn`/`l2vpn-evpn`; merged with the booleans `ipv4-unicast`, `ipv6-unicast`, `evpn` |
 | `remove-private-as` | false |
 | `admin-down` | false |
@@ -181,7 +181,10 @@ overlay speaker sets them, in code.
 | `max-evpn-prefixes` | 100000 |
 | `policy` | reject both ways (below) |
 
-The defaults are applied in `NeighborConfig.Validate`.
+The defaults are applied in `NeighborConfig.Validate`. `hold-time`,
+`keepalive-interval`, `connect-retry` and `graceful-restart-time` are whole
+numbers of seconds, written without a unit (`hold-time: 90`). The BFD intervals
+and the dampening times are durations (`300ms`).
 
 At the prefix limit GoBGP shuts the session down. It logs a warning at 80%
 (`prefixLimitWarnPct`).
@@ -199,8 +202,8 @@ At the prefix limit GoBGP shuts the session down. It logs a warning at 80%
 
 | Key | Effect |
 |---|---|
-| `import-allow`, `export-allow` | Unicast `PrefixMatch` lists: `prefix`, `max-length` |
-| `import-route-targets`, `export-route-targets` | EVPN route-target allowlists in `as:value` form (§7) |
+| `import-allow`, `export-allow` | Unicast `PrefixMatch` lists: `prefix`, `max-length`. An entry matches its exact prefix; `max-length` also admits longer prefixes up to that length |
+| `import-route-targets`, `export-route-targets` | EVPN route-target allowlists in `as:value` or `<ipv4>:value` form (§7). With an AS above 65535 or an IPv4 address, the value is at most 65535 |
 | `import-default-accept`, `export-default-accept` | Turn the default from reject to accept for that peer |
 | `import`, `export` | Attribute actions (`attributes.go`): `local-pref`, `med`, `prepend` (`count`, `asn`), `communities` and `large-communities` (`action`, `values`). Direction rules are in `validateAttributeDirections` |
 
@@ -264,7 +267,9 @@ best-path watch delivers.
     dropped (`ErrRouteDecodingFailed`).
   - A parsed path whose attributes are unusable is treated as a withdrawal
     (`ErrTreatAsWithdraw`). Unusable means any of:
+    - attributes that do not parse;
     - no next hop, or no VXLAN community;
+    - a Type-2 route for a MAC that is not unicast;
     - conflicting Router's MAC or MAC Mobility communities;
     - a non-unicast Router's MAC;
     - an out-of-range label;
@@ -317,10 +322,16 @@ folder does not repeat it.
 The gateway snapshot (`Gateway.collectBGP`, `pkg/sdn/gateway/snapshot.go`) reports:
 
 - `LocalASN` and `RouterID` from the config;
-- for each transit peer, its state, `EstablishedPeers` and `ReceivedPrefixes`.
+- for each transit peer, its state, uptime, prefix counts (received, accepted,
+  sent), last error and BFD session, and the totals `EstablishedPeers` and
+  `ReceivedPrefixes`. `ReceivedPrefixes` adds up the prefixes each peer's import
+  policy accepted, not all the prefixes the peers sent.
 
 In supervised mode, the BGP section comes from the routing child
-(`collectSupervisedBGP`). **The overlay EVPN speaker is not in the snapshot.**
+(`collectSupervisedBGP`). When the child cannot be read, the section keeps the
+configured ASN and router ID and records the reason in `BGPState.Error`. The API
+does not carry that field (`snapshotBGPToProto`), so a caller sees a section
+without peers. **The overlay EVPN speaker is not in the snapshot.**
 
 Prometheus metrics, namespace `gatewayd` (`NewCollector`, `pkg/sdn/gateway/metrics.go`):
 

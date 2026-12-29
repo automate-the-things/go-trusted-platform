@@ -97,7 +97,7 @@ Constructors:
 |---|---|---|
 | `NewDefaultClientFactory(*slog.Logger) *DefaultClientFactory` | dispatches on `Config.Protocol` via `protocolFactories`; an unsupported protocol is `ErrInvalidConfig` | **used by the daemon** (`newDaemonBMCService`, `pkg/api/daemon/bmc_service.go`) and the standalone CLI path — see §4 |
 | `NewIPMIClientFactory(*slog.Logger) *IPMIClientFactory` | always an IPMI client | used by `pkg/bmc` and its tests |
-| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | |
+| `NewRedfishClientFactory(*slog.Logger) *RedfishClientFactory` | always a Redfish client | A redirect of a write (any request but GET or HEAD) is not followed and is reported as an error; a redirected read is followed. The client dials `Config.Port`, 623 included, and asks the `TLSProvider` for that port. `Close` destroys the password. |
 | `NewService(ServiceParams) (*Service, error)` | profile-facing service | `Factory` required; `Profiles` optional |
 | `NewVendorProbe(*Config, *slog.Logger) (*VendorProbe, error)` | one unauthenticated `GET /redfish/v1/` | no session, no caching |
 | `NewAutoCertManager(*Config, CertBackend, *slog.Logger) (*AutoCertManager, error)` | vendor-dispatching cert manager | probing deferred to first use |
@@ -292,7 +292,9 @@ Precedence on the CLI: **flag > environment > built-in default.**
    and `MountISO`, `UnmountISO`, `MountVirtualMedia`, `UnmountVirtualMedia`,
    `VirtualMediaStatus` and `ClearUEFIBootEntries` delegate to it. Consequence:
    a `protocol: ipmi` profile (an IPMI client under (5)) can still use virtual
-   media, and then requires HTTPS reachability on 443.
+   media, and then requires HTTPS reachability on 443. `VirtualMediaStatus`
+   answers "not mounted" when Redfish fails, except for a controller without
+   TLS 1.3, which is `ErrVirtualMedia` wrapping `ErrTLS13Required`.
 7. **Cert and user managers are per call, never cached.** `certManagerFor` and
    `userManagerFor` build a fresh manager each time and the `Service` methods
    `defer mgr.Close()`. Cert managers hold short-lived TLS state; user managers
@@ -336,7 +338,8 @@ Precedence on the CLI: **flag > environment > built-in default.**
 | Path | Behavior |
 |---|---|
 | No `TLSProvider` on a Redfish/HTTPS connection | `BuildTLSConfig` returns system roots at TLS 1.3 only — which **fails** against a self-signed BMC. The doc comment names this "the correct secure default" |
-| Management controller without TLS 1.3 | Every BMC connection offers TLS 1.3 only: the Redfish client and vendor probe, the Supermicro CGI certificate manager, discovery, every `platformctl bmc` verb (standalone and through platformd) and the capture dial. A controller that answers with TLS 1.2 or less is refused with `bmc.ErrTLS13Required`, which names its address and says it does not speak TLS 1.3; callers test for it with `errors.As`. No request is sent. Discovery counts the refusal as Redfish present and does not fall back to IPMI |
+| Management controller without TLS 1.3 | Every BMC connection offers TLS 1.3 only: the Redfish client and vendor probe, the Supermicro CGI certificate manager, discovery, every `platformctl bmc` verb (standalone and through platformd) and the capture dial. A controller that answers with TLS 1.2 or less is refused with `bmc.ErrTLS13Required`, which names its address and says it does not speak TLS 1.3; callers test for it with `errors.As`. No request is sent. Discovery counts the refusal as Redfish present and does not fall back to IPMI, and the IPMI client's `VirtualMediaStatus` returns the refusal, not "not mounted". The dial allows 30 s to connect and 10 s for the handshake |
+| platformd without TLS 1.3 | Every `platformctl bmc` verb, over REST (behind an HTTP CONNECT proxy too) or gRPC, fails with `bmc.ErrTLS13Required` naming platformd's address, not the proxy's. A status that platformd sent and an untrusted certificate are reported as they are |
 | `certificate` set, `challenge != dns-01` | Config load fails. The node does not start with a BMC cert policy that cannot succeed |
 | `certificate` set without `key` (or the reverse) | Config load fails |
 | `backend` set with no `certificate`/`key` | Config load fails |
