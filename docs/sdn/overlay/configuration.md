@@ -92,13 +92,14 @@ sdn:
 
 With `single-port` set, the fabric interface need not be dedicated: only the
 server's port is held to IPsec, and the `enabled` and `fabric-interface` rows
-apply to that port alone. An export served to one client is set on the
-client as:
+apply to that port alone. A client of an export at 198.18.20.30 sets these
+beside its certificate, CRL and token keys:
 
 ```yaml
 sdn:
   overlay:
     ipsec:
+      enabled: true
       fabric-interface: eth0
       local-address: 198.18.20.11
       static-peers: [198.18.20.30]

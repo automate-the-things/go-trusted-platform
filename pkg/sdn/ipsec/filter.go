@@ -376,8 +376,9 @@ func (f *Filter) portInputRules(evicted, meter *nftables.Set) [][]expr.Any {
 
 // portForwardRules is the fabric_fwd chain of the port form. A packet for
 // the port that came in by the fabric must have been decrypted, and one that
-// leaves by it must be on its way into an SA, so routing the port on, to a
-// container for one, opens no cleartext path.
+// leaves by it must be on its way into an SA, so routing the port on under
+// its own number opens no cleartext path. The chain sees a packet after
+// destination NAT: a mapping to another port number is not matched.
 func (f *Filter) portForwardRules(evicted *nftables.Set) [][]expr.Any {
 	in, out := f.ifname(expr.MetaKeyIIFNAME, expr.CmpOpEq), f.ifname(expr.MetaKeyOIFNAME, expr.CmpOpEq)
 	drop := verdict(expr.VerdictDrop)
