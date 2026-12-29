@@ -14,7 +14,9 @@
 package ipc
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/netip"
@@ -127,6 +129,59 @@ func (c *Client) BGPStatus(ctx context.Context) (bgp.SpeakerStatus, error) {
 // process's choice, and that process parses input from the network.
 const maxListBytes = 32 << 20
 
+// maxListEntries is the most entries platformd builds from one list. A few
+// bytes of JSON make an entry that takes hundreds in memory, so maxListBytes
+// alone lets a hostile list grow a hundredfold. The routing process writes
+// every field of a peer and of a prefix, which takes over 256 bytes even when
+// all are empty: a list of its own reaches maxListBytes first, so this limit
+// refuses no routing table that maxListBytes lets through.
+const maxListEntries = maxListBytes / 256
+
+// decodeList rebuilds a list's refusal, or decodes its JSON one entry at a
+// time. A list of more than maxListEntries ends with *ErrListTooLarge before
+// the next entry is built.
+func decodeList[T any](body []byte, refusal *ipcv1.ServiceRefusal, document string) ([]T, error) {
+	if err := errorForRefusal(refusal); err != nil {
+		return nil, err
+	}
+	malformed := func(err error) ([]T, error) {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, &ErrDocument{Document: document, Cause: err}
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	start, err := dec.Token()
+	if err != nil {
+		return malformed(err)
+	}
+	var list []T
+	switch start {
+	case nil:
+	case json.Delim('['):
+		list = []T{}
+		for dec.More() {
+			if len(list) == maxListEntries {
+				return nil, &ErrListTooLarge{Limit: maxListEntries, Entries: true}
+			}
+			var entry T
+			if err := dec.Decode(&entry); err != nil {
+				return malformed(err)
+			}
+			list = append(list, entry)
+		}
+		if _, err := dec.Token(); err != nil {
+			return malformed(err)
+		}
+	default:
+		return malformed(errNotAList)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return malformed(errors.Join(errTrailingData, err))
+	}
+	return list, nil
+}
+
 // receiveList joins the parts of a list stream up to its end, or returns the
 // refusal it carries. A stream that carries more than maxListBytes ends with
 // *ErrListTooLarge.
@@ -175,7 +230,7 @@ func (c *Client) BGPPeers(ctx context.Context) ([]bgp.PeerInfo, error) {
 	if err != nil {
 		return nil, c.listError(err)
 	}
-	return decodeResult[[]bgp.PeerInfo](body, refusal, "BGP peers")
+	return decodeList[bgp.PeerInfo](body, refusal, "BGP peers")
 }
 
 // BGPPrefixes returns the prefixes the transit speaker originates.
@@ -192,7 +247,7 @@ func (c *Client) BGPPrefixes(ctx context.Context) ([]bgp.Path, error) {
 	if err != nil {
 		return nil, c.listError(err)
 	}
-	return decodeResult[[]bgp.Path](body, refusal, "BGP prefixes")
+	return decodeList[bgp.Path](body, refusal, "BGP prefixes")
 }
 
 // BGPAnnounce originates prefix from the transit speaker; an invalid next hop

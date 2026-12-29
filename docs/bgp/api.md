@@ -114,7 +114,10 @@ account other than the supervisor's: with the same one, every BGP verb answers
 that the routing process cannot be reached.
 
 `platformd` takes at most 32 MiB of peers or prefixes from the routing process
-(`maxListBytes`, `pkg/sdn/gateway/ipc/services_bgp.go`). A longer list is
+and at most 131072 of them in one list (`maxListBytes` and `maxListEntries`,
+`pkg/sdn/gateway/ipc/services_bgp.go`). An entry the routing process writes
+takes more than 256 bytes, so its own lists reach the byte limit first; the
+entry limit bounds the memory a hostile list takes. A longer list is
 refused with gRPC ResourceExhausted, REST 429 and QUIC
 `StatusResourceExhausted`, and the stream is ended.
 
