@@ -41,7 +41,7 @@ import (
 // review; a package that becomes reachable — a stage runs it, or TEST_UNIT_PKGS
 // re-adds it — comes off it, and the ratchet fails until it does.
 var deliberatelyUnreached = map[string]string{
-	"pkg/webservice/v1/test": "drives a whole web service on a TPM simulator; not green yet, see its reason in suiteplaces_test.go",
+	"pkg/webservice/v1/test": "every file needs a build tag no binary carries, and no workflow step names a target that sets it",
 }
 
 // UnreachedPackageError reports one defect in the repository's test-execution
