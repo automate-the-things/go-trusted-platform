@@ -262,7 +262,9 @@ func (n *NodeConfig) validateRaspberryPi() error {
 // model as well. A FIPS process refuses every diskless-nbd node: the FIPS
 // kernel and OpenSSL provider are built for x86_64 only, and on x86_64 the
 // FIPS build has no tunnel for the root device, so platform-initrd would
-// refuse the attach (initrd.ErrNBDOverlayUnavailable). Any other boot model
+// refuse the attach (initrd.ErrNBDOverlayUnavailable). The node boots over the
+// network, the default boot method: its NBD boot parameters come from the boot
+// server's iPXE script, which virtual media does not read. Any other boot model
 // passes.
 func (n *NodeConfig) validateDisklessNBD() error {
 	if n.EffectiveBootModel() != BootModelDisklessNBD {
@@ -278,6 +280,8 @@ func (n *NodeConfig) validateDisklessNBD() error {
 		reason = "a FIPS build has no approved tunnel for the root device, and NBD is never sent outside a tunnel"
 	case !n.IsRaspberryPi() && arch != ArchitectureX86_64:
 		reason = "a generic node needs architecture " + ArchitectureX86_64 + "; this node is " + arch
+	case n.EffectiveBootMethod() == BootMethodVirtualMedia:
+		reason = "boot_method " + BootMethodVirtualMedia + " cannot hand the node its NBD boot parameters, which the boot server sends over network boot; use boot_method " + BootMethodPXE
 	default:
 		return nil
 	}

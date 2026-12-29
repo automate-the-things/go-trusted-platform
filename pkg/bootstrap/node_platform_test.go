@@ -256,6 +256,35 @@ func TestNodePlatform_GenericDisklessNBD(t *testing.T) {
 	assert.Contains(t, platformErr.Reason, "this node is aarch64")
 }
 
+// A diskless-nbd node takes its NBD boot parameters from the boot server, so
+// it boots over the network: named or by default, and never by virtual media.
+func TestNodePlatform_DisklessNBDNeedsNetworkBoot(t *testing.T) {
+	validate := func(bootMethod string) error {
+		node := genericNBDWorker("")
+		node.BMCAddress = "192.0.2.21"
+		node.BootMethod = bootMethod
+		cfg := configWith(node)
+		cfg.Deployer.NetbootMediaDir = netbootBuild(t, false, false, container.MediaSetX86_64)
+		return cfg.Validate()
+	}
+	require.NoError(t, validate(BootMethodPXE))
+	require.NoError(t, validate(""), "a node that names no boot method boots over the network")
+	unnamed := genericNBDWorker("")
+	assert.Equal(t, BootMethodPXE, unnamed.EffectiveBootMethod())
+
+	var platformErr ErrInvalidNodePlatform
+	require.ErrorAs(t, validate(BootMethodVirtualMedia), &platformErr)
+	assert.Equal(t, "nbd1", platformErr.Hostname)
+	assert.Equal(t, "boot_model", platformErr.Field)
+	assert.Equal(t, BootModelDisklessNBD, platformErr.Value)
+	assert.Contains(t, platformErr.Reason, "virtual-media cannot hand the node its NBD boot parameters")
+
+	for _, model := range []string{"", BootModelDiskless} {
+		node := NodeConfig{Hostname: "other", BootModel: model, BootMethod: BootMethodVirtualMedia}
+		assert.NoError(t, node.validatePlatform(), "boot model %q: only diskless-nbd is refused", model)
+	}
+}
+
 // In a FIPS process no diskless-nbd node passes: an aarch64 one for its
 // architecture, an x86_64 one because the build has no tunnel for its root.
 func TestNodePlatform_FIPSDisklessNBDNeedsX86_64(t *testing.T) {
