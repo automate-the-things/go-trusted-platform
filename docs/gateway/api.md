@@ -549,7 +549,8 @@ identities.
 **Operator half — requires an authenticated `admin` of the system tenant with
 the scope of the route's RPC:** the `GatewayService` surface
 (`/gateway/status`, `/gateway/mode`, `/gateway/bgp/**`, `/gateway/ipam/**`,
-`/sdn/gateway/ipam/**`) and the fleet-wide control-plane state surface
+`/sdn/gateway/ipam/**`, `/sdn/gateway/overlay/vteps`,
+`/sdn/gateway/overlay/vteps/{vtep}`) and the fleet-wide control-plane state surface
 (`GET /gateway/state`, `GET|DELETE /gateway/state/{id}`). An anonymous BGP
 announce is a route hijack; an anonymous IPAM allocation is address exhaustion.
 
