@@ -124,6 +124,12 @@ the hostname), so a node whose EK was already pinned gets `ek_first_use: true`
 and no EK again, and pins whichever EK next presents itself: saving a profile
 armed for first use, and deleting a profile, removes its first-use key.
 
+A certificate an operator records on the profile, by an edit or an assignment,
+ends its first use as the pin does: the flag is cleared. Clearing that
+certificate, by an edit, an unassignment or an assignment to another device,
+does not set the flag again; the profile then accepts no EK until a certificate
+is recorded or an admin arms it with `ek_first_use`.
+
 ### Prestaging the EK Certificate
 
 The device profile is the pre-boot record (findable by EK serial / MAC), and
