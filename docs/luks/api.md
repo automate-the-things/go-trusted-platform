@@ -110,6 +110,10 @@ token ([engineering.md](engineering.md) §2.6).
 
 `handle` is the persistent handle of the TPM key to seal under (default
 `0x81000001`). An empty `pcrs` binds the keyslot to no PCR.
+Each index is 0 to 23 and is given once. EnrollTPM refuses any other list with
+`ErrLUKSPCRInvalid`, which names the index, before anything is sealed or
+written. The MCP tool also answers `ErrLUKSPCRInvalid` for a `pcrs` that is not
+a list of whole numbers, so no entry is dropped or rounded.
 
 EnrollFIDO2 with `require_pin: true` is refused with
 `ErrLUKSFIDO2PINUnsupported` before any keyslot or token is written: the SDK
@@ -129,6 +133,7 @@ alone. `require_uv` is honoured, and the token's `fido2-up-required` records it.
 | `ErrLUKSRootRequired` | 403 | `PermissionDenied` | `StatusPermissionDenied` |
 | `ErrLUKS{Device,Passphrase,NewPassphrase,CredentialID,Slot}Required` | 400 | `InvalidArgument` | `StatusInvalidArgument` |
 | `ErrLUKSConfirmRequired` (RemoveKey without `confirm`) | 400 | `InvalidArgument` | `StatusInvalidArgument` |
+| `ErrLUKSPCRInvalid` (EnrollTPM, a PCR outside 0 to 23 or given twice) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
 | `ErrLUKSFIDO2PINUnsupported` (EnrollFIDO2 with `require_pin`) | 400 | `InvalidArgument` | `StatusInvalidArgument`, message as payload |
 | any other error | 500 | `Internal` | `StatusInternalError` |
 | `ErrLUKSMalformedBody` (REST body that is not valid JSON) | 400 | — | — |

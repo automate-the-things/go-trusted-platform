@@ -169,7 +169,9 @@ platformctl luks enroll-fido2 --device /dev/<device> \
 `--handle` names the existing TPM key the new secret is sealed under (the
 sealing parent), not a place to store it. `--pcrs` binds the slot to the values
 these PCRs of the SHA-256 bank have at enrollment; without it the slot is not
-bound to any PCR, and the TPM opens it whatever was booted.
+bound to any PCR, and the TPM opens it whatever was booted. Each index is 0 to
+23 and is given once; the CLI refuses any other list with `ErrInvalidPCR` and
+sends no request, and the daemon refuses it with `ErrLUKSPCRInvalid`.
 
 Output: `slot`, `token_id`.
 
@@ -265,6 +267,7 @@ platformctl luks change-passphrase --device /dev/<device> --slot 0 \
 | `ErrOutputPathRequired` | `luks: --key-file is required for enroll-recovery` |
 | `ErrSlotRequired` | `luks: --slot is required` (missing or negative) |
 | `ErrInvalidSlot` | `luks: invalid --slot <n> (must be 0-31)` |
+| `ErrInvalidPCR` | `luks: invalid --pcrs: <n> (must be 0-23)` or `luks: invalid --pcrs: <n> is given twice` |
 | `ErrConfirmRequired` | `luks: remove-key is destructive; pass --confirm to proceed` |
 | `ErrRecoveryKeyWrite` | `luks: failed to write recovery key to <path>: <cause>` |
 
