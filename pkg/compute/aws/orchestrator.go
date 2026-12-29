@@ -53,6 +53,7 @@ const (
 	managedTagKey   = "trusted-platform:managed"
 	managedTagValue = "true"
 	vmIDTagKey      = "trusted-platform:vm-id"
+	quotaTagKey     = "trusted-platform:quota"
 	nameTagKey      = "Name"
 )
 
@@ -108,6 +109,15 @@ type AWSOrchestrator struct {
 	// shrink them so waits complete instantly against the fake API.
 	pollInterval time.Duration
 	pollTimeout  time.Duration
+
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *compute.QuotaGuard
+}
+
+// SetQuotaGuard makes every create reserve through guard. Set it once, before
+// the orchestrator handles requests.
+func (o *AWSOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+	o.quotaGuard = guard
 }
 
 // New constructs an AWSOrchestrator with a live EC2 client built from the
@@ -208,7 +218,24 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		}
 	}
 
+	// The quota has no limit for an instance type, so an instance counts as one
+	// VM and the root disk it asks for. The tag keeps that for the delete.
 	name := profile.Name
+	hold, err := o.quotaGuard.Reserve(ctx, compute.QuotaKindVM, name, 0, 0, int(max(o.aws.RootVolumeSizeGiB, 0)))
+	if err != nil {
+		return nil, err
+	}
+	created := false
+	defer func() {
+		if !created {
+			hold.GiveBack(ctx)
+		}
+	}()
+	tags := o.resourceTags(name, "")
+	if record := hold.Record(); record != "" {
+		tags = append(tags, ec2types.Tag{Key: awssdk.String(quotaTagKey), Value: awssdk.String(record)})
+	}
+
 	runInput := &ec2.RunInstancesInput{
 		ImageId:      awssdk.String(o.aws.AMIID),
 		InstanceType: ec2types.InstanceType(o.aws.InstanceType),
@@ -216,7 +243,7 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		MaxCount:     awssdk.Int32(1),
 		TagSpecifications: []ec2types.TagSpecification{{
 			ResourceType: ec2types.ResourceTypeInstance,
-			Tags:         o.resourceTags(name, ""),
+			Tags:         tags,
 		}},
 	}
 	if o.aws.SubnetID != "" {
@@ -252,6 +279,13 @@ func (o *AWSOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 	}
 
 	inst := out.Instances[0]
+	if err := hold.Commit(ctx); err != nil {
+		if _, termErr := o.terminate(context.WithoutCancel(ctx), awssdk.ToString(inst.InstanceId)); termErr != nil {
+			o.logger.Error(termErr, "failed to terminate the instance of a failed create", "id", awssdk.ToString(inst.InstanceId))
+		}
+		return nil, err
+	}
+	created = true
 	// Tag the instance with its own ID for snapshot/list correlation.
 	instance := o.toInstance(&inst, name)
 	o.logger.Infof("Launched NitroTPM instance %s (type=%s, ami=%s)", instance.ID, o.aws.InstanceType, o.aws.AMIID)
@@ -312,14 +346,48 @@ func (o *AWSOrchestrator) Delete(ctx context.Context, instanceID string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
-	_, err := o.client.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
+	var record string
+	if o.quotaGuard != nil {
+		inst, err := o.describeInstance(ctx, instanceID)
+		if err != nil {
+			return err
+		}
+		record = tagValue(inst.Tags, quotaTagKey)
+	}
+	ended, err := o.terminate(ctx, instanceID)
+	if err != nil {
+		return err
+	}
+	o.logger.Infof("Terminated instance %s", instanceID)
+	if !ended {
+		return nil
+	}
+	hold, err := o.quotaGuard.HoldOf(compute.QuotaKindVM, instanceID, record)
+	if err != nil {
+		o.logger.Error(err, "quota amount not given back", "id", instanceID)
+		return nil
+	}
+	hold.GiveBack(ctx)
+	return nil
+}
+
+// terminate terminates an instance and reports whether this call ended it. EC2
+// keeps a terminated instance and its tags for a while and accepts further
+// calls for it, which end nothing.
+func (o *AWSOrchestrator) terminate(ctx context.Context, instanceID string) (bool, error) {
+	out, err := o.client.TerminateInstances(ctx, &ec2.TerminateInstancesInput{
 		InstanceIds: []string{instanceID},
 	})
 	if err != nil {
-		return &APIError{Op: "TerminateInstances", Err: err}
+		return false, &APIError{Op: "TerminateInstances", Err: err}
 	}
-	o.logger.Infof("Terminated instance %s", instanceID)
-	return nil
+	for _, change := range out.TerminatingInstances {
+		if awssdk.ToString(change.InstanceId) == instanceID && change.PreviousState != nil {
+			previous := change.PreviousState.Name
+			return previous != ec2types.InstanceStateNameShuttingDown && previous != ec2types.InstanceStateNameTerminated, nil
+		}
+	}
+	return false, nil
 }
 
 // List returns platform-managed instances, applying the supplied filter

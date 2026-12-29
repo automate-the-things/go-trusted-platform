@@ -128,6 +128,9 @@ type QuotaGuard struct {
 	quotas   QuotaReserver
 	tenantOf func(ctx context.Context) (string, error)
 	logger   *logging.Logger
+
+	// deletes holds the IDs that Delete is running for.
+	deletes sync.Map
 }
 
 // NewQuotaGuard returns a guard over quotas. tenantOf names the tenant of the
@@ -243,6 +246,84 @@ func (h *QuotaHold) GiveBack(ctx context.Context) {
 		}
 	}
 	h.parts = kept
+}
+
+// quotaRecordTenant starts the last field of a quota record, the tenant ID.
+const quotaRecordTenant = "tenant="
+
+// Record is what the hold takes, as text to store with a resource whose record
+// outlives this process, for example "vms=1 disk=20 tenant=<id>". It is empty
+// for a hold that takes nothing. HoldOf reads it.
+func (h *QuotaHold) Record() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.parts) == 0 {
+		return ""
+	}
+	var record strings.Builder
+	for _, part := range h.parts {
+		record.WriteString(string(part.reservation.Resource) + "=" + strconv.FormatInt(part.reservation.Amount, 10) + " ")
+	}
+	record.WriteString(quotaRecordTenant + h.parts[0].reservation.TenantID)
+	return record.String()
+}
+
+// HoldOf is the hold of an existing resource, from the Record stored with it.
+// A resource without a record holds nothing.
+func (g *QuotaGuard) HoldOf(kind, id, record string) (*QuotaHold, error) {
+	if g == nil || record == "" {
+		return nil, nil
+	}
+	amounts, tenantID, ok := strings.Cut(record, quotaRecordTenant)
+	if !ok || tenantID == "" {
+		return nil, &MessageError{Msg: "quota record " + strconv.Quote(record) + " names no tenant"}
+	}
+	hold := &QuotaHold{guard: g}
+	for _, field := range strings.Fields(amounts) {
+		resource, value, _ := strings.Cut(field, "=")
+		amount, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || amount <= 0 || !quota.ResourceType(resource).IsValid() {
+			return nil, &MessageError{Msg: "quota record " + strconv.Quote(record) + " has the invalid amount " + strconv.Quote(field)}
+		}
+		hold.parts = append(hold.parts, quotaPart{committed: true, reservation: &quota.Reservation{
+			TenantID: tenantID,
+			Resource: quota.ResourceType(resource),
+			Amount:   amount,
+			Purpose:  quota.Purpose{Kind: kind, ID: id},
+		}})
+	}
+	return hold, nil
+}
+
+// Delete runs remove for the VM id and then gives back what the VM holds. The
+// record of that is read before the VM is gone; a VM that does not exist
+// (ErrInstanceNotFound) holds nothing. When a delete of the same VM is already
+// running here, that one gives the amount back.
+func (g *QuotaGuard) Delete(ctx context.Context, id string, record func() (string, error), remove func() error) error {
+	if g == nil {
+		return remove()
+	}
+	if _, running := g.deletes.LoadOrStore(id, struct{}{}); running {
+		return remove()
+	}
+	defer g.deletes.Delete(id)
+	stored, err := record()
+	if err != nil && !errors.Is(err, ErrInstanceNotFound) {
+		return err
+	}
+	if err := remove(); err != nil {
+		return err
+	}
+	hold, err := g.HoldOf(QuotaKindVM, id, stored)
+	if err != nil {
+		g.logger.Error(err, "quota amount not given back", "id", id)
+		return nil
+	}
+	hold.GiveBack(ctx)
+	return nil
 }
 
 func (g *QuotaGuard) giveBack(ctx context.Context, part quotaPart) error {
