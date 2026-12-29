@@ -27,14 +27,14 @@ import (
 // testLBVIPResponse builds the fake service response.
 func testLBVIPResponse() *LBVIPResponse {
 	return &LBVIPResponse{
-		Address:   "10.100.0.10",
+		Address:   "203.0.113.10",
 		Port:      443,
 		Protocol:  "tcp",
 		Algorithm: "hash",
 		CTZone:    7,
 		GroupID:   0x4C420001,
 		Backends: []LBBackendStatus{
-			{Backend: LBBackend{Address: "10.0.1.5", Port: 8443, Weight: 2}, Healthy: true},
+			{Backend: LBBackend{Address: "198.51.100.5", Port: 8443, Weight: 2}, Healthy: true},
 		},
 	}
 }
@@ -49,10 +49,10 @@ func TestHandleAddVIP(t *testing.T) {
 		_, router := setupGatewayTestHandler(svc)
 
 		body, _ := json.Marshal(LBVIPRequest{
-			Address:  "10.100.0.10",
+			Address:  "203.0.113.10",
 			Port:     443,
 			Protocol: "tcp",
-			Backends: []LBBackend{{Address: "10.0.1.5", Port: 8443}},
+			Backends: []LBBackend{{Address: "198.51.100.5", Port: 8443}},
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/lb/vips", bytes.NewReader(body))
 		w := httptest.NewRecorder()
@@ -64,7 +64,7 @@ func TestHandleAddVIP(t *testing.T) {
 
 		var vip LBVIPResponse
 		decodeGatewayResponse(t, resp, &vip)
-		assert.Equal(t, "10.100.0.10", vip.Address)
+		assert.Equal(t, "203.0.113.10", vip.Address)
 		assert.Equal(t, uint32(0x4C420001), vip.GroupID)
 	})
 
@@ -74,7 +74,7 @@ func TestHandleAddVIP(t *testing.T) {
 		svc.addVIPErr = ErrLBVIPAlreadyExists{}
 		_, router := setupGatewayTestHandler(svc)
 
-		body, _ := json.Marshal(LBVIPRequest{Address: "10.100.0.10", Port: 443, Protocol: "tcp"})
+		body, _ := json.Marshal(LBVIPRequest{Address: "203.0.113.10", Port: 443, Protocol: "tcp"})
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/sdn/gateway/lb/vips", bytes.NewReader(body))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
@@ -154,7 +154,7 @@ func TestHandleGetVIP(t *testing.T) {
 		svc.getVIPResp = testLBVIPResponse()
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/10.100.0.10/443", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.10/443", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -173,7 +173,7 @@ func TestHandleGetVIP(t *testing.T) {
 		svc.getVIPErr = ErrLBVIPNotFound{}
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/10.9.9.9/1", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.99/1", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -185,7 +185,7 @@ func TestHandleGetVIP(t *testing.T) {
 		svc := newMockGatewayService()
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/10.100.0.10/notaport", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.10/notaport", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -201,7 +201,7 @@ func TestHandleRemoveVIP(t *testing.T) {
 		svc := newMockGatewayService()
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/10.100.0.10/443", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.10/443", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -221,7 +221,7 @@ func TestHandleRemoveVIP(t *testing.T) {
 		svc.removeVIPErr = ErrLBVIPNotFound{}
 		_, router := setupGatewayTestHandler(svc)
 
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/10.9.9.9/1", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.99/1", nil)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -239,9 +239,9 @@ func TestHandleSetVIPBackends(t *testing.T) {
 		_, router := setupGatewayTestHandler(svc)
 
 		body, _ := json.Marshal(LBSetBackendsRequest{
-			Backends: []LBBackend{{Address: "10.0.1.9", Port: 9000}},
+			Backends: []LBBackend{{Address: "198.51.100.9", Port: 9000}},
 		})
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/10.100.0.10/443/backends", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.10/443/backends", bytes.NewReader(body))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -257,7 +257,7 @@ func TestHandleSetVIPBackends(t *testing.T) {
 		_, router := setupGatewayTestHandler(svc)
 
 		body, _ := json.Marshal(LBSetBackendsRequest{Backends: []LBBackend{{Address: "bogus", Port: 1}}})
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/10.100.0.10/443/backends", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/sdn/gateway/lb/vips/tcp/203.0.113.10/443/backends", bytes.NewReader(body))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 

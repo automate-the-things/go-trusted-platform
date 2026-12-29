@@ -85,6 +85,7 @@ type KeyGenerateOptions struct {
 	DeletionProtection bool
 	Name               string
 	Description        string
+	Tags               map[string]string
 	Owner              string
 }
 

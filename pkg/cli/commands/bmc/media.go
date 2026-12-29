@@ -15,12 +15,12 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/bmc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 )
 
@@ -161,10 +161,13 @@ func runMountISO(flags *bmcFlags, isoURL string, getFlags func() *cli.CommonFlag
 	if err := doPost(ctx, client, url, payload, &resp); err != nil {
 		return err
 	}
+	// The endpoint repeats neither the profile ID nor the action.
+	resp.ProfileID = flags.profileID
+	resp.Action = "mount"
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nAction:  %s\nStatus:  %s\nISO URL: %s\n",
@@ -190,10 +193,13 @@ func runUnmountISO(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 	if err := doDelete(ctx, client, url, &resp); err != nil {
 		return err
 	}
+	// The endpoint repeats neither the profile ID nor the action.
+	resp.ProfileID = flags.profileID
+	resp.Action = "unmount"
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nAction:  %s\nStatus:  %s\n",
@@ -215,14 +221,15 @@ func runMediaStatus(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 
 	url := buildURL(flags.serverURL, flags.profileID, "virtual-media")
 
-	var resp mediaStatusResponse
-	if err := doGet(ctx, client, url, &resp); err != nil {
+	var info bmc.VirtualMediaInfo
+	if err := doGet(ctx, client, url, &info); err != nil {
 		return err
 	}
+	resp := mediaStatusResponse{ProfileID: flags.profileID, Mounted: info.Mounted, ISOURL: info.ImageURL}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nMounted: %t\n", resp.ProfileID, resp.Mounted)

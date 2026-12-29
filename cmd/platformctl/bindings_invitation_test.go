@@ -15,9 +15,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"strconv"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -79,7 +81,7 @@ func TestInvitationBinding_GetInvitationReturnsTheInvitation(t *testing.T) {
 	}}
 	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
 
-	result, err := binding.GetInvitation(7)
+	result, err := binding.GetInvitation("7")
 	if err != nil {
 		t.Fatalf("GetInvitation: %v", err)
 	}
@@ -96,12 +98,75 @@ func TestInvitationBinding_GetInvitationReturnsTheInvitation(t *testing.T) {
 	}
 }
 
+// An invitation id is a 64-bit hash. The id the window shows reaches the
+// service unchanged, though a JavaScript number cannot hold it; a small id
+// may still arrive as a number.
+func TestInvitationBinding_IDsKeepAll64Bits(t *testing.T) {
+	cases := []struct {
+		arg  string // the argument as the frontend encodes it
+		want uint64
+	}{
+		{arg: `"18446744073709551557"`, want: 18446744073709551557},
+		{arg: `"9007199254740993"`, want: 9007199254740993},
+		{arg: `42`, want: 42},
+	}
+	for _, c := range cases {
+		var id json.Number
+		if err := json.Unmarshal([]byte(c.arg), &id); err != nil {
+			t.Fatalf("Unmarshal(%s): %v", c.arg, err)
+		}
+
+		get := &getInvitationServer{resp: &platformv1.GetInvitationResponse{Invitation: &platformv1.Invitation{Id: c.want}}}
+		binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: get})
+		result, err := binding.GetInvitation(id)
+		if err != nil {
+			t.Fatalf("GetInvitation(%s): %v", c.arg, err)
+		}
+		if got := get.got.GetInvitationId(); got != c.want {
+			t.Errorf("GetInvitation(%s) asked for %d, want %d", c.arg, got, c.want)
+		}
+		inv, ok := result["invitation"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("result = %v, want an invitation object", result)
+		}
+		if shown, ok := inv["id"].(string); !ok || shown != strconv.FormatUint(c.want, 10) {
+			t.Errorf("shown id = %v, want the string %d", inv["id"], c.want)
+		}
+
+		accept := &acceptInvitationServer{resp: &platformv1.AcceptInvitationResponse{}}
+		binding = invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: accept})
+		if _, err := binding.AcceptInvitation("tok-123", id); err != nil {
+			t.Fatalf("AcceptInvitation(%s): %v", c.arg, err)
+		}
+		if got := accept.got.GetUserId(); got != c.want {
+			t.Errorf("AcceptInvitation(%s) named user %d, want %d", c.arg, got, c.want)
+		}
+	}
+}
+
+// An id outside 64 bits, or no whole number, is refused without a call.
+func TestInvitationBinding_GetInvitationRefusesAnIDThatIsNo64BitNumber(t *testing.T) {
+	server := &getInvitationServer{}
+	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
+
+	for _, id := range []json.Number{"", "-1", "1.5", "18446744073709551616"} {
+		_, err := binding.GetInvitation(id)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) || invalid.Field != "invitationId" {
+			t.Errorf("GetInvitation(%q) err = %v, want InvalidInputError{invitationId}", id, err)
+		}
+	}
+	if server.got != nil {
+		t.Fatalf("request = %v, want no call", server.got)
+	}
+}
+
 // A refusal reaches the GUI with its gRPC status intact.
 func TestInvitationBinding_GetInvitationReturnsTheRefusal(t *testing.T) {
 	server := &getInvitationServer{err: status.Error(codes.NotFound, "invitation not found")}
 	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
 
-	result, err := binding.GetInvitation(9)
+	result, err := binding.GetInvitation("9")
 	if result != nil {
 		t.Fatalf("result = %v, want nil", result)
 	}
@@ -115,7 +180,7 @@ func TestInvitationBinding_GetInvitationRefusesIDZero(t *testing.T) {
 	server := &getInvitationServer{}
 	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
 
-	_, err := binding.GetInvitation(0)
+	_, err := binding.GetInvitation("0")
 	var invalid *InvalidInputError
 	if !errors.As(err, &invalid) || invalid.Field != "invitationId" {
 		t.Fatalf("err = %v, want InvalidInputError{invitationId}", err)
@@ -144,7 +209,7 @@ func TestInvitationBinding_GetInvitationNeedsTheInvitationService(t *testing.T) 
 	conn.SetClient(&cl)
 	binding := NewInvitationBinding(logger, conn)
 
-	_, err = binding.GetInvitation(7)
+	_, err = binding.GetInvitation("7")
 	var unavailable *ServiceUnavailableError
 	if !errors.As(err, &unavailable) || unavailable.Service != "Invitation" {
 		t.Fatalf("err = %v, want ServiceUnavailableError{Invitation}", err)
@@ -155,7 +220,7 @@ func TestInvitationBinding_GetInvitationNeedsAConnection(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	binding := NewInvitationBinding(logger, NewConnectionBinding(logger))
 
-	_, err := binding.GetInvitation(7)
+	_, err := binding.GetInvitation("7")
 	var notConnected *NotConnectedError
 	if !errors.As(err, &notConnected) {
 		t.Fatalf("err = %v, want NotConnectedError", err)
@@ -287,7 +352,7 @@ func TestInvitationBinding_AcceptInvitationReturnsTheAcceptedInvitation(t *testi
 	}}
 	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
 
-	result, err := binding.AcceptInvitation("  tok-123  ", 42)
+	result, err := binding.AcceptInvitation("  tok-123  ", "42")
 	if err != nil {
 		t.Fatalf("AcceptInvitation: %v", err)
 	}
@@ -307,7 +372,7 @@ func TestInvitationBinding_AcceptInvitationReturnsTheRefusal(t *testing.T) {
 	server := &acceptInvitationServer{err: status.Error(codes.FailedPrecondition, "invitation expired")}
 	binding := invitationBindingOver(t, &embedded.ServiceRegistry{Daemon: platformv1.UnimplementedPlatformDaemonServer{}, Invitation: server})
 
-	result, err := binding.AcceptInvitation("tok-123", 42)
+	result, err := binding.AcceptInvitation("tok-123", "42")
 	if result != nil {
 		t.Fatalf("result = %v, want nil", result)
 	}
@@ -322,17 +387,17 @@ func TestInvitationBinding_AcceptInvitationRefusesMissingInput(t *testing.T) {
 
 	cases := []struct {
 		token string
-		user  uint64
+		user  json.Number
 		field string
 	}{
-		{token: "   ", user: 42, field: "token"},
-		{token: "tok-123", user: 0, field: "userId"},
+		{token: "   ", user: "42", field: "token"},
+		{token: "tok-123", user: "0", field: "userId"},
 	}
 	for _, c := range cases {
 		_, err := binding.AcceptInvitation(c.token, c.user)
 		var invalid *InvalidInputError
 		if !errors.As(err, &invalid) || invalid.Field != c.field {
-			t.Fatalf("AcceptInvitation(%q, %d) err = %v, want InvalidInputError{%s}", c.token, c.user, err, c.field)
+			t.Fatalf("AcceptInvitation(%q, %s) err = %v, want InvalidInputError{%s}", c.token, c.user, err, c.field)
 		}
 	}
 	if server.got != nil {
@@ -344,7 +409,7 @@ func TestInvitationBinding_AcceptInvitationNeedsAConnection(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	binding := NewInvitationBinding(logger, NewConnectionBinding(logger))
 
-	_, err := binding.AcceptInvitation("tok-123", 42)
+	_, err := binding.AcceptInvitation("tok-123", "42")
 	var notConnected *NotConnectedError
 	if !errors.As(err, &notConnected) {
 		t.Fatalf("err = %v, want NotConnectedError", err)

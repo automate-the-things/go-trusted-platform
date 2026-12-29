@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -223,10 +222,12 @@ func runPowerAction(flags *bmcFlags, action PowerAction, getFlags func() *cli.Co
 	if err := doPost(ctx, client, url, payload, &resp); err != nil {
 		return err
 	}
+	// The endpoint does not repeat the profile ID.
+	resp.ProfileID = flags.profileID
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nAction:  %s\nStatus:  %s\n", resp.ProfileID, resp.Action, resp.Status)
@@ -247,14 +248,15 @@ func runPowerStatus(flags *bmcFlags, getFlags func() *cli.CommonFlags) error {
 
 	url := buildURL(flags.serverURL, flags.profileID, "power")
 
-	var resp powerStatusResponse
-	if err := doGet(ctx, client, url, &resp); err != nil {
+	var payload powerStatePayload
+	if err := doGet(ctx, client, url, &payload); err != nil {
 		return err
 	}
+	resp := powerStatusResponse{ProfileID: flags.profileID, PowerState: payload.State}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile:     %s\nPower State: %s\n", resp.ProfileID, resp.PowerState)

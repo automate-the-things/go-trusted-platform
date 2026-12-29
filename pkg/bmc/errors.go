@@ -129,7 +129,14 @@ type ErrBootOverrideUnsupported struct {
 	Vendor  string
 	Device  string
 	Reason  string
+	// Cause is set when the backend was refused for a device its command
+	// does route, and nil when the command cannot route the device. The
+	// dispatch layer falls through to the PATCH only without a cause.
+	Cause error
 }
+
+// Unwrap returns the refusal that kept the backend from a device it routes.
+func (e ErrBootOverrideUnsupported) Unwrap() error { return e.Cause }
 
 func (e ErrBootOverrideUnsupported) Error() string {
 	msg := "bmc: boot override unsupported"
@@ -455,6 +462,28 @@ type ErrCredentialsNotFound struct {
 
 func (e ErrCredentialsNotFound) Error() string {
 	return fmt.Sprintf("bmc: credentials not found: %s", e.Name)
+}
+
+// ErrCredentialsExist indicates a create-only write found an account
+// already stored under the name and wrote nothing.
+type ErrCredentialsExist struct {
+	Name string
+}
+
+func (e ErrCredentialsExist) Error() string {
+	return fmt.Sprintf("bmc: credentials already stored: %s", e.Name)
+}
+
+// ErrCredentialsMalformed indicates the store holds a record under the
+// name that cannot be an account (for example, a record with no data).
+// It is a failed read, not an absence.
+type ErrCredentialsMalformed struct {
+	Name   string
+	Reason string
+}
+
+func (e ErrCredentialsMalformed) Error() string {
+	return fmt.Sprintf("bmc: stored credentials malformed: %s: %s", e.Name, e.Reason)
 }
 
 // ErrInvalidCredentials indicates a credential value or operation

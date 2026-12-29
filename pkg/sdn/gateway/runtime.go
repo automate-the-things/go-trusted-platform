@@ -210,6 +210,9 @@ type HostRuntime struct {
 	// section with ErrRuntimeMissing, since edge admits no device without
 	// the platform's verdict.
 	EdgeVerifier edge.Verifier
+	// Inspection builds the backend the inspection section runs. No
+	// production default: nil fails the section with ErrRuntimeMissing.
+	Inspection InspectionBackendFactory
 	// InterfaceAddress returns the IPv4 address and prefix a provisioning
 	// section serves from on the named interface; nil reads the kernel's
 	// interface addresses.

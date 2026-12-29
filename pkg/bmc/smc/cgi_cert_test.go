@@ -467,6 +467,38 @@ func TestReplace_LoginFails(t *testing.T) {
 	}
 }
 
+// A login redirected to another port of the host is a failed login: the
+// account is not sent to the controller on that port.
+func TestReplace_LoginRedirectedToAnotherPort(t *testing.T) {
+	other := newFakeATEN(t)
+	defer other.close()
+	own := httptest.NewTLSServer(http.RedirectHandler(other.server.URL+cgiLogin, http.StatusTemporaryRedirect))
+	defer own.Close()
+	u, err := url.Parse(own.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
+	cfg := other.cfg()
+	if cfg.Port, err = strconv.Atoi(u.Port()); err != nil {
+		t.Fatalf("server port: %v", err)
+	}
+	m := newFastCertManager(t, cfg)
+	defer m.Close()
+	key := bmc.NewSecret([]byte("k"))
+	defer key.Destroy()
+
+	err = m.ReplaceWebCertificate(context.Background(), []byte("c"), key)
+	var want ErrLoginFailed
+	if !errors.As(err, &want) || want.StatusCode != http.StatusTemporaryRedirect {
+		t.Errorf("err = %v, want ErrLoginFailed with status 307", err)
+	}
+	other.mu.Lock()
+	defer other.mu.Unlock()
+	if len(other.requests) != 0 || other.loginFormBody != "" {
+		t.Errorf("the other port got %v with login form of %d bytes, want nothing", other.requests, len(other.loginFormBody))
+	}
+}
+
 func TestReplace_NoSIDReturned(t *testing.T) {
 	f := newFakeATEN(t)
 	defer f.close()

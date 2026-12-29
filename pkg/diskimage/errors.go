@@ -105,6 +105,23 @@ func (e *InspectError) Error() string {
 // Unwrap returns the underlying error.
 func (e *InspectError) Unwrap() error { return e.Err }
 
+// DisklessBootPartError reports a file of the diskless boot image that the
+// installed root did not give.
+type DisklessBootPartError struct {
+	// Part is the file, by what it is: "kernel", "initramfs", "EFI stub" or
+	// "release file".
+	Part string
+	Err  error
+}
+
+// Error implements error.
+func (e *DisklessBootPartError) Error() string {
+	return "diskless boot parts: no " + e.Part + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying error.
+func (e *DisklessBootPartError) Unwrap() error { return e.Err }
+
 // BootError reports a failed step of Boot, the emulated boot of an image.
 type BootError struct {
 	Step string

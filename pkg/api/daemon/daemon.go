@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -51,6 +52,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
@@ -146,8 +148,11 @@ type Daemon struct {
 	logger *logging.Logger
 	// forceStop is fired by ForceStop before it takes mu, so a graceful
 	// Stop holding mu while a PXE backend Close hangs gives way (#1694).
-	forceStop  forceStopSignal
-	grpcServer GRPCServerInterface // gRPC server for TCP
+	forceStop forceStopSignal
+	// grpcDrained is set while Stop, having drained both gRPC servers, runs
+	// the service shutdown, so stopServers does not drain them again.
+	grpcDrained atomic.Bool
+	grpcServer  GRPCServerInterface // gRPC server for TCP
 	// grpcTLSCredsAttached records, immutably at construction, whether New
 	// attached TLS transport credentials to grpcServer. Start refuses to
 	// bind the TCP listener on this flag rather than by re-reading the
@@ -174,28 +179,31 @@ type Daemon struct {
 	grpcListener net.Listener
 	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
 	// (owner ruling 369 d); it is the stats handler of grpcServer.
-	grpcBootStats      *bootConnStats
-	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
-	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
-	quicServer         QUICServerInterface
-	quicHandler        *QUICServiceHandler
-	restServer         RESTServerInterface
-	service            *Service
-	caService          *CAGRPCService
-	sdnService         *SDNService
-	kmsService         *KMSService
-	kmsPlatformGRPC    *grpccreds.KMSGRPCService
-	kmsPlatformBackend *PlatformKMSBackend
-	iamService         *IAMService
-	tenantService      *TenantService
-	vtpmService        *VTPMServiceServer
-	deviceService      *DeviceGRPCService
-	computeService     *ComputeGRPCService
-	idevidService      *IDevIDGRPCService
-	tpmService         *TPMGRPCService
-	barrierService     *BarrierGRPCService
-	attestationService *AttestationServiceServer
-	registryService    *grpccreds.RegistryGRPCService
+	grpcBootStats   *bootConnStats
+	grpcUDSServer   GRPCServerInterface // gRPC server for Unix socket
+	grpcUDSListener net.Listener        // Unix socket listener for gRPC
+	quicServer      QUICServerInterface
+	quicHandler     *QUICServiceHandler
+	restServer      RESTServerInterface
+	service         *Service
+	caService       *CAGRPCService
+	sdnService      *SDNService
+	// stopTopologyPublisher ends the writes of this host's topology record;
+	// Start sets it, mu guards it.
+	stopTopologyPublisher func()
+	kmsService            *KMSService
+	kmsPlatformGRPC       *grpccreds.KMSGRPCService
+	kmsPlatformBackend    *PlatformKMSBackend
+	iamService            *IAMService
+	tenantService         *TenantService
+	vtpmService           *VTPMServiceServer
+	deviceService         *DeviceGRPCService
+	computeService        *ComputeGRPCService
+	idevidService         *IDevIDGRPCService
+	tpmService            *TPMGRPCService
+	barrierService        *BarrierGRPCService
+	attestationService    *AttestationServiceServer
+	registryService       *grpccreds.RegistryGRPCService
 	// dbKeySigner performs control-plane Secure Boot DB digest signing for
 	// resign-mode "remote" nodes via the config delivery /provisioning/sign
 	// endpoint. nil when no server-side KMS/CA is available.
@@ -559,10 +567,14 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 	}
 
-	// Create a default in-memory IPAM allocator. This allows IPAM pool CRUD to
-	// work over all transports even when no persistent backend is configured.
-	// Production deployments replace this with a QuicBaaS-backed allocator.
-	defaultIPAM := ipambackends.NewMemoryBackend()
+	// Every transport serves the one IPAM allocator the application filled at
+	// start: a second one would hide the seeded pools and keep a pool made
+	// through the API out of the configured backend. Without one (the SDN
+	// start built no IPAM) pool CRUD still works, from memory.
+	ipamAllocator := config.IPAMAllocator
+	if ipamAllocator == nil {
+		ipamAllocator = ipambackends.NewMemoryBackend()
+	}
 
 	// Build the local gateway perf backend when the daemon has OVS access.
 	// The perf service measures REAL flow programming (timed
@@ -597,7 +609,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("Gateway LB, NAT64 and perf served from gatewayd over IPC",
 			"socket", config.GatewayDatapathSocket)
 	}
-	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(defaultIPAM))...)
+	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(ipamAllocator))...)
 	if grpcServer != nil {
 		platformv1.RegisterGatewayServiceServer(grpcServer, gatewayService)
 	}
@@ -783,12 +795,7 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 			config.DeviceService,
 			config.DeviceProfileService,
 			logger.Slog(),
-			WithDeviceAKTrust(caHolder),
-			WithDeviceVerdictSink(deviceVerdictSink(config)),
-			WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger.Slog())),
-			WithDeviceLifecycle(config.DeviceLifecycle),
-			WithDeviceTemplateService(config.DeviceTemplateService),
-			WithDeviceBootCA(caHolder),
+			deviceGRPCOptions(config, caHolder, logger.Slog())...,
 		)
 
 		// Register with TCP gRPC server if enabled
@@ -1013,6 +1020,16 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	// servicer is set every RPC returns Unavailable.
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
+
+	// The network topology names this host by its cluster node id, has the
+	// overlay's tunnels, and reads the other hosts from their records in the
+	// system tenant's store.
+	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
+	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
+	if storage := platformStorage(config); storage != nil {
+		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
+	}
+	sdnService.setTopologySource(topologySrc)
 
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
@@ -1331,9 +1348,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 
 		// Wire the full gateway QUIC adapter so that IPAM pool CRUD (sub-opcodes
 		// 0x08, 0x0C-0x0F) and zone operations (0x10-0x14) are both served over QUIC.
-		// defaultIPAM is the in-memory allocator created above. zoneSvcInstance may
-		// be nil — zone methods degrade to StatusUnavailable in that case.
-		quicGatewaySvc := newFullGatewayQUICAdapter(defaultIPAM, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
+		// ipamAllocator is the one the gRPC, REST and MCP transports serve.
+		// zoneSvcInstance may be nil — zone methods degrade to
+		// StatusUnavailable in that case.
+		quicGatewaySvc := newFullGatewayQUICAdapter(ipamAllocator, zoneSvcInstance, gatewayService, gatewayService, gatewayService, gatewayService)
 		gatewayQUICHandler := quic.NewGatewayHandler(quicLogger, quicGatewaySvc)
 		// The perf sub-opcodes (0x36-0x38) read the shared gateway service's
 		// perf backend like every other transport; with none wired they
@@ -1682,6 +1700,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
@@ -2993,6 +3017,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if d.deviceService != nil {
 		d.deviceService.StartChallengeSweeper(attestChallengeSweepInterval)
 	}
+	if d.sdnService != nil {
+		d.stopTopologyPublisher = d.sdnService.startTopologyPublisher(d.logger)
+	}
 	d.running.Store(true)
 
 	// Attach overlay IPsec to charon behind the floor New installed.
@@ -3038,6 +3065,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	if !d.running.Load() {
 		return ErrDaemonNotRunning{}
 	}
+
+	// End the service's open streams first: the drains below wait for them.
+	d.service.closeStreams()
 
 	// Close health registry
 	if d.healthRegistry != nil {
@@ -3103,14 +3133,21 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
 
+	// Both gRPC servers drain within one deadline.
+	drainCtx, cancelDrain := context.WithTimeout(ctx, d.config.ShutdownTimeout)
+	defer cancelDrain()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
 		d.logger.Info("Stopping gRPC UDS server...")
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -3119,7 +3156,7 @@ func (d *Daemon) Stop(ctx context.Context) error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(drainCtx, "TCP", d.grpcServer)
 		d.logger.Info("gRPC TCP server stopped")
 	}
 	if d.grpcListener != nil {
@@ -3131,13 +3168,53 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closePXEBackend("stop", 0)
 
 	// Trigger shutdown through the service
-	_, err := d.service.Shutdown(ctx, &platformv1.ShutdownRequest{
+	d.grpcDrained.Store(true)
+	defer d.grpcDrained.Store(false)
+	_, err := d.service.shutdown(ctx, &platformv1.ShutdownRequest{
 		Graceful:       true,
 		TimeoutSeconds: uint32(d.config.ShutdownTimeout.Seconds()),
 	})
 
 	d.running.Store(false)
 	return err
+}
+
+// drainGRPCServer stops server gracefully and returns once it is drained. A
+// call that does not end, such as a stream whose client stopped reading so
+// that its Send is blocked, holds GracefulStop: when ctx ends or a ForceStop
+// fires, the transports are closed instead, which fails the blocked calls. A
+// handler that ignores its cancelled context is not waited for beyond
+// forceStopTimeoutSeconds.
+func (d *Daemon) drainGRPCServer(ctx context.Context, name string, server GRPCServerInterface) {
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		server.GracefulStop()
+	}()
+	select {
+	case <-drained:
+		return
+	case <-ctx.Done():
+	case <-d.forceStop.wait():
+	}
+	d.logger.Warn("gRPC server did not drain; closing its connections", "server", name)
+
+	// GracefulStop holds the server's lock while it waits for a handler whose
+	// connection is already gone, and Stop needs that lock, so neither may be
+	// waited for without a bound.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		server.Stop()
+		<-drained
+	}()
+	timer := time.NewTimer(forceStopTimeoutSeconds * time.Second)
+	defer timer.Stop()
+	select {
+	case <-stopped:
+	case <-timer.C:
+		d.logger.Warn("gRPC handlers still running after their connections closed", "server", name)
+	}
 }
 
 // forceStopTimeoutSeconds is the deadline ForceStop hands each service's
@@ -3294,6 +3371,9 @@ func (d *Daemon) ForceStop() error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3319,7 +3399,7 @@ func (d *Daemon) ForceStop() error {
 	d.closePXEBackend("force stop", forceStopTimeoutSeconds*time.Second)
 
 	// Force shutdown through the service
-	_, _ = d.service.Shutdown(context.Background(), &platformv1.ShutdownRequest{
+	_, _ = d.service.shutdown(context.Background(), &platformv1.ShutdownRequest{
 		Graceful:       false,
 		TimeoutSeconds: forceStopTimeoutSeconds,
 	})
@@ -3620,8 +3700,8 @@ func (d *Daemon) MCPServiceProvider() *MCPServiceProvider {
 // serve (and every embedded host) sets it through appbackends.WireSDKBackends
 // with a servicer over the embedded go-quicbaas service, which reads the Raft
 // cluster that service already runs (status, nodes, leader). Leave and Join
-// answer Unavailable because the pinned go-quicbaas has no leave or join seam. The
-// build-tagged *ClusterService is not what is injected here. See #334.
+// answer Unavailable because the pinned go-quicbaas has no leave or join seam.
+// See #334.
 func (d *Daemon) SetClusterService(svc ClusterServicer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -3886,11 +3966,18 @@ func (d *Daemon) autoStartServices(ctx context.Context) {
 	}
 }
 
-// stopServers stops all server components
+// stopServers stops all server components, draining the gRPC servers within
+// one shutdown timeout. It does nothing when Stop has drained them already.
 func (d *Daemon) stopServers() error {
+	if d.grpcDrained.Load() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d.config.ShutdownTimeout)
+	defer cancel()
+
 	// Stop gRPC UDS server if running
 	if d.grpcUDSServer != nil {
-		d.grpcUDSServer.GracefulStop()
+		d.drainGRPCServer(ctx, "UDS", d.grpcUDSServer)
 		if d.grpcUDSListener != nil {
 			_ = d.grpcUDSListener.Close()
 		}
@@ -3898,7 +3985,7 @@ func (d *Daemon) stopServers() error {
 
 	// Stop gRPC TCP server if running
 	if d.grpcServer != nil {
-		d.grpcServer.GracefulStop()
+		d.drainGRPCServer(ctx, "TCP", d.grpcServer)
 	}
 	if d.grpcListener != nil {
 		_ = d.grpcListener.Close()
@@ -4180,6 +4267,21 @@ func (d *Daemon) SetFIDO2Backend(b FIDO2Backend) {
 	}
 	svc.service.SetBackend(b)
 	d.logger.Info("FIDO2 backend wired")
+}
+
+// deviceGRPCOptions are the options of the daemon's device service. The
+// service requires a server-issued challenge on every attest request; the QUIC
+// handler and the MCP provider follow the same service (#2136).
+func deviceGRPCOptions(config *Config, caHolder *CAHolder, logger *slog.Logger) []DeviceGRPCOption {
+	return []DeviceGRPCOption{
+		WithDeviceAttestChallengeRequired(),
+		WithDeviceAKTrust(caHolder),
+		WithDeviceVerdictSink(deviceVerdictSink(config)),
+		WithDeviceAttestCertRecorder(newDeviceAttestCertRecorder(config, logger)),
+		WithDeviceLifecycle(config.DeviceLifecycle),
+		WithDeviceTemplateService(config.DeviceTemplateService),
+		WithDeviceBootCA(caHolder),
+	}
 }
 
 // deviceVerdictSink returns the attestation service as the sink for device

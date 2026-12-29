@@ -34,7 +34,7 @@ type RootRouter interface {
 	// mounted anything.
 	RegisterEdgeRoutes(root *mux.Router, baseURI string) bool
 	// RegisterProvisioningRoutes mounts only the boot-time config fetch
-	// (GET baseURI/devices/config) a provisioning listener carries, and
+	// (GET baseURI/platform/devices/config) a provisioning listener carries, and
 	// reports whether it mounted it (#177).
 	RegisterProvisioningRoutes(root *mux.Router, baseURI string) bool
 	// RegisterCanonicalRoutes mounts the trust-bootstrap bundle at its

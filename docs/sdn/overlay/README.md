@@ -1,6 +1,6 @@
 # VXLAN Overlay Networking
 
-> **Status: REFERENCE** · Last verified: 2026-10-15
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Overview of the EVPN/VXLAN overlay.
 
 Multi-host overlay networking for east-west VM and container traffic.
@@ -54,9 +54,11 @@ components in [architecture.md](architecture.md).
 
 ## VTEP Discovery
 
-VTEPs learn about each other from EVPN, not from replicated state:
+Gateways (gatewayd) learn each other's VTEPs from EVPN, not from replicated
+state:
 
-1. Host A adds a VNI and joins its EVI, originating a Type-3 route.
+1. Host A's gatewayd joins the EVI of each configured VNI, originating a
+   Type-3 route.
 2. Host B imports it: Host A's VTEP is authorised to send on that VNI and
    joins the VNI's flood list.
 3. As hosts learn local MACs, their Type-2 routes install the MAC and IRB
@@ -95,7 +97,7 @@ platformctl sdn overlay vni list
 ### Check Connectivity
 
 ```bash
-# The one VXLAN port and its options
+# The one VXLAN port and its options (a host running gatewayd's overlay)
 ovs-vsctl list interface vxlan-evpn
 
 # Underlay reachability and MTU to the remote VTEP
@@ -110,7 +112,8 @@ nc -zuv 192.0.2.2 4789
 | [Architecture](architecture.md) | Components, the VXLAN port, encapsulation and MTU |
 | [Overlay handler](../../gateway/engineering.md#the-overlay-handler-overlaymodehandler) | The OpenFlow data plane |
 | [Configuration](configuration.md) | Complete configuration reference |
-| [API Reference](api-reference.md) | Multi-protocol API documentation |
+| [API Reference](api.md#operations-and-data-types) | Multi-protocol API documentation |
+| [Operations](operations.md) | Day-to-day procedures |
 
 ## Performance Considerations
 
