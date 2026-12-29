@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -456,10 +457,14 @@ func (p *MCPServiceProvider) LUKSEnrollTPM(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
+	pcrs, err := luksPCRsArg(args)
+	if err != nil {
+		return nil, ErrLUKSOperation{Cause: err}
+	}
 	req := &LUKSEnrollTPMRequest{
 		Device:             mapGetString(args, "device"),
 		ExistingPassphrase: mapGetString(args, "existing_passphrase"),
-		PCRs:               mapGetInt32Slice(args, "pcrs"),
+		PCRs:               pcrs,
 		Handle:             mapGetString(args, "handle"),
 	}
 	result, err := svc.EnrollTPM(ctx, req)
@@ -713,6 +718,40 @@ func luksSlotFromNumber(number json.Number) (int32, error) {
 		return 0, ErrLUKSSlotRequired
 	}
 	return int32(slot), nil
+}
+
+// luksPCRsArg returns the "pcrs" argument of the TPM enrolment tool. A value
+// that is not a list of whole int32 numbers is refused with ErrLUKSPCRInvalid:
+// dropping or rounding an entry would bind the keyslot to other PCRs than the
+// caller named, or to none. LUKSService checks the range.
+func luksPCRsArg(args map[string]interface{}) ([]int32, error) {
+	raw, given := args["pcrs"]
+	if !given || raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%w: pcrs is not a list", ErrLUKSPCRInvalid)
+	}
+	for _, entry := range list {
+		var pcr float64
+		switch v := entry.(type) {
+		case float64:
+			pcr = v
+		case int:
+			pcr = float64(v)
+		case int32:
+			pcr = float64(v)
+		case int64:
+			pcr = float64(v)
+		default:
+			return nil, fmt.Errorf("%w: %v is not a number", ErrLUKSPCRInvalid, entry)
+		}
+		if pcr != math.Trunc(pcr) || pcr < math.MinInt32 || pcr > math.MaxInt32 {
+			return nil, fmt.Errorf("%w: %v is not a PCR index", ErrLUKSPCRInvalid, entry)
+		}
+	}
+	return mapGetInt32Slice(args, "pcrs"), nil
 }
 
 func mapGetInt32(args map[string]interface{}, key string) int32 {
