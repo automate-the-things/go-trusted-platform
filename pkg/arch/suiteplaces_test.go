@@ -46,7 +46,8 @@ var suitesOutside = map[string]string{
 
 	"pkg/api/daemon/iam_*_stub_test.go":              "needs a build without the iam tag, which no shipped binary uses",
 	"pkg/app/backends/luks_integration_test.go":      "needs root and a loop device",
-	"pkg/cli/commands/kms/key_*_test.go":             "does not compile: the KMS client has none of the methods its key_safety tag expects",
+	"pkg/cli/commands/kms/key_extended_test.go":      "does not compile: it tests parsers the KMS commands no longer have and the commands of the key_safety tag",
+	"pkg/cli/commands/kms/key_safety_test.go":        "does not compile: the KMS client has none of the methods its key_safety tag expects",
 	"pkg/compute/*/cloud_integration_test.go":        "launches billed instances in a real cloud account, which only its make target names",
 	"pkg/compute/aws/floci_integration_test.go":      "needs the Floci cloud emulator, a container only its make target starts",
 	"pkg/sdn/gateway/commands/*_netns_test.go":       "needs root and CAP_NET_ADMIN to make network namespaces",
