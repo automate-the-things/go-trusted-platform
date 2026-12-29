@@ -176,9 +176,9 @@ On a node that is not confidential, two tenants may have their stores open at th
 | A node of its own | `dedicated_node` in the tenant's policy | every other tenant's stores and keys, the system tenant's own included |
 | A container on that node | The same, with units of class `node`; the tenant's own go-quicbaas node may itself be a measured container (go-quicbaas `tenant-node-container`) | the same. The node's operator is not kept out |
 | A confidential VM of its own | The same, with `require_attestation` and a selector on the platform class | every other tenant, the host and its operator |
-| A container inside that confidential VM | The line above, with units of class `node` on it; or the class `confidential-vm` for one unit | the same, with the hardware, the confidential VM and the container in one manifest (`host-guest-linkage`) |
+| A container inside that confidential VM | The line above, with units of class `node` on it; or the class `confidential-vm` for one unit | the same, with the hardware, the confidential VM and the container in one manifest, which says whether the host under it is `declared` or `verified` (`host-guest-linkage`) |
 
-A dedicated node still holds what every node of the cluster holds of a tenant, the residual list of [§6.5](#65-where-a-tenants-control-plane-and-datastore-run). The node names its tenant in its own measured configuration too (`tenant.dedicated_to`), so its evidence shows for whom it runs.
+In a cluster a dedicated node does not hold the system tenant's home either, once that home is a store of its own; a standalone node keeps it, since there is no other node. A dedicated node still holds what every node of the cluster holds of a tenant, the residual list of [§6.5](#65-where-a-tenants-control-plane-and-datastore-run). The node names its tenant in its own measured configuration too (`tenant.dedicated_to`), so its evidence shows for whom it runs.
 
 Rejected: per-unit CVMs as the default (cost, and lost Kubernetes semantics, for a threat, the tenant's own administrator, that signed policy already bounds); shared multi-tenant confidential nodes (a kernel escape would cross tenants).
 
