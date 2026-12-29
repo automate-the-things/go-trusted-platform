@@ -44,10 +44,29 @@ persistent NV handle.`,
 
 	cmd.Flags().StringVar(&f.device, "device", "", "LUKS device path (auto-detected if empty)")
 	cmd.Flags().StringVar(&f.existingPassphrase, "existing-passphrase", "", "existing passphrase")
-	cmd.Flags().Int32SliceVar(&f.pcrs, "pcrs", nil, "PCR indices to bind to (comma-separated)")
+	cmd.Flags().Int32SliceVar(&f.pcrs, "pcrs", nil, "PCR indices to bind to, 0-23, each once (comma-separated)")
 	cmd.Flags().StringVar(&f.handle, "handle", "", "persistent NV handle (for example 0x81000003)")
 
 	return cmd
+}
+
+// maxPCR is the highest PCR index of a TPM 2.0 PCR bank.
+const maxPCR = 23
+
+// checkPCRs refuses an index outside 0 to maxPCR and an index given twice. An
+// empty list is valid: it binds the keyslot to no PCR.
+func checkPCRs(pcrs []int32) error {
+	seen := make(map[int32]struct{}, len(pcrs))
+	for _, pcr := range pcrs {
+		if pcr < 0 || pcr > maxPCR {
+			return ErrInvalidPCR{PCR: pcr}
+		}
+		if _, repeated := seen[pcr]; repeated {
+			return ErrInvalidPCR{PCR: pcr, Repeated: true}
+		}
+		seen[pcr] = struct{}{}
+	}
+	return nil
 }
 
 // runEnrollTPM dispatches "luks enroll-tpm" to the SDK.
@@ -57,6 +76,9 @@ func runEnrollTPM(commonFlags *cli.CommonFlags, f *enrollTPMFlags) error {
 	}
 	if f.existingPassphrase == "" {
 		return ErrExistingPassphraseRequired{}
+	}
+	if err := checkPCRs(f.pcrs); err != nil {
+		return err
 	}
 	device, err := resolveDevice(f.device)
 	if err != nil {
