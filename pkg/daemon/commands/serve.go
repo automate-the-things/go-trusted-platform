@@ -27,7 +27,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -1173,7 +1172,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	logger.Info("Platform daemon started", "socket", platformDaemon.SocketPath())
 
 	// Every return from here on stops the daemon and the web servers.
-	stop := &serveStop{logger: logger, stopDaemon: platformDaemon.Stop}
+	stop := newServeStop(logger, platformDaemon.Stop, len(App.WebServices))
 	if switchSvc != nil {
 		stop.closeSwitches = switchSvc.Close
 	}
@@ -1181,8 +1180,8 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 
 	// The web services, and the ACME server some of them carry, run here
 	// rather than in the daemon. Count the ones serving so the daemon's
-	// service status reports them as they are. A listener failure is fatal
-	// to the process, so a web service is serving for as long as Run blocks.
+	// service status reports them as they are. Run returns when a listener
+	// fails, so a web service is serving for as long as Run blocks.
 	var webServing, acmeServing atomic.Int32
 	platformDaemon.SetSubsystemProbe(platformv1.ServiceType_SERVICE_TYPE_WEBSERVICE, func() bool {
 		return webServing.Load() > 0
@@ -1191,10 +1190,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		return acmeServing.Load() > 0
 	})
 
-	var wg sync.WaitGroup
 	for _, wsConfig := range App.WebServices {
-		wg.Add(1)
-
 		wsName := wsConfig.Name
 		if wsName == "" {
 			wsName = "default"
@@ -1205,7 +1201,6 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if wsKeyAttrs == nil {
 			logger.Error(&MessageError{Msg: "key attributes not found"}, "Failed to get key attributes for webservice", "name", wsName)
 			cmd.PrintErrln(fmt.Sprintf("Failed to get key attributes for webservice %s: key attributes not initialized", wsName))
-			wg.Done()
 			continue
 		}
 
@@ -1620,7 +1615,7 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			}
 		}
 
-		webserver := webservice.NewWebServerV1(
+		webserver, err := webservice.NewWebServerV1(
 			ctx,
 			App.DebugFlag,
 			logger,
@@ -1629,7 +1624,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 			wsConfig,
 			restHandlerRegistry,
 			wsKeyAttrs)
-		stop.webServers = append(stop.webServers, webserver)
+		if err != nil {
+			logger.Error(err, "Failed to create webservice", "name", wsName)
+			cmd.PrintErrln(fmt.Sprintf("Failed to create webservice %s: %v", wsName, err))
+			return webServiceFailed(wsName, err)
+		}
 
 		// Let certificate renewal put a new certificate into service on this
 		// listener. Without it the sweep issues certificates the endpoint never
@@ -1641,14 +1640,12 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 		if servesACME {
 			acmeServing.Add(1)
 		}
-		go func(ws *webservice.WebServerV1) {
-			defer wg.Done()
-			ws.Run()
+		stop.runWebServer(wsName, webserver, func() {
 			webServing.Add(-1)
 			if servesACME {
 				acmeServing.Add(-1)
 			}
-		}(webserver)
+		})
 	}
 
 	var noiseServer *noiseapi.Server
@@ -1681,7 +1678,11 @@ func runWithWebservices(cmd *cobra.Command, ctx context.Context, sigChan chan os
 	cmd.Println("Platform daemon running with webservices. Press Ctrl+C to stop.")
 
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	<-sigChan
+	if err := stop.wait(sigChan); err != nil {
+		logger.Error(err, "A webservice failed; shutting down")
+		cmd.PrintErrln(err.Error())
+		return err
+	}
 
 	logger.Info("Shutdown signal received")
 	cmd.Println("\nShutting down...")
