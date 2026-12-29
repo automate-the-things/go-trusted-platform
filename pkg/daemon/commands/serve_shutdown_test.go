@@ -212,6 +212,11 @@ func TestShutdown_NoSwitchServiceStillStops(t *testing.T) {
 
 type orderedWebServer struct{ order *[]string }
 
+func (w orderedWebServer) Run() error { return nil }
+
+// Run never serves: the tests using blockingWebServer only stop it.
+func (w *blockingWebServer) Run() error { return nil }
+
 func (w orderedWebServer) Shutdown() { *w.order = append(*w.order, "web") }
 
 // TestServeStop_StopsEverythingOnceInOrder pins the stop a failed startup step
