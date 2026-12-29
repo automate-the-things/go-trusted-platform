@@ -39,7 +39,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -395,10 +394,7 @@ func decodeJSONResult(data []byte, result interface{}) error {
 		return decodeStatusResponse(data, resp)
 	}
 	if msg, ok := result.(proto.Message); ok {
-		opts := protojson.UnmarshalOptions{
-			DiscardUnknown: true,
-		}
-		return opts.Unmarshal(data, msg)
+		return decodeProtoBody(data, msg)
 	}
 	return json.Unmarshal(data, result)
 }
