@@ -593,12 +593,27 @@ Non-negotiable, and enforced by signature rather than convention:
 
 ## 9. Concurrency
 
-- `Service.clients` is a `sync.Map` whose writes `cacheMu` guards. `clientFor`
-  builds a client without the mutex and stores it under it. It closes its own
-  client when another caller stored one of the same settings first, and closes it
-  and reads the profile again when the cache entry changed to other settings or
-  was invalidated meanwhile, so a client of an older account never replaces a
-  newer one. No mutex is held across a network dial.
+- `Service.clients` is a map guarded by `cacheMu`. `clientFor` reads the profile's
+  configuration on every call and uses the cached client only while its endpoint
+  and account are the current ones; otherwise it builds a client without the
+  mutex and stores it under it. It closes its own client when another caller
+  stored one of the same settings first, and closes it and reads the profile
+  again when the cache entry changed to other settings or was invalidated
+  meanwhile, so a client of an older account never replaces a newer one.
+  `Service.builds` tracks the `clientFor` calls that read a configuration or
+  build a client, per profile, and only those: `Invalidate` marks its own
+  profile's builds stale, so their clients are closed and rebuilt from the
+  current configuration, and leaves other profiles' builds alone.
+- `Invalidate`, `Close` and a `clientFor` that replaces a client take it out of
+  the map under the mutex, so exactly one of them closes each client; a
+  replacement cached while `Close` runs stays cached. An operation holds its
+  client from `clientFor` until `release`, and a client that left the map is
+  closed only after its last operation, so an operation overlapping an
+  invalidation or a changed account finishes on the client it started with and
+  never sees `ErrClientClosed`. `Invalidate` and `Close` wait for that.
+  `clientFor` does not: it closes an idle replaced client itself and leaves a
+  busy one to a goroutine, tracked in `Service.replaced` so that `Close` waits
+  for it. No mutex is held across a network dial, that wait or a client close.
 - `ipmiClient` is shared by every caller of a profile, so its lifecycle is
   locked in two layers. `openMu` serialises lazy establishment (`ensureOpen`,
   `ensureRedfishClient`), so concurrent first callers open exactly one RMCP+
@@ -755,7 +770,8 @@ Structured events emitted by this feature:
 | `bmc: autocert: primary backend unsupported, trying fallback` | `ReplaceWebCertificate` | `primary`, `fallback`, `error` |
 | `bmc: autocert: fallback backend succeeded` | same | `backend` |
 | `bmc: created Redfish fallback client for virtual media` | `ipmiClient.ensureRedfishClient` | `address` |
-| `bmc: failed to close duplicate client`, `bmc: failed to close stale client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close duplicate client`, `bmc: failed to close stale client`, `bmc: failed to close replaced client` | `Service.clientFor` | `profile_id`, `error` (warn) |
+| `bmc: failed to close invalidated client` | `Service.Invalidate` | `profile_id`, `error` (warn) |
 | `bmc: rotation: new password stored, applying to BMC` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: verified` | `RotateOnce` | `name`, `slot` |
 | `bmc: rotation: apply or verify failed, attempting rollback` | `RotateOnce` | `name`, `slot`, `cause` |

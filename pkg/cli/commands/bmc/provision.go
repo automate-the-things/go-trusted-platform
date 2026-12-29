@@ -15,7 +15,6 @@ package bmc
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 
@@ -93,8 +92,8 @@ func runProvision(flags *bmcFlags, isoURL string, getFlags func() *cli.CommonFla
 	}
 
 	commonFlags := getFlags()
-	if commonFlags != nil && commonFlags.OutputFormat == cli.OutputFormatJSON {
-		return json.NewEncoder(os.Stdout).Encode(resp)
+	if wantsStructured(commonFlags) {
+		return printStructured(commonFlags, resp)
 	}
 
 	fmt.Fprintf(os.Stdout, "Profile: %s\nStatus:  %s\n", resp.ProfileID, resp.Status)

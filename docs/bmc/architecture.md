@@ -124,23 +124,28 @@ platformctl  ──HTTPS──▶ platformd REST  /api/v1/bmc/42/power  {"action
                             │
                             ├─▶ bmc.Service.PowerOn(ctx, 42)
                             │       │
-                            │       ├─▶ clients.Load(42)  ── hit ──▶ cached Client
+                            │       ├─▶ ProfileStore.Get(ctx, 42)
+                            │       │      deviceProfileStore →
+                            │       │      entities.DeviceProfile.BMC
+                            │       │      → *bmc.Config (+ TLSProvider)
                             │       │
-                            │       └─ miss ─▶ ProfileStore.Get(ctx, 42)
-                            │                    │  deviceProfileStore →
-                            │                    │  entities.DeviceProfile.BMC
-                            │                    │  → *bmc.Config (+ TLSProvider)
-                            │                    └─▶ ClientFactory.NewClient(cfg)
-                            │                          └─▶ Config.Validate()
+                            │       ├─▶ clients[42], same endpoint and account ─▶ cached Client
+                            │       │
+                            │       └─ else ─▶ ClientFactory.NewClient(cfg)
+                            │                    └─▶ Config.Validate()
                             │
                             └─▶ Client.PowerOn(ctx)
                                    └─ IPMI 2.0 RMCP+ Chassis Control  (UDP 623)
 ```
 
-Two concurrent requests for the same profile may both construct a client, and
-the loser closes its own copy rather than taking a lock across a network dial.
-When the winner has other settings, such as a rotated password, the loser reads
-the profile again.
+The profile's configuration is read on every call, and the cached client is used
+only while its endpoint and account are the current ones. The client cache is a
+map under a mutex: two concurrent requests for the same profile may both
+construct a client, and the loser closes its own copy rather than taking a lock
+across a network dial. When the winner has other settings, such as a rotated
+password, the loser reads the profile again. A client replaced because its
+settings changed is closed after the operations running on it ended; calls with
+the new settings do not wait for that.
 
 **What crosses a host boundary:** the RMCP+ / HTTPS leg to the BMC, on the
 out-of-band management network. **What is persisted:** nothing on this path —
