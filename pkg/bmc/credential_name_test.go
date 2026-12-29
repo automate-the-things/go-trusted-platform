@@ -43,9 +43,9 @@ func TestCredentialName(t *testing.T) {
 	}
 }
 
-// Redfish on TCP port 623 is not the IPMI service on UDP port 623, whose
-// controller shares its account with Redfish on port 443.
-func TestConfigCredentialName_RedfishOnTheIPMIPort(t *testing.T) {
+// Only IPMI on UDP 623 and Redfish on TCP 443 are one controller and share a
+// name. On any other port number the UDP and the TCP service have a name each.
+func TestConfigCredentialName_UDPAndTCPServices(t *testing.T) {
 	for _, tc := range []struct {
 		address  string
 		port     int
@@ -58,10 +58,20 @@ func TestConfigCredentialName_RedfishOnTheIPMIPort(t *testing.T) {
 		{"192.0.2.10", 623, ProtocolRedfish, "192.0.2.10:623"},
 		{"2001:db8::10", 623, ProtocolRedfish, "[2001:db8::10]:623"},
 		{"192.0.2.10", 8443, ProtocolRedfish, "192.0.2.10:8443"},
+		{"192.0.2.10", 0, ProtocolIPMI, "192.0.2.10"},
+		{"192.0.2.10", 8443, ProtocolIPMI, "192.0.2.10:udp-8443"},
+		{"192.0.2.10", 443, ProtocolIPMI, "192.0.2.10:udp-443"},
+		{"2001:db8::10", 8443, ProtocolIPMI, "[2001:db8::10]:udp-8443"},
 	} {
 		cfg := &Config{Address: tc.address, Port: tc.port, Protocol: tc.protocol}
 		if got := ConfigCredentialName(cfg); got != tc.want {
 			t.Errorf("ConfigCredentialName(%s, %d, %s) = %q, want %q", tc.address, tc.port, tc.protocol, got, tc.want)
+		}
+		if err := validateName(tc.want); err != nil {
+			t.Errorf("%q is not a valid store name: %v", tc.want, err)
+		}
+		if back := NameFromCredentialPath(CredentialPath(tc.want)); back != tc.want {
+			t.Errorf("name from the path of %q = %q", tc.want, back)
 		}
 	}
 }
