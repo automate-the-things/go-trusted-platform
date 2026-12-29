@@ -139,6 +139,7 @@ var methodAdmissions = map[string]admission{
 	ipcv1.GatewayServicesService_PerfDatapath_FullMethodName:   supervisorOrPlatform,
 	ipcv1.GatewayServicesService_PerfConntrack_FullMethodName:  supervisorOrPlatform,
 	ipcv1.GatewayServicesService_BGPStatus_FullMethodName:      supervisorOrPlatform,
+	ipcv1.GatewayServicesService_RoutingProcess_FullMethodName: supervisorOrPlatform,
 	ipcv1.GatewayServicesService_BGPPeers_FullMethodName:       supervisorOrPlatform,
 	ipcv1.GatewayServicesService_BGPPrefixes_FullMethodName:    supervisorOrPlatform,
 	ipcv1.GatewayServicesService_BGPAnnounce_FullMethodName:    supervisorOrPlatform,

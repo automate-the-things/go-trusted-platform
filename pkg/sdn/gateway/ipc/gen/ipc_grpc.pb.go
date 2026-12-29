@@ -609,6 +609,7 @@ const (
 	GatewayServicesService_BGPPrefixes_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPPrefixes"
 	GatewayServicesService_BGPAnnounce_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPAnnounce"
 	GatewayServicesService_BGPWithdraw_FullMethodName    = "/gatewayd.ipc.v1.GatewayServicesService/BGPWithdraw"
+	GatewayServicesService_RoutingProcess_FullMethodName = "/gatewayd.ipc.v1.GatewayServicesService/RoutingProcess"
 )
 
 // GatewayServicesServiceClient is the client API for GatewayServicesService service.
@@ -660,6 +661,10 @@ type GatewayServicesServiceClient interface {
 	BGPAnnounce(ctx context.Context, in *BGPAnnounceRequest, opts ...grpc.CallOption) (*BGPAnnounceResponse, error)
 	// BGPWithdraw withdraws a prefix the speaker originates.
 	BGPWithdraw(ctx context.Context, in *BGPWithdrawRequest, opts ...grpc.CallOption) (*BGPWithdrawResponse, error)
+	// RoutingProcess names the routing child that runs now. The supervisor
+	// alone answers it, on its own socket: platformd compares the answer with
+	// the process it finds listening on the routing child's socket.
+	RoutingProcess(ctx context.Context, in *RoutingProcessRequest, opts ...grpc.CallOption) (*RoutingProcessResponse, error)
 }
 
 type gatewayServicesServiceClient struct {
@@ -838,6 +843,16 @@ func (c *gatewayServicesServiceClient) BGPWithdraw(ctx context.Context, in *BGPW
 	return out, nil
 }
 
+func (c *gatewayServicesServiceClient) RoutingProcess(ctx context.Context, in *RoutingProcessRequest, opts ...grpc.CallOption) (*RoutingProcessResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutingProcessResponse)
+	err := c.cc.Invoke(ctx, GatewayServicesService_RoutingProcess_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // GatewayServicesServiceServer is the server API for GatewayServicesService service.
 // All implementations must embed UnimplementedGatewayServicesServiceServer
 // for forward compatibility.
@@ -887,6 +902,10 @@ type GatewayServicesServiceServer interface {
 	BGPAnnounce(context.Context, *BGPAnnounceRequest) (*BGPAnnounceResponse, error)
 	// BGPWithdraw withdraws a prefix the speaker originates.
 	BGPWithdraw(context.Context, *BGPWithdrawRequest) (*BGPWithdrawResponse, error)
+	// RoutingProcess names the routing child that runs now. The supervisor
+	// alone answers it, on its own socket: platformd compares the answer with
+	// the process it finds listening on the routing child's socket.
+	RoutingProcess(context.Context, *RoutingProcessRequest) (*RoutingProcessResponse, error)
 	mustEmbedUnimplementedGatewayServicesServiceServer()
 }
 
@@ -941,6 +960,9 @@ func (UnimplementedGatewayServicesServiceServer) BGPAnnounce(context.Context, *B
 }
 func (UnimplementedGatewayServicesServiceServer) BGPWithdraw(context.Context, *BGPWithdrawRequest) (*BGPWithdrawResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BGPWithdraw not implemented")
+}
+func (UnimplementedGatewayServicesServiceServer) RoutingProcess(context.Context, *RoutingProcessRequest) (*RoutingProcessResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RoutingProcess not implemented")
 }
 func (UnimplementedGatewayServicesServiceServer) mustEmbedUnimplementedGatewayServicesServiceServer() {
 }
@@ -1220,6 +1242,24 @@ func _GatewayServicesService_BGPWithdraw_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _GatewayServicesService_RoutingProcess_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoutingProcessRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(GatewayServicesServiceServer).RoutingProcess(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: GatewayServicesService_RoutingProcess_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(GatewayServicesServiceServer).RoutingProcess(ctx, req.(*RoutingProcessRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // GatewayServicesService_ServiceDesc is the grpc.ServiceDesc for GatewayServicesService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1278,6 +1318,10 @@ var GatewayServicesService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BGPWithdraw",
 			Handler:    _GatewayServicesService_BGPWithdraw_Handler,
+		},
+		{
+			MethodName: "RoutingProcess",
+			Handler:    _GatewayServicesService_RoutingProcess_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

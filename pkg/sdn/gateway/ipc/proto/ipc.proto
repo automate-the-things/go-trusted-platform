@@ -110,6 +110,10 @@ service GatewayServicesService {
   rpc BGPAnnounce(BGPAnnounceRequest) returns (BGPAnnounceResponse);
   // BGPWithdraw withdraws a prefix the speaker originates.
   rpc BGPWithdraw(BGPWithdrawRequest) returns (BGPWithdrawResponse);
+  // RoutingProcess names the routing child that runs now. The supervisor
+  // alone answers it, on its own socket: platformd compares the answer with
+  // the process it finds listening on the routing child's socket.
+  rpc RoutingProcess(RoutingProcessRequest) returns (RoutingProcessResponse);
 }
 
 message BGPStatusRequest {}
@@ -500,4 +504,14 @@ message ServiceRefusal {
   // prefix it conflicts with, for BGP_PREFIX_RESERVED.
   string prefix = 10;
   string anycast_prefix = 11;
+}
+
+message RoutingProcessRequest {}
+
+// RoutingProcessResponse is the pidfs inode of the routing child's pidfd,
+// which no other process has during the boot. Both fields are zero while no
+// routing child runs.
+message RoutingProcessResponse {
+  uint64 dev = 1;
+  uint64 ino = 2;
 }

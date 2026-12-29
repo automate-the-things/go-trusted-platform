@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
@@ -174,12 +175,12 @@ func gbAnnounced(t *testing.T, ctx context.Context, cli *CLIAdapter) []string {
 // socket's path.
 func gbServeGatewayService(t *testing.T, socketDir string) string {
 	t.Helper()
-	routing, err := ipc.DialRouting(filepath.Join(socketDir, "routing.sock"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, routing.Close()) })
 	supervisor, err := ipc.DialSupervised(filepath.Join(socketDir, ipc.SupervisorSocket))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, supervisor.Close()) })
+	routing, err := ipc.DialRouting(filepath.Join(socketDir, "routing.sock"), supervisor)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, routing.Close()) })
 
 	dir, err := os.MkdirTemp("", "gwbgp-api-")
 	require.NoError(t, err)
@@ -283,8 +284,10 @@ func gbStartRoutingProcess(t *testing.T, port uint16) (string, func()) {
 	deadline := time.Now().Add(grSessionBound)
 	for {
 		if answers() {
-			// The supervisor takes the socket over once its process answers.
+			// The supervisor takes the socket over once its process answers,
+			// and names that process on its own socket.
 			require.NoError(t, os.Chown(socket, os.Getuid(), -1))
+			gbServeSupervisor(t, runDir, cmd.Process.Pid)
 			return runDir, stop
 		}
 		select {
@@ -296,6 +299,26 @@ func gbStartRoutingProcess(t *testing.T, port uint16) (string, func()) {
 			t.Fatalf("gatewayd did not serve %s within %v", socket, grSessionBound)
 		}
 	}
+}
+
+// gbServeSupervisor serves the supervisor's own socket in runDir: it names
+// process pid as the routing process.
+func gbServeSupervisor(t *testing.T, runDir string, pid int) {
+	t.Helper()
+	pidfd, err := unix.PidfdOpen(pid, 0)
+	require.NoError(t, err)
+	identity, err := peercred.PidfdIdentityOf(pidfd)
+	require.NoError(t, errors.Join(err, unix.Close(pidfd)))
+
+	server := ipc.NewConfigurationServer(nil, func() peercred.PidfdIdentity { return identity },
+		ipc.Policy{ControlUIDs: []uint32{uint32(os.Getuid())}})
+	require.NoError(t, server.Listen(filepath.Join(runDir, ipc.SupervisorSocket), 0o600, -1))
+	served := make(chan error, 1)
+	go func() { served <- server.Serve() }()
+	t.Cleanup(func() {
+		server.Stop()
+		require.NoError(t, <-served)
+	})
 }
 
 // gbGatewaydBinary returns the gatewayd the environment names, or builds one

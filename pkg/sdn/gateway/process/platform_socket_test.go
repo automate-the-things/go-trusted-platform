@@ -14,11 +14,13 @@
 package process
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	gwstate "github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/state"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 )
 
 // platformBGP is platformd's BGP backend over the sockets in dir.
@@ -93,6 +96,41 @@ func TestServeConfiguration_RefusesAControlUIDEverythingButTheConfiguration(t *t
 	_, err = client.BGPStatus(ctx)
 	var notConfigured *gateway.ErrBGPNotConfigured
 	assert.ErrorAs(t, err, &notConfigured)
+}
+
+// The supervisor's socket names the routing child that runs now: none before
+// the start, the successor after a crash, none after the stop.
+func TestServeConfiguration_NamesTheRoutingProcessThatRuns(t *testing.T) {
+	supervisor, launcher, _ := newSupervisor(t, nil)
+	gw, err := gateway.NewGateway(&gateway.GatewayConfig{Enabled: true, ID: "gw-test"})
+	require.NoError(t, err)
+	stop, err := supervisor.ServeConfiguration(gw, nil)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	client, err := ipc.DialSupervised(filepath.Join(supervisor.cfg.RuntimeDir, ipc.SupervisorSocket))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	ctx := testContext(t)
+	named := func() peercred.PidfdIdentity {
+		id, err := client.RoutingProcess(ctx)
+		require.NoError(t, err)
+		return id
+	}
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceProxy))
+	assert.Zero(t, named(), "the proxy process is not the routing process")
+
+	require.NoError(t, supervisor.StartService(ctx, gateway.ServiceTransit))
+	first := launcher.lastChild()
+	assert.Equal(t, first.Identity(), named())
+
+	first.exit(errors.New("crashed"))
+	require.Eventually(t, func() bool {
+		return launcher.lastChild() != first && named() == launcher.lastChild().Identity()
+	}, 5*time.Second, 5*time.Millisecond, "the restarted child is named")
+
+	require.NoError(t, supervisor.StopService(ctx, gateway.ServiceTransit))
+	assert.Zero(t, named())
 }
 
 func TestServeConfiguration_StoppingClosesTheSocket(t *testing.T) {
