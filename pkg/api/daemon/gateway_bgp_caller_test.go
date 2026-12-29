@@ -49,9 +49,11 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/rest"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/app"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/channelbind"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/storage/quicbaas"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/testutil"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -270,6 +272,150 @@ func TestGatewayBGP_ACertificateHolderNeedsTheVerbsPermission(t *testing.T) {
 // Without an email SAN or a common name the certificate authenticator falls
 // back to the subject's serial number or a DNS name. Neither names a user, even
 // one whose username reads the same, on any transport.
+// embeddedIAMDaemon builds a daemon with New on a started embedded quicbaas
+// service whose system tenant stores two active users: root-admin, an
+// administrator, and root-user, who has every other role the store seeded. change alters the
+// configuration between the start of that service and New.
+func embeddedIAMDaemon(t *testing.T, change func(*app.App)) *Daemon {
+	t.Helper()
+	a := &app.App{
+		Logger:         logging.DefaultLogger(),
+		Hostname:       "harness",
+		Domain:         "example.internal",
+		PlatformDir:    t.TempDir(),
+		QuicBaaSConfig: quicbaas.MemoryTestConfig(t),
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		assert.NoError(t, a.Close(ctx))
+	})
+	_, err := a.ServiceRegistry()
+	require.NoError(t, err)
+	change(a)
+
+	config := testConfig(filepath.Join(t.TempDir(), "daemon.sock"))
+	config.App = a
+	config.SkipIAMValidation = false
+	config.EnableMTLS = true
+	config.MTLSClientCAPool = newGatePKI(t).pool
+	config.PlatformTenantID = iamRESTSystemTenant
+	d, err := New(config)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := d.Stop(context.Background()); err != nil {
+			assert.ErrorIs(t, err, ErrDaemonNotRunning{})
+		}
+	})
+
+	iam := d.iamService.Client()
+	roles, err := iam.Role().List(t.Context(), iamRESTSystemTenant, &sdkiam.ListRolesRequest{})
+	require.NoError(t, err)
+	var admin, others []string
+	for i := range roles.Roles {
+		if roles.Roles[i].Name == common.ROLE_ADMIN {
+			admin = append(admin, roles.Roles[i].ID)
+		} else {
+			others = append(others, roles.Roles[i].ID)
+		}
+	}
+	require.Len(t, admin, 1)
+	require.NotEmpty(t, others)
+	for name, held := range map[string][]string{"root-admin": admin, "root-user": others} {
+		user, err := iam.User().Create(t.Context(), iamRESTSystemTenant, &sdkiam.CreateUserRequest{
+			Username: name, Email: name + "@example.com", Roles: held,
+		})
+		require.NoError(t, err)
+		// A created user is pending, which refuses its certificate whatever
+		// roles it has.
+		_, err = iam.User().Update(t.Context(), iamRESTSystemTenant, user.ID, &sdkiam.UpdateUserRequest{Lifecycle: "active"})
+		require.NoError(t, err)
+	}
+	return d
+}
+
+// The embedded IAM has no decision point, so the stored admin role decides
+// alone there, and only when the service is told that its IAM is embedded: one
+// that is not told refuses, with no decision point and with the embedded one,
+// which decides nothing.
+func TestGatewayBGP_TheEmbeddedIAMDecidesByTheStoredAdminRole(t *testing.T) {
+	iam := embeddedIAMDaemon(t, func(*app.App) {}).iamService.Client()
+	_, err := iam.PEP().Check(t.Context(), &sdkiam.CheckRequest{
+		Subject:  sdkiam.CheckSubject{ID: "7", TenantID: iamRESTSystemTenant},
+		TenantID: iamRESTSystemTenant, Action: bgpActionRead, Resource: bgpResource,
+	})
+	require.Error(t, err, "the embedded IAM decides now: ask it")
+
+	ca, caKey, pool := newTestClientCA(t)
+	for name, tc := range map[string]struct {
+		holder string
+		opts   []GatewayServiceOption
+		want   codes.Code
+	}{
+		"an administrator":                {"root-admin", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.OK},
+		"every role but admin":            {"root-user", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.PermissionDenied},
+		"no stored user":                  {"stranger", []GatewayServiceOption{WithGatewayEmbeddedIAM()}, codes.PermissionDenied},
+		"neither option":                  {"root-admin", nil, codes.PermissionDenied},
+		"the embedded IAM's own decision": {"root-admin", []GatewayServiceOption{WithGatewayPermissions(iam.PEP())}, codes.PermissionDenied},
+	} {
+		calls, _ := certificateTransports(t, issueTestClientCert(t, ca, caKey, pkix.Name{
+			CommonName: tc.holder, OrganizationalUnit: []string{iamRESTSystemTenant},
+		}, nil), ca, pool)
+		for transport, call := range calls {
+			t.Run(name+" over "+transport, func(t *testing.T) {
+				routing := &fakeRouting{}
+				svc := NewGatewayService(append([]GatewayServiceOption{WithBGP(routing),
+					WithGatewaySystemTenant(iamRESTSystemTenant), WithGatewayCertificateUsers(iam)}, tc.opts...)...)
+				assert.Equal(t, allBGPVerbs(tc.want), call(t, svc))
+				if tc.want == codes.OK {
+					assert.Equal(t, int32(5), routing.calls.Load())
+				} else {
+					assert.Zero(t, routing.calls.Load(), "a refused caller reached the routing process")
+				}
+			})
+		}
+	}
+}
+
+// New chooses the check from the configured quicbaas transport and from nothing
+// else: with a remote one the same IAM client, whose decision point decides
+// nothing, admits nobody. The daemon has no speaker, so an admitted caller is
+// answered Unavailable.
+func TestNew_ChoosesTheBGPCheckFromTheConfiguration(t *testing.T) {
+	ca, caKey, pool := newTestClientCA(t)
+	codesOf := func(t *testing.T, d *Daemon, holder string) map[string]codes.Code {
+		calls, _ := certificateTransports(t, issueTestClientCert(t, ca, caKey, pkix.Name{
+			CommonName: holder, OrganizationalUnit: []string{iamRESTSystemTenant},
+		}, nil), ca, pool)
+		return calls["gRPC"](t, d.gatewayGRPCService)
+	}
+	for name, tc := range map[string]struct {
+		change func(*app.App)
+		want   codes.Code
+	}{
+		"embedded":            {func(*app.App) {}, codes.Unavailable},
+		"no quicbaas section": {func(a *app.App) { a.QuicBaaSConfig = nil }, codes.Unavailable},
+		"remote": {func(a *app.App) {
+			a.QuicBaaSConfig = &quicbaas.Config{Transport: quicbaas.TransportGRPC}
+		}, codes.PermissionDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := embeddedIAMDaemon(t, tc.change)
+			assert.Equal(t, allBGPVerbs(tc.want), codesOf(t, d, "root-admin"))
+			assert.Equal(t, allBGPVerbs(codes.PermissionDenied), codesOf(t, d, "root-user"))
+		})
+	}
+
+	t.Run("a remote decision point is handed over", func(t *testing.T) {
+		remote := &Config{App: &app.App{QuicBaaSConfig: &quicbaas.Config{Transport: quicbaas.TransportGRPC}}}
+		pep := sdnPEP("read")
+		svc := NewGatewayService(gatewayPermissionOption(remote, pep))
+		assert.Same(t, pep, svc.permissions)
+		assert.False(t, svc.embeddedIAM)
+		assert.False(t, NewGatewayService(gatewayPermissionOption(&Config{}, nil)).embeddedIAM, "a daemon without an App has no IAM")
+	})
+}
+
 func TestGatewayBGP_ACertificateWithoutANameIsRefused(t *testing.T) {
 	const fallback = "ops-7"
 	ca, caKey, pool := newTestClientCA(t)

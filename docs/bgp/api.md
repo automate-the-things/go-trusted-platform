@@ -49,9 +49,12 @@ Where each column is defined:
   tenant, not a role: its holder has the roles of the one active IAM user of
   the system tenant with its email address or, without one, its common name,
   and is refused when there is no such user. A certificate with neither name is
-  refused too. That user also needs the permission in the table, `sdn:read` or
-  `sdn:write`, from IAM: a certificate carries no scope that could grant it. Root on the node's own Unix socket is
-  the operator.
+  refused too. A certificate carries no scope, so with a remote go-quicbaas IAM
+  that user also needs the permission in the table, `sdn:read` or `sdn:write`,
+  from its policy enforcement point; a denial or a check that fails is a
+  refusal. The embedded IAM has no such point: there the stored `admin` role
+  decides alone. The configured quicbaas transport chooses between the two.
+  Root on the node's own Unix socket is the operator.
 - **REST authorization:** the webservice's `/gateway/bgp/**` routes are gated to
   `admin` ([auth architecture](../auth/architecture.md)). They also need a
   caller of the system tenant and the scope of the gRPC method: `sdn:read` for

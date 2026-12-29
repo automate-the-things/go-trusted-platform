@@ -73,8 +73,12 @@ type GatewayService struct {
 	// certificateUsers resolves the holder of a client certificate to its
 	// stored user for the BGP verbs; nil refuses every such caller.
 	certificateUsers quicbaassdk.IAMClient
-	// permissions decides what that stored user may do; nil refuses it.
+	// permissions decides what that stored user may do; nil refuses it,
+	// unless embeddedIAM is set.
 	permissions quicbaassdk.IAMPEPClient
+	// embeddedIAM is true when the IAM has no policy enforcement point by
+	// design, so the stored admin role decides alone.
+	embeddedIAM bool
 	// snapshots is the control plane's telemetry store, and localSnapshot
 	// the gateway this node runs itself; either can be absent (#594).
 	snapshots     gwstate.Store
