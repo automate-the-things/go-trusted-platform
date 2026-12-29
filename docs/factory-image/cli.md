@@ -253,7 +253,8 @@ boot`), whether p1 is a FAT32 ESP, whether p2 is LUKS2, whether
 boot), whether the `EFI/TRUSTED_PLATFORM/PROVISIONED` sentinel exists, the
 UKI path with its COFF machine (`0xaa64` for aarch64) and whether it carries
 an Authenticode signature, the Raspberry Pi `config.txt`, and every file on
-the ESP.
+the ESP. `--output json` and `--output yaml` print the same facts as one
+document.
 
 ```sh
 platformctl diskimage inspect bin/trusted-platform-rpi.img
