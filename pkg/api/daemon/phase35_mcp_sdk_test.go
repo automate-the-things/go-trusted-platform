@@ -97,10 +97,16 @@ func serveMCPProvider(t *testing.T, provider *MCPServiceProvider) *sdkmcp.Adapte
 // connects the SDK's MCP adapter to it with phase35MCPToken.
 func serveMCPConfig(t *testing.T, provider *MCPServiceProvider, config *mcp.Config) *sdkmcp.Adapter {
 	t.Helper()
+	return serveMCPLogged(t, provider, config, logging.DefaultLogger())
+}
+
+// serveMCPLogged is serveMCPConfig with the server logging to logger.
+func serveMCPLogged(t *testing.T, provider *MCPServiceProvider, config *mcp.Config, logger *logging.Logger) *sdkmcp.Adapter {
+	t.Helper()
 
 	// The daemon serves MCP over TLS 1.3 only, and the SDK sends a bearer
 	// token over https:// only.
-	server := httptest.NewUnstartedServer(mcp.NewServer(provider, config, logging.DefaultLogger()).Handler())
+	server := httptest.NewUnstartedServer(mcp.NewServer(provider, config, logger).Handler())
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
 	server.StartTLS()
 	t.Cleanup(server.Close)

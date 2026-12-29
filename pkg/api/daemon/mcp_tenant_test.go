@@ -60,6 +60,10 @@ const (
 	parityGhostTenant  = "no-such-tenant"
 )
 
+// parityPassphrase is the passphrase the tenants' barriers are initialized
+// with.
+const parityPassphrase = "parity barrier passphrase"
+
 var parityTenantNames = map[string]string{
 	paritySystemTenant: "tenant-system",
 	parityTenantA:      "tenant-a",
@@ -166,10 +170,19 @@ type memoryTenantBarriers struct {
 	mu     sync.Mutex
 	sealed map[string]bool
 	calls  []string
+	// inits and unseals are the last secret each tenant's barrier was
+	// initialized and unsealed with.
+	inits, unseals map[string]string
+	// err, when set, is what init and unseal answer.
+	err error
 }
 
 func newMemoryTenantBarriers() *memoryTenantBarriers {
-	return &memoryTenantBarriers{sealed: make(map[string]bool)}
+	return &memoryTenantBarriers{
+		sealed:  make(map[string]bool),
+		inits:   make(map[string]string),
+		unseals: make(map[string]string),
+	}
 }
 
 func (b *memoryTenantBarriers) record(op, tenantID string) {
@@ -180,6 +193,10 @@ func (b *memoryTenantBarriers) TenantBarrierInit(_ context.Context, req *quicbaa
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.record("init", req.TenantID)
+	b.inits[req.TenantID] = string(req.Passphrase)
+	if b.err != nil {
+		return b.err
+	}
 	if _, held := b.sealed[req.TenantID]; !held {
 		b.sealed[req.TenantID] = false
 	}
@@ -187,6 +204,13 @@ func (b *memoryTenantBarriers) TenantBarrierInit(_ context.Context, req *quicbaa
 }
 
 func (b *memoryTenantBarriers) TenantBarrierUnseal(_ context.Context, req *quicbaassdk.QRDBTenantBarrierUnsealRequest) error {
+	b.mu.Lock()
+	b.unseals[req.TenantID] = string(req.Key)
+	err := b.err
+	b.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return b.setSealed("unseal", req.TenantID, false)
 }
 
@@ -260,11 +284,18 @@ type tenantParityHarness struct {
 	tools    *mcp.ToolRegistry
 	deks     *memoryTenantDEKs
 	barriers *memoryTenantBarriers
+	logger   *slog.Logger
 }
 
 func newTenantParityHarness(t *testing.T) *tenantParityHarness {
 	t.Helper()
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return newLoggedTenantParityHarness(t, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// newLoggedTenantParityHarness is newTenantParityHarness with every server
+// put in front of the tenant service logging to logger.
+func newLoggedTenantParityHarness(t *testing.T, logger *slog.Logger) *tenantParityHarness {
+	t.Helper()
 
 	cfg := tenant.DefaultConfig()
 	cfg.EnableDEKIsolation = true
@@ -272,6 +303,7 @@ func newTenantParityHarness(t *testing.T) *tenantParityHarness {
 		ids:      make(map[string]string, len(parityTenantNames)),
 		deks:     newMemoryTenantDEKs(),
 		barriers: newMemoryTenantBarriers(),
+		logger:   logger,
 	}
 	manager, err := tenant.NewManager(&tenant.ManagerConfig{
 		IAMTenantClient:     newMockIAMClientForServer(),
@@ -279,23 +311,24 @@ func newTenantParityHarness(t *testing.T) *tenantParityHarness {
 		DEKClient:           h.deks,
 		TenantBarrierClient: h.barriers,
 		Config:              cfg,
-		Logger:              quiet,
+		Logger:              logger,
 	})
 	require.NoError(t, err)
 	h.manager = manager
 
-	h.server = NewTenantGRPCServer(WithTenantLogger(quiet))
+	h.server = NewTenantGRPCServer(WithTenantLogger(logger))
 	h.server.SetManager(manager)
 	for label, name := range parityTenantNames {
 		resp, err := h.server.CreateTenant(operatorContext(), &platformv1.CreateTenantRequest{Name: name})
 		require.NoError(t, err)
 		h.ids[label] = resp.GetTenant().GetId()
+		require.NoError(t, manager.InitTenantBarrier(context.Background(), h.ids[label], []byte(parityPassphrase)))
 	}
 	h.server.SetSystemTenant(h.ids[paritySystemTenant])
 
 	provider := &MCPServiceProvider{}
 	provider.SetTenantService(h.server)
-	h.tools = mcp.NewToolRegistry(provider, logging.DefaultLogger())
+	h.tools = mcp.NewToolRegistry(provider, logging.NewFromSlog(logger))
 	return h
 }
 
@@ -700,9 +733,10 @@ func tenantParityOps() []tenantParityOp {
 		},
 		{
 			tool: "platform_tenant_barrier_init", caller: parityTenantA, subject: parityTenantA, missing: codes.NotFound,
-			args: tenantIDArgs, keys: statusKeys,
+			args: withTenantID(map[string]interface{}{"passphrase": base64.StdEncoding.EncodeToString([]byte(parityPassphrase))}),
+			keys: statusKeys,
 			grpc: func(ctx context.Context, s *TenantGRPCServer, subject string) (map[string]string, error) {
-				resp, err := s.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{TenantId: subject})
+				resp, err := s.InitTenantBarrier(ctx, &platformv1.InitTenantBarrierRequest{TenantId: subject, Passphrase: []byte(parityPassphrase)})
 				if err != nil {
 					return nil, err
 				}

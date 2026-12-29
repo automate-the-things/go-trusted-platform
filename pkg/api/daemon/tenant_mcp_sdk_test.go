@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -51,7 +52,7 @@ func connectTenantMCP(t *testing.T, h *tenantParityHarness, caller string) grpc.
 		TenantID: h.id(caller),
 		Scopes:   []string{"*:*"},
 	}}}
-	return serveMCPConfig(t, provider, config).Connection()
+	return serveMCPLogged(t, provider, config, logging.NewFromSlog(h.logger)).Connection()
 }
 
 // invokeTenantServer calls method on the tenant server directly, through its
@@ -76,7 +77,7 @@ func initTenantBarrier(t *testing.T, h *tenantParityHarness, label string) {
 	t.Helper()
 	require.NoError(t, invokeTenantServer(h, h.id(paritySystemTenant),
 		platformv1.TenantService_InitTenantBarrier_FullMethodName,
-		&platformv1.InitTenantBarrierRequest{TenantId: h.id(label), Threshold: 0, Shares: 0}))
+		&platformv1.InitTenantBarrierRequest{TenantId: h.id(label), Passphrase: []byte(parityPassphrase)}))
 }
 
 // TestSDKMCP_TenantMethods drives every TenantService method through the
@@ -317,7 +318,7 @@ func TestSDKMCP_TenantMethods(t *testing.T) {
 			caller: parityTenantA,
 			method: platformv1.TenantService_InitTenantBarrier_FullMethodName,
 			req: func(h *tenantParityHarness) proto.Message {
-				return &platformv1.InitTenantBarrierRequest{TenantId: h.id(parityTenantA), Threshold: 0, Shares: 0}
+				return &platformv1.InitTenantBarrierRequest{TenantId: h.id(parityTenantA), Passphrase: []byte(parityPassphrase)}
 			},
 			resp: &platformv1.InitTenantBarrierResponse{},
 			check: func(t *testing.T, h *tenantParityHarness, resp proto.Message) {
@@ -562,7 +563,7 @@ func TestSDKMCP_TenantMethodsRefuse(t *testing.T) {
 			caller: parityTenantA,
 			method: platformv1.TenantService_InitTenantBarrier_FullMethodName,
 			req: func(h *tenantParityHarness) proto.Message {
-				return &platformv1.InitTenantBarrierRequest{TenantId: h.id(parityTenantB), Threshold: 0, Shares: 0}
+				return &platformv1.InitTenantBarrierRequest{TenantId: h.id(parityTenantB), Passphrase: []byte(parityPassphrase)}
 			},
 			resp: &platformv1.InitTenantBarrierResponse{},
 			want: codes.PermissionDenied,
