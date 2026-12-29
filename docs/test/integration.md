@@ -342,9 +342,8 @@ make integration-test-root          # test/integration itself, not its subdirect
 
 Every suite a container can run has a key in the `TARGET_PACKAGES` map of
 `build/docker/devcontainer/run-integration-tests.sh` (the runner) and an
-`integration-test-<key>` target, except `writerclass`, which runs in leg 3
-(`make integration-test-leg LEG=3`). `make help` lists the targets. The suites
-the runner does not run are listed under [Legs](#legs).
+`integration-test-<key>` target. `make help` lists the targets. The suites the
+runner does not run are listed under [Legs](#legs).
 
 `make integration-test` runs the runner's `ALL_TARGETS` in order, then
 `compute`. These keys are left out and run only by their own target:
