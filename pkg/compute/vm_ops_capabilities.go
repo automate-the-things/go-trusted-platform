@@ -73,8 +73,9 @@ type VMMetricsReader interface {
 // serial console transcript plus synthetic lifecycle events derived from QMP;
 // guest-application logs are out of scope (they require a guest agent).
 type LogEntry struct {
-	// Timestamp is when the entry was observed. Serial transcript lines carry
-	// no embedded timestamp and are stamped at read time.
+	// Timestamp is when the entry arrived. The time of a serial line is kept
+	// beside the transcript to a step of one second, so it is the same in
+	// every read.
 	Timestamp time.Time `json:"timestamp"`
 
 	// Level is a severity label ("INFO", "EVENT").
@@ -87,6 +88,46 @@ type LogEntry struct {
 	Source string `json:"source"`
 }
 
+// VMLogRequest asks for one page of a VM's serial transcript.
+type VMLogRequest struct {
+	// Since and Until, when non-zero, are the first and the last time of the
+	// lines to give.
+	Since time.Time
+	Until time.Time
+
+	// Lines is the most lines the page holds, 1 to 5,000; 0 means 500. A page
+	// also ends at 1 MiB, with a whole line; a single longer line is given
+	// alone.
+	Lines int
+
+	// Cursor is the NextCursor of an earlier page; empty means the start of
+	// the log.
+	Cursor string
+}
+
+// VMLogPage is one page of a VM's serial transcript.
+type VMLogPage struct {
+	// Entries are the lines in the order they were written. A line without
+	// its end is held back until the end arrives or the VM stops.
+	Entries []LogEntry
+
+	// NextCursor continues the log after this page. It is always set, so a
+	// caller can come back for lines written later.
+	NextCursor string
+
+	// End reports that the log held no more lines for the request.
+	End bool
+}
+
+// VMLogReader is the capability interface for reading a VM's serial
+// transcript in pages.
+type VMLogReader interface {
+	// ReadVMLogs returns one page. A line count or cursor that is not valid
+	// is ErrInvalidLogRequest; a cursor of an earlier start of the VM, or of
+	// a part that is gone, is a LogPositionGoneError (ErrLogPositionGone).
+	ReadVMLogs(ctx context.Context, instanceID string, req VMLogRequest) (*VMLogPage, error)
+}
+
 // VMLogOptions controls a VM log stream.
 type VMLogOptions struct {
 	// Follow keeps the stream open, emitting new entries as they arrive, until
@@ -97,9 +138,8 @@ type VMLogOptions struct {
 	// the serial transcript.
 	TailLines int
 
-	// Since, when non-zero, drops backlog entries older than the given time.
-	// Serial lines are stamped at read time, so Since is only meaningful for
-	// entries observed during a follow.
+	// Since, when non-zero, drops serial lines that arrived before the given
+	// time.
 	Since time.Time
 }
 
@@ -191,6 +231,7 @@ type VMDiskManager interface {
 var (
 	_ VMMetricsReader = (*QEMUOrchestrator)(nil)
 	_ VMLogStreamer   = (*QEMUOrchestrator)(nil)
+	_ VMLogReader     = (*QEMUOrchestrator)(nil)
 	_ VMConsole       = (*QEMUOrchestrator)(nil)
 	_ VMDiskManager   = (*QEMUOrchestrator)(nil)
 )

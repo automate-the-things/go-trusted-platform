@@ -426,6 +426,9 @@ func (s *gatewayRESTService) AllocateIP(ctx context.Context, poolID, deviceID, h
 		DeviceID: deviceID,
 		Hostname: hostname,
 	}
+	if err := checkGatewayPool(ctx, s.ipam, poolID); err != nil {
+		return nil, s.mapIPAMError(err)
+	}
 	alloc, err := s.ipam.Allocate(ctx, req)
 	if err != nil {
 		return nil, s.mapIPAMError(err)

@@ -11,10 +11,10 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build platform_web
+//go:build webui
 
 // Package embed provides optional embedding of the web frontend.
-// When built with the platform_web tag, web assets are embedded into the binary.
+// When built with the webui tag, web assets are embedded into the binary.
 package embed
 
 import (
@@ -22,40 +22,34 @@ import (
 	"io/fs"
 )
 
-//go:embed all:dist
+// The first pattern makes the compiler stop, and name dist/index.html, when no
+// console is staged in dist. Go resolves the patterns of a package in sorted
+// order and reports the first that matches nothing: the leading * sorts this
+// one before all:dist, whose message would name the directory only.
+//
+//go:embed *dist/index.html all:dist
 var webDist embed.FS
 
 // WebFS provides access to the embedded web frontend filesystem.
 var WebFS fs.FS
 
-// placeholderName is the tracked file that keeps //go:embed all:dist matching
-// when no console has been built into dist.
-const placeholderName = ".gitkeep"
+// indexPage is the page every web console has at its root.
+const indexPage = "index.html"
 
-// IsEmbedded returns true when the binary carries a web console, that is when
-// the embedded dist holds anything besides the tracked placeholder. A build
-// with the platform_web tag but an unpopulated dist reports false, so callers
-// fall back to the filesystem path instead of serving nothing.
+// IsEmbedded returns true when the binary carries a web console. A build with
+// the webui tag always does: without dist/index.html it does not compile.
 func IsEmbedded() bool {
 	return hasConsole(WebFS)
 }
 
-// hasConsole reports whether fsys has at least one entry other than the
-// placeholder. An unreadable or nil filesystem has no console.
+// hasConsole reports whether fsys has a console's index page at its root. An
+// unreadable or nil filesystem has no console.
 func hasConsole(fsys fs.FS) bool {
 	if fsys == nil {
 		return false
 	}
-	entries, err := fs.ReadDir(fsys, ".")
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.Name() != placeholderName {
-			return true
-		}
-	}
-	return false
+	info, err := fs.Stat(fsys, indexPage)
+	return err == nil && info.Mode().IsRegular()
 }
 
 func init() {

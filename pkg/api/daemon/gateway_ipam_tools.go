@@ -80,6 +80,9 @@ func (t gatewayIPAMTools) GatewayIPAMAllocate(ctx context.Context, poolID string
 	if err := t.requireIPAM(); err != nil {
 		return nil, err
 	}
+	if err := checkGatewayPool(ctx, t.ipam, poolID); err != nil {
+		return nil, err
+	}
 	alloc, err := t.ipam.Allocate(ctx, &ipam.AllocationRequest{
 		PoolID:   poolID,
 		DeviceID: deviceID,

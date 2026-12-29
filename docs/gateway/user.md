@@ -968,7 +968,9 @@ platformctl sdn gateway perf conntrack --zone 12
 
 `perf flows` writes to the bridge: it installs `--count` throwaway flows into
 table 250, times the install and deletes them again, so it needs `sdn:write`.
-The flows sit above every pipeline table and never match traffic.
+The flows sit above every pipeline table and never match traffic. Each flow
+expires by itself 60 seconds after its install: if the delete fails, the command
+reports an error and the switch removes the flows that are left.
 
 `perf flows` with and without `--batch` measure different things — batched
 installation behind one barrier versus one flow at a time. Do not compare the two

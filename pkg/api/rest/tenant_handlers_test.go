@@ -1260,16 +1260,17 @@ func TestHandleUpdateQuotas_Success(t *testing.T) {
 	router := mux.NewRouter()
 	h.RegisterRoutes(router)
 
+	maxVMs, maxContainers, maxBridges, maxVolumesGB := int64(20), int64(100), int64(10), int64(4096)
 	req := UpdateQuotasRequest{
 		Compute: &ComputeQuotaRequest{
-			MaxVMs:        20,
-			MaxContainers: 100,
+			MaxVMs:        &maxVMs,
+			MaxContainers: &maxContainers,
 		},
 		Network: &NetworkQuotaRequest{
-			MaxBridges: 10,
+			MaxBridges: &maxBridges,
 		},
 		Storage: &StorageQuotaRequest{
-			MaxVolumesGB: 4096,
+			MaxVolumesGB: &maxVolumesGB,
 		},
 	}
 
@@ -1345,9 +1346,10 @@ func TestHandleUpdateQuotas_UpdateError(t *testing.T) {
 	router := mux.NewRouter()
 	h.RegisterRoutes(router)
 
+	maxVMs := int64(20)
 	req := UpdateQuotasRequest{
 		Compute: &ComputeQuotaRequest{
-			MaxVMs: 20,
+			MaxVMs: &maxVMs,
 		},
 	}
 
@@ -1355,6 +1357,59 @@ func TestHandleUpdateQuotas_UpdateError(t *testing.T) {
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Errorf("Expected status %d, got %d", http.StatusInternalServerError, rr.Code)
+	}
+}
+
+// TestHandleUpdateQuotas_ZeroLimit: a limit of zero is stored, on every
+// section, and the limits the request leaves out keep their values.
+func TestHandleUpdateQuotas_ZeroLimit(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodPut, "/api/v1/tenants/tenant-123/quotas", map[string]any{
+		"compute": map[string]any{"max_vms": 0},
+		"network": map[string]any{"max_bridges": 0},
+		"storage": map[string]any{"max_volumes_gb": 0},
+	})
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("Expected status %d, got %d: %s", http.StatusOK, rr.Code, rr.Body.String())
+	}
+	stored := mgr.lastQuotasUpdated
+	if stored == nil {
+		t.Fatal("the merged quotas were never handed to UpdateQuotas")
+	}
+	if stored.Compute.MaxVMs != 0 || stored.Network.MaxBridges != 0 || stored.Storage.MaxVolumesGB != 0 {
+		t.Errorf("a requested limit of zero was not stored: %+v", stored)
+	}
+	if stored.Compute.MaxVCPUs != 32 {
+		t.Errorf("a quota the request omits must keep its existing value 32, got %d", stored.Compute.MaxVCPUs)
+	}
+}
+
+// TestHandleUpdateQuotas_NegativeLimit: a negative limit is refused and
+// nothing is stored.
+func TestHandleUpdateQuotas_NegativeLimit(t *testing.T) {
+	mgr := newMockTenantManager()
+	mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+
+	h := newTestTenantHandlersWithMock(mgr)
+	router := mux.NewRouter()
+	h.RegisterRoutes(router)
+
+	rr := executeTenantRequest(router, http.MethodPut, "/api/v1/tenants/tenant-123/quotas", map[string]any{
+		"compute": map[string]any{"max_vms": -1},
+	})
+
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("Expected status %d, got %d", http.StatusBadRequest, rr.Code)
+	}
+	if mgr.lastQuotasUpdated != nil {
+		t.Errorf("a refused update reached UpdateQuotas: %+v", mgr.lastQuotasUpdated)
 	}
 }
 
@@ -1544,6 +1599,32 @@ func TestHandleCheckQuota_InvalidResource(t *testing.T) {
 
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("Expected status %d, got %d", http.StatusBadRequest, rr.Code)
+	}
+}
+
+// TestHandleCheckQuota_AmountNotPositive: an amount that is missing, zero or
+// negative is refused, never answered as available.
+func TestHandleCheckQuota_AmountNotPositive(t *testing.T) {
+	bodies := map[string]map[string]any{
+		"missing":  {"resource": "vms"},
+		"zero":     {"resource": "vms", "amount": 0},
+		"negative": {"resource": "vms", "amount": -5},
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
+			mgr := newMockTenantManager()
+			mgr.addTenant(createTestTenantEntity("tenant-123", "test-tenant"))
+
+			h := newTestTenantHandlersWithMock(mgr)
+			router := mux.NewRouter()
+			h.RegisterRoutes(router)
+
+			rr := executeTenantRequest(router, http.MethodPost, "/api/v1/tenants/tenant-123/check-quota", body)
+
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("Expected status %d, got %d", http.StatusBadRequest, rr.Code)
+			}
+		})
 	}
 }
 

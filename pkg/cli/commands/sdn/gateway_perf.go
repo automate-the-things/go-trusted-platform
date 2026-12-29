@@ -69,7 +69,9 @@ Installs --count ephemeral drop flows into the dedicated perf table
 (250, cookie 0xf1be00ff00000000), measures the install duration, then
 deletes them again with a cookie-scoped delete. --batch installs all
 flows behind a single barrier; without it flows are installed one at a
-time. This command MUTATES the bridge flow tables (sdn:write).
+time. Each flow also expires by itself 60 seconds after its install, so
+flows that a failed delete leaves do not stay on the bridge.
+This command MUTATES the bridge flow tables (sdn:write).
 
 Examples:
   platformctl sdn gateway perf flows --count 1000 --batch

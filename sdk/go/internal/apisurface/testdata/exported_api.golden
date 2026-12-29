@@ -3,12 +3,21 @@
 # "<package path in the repository>.<name> <kind> <signature>". Written by
 # make update-public-surface; never edit it by hand. A change of this file is
 # a change of the SDK's public API: review it.
+sdk/go.Capability type struct
+sdk/go.Capability.Enabled field bool
+sdk/go.Capability.Kind field string
+sdk/go.Capability.Op field string
+sdk/go.Capability.Reason field string
+sdk/go.Capability.Service field string
+sdk/go.CapabilityKindRoute const = "route"
+sdk/go.CapabilityKindService const = "service"
 sdk/go.Client type interface
 sdk/go.Client.Attestation method func() platformv1.AttestationServiceClient
 sdk/go.Client.BMC method func() platformv1.BMCServiceClient
 sdk/go.Client.Barrier method func() platformv1.BarrierServiceClient
 sdk/go.Client.CA method func() platformv1.CAServiceClient
 sdk/go.Client.Cache method func() platformv1.CacheServiceClient
+sdk/go.Client.Capabilities method func(context.Context) ([]Capability, error)
 sdk/go.Client.Ceremony method func() platformv1.CeremonyServiceClient
 sdk/go.Client.Close method func() error
 sdk/go.Client.Cluster method func() platformv1.ClusterServiceClient
@@ -56,6 +65,9 @@ sdk/go.DefaultQUICPort const = "9444"
 sdk/go.DefaultRESTPort const = "8443"
 sdk/go.DefaultTimeout const = 5 * time.Second
 sdk/go.DefaultUnixSocket const = "/run/platformd.sock"
+sdk/go.ErrCapabilitiesUnsupported type struct
+sdk/go.ErrCapabilitiesUnsupported.Error method (ErrCapabilitiesUnsupported) func() string
+sdk/go.ErrCapabilitiesUnsupported.Protocol field Protocol
 sdk/go.ErrCloseFailed type struct
 sdk/go.ErrCloseFailed.Err field error
 sdk/go.ErrCloseFailed.Error method (ErrCloseFailed) func() string
@@ -83,6 +95,7 @@ sdk/go.ErrInvalidOptions.Error method (ErrInvalidOptions) func() string
 sdk/go.ErrInvalidOptions.Field field string
 sdk/go.ErrInvalidOptions.Reason field string
 sdk/go.ErrNilOptions var = errors.New("options cannot be nil")
+sdk/go.ErrNoCapabilitiesList var = errors.New("the server returned no capabilities list")
 sdk/go.ErrNotConnected var = errors.New("client is not connected")
 sdk/go.ErrProtocolNotImplemented type struct
 sdk/go.ErrProtocolNotImplemented.Error method (ErrProtocolNotImplemented) func() string
@@ -2289,7 +2302,6 @@ sdk/go/services/device.Client type struct
 sdk/go/services/device.Client.Activate method (*Client) func(context.Context, string, string) (*platformv1.ActivateDeviceResponse, error)
 sdk/go/services/device.Client.AssignProfile method (*Client) func(context.Context, uint64, string, string, string) (*platformv1.DeviceProfile, error)
 sdk/go/services/device.Client.AssignProfileToRegisteredDevice method (*Client) func(context.Context, uint64, uint64, string, string, string) (*platformv1.DeviceProfile, error)
-sdk/go/services/device.Client.AttestDevice method (*Client) func(context.Context, uint64, []byte) (*platformv1.AttestDeviceResponse, error)
 sdk/go/services/device.Client.AttestDeviceWithChallenge method (*Client) func(context.Context, uint64, string, []byte) (*platformv1.AttestDeviceResponse, error)
 sdk/go/services/device.Client.BootCertificate method (*Client) func(context.Context, string, BootProofFunc) (*platformv1.BootCertificateResponse, error)
 sdk/go/services/device.Client.BootDelivery method (*Client) func(context.Context, BootProofFunc) (*platformv1.BootDeliveryResponse, error)
@@ -6812,6 +6824,8 @@ sdk/go/transport.ErrChannelUnbound.Unwrap method (*ErrChannelUnbound) func() err
 sdk/go/transport.ExportChannelBinding func(*tls.ConnectionState) ([]byte, error)
 sdk/go/transport.ExportFunc type func(state *tls.ConnectionState) ([]byte, error)
 sdk/go/transport.IsTimeout func(error) bool
+sdk/go/transport.RESTRequester type interface
+sdk/go/transport.RESTRequester.DoRequest method func(context.Context, string, string, interface{}, interface{}) error
 sdk/go/transport.WithChannelBinding func(BindFunc) grpc.CallOption
 sdk/go/transport.WithExportedChannelBinding func(ExportFunc, BindFunc) grpc.CallOption
 sdk/go/transport/embedded.Adapter type struct

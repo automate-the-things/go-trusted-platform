@@ -1048,11 +1048,11 @@ func TestCov964_SerialTailerPollFailures(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tail := &serialTailer{path: tc.path}
-			lines, err := tail.poll()
+			src := serialSource(tc.path, false)
+			part, err := src.read(logSpan{lines: maxLogPageLines})
 			assert.Error(t, err)
-			assert.Nil(t, lines)
-			assert.Zero(t, tail.offset)
+			assert.Nil(t, part)
+			assert.Zero(t, src.log.last.end)
 		})
 	}
 }
