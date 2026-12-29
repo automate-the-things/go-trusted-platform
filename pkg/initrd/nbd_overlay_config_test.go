@@ -390,7 +390,10 @@ func TestNBDOverlayConfig_KindOfTheBuildOnly(t *testing.T) {
 			// A source other than the delivered document can hand over both
 			// kinds or none.
 			r, err = attach(tc.has, func(c *NBDOverlayTunnelConfig) {
-				c.Name, c.IPsec = "wg-nbd", &NBDOverlayIPsecConfig{}
+				c.Name = "wg-nbd"
+				if c.IPsec == nil {
+					c.IPsec = &NBDOverlayIPsecConfig{}
+				}
 			})
 			requireConfigStepRefusal(t, r, err)
 			r, err = attach(tc.has, func(c *NBDOverlayTunnelConfig) { *c = NBDOverlayTunnelConfig{} })
