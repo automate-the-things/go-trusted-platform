@@ -37,6 +37,7 @@ import (
 	"github.com/gorilla/mux"
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance/issuancetest"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -159,6 +160,10 @@ func (m *mockCAService) Renew(ctx context.Context, existing *x509.Certificate, o
 		Valid:   opts.ValidDays,
 		SANS:    opts.NewSANs,
 	})
+}
+
+func (m *mockCAService) IsRevoked(_ *big.Int) (bool, error) {
+	return false, nil
 }
 
 func (m *mockCAService) CertificateStore() xkmssdk.CertStore {
@@ -595,14 +600,14 @@ func TestCAHandlers_ListCertificates_Success(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, rr.Code)
 
-	var resp CACertificateListResponse
-	err := json.Unmarshal(rr.Body.Bytes(), &resp)
+	var resp platformv1.ListCertificatesResponse
+	err := protojson.Unmarshal(rr.Body.Bytes(), &resp)
 	require.NoError(t, err)
 
 	// At least the root cert should be in the store
 	assert.GreaterOrEqual(t, len(resp.Certificates), 1)
-	assert.Equal(t, 1, resp.Page)
-	assert.Equal(t, 50, resp.PageSize)
+	assert.Equal(t, uint32(1), resp.GetPagination().GetPage())
+	assert.Equal(t, certlist.DefaultPageSize, resp.GetPagination().GetPageSize())
 }
 
 func TestCAHandlers_ListCertificates_WithPagination(t *testing.T) {
@@ -616,12 +621,12 @@ func TestCAHandlers_ListCertificates_WithPagination(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, rr.Code)
 
-	var resp CACertificateListResponse
-	err := json.Unmarshal(rr.Body.Bytes(), &resp)
+	var resp platformv1.ListCertificatesResponse
+	err := protojson.Unmarshal(rr.Body.Bytes(), &resp)
 	require.NoError(t, err)
 
-	assert.Equal(t, 1, resp.Page)
-	assert.Equal(t, 10, resp.PageSize)
+	assert.Equal(t, uint32(1), resp.GetPagination().GetPage())
+	assert.Equal(t, uint32(10), resp.GetPagination().GetPageSize())
 }
 
 func TestCAHandlers_ListCertificates_MaxPageSize(t *testing.T) {
@@ -635,11 +640,11 @@ func TestCAHandlers_ListCertificates_MaxPageSize(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, rr.Code)
 
-	var resp CACertificateListResponse
-	err := json.Unmarshal(rr.Body.Bytes(), &resp)
+	var resp platformv1.ListCertificatesResponse
+	err := protojson.Unmarshal(rr.Body.Bytes(), &resp)
 	require.NoError(t, err)
 
-	assert.Equal(t, int(caMaxPageSize), resp.PageSize)
+	assert.Equal(t, certlist.MaxPageSize, resp.GetPagination().GetPageSize())
 }
 
 func TestCAHandlers_ListCertificates_CANotAvailable(t *testing.T) {
@@ -1527,14 +1532,6 @@ func TestCAHandlers_FirstOrEmpty(t *testing.T) {
 	assert.Equal(t, "first", handlers.firstOrEmpty([]string{"first", "second"}))
 	assert.Equal(t, "", handlers.firstOrEmpty([]string{}))
 	assert.Equal(t, "", handlers.firstOrEmpty(nil))
-}
-
-func TestCAHandlers_ParseInt(t *testing.T) {
-	handlers := NewCAHandlers(nil, nil, nil)
-
-	assert.Equal(t, 10, handlers.parseInt("10", 5))
-	assert.Equal(t, 5, handlers.parseInt("", 5))
-	assert.Equal(t, 5, handlers.parseInt("invalid", 5))
 }
 
 func TestCAHandlers_CertStatusToString(t *testing.T) {
