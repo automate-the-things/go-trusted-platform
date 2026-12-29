@@ -19,6 +19,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -26,19 +27,29 @@ import (
 )
 
 // isNotFound reports whether an Azure API error is a "resource not found"
-// condition (HTTP 404 / ResourceNotFound).
+// condition (HTTP 404). The text of an error does not count: it holds the URL,
+// and a resource name in it may have those digits.
 func isNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
 	var respErr *azcore.ResponseError
-	if errors.As(err, &respErr) {
-		if respErr.StatusCode == 404 || respErr.ErrorCode == "ResourceNotFound" {
-			return true
-		}
-	}
-	return strings.Contains(err.Error(), "ResourceNotFound") ||
-		strings.Contains(err.Error(), "404")
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound
+}
+
+// isRejected reports whether Azure answered a request by refusing it, so that
+// the request changed nothing.
+func isRejected(err error) bool {
+	var answer *azcore.ResponseError
+	return errors.As(err, &answer) && answer.StatusCode >= http.StatusBadRequest &&
+		answer.StatusCode < http.StatusInternalServerError && answer.StatusCode != http.StatusRequestTimeout
+}
+
+// isPreconditionFailed reports whether a create-only request found the resource
+// in place.
+func isPreconditionFailed(err error) bool {
+	var answer *azcore.ResponseError
+	return errors.As(err, &answer) && answer.StatusCode == http.StatusPreconditionFailed
 }
 
 // resourceName returns the final path segment of an Azure resource ID

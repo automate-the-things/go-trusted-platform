@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/attestation/vm"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/compute"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/internal/computequota"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/policy"
 )
@@ -108,12 +109,13 @@ type AzureOrchestrator struct {
 	pollTimeout  time.Duration
 
 	// quotaGuard reserves every create from its tenant's quota.
-	quotaGuard *compute.QuotaGuard
+	quotaGuard *computequota.Guard
 }
 
 // SetQuotaGuard makes every create reserve through guard. Set it once, before
 // the orchestrator handles requests.
-func (o *AzureOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+func (o *AzureOrchestrator) SetQuotaGuard(guard *computequota.Guard) {
+	guard.Bind(o.scopeOfQuota(), o.holdsQuota)
 	o.quotaGuard = guard
 }
 
@@ -192,35 +194,18 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 	}
 
 	name := profile.Name
-	if o.quotaGuard != nil {
-		// Azure answers a create of an existing name by updating that VM, which
-		// already holds its own part of a quota.
-		if _, err := o.describeVM(ctx, name); err == nil {
-			return nil, compute.ErrInstanceAlreadyExists
-		} else if !errors.Is(err, compute.ErrInstanceNotFound) {
-			return nil, err
-		}
-	}
-	// The quota has no limit for a VM size, so a VM counts as one VM. The tag
-	// keeps that for the delete.
-	hold, err := o.quotaGuard.Reserve(ctx, compute.QuotaKindVM, name, 0, 0, 0)
-	if err != nil {
-		return nil, err
-	}
-	created := false
-	defer func() {
-		if !created {
-			hold.GiveBack(ctx)
-		}
-	}()
-	tags := o.resourceTags(name, "")
-	if record := hold.Record(); record != "" {
-		tags[quotaTagKey] = to.Ptr(record)
-	}
-
 	sshKey, err := generateSSHAuthorizedKey()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustedLaunchUnsupported, Cause: err}
+	}
+	hold, disks, err := o.reserveQuota(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	// The tag keeps the reference to what the VM takes with it.
+	tags := o.resourceTags(name, "")
+	if ref := hold.Ref(); ref != "" {
+		tags[quotaTagKey] = to.Ptr(ref)
 	}
 
 	params := armcompute.VirtualMachine{
@@ -267,17 +252,23 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 		}
 	}
 
+	if hold != nil {
+		setDisks(params.Properties.StorageProfile, disks)
+	}
+
 	azVM, err := o.client.CreateVM(ctx, name, params)
 	if err != nil {
-		return nil, &APIError{Op: "CreateVM", Err: err}
+		return nil, o.createFailed(ctx, hold, name, err)
 	}
 	if err := hold.Commit(ctx); err != nil {
-		if delErr := o.client.DeleteVM(context.WithoutCancel(ctx), name); delErr != nil {
+		cleanup := context.WithoutCancel(ctx)
+		delErr := o.client.DeleteVM(cleanup, name)
+		if delErr != nil {
 			o.logger.Error(delErr, "failed to delete the VM of a failed create", "id", name)
 		}
+		hold.End(cleanup, delErr == nil)
 		return nil, err
 	}
-	created = true
 	instance := o.toInstance(azVM, powerStateStarting)
 	o.logger.Infof("Launched Trusted Launch VM %s (size=%s, image=%s)", instance.ID, o.azure.VMSize, o.azure.ImageReference)
 	return instance, nil
@@ -313,18 +304,21 @@ func (o *AzureOrchestrator) Delete(ctx context.Context, instanceID string) error
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
-	err := o.quotaGuard.Delete(ctx, instanceID, func() (string, error) {
-		azVM, err := o.describeVM(ctx, instanceID)
-		if err != nil {
-			return "", err
-		}
-		return tagValue(azVM.Tags, quotaTagKey), nil
-	}, func() error {
-		if err := o.client.DeleteVM(ctx, instanceID); err != nil {
-			return &APIError{Op: "DeleteVM", Err: err}
-		}
-		return nil
-	})
+	err := o.quotaGuard.Delete(ctx, computequota.KindVM, instanceID,
+		func() (string, error) {
+			azVM, err := o.describeVM(ctx, instanceID)
+			if err != nil {
+				return "", err
+			}
+			return tagValue(azVM.Tags, quotaTagKey), nil
+		},
+		func(err error) bool { return errors.Is(err, compute.ErrInstanceNotFound) || isNotFound(err) },
+		func() (bool, error) {
+			if err := o.client.DeleteVM(ctx, instanceID); err != nil {
+				return false, &APIError{Op: "DeleteVM", Err: err}
+			}
+			return true, nil
+		})
 	if err != nil {
 		return err
 	}
