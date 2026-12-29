@@ -1180,6 +1180,10 @@ func requireNotConfiguredOnPlatformd(t *testing.T, op string, result any, err er
 // system-tenant caller whose stored user lacks the admin role.
 const bgpRoleRefusal = "needs the admin role in the system tenant"
 
+// bgpPrefixRefusal is how platformd words the refusal of a prefix that does not
+// parse. The prefix the tests send, "invalid-prefix", does not contain it.
+const bgpPrefixRefusal = "invalid prefix: "
+
 // requireBGPRefusal fails unless the well-formed BGP verb op of the platform's
 // operator was refused as not configured. Every adapter of the suite is the
 // operator. The CLI and Unix adapters dial platformd's Unix socket without a
@@ -1222,14 +1226,24 @@ func requireInvalidBGPPrefixRefusal(t *testing.T, op string, result any, err err
 		t.Fatalf("%s with an invalid prefix: want an invalid-prefix refusal, got: %v", op, err)
 	}
 	requireRefusalCode(t, op, err, codes.InvalidArgument)
+	var cliErr ErrCLIExecutionFailed
+	if errors.As(err, &cliErr) && !strings.Contains(cliErr.Stderr, bgpPrefixRefusal) {
+		t.Fatalf("%s with an invalid prefix: platformctl's stderr does not say %q: %v", op, bgpPrefixRefusal, err)
+	}
 }
 
-// requireRefusalCode fails when err carries a status code other than want. The
-// CLI carries none: its refusal is the text platformctl printed.
+// requireRefusalCode fails unless err carries the status code want. Only the
+// CLI may carry none: its refusal is the text platformctl printed, which the
+// caller checks.
 func requireRefusalCode(t *testing.T, op string, err error, want codes.Code) {
 	t.Helper()
-	if got, carried := refusalCode(err); carried && got != want {
-		t.Fatalf("%s: refused with %s, want %s: %v", op, got, want, err)
+	got, carried := refusalCode(err)
+	var cliErr ErrCLIExecutionFailed
+	if !carried && errors.As(err, &cliErr) {
+		return
+	}
+	if !carried || got != want {
+		t.Fatalf("%s: refused with %s (carried: %t), want %s: %v", op, got, carried, want, err)
 	}
 }
 
