@@ -490,7 +490,7 @@ re-applies only the flags cobra reports as `Changed`.
 | `os.lockdown` / `os.lockdown-mode` | bool / `integrity`\|`confidentiality` | `true` / `confidentiality` |
 | `os.tpm-auto-upgrade-seal` | bool | `true` — written to `/etc/alpine-tpm.conf` as `TPM_AUTO_UPGRADE_SEAL` (`pkg/installer/alpine.go`), which nothing reads; no upgrade seal is created either way (§5) |
 | `os.enable-fido2` | bool | `false` |
-| `os.kernel-modules` | []string | — (needed on bare metal for `igb`, `ixgbe`, …) |
+| `os.kernel-modules` | []string | — (added to the modules every node loads, §8) |
 | `os.ima.*` | `IMAConfig` | policy `tcb`\|`appraise_tcb`\|`secure_boot`\|`critical_data`; appraise `off`\|`log`\|`enforce`\|`fix` |
 | `secure-boot.enabled` / `.enforce` | bool | — |
 | `secure-boot.resign-mode` | `remote` \| `local` | `remote` (applied by `Validate`) |
@@ -672,6 +672,22 @@ so on these nodes `xkms-p11-kit` and `charon` join the default runlevel and the
 VICI socket exists after every boot. Both generated platformd scripts start
 `after charon`, and platformd runs as root, the socket's default owner
 ([sdn engineering](../sdn/engineering.md) §9.6).
+
+An installed node loads the modules its `/etc/modules` names at boot.
+`configureKernelModules` (`pkg/installer/alpine.go`) appends, each once, those
+of `os.kernel-modules` and `defaultKernelModules`, and `EnableServices` puts
+OpenRC's `modules` service, which reads the file, in the boot runlevel:
+
+| Module | Why every node loads it |
+|---|---|
+| `igb`, `ixgbe`, `e1000e`, `i40e`, `mlx5_core`, `bnxt_en` | The network drivers of common servers, modules in Alpine's kernels |
+| `fuse` | `/dev/fuse`, through which the mount client serves a share of files. A module in Alpine's kernels |
+
+`fuse` is built into the platform's own kernels (`CONFIG_FUSE_FS=y`,
+`build/docker/kernel-config/platform-required.config`). The line is no error
+there: the kernel's module tree carries `modules.builtin`, which names it, so
+`modprobe` succeeds and loads nothing. The service runs `modprobe -q` and does
+not fail on a name the kernel lacks, such as a network driver that is not built.
 
 `os.services` (`OSConfig.Services`) names more services for the default
 runlevel. They are appended after that list, under the same init-script rule.
