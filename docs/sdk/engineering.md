@@ -55,11 +55,12 @@ go test -tags "$(make -C ../.. -s print-build-tags)" ./transport/rest/ -run Test
 | Path | Contents |
 |---|---|
 | `client.go` | `Client` interface, `ServiceClients`, `NewClient`, `Connect`, `ConnectUnix`, `ConnectGRPC`, `RegisterProtocol`, protocol order, QuicBaaS side-client |
+| `capabilities.go` | `Client.Capabilities`, `Capability` and the two errors of the call (§5) |
 | `options.go` | `Options`, the `With*` options, `Default*` constants, `Validate` |
 | `protocol.go` | `Protocol`: `ProtocolUnix`, `ProtocolGRPC`, `ProtocolREST`, `ProtocolQUIC`, `ProtocolMCP`, `ProtocolEmbedded`; `ParseProtocol`, `DefaultPort` |
 | `errors.go` | typed connection errors (§5) |
 | `wire/<protocol>wire/` | the wire contract shared with the daemon (§1) |
-| `transport/adapter.go` | `transport.Adapter` |
+| `transport/adapter.go` | `transport.Adapter`; `transport.RESTRequester`, which an adapter that sends plain REST requests also implements (REST only) |
 | `transport/binding.go` | binding a call to its TLS channel, with its errors (§5) |
 | `transport/pollstream/` | serves one streaming RPC over the unary transports (§3) |
 | `transport/quicnet/` | QUIC listener and dialer for plugin units |
@@ -229,8 +230,8 @@ HTTP → gRPC status mapping (REST, and a non-2xx answer on MCP):
 
 ## 5. Errors
 
-Connection errors live in `sdk/go/errors.go`. They are value types, so match
-them with a value target:
+Connection errors live in `sdk/go/errors.go`, those of `Capabilities()` in
+`sdk/go/capabilities.go`. They are value types, so match them with a value target:
 
 | Error | Meaning |
 |---|---|
@@ -244,6 +245,8 @@ them with a value target:
 | `ErrInsecureTransport{Protocol, Target, Reason}` | the adapter refused a plaintext address: any `http://` for REST, `http://` with a credential option for MCP |
 | `ErrUnsupportedOption{Protocol, Option, Reason}` | the transport cannot carry a credential option it was given (Unix, embedded) |
 | `ErrServiceUnavailable{Service}` | the service client was not initialised |
+| `ErrCapabilitiesUnsupported{Protocol}` | `Capabilities()` called on a transport other than REST |
+| `ErrNoCapabilitiesList` | sentinel: the server answered `Capabilities()` without a list |
 | `ErrCloseFailed{Protocol, Err}` | closing the adapter or side-client failed |
 | `ErrQuicBaaSNotConfigured{}` | `QuicBaaS()` called with no address configured |
 | `ErrQuicBaaSInitFailed{Addr, Transport, Err}` | the side-client failed to open |

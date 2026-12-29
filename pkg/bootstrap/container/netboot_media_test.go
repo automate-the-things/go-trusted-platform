@@ -85,6 +85,31 @@ func TestLoadNetbootMedia_Rejections(t *testing.T) {
 	require.ErrorAs(t, err, &mediaErr, "no index")
 }
 
+// TestLoadNetbootMedia_X86_64IPXE: the x86-64 iPXE is optional, and held to
+// the same rules as the arm64 one when the index names it.
+func TestLoadNetbootMedia_X86_64IPXE(t *testing.T) {
+	const file = "firmware/ipxe.efi"
+	root := writeNetbootMedia(t, fullIndex+"x86_64_ipxe: "+file+"\n")
+	_, err := LoadNetbootMedia(root)
+	var mediaErr ErrNetbootMedia
+	require.ErrorAs(t, err, &mediaErr, "a file the index names must be there")
+	assert.Contains(t, mediaErr.Error(), "x86_64_ipxe")
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(file)), []byte("MZ"), 0o644))
+	media, err := LoadNetbootMedia(root)
+	require.NoError(t, err)
+	assert.Equal(t, file, media.X86_64IPXE)
+
+	media, err = LoadNetbootMedia(writeNetbootMedia(t, fullIndex))
+	require.NoError(t, err, "an index without the field still loads")
+	assert.Empty(t, media.X86_64IPXE)
+
+	for _, outside := range []string{"../ipxe.efi", "/etc/passwd"} {
+		_, err = LoadNetbootMedia(writeNetbootMedia(t, "x86_64_ipxe: "+outside+"\n"))
+		require.ErrorAs(t, err, &mediaErr, outside)
+	}
+}
+
 func TestLoadNetbootMedia_HTTPBoot(t *testing.T) {
 	root := writeNetbootMedia(t, "media_sets: [aarch64-rpi]\nhttp_boot: http-boot\n")
 	for _, name := range []string{HTTPBootImage, HTTPBootSignature, HTTPBootPublicKey} {

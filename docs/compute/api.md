@@ -369,6 +369,12 @@ QUIC serves these as **sub-opcodes under `OpVMExtendedCategory` (`0x69`)** — s
 | VM metrics | `GET /api/v1/compute/vms/{id}/metrics` | `GetVMMetrics` | `OpVMMetrics` (`0xCC`) | `vm_metrics` | ✅ |
 | VM logs | `MISSING` — streaming, §5 | `GetVMLogs` (server stream) | `MISSING` — streaming | `vm_logs` | ✅ |
 
+`AttachDisk` takes a disk image. A directory, or a FAT-folder name, is
+InvalidArgument (`ErrSharedFolderRefused`): no guest gets a folder of its host,
+and the message names a share mounted from inside the guest instead.
+`PrepareMigration` answers InvalidArgument for an unknown network mode and for
+a malformed MAC address.
+
 The five snapshot sub-opcodes carry the RPC's request message
 (`CreateSnapshotRequest`, `ListSnapshotsRequest`, `GetSnapshotRequest`,
 `DeleteSnapshotRequest`, `RestoreSnapshotRequest`) and are answered by the same

@@ -16,6 +16,8 @@ package qemu
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strconv"
 
 	"github.com/digitalocean/go-qemu/qmp"
 )
@@ -116,20 +118,40 @@ func (m *Monitor) BlockdevDel(ctx context.Context, nodeName string) error {
 
 // AddVirtioBlkDevice attaches a virtio-blk-pci device to the guest, backed by
 // a block node previously registered with BlockdevAddQcow2, via the QMP
-// device_add command. The guest sees a hot-plugged virtio disk. This is the
-// second half of an online disk hotplug.
-func (m *Monitor) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName string) error {
+// device_add command. The guest sees a hot-plugged virtio disk. rootPort is a
+// free root port (see RootPortsInUse and FreeRootPort): the root bus takes no
+// device while the machine runs. This is the second half of an online disk
+// hotplug.
+func (m *Monitor) AddVirtioBlkDevice(ctx context.Context, deviceID, nodeName, rootPort string) error {
 	if !m.connected.Load() {
 		return ErrMonitorNotConnected{}
 	}
-	if deviceID == "" || nodeName == "" {
-		return ErrMonitorCommandFailed{Command: "device_add", Cause: &MessageError{Msg: "device id and node name are required"}}
+	if deviceID == "" || nodeName == "" || rootPort == "" {
+		return ErrMonitorCommandFailed{Command: "device_add", Cause: &MessageError{Msg: "device id, node name and root port are required"}}
 	}
 
 	args := map[string]interface{}{
 		"driver": "virtio-blk-pci",
 		"drive":  nodeName,
 		"id":     deviceID,
+		"bus":    rootPort,
+	}
+	return m.deviceAdd(args)
+}
+
+// hotplugDrivers are the device types a running guest can be given.
+var hotplugDrivers = []string{"virtio-blk-pci", "virtio-net-pci"}
+
+// deviceAdd is the one way a device reaches a running guest. It refuses a
+// device type that is not in hotplugDrivers, and one that shares a folder of
+// the host with ErrSharedFolderRefused.
+func (m *Monitor) deviceAdd(args map[string]interface{}) error {
+	driver, _ := args["driver"].(string)
+	if err := refuseSharedFolders([]string{driver}); err != nil {
+		return err
+	}
+	if !slices.Contains(hotplugDrivers, driver) {
+		return &SentinelCauseError{Sentinel: ErrInvalidConfiguration, Cause: &MessageError{Msg: "device type " + strconv.Quote(driver) + " cannot be added to a running guest"}}
 	}
 	_, err := m.runCommand(qmp.Command{Execute: "device_add", Args: args})
 	return err
