@@ -198,9 +198,11 @@ system tenant's: no transport scopes them to another tenant. go-quicbaas
 `oci-registry` takes its place (row `registry` in [SPEC.md](../SPEC.md)). There
 a repository belongs to one tenant; list, pull, push and delete answer that
 tenant only, unless its tenant publishes the repository for reading. Publishing
-is the tenant administrator's own act and is recorded in the tenant's trail; it
-lets others list and pull, and change nothing. An image meant for every tenant is
-the system tenant's, published the same way.
+is the tenant administrator's own act and is recorded in the tenant's audit
+trail; it gives others a pull and nothing else. An image meant for every tenant
+is the system tenant's, published the same way. A system administrator lists,
+inspects and deletes the images of the system tenant only (the project owner's
+decision, company ruling 2387).
 
 ---
 
