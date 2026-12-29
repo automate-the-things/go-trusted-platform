@@ -42,6 +42,13 @@ type fakeComputeServer struct {
 	deleteReq *platformv1.DeleteContainerRequest
 	listReq   *platformv1.ListContainersRequest
 	lastID    string
+
+	execReq    *platformv1.ExecContainerRequest
+	execResp   *platformv1.ExecContainerResponse
+	metrics    *platformv1.ContainerMetrics
+	attestReq  *platformv1.AttestContainerRequest
+	attestResp *platformv1.AttestContainerResponse
+	attestErr  error
 }
 
 func (f *fakeComputeServer) CreateContainer(_ context.Context, req *platformv1.CreateContainerRequest) (*platformv1.CreateContainerResponse, error) {
