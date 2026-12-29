@@ -1797,13 +1797,15 @@ route to an echo backend, and a load balancer with one config VIP on an
 OpenFlow 1.3 bridge the suite creates (`br-gwsup`, through an `sdn:` section).
 It keeps four clients requesting through the proxy.
 `TestGatewaydSupervisorKillUnderLoad` checks that the children are exactly
-`datapath`, `proxy` and `routing`, the classes the assembly starts. Before
+`datapath`, `proxy`, `rib` and `routing`, the classes the assembly starts. Before
 each kill it records the bridge: `ovs-ofctl dump-flows` and `dump-groups`,
 counters dropped and each gateway cookie cut to its owner id. It then
 `SIGKILL`s each child in turn and asserts the following:
 
 - a child with a new PID answers its probe within the relaunch bound: the
-  proxy serves, the BGP port accepts, and the datapath child has reprogrammed
+  proxy serves, the BGP port accepts, `rib` has kept the planted route with the
+  protocol number of `bgp` and removed the one of `tunnels`, which is not
+  configured, and the datapath child has reprogrammed
   the bridge, its flows and groups equal to the recorded ones and none under a
   generation the killed child stamped. A generation is a cookie whose low 32
   bits are nonzero (`ovs.NewGenerationCookie` never draws 0); the fixed
@@ -1812,10 +1814,10 @@ counters dropped and each gateway cookie cut to its owner id. It then
   generations, so the probe compares their flows but not their cookies;
 - every other child keeps its PID;
 - after `ovs-appctl revalidator/wait` the bridge still holds the recorded flows
-  and groups, and a kill of `proxy` or `routing` leaves even the generations
+  and groups, and a kill of `proxy`, `rib` or `routing` leaves even the generations
   unchanged;
 - traffic flows again within the same bound;
-- killing `datapath` or `routing` costs the proxy no failed request.
+- killing `datapath`, `rib` or `routing` costs the proxy no failed request.
 
 `TestGatewaydSupervisorMemoryMaxRestartsOnlyThatChild` drives `routing` past
 its limit from outside. It checks the child sits in its own leaf at the class
@@ -1848,7 +1850,7 @@ of a child, then asserts the following:
 - every child dies with it, through the parent-death signal;
 - the bridge's flows, groups and generations are exactly what the datapath
   child left, because a killed child runs no stop path;
-- a successor supervisor started on the same configuration brings all three
+- a successor supervisor started on the same configuration brings all four
   children back, and its datapath adopts the bridge under a generation of its
   own with nothing flushed.
 
