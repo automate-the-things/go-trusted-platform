@@ -713,13 +713,15 @@ COVERAGE_THRESHOLD          ?= 80
 #   G115: integer overflow - false positives on type conversions with bounds checks
 #   G304: file path from variable - required for config-driven file operations
 #   G401: MD5/SHA1 - required for certificate thumbprints, PKCS standards
+#   G402 is never excluded (docs/SPEC.md tls13-only): annotate the line instead,
+#         // #nosec G402 -- <reason>
 #   G407: hardcoded nonce - false positive, nonces are random not hardcoded
 #   G505: crypto/sha1 import - required for PKCS standards, WebAuthn
 # How many packages gosec analyzes at once. Each worker type-checks its
 # package, so memory grows with it; CI's make security step passes 2 to keep
 # the stage under its 16g container limit (#1178).
 GOSEC_CONCURRENCY           ?= 4
-GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G402,G407,G505,G702,G703,G704
+GOSEC_EXCLUDE               := G102,G103,G104,G107,G109,G110,G115,G118,G122,G204,G301,G302,G304,G305,G306,G401,G407,G505,G702,G703,G704
 
 # Text colors
 RED=\033[0;31m
