@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -244,6 +245,15 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 		return nil, err
 	}
 
+	// An interface holding a nil pointer is no client. Dropping it here keeps
+	// the typed refusal of every operation that needs the client.
+	if isNilPointer(cfg.DEKClient) {
+		cfg.DEKClient = nil
+	}
+	if isNilPointer(cfg.TenantBarrierClient) {
+		cfg.TenantBarrierClient = nil
+	}
+
 	// Validate DEK client is provided when DEK isolation is enabled
 	if cfg.Config.EnableDEKIsolation && cfg.DEKClient == nil {
 		return nil, ErrInvalidRequest{Reason: "DEK client is required when EnableDEKIsolation is true"}
@@ -277,6 +287,12 @@ func NewManager(cfg *ManagerConfig) (*Manager, error) {
 	}
 
 	return m, nil
+}
+
+// isNilPointer reports whether v is an interface holding a nil pointer.
+func isNilPointer(v any) bool {
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // rollbackTimeout bounds the undo of a failed CreateTenant.
@@ -1293,6 +1309,19 @@ func (m *Manager) TenantBarrierStatus(ctx context.Context, tenantID string) (*Te
 // BarrierManager returns the platform barrier manager, or nil if not configured.
 func (m *Manager) BarrierManager() *barrier.Manager {
 	return m.barrierManager
+}
+
+// BarrierConfigured reports whether the manager has a tenant barrier client.
+// Without one it refuses every tenant barrier operation.
+func (m *Manager) BarrierConfigured() bool {
+	return m != nil && m.tenantBarrierClient != nil
+}
+
+// TenantKeyConfigured reports whether the manager can rotate and describe a
+// tenant's data encryption key: DEK isolation is enabled and there is a DEK
+// client. Otherwise it refuses both operations.
+func (m *Manager) TenantKeyConfigured() bool {
+	return m != nil && m.config.EnableDEKIsolation && m.dekClient != nil
 }
 
 // ---------------------------------------------------------------------------
