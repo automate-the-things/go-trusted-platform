@@ -179,7 +179,7 @@ func TestHandleUploadTemplate_Success(t *testing.T) {
 	payload, err := json.Marshal(body)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 
@@ -219,7 +219,7 @@ func TestHandleUploadTemplate_Errors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tt.tmplSvc, nil)
 
-			req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader([]byte(tt.body)))
+			req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader([]byte(tt.body)))
 			req.Header.Set("Content-Type", "application/json")
 			rr := httptest.NewRecorder()
 
@@ -252,7 +252,7 @@ func TestHandleCreateProfile_Success(t *testing.T) {
 	payload, err := json.Marshal(body)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/"+strconv.FormatUint(templateID, 10)+"/create-profile", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/"+strconv.FormatUint(templateID, 10)+"/create-profile", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	req = mux.SetURLVars(req, map[string]string{"id": strconv.FormatUint(templateID, 10)})
 	rr := httptest.NewRecorder()
@@ -306,7 +306,7 @@ func createProfileRequest(t *testing.T, templateID uint64, body profileRequest) 
 	payload, err := json.Marshal(body)
 	require.NoError(t, err)
 	id := strconv.FormatUint(templateID, 10)
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/"+id+"/create-profile", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/"+id+"/create-profile", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	return mux.SetURLVars(req, map[string]string{"id": id})
 }
@@ -398,7 +398,7 @@ func TestHandleCreateProfile_NullConfig(t *testing.T) {
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tmplSvc, profSvc)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/1/create-profile",
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/1/create-profile",
 		bytes.NewReader([]byte(`{"hostname":"host-02","config":null}`)))
 	req.Header.Set("Content-Type", "application/json")
 	handler.HandleCreateProfile(rr, mux.SetURLVars(req, map[string]string{"id": "1"}))
@@ -491,7 +491,7 @@ func TestHandleCreateProfile_WithConfigOverrides(t *testing.T) {
 	payload, err := json.Marshal(body)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/"+strconv.FormatUint(templateID, 10)+"/create-profile", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/"+strconv.FormatUint(templateID, 10)+"/create-profile", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	req = mux.SetURLVars(req, map[string]string{"id": strconv.FormatUint(templateID, 10)})
 	rr := httptest.NewRecorder()
@@ -530,7 +530,7 @@ func TestHandleCreateProfile_Errors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tt.tmplSvc, tt.profSvc)
 
-			req := httptest.NewRequest(http.MethodPost, "/devices/templates/"+tt.id+"/create-profile", bytes.NewReader([]byte(tt.body)))
+			req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/"+tt.id+"/create-profile", bytes.NewReader([]byte(tt.body)))
 			req = mux.SetURLVars(req, map[string]string{"id": tt.id})
 			rr := httptest.NewRecorder()
 
@@ -558,7 +558,7 @@ func TestHandleGetConfig_ByMAC(t *testing.T) {
 	profSvc := &mockProfileService{findByMAC: profile}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -588,7 +588,7 @@ func TestHandleGetConfig_StoredNumbersArePlainYAML(t *testing.T) {
 	profSvc := &mockProfileService{findByMAC: profile}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -618,7 +618,7 @@ func TestHandleGetConfig_BySerial(t *testing.T) {
 	}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?serial=SN12345", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?serial=SN12345", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -644,7 +644,7 @@ func TestHandleGetConfig_ByMatchRules(t *testing.T) {
 	}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=52:54:00:aa:bb:cc&serial=SN999", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=52:54:00:aa:bb:cc&serial=SN999", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -665,10 +665,10 @@ func TestHandleGetConfig_Errors(t *testing.T) {
 		profSvc device.DeviceProfileService
 		want    int
 	}{
-		{"missing query params", "/devices/config", &mockProfileService{}, http.StatusBadRequest},
-		{"profile not found", "/devices/config?mac=aa:bb:cc:dd:ee:ff", &mockProfileService{findByMACErr: notFound, findMatchingErr: notFound}, http.StatusNotFound},
-		{"nil profile service", "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil, http.StatusInternalServerError},
-		{"invalid stored number", "/devices/config?mac=aa:bb:cc:dd:ee:ff", &mockProfileService{findByMAC: &entities.DeviceProfile{
+		{"missing query params", "/platform/devices/config", &mockProfileService{}, http.StatusBadRequest},
+		{"profile not found", "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", &mockProfileService{findByMACErr: notFound, findMatchingErr: notFound}, http.StatusNotFound},
+		{"nil profile service", "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil, http.StatusInternalServerError},
+		{"invalid stored number", "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", &mockProfileService{findByMAC: &entities.DeviceProfile{
 			ID:     42,
 			Config: map[string]interface{}{"port": json.Number("not-a-number")},
 		}}, http.StatusInternalServerError},
@@ -696,7 +696,7 @@ func TestHandleGetConfig_ProfileConfigEmpty(t *testing.T) {
 	profSvc := &mockProfileService{findByMAC: profile}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -724,7 +724,7 @@ func TestHandleGetConfig_MACTakesPriorityOverSerial(t *testing.T) {
 	}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff&serial=SN123", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff&serial=SN123", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -747,7 +747,7 @@ func TestHandleGetConfig_SerialFallbackWhenMACFails(t *testing.T) {
 	}
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), nil, profSvc)
 
-	req := httptest.NewRequest(http.MethodGet, "/devices/config?mac=aa:bb:cc:dd:ee:ff&serial=SN123", nil)
+	req := httptest.NewRequest(http.MethodGet, "/platform/devices/config?mac=aa:bb:cc:dd:ee:ff&serial=SN123", nil)
 	rr := httptest.NewRecorder()
 
 	handler.HandleGetConfig(rr, req)
@@ -765,7 +765,7 @@ func TestHandleUploadTemplate_SeederRoles(t *testing.T) {
 			handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tmplSvc, nil)
 
 			payload := []byte(`{"role":"` + role + `","template":{"domain":"example.com"}}`)
-			req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader(payload))
+			req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader(payload))
 			rr := httptest.NewRecorder()
 			handler.HandleUploadTemplate(rr, req)
 
@@ -786,7 +786,7 @@ func TestHandleUploadTemplate_UnknownRole(t *testing.T) {
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tmplSvc, nil)
 
 	payload := []byte(`{"role":"compute","template":{"domain":"example.com"}}`)
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader(payload))
 	rr := httptest.NewRecorder()
 	handler.HandleUploadTemplate(rr, req)
 
@@ -803,7 +803,7 @@ func TestHandleCreateProfile_UnknownRole(t *testing.T) {
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tmplSvc, profSvc)
 
 	payload := []byte(`{"hostname":"node-01","role":"compute"}`)
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/1/create-profile", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/1/create-profile", bytes.NewReader(payload))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	rr := httptest.NewRecorder()
 	handler.HandleCreateProfile(rr, req)
@@ -820,7 +820,7 @@ func TestHandleCreateProfile_RoleOmittedInheritsTemplateRole(t *testing.T) {
 	handler := NewDeviceTemplateHandlers(testLogger(), testResponseWriter(), tmplSvc, profSvc)
 
 	payload := []byte(`{"hostname":"node-01","mac":"aa:bb:cc:dd:ee:ff"}`)
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/1/create-profile", bytes.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/1/create-profile", bytes.NewReader(payload))
 	req = mux.SetURLVars(req, map[string]string{"id": "1"})
 	rr := httptest.NewRecorder()
 	handler.HandleCreateProfile(rr, req)
@@ -882,7 +882,7 @@ func TestHandleCreateProfile_VLANsNotDistinctIsClientError(t *testing.T) {
 			require.NoError(t, err)
 
 			req := httptest.NewRequest(http.MethodPost,
-				"/devices/templates/"+strconv.FormatUint(templateID, 10)+"/create-profile",
+				"/platform/devices/templates/"+strconv.FormatUint(templateID, 10)+"/create-profile",
 				bytes.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
 			req = mux.SetURLVars(req, map[string]string{"id": strconv.FormatUint(templateID, 10)})

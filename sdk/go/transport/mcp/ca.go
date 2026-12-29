@@ -29,6 +29,7 @@ import (
 
 func init() {
 	mcpArgBuilders[platformv1.CAService_IssueCertificate_FullMethodName] = buildCAIssueArgs
+	mcpArgBuilders[platformv1.CAService_ListCertificates_FullMethodName] = buildCAListArgs
 }
 
 // buildCAIssueArgs flattens the pb issue request into the ca_issue tool
@@ -67,4 +68,34 @@ func buildCAIssueArgs(args interface{}) (map[string]interface{}, error) {
 		"is_ca":               req.GetIsCa(),
 		"max_path_len":        req.GetMaxPathLen(),
 	}, nil
+}
+
+// buildCAListArgs flattens the pb list request into the ca_list tool
+// arguments. The selector goes along so that the daemon refuses it, as it
+// does over gRPC, instead of answering an unfiltered list.
+func buildCAListArgs(args interface{}) (map[string]interface{}, error) {
+	in, ok := args.(*platformv1.ListCertificatesRequest)
+	if !ok {
+		return nil, ErrUnexpectedArgsType{Method: platformv1.CAService_ListCertificates_FullMethodName}
+	}
+	out := map[string]interface{}{}
+	if page := in.GetPagination().GetPage(); page != 0 {
+		out["page"] = page
+	}
+	if size := in.GetPagination().GetPageSize(); size != 0 {
+		out["limit"] = size
+	}
+	if f := in.GetStatusFilter(); f != platformv1.CertificateStatus_CERTIFICATE_STATUS_UNSPECIFIED {
+		out["status"] = f.String()
+	}
+	if f := in.GetTypeFilter(); f != platformv1.CertificateType_CERTIFICATE_TYPE_UNSPECIFIED {
+		out["type"] = f.String()
+	}
+	if issuer := in.GetIssuerFilter(); issuer != "" {
+		out["issuer"] = issuer
+	}
+	if labels, exprs := in.GetSelector().GetMatchLabels(), in.GetSelector().GetMatchExpressions(); len(labels)+len(exprs) > 0 {
+		out["selector"] = map[string]interface{}{"match_labels": labels, "match_expressions": exprs}
+	}
+	return out, nil
 }

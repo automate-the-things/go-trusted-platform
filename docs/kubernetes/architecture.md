@@ -37,7 +37,7 @@ The platform's own services never deploy through Kubernetes. Kubernetes is somet
 
 A small core cannot be a unit, because units depend on it: the node agent, the store, key release and identity issuance, and the service-plane controller with its authorizing API. It shrinks when the key service and the datastore run as dedicated clusters.
 
-Every other service of the platform and of go-quicbaas is a system-tenant unit: started, measured, identified and restarted like a tenant's workload, by the one supervisor in the go-quicbaas node agent (go-quicbaas `unit-supervision`, `static-units`, `system-units`; `platform-services`). A unit's class is `process` (a signed binary run as a host process under its signed policy) or `container`, and its isolation class may be `confidential-vm`. Each service outside the core ships a plugin manifest with the first-party publisher and calls the host under its own principal in every mode ([§18](#18-managed-services-as-plugins)). The platform has no supervisor of its own (`gateway-supervisor`).
+Every other service of the platform and of go-quicbaas is a system-tenant unit: started, measured, identified and restarted like a tenant's workload, by the one supervisor in the go-quicbaas node agent (go-quicbaas `unit-supervision`, `static-units`, `system-units`; `platform-services`). A unit's class is `process` (a signed binary run as a host process under its signed policy) or `container`, and its isolation class may be `confidential-vm`. Each service outside the core ships a plugin manifest in a signed package whose publisher is read from the signature, and calls the host under its own principal in every mode ([§18](#18-managed-services-as-plugins)). The platform has no supervisor of its own (`gateway-supervisor`).
 
 One configuration selects a node's mode (`deployment-modes`):
 
@@ -187,7 +187,7 @@ The claim for full Kubernetes on the platform, and the only one made:
 
 > Unmodified upstream Kubernetes binaries. Every container the cluster starts is admitted by the tenant's signed policy and recorded in hardware-rooted evidence; identities, secrets and volume keys are released only against that evidence; the provider cannot read the tenant's memory, disks or cluster state; the cluster's CA, token-signing and encryption keys never leave go-xkms.
 
-Not claimed on any path: that the upstream control plane is verified code; that a cluster administrator is excluded; that a volume's blocks are protected against modification or rollback by whoever holds the storage, except where go-luks2 `integrity` is enabled ([§5.2](#52-storage)).
+Not claimed on any path: that the upstream control plane is verified code; that a cluster administrator is excluded; that a volume's blocks are protected against modification by whoever holds the storage, except where go-luks2 `integrity` is enabled ([§5.2](#52-storage)); that a block or a volume put back to an older state is detected, under any mode.
 
 The API-compatible front is a compatibility tier: it is described as **compatible**, never as conformant, and its evidence is the published matrix, chart corpus and end-to-end pass list ([§6.3](#63-api-front)). Its nodes are virtual, so a conformance run does not apply to it. A conformance run applies only to full Kubernetes on kubelet nodes, and the only statement made about that path is the published result of a passing run (`kubernetes-conformance`). No certification is sought or claimed for any path.
 
@@ -198,7 +198,7 @@ A node without confidential hardware is attested, not confidential, and is never
 | Property | What provides it | Limit |
 |---|---|---|
 | Confidentiality | In use: the confidential VM (SEV-SNP, TDX). At rest: the go-qrdb tenant barrier and DEK, LUKS2 volumes opened in the guest. In transit: go-quicraft QUIC with mutual TLS, encrypted node tunnels, SVID mutual TLS | Only on confidential hardware |
-| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume is confidential, not integrity-protected ([§5.2](#52-storage)) |
+| Integrity | Measured boot and launch measurement, signed images with provenance, default-deny launch policy, signed policy documents, the transparency log | The shared node kernel ([§4.6](#46-claims-and-non-claims)). A volume whose integrity mode is set to none is confidential only ([§5.2](#52-storage)) |
 | Availability | Raft groups over three or more nodes on different hosts, replicas with anti-affinity, a second gateway | A host can always stop a guest: availability is a service level backed by replication, never a cryptographic claim |
 | Attestability | Node evidence to the tenant's Verifier, per-unit launch measurements, the auditor bundle | A unit is attested through its node unless it has its own guest |
 | Recoverability | [§4.8](#48-recovery) | |
@@ -235,18 +235,19 @@ No row and no contract fixes an algorithm. Every cryptographic choice is an iden
 
 ### 5.2 Storage
 
-- A volume is a go-blockstore volume through go-qrdb's volume provider, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with no integrity mode): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
-- With the default a volume is confidential, not integrity-protected: whoever holds the storage cannot read it, and block integrity and rollback protection come only with an integrity mode (go-luks2 `integrity`). A volume on a confidential node is not live-migrated.
+- A volume is a go-blockstore volume through go-quicbaas's volume service, attached to the node as a block device. On a confidential node the node agent opens it as LUKS2 inside the guest through go-xkms `luks-key-release`, with the cipher and integrity mode as parameters recorded with the volume (default: AES-XTS with HMAC-SHA-256): the keyslot credential is released on the node's evidence and held in protected memory and the kernel keyring only. The host and the storage backend hold ciphertext and the LUKS2 header.
+- With the default a volume on a confidential node is confidential and integrity-protected (go-luks2 `integrity`): whoever holds the storage cannot read it, and a changed block fails to read. The tenant may set the mode to none for a volume; its record and the node's attestation manifest state it, and a tenant's policy may refuse it. No mode detects rollback: a block or a whole volume put back to an older authentic state reads without error. A volume on a confidential node is not live-migrated.
 - Per-instance volumes follow the instance ordinal; StatefulSet claims map to them.
 - Full Kubernetes uses a CSI driver that is a facade: controller calls map to the platform volume row, node calls to the same open-and-mount step (`kubernetes-csi`). On the API front a PersistentVolumeClaim becomes a volume claim in a native document (plugin `quicbaas.kube`), served by the same volume row.
-- Out of scope: shared read-write-many volumes and snapshots through the Kubernetes API. Shared data goes through object storage.
+- A claim for many writers is served by a share of go-quicbaas's file service, through the same driver with a StorageClass of type `share` (`kubernetes-shared-files`): the files are sealed by the node that mounts them, inside the guest on a confidential node, and the service and the storage hold ciphertext. An old copy of a file or of a share put back is refused, which no volume can promise.
+- A volume has one writer. Out of scope: many writers on a volume, and snapshots through the Kubernetes API.
 
 ### 5.3 Identity and authorization
 
 - **One workload identity**: an x509-SVID `spiffe://<tenant>/svc/<name>.<namespace>`, the tenant CA as trust bundle, issued to an instance only on evidence, valid for one hour by default and 24 hours at most, renewal re-appraised. Native units and Pods get the same certificate at the same path in the unit. The contract is workload identity (go-xkms `docs/attested-workload-identity/engineering.md`). On full Kubernetes, on minors that serve the stable pod certificate API, the same identity also reaches a Pod as a pod certificate issued by go-xkms as an outside signer (go-xkms `kubernetes-pod-certificates`).
 - **Pods also get** the Kubernetes projected token for API-server access, signed in go-xkms through the API server's external service-account signer. The token's subject and the SVID name the same service, so a relying party may accept either.
 - **Authorization.** Platform APIs: go-qrdb's RBAC and ABAC decision point, one decision point. Network level: the selector policy by identity. HTTP level, for workloads without their own authorization: the trusted reverse proxy. Kubernetes RBAC governs only the tenant's Kubernetes API and cannot widen launch, key-release or network policy set outside it.
-- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`.
+- **People**: the platform's IAM (WebAuthn, FIDO2, PIV, OIDC) for native and Kubernetes access alike, with a `kubectl` credential plugin in `platformctl`. (`kubernetes-credential-plugin`)
 
 ## 6. The entry paths
 
@@ -436,7 +437,7 @@ The deployment is layered, and every object kind has exactly one writer class, r
 | Writer class | Writes | Through |
 |---|---|---|
 | seed | Cluster-wide settings, the first tenants with their first administrator, the automation principal | A signed seed applied once at first boot (go-quicbaas `seed`, `seed-bootstrap`) |
-| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; and the platform's own kinds: compute hosts, node pools, networks, gateway objects, DNS zones, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
+| api | Infrastructure objects: tenants and quotas, roles, assignments, policies, identities, projects; and the platform's own kinds: compute hosts, node pools, networks, gateway objects, volumes, tenant clusters (`platform-iac-contract`, `platform-writer-class`) | An OpenTofu provider over the public SDK, or the SDK itself |
 | descriptor | Workloads: services, jobs, service policy, volumes a service claims, exposure | The signed native descriptor only |
 
 The provider has no resource that applies a descriptor, `apply --prune` removes only descriptor objects, and a delete from another writer class is refused.
@@ -572,7 +573,7 @@ A managed service and a plugin are one mechanism: a signed package of units with
 
 | Part | Design | Row |
 |---|---|---|
-| The platform's own services | Each service outside the core ships a plugin manifest with the first-party publisher and holds only its grant | `platform-services` |
+| The platform's own services | Each service outside the core ships a plugin manifest in a signed package whose publisher is read from the signature, and holds only its grant | `platform-services` |
 | One front door | The platform's API is a module of the unified node, so platform and plugin surfaces share authentication, authorization and audit | `daemon` |
 | Extension points | Console panels, network functions, compute drivers and node-image recipes are registered with the go-quicbaas extension host as data; providers are obtained only from it | `platform-extension-points` |
 | Kinds | The platform's object kinds are registered kinds, served by the host from their schemas, so the infrastructure-as-code contract holds by the registry's test | `platform-kinds` |
@@ -589,7 +590,7 @@ Two ways to consume a service on the network:
 | Install into the consumer's tenant | The consumer's own nodes, or workload hosts the consumer chose | The package signature, its measurement and its grant. The publisher never sees data |
 | Hosted offering | The provider's confidential nodes | The provider node's evidence appraised by the consumer's own Verifier, the offering's launch measurement, and key release bound to both |
 
-Refused by design: request-path hooks in another process, code loaded into a daemon, and a second front door. Key stores that hold the daemon's keys, verifier evidence formats, seal strategies, authentication factors, storage engines and the datapath stay build-time and first party; key custody by another system is reached only through KMIP or an appliance. The extension contracts are at level `preview` at version 1 (`public-surface-stability`).
+Refused by design: request-path hooks in another process, code loaded into a daemon, and a second front door. Key stores that hold the daemon's keys, verifier evidence formats, seal strategies, authentication factors, storage engines and the datapath stay build-time and first party; key custody by another system is reached only through KMIP or an appliance. The extension contracts are `stable` at version 1 (`public-surface-stability`).
 
 ## 19. What a buyer can verify
 

@@ -104,6 +104,9 @@ func (m *MemoryBackend) CreatePool(ctx context.Context, pool *ipam.Pool) error {
 	if err := m.validatePool(pool); err != nil {
 		return err
 	}
+	if err := ipam.ValidateNewPoolID(pool.ID); err != nil {
+		return err
+	}
 	if ipam.CalculatePoolSize(pool.CIDR) > maxMemoryPoolSize {
 		return &ipam.ErrPoolTooLarge{CIDR: pool.CIDR, Max: maxMemoryPoolSize}
 	}
@@ -266,6 +269,36 @@ func (m *MemoryBackend) UpdatePool(ctx context.Context, pool *ipam.Pool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	return m.updatePoolLocked(pool)
+}
+
+// ModifyPool applies change to a pool under the backend's lock.
+func (m *MemoryBackend) ModifyPool(ctx context.Context, poolID string, change func(*ipam.Pool) error) (*ipam.Pool, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	existing, exists := m.pools[poolID]
+	if !exists {
+		return nil, ipam.ErrPoolNotFound
+	}
+	pool := existing.Clone()
+	if err := change(pool); err != nil {
+		return nil, err
+	}
+	pool.ID = poolID
+	if err := m.updatePoolLocked(pool); err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+// updatePoolLocked stores pool over the record with its ID. The caller holds
+// m.mu.
+func (m *MemoryBackend) updatePoolLocked(pool *ipam.Pool) error {
 	existing, exists := m.pools[pool.ID]
 	if !exists {
 		return ipam.ErrPoolNotFound
@@ -977,7 +1010,8 @@ func (m *MemoryBackend) Reserve(ctx context.Context, poolID string, ip netip.Add
 }
 
 // Unreserve removes a reservation, making the IP available for allocation.
-// Like Release it names an address of the empty VRF.
+// Like Release it names an address of the empty VRF; a reservation in a pool
+// with a VRF is removed with UnreserveInPool.
 func (m *MemoryBackend) Unreserve(ctx context.Context, ip netip.Addr) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -994,7 +1028,36 @@ func (m *MemoryBackend) Unreserve(ctx context.Context, ip netip.Addr) error {
 	if !exists {
 		return ipam.ErrAllocationNotFound
 	}
+	return m.unreserve(alloc)
+}
 
+// UnreserveInPool removes a reservation of one pool, whatever its VRF.
+func (m *MemoryBackend) UnreserveInPool(ctx context.Context, poolID string, ip netip.Addr) error {
+	if err := m.checkClosed(); err != nil {
+		return err
+	}
+
+	if !ip.IsValid() {
+		return ipam.ErrInvalidIP
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	pool, exists := m.pools[poolID]
+	if !exists {
+		return ipam.ErrPoolNotFound
+	}
+	alloc, exists := m.allocationsIn(pool.VRF)[ip]
+	if !exists || alloc.PoolID != poolID {
+		return ipam.ErrAllocationNotFound
+	}
+	return m.unreserve(alloc)
+}
+
+// unreserve removes a stored reservation from its pool. The caller holds mu.
+func (m *MemoryBackend) unreserve(alloc *ipam.Allocation) error {
+	ip := alloc.IP
 	if alloc.Status != ipam.AllocationStatusReserved {
 		return &ipam.ErrInvalidAllocationStatus{
 			Current: alloc.Status,
@@ -1025,7 +1088,7 @@ func (m *MemoryBackend) Unreserve(ctx context.Context, ip netip.Addr) error {
 	bitmap.Clear(bitmapOffset)
 
 	// Remove allocation
-	delete(m.allocations, ip)
+	delete(m.allocationsIn(pool.VRF), ip)
 
 	// Update pool stats
 	pool.AllocatedIPs--

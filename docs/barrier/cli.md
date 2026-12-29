@@ -1,6 +1,6 @@
 # Barrier CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl barrier` (`pkg/cli/commands/barrier/`) · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl barrier` (`pkg/cli/commands/barrier/`) · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) ·
 > cli (this file) · [api.md](api.md) · [user.md](user.md).
@@ -214,7 +214,8 @@ ceremony service, plus the platform CA as the admin bundle issuer) into
 every transport once the barrier is unsealed. A daemon that reaches that
 point without an SDK client refuses to start (`ErrServeStartup{Phase: "SDK
 backends"}`), so `ceremony: backend not configured` is never the answer of a
-running platformd. platformctl's desktop embedded daemon wires the same
+running platformd. An embedded host, which platformctl starts in its own
+process for the `embedded` transport, wires the same
 backend and likewise refuses to start without an SDK client.
 
 The subcommands honor the [global flags](../daemon/cli.md) `--config`,
@@ -251,7 +252,9 @@ platformctl ceremony status
 #### `ceremony claim-cert begin`
 
 Start an officer cert-claim challenge. The server issues a nonce that the
-officer must sign with their authenticator.
+officer must sign with their authenticator. The CLI checks the authenticator
+flags; the daemon passes only the username on to the ceremony
+(`pkg/app/backends/ceremony.go`).
 
 | Flag | Type | Default | Required | Meaning |
 |------|------|---------|----------|---------|
@@ -344,14 +347,17 @@ platformctl ceremony sign-csr \
 
 ### Exit codes
 
-`platformctl ceremony` returns non-zero on any SDK error. Typed command-surface
-errors live in `sdk/go/services/ceremony/errors.go`; backend errors propagate
-through the selected platform SDK transport.
+`platformctl ceremony` returns non-zero on any error. A missing or invalid flag
+is refused before a connection is opened, with a typed error from
+`pkg/cli/commands/ceremony/errors.go`. A failed call returns a typed error from
+`sdk/go/services/ceremony/errors.go` that wraps the error of the selected
+platform SDK transport.
 
 ### Wire surface
 
-Every CLI subcommand maps 1:1 to a REST endpoint, gRPC RPC, QUIC opcode,
-and MCP tool. The CLI opens the selected platform SDK transport and dispatches
+Every subcommand except `init` maps 1:1 to a REST endpoint, gRPC RPC, QUIC
+opcode, and MCP tool. The `ceremony init` rows below name the call that SDK
+callers use; the subcommand itself only redirects. The CLI opens the selected platform SDK transport and dispatches
 through the ceremony service client exposed by `platform.Client.Ceremony()`;
 there is no transport-local placeholder for ceremony verbs.
 
@@ -368,7 +374,8 @@ there is no transport-local placeholder for ceremony verbs.
 REST responses use snake_case JSON. `claim-cert complete` and `sign-csr`
 answer the issued certificate as `certificate_pem` and `chain_pem` on REST
 and MCP alike, the proto's field names; the SDK response types carry them as
-`Certificate` and `Chain`. MCP tool names follow the
+`Certificate` and `Chain`. `sign-csr` fills the certificate only; its chain is
+empty. MCP tool names follow the
 `platform_{module}_{verb}` convention. gRPC service names and QUIC opcodes
 are in `pkg/api/grpc/proto/ceremony.proto` and `sdk/go/wire/quicwire/phase35_opcodes.go`
 respectively.

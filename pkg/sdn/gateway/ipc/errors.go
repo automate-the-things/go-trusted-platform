@@ -145,7 +145,8 @@ func (e *ErrRemoteService) Unwrap() error {
 // child did not answer: nothing listens on the socket, the peer policy
 // refused the caller, or the call failed in transit. It matches
 // *gateway.ErrServiceNotActive for Service, so every API transport reports
-// it as the service being unavailable.
+// it as the service being unavailable. NotConfigured stays false: whether the
+// child has the service is unknown until it answers.
 type ErrServiceUnreachable struct {
 	Socket  string
 	Service string

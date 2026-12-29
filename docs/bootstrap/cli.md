@@ -1,6 +1,6 @@
 # Bootstrap — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl init`, `platformctl bootstrap`, `platformctl firstboot`, `platform-initrd` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl init`, `platformctl bootstrap`, `platformctl firstboot`, `platform-initrd` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -81,7 +81,7 @@ code, and nothing is resent to the `Location` it names.
 | `--so-pin` | | `PLATFORMCTL_SO_PIN` | SO PIN; required unless `--barrier-strategy=none` |
 | `--user-pin` | | `PLATFORMCTL_USER_PIN` | User PIN; required unless `--barrier-strategy=none`. It is the barrier secret, so platformd refuses an init without one with `400` before anything is minted |
 | `--barrier-strategy` | `software` | `PLATFORMCTL_BARRIER_STRATEGY` | `software`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault`, `none`. Sent as `credential_seal_strategy`, the strategy the ceremony seals credentials with. It does **not** choose the barrier's strategy: platformd initializes the barrier with its configured `barrier.seal_strategy` ([`../barrier/api.md`](../barrier/api.md#post-init)). With `shamir` the `--shares` / `--threshold` quorum is sent too, and a platformd configured for `shamir` splits the barrier with it |
-| `--shares`, `--threshold` | | `PLATFORMCTL_SHARES`, `PLATFORMCTL_THRESHOLD` | Shamir quorum; required for, and only accepted with, `shamir` |
+| `--shares`, `--threshold` | | `PLATFORMCTL_SHARES`, `PLATFORMCTL_THRESHOLD` | Shamir quorum; required for, and only accepted with, `shamir`. The threshold is at least 2 and at most `--shares` |
 | `--officer` | | | `username=path/to/csr.pem`, repeated once per share; required for, and only accepted with, `shamir`. Each officer's CSR file is read before `/init` is sent and sent as `officers` ([`../barrier/api.md`](../barrier/api.md#post-init)); the gate refuses a CSR that does not parse or is not self-signed. A count other than `--shares`, a malformed value, a repeated username or an unreadable file fails the command (`ErrOfficerCount`, `ErrInvalidOfficerFlag`, `ErrOfficerCSRUnreadable`) and nothing is sent |
 | `--hostname` | | `PLATFORMCTL_HOSTNAME` | CN for the issued certificate |
 | `--sans` | | `PLATFORMCTL_SANS` | Comma-separated extra DNS / IP SANs |
@@ -135,7 +135,7 @@ platformctl init --so-pin "$SO_PIN" --user-pin "$USER_PIN" \
 ```
 
 `platformctl ceremony init` does nothing but fail with an error that names this
-command ([`docs/cli/cli.md`](../barrier/cli.md#platformctl-ceremony)).
+command ([`docs/barrier/cli.md`](../barrier/cli.md#platformctl-ceremony)).
 
 ---
 
@@ -176,6 +176,10 @@ Output on success is a result block naming the phase, the duration, per-stage
 booleans, and a per-node table (hostname, role, MAC, BMC, status, error). On
 failure the same block is printed **before** the error is returned, so a partial
 run is still readable; the `Phase:` line names where it stopped.
+
+`SIGINT` (Ctrl-C) and `SIGTERM` stop the run. If it has not stopped 30 seconds
+later, the command prints the stacks of all goroutines to stderr and fails with
+`ErrBootstrapShutdownStuck`.
 
 ---
 
@@ -273,7 +277,12 @@ answers 200 for everything.
 `unknown` is not a network problem. It means the control plane's CA bundle could
 not be fetched and verified, so the command refused to probe over an unverified
 TLS connection and produce a green result it could not stand behind. A warning
-naming the cause is printed to stderr.
+naming the cause is printed to stderr. A control-plane node also reads `unknown`
+when the command cannot tell which TLS name its certificate carries.
+
+Every other node is dialed by its hostname. When its certificate does not name
+that hostname, the TLS check fails and the node reads `unreachable`, although
+the port answered.
 
 ---
 
@@ -511,9 +520,9 @@ certificate (`ErrDirectBundleNoCA`). A rejected bundle is never installed,
 so an existing `--cert-path` file is left as it was. On success it prints the
 path, the size and the number of CA certificates. It does not verify a chain
 between the certificates. With `--install-to-system-trust` it writes the bundle
-to `--cert-path` (a failure returns `ErrTrustInstallFailed`); run the OS
-trust-store update (for example `update-ca-certificates`) afterwards, as with
-`bootstrap trust`.
+to `--cert-path` (a failure returns `ErrTrustInstallFailed`). Unlike
+`bootstrap trust`, it does not update the system trust store: run the OS
+command (for example `update-ca-certificates`) afterwards.
 
 The stubs are a divergence between the locked surface and the implementation.
 It is recorded here and in [engineering.md](engineering.md) §7 item 5 rather than
@@ -589,9 +598,12 @@ and read the *status*, not the value.
 The platform recognises the URI schemes `kms://`, `remote-kms://`, `env://`,
 `idevid://`, `file://`, `dynamic://`, `xkms://`, plus `credential://` and
 `autogen://`, which the go-quicbaas registry resolves (`IsSecretURI`,
-`pkg/bootstrap/secrets.go`). `secrets status`, `verify` and `migrate` count only
-`kms://`, `remote-kms://`, `env://` and `idevid://` values as already migrated
-(`isSecretURI` in `pkg/cli/commands/bootstrap/helpers.go`). A short `kms://`
+`pkg/bootstrap/secrets.go`). `secrets status` and `verify` see only
+`kms://`, `remote-kms://`, `env://` and `idevid://` values
+(`isSecretURI` in `pkg/cli/commands/bootstrap/helpers.go`); `migrate` finds those
+and `file://`. It skips `kms://` values, and it cannot read `remote-kms://` and
+`idevid://` values, so one of them stops the migration unless you pass
+`--force`. A short `kms://`
 path is expanded into `tenants/<tenant>/nodes/<node>/secrets/` when both IDs are
 known (`ExpandShortKMSPath`).
 
@@ -604,32 +616,32 @@ normally invoked by a service unit, not by hand.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--luks-device` | string | `""` | LUKS device path; auto-detected when empty |
-| `--tpm-auto-unseal` | bool | `true` | Seal the key to the TPM |
-| `--tpm-only` | bool | `false` | Remove the password keyslot after sealing |
-| `--swtpm-state-dir` | string | `/var/lib/swtpm` | Software-TPM state directory |
-| `--efi-mount` | string | `/boot/efi` | EFI partition mount point |
-| `--pcrs` | uint slice | `nil` | PCRs to seal against; read from configuration when unset |
+| `--luks-device` | string | `""` | LUKS root device path. Firstboot does not detect it, so always pass it; the service does |
+| `--tpm-auto-unseal` | bool | `true` | No effect; firstboot always seals the key to the TPM |
+| `--tpm-only` | bool | `false` | No effect; see below |
+| `--swtpm-state-dir` | string | `/var/lib/swtpm` | No effect |
+| `--efi-mount` | string | `/boot/efi` | Only logged; the EFI partition is always `/boot/efi` |
+| `--pcrs` | uint slice | `nil` | PCR list to record in `pcr-banks` when the installer configuration has none; read from configuration when unset |
 | `--config` | string | `""` | Platform configuration file |
 | `--fips` | bool | `false` | Parsed but not read ([FIPS mode](../fips/cli.md)) |
 | `--verbose`, `-v` | bool | `false` | Verbose logging |
 | `--debug` | bool | `false` | Debug logging |
-| `--platform-dir` | string | `/var/lib/trusted-platform` | Platform data directory |
-| `--config-dir` | string | `/etc/trusted-platform` | Configuration directory |
-| `--log-dir` | string | `/var/log/trusted-platform` | Log directory |
-| `--ca-dir` | string | `""` | CA data directory; defaults to `<platform-dir>/ca` |
-| `--tpm-path` | string | `/dev/tpmrm0` | TPM device |
-| `--xkms-dir` | string | `/etc/trusted-platform/xkms` | Key-management storage directory |
+| `--platform-dir` | string | `/var/lib/trusted-platform` | Parsed but not read |
+| `--config-dir` | string | `/etc/trusted-platform` | Directory whose `config.yaml` is searched for `seal-pcrs` after `--config` |
+| `--log-dir` | string | `/var/log/trusted-platform` | Parsed but not read |
+| `--ca-dir` | string | `""` | Parsed but not read |
+| `--tpm-path` | string | `/dev/tpmrm0` | Only logged; it does not select the TPM |
+| `--xkms-dir` | string | `/etc/trusted-platform/xkms` | Parsed but not read |
 
 ```bash
-platformctl firstboot
 platformctl firstboot --luks-device /dev/sda2
-platformctl firstboot --luks-device /dev/sda2 --tpm-only
-platformctl firstboot --pcrs 0,1,2,3,7
+platformctl firstboot --luks-device /dev/sda2 --pcrs 7,11
 ```
 
-**There is no default PCR set.** With no `--pcrs` and no `seal-pcrs` in
-configuration the command refuses to run rather than sealing against a guess.
+**There is no default PCR list.** With no `--pcrs` and no `seal-pcrs` in
+configuration the command refuses to run. The list is recorded, not enforced:
+the platform policy decides which PCRs bind the seal
+([architecture](architecture.md#phase-3a--node-first-boot-on-the-node-concurrent-with-the-wait-above)).
 Resolution order is `--pcrs`, then `seal-pcrs` / `tpm.seal-pcrs` /
 `installer.seal-pcrs` in the first configuration file found.
 
@@ -641,11 +653,12 @@ default, NIST SP 800-88: one random pass plus TRIM), 3 (DoD 5220.22-M) or 7
 wipes: it always preserves the container for that boot to destroy
 (`pkg/firstboot/strategy.go`).
 
-**`--tpm-only` removes the password keyslot.** After that the disk unlocks only
-via the TPM. If the PCR policy stops matching — firmware update, bootloader
-change — the recovery key is the only way in.
+**Sealing always removes the install-time passphrase** (keyslot 0), with or
+without `--tpm-only`. After that only the TPM-sealed key and the recovery key
+open the disk, and the recovery key only when the configured strategy kept it.
+If the TPM policy stops matching, the recovery key is the only way in.
 
-**Exit codes carry meaning.** Zero means sealed. Non-zero with a
+**Exit codes carry meaning.** Zero means sealed, or that there was nothing to do. Non-zero with a
 `FIRSTBOOT INCOMPLETE` message means LUKS was unlocked with the plain key but
 sealing did **not** complete: the PCR banks file was not written and the daemon
 will fail at startup. That is why the exit code is non-zero — so the service
@@ -702,7 +715,7 @@ wired, so the attach fails.
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--reseal-pcrs` | bool | `true` | Recorded but not read; recovery does not reseal the TPM-PCR key |
-| `--fido2` | bool | **`true`** | Recorded but not read; `recovery` does not unlock with FIDO2 |
+| `--fido2` | bool | **`true`** | Offer FIDO2 as an unlock method. It is used only when an authenticator is present |
 | `--interactive` | bool | `false` | Interactive recovery menu |
 
 ```bash
@@ -712,17 +725,24 @@ platform-initrd recovery --device /dev/sda2 --interactive
 ```
 
 **`--fallback` defaults to true**, which enables the ordered unlock chain
-TPM-PCR → TPM-Upgrade → FIDO2 (when an authenticator is present) → Password.
+TPM-PCR → TPM-Upgrade → FIDO2 (when an authenticator is present) → Keyfile
+(when the installer container is mounted) → Password.
 Disabling it registers none of them: only the first-boot `Keyfile` strategy
 remains, so an enrolled node cannot unlock at all (`registerDefaultStrategies`
 in `pkg/initrd/initrd.go`).
 
-**`recovery` has no password or FIDO2 unlock.** `platform-initrd boot` has the
-fallback unlock methods (`--fallback`). The `--interactive` menu of `recovery`
-offers TPM diagnostics, a PCR comparison, an emergency shell and a reboot.
-`recovery` registers one unlock method, the first-boot key file
-`/mnt/installer/luks-key.bin`, so the password entry of the menu answers
-`password strategy not available`. Its log is `/var/log/platformd/recovery.log`.
+**`recovery` unlocks with a key file, FIDO2 or a passphrase.** It tries the
+first-boot key file `/mnt/installer/luks-key.bin`, then FIDO2 (unless
+`--fido2=false`), then asks for the LUKS passphrase. It does not try the
+TPM-sealed keys, and it works on a node whose TPM is missing or does not open.
+The unlock timeout is 300 seconds. Its log is
+`/var/log/platformd/recovery.log`.
+
+**The `--interactive` menu** replaces that sequence. It offers a passphrase
+unlock, TPM diagnostics, the current PCR values, a reseal entry that always
+refuses (see below), an emergency shell and a reboot. The PCR entry shows no
+saved values to compare with. The TPM entries answer `no TPM available` when
+there is no TPM. The menu ends with an error when its input ends.
 
 **`recovery` never reseals.** The initrd cannot store a new seal, so a fallback
 unlock leaves the TPM-PCR key as it was and the next boot falls back again until
@@ -751,7 +771,7 @@ platformd                  normal operation
 ## 12. Exit codes and output
 
 Verbs follow the `platformctl` conventions: `0` on success, non-zero on failure,
-with the structured error rendered in the selected `--output` format.
+with the error printed as one `Error:` line on stderr in every `--output` format.
 `--output json` is the form to parse; the `table` renderer is for humans and its
 columns are not a stable interface. The day-zero verbs print their own
 fixed-width tables directly to stdout rather than going through the renderer, so
@@ -762,6 +782,126 @@ result block. A BMC-enrollment failure does not make the run non-zero. It is
 logged as a warning (`bmc-enroll: enrollment failed`) and recorded in
 `BootstrapResult.BMCEnrollments`, which the printed result block does not show;
 read the log, then retry with `platformctl bmc enroll`.
+
+---
+
+## Machine-readable output
+
+The global flag `--output` (`-o`) selects the format: `table` (the default),
+`json` or `yaml`. JSON and YAML carry the same field names.
+
+| Command | JSON and YAML |
+|---|---|
+| `platformctl init` | yes, below |
+| `bootstrap probe rpi` | yes, below |
+| `bootstrap probe rpi-http` | yes, below |
+| `bootstrap secrets status`, `verify`, `resolve`, `migrate` | yes, see [`docs/secrets/cli.md`](../secrets/cli.md#machine-readable-output) |
+| `bootstrap run` (also with `--dry-run`), `discover`, `deploy`, `status`, `teardown`, `trust` | no: they print the same text in every format |
+| `bootstrap resolve` | no: it always prints a YAML stream |
+
+### `platformctl init`
+
+The summary goes to stdout. With `--admin-bundle -` the bundle takes stdout and
+the summary goes to stderr. The summary never holds the private key.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `ceremony_id` | string | the id of the ceremony that `init` ran | the daemon returns none |
+| `state` | string | the state of the platform after the call: `uninitialized`, `sealed`, `unsealing` or `unsealed` | never |
+| `initialized_at` | string, RFC 3339 time | when the platform was initialized | YAML only: the daemon returns none. JSON then holds `0001-01-01T00:00:00Z` |
+| `spki_pin` | string | the SPKI fingerprint of the platform CA certificate | the daemon returns none |
+| `admin_bundle` | string | the path of the written bundle, or `stdout` for `--admin-bundle -` | never |
+
+```json
+{
+  "ceremony_id": "example-ceremony",
+  "state": "unsealed",
+  "initialized_at": "2026-01-15T09:30:00Z",
+  "spki_pin": "<fingerprint>",
+  "admin_bundle": "admin.pem"
+}
+```
+
+### `platformctl bootstrap probe rpi`
+
+The report is printed on stdout, also when the probe fails; it then shows how
+far the probe got, and the command exits non-zero. A flag that is refused
+prints no report.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `offer` | object | the DHCP offer | never; its values are empty when no offer came |
+| `offer.server` | string | the address the DHCP server names as its own | never; may be empty |
+| `offer.tftp_server` | string | the TFTP server the offer leads to | never; may be empty |
+| `offer.proxy` | boolean | `true` when the offer holds no client address (proxy DHCP) | never |
+| `offer.option43_hex` | string | DHCP option 43 in hexadecimal | never; may be empty |
+| `offer.boot_file` | string | the boot file the offer names | the offer names none |
+| `lease` | object | the acknowledged DHCP lease | the offer is a proxy offer, or the probe ended before the lease |
+| `lease.ip` | string | the leased address | never |
+| `lease.mask` | string | the network mask in dotted form | never |
+| `lease.router` | string | the first router of the lease | the lease names none |
+| `prefix` | string | the per-device directory the files are asked for under | never |
+| `files` | array | one entry for each file asked for, in order | never; `null` in JSON and `[]` in YAML when no file was asked for |
+| `files[].name` | string | the file name | never |
+| `files[].path` | string | the path that was served, or the last one tried | never |
+| `files[].bytes` | number | the bytes received | never |
+| `files[].sha256` | string | the SHA-256 of the file | the file was not received |
+| `files[].optional` | boolean | `true` when the boot goes on without the file | never |
+| `files[].missing` | boolean | `true` when an optional file is absent | never |
+
+```json
+{
+  "offer": {
+    "server": "192.0.2.1",
+    "tftp_server": "192.0.2.1",
+    "proxy": false,
+    "option43_hex": ""
+  },
+  "lease": {
+    "ip": "192.0.2.50",
+    "mask": "255.255.255.0",
+    "router": "192.0.2.1"
+  },
+  "prefix": "0a1b2c3d/",
+  "files": [
+    {
+      "name": "config.txt",
+      "path": "0a1b2c3d/config.txt",
+      "bytes": 512,
+      "sha256": "<64 hex digits>",
+      "optional": false,
+      "missing": false
+    }
+  ]
+}
+```
+
+### `platformctl bootstrap probe rpi-http`
+
+The report is printed on stdout only when the probe succeeds.
+
+| Field | Type | Meaning | Left out when |
+|---|---|---|---|
+| `url` | string | the URL directory that holds `boot.img` and `boot.sig` | never |
+| `bytes` | number | the size of `boot.img` | never |
+| `sha256` | string | the SHA-256 of `boot.img` | never |
+| `ts` | number | the timestamp in `boot.sig`, in Unix seconds | never |
+| `target_soc` | string | the chip `boot.sig` is made for | `boot.sig` names none |
+| `ramdisk` | array of strings | the names of the files in the ramdisk | never |
+
+```json
+{
+  "url": "http://192.0.2.1/boot",
+  "bytes": 50331648,
+  "sha256": "<64 hex digits>",
+  "ts": 1767225600,
+  "target_soc": "2712",
+  "ramdisk": [
+    "config.txt",
+    "kernel8.img"
+  ]
+}
+```
 
 ---
 

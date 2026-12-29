@@ -259,6 +259,7 @@ func serveQUIC(t *testing.T, tlsBundle *testutil.TestTLSBundle, handler *QUICSer
 	t.Helper()
 	config := quic.DefaultServerConfig()
 	config.ListenAddr = "127.0.0.1:0"
+	config.HandshakeIdleTimeout = liveConnectTimeout
 	config.TLSConfig = tlsBundle.ServerTLSConfig()
 	config.TLSConfig.NextProtos = []string{"platform-quic"}
 	srv, err := quic.NewServer(config, quic.WithHandler(handler))
@@ -269,6 +270,7 @@ func serveQUIC(t *testing.T, tlsBundle *testutil.TestTLSBundle, handler *QUICSer
 	adapter, err := sdkquic.Connect(context.Background(), platform.NewOptions(
 		platform.WithQUICAddr(srv.ListenAddr()),
 		platform.WithTLSConfig(tlsBundle.ClientTLSConfig()),
+		platform.WithTimeout(liveConnectTimeout),
 	))
 	require.NoError(t, err)
 	adapter.(*sdkquic.Adapter).SetToken("tok")

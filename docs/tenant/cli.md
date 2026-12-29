@@ -1,6 +1,6 @@
 # Platform Tenancy — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl tenant` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ---
@@ -57,9 +57,10 @@ tenant and no other. The server refuses another tenant's name, and a name that
 does not exist, with the same `PermissionDenied`. The system tenant and the
 Unix-socket operator can name any tenant ([api.md](api.md) §7).
 
-`show` and `invite-owner` print the server's answer to the lookup. The other
-verbs report every failed lookup as `tenant not found: <name>`, a refusal and
-an unreachable server included. Run `show` to see the reason.
+Every verb that looks up a name, except the `quotas` commands, prints the
+server's answer when the lookup is refused or the server cannot be reached. The
+`quotas` commands still report every failed lookup as
+`tenant not found: <name>`; run `show` to see the reason.
 
 Every verb runs on `unix`, `grpc`, `rest`, `quic`, `mcp` and `embedded`: the
 SDK REST transport carries the name lookup, quotas and usage on the routes in
@@ -72,6 +73,7 @@ daemon's MCP tools ([api.md](api.md) §7).
 |---|---|---|---|
 | `--name` | string | required | Tenant name, unique |
 | `--display-name` | string | the name | Name shown to people |
+| `--isolation-class` | string | none | Isolation class the tenant asks for: `shared-network` or `dedicated-cluster` |
 | `--max-vms` | int64 | `0` | Maximum number of VMs |
 | `--max-containers` | int64 | `0` | Maximum number of containers |
 | `--max-vcpus` | int64 | `0` | Maximum number of vCPUs |
@@ -82,12 +84,21 @@ daemon's MCP tools ([api.md](api.md) §7).
 | `--max-volumes-gb` | int64 | `0` | Maximum volume storage in GB |
 | `--max-snapshots` | int64 | `0` | Maximum number of snapshots |
 
+**`--isolation-class` can be refused, and then no tenant is created.** Any other
+word is refused before the call. A class the deployment does not give is refused
+by the server with `FailedPrecondition`; no deployment gives one yet, so both
+words are refused today ([api.md](api.md) §2). A server too old to know isolation
+classes would ignore the word, so the command asks first and fails with `the
+server does not support tenant isolation classes`. Without the flag the tenant
+has no class.
+
 **The quota flags work in three sections**: compute (VMs, containers, vCPUs,
 memory), network (bridges, ports, bandwidth) and storage (volumes, snapshots).
 A section with no flag above `0` gets the server's defaults
 ([engineering.md](engineering.md) §9). A section with one flag above `0`
 replaces the whole default section, so its other limits become `0`, which means
-no capacity. Give every flag of a section, or none.
+no capacity. Give every flag of a section, or none. The CLI has no flag for the
+disk limit, so any compute flag here also sets the disk limit to `0`.
 
 ```bash
 platformctl tenant create --name tenant-a --display-name "Tenant A"
@@ -102,8 +113,8 @@ platformctl tenant create --name tenant-b \
 | `--limit` | `-l` | int32 | `50` | Maximum number of tenants to return |
 | `--offset` | `-O` | int32 | `0` | Number of tenants to skip |
 
-The table shows the name, the first 12 characters of the ID and the creation
-time, then the total count. The JSON/YAML form is `{tenants, total, limit,
+The table shows the name, the first 12 characters of the ID, the isolation class
+and the creation time, then the total count. The JSON/YAML form is `{tenants, total, limit,
 offset}`, each tenant `{id, name, created_at}`.
 
 ```bash
@@ -116,6 +127,10 @@ platformctl tenant list --limit 100 --offset 100 --output json
 ```bash
 platformctl tenant show tenant-a
 ```
+
+The table prints a limit of `0` as `unlimited`, and so do `quotas get`,
+`quotas set` and `usage`. The server admits nothing against such a limit. The
+JSON and YAML output carries the `0`.
 
 ### `update`
 
@@ -143,10 +158,15 @@ platformctl tenant update tenant-a --display-name "Tenant A" --labels env=prod
 **`delete` does not ask for confirmation.** The tenant is deleted at once, with
 or without `--force`.
 
-**Suspension is reversible; deletion is not.** The lifecycle is
-`created → active → suspended ⇄ active → deleting → deleted`, and `deleted` is
-terminal: no transition leaves it, so a deleted tenant is replaced rather than
-restored. `suspend` changes the tenant's state and nothing else.
+**Suspension is reversible; deletion is not.** A tenant moves
+`created → active ⇄ suspended`, and from each of these states to
+`deleting → deleted`. `deleted` is terminal: no transition leaves it, so a
+deleted tenant is replaced rather than restored. `suspend` changes the tenant's
+state and nothing else.
+
+**`created` can be neither suspended nor resumed.** `create` returns an `active`
+tenant, but the daemon keeps the state in memory only, so after a restart every
+tenant is `created` ([engineering.md](engineering.md) §6).
 
 Re-running `suspend` on a suspended tenant succeeds — same-state transitions are
 allowed so retried calls do not fail.
@@ -157,12 +177,18 @@ platformctl tenant resume tenant-a
 platformctl tenant delete tenant-a
 ```
 
+**`show` and `list` print the isolation class.** The table output of `show` has
+an `Isolation Class` line and that of `list` an `ISOLATION CLASS` column:
+`shared-network`, `dedicated-cluster`, or `none` for a tenant that shows no
+class. The JSON and YAML output does not carry it. No tenant is given a class
+yet, so every tenant prints `none` ([api.md](api.md) §2).
+
 ### `invite-owner`
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--email` | string | required | Address of the user to invite |
-| `--expires-in` | duration | `0` | Lifetime of the invitation; `0` keeps the server's lifetime. A negative value, and one above zero but under a second, are refused before any call |
+| `--expires-in` | duration | `0` | Lifetime of the invitation; `0` keeps the server's lifetime of seven days. A negative value, and one above zero but under a second, are refused before any call |
 
 Creates the invitation that makes the invited user the tenant's first owner
 when accepted. The verb checks the address, resolves the name, then calls
@@ -222,7 +248,8 @@ platformctl tenant invite-owner tenant-a --email owner@example.com --expires-in 
 omitted flag leaves the existing limit alone. **`0` is a real value meaning "no
 capacity"**, so `--max-vms 0` stops new VMs from fitting. The CLI sends only the
 sections whose flags were given; the server keeps the limits of every section
-left out, and never changes usage.
+left out, and never changes usage. A `set` with no limit flag is refused before
+any call.
 
 **There is no disk flag.** The disk limit (`MaxDiskGB`) has no field on the
 gRPC wire, so `set` keeps it as it is; `get` does not show it.

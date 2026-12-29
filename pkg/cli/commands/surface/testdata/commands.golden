@@ -1,7 +1,7 @@
 # Public surface guard cli-command-golden (docs/public-surface/surfaces.yaml).
 # Every platformctl command, its aliases, and its own flags with their types and defaults.
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
-# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
 command platformctl
   flag --config -c string default="" persistent
@@ -152,6 +152,7 @@ command platformctl auth login
   flag --rp-id string default=""
   flag --save-token bool default="false"
   flag --slot string default="9a"
+  flag --tenant string default=""
   flag --token-path string default=""
   flag --username string default=""
 
@@ -452,6 +453,22 @@ command platformctl bmc provision
   flag --client-key string default=""
   flag --help -h bool default="false"
   flag --iso-url string default=""
+  flag --profile-id string default=""
+  flag --server-url string default=""
+
+command platformctl bmc provision-status
+  flag --bmc-ca-file string default=""
+  flag --bmc-host string default=""
+  flag --bmc-pass string default=""
+  flag --bmc-pass-file string default=""
+  flag --bmc-pin string default=""
+  flag --bmc-port int default="0"
+  flag --bmc-protocol string default="auto"
+  flag --bmc-user string default=""
+  flag --ca-cert string default=""
+  flag --client-cert string default=""
+  flag --client-key string default=""
+  flag --help -h bool default="false"
   flag --profile-id string default=""
   flag --server-url string default=""
 
@@ -860,6 +877,11 @@ command platformctl completion
 command platformctl compute
   flag --help -h bool default="false"
 
+command platformctl compute attest
+  flag --help -h bool default="false"
+  flag --nonce string default=""
+  flag --pcrs string default=""
+
 command platformctl compute create
   flag --boot-device string default="disk"
   flag --cpus uint32 default="2"
@@ -911,6 +933,11 @@ command platformctl compute stop
 
 command platformctl compute suspend
   flag --help -h bool default="false"
+
+command platformctl compute verify-attestation
+  flag --evidence string default=""
+  flag --help -h bool default="false"
+  flag --nonce string default=""
 
 command platformctl config
   flag --help -h bool default="false"
@@ -1362,6 +1389,7 @@ command platformctl diskimage netboot
   flag --webui string default=""
   flag --work-dir string default="work"
   flag --x86-binaries-dir string default=""
+  flag --x86-ipxe string default="build/docker/ipxe-builder/output/bin-x86_64-efi/ipxe.efi"
 
 command platformctl diskimage netboot-initfs hidden
   flag --flavour string default=""
@@ -1786,6 +1814,10 @@ command platformctl init
   flag --user-pin string default=""
 
 command platformctl install
+  flag --help -h bool default="false"
+
+command platformctl install configured-disk
+  flag --config string default="/etc/platformd/install.yaml"
   flag --help -h bool default="false"
 
 command platformctl install system
@@ -2718,6 +2750,7 @@ command platformctl provision
 command platformctl provision fetch-config
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
@@ -2727,6 +2760,7 @@ command platformctl provision fetch-config
 command platformctl provision interactive
   flag --eab-hmac string default=""
   flag --eab-kid string default=""
+  flag --ek-cert string default=""
   flag --ek-serial string default=""
   flag --help -h bool default="false"
   flag --mac string default=""
@@ -3514,6 +3548,7 @@ command platformctl tenant barrier unseal
 command platformctl tenant create
   flag --display-name string default=""
   flag --help -h bool default="false"
+  flag --isolation-class string default=""
   flag --max-bandwidth-mbps int64 default="0"
   flag --max-bridges int64 default="0"
   flag --max-containers int64 default="0"

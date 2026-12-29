@@ -92,6 +92,8 @@ func (e ErrBarrierInitFailed) Unwrap() error {
 // barrierLifecycle is the part of *barrier.Manager POST /init drives.
 type barrierLifecycle interface {
 	IsInitialized() bool
+	IsSealed() bool
+	IsUnsealing() bool
 	Initialize(ctx context.Context, secret string) error
 	InitializeShamir(ctx context.Context, secret string, threshold, shares int) (*quicbaassdk.QRDBBarrierInitializeShamirResponse, error)
 	RegisterOfficer(ctx context.Context, username string, csrPEM []byte) error
@@ -101,13 +103,12 @@ type barrierLifecycle interface {
 }
 
 // gateBarrier is the part of *barrier.Manager the gate services drive: the
-// /init lifecycle, the /unseal operations and the state flags.
+// /init lifecycle, the /unseal operations and whether the state is known.
 type gateBarrier interface {
 	barrierLifecycle
+	StateError() error
 	Unseal(ctx context.Context, secret string) error
 	UnsealWithShare(ctx context.Context, share string) (*quicbaassdk.QRDBBarrierUnsealShareResponse, error)
-	IsSealed() bool
-	IsUnsealing() bool
 }
 
 // Compile-time assertion that the manager satisfies the gate seam.
@@ -257,27 +258,80 @@ func (e *ErrBarrierStatusUnavailable) Unwrap() error {
 //   - unsealing:     sealed, with at least one Shamir share accepted
 //   - unsealed:      operational
 //
+// While the manager does not know the barrier's state, State reads it again
+// and returns the error when that read fails, never one of the values above.
+//
 // The provider is safe for concurrent use; the underlying barrier.Manager
 // uses atomics for its cached flags.
 type barrierStateProvider struct {
-	barrier gateBarrier
+	barrier  gateBarrier
+	failures stateReadFailures
 }
 
-// State returns the current platform state.
-func (p *barrierStateProvider) State(_ context.Context) rest.PlatformState {
+// State returns the current platform state, or the error that keeps it from
+// being read. The error is logged here, because the gate's replies omit it.
+func (p *barrierStateProvider) State(ctx context.Context) (rest.PlatformState, error) {
 	if p == nil || p.barrier == nil {
-		return rest.PlatformStateUninitialized
+		return rest.PlatformStateUninitialized, nil
 	}
-	if !p.barrier.IsInitialized() {
-		return rest.PlatformStateUninitialized
+	if p.barrier.StateError() != nil {
+		if err := p.barrier.SyncStatus(ctx); err != nil {
+			p.failures.report("barrier gate: the barrier state cannot be read", err)
+			return "", err
+		}
 	}
-	if p.barrier.IsUnsealing() {
+	p.failures.clear()
+	return cachedPlatformState(p.barrier), nil
+}
+
+// cachedPlatformState maps the barrier manager's cached flags to a platform
+// state. The flags are the barrier's state only while the manager knows it, or
+// directly after an operation that succeeded.
+func cachedPlatformState(b barrierLifecycle) rest.PlatformState {
+	switch {
+	case !b.IsInitialized():
+		return rest.PlatformStateUninitialized
+	case b.IsUnsealing():
 		return rest.PlatformStateUnsealing
-	}
-	if p.barrier.IsSealed() {
+	case b.IsSealed():
 		return rest.PlatformStateSealed
+	default:
+		return rest.PlatformStateUnsealed
 	}
-	return rest.PlatformStateUnsealed
+}
+
+// stateReadFailures logs failed barrier status reads: the first one and each
+// change of the error as a warning, repeats of the same error at debug level.
+// It is safe for concurrent use; a nil logger logs nothing.
+type stateReadFailures struct {
+	logger *logging.Logger
+
+	mu   sync.Mutex
+	last string
+}
+
+// report logs one failed read.
+func (f *stateReadFailures) report(msg string, err error) {
+	text := err.Error()
+	f.mu.Lock()
+	repeated := f.last == text
+	f.last = text
+	f.mu.Unlock()
+	if f.logger == nil {
+		return
+	}
+	if repeated {
+		f.logger.Debug(msg, "error", text)
+		return
+	}
+	f.logger.Warn(msg, "error", text)
+}
+
+// clear records a read that succeeded, so the next failure is a warning.
+func (f *stateReadFailures) clear() {
+	f.mu.Lock()
+	f.last = ""
+	f.mu.Unlock()
 }
 
 // =============================================================================
@@ -566,7 +620,12 @@ func (s *barrierInitService) Replay(ctx context.Context, req *rest.BarrierInitRe
 	}
 	state := rest.PlatformStateSealed
 	if s.state != nil {
-		state = s.state.State(ctx)
+		current, err := s.state.State(ctx)
+		if err != nil {
+			// Without a state there is nothing to confirm the retry against.
+			return nil, false
+		}
+		state = current
 	}
 	if state == rest.PlatformStateUnsealed {
 		s.issued.key.Destroy()
@@ -612,15 +671,29 @@ func (s *barrierInitService) initializeBarrier(ctx context.Context, initBarrier 
 			}
 		}
 		// Refresh the cached flags from the backend. Initialize has already
-		// set them, so a failed refresh leaves a correct state to report.
+		// set them, so a failed refresh leaves a correct state to report and
+		// the init keeps its success reply.
 		if err := s.barrier.SyncStatus(ctx); err != nil {
-			s.warn("barrier status refresh after init failed; reporting the cached state", err)
+			s.warn("barrier status refresh after init failed; reporting the state the init left", err)
+			resp.State = cachedPlatformState(s.barrier)
+			return nil
 		}
 	}
 	if s.state != nil {
-		resp.State = s.state.State(ctx)
+		resp.State = stateAfter(ctx, s.state, s.barrier)
 	}
 	return nil
+}
+
+// stateAfter returns the platform state to report for an operation that
+// succeeded. When the state cannot be read it is the one the operation left in
+// the barrier manager's flags, so a failed read does not fail the operation.
+func stateAfter(ctx context.Context, provider rest.PlatformStateProvider, b barrierLifecycle) rest.PlatformState {
+	state, err := provider.State(ctx)
+	if err != nil && b != nil {
+		return cachedPlatformState(b)
+	}
+	return state
 }
 
 // planBarrierInit returns the barrier operation for strategy and checks that
@@ -765,7 +838,7 @@ func (s *barrierUnsealService) Unseal(ctx context.Context, req *rest.BarrierUnse
 		}
 	}
 	if s.state != nil {
-		resp.State = s.state.State(ctx)
+		resp.State = stateAfter(ctx, s.state, s.barrier)
 	}
 	return resp, nil
 }
@@ -825,7 +898,7 @@ func runInitOnlyMode(ctx context.Context, a *app.App, logger *logging.Logger, ga
 	}
 
 	gate := gateBarrierOf(a)
-	stateProvider := &barrierStateProvider{barrier: gate}
+	stateProvider := &barrierStateProvider{barrier: gate, failures: stateReadFailures{logger: logger}}
 
 	// Wire init service when the SDK client is available. When the SDK
 	// client is missing we still start the listener so /healthz works,
@@ -909,14 +982,15 @@ func serveUntilUnsealed(ctx context.Context, logger *logging.Logger, gateCfg bar
 // signal (instant for local unseals) against a polling ticker (catches
 // /init transitioning us from uninitialized to sealed, plus external
 // unseals from peer nodes that the local manager only learns about via
-// SyncStatus). No time.Sleep is used.
+// SyncStatus). A state that cannot be read never releases the gate: the first
+// failed read and each change of its error are logged as a warning, repeats at
+// debug level. No time.Sleep is used.
 func waitForUnseal(ctx context.Context, mgr unsealWaiter, logger *logging.Logger, pollEvery time.Duration) error {
 	if mgr == nil {
 		// No manager: nothing to wait for. Treat as ready.
 		return nil
 	}
-	if !mgr.IsSealed() && mgr.IsInitialized() {
-		// Already unsealed.
+	if knownUnsealed(mgr) {
 		return nil
 	}
 
@@ -942,30 +1016,45 @@ func waitForUnseal(ctx context.Context, mgr unsealWaiter, logger *logging.Logger
 	ticker := time.NewTicker(pollEvery)
 	defer ticker.Stop()
 
+	failures := stateReadFailures{logger: logger}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-readyCh:
 			// Successful local unseal — manager closed its ready channel.
-			return nil
+			// When a later status read failed, the state is unknown again
+			// and the ticker decides.
+			if mgr.StateError() == nil {
+				return nil
+			}
 		case <-ticker.C:
 			if syncErr := mgr.SyncStatus(ctx); syncErr != nil {
-				logger.Debug("waitForUnseal: SyncStatus failed; will retry",
-					"error", syncErr.Error())
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				failures.report("waitForUnseal: the barrier state cannot be read; will retry", syncErr)
 				continue
 			}
-			if mgr.IsInitialized() && !mgr.IsSealed() {
+			failures.clear()
+			if knownUnsealed(mgr) {
 				return nil
 			}
 		}
 	}
 }
 
+// knownUnsealed reports whether the manager knows the barrier is unsealed. An
+// unknown state is never unsealed.
+func knownUnsealed(mgr unsealWaiter) bool {
+	return mgr.StateError() == nil && mgr.IsInitialized() && !mgr.IsSealed()
+}
+
 // unsealWaiter is the part of the barrier manager waitForUnseal reads:
-// the state, the local ready signal and the status sync that sees an
+// the state, whether it is known, the local ready signal and the status sync that sees an
 // unseal made elsewhere. *barrier.Manager satisfies it.
 type unsealWaiter interface {
+	StateError() error
 	IsInitialized() bool
 	IsSealed() bool
 	WaitReady(ctx context.Context) error

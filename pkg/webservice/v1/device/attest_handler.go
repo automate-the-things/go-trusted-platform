@@ -44,7 +44,7 @@ type AttestHandler interface {
 // hostile request.
 const maxAttestEvidenceBytes = 1 << 20 // 1 MiB
 
-// AttestRequest is the REST body for POST /api/v1/devices/{id}/attest.
+// AttestRequest is the REST body for POST /api/v1/platform/devices/{id}/attest.
 //
 // evidence is the same JSON-encoded DeviceQuoteEvidence every other
 // transport carries — base64 in JSON — so the wire contract does not fork
@@ -56,7 +56,7 @@ type AttestRequest struct {
 	ChallengeID string `json:"challenge_id"`
 }
 
-// AttestChallengeHandler serves POST /devices/{id}/attest/challenge: it
+// AttestChallengeHandler serves POST /platform/devices/{id}/attest/challenge: it
 // issues the single-use nonce AttestDevice checks the quote against (#2136).
 type AttestChallengeHandler interface {
 	HandleIssueAttestationChallenge(w http.ResponseWriter, r *http.Request)
@@ -174,7 +174,7 @@ func NewAttestHandler(
 	}
 }
 
-// HandleAttestDevice handles POST /api/v1/devices/{id}/attest.
+// HandleAttestDevice handles POST /api/v1/platform/devices/{id}/attest.
 //
 // A failed verification is a 200 carrying a negative verdict, not an error
 // status: the caller asked whether the device attests, and "no" is a

@@ -194,7 +194,9 @@ func DefaultTLSConfig() TLSConfig {
 // matches the key by its own rules (it ignores case) and the caller's decoder
 // keeps its settings: a custom decoder of the whole section is handed bytes
 // and cannot know that DisallowUnknownFields was asked for.
-type removedMinVersion bool
+//
+// It holds nothing, so there is no value to set and none is ever encoded.
+type removedMinVersion struct{}
 
 // errMinVersionRemoved names the removed key.
 func errMinVersionRemoved() error {
@@ -207,9 +209,25 @@ func errMinVersionRemoved() error {
 // UnmarshalJSON refuses the key whatever its value.
 func (*removedMinVersion) UnmarshalJSON([]byte) error { return errMinVersionRemoved() }
 
-// removedTLSKeys holds the keys the tls section no longer has.
+// removedTLSKeys is the private decode representation of the keys the tls
+// section no longer has. encoding/json only fills exported fields, and an
+// embedded struct promotes its exported fields; the two parts declare the same
+// field name at the same depth, so Go promotes neither and TLSConfig has no
+// MinVersion, while encoding/json, which goes by key, still finds the one key.
 type removedTLSKeys struct {
-	MinVersion removedMinVersion `json:"min_version,omitempty"`
+	removedTLSKeysDecoded
+	removedTLSKeysHidden
+}
+
+// removedTLSKeysDecoded is the part encoding/json reads.
+type removedTLSKeysDecoded struct {
+	MinVersion removedMinVersion `json:"min_version,omitzero"`
+}
+
+// removedTLSKeysHidden repeats each field name of removedTLSKeysDecoded, so
+// that none is promoted.
+type removedTLSKeysHidden struct {
+	MinVersion removedMinVersion `json:"-"`
 }
 
 // UnmarshalYAML decodes the tls section and refuses the removed key by name.

@@ -500,6 +500,7 @@ func TestBoost_ComputeGRPCService_GetContainer_Success(t *testing.T) {
 		return &compute.Instance{
 			ID:    id,
 			Name:  "test-ctr",
+			Type:  compute.ComputeTypeContainer,
 			State: compute.StateRunning,
 		}, nil
 	}

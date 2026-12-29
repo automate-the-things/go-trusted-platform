@@ -120,6 +120,46 @@ func TestOrchestrator_DoEnrollRequest_OutlivesTheClientTimeout(t *testing.T) {
 	}
 }
 
+// enrollTransport is an http.RoundTripper that answers an enrollment and
+// records the deadline of the request.
+type enrollTransport struct {
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func (e *enrollTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	e.deadline, e.hasDeadline = req.Context().Deadline()
+	rec := httptest.NewRecorder()
+	rec.WriteString(`{"code":200,"success":true,"payload":{"device_id":"7"}}`)
+	return rec.Result(), nil
+}
+
+// TestOrchestrator_DoEnrollRequest_FifteenMinuteDeadline pins the deadline of
+// the enrollment request, so a stalled control plane cannot hold the bootstrap
+// forever.
+func TestOrchestrator_DoEnrollRequest_FifteenMinuteDeadline(t *testing.T) {
+	const window = 15 * time.Minute
+	transport := &enrollTransport{}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	o := &Orchestrator{
+		logger: orchTestLogger(),
+		config: minimalConfig(),
+	}
+
+	before := time.Now()
+	if _, err := o.doEnrollRequest(context.Background(), client, "control.example:8443", 7); err != nil {
+		t.Fatalf("doEnrollRequest: %v", err)
+	}
+	after := time.Now()
+
+	if !transport.hasDeadline {
+		t.Fatal("the enrollment request has no deadline")
+	}
+	if got := transport.deadline; got.Before(before.Add(window)) || got.After(after.Add(window)) {
+		t.Fatalf("deadline = %s, want %s after the request at %s", got, window, before)
+	}
+}
+
 func TestOrchestrator_DoEnrollRequest_NonSuccessStatus(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
