@@ -26,9 +26,11 @@ import (
 )
 
 // refusedModules are the module path prefixes no binary of this repository
-// links: Kubernetes itself, and the provider and server modules that live
-// outside k8s.io.
+// links: Kubernetes itself, the provider and server modules that live outside
+// k8s.io, and the Container Storage Interface, which the nested module's CSI
+// driver alone speaks.
 var refusedModules = []string{
+	"github.com/container-storage-interface",
 	"k8s.io",
 	"github.com/virtual-kubelet",
 	"sigs.k8s.io/controller-runtime",
@@ -199,6 +201,7 @@ func TestRefusedModule(t *testing.T) {
 		"sigs.k8s.io/controller-runtime":                          true,
 		"sigs.k8s.io/apiserver-network-proxy/konnectivity-client": true,
 		"go.etcd.io/etcd/server/v3":                               true,
+		"github.com/container-storage-interface/spec":             true,
 		"go.etcd.io/etcd/client/v3":                               false,
 		"sigs.k8s.io/yaml":                                        false,
 		"sigs.k8s.io/controller-runtime-other":                    false,
