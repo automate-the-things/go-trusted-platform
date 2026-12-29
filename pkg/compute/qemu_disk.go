@@ -155,8 +155,17 @@ func (o *QEMUOrchestrator) AttachDisk(ctx context.Context, instanceID string, re
 		if req.SizeGB == 0 {
 			return nil, &SentinelCauseError{Sentinel: ErrInvalidDiskRequest, Cause: &MessageError{Msg: "size is required to create a new disk image"}}
 		}
-		if err := execQemuImg(ctx, "create", "-f", "qcow2", req.Path, fmt.Sprintf("%dG", req.SizeGB)); err != nil {
-			return nil, &WrappedError{Msg: "failed to create disk image", Err: err}
+		// A new image comes from the quota of the VM's own tenant.
+		settle, err := o.reserveDisk(ctx, inst, req.Path, req.SizeGB)
+		if err != nil {
+			return nil, err
+		}
+		createErr := execQemuImg(ctx, "create", "-f", "qcow2", req.Path, fmt.Sprintf("%dG", req.SizeGB))
+		if err := settle(createErr == nil); err != nil {
+			o.logger.Errorf("Quota of the new disk %s of VM %s is not settled: %v", diskID, instanceID, err)
+		}
+		if createErr != nil {
+			return nil, &WrappedError{Msg: "failed to create disk image", Err: createErr}
 		}
 	}
 
@@ -255,23 +264,37 @@ func (o *QEMUOrchestrator) DetachDisk(ctx context.Context, instanceID, diskID st
 	return nil
 }
 
-// reserveGrowth reserves what disk grows by to newSizeGB for the VM's tenant.
-// disk is the index of an attached disk, or negative for the boot disk. The
-// caller holds inst.mu.
-func (o *QEMUOrchestrator) reserveGrowth(ctx context.Context, inst *qemuInstance, disk int, newSizeGB uint64) (settle func(grown bool) error, err error) {
+// reserveDisk reserves what the image at path takes beyond what it was already
+// charged with, for the VM's tenant. The size a request gave for an existing
+// image is not a charge: the image is charged from nothing when it grows. An
+// image keeps its charge when it shrinks or is detached, until the VM is
+// deleted. The caller holds inst.mu and ends the reservation with settle.
+func (o *QEMUOrchestrator) reserveDisk(ctx context.Context, inst *qemuInstance, path string, sizeGB uint64) (settle func(done bool) error, err error) {
 	if inst.hold == nil {
 		return func(bool) error { return nil }, nil
 	}
-	if newSizeGB > math.MaxInt32 {
-		return nil, &SentinelCauseError{Sentinel: ErrInvalidDiskRequest, Cause: &MessageError{Msg: "new size is too large"}}
+	if sizeGB > math.MaxInt32 {
+		return nil, &SentinelCauseError{Sentinel: ErrInvalidDiskRequest, Cause: &MessageError{Msg: "disk size is too large"}}
 	}
-	var oldSizeGB int
-	if disk >= 0 {
-		oldSizeGB = int(min(inst.instance.Disks[disk].SizeGB, math.MaxInt32))
-	} else if oldSizeGB, err = diskSizeGB(inst.instance.Config.DiskSize); err != nil {
+	charged, known := inst.chargedGB[path]
+	if cfg := inst.instance.Config; !known && cfg != nil && path == cfg.DiskPath {
+		if charged, err = diskSizeGB(cfg.DiskSize); err != nil {
+			return nil, err
+		}
+	}
+	settleHold, err := inst.hold.Grow(ctx, int(sizeGB)-charged)
+	if err != nil {
 		return nil, err
 	}
-	return inst.hold.Grow(ctx, int(newSizeGB)-oldSizeGB)
+	return func(done bool) error {
+		if done {
+			if inst.chargedGB == nil {
+				inst.chargedGB = map[string]int{}
+			}
+			inst.chargedGB[path] = max(charged, int(sizeGB))
+		}
+		return settleHold(done)
+	}, nil
 }
 
 // ResizeDisk changes a disk's virtual size. On a running VM the resize is
@@ -327,7 +350,7 @@ func (o *QEMUOrchestrator) ResizeDisk(ctx context.Context, instanceID, diskID st
 
 	// What the disk grows by comes from the quota of the VM's own tenant,
 	// before it is there, and goes back when the resize fails.
-	settle, err := o.reserveGrowth(ctx, inst, trackIdx, newSizeGB)
+	settle, err := o.reserveDisk(ctx, inst, path, newSizeGB)
 	if err != nil {
 		return err
 	}

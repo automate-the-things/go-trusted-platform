@@ -282,6 +282,56 @@ func TestResizeDisk_TakesTheGrowth(t *testing.T) {
 	requireVMsTaken(t, store, 0)
 }
 
+func TestAttachDisk_TakesTheNewImage(t *testing.T) {
+	ctx := context.Background()
+	mon := &fakeDiskMon{}
+	installDiskSeams(t, mon, nil)
+	var imageErr error
+	execQemuImg = func(_ context.Context, args ...string) error {
+		if imageErr != nil {
+			return imageErr
+		}
+		return os.WriteFile(args[3], nil, 0o600) // create -f qcow2 <path> <size>
+	}
+
+	orch, store := newQuotaVMOrchestrator(t, 1)
+	created, err := createQuotaVM(ctx, orch)
+	require.NoError(t, err)
+	require.NoError(t, orch.lifecycle.SetState(created.ID, StateStarting))
+	require.NoError(t, orch.lifecycle.SetState(created.ID, StateRunning))
+	path := filepath.Join(t.TempDir(), "data.qcow2")
+	attach := func(sizeGB uint64) error {
+		_, err := orch.AttachDisk(ctx, created.ID, DiskAttachRequest{ID: "data", Path: path, SizeGB: sizeGB})
+		return err
+	}
+
+	require.ErrorAs(t, attach(quotaDiskGB-20+1), new(quota.ErrQuotaExceeded))
+	require.NoFileExists(t, path, "a refused image is not made")
+	require.ErrorIs(t, attach(1<<40), ErrInvalidDiskRequest)
+	imageErr = errors.New("no space")
+	require.ErrorIs(t, attach(10), imageErr)
+	store.RequireTaken(t, quota.ResourceDisk, 20)
+
+	imageErr = nil
+	require.NoError(t, attach(10))
+	store.RequireTaken(t, quota.ResourceDisk, 30)
+
+	// The image is still there after a detach, and is not taken twice.
+	require.NoError(t, orch.DetachDisk(ctx, created.ID, "data"))
+	require.NoError(t, attach(1000))
+	store.RequireTaken(t, quota.ResourceDisk, 30)
+
+	// The size the request claimed for the existing image lets nothing through.
+	require.ErrorAs(t, orch.ResizeDisk(ctx, created.ID, "data", 1000), new(quota.ErrQuotaExceeded))
+	require.NoError(t, orch.ResizeDisk(ctx, created.ID, "data", 15))
+	store.RequireTaken(t, quota.ResourceDisk, 35)
+
+	// A disk that shrinks and grows back takes nothing more.
+	require.NoError(t, orch.ResizeDisk(ctx, created.ID, "data", 5))
+	require.NoError(t, orch.ResizeDisk(ctx, created.ID, "data", 15))
+	store.RequireTaken(t, quota.ResourceDisk, 35)
+}
+
 func TestDiskSizeGB(t *testing.T) {
 	for size, want := range map[string]int{"20G": 20, "20g": 20, "512M": 1, "1T": 1024, "1073741824": 1, "1073741825": 2, "0": 0} {
 		got, err := diskSizeGB(size)

@@ -140,6 +140,10 @@ type qemuInstance struct {
 	// hold is what the VM takes of its tenant's quota; nil takes nothing.
 	hold *computequota.Hold
 
+	// chargedGB is what hold takes for each disk image, by path, once an image
+	// was made or grown after the create.
+	chargedGB map[string]int
+
 	// ports are the host ports of the running machine's interfaces beside
 	// the management interface.
 	ports interfacePorts
