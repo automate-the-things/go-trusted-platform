@@ -105,8 +105,8 @@ type PoolConfig struct {
 	// MinConnections is the minimum number of connections to maintain.
 	MinConnections int `yaml:"min_connections,omitempty" json:"min_connections,omitempty"`
 
-	// MaxIdleTime is the age at which a pooled connection is replaced. The SDK
-	// limits a connection's age, not its idle time. Zero keeps the SDK default.
+	// MaxIdleTime is the maximum time a connection can be idle before closing.
+	// Validate refuses any value but zero: the SDK pool has no idle limit.
 	MaxIdleTime time.Duration `yaml:"max_idle_time,omitempty" json:"max_idle_time,omitempty"`
 }
 
@@ -147,8 +147,13 @@ func (c *Config) Validate() error {
 	default:
 		return ErrUnsupportedTransport{Transport: c.Transport}
 	}
-	if c.Pool != nil && c.Transport != TransportGRPC {
-		return ErrPoolNeedsGRPC
+	if c.Pool != nil {
+		if c.Transport != TransportGRPC {
+			return errPoolNeedsGRPC
+		}
+		if c.Pool.MaxIdleTime != 0 {
+			return errPoolIdleTime
+		}
 	}
 
 	return nil

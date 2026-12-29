@@ -194,8 +194,9 @@ func createGRPCSDKClient(cfg *Config) (quicbaas.Client, error) {
 	opts := []quicbaas.Option{
 		quicbaas.WithTimeout(cfg.RequestTimeout),
 	}
+	opts = append(opts, cfg.grpcOptions()...)
 
-	// gRPC is the default transport, no special option needed
+	// gRPC is the default transport, so no option selects it
 	return quicbaas.NewClient(cfg.Address, opts...)
 }
 
