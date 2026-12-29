@@ -601,8 +601,7 @@ func TestGatewayService_GetBGPStatus(t *testing.T) {
 				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+			resp, err := svc.GetBGPStatus(bgpOperatorContext(), &platformv1.GetBGPStatusRequest{})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -665,8 +664,7 @@ func TestGatewayService_ListBGPPeers(t *testing.T) {
 				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.ListBGPPeers(ctx, &platformv1.ListBGPPeersRequest{})
+			resp, err := svc.ListBGPPeers(bgpOperatorContext(), &platformv1.ListBGPPeersRequest{})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -766,8 +764,7 @@ func TestGatewayService_AnnouncePrefix(t *testing.T) {
 				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.AnnouncePrefix(ctx, &platformv1.AnnouncePrefixRequest{
+			resp, err := svc.AnnouncePrefix(bgpOperatorContext(), &platformv1.AnnouncePrefixRequest{
 				Prefix:  tt.prefix,
 				NextHop: tt.nextHop,
 			})
@@ -845,8 +842,7 @@ func TestGatewayService_WithdrawPrefix(t *testing.T) {
 				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.WithdrawPrefix(ctx, &platformv1.WithdrawPrefixRequest{Prefix: tt.prefix})
+			resp, err := svc.WithdrawPrefix(bgpOperatorContext(), &platformv1.WithdrawPrefixRequest{Prefix: tt.prefix})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -911,8 +907,7 @@ func TestGatewayService_ListAnnouncedPrefixes(t *testing.T) {
 				WithBGP(mock)(svc)
 			}
 
-			ctx := context.Background()
-			resp, err := svc.ListAnnouncedPrefixes(ctx, &platformv1.ListAnnouncedPrefixesRequest{})
+			resp, err := svc.ListAnnouncedPrefixes(bgpOperatorContext(), &platformv1.ListAnnouncedPrefixesRequest{})
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -1395,7 +1390,7 @@ func TestGatewayService_NotConfiguredCarriesDiscriminator(t *testing.T) {
 	t.Run("absent BGP speaker", func(t *testing.T) {
 		svc := NewGatewayService()
 
-		_, err := svc.GetBGPStatus(ctx, &platformv1.GetBGPStatusRequest{})
+		_, err := svc.GetBGPStatus(bgpOperatorContext(), &platformv1.GetBGPStatusRequest{})
 
 		require.Error(t, err)
 		st, ok := status.FromError(err)

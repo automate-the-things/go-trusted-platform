@@ -66,6 +66,9 @@ type GatewayService struct {
 	lb      GatewayLoadBalancerInterface
 	nat64   GatewayNAT64Interface
 	perf    GatewayPerfInterface
+	// systemTenantID is the tenant whose administrators may use the BGP
+	// verbs; empty admits no tenant-bound caller.
+	systemTenantID string
 	// snapshots is the control plane's telemetry store, and localSnapshot
 	// the gateway this node runs itself; either can be absent (#594).
 	snapshots     gwstate.Store

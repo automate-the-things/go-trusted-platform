@@ -603,7 +603,10 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		logger.Info("Gateway LB, NAT64, perf and BGP served from gatewayd over IPC",
 			"socket", config.GatewayDatapathSocket)
 	}
-	gatewayService := NewGatewayService(append(gatewayOpts, WithIPAMAllocator(defaultIPAM))...)
+	gatewayService := NewGatewayService(append(gatewayOpts,
+		WithIPAMAllocator(defaultIPAM),
+		WithGatewaySystemTenant(config.PlatformTenantID),
+	)...)
 	if grpcServer != nil {
 		platformv1.RegisterGatewayServiceServer(grpcServer, gatewayService)
 	}

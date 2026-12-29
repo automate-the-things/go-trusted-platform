@@ -17,13 +17,19 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/common"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/bgp"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
+	webiam "github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/middleware/iam"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/webservice/v1/response"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
@@ -104,8 +110,58 @@ func bgpUnavailable(message string, info *errdetails.ErrorInfo) error {
 	return detailed.Err()
 }
 
+// WithGatewaySystemTenant names the system tenant, the only tenant whose
+// administrators may use the BGP verbs.
+func WithGatewaySystemTenant(tenantID string) GatewayServiceOption {
+	return func(s *GatewayService) {
+		s.systemTenantID = tenantID
+	}
+}
+
+// authorizeBGP refuses every caller but the platform's operator, whichever
+// listener it came in on: the routes belong to the whole deployment, not to a
+// tenant. A token caller needs the admin role in the system tenant, and a
+// client certificate must be the system tenant's. A caller with neither is
+// admitted on its Unix peer credentials alone (admitUnboundCaller).
+func (s *GatewayService) authorizeBGP(ctx context.Context, method string) error {
+	if err := authorizeSystemCaller(ctx, s.systemTenantID, method); err != nil {
+		return err
+	}
+	_, isToken, tenantKnown := tokenCaller(ctx)
+	if !isToken {
+		return nil
+	}
+	if !tenantKnown || !slices.Contains(tokenCallerRoles(ctx), common.ROLE_ADMIN) {
+		return status.Errorf(codes.PermissionDenied, "%s needs the %s role in the system tenant", method, common.ROLE_ADMIN)
+	}
+	return nil
+}
+
+// tokenCallerRoles are the roles of the platform token tokenCaller classified.
+func tokenCallerRoles(ctx context.Context) []string {
+	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Roles
+	}
+	if authCtx, ok := quic.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Roles
+	}
+	if authCtx, ok := mcp.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Roles
+	}
+	if authCtx, ok := webiam.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
+		return authCtx.Roles
+	}
+	if session, ok := webiam.GetSessionFromContext(ctx); ok && session != nil {
+		return session.Roles()
+	}
+	return nil
+}
+
 // GetBGPStatus returns the current status of the BGP speaker.
 func (s *GatewayService) GetBGPStatus(ctx context.Context, _ *platformv1.GetBGPStatusRequest) (*platformv1.GetBGPStatusResponse, error) {
+	if err := s.authorizeBGP(ctx, "GetBGPStatus"); err != nil {
+		return nil, err
+	}
 	if err := s.requireBGP(); err != nil {
 		return nil, err
 	}
@@ -127,6 +183,9 @@ func (s *GatewayService) GetBGPStatus(ctx context.Context, _ *platformv1.GetBGPS
 
 // ListBGPPeers returns all configured BGP peers.
 func (s *GatewayService) ListBGPPeers(ctx context.Context, _ *platformv1.ListBGPPeersRequest) (*platformv1.ListBGPPeersResponse, error) {
+	if err := s.authorizeBGP(ctx, "ListBGPPeers"); err != nil {
+		return nil, err
+	}
 	if err := s.requireBGP(); err != nil {
 		return nil, err
 	}
@@ -143,6 +202,9 @@ func (s *GatewayService) ListBGPPeers(ctx context.Context, _ *platformv1.ListBGP
 
 // AnnouncePrefix announces a prefix via BGP.
 func (s *GatewayService) AnnouncePrefix(ctx context.Context, req *platformv1.AnnouncePrefixRequest) (*platformv1.AnnouncePrefixResponse, error) {
+	if err := s.authorizeBGP(ctx, "AnnouncePrefix"); err != nil {
+		return nil, err
+	}
 	prefix, err := parseBGPPrefix(req.GetPrefix())
 	if err != nil {
 		return nil, err
@@ -167,6 +229,9 @@ func (s *GatewayService) AnnouncePrefix(ctx context.Context, req *platformv1.Ann
 
 // WithdrawPrefix withdraws a previously announced prefix.
 func (s *GatewayService) WithdrawPrefix(ctx context.Context, req *platformv1.WithdrawPrefixRequest) (*platformv1.WithdrawPrefixResponse, error) {
+	if err := s.authorizeBGP(ctx, "WithdrawPrefix"); err != nil {
+		return nil, err
+	}
 	prefix, err := parseBGPPrefix(req.GetPrefix())
 	if err != nil {
 		return nil, err
@@ -185,6 +250,9 @@ func (s *GatewayService) WithdrawPrefix(ctx context.Context, req *platformv1.Wit
 // ListAnnouncedPrefixes returns every prefix the gateway's speaker
 // originates.
 func (s *GatewayService) ListAnnouncedPrefixes(ctx context.Context, _ *platformv1.ListAnnouncedPrefixesRequest) (*platformv1.ListAnnouncedPrefixesResponse, error) {
+	if err := s.authorizeBGP(ctx, "ListAnnouncedPrefixes"); err != nil {
+		return nil, err
+	}
 	if err := s.requireBGP(); err != nil {
 		return nil, err
 	}

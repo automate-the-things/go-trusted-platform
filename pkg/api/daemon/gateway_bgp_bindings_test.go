@@ -358,7 +358,7 @@ func TestGatewayRESTService_BGPNotConfigured(t *testing.T) {
 	}
 	for name, controller := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := bgpOperatorContext()
 			svc := newGatewayRESTService(nil, nil)
 			if controller != nil {
 				svc.SetGatewayBGPController(controller)
@@ -377,7 +377,7 @@ func TestGatewayRESTService_BGPNotConfigured(t *testing.T) {
 }
 
 func TestGatewayRESTService_BGPInvalidInput(t *testing.T) {
-	ctx := context.Background()
+	ctx := bgpOperatorContext()
 	svc := newGatewayRESTService(nil, nil)
 	svc.SetGatewayBGPController(NewGatewayService())
 
@@ -475,14 +475,14 @@ type bgpParityTransports struct {
 
 func newBGPParityTransports(t *testing.T, speaker GatewayBGPInterface) bgpParityTransports {
 	t.Helper()
-	svc := NewGatewayService()
+	svc := NewGatewayService(WithGatewaySystemTenant(iamRESTSystemTenant))
 	if speaker != nil {
 		WithBGP(speaker)(svc)
 	}
 	logger := logging.DefaultLogger()
 	adapter := newFullGatewayQUICAdapter(ipamBackends.NewMemoryBackend(), nil, nil, nil, svc, nil)
 	restServer := newTestRESTServerForPhase35(t)
-	require.NoError(t, restServer.SetGatewayIPAMService(nil, nil, s6RESTGuard()))
+	require.NoError(t, restServer.SetGatewayIPAMService(nil, nil, rest.NewScopeGuard(bgpCallers(), nil, nil)))
 	require.NoError(t, restServer.SetGatewayBGPService(svc))
 	return bgpParityTransports{
 		grpc: svc,
@@ -497,13 +497,13 @@ func bgpQUICCall(t *testing.T, h *QUICServiceHandler, subOpcode byte, body inter
 	encoded, err := quicwire.EncodePayload(body)
 	require.NoError(t, err)
 	payload := append([]byte{subOpcode}, encoded...)
-	resp := h.HandleRequest(context.Background(), &quicwire.Request{Opcode: 0x2F, Payload: payload})
+	resp := h.HandleRequest(bgpOperatorContext(), &quicwire.Request{Opcode: 0x2F, Payload: payload})
 	require.NotNil(t, resp)
 	return resp
 }
 
 func TestGatewayBGP_TransportParity(t *testing.T) {
-	ctx := context.Background()
+	ctx := bgpOperatorContext()
 	speaker := newMockBGPSpeaker()
 	speaker.peers[0].Uptime = time.Hour
 	speaker.paths[bgp.AFamilyIPv4Unicast] = []bgp.Path{{
@@ -570,14 +570,14 @@ func TestGatewayBGP_TransportParity(t *testing.T) {
 	})
 
 	t.Run("REST", func(t *testing.T) {
-		code, body := doJSONAs(t, tr.rest, s6OperatorToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/status", nil)
+		code, body := doJSONAs(t, tr.rest, bgpAdminToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/status", nil)
 		require.Equal(t, http.StatusOK, code, string(body))
 		var st rest.BGPStatusResponse
 		require.NoError(t, json.Unmarshal(body, &st))
 		assert.Equal(t, uint32(65001), st.LocalASN)
 		assert.Equal(t, "198.18.0.1", st.RouterID)
 
-		code, body = doJSONAs(t, tr.rest, s6OperatorToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/peers", nil)
+		code, body = doJSONAs(t, tr.rest, bgpAdminToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/peers", nil)
 		require.Equal(t, http.StatusOK, code, string(body))
 		var peers rest.BGPPeerListResponse
 		require.NoError(t, json.Unmarshal(body, &peers))
@@ -585,12 +585,12 @@ func TestGatewayBGP_TransportParity(t *testing.T) {
 		assert.Equal(t, "198.18.0.2", peers.Peers[0].Address)
 		assert.WithinDuration(t, time.Now().Add(-time.Hour), peers.Peers[0].Uptime, 2*time.Second)
 
-		code, body = doJSONAs(t, tr.rest, s6OperatorToken, http.MethodPost, "/api/v1/sdn/gateway/bgp/prefixes", rest.AnnouncePrefixRequest{Prefix: prefix})
+		code, body = doJSONAs(t, tr.rest, bgpAdminToken, http.MethodPost, "/api/v1/sdn/gateway/bgp/prefixes", rest.AnnouncePrefixRequest{Prefix: prefix})
 		require.Equal(t, http.StatusCreated, code, string(body))
-		code, body = doJSONAs(t, tr.rest, s6OperatorToken, http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/"+url.PathEscape(prefix), nil)
+		code, body = doJSONAs(t, tr.rest, bgpAdminToken, http.MethodDelete, "/api/v1/sdn/gateway/bgp/prefixes/"+url.PathEscape(prefix), nil)
 		require.Equal(t, http.StatusOK, code, string(body))
 
-		code, body = doJSONAs(t, tr.rest, s6OperatorToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/prefixes", nil)
+		code, body = doJSONAs(t, tr.rest, bgpAdminToken, http.MethodGet, "/api/v1/sdn/gateway/bgp/prefixes", nil)
 		require.Equal(t, http.StatusOK, code, string(body))
 		var prefixes rest.AnnouncedPrefixListResponse
 		require.NoError(t, json.Unmarshal(body, &prefixes))
@@ -639,8 +639,8 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 			NextHop: netip.MustParseAddr("192.0.2.1"), Age: bgpTestAnnouncedAt}
 	}
 	speaker.paths[bgp.AFamilyIPv4Unicast] = paths
-	svc := NewGatewayService()
-	WithBGP(speaker)(svc)
+	// The test client certificate's organizational unit is its tenant.
+	svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant("Test Platform Client"))
 	logger := logging.DefaultLogger()
 	bundle := testutil.GenerateTestTLSBundle(t)
 	handler := newTestQUICServiceHandler(logger, mtlsQUICAuth(t, bundle), WithQUICGatewayHandler(
@@ -648,7 +648,7 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 	conn := newPhase35QUICClient(t, handler, bundle).Connection()
 	ctx := context.Background()
 
-	wantPeers, err := svc.ListBGPPeers(ctx, &platformv1.ListBGPPeersRequest{})
+	wantPeers, err := svc.ListBGPPeers(bgpOperatorContext(), &platformv1.ListBGPPeersRequest{})
 	require.NoError(t, err)
 	gotPeers := &platformv1.ListBGPPeersResponse{}
 	require.NoError(t, conn.Invoke(ctx, platformv1.GatewayService_ListBGPPeers_FullMethodName,
@@ -658,7 +658,7 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 		require.Equal(t, wantPeers.GetPeers()[i].GetAddress(), peer.GetAddress(), "peer %d", i)
 	}
 
-	wantPrefixes, err := svc.ListAnnouncedPrefixes(ctx, &platformv1.ListAnnouncedPrefixesRequest{})
+	wantPrefixes, err := svc.ListAnnouncedPrefixes(bgpOperatorContext(), &platformv1.ListAnnouncedPrefixesRequest{})
 	require.NoError(t, err)
 	gotPrefixes := &platformv1.ListAnnouncedPrefixesResponse{}
 	require.NoError(t, conn.Invoke(ctx, platformv1.GatewayService_ListAnnouncedPrefixes_FullMethodName,
@@ -670,7 +670,7 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 }
 
 func TestGatewayBGP_TransportParityNotConfigured(t *testing.T) {
-	ctx := context.Background()
+	ctx := bgpOperatorContext()
 	tr := newBGPParityTransports(t, nil)
 	const prefix = "198.51.100.0/24"
 
@@ -727,7 +727,7 @@ func TestGatewayBGP_TransportParityNotConfigured(t *testing.T) {
 			{http.MethodGet, "/api/v1/sdn/gateway/bgp/prefixes", nil},
 		}
 		for _, c := range calls {
-			code, body := doJSONAs(t, tr.rest, s6OperatorToken, c.method, c.path, c.body)
+			code, body := doJSONAs(t, tr.rest, bgpAdminToken, c.method, c.path, c.body)
 			assert.Equal(t, http.StatusServiceUnavailable, code, "%s %s: %s", c.method, c.path, body)
 		}
 	})

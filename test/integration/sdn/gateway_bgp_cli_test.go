@@ -34,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/daemon"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/util/peercred"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 )
 
@@ -185,7 +186,9 @@ func gbServeGatewayService(t *testing.T, socketDir string) string {
 	socket := filepath.Join(dir, "platformd.sock")
 	listener, err := net.Listen("unix", socket)
 	require.NoError(t, err)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(
+		grpc.Creds(peercred.NewUnixTransportCredentials(peercred.WithRequireCredentials(true))),
+		grpc.ChainUnaryInterceptor(peercred.UnixCredentialsUnaryInterceptorRequired()))
 	platformv1.RegisterGatewayServiceServer(srv,
 		daemon.NewGatewayService(daemon.WithBGP(ipc.NewRoutingClient(routing, datapath))))
 	served := make(chan error, 1)
