@@ -140,7 +140,7 @@ func TestPXEServiceConfig_Validate(t *testing.T) {
 			TFTPPort:        69,
 			KernelPath:      "/srv/boot/vmlinuz",
 			InitrdPath:      "/srv/boot/initrd.img",
-			ConfigServerURL: "https://cp.example.com:8443/api/v1/devices/config",
+			ConfigServerURL: "https://cp.example.com:8443/api/v1/platform/devices/config",
 		}
 	}
 	with := func(change func(*PXEServiceConfig)) *PXEServiceConfig {

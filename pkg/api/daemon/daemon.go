@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformservice "github.com/jeremyhahn/go-trusted-platform/pkg/platform/service"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/provisioning/configdelivery"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/cluster"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/ipc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/sdn/gateway/services/perf"
@@ -177,28 +178,31 @@ type Daemon struct {
 	grpcListener net.Listener
 	// grpcBootStats stamps each gRPC TCP accept for the boot delivery window
 	// (owner ruling 369 d); it is the stats handler of grpcServer.
-	grpcBootStats      *bootConnStats
-	grpcUDSServer      GRPCServerInterface // gRPC server for Unix socket
-	grpcUDSListener    net.Listener        // Unix socket listener for gRPC
-	quicServer         QUICServerInterface
-	quicHandler        *QUICServiceHandler
-	restServer         RESTServerInterface
-	service            *Service
-	caService          *CAGRPCService
-	sdnService         *SDNService
-	kmsService         *KMSService
-	kmsPlatformGRPC    *grpccreds.KMSGRPCService
-	kmsPlatformBackend *PlatformKMSBackend
-	iamService         *IAMService
-	tenantService      *TenantService
-	vtpmService        *VTPMServiceServer
-	deviceService      *DeviceGRPCService
-	computeService     *ComputeGRPCService
-	idevidService      *IDevIDGRPCService
-	tpmService         *TPMGRPCService
-	barrierService     *BarrierGRPCService
-	attestationService *AttestationServiceServer
-	registryService    *grpccreds.RegistryGRPCService
+	grpcBootStats   *bootConnStats
+	grpcUDSServer   GRPCServerInterface // gRPC server for Unix socket
+	grpcUDSListener net.Listener        // Unix socket listener for gRPC
+	quicServer      QUICServerInterface
+	quicHandler     *QUICServiceHandler
+	restServer      RESTServerInterface
+	service         *Service
+	caService       *CAGRPCService
+	sdnService      *SDNService
+	// stopTopologyPublisher ends the writes of this host's topology record;
+	// Start sets it, mu guards it.
+	stopTopologyPublisher func()
+	kmsService            *KMSService
+	kmsPlatformGRPC       *grpccreds.KMSGRPCService
+	kmsPlatformBackend    *PlatformKMSBackend
+	iamService            *IAMService
+	tenantService         *TenantService
+	vtpmService           *VTPMServiceServer
+	deviceService         *DeviceGRPCService
+	computeService        *ComputeGRPCService
+	idevidService         *IDevIDGRPCService
+	tpmService            *TPMGRPCService
+	barrierService        *BarrierGRPCService
+	attestationService    *AttestationServiceServer
+	registryService       *grpccreds.RegistryGRPCService
 	// dbKeySigner performs control-plane Secure Boot DB digest signing for
 	// resign-mode "remote" nodes via the config delivery /provisioning/sign
 	// endpoint. nil when no server-side KMS/CA is available.
@@ -1017,6 +1021,16 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 	clusterGRPCService, clusterBackend := registerClusterGRPCService(logger, grpcServer, grpcUDSServer)
 	logger.Info("Cluster gRPC service registered")
 
+	// The network topology names this host by its cluster node id, has the
+	// overlay's tunnels, and reads the other hosts from their records in the
+	// system tenant's store.
+	topologySrc := newTopologySource(config, clusterBackend, overlayCtrl)
+	topologySrc.peers = &iamTokenAuthorizer{pep: iamPEP, iam: iamService.Client()}
+	if storage := platformStorage(config); storage != nil {
+		topologySrc.records = cluster.NewTopologyDAO(storage, logger)
+	}
+	sdnService.setTopologySource(topologySrc)
+
 	// Create the DNS gRPC service over the DNS service a dns: section with
 	// a server starts (config.DNSService): the same instance the QUIC
 	// handler, the MCP provider and the embedded SDK transport reach. A node
@@ -1685,6 +1699,12 @@ func New(config *Config, opts ...DaemonOption) (*Daemon, error) {
 		}
 		if ps := reg.ProfileService(); ps != nil {
 			cdParams.ProfileService = ps
+			// Without the device service the checker stays unset and
+			// diskless configurations are refused. The holder answers an
+			// error until a CA is initialised, which delivers nothing.
+			if ds := reg.DeviceService(); ds != nil {
+				cdParams.IDevIDChecker = device.NewProfileIDevIDChecker(ds, ps, caHolder)
+			}
 		}
 		cdParams.EABService = reg.EABService()
 		port := 0
@@ -2996,6 +3016,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if d.deviceService != nil {
 		d.deviceService.StartChallengeSweeper(attestChallengeSweepInterval)
 	}
+	if d.sdnService != nil {
+		d.stopTopologyPublisher = d.sdnService.startTopologyPublisher(d.logger)
+	}
 	d.running.Store(true)
 
 	// Attach overlay IPsec to charon behind the floor New installed.
@@ -3109,6 +3132,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3344,6 +3370,9 @@ func (d *Daemon) ForceStop() error {
 	d.closeGatewayIPC()
 
 	// Disconnect SDN service if available
+	if d.stopTopologyPublisher != nil {
+		d.stopTopologyPublisher()
+	}
 	if d.sdnService != nil {
 		_ = d.sdnService.Disconnect()
 	}
@@ -3670,8 +3699,8 @@ func (d *Daemon) MCPServiceProvider() *MCPServiceProvider {
 // serve (and every embedded host) sets it through appbackends.WireSDKBackends
 // with a servicer over the embedded go-quicbaas service, which reads the Raft
 // cluster that service already runs (status, nodes, leader). Leave and Join
-// answer Unavailable because the pinned go-quicbaas has no leave or join seam. The
-// build-tagged *ClusterService is not what is injected here. See #334.
+// answer Unavailable because the pinned go-quicbaas has no leave or join seam.
+// See #334.
 func (d *Daemon) SetClusterService(svc ClusterServicer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

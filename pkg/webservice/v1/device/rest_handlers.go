@@ -88,7 +88,7 @@ func NewCRUDHandler(
 	}
 }
 
-// CreateDevice handles POST /api/v1/devices
+// CreateDevice handles POST /api/v1/platform/devices
 func (h *CRUDHandler) CreateDevice(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
@@ -116,7 +116,7 @@ func (h *CRUDHandler) CreateDevice(w http.ResponseWriter, r *http.Request) {
 	h.responseWriter.Success201(w, r, h.deviceToResponse(deviceEntity))
 }
 
-// GetDevice handles GET /api/v1/devices/{id}
+// GetDevice handles GET /api/v1/platform/devices/{id}
 func (h *CRUDHandler) GetDevice(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
@@ -138,7 +138,7 @@ func (h *CRUDHandler) GetDevice(w http.ResponseWriter, r *http.Request) {
 	h.responseWriter.Success200(w, r, h.deviceToResponse(deviceEntity))
 }
 
-// UpdateDevice handles PUT /api/v1/devices/{id}
+// UpdateDevice handles PUT /api/v1/platform/devices/{id}
 func (h *CRUDHandler) UpdateDevice(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
@@ -169,7 +169,7 @@ func (h *CRUDHandler) UpdateDevice(w http.ResponseWriter, r *http.Request) {
 	h.responseWriter.Success200(w, r, h.deviceToResponse(deviceEntity))
 }
 
-// DeleteDevice handles DELETE /api/v1/devices/{id}
+// DeleteDevice handles DELETE /api/v1/platform/devices/{id}
 func (h *CRUDHandler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
@@ -198,7 +198,7 @@ func (h *CRUDHandler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ListDevices handles GET /api/v1/devices
+// ListDevices handles GET /api/v1/platform/devices
 func (h *CRUDHandler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
@@ -233,7 +233,7 @@ func (h *CRUDHandler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	h.responseWriter.Success200(w, r, resp)
 }
 
-// FindDeviceBySerial handles GET /api/v1/devices/serial/{serial}
+// FindDeviceBySerial handles GET /api/v1/platform/devices/serial/{serial}
 func (h *CRUDHandler) FindDeviceBySerial(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
@@ -255,7 +255,7 @@ func (h *CRUDHandler) FindDeviceBySerial(w http.ResponseWriter, r *http.Request)
 	h.responseWriter.Success200(w, r, h.deviceToResponse(deviceEntity))
 }
 
-// CountDevices handles GET /api/v1/devices/count
+// CountDevices handles GET /api/v1/platform/devices/count
 func (h *CRUDHandler) CountDevices(w http.ResponseWriter, r *http.Request) {
 	if h.deviceService == nil {
 		h.responseWriter.Error500(w, r, ErrDeviceServiceNotInitialized{})
