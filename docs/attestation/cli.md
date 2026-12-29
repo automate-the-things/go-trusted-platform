@@ -291,9 +291,11 @@ prints `{"id": "m-1", "deleted": true}`. It asks for no confirmation.
 
 ## 4. `platformctl container attest <container-id>`
 
-Reads one container and prints its id, name, image, image digest and state,
-together with a nonce and the PCR indices given. It requests no quote and
-verifies nothing: the output is the container's record, not evidence.
+Asks the daemon to attest one container and prints the TPM quote, its signature
+and the PCR values the daemon answers, with the container's record, a nonce and
+the PCR indices given. A refusal, an answer without a signed quote and evidence
+the daemon did not verify are errors. The output is described in
+[compute/cli.md](../compute/cli.md#container-attest).
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|

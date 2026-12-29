@@ -146,15 +146,6 @@ type restCACertificateResponse struct {
 	PEM                string               `json:"pem,omitempty"`
 }
 
-type restCACertificateListResponse struct {
-	Certificates []restCACertificateSummary `json:"certificates"`
-	Page         int                        `json:"page"`
-	PageSize     int                        `json:"page_size"`
-	TotalItems   int                        `json:"total_items"`
-	TotalPages   int                        `json:"total_pages"`
-	Timestamp    int64                      `json:"timestamp"`
-}
-
 type restCertificateVerifyRequest struct {
 	CertificatePEM   string `json:"certificate_pem,omitempty"`
 	VerifyExpiration bool   `json:"verify_expiration,omitempty"`
@@ -472,35 +463,28 @@ func (r *RESTAdapter) GetCertificate(ctx context.Context, opts GetCertificateOpt
 
 // ListCertificates lists certificates via REST.
 func (r *RESTAdapter) ListCertificates(ctx context.Context, opts ListCertificatesOptions) (*ListCertificatesResult, error) {
-	path := "/api/v1/ca/certificates"
-
+	req := listRequest(opts)
 	params := url.Values{}
-	if opts.Limit > 0 {
-		params.Set("page_size", fmt.Sprintf("%d", opts.Limit))
+	if req.GetPagination().GetPageSize() > 0 {
+		params.Set("page", fmt.Sprint(req.GetPagination().GetPage()))
+		params.Set("page_size", fmt.Sprint(req.GetPagination().GetPageSize()))
 	}
-	if opts.Offset > 0 && opts.Limit > 0 {
-		page := (opts.Offset / opts.Limit) + 1
-		params.Set("page", fmt.Sprintf("%d", page))
+	if req.GetStatusFilter() != pb.CertificateStatus_CERTIFICATE_STATUS_UNSPECIFIED {
+		params.Set("status_filter", req.GetStatusFilter().String())
 	}
+	if opts.Issuer != "" {
+		params.Set("issuer_filter", opts.Issuer)
+	}
+	path := "/api/v1/ca/certificates"
 	if len(params) > 0 {
 		path += "?" + params.Encode()
 	}
 
-	var resp restCACertificateListResponse
-	if err := r.doGet(ctx, path, &resp); err != nil {
+	var resp pb.ListCertificatesResponse
+	if err := r.doProto(ctx, http.MethodGet, path, nil, &resp); err != nil {
 		return nil, ErrCallFailed{Protocol: "REST", Method: "ListCertificates", Err: err}
 	}
-
-	result := &ListCertificatesResult{
-		Certificates: make([]CertificateSummary, 0, len(resp.Certificates)),
-		Total:        int32(resp.TotalItems),
-	}
-
-	for i := range resp.Certificates {
-		result.Certificates = append(result.Certificates, *convertRESTCertSummary(&resp.Certificates[i]))
-	}
-
-	return result, nil
+	return listResult(&resp), nil
 }
 
 // =============================================================================

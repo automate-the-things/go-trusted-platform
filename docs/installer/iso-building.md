@@ -127,7 +127,7 @@ Selected flags; [cli.md](cli.md) §3.1 lists them all.
 | `--fips` | false | Enable FIPS mode |
 | `--fido2` | false | Enable FIDO2 security key support |
 | `--keys-dir` | (none) | Secure Boot keys directory; unset means `secure-boot-keys` in the work directory |
-| `--generate-keys` | true | Generate Secure Boot keys if they don't exist |
+| `--generate-keys` | true | Generate Secure Boot keys if they don't exist. A keys directory that holds a private key (`PK.key`, `KEK.key` or `DB.key`) but not all three certificates is refused, so an existing key is never replaced; with `--secure-boot=false` the build only warns and stages no Secure Boot keys |
 | `--key-backend` | file | Key backend: file, software, pkcs11, tpm2, awskms, azurekv, gcpkms, vault |
 | `--output` | auto-generated | Output ISO filename |
 | `--webui` | (none) | Path to WebUI directory or tarball; unset means `public_html.tar.gz`, else a non-empty `public_html/`, in the current directory |
