@@ -21,6 +21,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -280,6 +282,10 @@ func TestLUKSFIDO2Handler_NoAuthenticatorIsHardwareUnavailable(t *testing.T) {
 	errUnlock := errors.New("unlock failed")
 	for name, stub := range map[string]*stubXKMSFIDO2Handler{
 		"empty list": {unlockErr: errUnlock},
+		"no hidraw class directory": {
+			unlockErr: errUnlock,
+			listErr:   sdkListError(t, &fs.PathError{Op: "open", Path: "/sys/class/hidraw", Err: syscall.ENOENT}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
@@ -304,6 +310,10 @@ func TestLUKSFIDO2Handler_FailedTouchStaysDeriveFailed(t *testing.T) {
 		"device listed":           {unlockErr: errUnlock, devices: []fido2.Device{{}}},
 		"list error":              {unlockErr: errUnlock, listErr: errList},
 		"list error with devices": {unlockErr: errUnlock, listErr: errList, devices: []fido2.Device{{}}},
+		"list permission denied": {
+			unlockErr: errUnlock,
+			listErr:   sdkListError(t, &fs.PathError{Op: "open", Path: "/sys/class/hidraw", Err: fs.ErrPermission}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _ := NewLUKSFIDO2Handler(nil, stub, "example.com")
@@ -351,6 +361,33 @@ func TestLUKSFIDO2Handler_ContextCancelledDuringDeviceList(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("DeriveEnroll did not return after the context was cancelled")
 	}
+}
+
+// failingEnumerator is a HID enumerator that cannot read the hidraw class
+// directory. Like the SDK's own, it wraps the error of the read.
+type failingEnumerator struct {
+	fido2.HIDDeviceEnumerator
+	readErr error
+}
+
+func (e failingEnumerator) Enumerate(_, _ uint16) ([]fido2.HIDDevice, error) {
+	return nil, &SentinelCauseError{Sentinel: errors.New("failed to read hidraw devices"), Cause: e.readErr}
+}
+
+// sdkListError returns the error the SDK's ListDevices gives when reading the
+// hidraw class directory fails with readErr.
+func sdkListError(t *testing.T, readErr error) error {
+	t.Helper()
+	cfg := fido2.DefaultConfig
+	h, err := fido2.NewHandler(&cfg, failingEnumerator{readErr: readErr})
+	if err != nil {
+		t.Fatalf("construct SDK handler: %v", err)
+	}
+	_, err = h.ListDevices()
+	if err == nil {
+		t.Fatal("ListDevices succeeded with a failing enumerator")
+	}
+	return err
 }
 
 // luksFIDO2DeriveErrors runs both derivation entry points and returns the
