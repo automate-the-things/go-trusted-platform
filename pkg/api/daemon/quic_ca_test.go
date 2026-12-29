@@ -35,6 +35,7 @@ import (
 	xkmsca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/quic"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
+	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
 	"github.com/jeremyhahn/go-trusted-platform/sdk/go/wire/quicwire"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -334,8 +335,8 @@ func TestQUICServiceHandler_CARouting_List(t *testing.T) {
 	handler, _ := createTestQUICServiceHandler(t)
 	ctx := context.Background()
 
-	listReq := &quic.CAListRequest{
-		Limit: 10,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 10},
 	}
 
 	payload, err := quicwire.EncodePayload(listReq)
@@ -350,12 +351,12 @@ func TestQUICServiceHandler_CARouting_List(t *testing.T) {
 
 	require.Equal(t, quicwire.StatusOK, resp.Status)
 
-	var listResp quic.CAListResponse
+	var listResp platformv1.ListCertificatesResponse
 	err = quicwire.DecodePayload(resp.Payload, &listResp)
 	require.NoError(t, err)
 
 	assert.NotNil(t, listResp.Certificates)
-	assert.GreaterOrEqual(t, listResp.TotalCount, int32(2)) // Root and intermediate
+	assert.GreaterOrEqual(t, listResp.GetPagination().GetTotalItems(), uint64(2)) // Root and intermediate
 }
 
 func TestQUICServiceHandler_CARouting_Revoke(t *testing.T) {
@@ -678,7 +679,7 @@ func TestQUICServiceHandler_CertOpcodeMapping_List(t *testing.T) {
 	handler, _ := createTestQUICServiceHandler(t)
 	ctx := context.Background()
 
-	listReq := &quic.CAListRequest{}
+	listReq := &platformv1.ListCertificatesRequest{}
 
 	payload, err := quicwire.EncodePayload(listReq)
 	require.NoError(t, err)
@@ -860,8 +861,8 @@ func TestQUICServiceHandler_CACompleteFlow(t *testing.T) {
 	require.Equal(t, quicwire.StatusOK, getResp.Status)
 
 	// Step 4: List Certificates
-	listReq := &quic.CAListRequest{
-		Limit: 100,
+	listReq := &platformv1.ListCertificatesRequest{
+		Pagination: &platformv1.PaginationRequest{PageSize: 100},
 	}
 	listPayload, _ := quicwire.EncodePayload(listReq)
 	listResp := handler.HandleRequest(ctx, &quicwire.Request{

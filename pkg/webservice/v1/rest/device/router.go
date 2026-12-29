@@ -27,8 +27,8 @@ import (
 const (
 	// basePath is the device route prefix relative to the parent API
 	// subrouter. The parent already mounts at /api/v1, so routes resolve
-	// to /api/v1/devices/... at runtime.
-	basePath = "/devices"
+	// to /api/v1/platform/devices/... at runtime.
+	basePath = "/platform/devices"
 )
 
 // DeviceRouter provides REST routing for bootstrap seeder device template
@@ -56,14 +56,14 @@ func NewDeviceRouter(
 
 // RegisterRoutes registers bootstrap seeder device template routes on the
 // provided router. The router parameter is expected to be the /api/v1
-// subrouter, so routes are registered under /devices relative to that prefix.
+// subrouter, so routes are registered under /platform/devices relative to that prefix.
 //
 // Routes:
 //
-//	POST /api/v1/devices/templates                     - Upload a device template
-//	POST /api/v1/devices/templates/{id}/create-profile - Create a profile from a template
+//	POST /api/v1/platform/devices/templates                     - Upload a device template
+//	POST /api/v1/platform/devices/templates/{id}/create-profile - Create a profile from a template
 //
-// GET /api/v1/devices/config is not among them: it is mounted only on the
+// GET /api/v1/platform/devices/config is not among them: it is mounted only on the
 // provisioning surface, by RegisterConfigRoute (#177).
 func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 	deviceRouter := router.PathPrefix(basePath).Subrouter()
@@ -75,7 +75,7 @@ func (r *DeviceRouter) RegisterRoutes(router *mux.Router) {
 // RegisterConfigRoute registers the boot-time config fetch on the provided
 // /api/v1 subrouter:
 //
-//	GET /api/v1/devices/config - Get device config by MAC or serial
+//	GET /api/v1/platform/devices/config - Get device config by MAC or serial
 //
 // The route is unauthenticated by design: its caller is a machine that is
 // still booting and holds no credential. It is therefore mounted only on a

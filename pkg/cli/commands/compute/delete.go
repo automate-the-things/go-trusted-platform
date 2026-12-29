@@ -108,7 +108,7 @@ func runDelete(flags *cli.CommonFlags, vmID string, opts *deleteOptions) error {
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("VM deleted successfully: %s", vmID))
 		} else if status != nil {
-			printer.PrintError(fmt.Sprintf("Failed to delete VM: %s", status.Message))
+			printer.PrintError(fmt.Sprintf("Failed to delete VM: %s", cli.RefusalReason(status.Message)))
 		}
 
 	default:

@@ -19,7 +19,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -401,4 +403,20 @@ func TestFilesystemTypes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lvcreate succeeding is not enough: a device node that never appears is an
+// error here, not a path the caller then fails to format.
+func TestCreateLVMLogicalVolume_FailsWhenTheDeviceNeverAppears(t *testing.T) {
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "lvcreate"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	dm := &diskManager{logger: logging.DefaultLogger()}
+
+	device, err := dm.CreateLVMLogicalVolume(ctx, "tpvgabsent", "root", "100%FREE")
+
+	require.ErrorContains(t, err, "did not appear")
+	assert.Empty(t, device)
 }

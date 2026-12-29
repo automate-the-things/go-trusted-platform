@@ -1,6 +1,6 @@
 # Time Synchronization — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl ntp` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl ntp` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -18,8 +18,8 @@ platformctl ntp step        Force an immediate clock correction (operator recove
 Three verbs. **None takes a positional argument, and none defines a local
 flag.** Everything is driven by the `platformctl` persistent flags.
 
-The group is `ntp.NTPCmd` in `pkg/cli/commands/ntp/ntp.go`, registered on the
-`platformctl` root in `pkg/cli/commands/root.go`.
+The group is built by `ntp.NewCommand` in `pkg/cli/commands/ntp/ntp.go` and
+registered on the `platformctl` root in `pkg/cli/commands/root.go`.
 
 ### Global flags
 
@@ -80,13 +80,15 @@ root dispersion (s)   0.001204811
 root delay (s)        0.004327118
 last sync             2030-01-15T09:12:40Z
 mode                  both
-reference             time-a.example.com
+reference             192.0.2.10
 sources               2/3 reachable
 anomaly               false
 ```
 
-Three rendering details that matter when reading the output:
+Four rendering details that matter when reading the output:
 
+- **`reference` is an IP address, not the configured name.** The platform runs
+  `chronyc` with `-n`. It is empty while the node has no reference.
 - **`last sync` prints `never`** when the timestamp is zero or negative. An
   unsynchronized node is unambiguous rather than showing an epoch date.
 - **`anomaly reason` is only printed when non-empty.** Its absence means no
@@ -103,6 +105,9 @@ Offsets are rendered with nine decimal places (nanosecond resolution).
 With `-o json` or `-o yaml` the raw `platform.v1.NTPStatus` message is printed
 instead of the table. JSON keys are the proto field names in snake case, and a
 field with a zero value is left out: an unsynchronized node has no `synced` key.
+YAML differs in both points: a key is the field name in lower case without
+underscores (`leapstatus`, `offsetseconds`), and a zero value is printed, so an
+unsynchronized node shows `synced: false`.
 
 ---
 
@@ -123,13 +128,16 @@ Table columns: `ADDRESS`, `MODE`, `STATE`, `STRATUM`, `POLL`, `REACH`,
 
 ```
 ADDRESS             MODE    STATE        STRATUM  POLL  REACH  LAST RX  OFFSET
-time-a.example.com  server  selected     2        64s   255    21s      0.000114237
-time-b.example.com  server  combined     2        64s   255    34s      0.000208441
-time-c.example.com  server  unreachable  0        64s   0      0s       0.000000000
+192.0.2.10          server  selected     2        64s   255    21s      0.000114237
+192.0.2.11          server  combined     2        64s   255    34s      0.000208441
+192.0.2.12          server  unreachable  0        64s   0      0s       0.000000000
 ```
 
 Reading it:
 
+- **`ADDRESS` is an IP address, not the configured name.** The platform reads
+  chronyd through `chronyc -c -n`, and `-n` turns name display off. A `pool`
+  source shows one line for each address chronyd uses.
 - **`STATE`** is chronyd's verdict, expanded from its single-character column:
   `selected` (`*`), `combined` (`+`), `excluded` (`-`), `unreachable` (`?`),
   `falseticker` (`x`), `jittery` (`~`), `unknown` for anything chrony adds

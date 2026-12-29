@@ -146,6 +146,11 @@ func (h *TemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// The `{template: {...}}` envelope is accepted here as on create. The path
+	// names the template, so an id in the body is overwritten.
+	if req.Template != nil {
+		promoteTemplateEnvelope(&req, req.Template)
+	}
 	req.ID = ID(id)
 	templateEntity, err := h.requestToTemplate(&req)
 	if err != nil {

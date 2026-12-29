@@ -42,6 +42,7 @@ var sharedServerEntityTypes = []string{
 	entityTypeUser,
 	entityTypeRegistration,
 	entityTypeWebAuthn,
+	quotaEntityType,
 }
 
 // sharedServer is the embedded server the DAO tests share. go-quicbaas

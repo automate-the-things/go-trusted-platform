@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"regexp"
 	"testing"
 
 	gotpm2 "github.com/google/go-tpm/tpm2"
@@ -520,6 +521,15 @@ func TestDefaultCAConfig(t *testing.T) {
 		}
 		assert.NotEmpty(t, identity.Keys[0].KeyAlgorithm,
 			"identity[%d] should have a primary key algorithm configured", i)
+	}
+}
+
+// TestDefaultCAConfig_CommonNamesAreStorable: the common name of a CA identity
+// names its KMS key and its objects, which accept only these characters.
+func TestDefaultCAConfig_CommonNamesAreStorable(t *testing.T) {
+	storable := regexp.MustCompile(`^[a-zA-Z0-9_\-.]+$`)
+	for i, identity := range defaultCAConfig().Identity {
+		assert.Regexp(t, storable, identity.Subject.CommonName, "identity %d", i)
 	}
 }
 

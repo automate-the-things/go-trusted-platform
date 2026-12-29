@@ -1,6 +1,6 @@
 # BMC — CLI
 
-> **Status: NORMATIVE** · Scope: `platformctl bmc` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: `platformctl bmc` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 >
@@ -17,7 +17,7 @@ platformctl bmc cert     Manage BMC web server certificates
 platformctl bmc user     Manage BMC user accounts
 ```
 
-Eighteen entries registered in `NewCommand` (`bmc.go`): sixteen leaf verbs plus
+Nineteen entries registered in `NewCommand` (`bmc.go`): seventeen leaf verbs plus
 the `cert` and `user` groups.
 
 | Verb | Group | Reaches the BMC via |
@@ -26,7 +26,7 @@ the `cert` and `user` groups.
 | `set-boot-device`, `get-boot-device` | — | daemon REST **or** standalone |
 | `mount-iso`, `unmount-iso`, `media-status` | — | daemon REST **or** standalone |
 | `sensors`, `system-info` | — | daemon REST **or** standalone |
-| `provision` | — | daemon REST only |
+| `provision`, `provision-status` | — | daemon REST only |
 | `mac` | — | **standalone only** |
 | `console` | — | **standalone only** |
 | `cert get`, `cert status`, `cert replace` | `cert` | daemon **gRPC SDK** or standalone |
@@ -41,9 +41,9 @@ takes is what makes its flags make sense.
 
 | Path | Verbs | Flags it needs |
 |---|---|---|
-| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
+| **Raw HTTP to platformd** — builds its own `*http.Client` and calls `/api/v1/bmc/...` | power, boot device, virtual media, sensors, system-info, provision, provision-status | `--server-url`, `--profile-id`, `--ca-cert`, `--client-cert`, `--client-key` |
 | **gRPC SDK to platformd** — `cli.NewBaseCommand` → `base.Client().BMC()` → `sdk/go/services/bmc` | `cert get`/`status`/`replace`/`restore`, `enroll`, `user *` | `--profile-id` plus the `platformctl` persistent transport flags |
-| **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
+| **Standalone** — direct IPMI/Redfish, no daemon | everything except `provision`, `provision-status`, `enroll`, `cert restore` | `--bmc-host` and the `--bmc-*` set |
 
 `--server-url` is **not** a `platformctl` persistent flag; it is registered
 per-verb only on the raw-HTTP path. The SDK-path verbs use the persistent
@@ -74,8 +74,8 @@ there is no daemon to host.
 
 ### Daemon-mode flags (raw-HTTP path)
 
-Registered individually on power, boot, media, sensor, system-info and
-provision verbs.
+Registered individually on power, boot, media, sensor, system-info,
+provision and provision-status verbs.
 
 | Flag | Type | Default | Environment | Meaning |
 |---|---|---|---|---|
@@ -112,8 +112,13 @@ sets together (`ErrBMCFlagConflict`) and rejects neither (`ErrBMCNoMode`). The
 answer is `ErrBMCStandaloneNotReachable`. A missing user name or password is
 `ErrBMCMissingCredential`.
 
-`--bmc-pin` and `--bmc-ca-file` apply to HTTPS connections only. IPMI does not
-use them.
+`--bmc-pin` and `--bmc-ca-file` take effect when the client is Redfish, and on
+the standalone `cert` verbs. With `--bmc-protocol ipmi` they are ignored, also by
+the media verbs, whose HTTPS connection then trusts only the system roots. Use
+`--bmc-protocol redfish` for media on a BMC with a self-signed certificate.
+
+Every HTTPS connection to a BMC is TLS 1.3 only. A BMC that offers only older
+versions fails with `ErrTLS13Required`; no flag lowers the minimum.
 
 **`--bmc-pass` and `--bmc-pass-file` are mutually exclusive.** A password file
 whose permission bits allow group or other access is refused outright with
@@ -260,7 +265,31 @@ platformctl bmc provision \
 **This returns an error on a stock daemon.** `pkg/api/daemon/daemon.go`
 constructs the BMC gRPC service with a nil baremetal orchestrator, so
 `Provision` and `ProvisionStatus` answer `Unavailable` (service not configured)
-until one is wired via `SetBaremetalService`.
+until one is wired via `SetBaremetalService`. The REST route of both verbs
+answers 503 on such a daemon.
+
+### `platformctl bmc provision-status`
+
+Prints the state of a profile's provisioning run, as `power-status` and
+`media-status` print theirs. No verb-specific flags.
+`GET /api/v1/bmc/{profileID}/provision`.
+
+```bash
+platformctl bmc provision-status \
+    --server-url https://platform.example.com:8443 --profile-id 42
+```
+
+| Field (`--output json`, `yaml`) | Meaning |
+|---|---|
+| `profile_id` | Device profile ID |
+| `provision_id` | ID of the provisioning run |
+| `status` | `pending`, `connecting`, `setting_boot`, `mounting_iso`, `powering_on`, `installing`, `finalizing`, `complete` or `failed` |
+| `message` | Text the run reports; absent when there is none |
+| `started_at`, `updated_at` | Start of the run and its last change (RFC 3339) |
+
+Daemon-only: `platformd` holds the state, so `--bmc-host` returns
+`ErrBMCRequiresDaemon{Subcommand: "provision-status"}` before any connection to
+the BMC. A profile with no run gives `ErrUnexpectedStatus` with status 404.
 
 ---
 
@@ -489,6 +518,8 @@ the error is printed.
 
 `0` on success, non-zero on failure. `--output json` is the parseable form;
 the `table` renderer is for humans and its columns are not a stable interface.
+Of the `bmc` verbs only `provision-status` has a YAML renderer: with the others
+`--output yaml` prints the table form.
 Interactive prompts (password entry, SPKI confirmation) go to **stderr**, so
 `--output json` piped to a parser stays clean.
 

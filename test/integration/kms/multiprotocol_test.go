@@ -30,6 +30,7 @@ package kms
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -209,10 +210,18 @@ func testKeyGenerate(t *testing.T, ctx context.Context, cmd KMSCommands, prefix 
 	})
 }
 
-// testKeyGenerateMetadata checks what a caller gets for a description or an
-// owner sent in the generate request, reading the key back before any
-// metadata update. The web service route refuses both and makes no key
-// (docs/kms/api.md); every other transport records the description.
+// isRESTStatus reports whether err is the REST API's own answer with status.
+// A timeout, a refusal or a backend error is not proof that a key is missing.
+func isRESTStatus(err error, status int) bool {
+	var apiErr ErrRESTAPIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == status
+}
+
+// testKeyGenerateMetadata checks what a caller gets for a description, tags
+// or an owner sent in the generate request, reading the key back before any
+// metadata update. The web service route refuses all three and makes no key
+// (docs/kms/api.md); every other transport records the description, and the
+// tags where it can send them: platformctl has no flag for them.
 func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {
 	testCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -220,11 +229,19 @@ func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands,
 	if _, ok := cmd.(*RESTAdapter); ok {
 		refused := map[string]KeyGenerateOptions{
 			"description": {Description: "refused description"},
+			"tags":        {Tags: map[string]string{"team": "refused-tag"}},
 			"owner":       {Owner: "refused-owner"},
+			"description with tags and owner": {
+				Description: "refused description",
+				Tags:        map[string]string{"team": "refused-tag"},
+				Owner:       "refused-owner",
+			},
 		}
-		for field, opts := range refused {
-			t.Run("GenerateRefuses_"+field, func(t *testing.T) {
-				opts.KeyID = prefix + "-keygen-refused-" + field
+		for name, opts := range refused {
+			// The answer names the first refused field.
+			field, _, _ := strings.Cut(name, " ")
+			t.Run("GenerateRefuses_"+name, func(t *testing.T) {
+				opts.KeyID = prefix + "-keygen-refused-" + strings.ReplaceAll(name, " ", "-")
 				opts.Algorithm = "AES-256-GCM"
 				opts.Purpose = "encrypt"
 
@@ -235,7 +252,8 @@ func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands,
 				assert.Contains(t, apiErr.Message, field, "the answer names the refused field")
 
 				_, err = cmd.KeyGet(testCtx, opts.KeyID, 0)
-				require.Error(t, err, "a refused generate leaves no key")
+				require.True(t, isRESTStatus(err, http.StatusNotFound),
+					"a refused generate leaves no key: want 404 from the lookup, got %v", err)
 			})
 		}
 		return
@@ -255,6 +273,57 @@ func testKeyGenerateMetadata(t *testing.T, ctx context.Context, cmd KMSCommands,
 		require.NoError(t, err)
 		assert.Equal(t, "recorded by the generate", metadata.Description)
 	})
+
+	if _, ok := cmd.(*CLIAdapter); ok {
+		return
+	}
+	t.Run("GenerateRecordsTags", func(t *testing.T) {
+		keyID := prefix + "-keygen-tagged"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:     keyID,
+			Algorithm: "AES-256-GCM",
+			Purpose:   "encrypt",
+			Tags:      map[string]string{"team": "security"},
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "security", metadata.Tags["team"])
+	})
+
+	t.Run("GenerateRecordsDescriptionTagsAndOwnerTogether", func(t *testing.T) {
+		keyID := prefix + "-keygen-all-metadata"
+		_, err := cmd.KeyGenerate(testCtx, KeyGenerateOptions{
+			KeyID:       keyID,
+			Algorithm:   "AES-256-GCM",
+			Purpose:     "encrypt",
+			Description: "recorded with tags and owner",
+			Tags:        map[string]string{"team": "security"},
+			Owner:       "requested-owner",
+		})
+		require.NoError(t, err)
+
+		metadata, err := cmd.KeyMetadata(testCtx, keyID)
+		require.NoError(t, err)
+		assert.Equal(t, "recorded with tags and owner", metadata.Description)
+		assert.Equal(t, "security", metadata.Tags["team"])
+		if generateOwnerSDKGapAdapters[cmd.Name()] {
+			assert.NotEqual(t, "requested-owner", metadata.Owner,
+				"%s now records the requested owner: drop it from generateOwnerSDKGapAdapters", cmd.Name())
+			return
+		}
+		assert.Equal(t, "requested-owner", metadata.Owner)
+	})
+}
+
+// generateOwnerSDKGapAdapters names the transports whose generate goes through
+// the go-quicbaas SDK KMS client, whose GenerateKeyRequest has no owner field
+// (docs/kms/api.md). SPEC row kms-generate-metadata removes this gap.
+var generateOwnerSDKGapAdapters = map[string]bool{
+	"gRPC": true,
+	"QUIC": true,
+	"Unix": true,
 }
 
 func testKeyGet(t *testing.T, ctx context.Context, cmd KMSCommands, prefix string) {

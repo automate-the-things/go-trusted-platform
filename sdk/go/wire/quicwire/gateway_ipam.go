@@ -65,17 +65,23 @@ type IPAllocationInfo struct {
 	UpdatedAt  int64             `codec:"updated_at"`
 }
 
-// GatewayListIPAMPoolsRequest represents an IPAM pools list request.
+// GatewayListIPAMPoolsRequest represents an IPAM pools list request: the page
+// of at most Limit pools, in ID order, starting at Offset. A zero Limit asks
+// for every pool from Offset on in one reply, which the server refuses with
+// StatusResourceExhausted when it exceeds MaxPayloadSize.
 type GatewayListIPAMPoolsRequest struct {
 	// Zone filters pools by trust/exposure zone; empty returns all pools.
-	Zone  string `codec:"zone,omitempty"`
-	Limit int32  `codec:"limit,omitempty"`
+	Zone   string `codec:"zone,omitempty"`
+	Limit  int32  `codec:"limit,omitempty"`
+	Offset int32  `codec:"offset,omitempty"`
 }
 
-// GatewayListIPAMPoolsResponse represents an IPAM pools list response.
+// GatewayListIPAMPoolsResponse represents an IPAM pools list response. Count
+// is the page's length and Total the number of pools the request matches.
 type GatewayListIPAMPoolsResponse struct {
 	Pools     []*IPAMPoolInfo `codec:"pools"`
 	Count     int32           `codec:"count"`
+	Total     int32           `codec:"total"`
 	Timestamp int64           `codec:"timestamp"`
 }
 
@@ -182,16 +188,22 @@ type GatewayReleaseIPResponse struct {
 	Timestamp int64  `codec:"timestamp"`
 }
 
-// GatewayListAllocationsRequest represents an allocations list request;
-// an empty PoolID lists every pool's allocations.
+// GatewayListAllocationsRequest represents an allocations list request: the
+// page of at most Limit allocations, in pool and address order, starting at
+// Offset. An empty PoolID lists every pool's allocations. A zero Limit asks
+// for every allocation from Offset on, as GatewayListIPAMPoolsRequest does.
 type GatewayListAllocationsRequest struct {
 	PoolID string `codec:"pool_id"`
 	Limit  int32  `codec:"limit,omitempty"`
+	Offset int32  `codec:"offset,omitempty"`
 }
 
 // GatewayListAllocationsResponse represents an allocations list response.
+// Count is the page's length and Total the number of allocations the request
+// matches.
 type GatewayListAllocationsResponse struct {
 	Allocations []*IPAllocationInfo `codec:"allocations"`
 	Count       int32               `codec:"count"`
+	Total       int32               `codec:"total"`
 	Timestamp   int64               `codec:"timestamp"`
 }

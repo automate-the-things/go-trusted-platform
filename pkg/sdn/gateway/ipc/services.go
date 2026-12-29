@@ -59,7 +59,7 @@ type Perf interface {
 
 // Services are what GatewayServicesService reaches. A nil member is a
 // service the process does not host: its calls refuse with
-// gateway.ErrServiceNotActive.
+// gateway.ErrServiceNotActive, NotConfigured set.
 type Services struct {
 	LoadBalancer LoadBalancer
 	NAT64        NAT64
@@ -130,7 +130,7 @@ func (s *Server) loadServices() Services {
 
 // notHosted is the refusal for a service the process does not host.
 func notHosted(service string) *ipcv1.ServiceRefusal {
-	return refusalFor(&gateway.ErrServiceNotActive{Service: service})
+	return refusalFor(&gateway.ErrServiceNotActive{Service: service, NotConfigured: true})
 }
 
 // encodeResult is a service call's JSON result, or the refusal it returned.
