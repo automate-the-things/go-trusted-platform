@@ -1163,7 +1163,7 @@ func TestReinstall_APeerThePlaneRefusesStaysOut(t *testing.T) {
 	var nf *ErrLeaseNotFound
 	require.ErrorAs(t, err, &nf, "the lease still ends at its deadline")
 	r.svc.Sweep(ctx)
-	assert.Len(t, r.logs.events(reinstallFailed), 3, "an ended lease owes no reinstall")
+	assert.Len(t, r.logs.events(reinstallFailed), 2, "an ended lease owes no reinstall")
 }
 
 // failingListStore is a lease store whose List fails while err is set.
@@ -1307,8 +1307,9 @@ func TestReinstall_AReplacementWhileStoppedIsSeenAtStart(t *testing.T) {
 // A client that does not report its connections is named in the log.
 func TestReinstall_AClientWithoutConnectionsIsReported(t *testing.T) {
 	h, _, _, _ := hostedHarness(t)
-	require.NoError(t, h.svc.Stop(context.Background()))
-	assert.Len(t, h.logs.events("vpn: a replaced data plane connection will not be seen; its peers are not reinstalled"), 1)
+	require.Eventually(t, func() bool {
+		return len(h.logs.events("vpn: a replaced data plane connection will not be seen; its peers are not reinstalled")) == 1
+	}, 5*time.Second, time.Millisecond)
 }
 
 // A lease the host already expired is dead: when the store cannot record

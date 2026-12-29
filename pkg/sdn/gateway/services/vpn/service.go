@@ -518,11 +518,6 @@ func (s *Service) retryOwedExtension(ctx context.Context, probe *Lease) {
 		s.clearExtension(lease.ID)
 		return
 	}
-	if s.reinstallPending(lease) {
-		// The host does not hold the peer yet, and would answer as if it
-		// had expired it: the extension waits for the reinstall.
-		return
-	}
 	ext, ok := s.deps.DataPlanes[lease.DataPlane].(PeerDeadlineExtender)
 	if !ok {
 		s.clearExtension(lease.ID)
@@ -532,8 +527,9 @@ func (s *Service) retryOwedExtension(ctx context.Context, probe *Lease) {
 		var nf *ErrLeaseNotFound
 		if errors.As(err, &nf) {
 			if s.peerConnectionReplaced(ctx, lease.DataPlane) || s.reinstallPending(lease) {
-				// A new process answered, before its peers are
-				// installed again: the lease lives on.
+				// A new process answers for a peer that is not
+				// installed again yet: the lease lives on, and
+				// the extension waits for the reinstall.
 				return
 			}
 			// The host already expired the peer: the lease is dead. The
