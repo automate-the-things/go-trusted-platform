@@ -20,6 +20,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
 
 const (
@@ -88,14 +91,36 @@ func GetConfiguration(ctx context.Context, client *http.Client, serverURL string
 }
 
 // sameHTTPSOrigin reports whether both URLs are https on the same host and
-// port.
+// port. Hosts are compared in the ASCII form the HTTP client connects to, so
+// two names that only fold to each other are two hosts.
 func sameHTTPSOrigin(a, b *url.URL) bool {
-	port := func(u *url.URL) string {
-		if p := u.Port(); p != "" {
-			return p
-		}
-		return "443"
+	if a.Scheme != "https" || b.Scheme != "https" {
+		return false
 	}
-	return a.Scheme == "https" && b.Scheme == "https" &&
-		strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+	hostA, okA := asciiHost(a)
+	hostB, okB := asciiHost(b)
+	return okA && okB && hostA == hostB && httpsPort(a) == httpsPort(b)
+}
+
+// asciiHost returns the lower-case ASCII form of the host of u, and false for
+// a host that has none. As in net/http, a host that is ASCII already is not
+// checked against the IDNA rules: an IPv6 address or a name with an
+// underscore is a host the client connects to.
+func asciiHost(u *url.URL) (string, bool) {
+	host := u.Hostname()
+	for i := range len(host) {
+		if host[i] >= utf8.RuneSelf {
+			ascii, err := idna.Lookup.ToASCII(host)
+			return ascii, err == nil && ascii != ""
+		}
+	}
+	return strings.ToLower(host), host != ""
+}
+
+// httpsPort returns the port an https URL connects to.
+func httpsPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	return "443"
 }
