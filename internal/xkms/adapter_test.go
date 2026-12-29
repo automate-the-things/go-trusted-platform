@@ -23,6 +23,7 @@ import (
 	"time"
 
 	xkms "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 )
@@ -802,8 +803,7 @@ func TestNewAdapter(t *testing.T) {
 
 	t.Run("valid_config", func(t *testing.T) {
 		cfg := &Config{
-			Transport:      TransportEmbedded,
-			RequestTimeout: 30 * time.Second,
+			Transport: TransportEmbedded,
 		}
 
 		adapter, err := NewAdapter(cfg, logger)
@@ -874,8 +874,8 @@ func TestConfig_Validate(t *testing.T) {
 		if cfg.Transport != TransportEmbedded {
 			t.Errorf("expected transport to be embedded, got %s", cfg.Transport)
 		}
-		if cfg.RequestTimeout != DefaultRequestTimeout {
-			t.Errorf("expected timeout %v, got %v", DefaultRequestTimeout, cfg.RequestTimeout)
+		if cfg.RequestTimeout != 0 {
+			t.Errorf("expected no timeout, got %v", cfg.RequestTimeout)
 		}
 	})
 
@@ -1063,8 +1063,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Transport != TransportEmbedded {
 		t.Errorf("expected embedded transport, got %s", cfg.Transport)
 	}
-	if cfg.RequestTimeout != DefaultRequestTimeout {
-		t.Errorf("expected timeout %v, got %v", DefaultRequestTimeout, cfg.RequestTimeout)
+	if cfg.RequestTimeout != 0 {
+		t.Errorf("expected no timeout, got %v", cfg.RequestTimeout)
 	}
 }
 
@@ -1076,8 +1076,8 @@ func TestRemoteConfig(t *testing.T) {
 	if cfg.Transport != TransportGRPC {
 		t.Errorf("expected gRPC transport, got %s", cfg.Transport)
 	}
-	if cfg.RequestTimeout != DefaultRequestTimeout {
-		t.Errorf("expected timeout %v, got %v", DefaultRequestTimeout, cfg.RequestTimeout)
+	if cfg.RequestTimeout != 0 {
+		t.Errorf("expected no timeout, got %v", cfg.RequestTimeout)
 	}
 }
 
@@ -1089,8 +1089,8 @@ func TestUnixConfig(t *testing.T) {
 	if cfg.Transport != TransportUnix {
 		t.Errorf("expected Unix transport, got %s", cfg.Transport)
 	}
-	if cfg.RequestTimeout != DefaultRequestTimeout {
-		t.Errorf("expected timeout %v, got %v", DefaultRequestTimeout, cfg.RequestTimeout)
+	if cfg.RequestTimeout != 0 {
+		t.Errorf("expected no timeout, got %v", cfg.RequestTimeout)
 	}
 }
 
@@ -1488,8 +1488,8 @@ func TestAdapter_ConfigAccessor(t *testing.T) {
 	logger := logging.NewLogger(slog.LevelDebug, nil)
 
 	cfg := &Config{
-		Transport:      TransportEmbedded,
-		RequestTimeout: 60 * time.Second,
+		Transport: TransportEmbedded,
+		DataDir:   "/var/lib/xkms",
 	}
 
 	adapter, err := NewAdapter(cfg, logger)
@@ -1501,8 +1501,8 @@ func TestAdapter_ConfigAccessor(t *testing.T) {
 	if returnedConfig != cfg {
 		t.Error("expected Config() to return the same config instance")
 	}
-	if returnedConfig.RequestTimeout != 60*time.Second {
-		t.Errorf("expected timeout 60s, got %v", returnedConfig.RequestTimeout)
+	if returnedConfig.DataDir != "/var/lib/xkms" {
+		t.Errorf("expected data dir /var/lib/xkms, got %v", returnedConfig.DataDir)
 	}
 }
 
@@ -1693,8 +1693,9 @@ func TestPoolConfig(t *testing.T) {
 	}
 
 	err := cfg.Validate()
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
+	var refused ErrSettingNotSupported
+	if !errors.As(err, &refused) || refused.Setting != "pool" {
+		t.Fatalf("expected pool to be refused, got %v", err)
 	}
 
 	if cfg.Pool.MaxConnections != 100 {
@@ -1705,6 +1706,79 @@ func TestPoolConfig(t *testing.T) {
 	}
 	if cfg.Pool.MaxIdleTime != 5*time.Minute {
 		t.Errorf("expected MaxIdleTime to be 5m, got %v", cfg.Pool.MaxIdleTime)
+	}
+}
+
+// validateYAML decodes a configuration and validates it.
+func validateYAML(t *testing.T, text string) error {
+	t.Helper()
+	var cfg Config
+	if err := yaml.Unmarshal([]byte(text), &cfg); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return cfg.Validate()
+}
+
+func TestConfig_ValidateRefusesSettingsNotApplied(t *testing.T) {
+	tests := []struct {
+		name, yaml, setting string
+	}{
+		{"timeout", "request_timeout: 10s", "request_timeout"},
+		{"timeout_of_the_former_default", "request_timeout: 30s", "request_timeout"},
+		{"negative_timeout", "request_timeout: -1s", "request_timeout"},
+		{"timeout_unix", "transport: unix\nunix_socket: /run/xkms.sock\nrequest_timeout: 10s", "request_timeout"},
+		{"pool", "pool:\n  max_connections: 10", "pool"},
+		{"pool_without_a_value", "pool: {}", "pool"},
+		{"pool_remote", "transport: grpc\naddress: localhost:9443\ntls:\n  ca_cert: /etc/ssl/ca.crt\npool:\n  max_idle_time: 5m", "pool"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateYAML(t, tt.yaml)
+			var refused ErrSettingNotSupported
+			if !errors.As(err, &refused) {
+				t.Fatalf("expected ErrSettingNotSupported, got %v", err)
+			}
+			if refused.Setting != tt.setting {
+				t.Errorf("expected setting %q, got %q", tt.setting, refused.Setting)
+			}
+			if !strings.Contains(err.Error(), tt.setting) {
+				t.Errorf("error does not name %q: %v", tt.setting, err)
+			}
+		})
+	}
+}
+
+func TestConfig_ValidateAcceptsWithoutRefusedSettings(t *testing.T) {
+	for name, text := range map[string]string{
+		"embedded":   "transport: embedded",
+		"unix":       "transport: unix\nunix_socket: /run/xkms.sock",
+		"remote":     "transport: grpc\naddress: localhost:9443\ntls:\n  ca_cert: /etc/ssl/ca.crt",
+		"empty_pool": "transport: embedded\npool:",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := validateYAML(t, text); err != nil {
+				t.Errorf("expected no error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestConfigConstructorsValidate(t *testing.T) {
+	remote := RemoteConfig("localhost:9443", TransportGRPC)
+	remote.TLS = &TLSConfig{CACert: "/etc/ssl/ca.crt"}
+	for name, cfg := range map[string]*Config{
+		"default": DefaultConfig(),
+		"unix":    UnixConfig(DefaultUnixSocketPath),
+		"remote":  remote,
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The second call sees what the first one left behind.
+			for range 2 {
+				if err := cfg.Validate(); err != nil {
+					t.Fatalf("expected no error, got %v", err)
+				}
+			}
+		})
 	}
 }
 
