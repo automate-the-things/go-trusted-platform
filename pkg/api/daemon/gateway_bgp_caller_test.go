@@ -16,15 +16,22 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,15 +108,29 @@ func restBGPVerbs(t *testing.T, svc *GatewayService, peers mtlsPeerAuthenticator
 	return out
 }
 
-// A client certificate of the system tenant proves the tenant, not the role:
-// its holder needs the admin role on the stored user, on every transport.
-func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
-	bundle := testutil.GenerateTestTLSBundle(t)
+// sdnPEP is an IAM decision point that grants the stored user "7" the given
+// actions on sdn when it is asked with that user's stored roles, and nothing
+// else.
+func sdnPEP(actions ...string) *mockSDKPEPClient {
+	return &mockSDKPEPClient{checkFunc: func(_ context.Context, req *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) {
+		return &sdkiam.CheckResponse{Allowed: req.Resource == "sdn" && slices.Contains(actions, req.Action) &&
+			req.TenantID != "" && req.Subject.TenantID == req.TenantID &&
+			req.Subject.ID != "" && slices.Contains(req.Subject.Roles, storedAdminRoleID)}, nil
+	}}
+}
+
+// certificateTransports calls every BGP verb as the holder of leaf, a client
+// certificate pool verifies, over each transport that takes one. grant is what
+// the certificate authenticator makes of it.
+func certificateTransports(t *testing.T, leaf, ca *x509.Certificate, pool *x509.CertPool) (
+	calls map[string]func(*testing.T, *GatewayService) map[string]codes.Code, grant *platformtoken.AuthorizedContext,
+) {
+	t.Helper()
 	state := &tls.ConnectionState{
 		HandshakeComplete: true,
-		VerifiedChains:    [][]*x509.Certificate{{leafOf(t, bundle.ClientCert), bundle.CACert}},
+		VerifiedChains:    [][]*x509.Certificate{{leaf, ca}},
 	}
-	peers := newTestMTLSPeerAuthenticator(t, bundle.CAPool)
+	peers := newTestMTLSPeerAuthenticator(t, pool)
 	grant, err := peers.AuthenticatePeer(context.Background(), state.VerifiedChains[0])
 	require.NoError(t, err)
 
@@ -128,7 +149,7 @@ func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
 	overQUIC := func(t *testing.T, svc *GatewayService) map[string]codes.Code {
 		config := failClosedConfig()
 		config.EnableMTLS = true
-		mw, _, err := selectQUICAuth(config, nil, nil, bundle.CAPool, logging.DefaultLogger())
+		mw, _, err := selectQUICAuth(config, nil, nil, pool, logging.DefaultLogger())
 		require.NoError(t, err)
 		ctx, refused := mw.GuardRequest(quic.WithConnectionTLS(context.Background(), state),
 			bgpStatusRequest(""))
@@ -142,6 +163,16 @@ func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
 	overREST := func(t *testing.T, svc *GatewayService) map[string]codes.Code {
 		return restBGPVerbs(t, svc, peers, state)
 	}
+	return map[string]func(*testing.T, *GatewayService) map[string]codes.Code{
+		"gRPC": overGRPC, "QUIC": overQUIC, "MCP": overMCP, "REST": overREST,
+	}, grant
+}
+
+// A client certificate of the system tenant proves the tenant, not the role:
+// its holder needs the admin role on the stored user, on every transport.
+func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
+	bundle := testutil.GenerateTestTLSBundle(t)
+	calls, grant := certificateTransports(t, leafOf(t, bundle.ClientCert), bundle.CACert, bundle.CAPool)
 
 	holder := func(roles ...string) quicbaassdk.IAMClient {
 		return &storedUsersIAM{users: []*sdkiam.User{{
@@ -182,12 +213,11 @@ func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
 		"no IAM client is wired":  {nil, codes.PermissionDenied},
 		"the user is not enabled": {disabledHolder(grant), codes.PermissionDenied},
 	} {
-		for transport, call := range map[string]func(*testing.T, *GatewayService) map[string]codes.Code{
-			"gRPC": overGRPC, "QUIC": overQUIC, "MCP": overMCP, "REST": overREST,
-		} {
+		for transport, call := range calls {
 			t.Run(name+" over "+transport, func(t *testing.T) {
 				routing := &fakeRouting{}
-				svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(grant.TenantID), WithGatewayCertificateUsers(tc.users))
+				svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(grant.TenantID),
+					WithGatewayCertificateUsers(tc.users), WithGatewayPermissions(sdnPEP("read", "write")))
 				assert.Equal(t, allBGPVerbs(tc.want), call(t, svc))
 				if tc.want == codes.OK {
 					assert.Equal(t, int32(5), routing.calls.Load())
@@ -197,6 +227,115 @@ func TestGatewayBGP_ACertificateHolderNeedsTheAdminRole(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The admin role alone changes no route: IAM decides sdn:read or sdn:write for
+// the certificate's stored user on every transport, and a decision that is
+// missing or fails is a refusal.
+func TestGatewayBGP_ACertificateHolderNeedsTheVerbsPermission(t *testing.T) {
+	bundle := testutil.GenerateTestTLSBundle(t)
+	calls, grant := certificateTransports(t, leafOf(t, bundle.ClientCert), bundle.CACert, bundle.CAPool)
+	users := &storedUsersIAM{users: []*sdkiam.User{{
+		ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject, Roles: []string{storedAdminRoleID},
+	}}}
+	reads, writes := []string{"status", "peers", "prefixes"}, []string{"announce", "withdraw"}
+	for name, tc := range map[string]struct {
+		pep     quicbaassdk.IAMPEPClient
+		allowed []string
+	}{
+		"read and write":            {sdnPEP("read", "write"), append(slices.Clone(reads), writes...)},
+		"read only":                 {sdnPEP("read"), reads},
+		"write only":                {sdnPEP("write"), writes},
+		"nothing":                   {sdnPEP(), nil},
+		"no decision point":         {nil, nil},
+		"the decision point fails":  {&mockSDKPEPClient{checkFunc: func(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) { return nil, assert.AnError }}, nil},
+		"the decision is not given": {&mockSDKPEPClient{checkFunc: func(context.Context, *sdkiam.CheckRequest) (*sdkiam.CheckResponse, error) { return nil, nil }}, nil},
+	} {
+		want := allBGPVerbs(codes.PermissionDenied)
+		for _, verb := range tc.allowed {
+			want[verb] = codes.OK
+		}
+		for transport, call := range calls {
+			t.Run(name+" over "+transport, func(t *testing.T) {
+				routing := &fakeRouting{}
+				svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(grant.TenantID),
+					WithGatewayCertificateUsers(users), WithGatewayPermissions(tc.pep))
+				assert.Equal(t, want, call(t, svc))
+				assert.Equal(t, int32(len(tc.allowed)), routing.calls.Load(), "a refused verb reached the routing process")
+			})
+		}
+	}
+}
+
+// Without an email SAN or a common name the certificate authenticator falls
+// back to the subject's serial number or a DNS name. Neither names a user, even
+// one whose username reads the same, on any transport.
+func TestGatewayBGP_ACertificateWithoutANameIsRefused(t *testing.T) {
+	const fallback = "ops-7"
+	ca, caKey, pool := newTestClientCA(t)
+	for name, tc := range map[string]struct {
+		subject pkix.Name
+		dns     []string
+		want    codes.Code
+	}{
+		"a serial number": {pkix.Name{SerialNumber: fallback}, nil, codes.PermissionDenied},
+		"a DNS name":      {pkix.Name{}, []string{fallback}, codes.PermissionDenied},
+		"a blank name":    {pkix.Name{CommonName: " "}, []string{fallback}, codes.PermissionDenied},
+		"a common name":   {pkix.Name{CommonName: fallback, SerialNumber: "other"}, []string{"other"}, codes.OK},
+	} {
+		tc.subject.OrganizationalUnit = []string{iamRESTSystemTenant}
+		calls, _ := certificateTransports(t, issueTestClientCert(t, ca, caKey, tc.subject, tc.dns), ca, pool)
+		for transport, call := range calls {
+			t.Run(name+" over "+transport, func(t *testing.T) {
+				routing := &fakeRouting{}
+				svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(iamRESTSystemTenant),
+					WithGatewayPermissions(sdnPEP("read", "write")),
+					WithGatewayCertificateUsers(&storedUsersIAM{users: []*sdkiam.User{
+						{ID: "7", TenantID: iamRESTSystemTenant, Username: fallback, Roles: []string{storedAdminRoleID}},
+						{ID: "8", TenantID: iamRESTSystemTenant, Roles: []string{storedAdminRoleID}},
+					}}))
+				assert.Equal(t, allBGPVerbs(tc.want), call(t, svc))
+				if tc.want != codes.OK {
+					assert.Zero(t, routing.calls.Load(), "a refused caller reached the routing process")
+				}
+			})
+		}
+	}
+}
+
+// newTestClientCA is a CA for client certificates with chosen names.
+func newTestClientCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "client CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	ca, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	return ca, key, pool
+}
+
+// issueTestClientCert is a client certificate of ca for subject and dns.
+func issueTestClientCert(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, subject pkix.Name, dns []string) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: subject, DNSNames: dns,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, ca, key.Public(), caKey)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
 }
 
 // Over QUIC the role comes before the prefix, as on every other transport: a
@@ -221,6 +360,7 @@ func TestGatewayBGP_QUICAsksForTheRoleBeforeThePrefix(t *testing.T) {
 		for _, prefix := range []string{"", "not-a-prefix"} {
 			routing := &fakeRouting{}
 			svc := NewGatewayService(WithBGP(routing), WithGatewaySystemTenant(grant.TenantID),
+				WithGatewayPermissions(sdnPEP("read", "write")),
 				WithGatewayCertificateUsers(&storedUsersIAM{users: []*sdkiam.User{{
 					ID: "7", TenantID: grant.TenantID, Username: grant.Subject, Email: grant.Subject, Roles: []string{tc.role},
 				}}}))
@@ -319,9 +459,12 @@ func TestCertificateCaller_TellsAnEmailFromACommonName(t *testing.T) {
 	got, fromEmail := callerOver(&x509.Certificate{EmailAddresses: []string{subject}})
 	assert.Equal(t, subject, got)
 	assert.True(t, fromEmail)
-	got, fromEmail = callerOver(&x509.Certificate{})
+	got, fromEmail = callerOver(&x509.Certificate{Subject: pkix.Name{CommonName: subject}})
 	assert.Equal(t, subject, got)
 	assert.False(t, fromEmail)
+
+	got, _ = callerOver(&x509.Certificate{Subject: pkix.Name{SerialNumber: subject}, DNSNames: []string{subject}})
+	assert.Empty(t, got, "a serial number or a DNS name was used as the user's name")
 
 	_, _, ok := certificateCaller(asQUICToken(&platformtoken.AuthorizedContext{Subject: subject}))
 	assert.False(t, ok, "a token caller is not a certificate caller")
