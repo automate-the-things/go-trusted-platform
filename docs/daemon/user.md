@@ -1,6 +1,6 @@
 # Platform Daemon — Using It
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Running and operating the platform daemon. Internals are in
 > [engineering.md](engineering.md).
 
@@ -54,7 +54,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 **`/protocols` answers "is QUIC even on".** It is the fastest way to explain why
 a client cannot connect on a transport you assumed was running.
 
-**Every `/api/v1/platform/` route except the health probes needs a credential.**
+**Every `/api/v1/platform/` route needs a credential.** The probes at `/health`,
+`/health/live` and `/health/ready` do not.
 The examples on this page send a bearer token from `$TOKEN`. A daemon that runs
 without webservices accepts only connections with a client certificate: use
 `--cert client.pem --key client-key.pem --cacert ca.pem` there.
@@ -112,7 +113,7 @@ capability exists and is not running": check the configuration first.
 
 A bad configuration change can cost you access to the node, because the
 configuration programs the network and the attestation policy. Take these steps
-in order. They exist on REST only.
+in order. Snapshots, rollback and `validate` exist on REST only.
 
 ```bash
 API=https://platform.example.com/api/v1/platform
@@ -145,9 +146,9 @@ curl -s -X POST -H "$AUTH" $API/config/snapshots/<id>/rollback
 
 To change single keys, use `platformctl config set` ([cli.md](cli.md) §4.5).
 
-Reload is also on gRPC and in `platformctl config reload`; both take the same
-snapshot. Snapshot listing, rollback and `validate` have no gRPC, QUIC, MCP or
-CLI form.
+Reload is also on gRPC (`ReloadConfig`), on MCP (`platform_daemon_reload_config`)
+and in `platformctl config reload`. Each takes the same snapshot, but only REST
+returns its ID. QUIC has no configuration operation.
 
 ---
 
@@ -252,6 +253,8 @@ it holds a credential.
 On MCP every tool is classified. `platform_daemon_status`, `_version`,
 `_list_services` and `_get_service` need `platform:read`, as on gRPC. There
 are no service start, stop or restart tools.
+`platform_daemon_get_config` needs `platform:read` and
+`platform_daemon_reload_config` needs `platform:write`.
 `platform_daemon_list_protocols` needs `platform:read`, as on QUIC. The full
 picture is in [api.md](api.md) §5.
 

@@ -14,10 +14,9 @@
 package compute
 
 import (
-	"bytes"
 	"context"
-	"io"
-	"os"
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"time"
 
@@ -33,10 +32,11 @@ var followPollInterval = 200 * time.Millisecond
 // events without a real VM.
 var subscribeVMLifecycleEvents = defaultSubscribeVMLifecycleEvents
 
-// serialLogPath returns the on-disk serial transcript path for an instance.
-// It must match the SerialLogFile configured on the QEMU VM at boot.
+// serialLogPath returns the on-disk serial transcript path for an instance,
+// or "" for one without a work directory. It must match the SerialLogFile
+// configured on the QEMU VM at boot.
 func serialLogPath(inst *qemuInstance) string {
-	if inst == nil || inst.instance == nil || inst.instance.Config == nil {
+	if inst == nil || inst.instance == nil || inst.instance.Config == nil || inst.instance.Config.WorkDir == "" {
 		return ""
 	}
 	return filepath.Join(inst.instance.Config.WorkDir, "serial.log")
@@ -46,12 +46,12 @@ func serialLogPath(inst *qemuInstance) string {
 // lifecycle events. Guest-application logs are out of scope: surfacing them
 // would require an in-guest agent (QGA) which the platform does not deploy.
 //
-// The backlog is the serial transcript (optionally limited to the last
-// opts.TailLines lines). When opts.Follow is set the method then tails the
-// transcript for new lines and surfaces QMP lifecycle events (start/stop/
-// shutdown/reset) as synthetic entries, until the context is canceled or sink
-// returns an error. Serial lines carry no embedded timestamp and are stamped at
-// read time, so opts.Since is only meaningful for entries observed live.
+// The backlog is what the serial transcript holds at the call (optionally
+// limited to the last opts.TailLines lines). When opts.Follow is set the method
+// then tails the transcript for new lines and surfaces QMP lifecycle events
+// (start/stop/shutdown/reset) as synthetic entries, until the context is
+// canceled or sink returns an error. The lines and their times come from the
+// reader of ReadVMLogs, so the stream and the pages give the same entries.
 func (o *QEMUOrchestrator) StreamVMLogs(ctx context.Context, instanceID string, opts VMLogOptions, sink VMLogSink) error {
 	if instanceID == "" {
 		return ErrInvalidInstanceID
@@ -59,52 +59,66 @@ func (o *QEMUOrchestrator) StreamVMLogs(ctx context.Context, instanceID string, 
 	if sink == nil {
 		return &MessageError{Msg: "log sink is required"}
 	}
-
-	o.mu.RLock()
-	inst, exists := o.instances[instanceID]
-	o.mu.RUnlock()
-	if !exists {
-		return ErrInstanceNotFound
-	}
-
-	path := serialLogPath(inst)
-	if path == "" {
-		return &SentinelCauseError{Sentinel: ErrVMLogsUnavailable, Cause: &MessageError{Msg: "instance has no work directory"}}
-	}
-
-	backlog, offset, err := readSerialBacklog(path, opts.TailLines)
+	src, err := o.openVMLog(instanceID)
 	if err != nil {
-		if os.IsNotExist(err) && !opts.Follow {
-			return &SentinelCauseError{Sentinel: ErrVMLogsUnavailable, Cause: &MessageError{Msg: "serial transcript not found"}}
-		}
-		if !os.IsNotExist(err) {
-			return &WrappedError{Msg: "failed to read serial transcript", Err: err}
-		}
-		// Following a not-yet-created transcript: start from offset 0.
-		offset = 0
+		return err
 	}
 
-	for _, line := range backlog {
-		entry := serialEntry(line)
-		if !opts.Since.IsZero() && entry.Timestamp.Before(opts.Since) {
-			continue
+	span, err := src.tail(opts.TailLines)
+	if errors.Is(err, fs.ErrNotExist) && opts.Follow {
+		// Following a not-yet-created transcript: start with its first line.
+		span, err = logSpan{lines: maxLogPageLines}, nil
+	}
+	if err != nil {
+		return vmLogError(err)
+	}
+	span.since = opts.Since
+	if span.limit > 0 {
+		var refused error
+		span, refused, err = src.stream(ctx, span, sink)
+		if refused != nil {
+			return refused
 		}
-		if serr := sink(entry); serr != nil {
-			return serr
+		// A follow goes on with the new run when the machine is started again.
+		if err != nil && (!opts.Follow || !errors.Is(err, ErrLogPositionGone)) {
+			return vmLogError(err)
 		}
 	}
-
 	if !opts.Follow {
-		return nil
+		// A canceled backlog is not the whole of it.
+		return ctx.Err()
 	}
+	span.limit = 0
+	return o.followVMLogs(ctx, src, span, sink)
+}
 
-	return o.followVMLogs(ctx, inst, path, offset, sink)
+// stream gives the lines of span to sink, a page at a time, until none are
+// left or ctx is canceled. It returns the span that is left, the error sink
+// refused an entry with, and the error of a failed read.
+func (s *vmLogSource) stream(ctx context.Context, span logSpan, sink VMLogSink) (left logSpan, refused, err error) {
+	for ctx.Err() == nil {
+		part, err := s.read(span)
+		if err != nil {
+			return span, nil, err
+		}
+		for _, entry := range part.entries {
+			if err := sink(entry); err != nil {
+				return span, err, nil
+			}
+		}
+		span.run, span.from = part.run, part.next
+		if part.end {
+			break
+		}
+	}
+	return span, nil, nil
 }
 
 // followVMLogs tails the serial transcript and multiplexes QMP lifecycle
 // events onto the single sink goroutine. All sink calls happen here so the
 // sink need not be concurrency-safe.
-func (o *QEMUOrchestrator) followVMLogs(ctx context.Context, inst *qemuInstance, path string, offset int64, sink VMLogSink) error {
+func (o *QEMUOrchestrator) followVMLogs(ctx context.Context, src *vmLogSource, span logSpan, sink VMLogSink) error {
+	inst := src.inst
 	eventCh := make(chan LogEntry, 64)
 	// QMP lifecycle events are best-effort; a subscription failure must not
 	// abort the serial tail.
@@ -117,7 +131,6 @@ func (o *QEMUOrchestrator) followVMLogs(ctx context.Context, inst *qemuInstance,
 		o.logger.Warnf("VM logs: QMP event subscription unavailable for %s: %v", inst.instance.ID, err)
 	}
 
-	tail := &serialTailer{path: path, offset: offset}
 	ticker := time.NewTicker(followPollInterval)
 	defer ticker.Stop()
 
@@ -130,108 +143,21 @@ func (o *QEMUOrchestrator) followVMLogs(ctx context.Context, inst *qemuInstance,
 				return err
 			}
 		case <-ticker.C:
-			lines, err := tail.poll()
-			if err != nil {
+			var refused, err error
+			span, refused, err = src.stream(ctx, span, sink)
+			if refused != nil {
+				return refused
+			}
+			switch {
+			case err == nil, errors.Is(err, fs.ErrNotExist):
+			case errors.Is(err, ErrLogPositionGone):
+				// The machine was started again: go on with its new run.
+				span.run, span.from = 0, 0
+			default:
 				o.logger.Warnf("VM logs: serial tail error for %s: %v", inst.instance.ID, err)
-				continue
-			}
-			for _, line := range lines {
-				if err := sink(serialEntry(line)); err != nil {
-					return err
-				}
 			}
 		}
 	}
-}
-
-// serialEntry wraps a serial transcript line as a LogEntry stamped now.
-func serialEntry(line string) LogEntry {
-	return LogEntry{
-		Timestamp: time.Now(),
-		Level:     "INFO",
-		Message:   line,
-		Source:    "serial",
-	}
-}
-
-// readSerialBacklog reads the serial transcript and returns its lines (limited
-// to the last tailLines when tailLines > 0) together with the byte offset at
-// end-of-file for subsequent tailing.
-func readSerialBacklog(path string, tailLines int) ([]string, int64, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	offset := int64(len(data))
-	lines := splitLines(data)
-	if tailLines > 0 && len(lines) > tailLines {
-		lines = lines[len(lines)-tailLines:]
-	}
-	return lines, offset, nil
-}
-
-// splitLines splits a byte buffer into newline-terminated lines, dropping a
-// trailing empty fragment.
-func splitLines(data []byte) []string {
-	if len(data) == 0 {
-		return nil
-	}
-	raw := bytes.Split(data, []byte{'\n'})
-	// A trailing '\n' yields a final empty element; drop it.
-	if len(raw) > 0 && len(raw[len(raw)-1]) == 0 {
-		raw = raw[:len(raw)-1]
-	}
-	lines := make([]string, 0, len(raw))
-	for _, r := range raw {
-		lines = append(lines, string(bytes.TrimRight(r, "\r")))
-	}
-	return lines
-}
-
-// serialTailer reads newly appended complete lines from a growing file across
-// successive polls, buffering any partial trailing line until it is completed.
-type serialTailer struct {
-	path    string
-	offset  int64
-	partial []byte
-}
-
-// poll reads bytes appended since the last poll and returns any complete lines.
-func (t *serialTailer) poll() ([]string, error) {
-	f, err := os.Open(t.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-
-	appended, err := io.ReadAll(f)
-	if err != nil {
-		return nil, err
-	}
-	if len(appended) == 0 {
-		return nil, nil
-	}
-	t.offset += int64(len(appended))
-
-	buf := append(t.partial, appended...)
-	var lines []string
-	for {
-		idx := bytes.IndexByte(buf, '\n')
-		if idx < 0 {
-			break
-		}
-		lines = append(lines, string(bytes.TrimRight(buf[:idx], "\r")))
-		buf = buf[idx+1:]
-	}
-	t.partial = append(t.partial[:0], buf...)
-	return lines, nil
 }
 
 // defaultSubscribeVMLifecycleEvents connects the instance's QMP monitor and

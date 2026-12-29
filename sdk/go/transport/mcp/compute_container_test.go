@@ -1,3 +1,16 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-trusted-platform.
+//
+// go-trusted-platform is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package mcp
 
 import (
@@ -78,6 +91,9 @@ func TestCreateContainer_FlatToolArguments(t *testing.T) {
 // daemonContainerCreatedAt is the creation time daemonContainerResult answers.
 var daemonContainerCreatedAt = time.Date(2026, 10, 22, 9, 30, 0, 0, time.UTC)
 
+// daemonContainerStartedAt is the start time daemonContainerResult answers.
+var daemonContainerStartedAt = daemonContainerCreatedAt.Add(5 * time.Second)
+
 // daemonContainerResult is a container tool result in the shape the daemon
 // answers it, copied from MCPServiceProvider.instanceToContainerResponse
 // (pkg/api/daemon/mcp_service.go), which this module cannot import; status,
@@ -87,6 +103,9 @@ func daemonContainerResult(id, name, state string, status map[string]interface{}
 		"id":         id,
 		"name":       name,
 		"state":      state,
+		"image":      "alpine",
+		"labels":     map[string]interface{}{"tier": "front"},
+		"started_at": daemonContainerStartedAt.Format(time.RFC3339),
 		"created_at": daemonContainerCreatedAt.Format(time.RFC3339),
 		"updated_at": daemonContainerCreatedAt.Format(time.RFC3339),
 		"memory":     512,
@@ -137,6 +156,10 @@ func TestGetContainer_DecodesDaemonResult(t *testing.T) {
 		container.GetState() != platformv1.ContainerState_CONTAINER_STATE_RUNNING {
 		t.Errorf("container = %+v, want id c-3, name db, state RUNNING", container)
 	}
+	if container.GetConfig().GetImage() != "alpine" || container.GetConfig().GetLabels()["tier"] != "front" ||
+		!container.GetStartedAt().AsTime().Equal(daemonContainerStartedAt) {
+		t.Errorf("container = %+v, want image alpine, label tier=front, started at %v", container, daemonContainerStartedAt)
+	}
 }
 
 func TestListContainers_DecodesDaemonResult(t *testing.T) {
@@ -168,6 +191,8 @@ func TestContainerDecoders_RefuseMalformedResults(t *testing.T) {
 	unknownState := daemonContainerResult("c-6", "x", "hibernating", nil)
 	badTime := daemonContainerResult("c-7", "y", "running", nil)
 	badTime["created_at"] = "yesterday"
+	badStart := daemonContainerResult("c-8", "z", "running", nil)
+	badStart["started_at"] = "yesterday"
 
 	tests := []struct {
 		name   string
@@ -179,6 +204,8 @@ func TestContainerDecoders_RefuseMalformedResults(t *testing.T) {
 		{"create unknown state", decodeContainerCreateResult, unknownState, &platformv1.CreateContainerResponse{},
 			func(err error) bool { return errors.As(err, new(ErrUnknownContainerState)) }},
 		{"get bad created_at", decodeContainerGetResult, badTime, &platformv1.GetContainerResponse{},
+			func(err error) bool { return errors.As(err, new(ErrUnmarshalFailed)) }},
+		{"get bad started_at", decodeContainerGetResult, badStart, &platformv1.GetContainerResponse{},
 			func(err error) bool { return errors.As(err, new(ErrUnmarshalFailed)) }},
 		{"list unknown state", decodeContainerListResult, map[string]interface{}{"containers": []interface{}{unknownState}},
 			&platformv1.ListContainersResponse{}, func(err error) bool { return errors.As(err, new(ErrUnknownContainerState)) }},

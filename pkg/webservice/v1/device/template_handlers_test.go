@@ -173,7 +173,7 @@ func newTestTemplateCreateHandler() (*TemplateHandler, *captureTemplateService) 
 
 func createTemplateRequest(t *testing.T, handler *TemplateHandler, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates", bytes.NewReader([]byte(body)))
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates", bytes.NewReader([]byte(body)))
 	rec := httptest.NewRecorder()
 	handler.CreateTemplate(rec, req)
 	return rec
@@ -253,7 +253,7 @@ func TestTemplateHandler_CreateTemplate_MalformedEnvelope(t *testing.T) {
 // same vocabulary check as create.
 func TestTemplateHandler_UpdateTemplate_UnknownRole(t *testing.T) {
 	handler, templateSvc := newTestTemplateCreateHandler()
-	req := httptest.NewRequest(http.MethodPut, "/devices/templates/7", bytes.NewReader([]byte(`{"name":"x","role":"master"}`)))
+	req := httptest.NewRequest(http.MethodPut, "/platform/devices/templates/7", bytes.NewReader([]byte(`{"name":"x","role":"master"}`)))
 	req = mux.SetURLVars(req, map[string]string{"id": "7"})
 	rec := httptest.NewRecorder()
 	handler.UpdateTemplate(rec, req)
@@ -266,7 +266,7 @@ func TestTemplateHandler_UpdateTemplate_UnknownRole(t *testing.T) {
 func TestTemplateHandler_CreateProfileFromTemplate_UnknownRole(t *testing.T) {
 	handler, profileSvc := newTestTemplateHandler()
 	handler.templateService = &captureTemplateService{}
-	req := httptest.NewRequest(http.MethodPost, "/devices/templates/7/create-profile",
+	req := httptest.NewRequest(http.MethodPost, "/platform/devices/templates/7/create-profile",
 		bytes.NewReader([]byte(`{"overrides":{"name":"n","role":"compute"}}`)))
 	req = mux.SetURLVars(req, map[string]string{"id": "7"})
 	rec := httptest.NewRecorder()

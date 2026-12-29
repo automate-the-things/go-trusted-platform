@@ -360,3 +360,29 @@ func TestAttestationQUICAdapter_UnservedOperations(t *testing.T) {
 		})
 	}
 }
+
+// TestAttestationQUICAdapter_AttestDeviceStaysRefused: the attestation opcode
+// for a device workload carries a nonce the caller chose and no challenge, so
+// platformd never evaluates it. The one attest path is
+// DeviceService.AttestDevice, which requires a challenge (#2136).
+func TestAttestationQUICAdapter_AttestDeviceStaysRefused(t *testing.T) {
+	svc := newCollectingManifestService()
+	a := newAttestationQUICAdapter(NewAttestationServiceServer(svc, slog.Default()))
+
+	result, err := a.AttestDevice(context.Background(), "d-1", &apiquic.AttestationCollectOptions{Nonce: adapterNonce})
+	assert.Nil(t, result)
+	var refused ErrQUICAttestationNoService
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "AttestDevice", refused.Op)
+
+	// The dispatcher gives this byte to PXE, so the attestation handler is
+	// asked directly: whatever routes to it later meets the refusal.
+	payload, err := quicwire.EncodePayload(&apiquic.AttestDeviceRequest{DeviceID: "d-1", Nonce: adapterNonce})
+	require.NoError(t, err)
+	resp := apiquic.NewAttestationHandler(logging.DefaultLogger(), a).HandleRequest(context.Background(),
+		&quicwire.Request{Opcode: quicwire.OpAttestDeviceWorkload, Payload: payload})
+	require.NotNil(t, resp)
+	assert.Equal(t, quicwire.StatusNotImplemented, resp.Status, string(resp.Payload))
+	assert.Contains(t, string(resp.Payload), "AttestDevice is not served by any transport")
+	assert.Zero(t, svc.hostCalls, "no quote is collected in its place")
+}

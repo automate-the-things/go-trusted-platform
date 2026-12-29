@@ -1,6 +1,6 @@
 # FIPS Mode — Engineering
 
-> **Status: NORMATIVE** · Scope: the `fips` build tag, `GODEBUG=fips140=only`, `pkg/fips/` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the `fips` build tag, `GODEBUG=fips140=only`, `pkg/fips/` · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -12,8 +12,9 @@
 |---|---|
 | `WITH_FIPS ?= 0`: the switch, off by default | `Makefile` |
 | `WITH_FIPS=1` **appends** `fips` to `BUILD_TAGS` | `Makefile` |
+| `FIPS_MODULE ?= v1.26.0`: the Go Cryptographic Module version. `WITH_FIPS=1` exports it as `GOFIPS140`; a build without `WITH_FIPS=1` does not. `make -s print-fips-module` prints it | `Makefile` |
 | `make -s print-build-tags` prints the assembled tag list for callers that run `go` directly | `Makefile`, `print-build-tags` |
-| `make test-fips` builds `./...` and then runs `make test`, both with `GOFIPS140=latest GODEBUG=fips140=only` and `WITH_FIPS=1`. When `make test` fails, the verdict is `scripts/foreignfailures -job fips` against `$(FIPS_FOREIGN_BASELINE)` ([the FIPS baseline](../test/integration.md#the-fips-baseline)). `SHARD` and `SHARDS` split the package list | `Makefile`, `test-fips` |
+| `make test-fips` builds `./...` and then runs `make test`, both with `GOFIPS140=$(FIPS_MODULE) GODEBUG=fips140=only` and `WITH_FIPS=1`. `make test-fips FIPS_MODULE=latest` runs it on the module source of the installed Go release instead. When `make test` fails, the verdict is `scripts/foreignfailures -job fips` against `$(FIPS_FOREIGN_BASELINE)` ([the FIPS baseline](../test/integration.md#the-fips-baseline)). `SHARD` and `SHARDS` split the package list | `Makefile`, `test-fips` |
 | `make test-fips-touched BASE=<ref> TIP=<ref>` runs the unit tests of the packages the range touches, and of their direct importers, with the same tags, environment and baseline verdict | `Makefile`, `test-fips-touched` |
 
 Never pass `BUILD_TAGS="... fips"` on the command line. A command-line variable
@@ -22,7 +23,23 @@ its tests fail with `no codec available for encoding`, which is not a FIPS
 finding. The `go build` step of `test-fips` therefore gets its tags from
 `print-build-tags WITH_FIPS=1`.
 
-`GOFIPS140=latest` links Go's FIPS 140-3 module into the binary.
+`GOFIPS140=v1.26.0` links that version of the Go Cryptographic Module into the
+binary: Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581,
+run in its approved mode. Go resolves the version to its source snapshot, so
+`go version -m` records `GOFIPS140=v1.26.0-<hash>`. The pin is an exact version,
+never an alias such as `latest`, `certified` or `inprocess`, whose meaning
+changes with the Go release. Go refuses `GOFIPS140` together with the `purego`
+tag, which no `BUILD_TAGS` holds.
+
+A `go` command run directly with the tags of `print-build-tags WITH_FIPS=1`
+does not inherit the pin: set `GOFIPS140="$(make -s print-fips-module)"` too.
+
+`scripts/release-assets.sh check` refuses a release binary that records a
+module or the `fips` tag, because every release asset is a standard binary.
+`scripts/release-assets.sh fips-module <standard|fips> <file>` applies the check
+to saved `go version -m` output; for `fips` it requires the pinned version, with
+or without its hash.
+
 `GODEBUG=fips140=only` makes that module refuse non-approved algorithms at run
 time. `test-fips` uses `only`, not `on`, which still permits them.
 
@@ -58,7 +75,7 @@ refusal below comes earlier, with a typed error.
 | IPMI password or KG key under 14 bytes (112 bits) | `rmcpValidateSessionSecret`, `minFIPSHMACKeyBytes` (`pkg/bmc/rmcp_fips_keys.go`) | `ErrFIPSKeyTooShort` at session open; Redfish is unaffected ([bmc engineering](../bmc/engineering.md)) |
 | DNSSEC `nsec-mode: nsec3` | `DNSSECConfig.Validate`, `validateForMode` (`pkg/dns/config.go`) | `ErrFIPSNSEC3Unsupported` before the server starts; NSEC is accepted ([dns engineering](../dns/engineering.md)) |
 | Passphrase change of a LUKS2 keyslot whose KDF or PBKDF2 hash is not approved, or cannot be read | `checkLUKSRotationKDF` (`pkg/app/backends/luks_fips.go`), called when `luksFIPSActive` is true: the kernel indicator or `fips140.Enabled()` | `ErrLUKSRotationKDFNotApproved`; a passphrase change keeps the slot's KDF, so it would write another such keyslot |
-| AES-GCM with a caller-supplied nonce | `AESGCM.Seal` (`pkg/crypto/aesgcm/aesgcm.go`), `encryptContent` (`pkg/registry/encryption.go`), `encryptedLayerEnvelope` (`pkg/registry/encryption_envelope.go`) | Not a refusal. These paths use random-nonce GCM so they run under `fips140=only` |
+| AES-GCM with a caller-supplied nonce | `AESGCM.Seal` (`pkg/crypto/aesgcm/aesgcm.go`), `encryptContent` (`pkg/registry/encryption.go`), whose blob `encryptedLayerEnvelope` stores (`pkg/registry/encryption_envelope.go`), `LocalKMSClient.Encrypt` (`pkg/registry/local_kms.go`) | Not a refusal. These paths use random-nonce GCM so they run under `fips140=only` |
 
 ## 4. `pkg/fips`: the kernel-indicator policy
 
@@ -118,7 +135,7 @@ The policy governs writing a keyslot, which includes changing its passphrase
 | Phase 2, after signing: the OpenSSL FIPS provider, `openssl fipsinstall`, and an `openssl.cnf` with `default_properties = fips=yes` | `ConfigureOpenSSL` (`pkg/installer/alpine/fips.go`) |
 | `fips.so`, `fipsmodule.cnf` and `fips_sect` are checked present | `Verify` (`pkg/installer/alpine/fips.go`) |
 | ISO: x86_64 only (`FIPSUnsupportedArchitectureError`); builder containers `fips-kernel-builder` and `openssl-fips-provider-builder`; name suffix `-fips` | `pkg/iso/types.go` |
-| ISO: artifacts copied, `--fips` added to the install command, `fips=1` set; no stock kernel or `gatewayd` packages are prefetched | `CopyFIPSArtifacts` and `pkg/iso/customize.go`; `pkg/iso/prefetch.go` |
+| ISO: artifacts copied and `fips=1` set. The installer configuration file the ISO carries gets `os.fips: true`; when the installer has no configuration file it runs with `--fips`; no stock kernel or `gatewayd` packages are prefetched | `CopyFIPSArtifacts` and `pkg/iso/customize.go`; `pkg/iso/prefetch.go` |
 
 The kernel and provider builders are `build/docker/fips-kernel-builder/` and
 `build/docker/openssl-fips-provider/`.
@@ -131,7 +148,7 @@ The kernel and provider builders are `build/docker/fips-kernel-builder/` and
   - `pkg/bmc/rmcp_known_vectors_test.go` and `rmcp_legacy_algorithms_test.go` (`!fips`);
   - `pkg/sdn/gateway/tunnels_fips_test.go`.
 - **Untagged runtime-check tests**: `TestDNSSECConfigValidateForMode` and `TestNewDNSSECService_RefusesNSEC3UnderFIPS` (`pkg/dns/config_fips_test.go`) cover the NSEC3 refusal.
-- **The `fips` job of `.github/workflows/ci.yml`** runs `make test-fips` in four shards on every event except a pull request.
+- **The `fips` job of `.github/workflows/ci.yml`** runs `make test-fips` in four shards on every event except a pull request and a push to `main` that changes documentation only.
   - It is in `ci-gate`'s `needs`: a failed shard fails the gate. On a pull request its skip passes, so a pull request's own run does not show a FIPS regression.
   - `pkg/arch/citiers_test.go` fails `make test` if the job leaves the gate, if a job outside this tier needs it, or if its `if:` changes.
 - **`Nightly / FIPS`** is the `fips` job of `.github/workflows/nightly.yml`. It runs the same target in four shards on the nightly schedule and on `workflow_dispatch`, and publishes a status that is not a merge gate.

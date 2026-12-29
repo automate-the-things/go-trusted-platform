@@ -26,7 +26,7 @@ import (
 // "provisioning" against the environment's network plan (#177).
 //
 // The provisioning listener serves the unauthenticated boot-time
-// GET /api/v1/devices/config, so where it listens is its whole trust
+// GET /api/v1/platform/devices/config, so where it listens is its whole trust
 // boundary. Its address is the operator's bind-host, and the only accepted
 // value is a literal address inside the provisioning zone's subnet as
 // sdn.environment numbers it — the same plan the provisioning-zone flows,

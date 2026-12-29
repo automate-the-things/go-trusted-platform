@@ -139,8 +139,8 @@ func newTenantUpdateCommand(getFlags func() *cli.CommonFlags) *cobra.Command {
 		Short: "Update a tenant",
 		Long: `Update an existing tenant's settings.
 
-Only the specified fields will be updated. Use --mfa-required or --no-mfa-required
-to explicitly set the MFA requirement.
+Only the specified fields will be updated. Use --mfa-required or --mfa-required=false
+to explicitly set the MFA requirement, and --max-users 0 to remove the user limit.
 
 Example:
   platformctl iam tenant update --id acme --name "Acme Corp Inc" --max-users 200 --mfa-required`,
@@ -148,16 +148,20 @@ Example:
 			if id == "" {
 				return ErrMissingTenantID{}
 			}
-			// Check if mfa-required flag was explicitly set
+			if maxUsers < 0 {
+				return &MessageError{Msg: "--max-users must not be negative"}
+			}
+			// Check which settings were explicitly set
+			setMaxUsers := cmd.Flags().Changed("max-users")
 			setMfaRequired = cmd.Flags().Changed("mfa-required")
 			flags := getFlags()
-			return runTenantUpdate(flags, id, name, maxUsers, mfaRequired, setMfaRequired)
+			return runTenantUpdate(flags, id, name, maxUsers, setMaxUsers, mfaRequired, setMfaRequired)
 		},
 	}
 
 	cmd.Flags().StringVar(&id, "id", "", "tenant ID to update (required)")
 	cmd.Flags().StringVar(&name, "name", "", "new tenant name")
-	cmd.Flags().Int32Var(&maxUsers, "max-users", 0, "new maximum user count")
+	cmd.Flags().Int32Var(&maxUsers, "max-users", 0, "new maximum user count (0 = unlimited)")
 	cmd.Flags().BoolVar(&mfaRequired, "mfa-required", false, "require MFA for all users")
 
 	return cmd
@@ -317,7 +321,7 @@ func runTenantList(flags *cli.CommonFlags, page, pageSize uint32) error {
 	}
 }
 
-func runTenantUpdate(flags *cli.CommonFlags, id, name string, maxUsers int32, mfaRequired, setMfaRequired bool) error {
+func runTenantUpdate(flags *cli.CommonFlags, id, name string, maxUsers int32, setMaxUsers, mfaRequired, setMfaRequired bool) error {
 	base, err := cli.NewBaseCommand(flags)
 	if err != nil {
 		return err
@@ -345,7 +349,7 @@ func runTenantUpdate(flags *cli.CommonFlags, id, name string, maxUsers int32, mf
 	}
 
 	// Update only specified fields
-	if maxUsers > 0 {
+	if setMaxUsers {
 		settings.MaxUsers = maxUsers
 	}
 	if setMfaRequired {
@@ -409,14 +413,14 @@ func runTenantDelete(flags *cli.CommonFlags, tenantID string) error {
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Tenant %s deleted successfully", tenantID))
 		} else {
-			printer.PrintError(fmt.Sprintf("Failed to delete tenant %s", tenantID))
+			printer.PrintError(fmt.Sprintf("Failed to delete tenant %s: %s", tenantID, refusalReason(status)))
 		}
 
 	default:
 		return cli.ErrInvalidOutputFormat{Format: string(flags.OutputFormat)}
 	}
 
-	return checkStatus("failed to delete tenant", status)
+	return checkStatus(flags.OutputFormat, "failed to delete tenant", status)
 }
 
 // printTenantDetails prints tenant details in a formatted way

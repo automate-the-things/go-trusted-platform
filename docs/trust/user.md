@@ -1,6 +1,6 @@
 # Trust — User Guide
 
-> **Status: NORMATIVE** · Scope: operating platform trust · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: operating platform trust · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 > The feature folder is: [architecture.md](architecture.md) · [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) · [user.md](user.md).
 
@@ -67,7 +67,8 @@ trust:
 ```
 
 `tofu` pins a BMC's certificate on first contact and enforces the pin from then
-on. Never turn TLS verification off; the per-template guidance is in
+on. A BMC must offer TLS 1.3; one that offers only TLS 1.2 is refused. Never
+turn TLS verification off; the per-template guidance is in
 [`docs/device-templates.md`](../device-templates.md).
 
 ## Gateway nodes

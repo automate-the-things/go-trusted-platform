@@ -1,6 +1,6 @@
 # JavaScript SDK Guide
 
-> **Status: REFERENCE** · Last verified: 2026-12-23
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Using the `trusted-platform-sdk` JavaScript/TypeScript SDK in `sdk/javascript`.
 
 The JavaScript SDK provides a TypeScript-first client for the Trusted Platform, designed for browser and Node.js environments with built-in React integration.
@@ -500,6 +500,11 @@ function DataManager() {
 }
 ```
 
+`useQuicBaaSTimeSeries`, `useQuicBaaSObjectStorage` and
+`useQuicBaaSObjectStorageAdmin` return the service clients
+`quicBaaSTimeSeries`, `quicBaaSObjectStorage` and
+`quicBaaSObjectStorageAdmin` in the same way.
+
 ### Vector Search with Embedding Generation
 
 ```tsx
@@ -595,6 +600,9 @@ const cert = await client.ca.issueCertificate({
 });
 const serial = cert.data!.certificate!.serial;
 
+// Sign a certificate signing request (PEM)
+const signed = await client.ca.signCSR({ csrPem, validDays: 90 });
+
 // Get certificate by serial
 const retrieved = await client.ca.getCertificate(serial);
 
@@ -607,6 +615,35 @@ await client.ca.revokeCertificate({
 // Download certificate bundle
 const bundle = await client.ca.getBundle();
 ```
+
+Three calls administer the CA of the server. Each needs a scope of the platform
+token, and without it the server's 403 is returned as it is:
+
+| Call | Scope | What it does |
+|---|---|---|
+| `initCA()` | `ca:create` | Initializes the CA |
+| `installCACertificates(request?)` | `trust:write` | Writes the CA's certificates to the trust store directory of the server's host |
+| `uninstallCACertificates(request?)` | `trust:write` | Removes them from that directory |
+
+```typescript
+// Initialize the CA
+const init = await client.ca.initCA();
+console.log(init.data?.status.message, init.data?.caInfo.commonName);
+
+// Install the root and the intermediate certificate
+const installed = await client.ca.installCACertificates({ includeIntermediates: true });
+console.log(installed.data?.certificatesInstalled, installed.data?.installPath);
+
+// Remove both again
+const removed = await client.ca.uninstallCACertificates({ includeIntermediates: true });
+console.log(removed.data?.certificatesRemoved);
+```
+
+Without `includeIntermediates` the two trust store calls handle the root
+certificate only. Run `update-ca-certificates` on the server's host after either
+call to refresh its trust store. Repeating a call succeeds and changes nothing;
+`status.message` says so. `initCA` is never retried: when its answer is lost,
+read the state with `getInfo()`.
 
 ### TPM Operations
 
@@ -703,9 +740,21 @@ const key = await client.kms.generateKey({
 const random = await client.kms.generateRandom({ numBytes: 32 });
 ```
 
-`client.kms.encrypt`, `decrypt` and `sign` send the key name in the body. The
-web service takes it in the path (`POST /api/v1/kms/encrypt/{name}`), so these
-calls fail against it.
+`client.kms.encrypt`, `decrypt`, `sign` and `verify` send the key name in the
+body. The web service takes it in the path
+(`POST /api/v1/kms/encrypt/{name}`), so these calls fail against it.
+
+`client.kms.rewrap` moves a ciphertext to the newest version of its key
+(`POST /api/v1/kms/rewrap`). The plaintext is not returned:
+
+```typescript
+const moved = await client.kms.rewrap('my-encryption-key', { ciphertext });
+if (moved.data) {
+  console.log(moved.data.sourceKeyVersion, '->', moved.data.destKeyVersion);
+}
+```
+
+Pass `context` too when the ciphertext was made with one.
 
 ### SDN Network Zones
 
@@ -749,6 +798,37 @@ await client.sdn.updateNetworkZone('lab', { offset: 12, port_classes: ['hypervis
 // Delete a zone (deleting an optional built-in omits it)
 const removed = await client.sdn.deleteNetworkZone('lab');
 ```
+
+### Gateway Address Pools, Load Balancer and Counters
+
+`client.gateway` has these methods for the routes under
+`/api/v1/sdn/gateway`:
+
+| Method | Route |
+|---|---|
+| `createIPAMPool(pool)` | `POST /ipam/pools` |
+| `getIPAMPool(id)` | `GET /ipam/pools/{id}` |
+| `updateIPAMPool(id, pool)` | `PUT /ipam/pools/{id}` |
+| `deleteIPAMPool(id)` | `DELETE /ipam/pools/{id}` |
+| `addVIP(vip)` | `POST /lb/vips` |
+| `listVIPs()` | `GET /lb/vips` |
+| `getVIP(protocol, address, port)` | `GET /lb/vips/{protocol}/{address}/{port}` |
+| `removeVIP(protocol, address, port)` | `DELETE /lb/vips/{protocol}/{address}/{port}` |
+| `setVIPBackends(protocol, address, port, backends)` | `PUT /lb/vips/{protocol}/{address}/{port}/backends` |
+| `getLBStatus()` | `GET /lb/status` |
+| `getPerfDatapath(bridge?)` | `GET /perf/datapath` (`?bridge=`) |
+| `getPerfConntrack(zone?)` | `GET /perf/conntrack` (`?zone=`) |
+
+```typescript
+const vip = await client.gateway.addVIP({
+  address: '192.0.2.10',
+  port: 443,
+  protocol: 'tcp',
+  backends: [{ address: '198.51.100.11', port: 8443 }],
+});
+```
+
+The counters are JSON numbers: a value above 2^53 loses precision.
 
 ## Authentication
 
@@ -853,6 +933,19 @@ import { createRequestIdInterceptor } from 'trusted-platform-sdk';
 client.addRequestInterceptor(createRequestIdInterceptor());
 ```
 
+It sets the `X-Request-ID` header to a new random UUID.
+
+### Retry-After Interceptor
+
+```typescript
+import { createRetryAfterInterceptor } from 'trusted-platform-sdk';
+
+client.addResponseInterceptor(createRetryAfterInterceptor());
+```
+
+When an error answer has a `Retry-After` header, its value is in
+`response.error.details.context.retryAfterSeconds`.
+
 ### Custom Interceptor
 
 ```typescript
@@ -925,6 +1018,12 @@ interface ApiClientConfig {
 A response with a retryable status is retried only for `GET` and `HEAD`
 requests. A network error is retried for every method.
 
+`PlatformClient` takes one more option, `transport`: an object that implements
+the exported `Transport` interface (`get`, `post`, `put`, `patch`, `delete`).
+All services then send their calls through it instead of `fetch`. The
+interceptors, retries and timeouts above belong to the `fetch` client and do
+not act on calls through your own transport.
+
 ## TypeScript Types
 
 The SDK exports comprehensive TypeScript types:
@@ -969,8 +1068,11 @@ import type {
 const response = await client.ca.issueCertificate(request);
 
 if (response.error) {
-  // For a JSON error answer the code is HTTP_<status>. A request that got no
-  // answer has the code NETWORK_ERROR or TIMEOUT.
+  // For a JSON error answer of the web service the code is HTTP_<status>. An
+  // error answer that is not JSON has a code such as INVALID_REQUEST,
+  // UNAUTHORIZED, FORBIDDEN, NOT_FOUND or SERVER_ERROR. A request that got no
+  // answer has the code NETWORK_ERROR or TIMEOUT. The HTTP status, when there
+  // is one, is in response.error.status.
   switch (response.error.code) {
     case 'HTTP_400':
       console.error('Invalid request:', response.error.message);

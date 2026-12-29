@@ -33,6 +33,7 @@ Its capabilities are **independently enabled service sections**
 | `ServiceFirewall` | `firewall` | Packet filtering |
 | `ServiceDHCP` | `dhcp` | DHCP service |
 | `ServicePXE` | `pxe` | Network boot |
+| `ServiceInspection` | `inspection` | Inspection of a tenant's outbound TLS ([../gateway-inspection/](../gateway-inspection/)) |
 | `ServiceLoadBalancer` | `load-balancer` | VIP load balancing |
 | `ServiceNAT` | `nat` | Network address translation |
 | `ServiceNAT64` | `nat64` | NAT64 translation for IPv6-only clients |
@@ -329,6 +330,7 @@ constructor of a `backedService` (`Start`, `Stop`, `Active`, `Healthy`).
 | `edge` | `services/edge` onboarding listener on `edge.listen`: a device is challenged and admitted only on the control plane's verified verdict, through `HostRuntime.EdgeVerifier` (gatewayd: platformd's device service over the SDK); the exchange is [api.md §10a](api.md#10a-edge-onboarding-exchange) | `p2p` and `service-discovery` are refused by `Validate` (design only); a nil `EdgeVerifier` fails `ErrRuntimeMissing` |
 | `dhcp` | `pkg/sdn/dhcp` DHCPv4 server on the section interface over `HostRuntime.DHCPAllocator` (gatewayd: platformd's IPAM over the SDK; the control plane holds every lease) | a nil `DHCPAllocator` fails `ErrRuntimeMissing` |
 | `pxe` | `pkg/ipxe` boot server (HTTP and TFTP) on the section interface's address, serving the configured kernel and initrd; with `dhcp` on the same interface the DHCP offer points PXE clients at it | — |
+| `inspection` | the backend `HostRuntime.Inspection` builds, once for each start; the section inspects nothing itself | not implemented: the gatewayd assembly supplies no backend, so an enabled section fails `ErrRuntimeMissing` at start ([docs/gateway-inspection/](../gateway-inspection/)) |
 | `management-vpn` | `services/vpn` admission service over the planes and collaborators `GatewayRuntime.VPN` carries, and its mTLS admission listener on `management_vpn.listener`, opened after the service starts and closed first on stop, in the process that runs the service (the supervised `vpn` child under a `process:` supervisor, `gatewayd serve` otherwise); enrolments and tenant posture policies arrive as the desired-config `vpn` section | not implemented: the gatewayd assembly supplies no `VPNRuntime`, so the service fails `ErrRuntimeMissing` at start |
 | `vpn-wireguard` | the WireGuard hub plane of the management VPN | built when the management VPN offers `wireguard` with a key reference and an address |
 
@@ -356,7 +358,7 @@ names a reference fails closed rather than running unauthenticated.
 ## The supervisor seam: a section can be a handler for a child process
 
 `gatewayd serve` is the supervisor. [supervisor.md](supervisor.md) describes the
-process model in full: the nine processes, their privileges, the restart policy
+process model in full: the ten processes, their privileges, the restart policy
 and the IPC.
 
 The same registration walk has a third mode. When `GatewayConfig.Supervisor` is

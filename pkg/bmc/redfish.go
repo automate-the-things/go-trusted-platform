@@ -716,7 +716,8 @@ func (c *redfishClient) SetBootDevice(ctx context.Context, device BootDevice, pe
 	// with no registered backend is a registry defect and fails the call.
 	// Soft-fail (ErrBootOverrideUnsupported — the OEM command cannot route
 	// this device) routes to the standard Redfish PATCH path; any other
-	// error propagates immediately.
+	// error propagates immediately, and so does an ErrBootOverrideUnsupported
+	// with a cause: the device needs the OEM command and it was refused.
 	//
 	// BootDeviceNone is the one device that always continues to the
 	// PATCH, whatever the vendor call returned. Measured on X10 ATEN
@@ -742,7 +743,7 @@ func (c *redfishClient) SetBootDevice(ctx context.Context, device BootDevice, pe
 				"device", string(device),
 				"persistent", persistent)
 			return nil
-		case errors.As(err, &unsupported):
+		case errors.As(err, &unsupported) && unsupported.Cause == nil:
 			c.logger.Debug("bmc: vendor boot strategy unsupported, falling through to Redfish PATCH",
 				"backend", quirk.BootOverrideStrategy,
 				"reason", unsupported.Reason)
@@ -1051,13 +1052,14 @@ func (c *redfishClient) Console(_ context.Context) (*SOLSession, error) {
 	return nil, ErrUnsupportedOperation{Operation: "console"}
 }
 
-// Close releases resources held by the Redfish client.
+// Close releases resources held by the Redfish client: it closes the idle
+// connections and destroys the password. A second Close does nothing, and
+// an operation after Close returns ErrClientClosed.
 func (c *redfishClient) Close() error {
 	if c.closed.Swap(true) {
 		return nil // already closed
 	}
-	c.transport.HTTPClient().CloseIdleConnections()
-	return nil
+	return c.transport.Close()
 }
 
 // discoverVirtualMediaCD finds the CD/DVD virtual media member from the collection.

@@ -137,9 +137,13 @@ func (c *Client) RenewCertificateDomain(ctx context.Context, params *RenewCertif
 	if err != nil {
 		return nil, &ErrRenewCertificateFailed{Serial: params.Serial, Cause: err}
 	}
-	return &RenewCertificateResult{
+	result := &RenewCertificateResult{
 		NewCertificate: CertificateFromProto(resp.NewCertificate),
-	}, nil
+	}
+	if resp.Status != nil && !resp.Status.Success {
+		result.Status = &Status{Message: resp.Status.Message}
+	}
+	return result, nil
 }
 
 // VerifyCertificateDomain verifies a certificate and returns domain types.

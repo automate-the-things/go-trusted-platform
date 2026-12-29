@@ -1,25 +1,65 @@
 # Public surface guard cli-json-golden (docs/public-surface/surfaces.yaml).
-# The JSON field names and types of each result platformctl prints with --output json from package pkg/cli/commands.
+# The field names and types of each result platformctl prints with --output json and --output yaml from package pkg/cli/commands.
 # Written by the tests of pkg/cli/commands/surface with -update; review the diff.
-# build tags: cluster codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
+# build tags: codec_cbor codec_json codec_msgpack frost gms_pure_go iam kubernetes local mcp nbd objstore opa pkcs8 qrdb_ts quic raft rest timeseries
 
 print []*sdk/go/services/daemon.ConfigSection
 print []*sdk/go/services/daemon.ServiceInfo
+print []pkg/cli/commands.contextResult
 print map literal in runVersion
 print map literal in runVersion #2
+print pkg/cli/commands.contextResult
+print pkg/cli/commands.enrollmentResult
 print pkg/cli/commands.initSummary
+print sdk/go/services/auth.ListResult
 print sdk/go/services/daemon.HealthInfo
 print sdk/go/services/daemon.ServiceInfo
 print sdk/go/services/daemon.StatusInfo
 
 result []*sdk/go/services/daemon.ConfigSection: array of sdk/go/services/daemon.ConfigSection
 result []*sdk/go/services/daemon.ServiceInfo: array of sdk/go/services/daemon.ServiceInfo
+result []pkg/cli/commands.contextResult: array of pkg/cli/commands.contextResult
 result map literal in runVersion: {client_version string}
 result map literal in runVersion #2: {client {version string}, server sdk/go/services/daemon.VersionInfo}
+result pkg/cli/commands.contextResult: pkg/cli/commands.contextResult
+result pkg/cli/commands.enrollmentResult: pkg/cli/commands.enrollmentResult
 result pkg/cli/commands.initSummary: pkg/cli/commands.initSummary
+result sdk/go/services/auth.ListResult: github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListFactorsResponse
 result sdk/go/services/daemon.HealthInfo: sdk/go/services/daemon.HealthInfo
 result sdk/go/services/daemon.ServiceInfo: sdk/go/services/daemon.ServiceInfo
 result sdk/go/services/daemon.StatusInfo: sdk/go/services/daemon.StatusInfo
+
+type github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry
+  enrollment_id string
+  factor_name string
+  user_id string
+  tenant_id string omitempty
+  metadata object of any omitempty
+  enrolled_at string(time)
+  revoked_at string(time) omitempty
+
+type github.com/jeremyhahn/go-qrdb/sdk/go/transport.ListFactorsResponse
+  enrollments array of github.com/jeremyhahn/go-qrdb/sdk/go/transport.EnrollmentEntry
+  total number
+
+type pkg/cli/commands.contextResult
+  name string
+  type string
+  protocol string
+  current bool
+  target string
+  ca_cert string omitempty
+  client_cert string omitempty
+  token_set bool
+
+type pkg/cli/commands.enrollmentResult
+  enrollment_id string
+  factor_name string
+  user_id string
+  tenant_id string omitempty
+  enrolled_at string(time)
+  label string omitempty
+  revoked_id string omitempty
 
 type pkg/cli/commands.initSummary
   ceremony_id string omitempty
@@ -86,3 +126,4 @@ type sdk/go/services/daemon.VersionInfo
   git_commit string
   go_version string
   components object of string omitempty
+  wire_version number

@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,23 +16,35 @@ import (
 const sdnIntegrationDir = "test/integration/sdn"
 
 // TestSDNIntegrationFixturesCarryNoPrivateAddresses requires every Go test
-// file directly in test/integration/sdn to carry no RFC 1918 address.
+// file under test/integration/sdn, its sub-packages (mock_bgp, topology,
+// stress) included, to carry no RFC 1918 address.
 func TestSDNIntegrationFixturesCarryNoPrivateAddresses(t *testing.T) {
 	root := repoRoot(t)
-	entries, err := os.ReadDir(filepath.Join(root, sdnIntegrationDir))
-	require.NoError(t, err)
 	var findings []string
-	files := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
-			continue
+	scanned := map[string]bool{}
+	err := filepath.WalkDir(filepath.Join(root, sdnIntegrationDir), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		files++
-		name := sdnIntegrationDir + "/" + entry.Name()
-		data, err := os.ReadFile(filepath.Join(root, name))
-		require.NoError(t, err)
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		scanned[name] = true
 		findings = append(findings, privateAddressFindings(name, string(data))...)
-	}
-	require.NotZero(t, files, "%s holds no Go test file", sdnIntegrationDir)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Contains(t, scanned, sdnIntegrationDir+"/overlay_multiprotocol_test.go")
+	require.Contains(t, scanned, sdnIntegrationDir+"/mock_bgp/mock_bgp_test.go",
+		"the sdn integration target runs mock_bgp, so the guard must scan it")
 	require.Empty(t, findings, "SDN integration fixtures must use RFC 5737 or 198.18/15 addresses, not RFC 1918")
 }

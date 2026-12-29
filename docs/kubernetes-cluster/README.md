@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-trusted-platform · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Planned, not built. Today: `platformctl kube cluster create|scale|delete <name>` exist in a build with the `kubernetes` tag. Each does nothing and stops with a `NotShippedError` that names this row (`pkg/cli/commands/kube`). Without the tag each fails with `ErrNotBuilt`.
+Built in part. Today: `platformctl kube cluster create|scale|delete <name>` exist in a build with the `kubernetes` tag. Each does nothing and stops with a `NotShippedError` that names this row (`pkg/cli/commands/kube`). Without the tag each fails with `ErrNotBuilt`. What a tenant asks for, and the check that refuses fewer than three control nodes, exist as a library under the same tag, `pkg/kubecluster`; no command uses it yet.
 
 ## Scope
 

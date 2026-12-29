@@ -35,8 +35,8 @@ import (
 )
 
 const (
-	typedStatusDevicesPath  = "/api/v1/devices"
-	typedStatusProfilesPath = "/api/v1/devices/profiles"
+	typedStatusDevicesPath  = "/api/v1/platform/devices"
+	typedStatusProfilesPath = "/api/v1/platform/devices/profiles"
 )
 
 // setupTypedStatusHandler serves the device and profile routes over the real

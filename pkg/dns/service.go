@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coredns/caddy"
@@ -65,6 +66,8 @@ var (
 
 	// caddyInstance holds the running Caddy/CoreDNS instance for shutdown
 	caddyInstance *caddy.Instance
+	// caddyMu guards caddyInstance
+	caddyMu sync.Mutex
 )
 
 // Params holds all dependencies required to create a DNS Service.
@@ -97,6 +100,11 @@ type Service struct {
 	// zoneClaims is the guarded create of the store the zones are in; nil
 	// when that store has none, and then no zone can be created.
 	zoneClaims quicbaas.GuardedCreator
+
+	// recordMu is held from the read of a zone to its save by the calls that
+	// add or delete one record. A save writes the whole zone, so without it
+	// one of two parallel calls would undo the other's.
+	recordMu sync.Mutex
 }
 
 // NewService creates a new DNSService instance.
@@ -346,11 +354,21 @@ func (s *Service) PublicDomain() string {
 	return s.params.Config.PublicServer.Zone.Name
 }
 
+// InternalZone returns the internal server's zone. ErrServerZoneUndefined
+// reports a configuration without one.
 func (s *Service) InternalZone(ctx context.Context) (*entities.Zone, error) {
+	if s.InternalDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (internal server)"}
+	}
 	return s.Zone(ctx, s.params.Config.InternalServer.Zone.Name)
 }
 
+// PublicZone returns the public server's zone. ErrServerZoneUndefined reports
+// a configuration without one.
 func (s *Service) PublicZone(ctx context.Context) (*entities.Zone, error) {
+	if s.PublicDomain() == "" {
+		return nil, &DetailError{Err: ErrServerZoneUndefined, Detail: " (public server)"}
+	}
 	return s.Zone(ctx, s.params.Config.PublicServer.Zone.Name)
 }
 
@@ -643,6 +661,8 @@ func (s *Service) RegisterWithNetworkZone(
 	return nil
 }
 
+// Run starts the DNS server and returns once it listens, or with the error
+// that stopped it from starting.
 func Run(
 	appName, appVersion string,
 	logger *logging.Logger,
@@ -661,6 +681,15 @@ func Run(
 	// Set the logger on the config before setting the global Configuration
 	// so that the CoreDNS plugin has access to it for DNSSEC signing
 	config.Logger = logger
+
+	// A configured zone name may lack its trailing dot; everything past this
+	// point compares and stores the absolute name.
+	if config.InternalServer != nil && config.InternalServer.Zone.Name != "" {
+		config.InternalServer.Zone.Name = absoluteZoneName(config.InternalServer.Zone.Name)
+	}
+	if config.PublicServer != nil && config.PublicServer.Zone.Name != "" {
+		config.PublicServer.Zone.Name = absoluteZoneName(config.PublicServer.Zone.Name)
+	}
 
 	// Set the global DNS configuration, needed by the
 	// CoreDNS plugin
@@ -734,22 +763,21 @@ func Run(
 	}
 
 	// Start the DNS server and capture the instance for later shutdown
-	go func() {
-		instance, err := caddy.Start(caddyInput)
-		if err != nil {
-			logger.Error(&WrappedError{Msg: "failed to start DNS server", Err: err})
-			return
-		}
-		caddyInstance = instance
-		// Wait for the instance to finish (blocks until Stop() is called)
-		instance.Wait()
-	}()
+	instance, err := caddy.Start(caddyInput)
+	if err != nil {
+		return &WrappedError{Msg: "failed to start DNS server", Err: err}
+	}
+	caddyMu.Lock()
+	caddyInstance = instance
+	caddyMu.Unlock()
 
 	return nil
 }
 
 // Stop gracefully shuts down the DNS server
 func Stop() error {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	if caddyInstance == nil {
 		return ErrDNSNotRunning
 	}
@@ -760,6 +788,8 @@ func Stop() error {
 
 // IsRunning returns true if the DNS server is running
 func IsRunning() bool {
+	caddyMu.Lock()
+	defer caddyMu.Unlock()
 	return caddyInstance != nil
 }
 
@@ -961,6 +991,9 @@ func NewTLSARecord(
 // retrieved, the record is added, and the zone is saved with DNSSEC signing.
 // This method is used by the DANE auto-generation hook during certificate
 // issuance to create TLSA records for DANE certificate pinning.
+// A record the zone already holds, by name, usage, selector, matching type and
+// data, is not added again: it takes record's TTL, and the zone is saved and
+// signed as for a new one.
 // Zones with empty tenant IDs are automatically claimed by the caller's tenant.
 func (s *Service) AddTLSARecord(ctx context.Context, zoneName string, record *entities.TLSARecord) error {
 	if !strings.HasSuffix(zoneName, ".") {
@@ -968,6 +1001,9 @@ func (s *Service) AddTLSARecord(ctx context.Context, zoneName string, record *en
 	}
 
 	id := util.NewID([]byte(zoneName))
+
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
 
 	zone, err := s.zoneDAO.Get(ctx, id)
 	if err != nil {
@@ -1347,6 +1383,9 @@ func (s *Service) AddRecord(ctx context.Context, name string, recordType string,
 		return &RecordError{Op: "add", Type: recordType, Name: name, Err: err}
 	}
 
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
 	zone, err := s.zoneForName(ctx, name)
 	if err != nil {
 		return &RecordError{Op: "find the zone of", Type: recordType, Name: name, Err: err}
@@ -1381,6 +1420,9 @@ func (s *Service) DeleteRecord(ctx context.Context, name string, recordType stri
 	if err != nil {
 		return err
 	}
+
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
 
 	zone, err := s.zoneForName(ctx, name)
 	if err != nil {

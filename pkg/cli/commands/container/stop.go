@@ -101,7 +101,7 @@ func runStop(flags *cli.CommonFlags, containerID string, opts *stopOptions) erro
 		if status != nil && status.Success {
 			printer.PrintSuccess(fmt.Sprintf("Container stopped successfully: %s", containerID))
 		} else if status != nil {
-			printer.PrintError(fmt.Sprintf("Failed to stop container: %s", status.Message))
+			printer.PrintError(fmt.Sprintf("Failed to stop container: %s", cli.RefusalReason(status.Message)))
 		}
 
 	default:
