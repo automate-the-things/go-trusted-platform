@@ -268,6 +268,32 @@ func TestNewUBoot_Refuses(t *testing.T) {
 	}
 }
 
+// A file that cannot be looked at is an error, not a node without the means and
+// not a start that was not the staged one.
+func TestUBoot_UnreadableFileIsAnError(t *testing.T) {
+	var fileErr *FileError
+
+	notADirectory := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADirectory, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewUBoot(UBootConfig{BootPartition: notADirectory})
+	if !errors.As(err, &fileErr) || errors.Is(err, ErrBootOnceUnsupported) {
+		t.Errorf("NewUBoot = %v, want a FileError", err)
+	}
+
+	u, path := ubootNode(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := u.StartedOnce(); started || !errors.As(err, &fileErr) {
+		t.Errorf("StartedOnce = %v, %v; want a FileError", started, err)
+	}
+}
+
 // The names, the armed content and the limit of one start are compiled into
 // U-Boot.
 func TestUBoot_FirmwareConfigurationAgrees(t *testing.T) {
