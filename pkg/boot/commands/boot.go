@@ -60,6 +60,10 @@ var (
 	// mountDisklessRoot mounts the dm-verity root of a diskless boot.
 	mountDisklessRoot = platforminitrd.MountDisklessRoot
 
+	// mountConfidentialRoot mounts the dm-verity root of a confidential guest
+	// from its two disks.
+	mountConfidentialRoot = platforminitrd.MountConfidentialRoot
+
 	// createManager builds the platform manager for boot and recovery.
 	createManager = CreateManager
 
@@ -121,7 +125,10 @@ This command is typically called automatically by the initramfs.`,
   platform-initrd boot --device /dev/sda2 --fallback
 
   # Diskless node: mount the dm-verity root the signed cmdline describes
-  platform-initrd boot --diskless`,
+  platform-initrd boot --diskless
+
+  # Confidential guest: the kernel command line names the boot model
+  platform-initrd boot`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runBoot(cmd.Context())
 	},
@@ -164,6 +171,25 @@ func runBoot(ctx context.Context) error {
 		defer bcFile.Close()
 	}
 	bc("step01: runBoot entered, validating flags (device=%q mapping=%q)", bootDevice, bootMappingName)
+
+	// A confidential guest is decided first: past this point a step may bring
+	// up a network, open the installer container or unlock a device.
+	confidentialConfig, err := confidentialBootConfig()
+	if err != nil {
+		bc("step01: ERROR %v", err)
+		return err
+	}
+	if confidentialConfig != nil {
+		bc("step02: mounting the dm-verity root from the disks of a confidential guest")
+		mount, err := mountConfidentialRoot(ctx, *confidentialConfig)
+		if err != nil {
+			bc("step02: ERROR confidential root mount failed: %v", err)
+			// No emergency shell: the console belongs to the host.
+			return handleBootFailure(ctx, err, false)
+		}
+		bc("step02: root %s verified by %s, mounted at %s", mount.DataDisk, mount.HashDisk, mount.RootMount)
+		return nil
+	}
 
 	// A diskless-nbd node has no root device until the overlay attach
 	// makes one; it runs before the unlock chain (row #1695). An explicit
@@ -420,6 +446,33 @@ func disklessBootConfig() (*platforminitrd.DisklessRootConfig, error) {
 		return nil, &MessageError{Msg: "--diskless requires " + disklessroot.ParamBootModel + "=" + disklessroot.BootModel + " on the kernel command line"}
 	}
 	return &platforminitrd.DisklessRootConfig{
+		Params:    params,
+		RootMount: bootRootMount,
+		WorkDir:   bootDisklessWork,
+	}, nil
+}
+
+// confidentialBootConfig returns the root of a confidential guest, or nil when
+// the kernel command line does not name that boot model. The command line
+// alone selects it, and a line that names it never falls back to another
+// path: a flag of another path or an invalid parameter is an error.
+func confidentialBootConfig() (*platforminitrd.ConfidentialRootConfig, error) {
+	cmdline, err := os.ReadFile(procCmdlinePath)
+	if err != nil {
+		return nil, &WrappedError{Msg: "read the kernel command line", Err: err}
+	}
+	params, ok, err := disklessroot.ConfidentialParamsFromCmdline(string(cmdline))
+	if err != nil {
+		return nil, &WrappedError{Msg: "invalid confidential root configuration", Err: err}
+	}
+	if !ok {
+		return nil, nil
+	}
+	if bootDevice != "" || bootDiskless {
+		return nil, &MessageError{Msg: disklessroot.ParamBootModel + "=" + disklessroot.BootModelConfidential +
+			" takes neither --device nor --diskless"}
+	}
+	return &platforminitrd.ConfidentialRootConfig{
 		Params:    params,
 		RootMount: bootRootMount,
 		WorkDir:   bootDisklessWork,

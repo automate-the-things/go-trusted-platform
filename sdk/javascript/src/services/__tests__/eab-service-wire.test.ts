@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { EABService, InvalidEABProfileIdError } from '../eab-service.js';
+import { EABService, InvalidEABCredentialIdError, InvalidEABProfileIdError } from '../eab-service.js';
 import type { ApiClient } from '../../client/api-client.js';
 
 function createMockApiClient(): ApiClient {
@@ -31,6 +31,38 @@ function sentUrl(fn: unknown): URL {
   const url = String(vi.mocked(fn as (u: string) => unknown).mock.calls[0]?.[0]);
   return new URL(url, 'https://api.example.com');
 }
+
+type IdCall = (service: EABService, id: string) => Promise<unknown>;
+
+/** Every call that names a credential, with the method and path it sends. */
+const idCalls: [string, IdCall, 'get' | 'post' | 'delete', string][] = [
+  ['get', (s, id) => s.get(id), 'get', ''],
+  ['revoke', (s, id) => s.revoke(id), 'post', '/revoke'],
+  ['delete', (s, id) => s.delete(id), 'delete', ''],
+  ['getQRCode', (s, id) => s.getQRCode(id), 'get', '/qrcode'],
+  ['getEnrollmentURL', (s, id) => s.getEnrollmentURL(id), 'get', '/url'],
+  ['markUsed', (s, id) => s.markUsed(id), 'post', '/used'],
+];
+
+describe('EABService credential ids', () => {
+  // 9007199254740993 (2^53 + 1) has no exact JavaScript number.
+  it.each(idCalls)('%s sends an id above 2^53 unchanged', async (_name, call, method, suffix) => {
+    for (const id of ['9007199254740993', '18446744073709551615']) {
+      const client = createMockApiClient();
+      await call(new EABService(client), id);
+      expect(sentUrl(client[method]).pathname).toBe(`/v1/eab/credentials/${id}${suffix}`);
+    }
+  });
+
+  it.each(idCalls)('%s refuses an id that is no uint64 and sends nothing', async (_name, call, method) => {
+    const client = createMockApiClient();
+    const service = new EABService(client);
+    for (const id of ['', 'abc', '-1', '1.5', '1/revoke', '18446744073709551616', 5 as unknown as string]) {
+      await expect(call(service, id)).rejects.toThrow(InvalidEABCredentialIdError);
+    }
+    expect(client[method]).not.toHaveBeenCalled();
+  });
+});
 
 describe('EABService wire shapes', () => {
   let service: EABService;
@@ -64,9 +96,9 @@ describe('EABService wire shapes', () => {
 
   it('creates, gets, revokes and deletes on the credential routes', async () => {
     await service.create({ profileId: '7', tenantId: 'acme', expiresInSeconds: 3600 });
-    await service.get(5);
-    await service.revoke(5);
-    await service.delete(5);
+    await service.get('5');
+    await service.revoke('5');
+    await service.delete('5');
 
     const posts = vi.mocked(mockClient.post).mock.calls;
     expect(posts[0]?.[0]).toBe('/v1/eab/credentials');
@@ -77,7 +109,7 @@ describe('EABService wire shapes', () => {
   });
 
   it('gets the enrollment URL on the routed /url path', async () => {
-    await service.getEnrollmentURL(5);
+    await service.getEnrollmentURL('5');
 
     const url = sentUrl(mockClient.get);
     expect(url.pathname).toBe('/v1/eab/credentials/5/url');
@@ -99,7 +131,7 @@ describe('EABService wire shapes', () => {
   });
 
   it('gets the QR code with the size in the query', async () => {
-    await service.getQRCode(5, 256);
+    await service.getQRCode('5', 256);
 
     const url = sentUrl(mockClient.get);
     expect(url.pathname).toBe('/v1/eab/credentials/5/qrcode');
@@ -107,7 +139,7 @@ describe('EABService wire shapes', () => {
   });
 
   it('marks a credential used on the /used route', async () => {
-    await service.markUsed(5);
+    await service.markUsed('5');
 
     const posts = vi.mocked(mockClient.post).mock.calls;
     expect(posts[0]?.[0]).toBe('/v1/eab/credentials/5/used');
@@ -136,7 +168,7 @@ describe('EABService wire shapes', () => {
       .mockResolvedValueOnce({ success: true, data: { credential: { status: 'EAB_CREDENTIAL_STATUS_REVOKED' } } } as never);
 
     const listed = await service.list();
-    const got = await service.get(5);
+    const got = await service.get('5');
     const byKey = await service.getByKeyId('kid-five');
 
     expect(listed.data?.credentials[0]?.status).toBe('ACTIVE');
