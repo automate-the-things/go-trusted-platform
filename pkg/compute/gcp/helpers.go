@@ -17,6 +17,7 @@ package gcp
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 
 	"google.golang.org/api/googleapi"
@@ -24,17 +25,22 @@ import (
 
 // isNotFound reports whether a GCE API error is a "resource not found"
 // condition. The Compute REST transport surfaces these as googleapi errors
-// with HTTP status 404.
+// with HTTP status 404. The text of an error does not count: it may hold a
+// resource name with those digits.
 func isNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
 	var gErr *googleapi.Error
-	if errors.As(err, &gErr) && gErr.Code == 404 {
-		return true
-	}
-	return strings.Contains(err.Error(), "notFound") ||
-		strings.Contains(err.Error(), "404")
+	return errors.As(err, &gErr) && gErr.Code == http.StatusNotFound
+}
+
+// isRejected reports whether GCE answered a request by refusing it, so that the
+// request changed nothing.
+func isRejected(err error) bool {
+	var answer *googleapi.Error
+	return errors.As(err, &answer) && answer.Code >= http.StatusBadRequest &&
+		answer.Code < http.StatusInternalServerError && answer.Code != http.StatusRequestTimeout
 }
 
 // resourceName returns the final path segment of a GCE resource self-link or

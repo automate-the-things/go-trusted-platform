@@ -30,7 +30,9 @@ import (
 // fake that never touches the network or the Operation machinery.
 type gceAPI interface {
 	// InsertInstance creates an instance, waits for the operation to settle,
-	// and returns the freshly-read instance.
+	// and returns the freshly-read instance. Its error is a *rejectedError when
+	// GCE did not accept the request; after any other error the instance may
+	// exist.
 	InsertInstance(ctx context.Context, inst *computepb.Instance) (*computepb.Instance, error)
 	StartInstance(ctx context.Context, name string) error
 	StopInstance(ctx context.Context, name string) error
@@ -50,6 +52,11 @@ type gceAPI interface {
 	AttachDisk(ctx context.Context, instanceName string, disk *computepb.AttachedDisk) error
 	DetachDisk(ctx context.Context, instanceName, deviceName string) error
 
+	GetMachineType(ctx context.Context, name string) (*computepb.MachineType, error)
+	// GetImage reads the newest image of the family, or the named one when
+	// family is empty.
+	GetImage(ctx context.Context, project, family, name string) (*computepb.Image, error)
+
 	Close() error
 }
 
@@ -61,6 +68,8 @@ type gceClients struct {
 	instances *gce.InstancesClient
 	disks     *gce.DisksClient
 	snapshots *gce.SnapshotsClient
+	machines  *gce.MachineTypesClient
+	images    *gce.ImagesClient
 }
 
 // newGCEClients builds the composite client from the provider configuration,
@@ -87,12 +96,29 @@ func newGCEClients(ctx context.Context, project, zone, credentialsFile string) (
 		_ = disks.Close()
 		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
 	}
+	machines, err := gce.NewMachineTypesRESTClient(ctx, opts...)
+	if err != nil {
+		_ = instances.Close()
+		_ = disks.Close()
+		_ = snapshots.Close()
+		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
+	}
+	images, err := gce.NewImagesRESTClient(ctx, opts...)
+	if err != nil {
+		_ = instances.Close()
+		_ = disks.Close()
+		_ = snapshots.Close()
+		_ = machines.Close()
+		return nil, &SentinelCauseError{Sentinel: ErrShieldedVMUnsupported, Cause: err}
+	}
 	return &gceClients{
 		project:   project,
 		zone:      zone,
 		instances: instances,
 		disks:     disks,
 		snapshots: snapshots,
+		machines:  machines,
+		images:    images,
 	}, nil
 }
 
@@ -104,6 +130,9 @@ func (c *gceClients) InsertInstance(ctx context.Context, inst *computepb.Instanc
 		InstanceResource: inst,
 	})
 	if err != nil {
+		if isRejected(err) {
+			return nil, &rejectedError{err: err}
+		}
 		return nil, err
 	}
 	if err := op.Wait(ctx); err != nil {
@@ -284,10 +313,23 @@ func (c *gceClients) DetachDisk(ctx context.Context, instanceName, deviceName st
 	return op.Wait(ctx)
 }
 
-// Close releases the three underlying REST clients.
+// GetMachineType implements gceAPI.
+func (c *gceClients) GetMachineType(ctx context.Context, name string) (*computepb.MachineType, error) {
+	return c.machines.Get(ctx, &computepb.GetMachineTypeRequest{Project: c.project, Zone: c.zone, MachineType: name})
+}
+
+// GetImage implements gceAPI.
+func (c *gceClients) GetImage(ctx context.Context, project, family, name string) (*computepb.Image, error) {
+	if family != "" {
+		return c.images.GetFromFamily(ctx, &computepb.GetFromFamilyImageRequest{Project: project, Family: family})
+	}
+	return c.images.Get(ctx, &computepb.GetImageRequest{Project: project, Image: name})
+}
+
+// Close releases the underlying REST clients.
 func (c *gceClients) Close() error {
 	var firstErr error
-	for _, closer := range []func() error{c.instances.Close, c.disks.Close, c.snapshots.Close} {
+	for _, closer := range []func() error{c.instances.Close, c.disks.Close, c.snapshots.Close, c.machines.Close, c.images.Close} {
 		if err := closer(); err != nil && firstErr == nil {
 			firstErr = err
 		}
