@@ -34,8 +34,8 @@ type errBMCDeviceAmbiguous struct {
 
 // Error returns the error message.
 func (e errBMCDeviceAmbiguous) Error() string {
-	return fmt.Sprintf("bmc: a device is enrolled at BMC host %q without a port, and it is not known to be the one on port %d; "+
-		"enroll this controller again and name its device", e.host, e.port)
+	return fmt.Sprintf("bmc: a device is enrolled at BMC host %q without a port, and it is not known to be the one on port %s; "+
+		"enroll this controller again and name its device", e.host, bmcPortName(e.port))
 }
 
 // BMCCallerPrecondition marks the error as the caller's precondition, which
@@ -59,8 +59,8 @@ func (e errBMCAccountOwnerUnknown) Error() string {
 func (errBMCAccountOwnerUnknown) BMCCallerPrecondition() bool { return true }
 
 // bmcControllers finds which controller, a BMC host and port, a device
-// enrollment or a stored account belongs to. Ports are HTTPS ports as
-// bmcControllerPort gives them.
+// enrollment or a stored account belongs to. Ports are as bmcControllerPort
+// gives them.
 type bmcControllers struct {
 	// devices lists every device record.
 	devices func(ctx context.Context) ([]*entities.Device, error)
@@ -78,9 +78,32 @@ const bmcHTTPSPort = 443
 
 // bmcControllerPort returns the HTTPS port of cfg's controller. The standard
 // ports of one controller (0, 443 and 623) are all 443. Redfish on port 623
-// is another controller and keeps its port.
+// is another controller and keeps its port. An IPMI service on a UDP port of
+// its own has no known HTTPS port: its port is negative, so it never equals
+// the HTTPS port of the same number.
 func bmcControllerPort(cfg *bmc.Config) int {
+	if bmc.IPMIOnOwnPort(cfg) {
+		return -cfg.Port
+	}
 	return bmcEndpointPort(bmc.HTTPSEndpoint(cfg))
+}
+
+// bmcEnrolledPort returns the port of the enrolled controller as
+// bmcControllerPort gives it, or 0 when the enrollment records none.
+func bmcEnrolledPort(e *entities.BMCEnrollment) int {
+	if e.IPMIPort {
+		return -e.Port
+	}
+	return e.Port
+}
+
+// bmcPortName returns a port of bmcControllerPort for a message or an account
+// owner, with "udp-" before the port of an IPMI service on a port of its own.
+func bmcPortName(port int) string {
+	if port < 0 {
+		return "udp-" + strconv.Itoa(-port)
+	}
+	return strconv.Itoa(port)
 }
 
 // bmcEndpointPort returns the port of a host:port endpoint, or 0 when it has
@@ -139,7 +162,7 @@ func (c bmcControllers) enrolledDevice(ctx context.Context, host string, port in
 		if dev == nil || dev.BMCEnrollment == nil || dev.BMCEnrollment.Host != host {
 			continue
 		}
-		switch dev.BMCEnrollment.Port {
+		switch bmcEnrolledPort(dev.BMCEnrollment) {
 		case port:
 			return dev, nil
 		case 0:
@@ -210,7 +233,7 @@ func (c bmcControllers) checkBareAccount(ctx context.Context, host string, creds
 			if dev == nil || dev.BMCEnrollment == nil {
 				continue
 			}
-			if e := dev.BMCEnrollment; e.Host == host && !ownsBareAddress(e.Port) {
+			if e := dev.BMCEnrollment; e.Host == host && !ownsBareAddress(bmcEnrolledPort(e)) {
 				return errBMCAccountOwnerUnknown{host: host}
 			}
 		}

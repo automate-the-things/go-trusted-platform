@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"strconv"
 	"strings"
 	"time"
 
@@ -101,11 +100,11 @@ func resolveEnrollDevice(
 			if e.Host != host {
 				return nil, bmc.ErrEnrollDeviceHostMismatch{DeviceID: deviceID, EnrolledHost: e.Host, Host: host}
 			}
-			if e.Port != 0 && e.Port != port {
+			if enrolled := bmcEnrolledPort(e); enrolled != 0 && enrolled != port {
 				return nil, bmc.ErrEnrollDeviceHostMismatch{
 					DeviceID:     deviceID,
-					EnrolledHost: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)),
-					Host:         net.JoinHostPort(host, strconv.Itoa(port)),
+					EnrolledHost: net.JoinHostPort(e.Host, bmcPortName(enrolled)),
+					Host:         net.JoinHostPort(host, bmcPortName(port)),
 				}
 			}
 		}
@@ -225,6 +224,10 @@ type enrollCore struct {
 	// credName is the name the BMC's account is stored under:
 	// bmc.ConfigCredentialName of its config. Set with credStore.
 	credName string
+
+	// ipmiPort is true when the BMC is an IPMI service on a UDP port of its
+	// own, which the enrollment records with the port.
+	ipmiPort bool
 
 	// initialCreds returns a new copy of the profile's account on each call,
 	// with the controller it is stored for as the owner,
@@ -352,7 +355,8 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	if opts != nil {
 		optDeviceID = opts.DeviceID
 	}
-	dev, err := resolveEnrollDevice(ctx, app.loadDeviceForEnroll, app.bmcControllers(), optDeviceID, bmcCfg.Address, bmcControllerPort(bmcCfg))
+	port := bmcControllerPort(bmcCfg)
+	dev, err := resolveEnrollDevice(ctx, app.loadDeviceForEnroll, app.bmcControllers(), optDeviceID, bmcCfg.Address, port)
 	if err != nil {
 		return nil, err
 	}
@@ -392,12 +396,13 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 		},
 		credStore: credStore,
 		credName:  bmc.ConfigCredentialName(bmcCfg),
+		ipmiPort:  bmc.IPMIOnOwnPort(bmcCfg),
 		initialCreds: func() *bmc.Credentials {
 			if bmcCfg.Password == "" {
 				return nil
 			}
 			creds := bmc.NewCredentialsFromStrings(bmcCfg.Username, bmcCfg.Password)
-			creds.Controller = endpoint
+			creds.Controller = net.JoinHostPort(host, bmcPortName(port))
 			return creds
 		},
 		// Re-read the resolved device at stamp time so the stamp lands on
@@ -415,9 +420,11 @@ func (app *App) EnrollBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Conf
 	// because certIssuer remains nil (step 4 checks core.certIssuer == nil).
 	if bmcCfg.Certificate != nil {
 		mgr, err := bmc.NewAutoCertManager(bmcCfg, bmc.CertBackendAuto, app.Logger.Slog())
-		if err == nil {
-			core.certFetcher = mgr
+		if err != nil {
+			// Refused before the account is stored and a certificate issued.
+			return nil, err
 		}
+		core.certFetcher = mgr
 		localCARef := localCA
 		core.certIssuer = func(ctx context.Context) (*x509.Certificate, []byte, []byte, error) {
 			issueOpts := issueBMCCertificateOptions{
@@ -777,6 +784,7 @@ func runEnrollCore(
 	}
 
 	dev.BMCEnrollment = nextBMCEnrollment(dev.BMCEnrollment, result, newLeafCert, tlsaPublished)
+	dev.BMCEnrollment.IPMIPort = core.ipmiPort
 	dev.UpdatedAt = time.Now().UTC()
 
 	if saveErr := core.deviceSaver(ctx, dev); saveErr != nil {

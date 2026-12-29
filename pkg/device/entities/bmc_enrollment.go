@@ -35,6 +35,11 @@ type BMCEnrollment struct {
 	// recorded, so its controller is known only by Host.
 	Port int `yaml:"port,omitempty" json:"port,omitempty"`
 
+	// IPMIPort is true when Port is the UDP port of an IPMI service on a
+	// port of its own instead of an HTTPS port. That controller is not the
+	// one on the TCP port of the same number.
+	IPMIPort bool `yaml:"ipmi_port,omitempty" json:"ipmi_port,omitempty"`
+
 	// PinSPKISHA256 is the hex-encoded SHA-256 of the SubjectPublicKeyInfo
 	// of the BMC's current TLS leaf certificate (platform-issued if
 	// ReplaceCertificate was true, factory otherwise). This matches the

@@ -201,9 +201,10 @@ func (app *App) RestoreBMC(ctx context.Context, deviceID uint64, bmcCfg *bmc.Con
 		deviceSaver:  app.saveDeviceForEnroll,
 	}
 	mgr, err := bmc.NewAutoCertManager(bmcCfg, bmc.CertBackendAuto, app.Logger.Slog())
-	if err == nil {
-		core.restorer = mgr
+	if err != nil {
+		return nil, err
 	}
+	core.restorer = mgr
 
 	return runRestoreCore(ctx, deviceID, host, endpoint, internalZone, core)
 }
