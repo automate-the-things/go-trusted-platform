@@ -53,7 +53,8 @@ func NewSDNRouter(
 	}
 }
 
-// RegisterRoutes registers all SDN REST routes on the provided router
+// RegisterRoutes registers the SDN REST routes that administer the network on
+// the provided router. RegisterTopologyRoutes registers the topology read.
 func (r *SDNRouter) RegisterRoutes(router *mux.Router) {
 	// Create subrouter for SDN endpoints
 	sdnRouter := router.PathPrefix(basePath).Subrouter()
@@ -62,7 +63,6 @@ func (r *SDNRouter) RegisterRoutes(router *mux.Router) {
 	sdnRouter.UseEncodedPath()
 
 	// Register all route groups
-	r.registerTopologyRoutes(sdnRouter)
 	r.registerBridgeRoutes(sdnRouter)
 	r.registerPortRoutes(sdnRouter)
 	r.registerFlowRoutes(sdnRouter)
@@ -77,10 +77,11 @@ func (r *SDNRouter) SetScopeAuthorizer(authorizer middleware.ScopeAuthorizer) {
 	r.scopeAuthorizer = authorizer
 }
 
-// registerTopologyRoutes registers the network topology endpoint
+// RegisterTopologyRoutes registers the network topology endpoint. The scope
+// decides who reads it, not a role, so it is apart from RegisterRoutes.
 // GET    /api/v1/sdn/topology          - Get the network topology (sdn:read)
-func (r *SDNRouter) registerTopologyRoutes(router *mux.Router) {
-	router.Handle("/topology", r.requireScope(topologyScope, r.handlers.GetNetworkTopology)).
+func (r *SDNRouter) RegisterTopologyRoutes(router *mux.Router) {
+	router.Handle(basePath+"/topology", r.requireScope(topologyScope, r.handlers.GetNetworkTopology)).
 		Methods("GET").Name(TopologyRoute)
 }
 

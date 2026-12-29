@@ -161,7 +161,12 @@ func topologyOverEmbedded(t *testing.T, svc *SDNService, tenant string) grpc.Cli
 
 func topologyOverWebservice(t *testing.T, svc *SDNService, tenant string) grpc.ClientConnInterface {
 	t.Helper()
-	return topologyOverREST(t, func(router *mux.Router) {
+	return topologyOverREST(t, webserviceTopologyRoutes(t, svc, tenant))
+}
+
+func webserviceTopologyRoutes(t *testing.T, svc *SDNService, tenant string) func(*mux.Router) {
+	t.Helper()
+	return func(router *mux.Router) {
 		logger := logging.DefaultLogger()
 		writer := response.NewResponseWriter(logger, nil)
 		scopes, err := webiam.NewPlatformTokenMiddleware(logger, writer, topologyTokens{tenant}, webiam.PlatformTokenConfig{AllowBearer: true})
@@ -170,30 +175,39 @@ func topologyOverWebservice(t *testing.T, svc *SDNService, tenant string) grpc.C
 		routes.SetScopeAuthorizer(scopes)
 		guarded := router.PathPrefix("/api/v1").Subrouter()
 		guarded.Use(scopes.Handler)
-		routes.RegisterRoutes(guarded)
-	})
+		routes.RegisterTopologyRoutes(guarded)
+	}
 }
 
 func topologyOverDaemonREST(t *testing.T, svc *SDNService, tenant string) grpc.ClientConnInterface {
 	t.Helper()
-	return topologyOverREST(t, func(router *mux.Router) {
-		guard := apirest.NewScopeGuard(iamRESTTokens{topologyToken: *topologyGrant(tenant)}, nil, nil)
+	return topologyOverREST(t, daemonTopologyRoutes(t, svc,
+		apirest.NewScopeGuard(iamRESTTokens{topologyToken: *topologyGrant(tenant)}, nil, nil)))
+}
+
+func daemonTopologyRoutes(t *testing.T, svc *SDNService, guard *apirest.ScopeGuard) func(*mux.Router) {
+	t.Helper()
+	return func(router *mux.Router) {
 		require.NoError(t, (&RESTServer{router: router, logger: slog.Default()}).SetSDNService(svc, guard))
-	})
+	}
 }
 
 func topologyOverREST(t *testing.T, register func(*mux.Router)) grpc.ClientConnInterface {
 	t.Helper()
+	return serveTopologyREST(t, testutil.GenerateTestTLSBundle(t), register, platform.WithBearerToken(topologyToken))
+}
+
+func serveTopologyREST(t *testing.T, bundle *testutil.TestTLSBundle, register func(*mux.Router), opts ...platform.Option) grpc.ClientConnInterface {
+	t.Helper()
 	router := mux.NewRouter()
 	router.HandleFunc("/health/live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	register(router)
-	bundle := testutil.GenerateTestTLSBundle(t)
 	srv := httptest.NewUnstartedServer(router)
 	srv.TLS = bundle.ServerTLSConfig()
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(
-		platform.WithRESTAddr(srv.URL), platform.WithBearerToken(topologyToken), platform.WithTLSConfig(bundle.ClientTLSConfig())))
+	adapter, err := sdkrest.Connect(context.Background(), platform.NewOptions(append(opts,
+		platform.WithRESTAddr(srv.URL), platform.WithTLSConfig(bundle.ClientTLSConfig()))...))
 	return connection(t, adapter, err)
 }
 

@@ -133,6 +133,22 @@ func protoRPCStatus[Svc any, Req any, PReq interface {
 // URL Parameters
 // =============================================================================
 
+// DecodeQueryParams sets the fields of msg that the query string of r names,
+// by the rules of the daemon's own routes: a web service route that calls it
+// reads a query as the daemon does.
+func DecodeQueryParams(r *http.Request, msg proto.Message) error {
+	return decodeProtoParams(r.URL.Query(), msg.ProtoReflect())
+}
+
+// limitBody serves next with a request body of at most limit bytes; reading
+// past it fails, so the decoder answers 400 and holds no more than limit.
+func limitBody(limit int64, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next(w, r)
+	}
+}
+
 // decodeProtoParams sets the request fields that URL parameters name. A
 // parameter is a field's proto name or JSON name (num_bytes or numBytes); a
 // dotted name reaches into a singular message field (pagination.pageSize),

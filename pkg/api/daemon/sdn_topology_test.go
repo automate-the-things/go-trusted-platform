@@ -496,8 +496,12 @@ func topologyGrant(tenant string) *platformtoken.AuthorizedContext {
 func TestGetNetworkTopology_SystemGrantNeedsSDNRead(t *testing.T) {
 	svc := newTopologyTestService()
 	for name, withGrant := range map[string]func(context.Context, *platformtoken.AuthorizedContext) context.Context{
-		"QUIC":        quic.ContextWithAuthorizedContext,
-		"MCP":         mcp.ContextWithAuthorizedContext,
+		"QUIC": func(ctx context.Context, grant *platformtoken.AuthorizedContext) context.Context {
+			return quic.ContextWithAuthorizedContext(quic.ContextWithToken(ctx, "token"), grant)
+		},
+		"MCP": func(ctx context.Context, grant *platformtoken.AuthorizedContext) context.Context {
+			return mcp.ContextWithAuthorizedContext(mcp.ContextWithToken(ctx, "token"), grant)
+		},
 		"web service": webiam.SetAuthorizedContext,
 	} {
 		t.Run(name, func(t *testing.T) {

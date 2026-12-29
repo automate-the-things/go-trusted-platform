@@ -590,8 +590,15 @@ to start when either mount fails (`ErrTransportConstructionFailed`).
 absolute `/api/v1/sdn` paths) on a matcher-less subrouter behind the REST scope
 guard: bridges, ports, flows, VLANs, policies, zones and the network topology
 (`GET /api/v1/sdn/topology`; `OpSDNGetTopology` on QUIC and `sdn_get_topology`
-on MCP). A tenant's caller gets only its own part of the topology. Each route
-needs the `sdn` scope the gRPC catalog gives its `SDNService` rpc:
+on MCP). A tenant's caller gets only its own part of the topology. A caller of
+the system tenant gets every tenant's: a token by the scope `sdn:read`, or, when
+it carries no scopes, by the IAM policy decision in its tenant; a client
+certificate only when its stored IAM user has `sdn:read`, on every transport.
+The page is `?pagination.page=2&pagination.pageSize=50`, or the same fields in a
+JSON body of at most 64 KiB; the query wins. The web service serves the same
+route, with the same query, to any authenticated caller with `sdn:read`, while
+its other SDN routes need the admin role. Each route needs the `sdn` scope the
+gRPC catalog gives its `SDNService` rpc:
 
 | Routes | Scope |
 |--------|-------|

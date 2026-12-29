@@ -1172,13 +1172,13 @@ func (p *MCPServiceProvider) SDNListBridges(ctx context.Context) ([]interface{},
 	return result, nil
 }
 
-// SDNServiceServer implements mcp.SDNTopologyProvider. It returns nil while no
-// SDN service is wired, and sdn_get_topology then answers Unavailable.
-func (p *MCPServiceProvider) SDNServiceServer() platformv1.SDNServiceServer {
+// SDNGetNetworkTopology implements mcp.SDNTopologyProvider. It is the one
+// read sdn_get_topology needs, so the provider hands out no SDN servicer.
+func (p *MCPServiceProvider) SDNGetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
 	if p.sdnService == nil {
-		return nil
+		return nil, mcp.ErrAppServiceNotConfigured{Service: "sdn"}
 	}
-	return p.sdnService
+	return p.sdnService.GetNetworkTopology(ctx, req)
 }
 
 // SDNCreateBridge creates an SDN bridge.

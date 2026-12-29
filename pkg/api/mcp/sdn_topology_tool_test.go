@@ -34,7 +34,12 @@ type topologyTestProvider struct {
 	server platformv1.SDNServiceServer
 }
 
-func (p topologyTestProvider) SDNServiceServer() platformv1.SDNServiceServer { return p.server }
+func (p topologyTestProvider) SDNGetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error) {
+	if p.server == nil {
+		return nil, ErrAppServiceNotConfigured{Service: "sdn"}
+	}
+	return p.server.GetNetworkTopology(ctx, req)
+}
 
 // fakeTopologyServer records the request and the caller it was given.
 type fakeTopologyServer struct {

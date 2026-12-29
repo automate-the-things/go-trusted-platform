@@ -26,16 +26,16 @@ import (
 const sdnTopologyTool = "sdn_get_topology"
 
 // SDNTopologyProvider is implemented by a ServiceProvider that serves the
-// gRPC SDNService. sdn_get_topology calls that servicer, so it answers and
-// refuses exactly as gRPC does.
+// network topology. The method is the gRPC SDNService's, so sdn_get_topology
+// answers and refuses exactly as gRPC does; no other SDN operation is given.
 type SDNTopologyProvider interface {
-	// SDNServiceServer returns the gRPC SDNService servicer, or nil while no
-	// SDN service is wired.
-	SDNServiceServer() platformv1.SDNServiceServer
+	// SDNGetNetworkTopology answers ErrAppServiceNotConfigured while no SDN
+	// service is wired.
+	SDNGetNetworkTopology(ctx context.Context, req *platformv1.GetNetworkTopologyRequest) (*platformv1.GetNetworkTopologyResponse, error)
 }
 
 // sdnTopologyBinding binds sdn_get_topology to its gRPC method.
-var sdnTopologyBinding = grpcToolMethod(platformv1.SDNServiceServer.GetNetworkTopology)
+var sdnTopologyBinding = grpcToolMethod(SDNTopologyProvider.SDNGetNetworkTopology)
 
 // registerSDNTopologyTool registers sdn_get_topology.
 func (r *ToolRegistry) registerSDNTopologyTool() {
@@ -49,12 +49,9 @@ func (r *ToolRegistry) registerSDNTopologyTool() {
 // executeSDNGetTopology runs sdn_get_topology. The servicer decides from the
 // caller in ctx which hosts, bridges and ports the answer holds.
 func (r *ToolRegistry) executeSDNGetTopology(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	var server platformv1.SDNServiceServer
-	if provider, ok := r.service.(SDNTopologyProvider); ok {
-		server = provider.SDNServiceServer()
-	}
-	if server == nil {
+	provider, ok := r.service.(SDNTopologyProvider)
+	if !ok {
 		return nil, ErrAppServiceNotConfigured{Service: "sdn"}
 	}
-	return sdnTopologyBinding.call(server, ctx, args)
+	return sdnTopologyBinding.call(provider, ctx, args)
 }

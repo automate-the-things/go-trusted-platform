@@ -58,6 +58,30 @@ func AuthorizedContextFromContext(ctx context.Context) (*platformtoken.Authorize
 	return authCtx, ok
 }
 
+// TenantAuthorizationChecker is an AuthorizationChecker that also names the
+// tenant it decided in. The token of such a request carries no grant, so this
+// is how a handler learns the caller's verified tenant.
+type TenantAuthorizationChecker interface {
+	AuthorizationChecker
+	CheckTenantPermission(ctx context.Context, token, resource, action string) (tenantID string, allowed bool, err error)
+}
+
+// pepTenantKey is the context key of ContextWithPEPTenant.
+type pepTenantKey struct{}
+
+// ContextWithPEPTenant records the tenant in which the IAM PEP admitted a
+// token to the operation of this request.
+func ContextWithPEPTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, pepTenantKey{}, tenantID)
+}
+
+// PEPTenantFromContext returns the tenant ContextWithPEPTenant recorded; ok
+// is false when the PEP admitted no token in a named tenant.
+func PEPTenantFromContext(ctx context.Context) (string, bool) {
+	tenantID, ok := ctx.Value(pepTenantKey{}).(string)
+	return tenantID, ok && tenantID != ""
+}
+
 // tokenAuthorizedContext returns the AuthorizedContext only when a platform
 // token produced it. A peer authenticated by its client certificate alone
 // carries an AuthorizedContext too, under the same key, but no token; an

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/mux"
@@ -228,6 +229,17 @@ func TestSDNHandlers_RoutesDecodeTheProtoRequest(t *testing.T) {
 			assert.True(t, proto.Equal(route.want, svc.req), "got %v", svc.req)
 		})
 	}
+}
+
+// A topology request over the body limit is refused after limit bytes of it
+// are read, and the service is not called.
+func TestSDNHandlers_TopologyBodyLimit(t *testing.T) {
+	t.Parallel()
+	svc := &recordingSDN{}
+	rec := sdnServe(sdnRouter(svc), http.MethodGet, "/api/v1/sdn/topology", strings.Repeat(" ", MaxTopologyRequestBytes)+"{}")
+	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "too large")
+	assert.Empty(t, svc.rpc)
 }
 
 func TestSDNHandlers_ResponseIsProtoJSON(t *testing.T) {
