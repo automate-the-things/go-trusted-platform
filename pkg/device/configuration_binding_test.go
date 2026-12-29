@@ -14,9 +14,11 @@
 package device
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,7 +220,9 @@ func TestFindBoundProfile_ReadsTheStoreOnce(t *testing.T) {
 	require.NoError(t, err)
 	devices, err := NewService(ds)
 	require.NoError(t, err)
-	const count = 650
+	// More than two of the 1,000-record pages the storage backend is read in,
+	// and as many of the passes' own pages.
+	const count, backendPages = 2500, 3
 	ek := newEKCertForTest(t, 7901)
 	for id := uint64(1); id < count; id++ {
 		require.NoError(t, profiles.profileDAO.Save(ctx, &entities.DeviceProfile{ID: id, Name: "p" + strconv.FormatUint(id, 10)}))
@@ -231,7 +235,7 @@ func TestFindBoundProfile_ReadsTheStoreOnce(t *testing.T) {
 	profile, err := profiles.FindBoundProfile(ctx, &entities.Device{ID: 79, EKCert: ek})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(count), profile.ID)
-	assert.Equal(t, 1, storage.lists, "reads of the profiles")
+	assert.Equal(t, backendPages, storage.lists, "reads of the profiles")
 
 	leaf, err := entities.ParseEKCertPEM(ek)
 	require.NoError(t, err)
@@ -239,7 +243,7 @@ func TestFindBoundProfile_ReadsTheStoreOnce(t *testing.T) {
 	dev, err := devices.ResolveIDevID(ctx, "", leaf)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(count), dev.ID)
-	assert.Equal(t, 1, storage.lists, "reads of the devices")
+	assert.Equal(t, backendPages, storage.lists, "reads of the devices")
 }
 
 // TestProfileService_ReassignmentMovesTheConfiguration proves that a profile
@@ -303,6 +307,13 @@ func TestProfileService_AssignByMACAlone(t *testing.T) {
 		{"another address inside a rule two devices share", "52:54:00:00:74:01", shared, "52:54:00:00:74:02", false},
 		{"first address outside the MAC rule", "", rule, "52:54:00:00:74:02", false},
 		{"the same address in another spelling", "52:54:00:aa:74:01", nil, "52-54-00-AA-74-01", true},
+		{"the same address without separators", "52:54:00:aa:74:01", nil, "525400AA7401", true},
+		{"the same partial address", "52:54:00", nil, "52:54:00", false},
+		{"the same partial address without separators", "525400", nil, "525400", false},
+		{"the same address with a digit missing", "52:54:00:aa:74:1", nil, "52:54:00:aa:74:1", false},
+		{"the same text that is no address", "node-1", nil, "node-1", false},
+		{"the zero address", "00:00:00:00:00:00", nil, "00:00:00:00:00:00", false},
+		{"the broadcast address", "ff:ff:ff:ff:ff:ff", nil, "ff:ff:ff:ff:ff:ff", false},
 		{"another address", "52:54:00:00:74:01", nil, "52:54:00:00:74:02", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,9 +331,9 @@ func TestProfileService_AssignByMACAlone(t *testing.T) {
 }
 
 // TestProfileService_UpdateChangesTheBinding proves that an edit of a profile
-// keeps the EK certificate it sends back only for the device it belongs to. The
-// REST and MCP handlers merge a partial edit onto the stored profile, so they
-// send the certificate back with every edit.
+// keeps the stored EK certificate only for the device it belongs to: when the
+// edit sends the whole record back, as a gRPC client may, and when it carries
+// only the fields its request supplied, as the REST and MCP handlers send it.
 func TestProfileService_UpdateChangesTheBinding(t *testing.T) {
 	ctx := context.Background()
 	service, err := NewProfileService(testServiceDatastore(t))
@@ -343,30 +354,152 @@ func TestProfileService_UpdateChangesTheBinding(t *testing.T) {
 		}, ""},
 		{"another address alone", "", macA, func(p *entities.DeviceProfile) { p.MACAddress = macB }, ""},
 		{"a first address without a serial", "", "", func(p *entities.DeviceProfile) { p.MACAddress = macB }, ""},
-		{"serial removed, no address", "7801", "", func(p *entities.DeviceProfile) { p.EKSerial = "" }, ""},
 		{"another serial with its own certificate", "7801", "", func(p *entities.DeviceProfile) { p.EKSerial, p.EKCert = "7802", ekB }, ekB},
-		{"another network card of the same device", "7801", macA, func(p *entities.DeviceProfile) { p.MACAddress = macB }, ekA},
+		{"another address, the certificate's serial stored", "7801", macA, func(p *entities.DeviceProfile) { p.MACAddress = macB }, ""},
+		{"a first address, the certificate's serial stored", "7801", "", func(p *entities.DeviceProfile) { p.MACAddress = macB }, ""},
+		{"another address with the certificate's own serial", "", macA, func(p *entities.DeviceProfile) { p.EKSerial, p.MACAddress = "7801", macB }, ekA},
 		{"the certificate's own serial, recorded late", "", "", func(p *entities.DeviceProfile) { p.EKSerial = "7801" }, ekA},
-		{"serial removed, address kept", "7801", macA, func(p *entities.DeviceProfile) { p.EKSerial = "" }, ekA},
+		{"serial omitted", "7801", macA, func(p *entities.DeviceProfile) { p.EKSerial = "" }, ekA},
+		{"address omitted", "7801", macA, func(p *entities.DeviceProfile) { p.MACAddress = "" }, ekA},
 		{"the address in another spelling", "", macA, func(p *entities.DeviceProfile) { p.MACAddress = "52-54-00-AA-78-01" }, ekA},
 		{"a serial that is not the certificate's, unchanged", "other", "", func(p *entities.DeviceProfile) { p.Name = "renamed" }, ekA},
 		{"neither serial nor address", "", "", func(p *entities.DeviceProfile) { p.Name = "renamed" }, ekA},
 	} {
+		for form, supplied := range map[string]bool{"whole record": false, "supplied fields": true} {
+			t.Run(tc.name+", "+form, func(t *testing.T) {
+				id := uint64(i + 1)
+				require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: id, Name: tc.name, Role: entities.DeviceRoleWorker,
+					EKSerial: tc.serial, MACAddress: tc.mac, EKCert: ekA}))
+				edited, err := service.Get(ctx, id)
+				require.NoError(t, err)
+				tc.edit(edited)
+				wantSerial, wantMAC := cmp.Or(edited.EKSerial, tc.serial), cmp.Or(edited.MACAddress, tc.mac)
+				if supplied {
+					omitUnchangedBinding(edited, tc.serial, tc.mac, ekA)
+				}
+				require.NoError(t, service.Update(ctx, edited))
+				stored, err := service.Get(ctx, id)
+				require.NoError(t, err)
+				assert.True(t, tc.want == stored.EKCert, "stored certificate: %q", stored.EKCert)
+				assert.Equal(t, wantSerial, stored.EKSerial)
+				assert.Equal(t, wantMAC, stored.MACAddress)
+				assert.Equal(t, stored.EKCert, edited.EKCert, "the caller answers with the stored certificate")
+			})
+		}
+	}
+}
+
+// omitUnchangedBinding empties the binding fields that an edit did not change,
+// as a handler does for the fields its request leaves out.
+func omitUnchangedBinding(edited *entities.DeviceProfile, serial, mac, ekCert string) {
+	if edited.EKSerial == serial {
+		edited.EKSerial = ""
+	}
+	if edited.MACAddress == mac {
+		edited.MACAddress = ""
+	}
+	if edited.EKCert == ekCert {
+		edited.EKCert = ""
+	}
+}
+
+// TestProfileService_UpdateAppliesToTheCurrentRecord proves that an edit that
+// omits the binding is applied to the binding stored when it saves, whatever
+// changed since its caller read the profile.
+func TestProfileService_UpdateAppliesToTheCurrentRecord(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewProfileService(testServiceDatastore(t))
+	require.NoError(t, err)
+	ekA := newEKCertForTest(t, 7811)
+	for i, tc := range []struct {
+		name   string
+		before entities.DeviceProfile
+		change func(id uint64) error
+		want   entities.DeviceProfile
+	}{
+		{"an assignment cleared the certificate", entities.DeviceProfile{EKSerial: "7811", EKCert: ekA},
+			func(id uint64) error { return service.AssignToDeviceWithEK(ctx, id, "7812", "", "") },
+			entities.DeviceProfile{EKSerial: "7812"}},
+		{"an operator prestaged a certificate", entities.DeviceProfile{EKFirstUse: true},
+			func(id uint64) error { return service.AssignToDeviceWithEK(ctx, id, "7811", "", ekA) },
+			entities.DeviceProfile{EKSerial: "7811", EKCert: ekA}},
+		{"the certificate was prestaged and cleared", entities.DeviceProfile{EKFirstUse: true},
+			func(id uint64) error {
+				return errors.Join(service.AssignToDeviceWithEK(ctx, id, "7811", "", ekA), service.UnassignFromDevice(ctx, id))
+			}, entities.DeviceProfile{}},
+		{"nothing changed, the profile is armed", entities.DeviceProfile{EKFirstUse: true},
+			func(uint64) error { return nil }, entities.DeviceProfile{EKFirstUse: true}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id := uint64(i + 1)
-			require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: id, Name: tc.name, Role: entities.DeviceRoleWorker,
-				EKSerial: tc.serial, MACAddress: tc.mac, EKCert: ekA}))
-			edited, err := service.Get(ctx, id)
+			before := tc.before
+			before.ID, before.Name, before.Role = uint64(i+1), "before", entities.DeviceRoleWorker
+			require.NoError(t, service.Save(ctx, &before))
+			edit, err := service.Get(ctx, before.ID)
 			require.NoError(t, err)
-			tc.edit(edited)
-			require.NoError(t, service.Update(ctx, edited))
-			stored, err := service.Get(ctx, id)
+			require.NoError(t, tc.change(before.ID))
+			edit.Name = "renamed"
+			edit.EKSerial, edit.MACAddress, edit.EKCert, edit.EKFirstUse = "", "", "", false
+			require.NoError(t, service.Update(ctx, edit))
+			stored, err := service.Get(ctx, before.ID)
 			require.NoError(t, err)
-			assert.True(t, tc.want == stored.EKCert, "stored certificate: %q", stored.EKCert)
-			assert.Equal(t, edited.EKSerial, stored.EKSerial)
-			assert.Equal(t, edited.MACAddress, stored.MACAddress)
+			assert.Equal(t, "renamed", stored.Name)
+			assert.Equal(t, tc.want.EKSerial, stored.EKSerial)
+			assert.Equal(t, tc.want.EKCert, stored.EKCert)
+			assert.Equal(t, tc.want.EKFirstUse, stored.EKFirstUse)
 		})
 	}
+}
+
+// pausedProfiles holds one Get, after it has read the record, until released.
+type pausedProfiles struct {
+	dao.DeviceProfileDAO
+	read    chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *pausedProfiles) Get(ctx context.Context, id uint64) (*entities.DeviceProfile, error) {
+	profile, err := p.DeviceProfileDAO.Get(ctx, id)
+	p.once.Do(func() {
+		close(p.read)
+		<-p.release
+	})
+	return profile, err
+}
+
+// TestProfileService_ChangesDoNotOverlap proves that an assignment waits for an
+// edit that has read the record and not saved it yet, so the edit cannot put
+// back the certificate the assignment clears.
+func TestProfileService_ChangesDoNotOverlap(t *testing.T) {
+	ctx := context.Background()
+	service, err := NewProfileService(testServiceDatastore(t))
+	require.NoError(t, err)
+	require.NoError(t, service.Save(ctx, &entities.DeviceProfile{ID: 1, Name: "before", Role: entities.DeviceRoleWorker,
+		EKSerial: "7821", EKCert: newEKCertForTest(t, 7821)}))
+	paused := &pausedProfiles{DeviceProfileDAO: service.profileDAO, read: make(chan struct{}), release: make(chan struct{})}
+	service.profileDAO = paused
+
+	edited, assigned := make(chan error, 1), make(chan error, 1)
+	go func() {
+		edited <- service.Update(ctx, &entities.DeviceProfile{ID: 1, Name: "renamed", Role: entities.DeviceRoleWorker})
+	}()
+	<-paused.read
+	go func() { assigned <- service.AssignToDeviceWithEK(ctx, 1, "7822", "", "") }()
+	select {
+	case err := <-assigned:
+		t.Errorf("the assignment did not wait for the edit: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(paused.release)
+	require.NoError(t, <-edited)
+	if !t.Failed() {
+		require.NoError(t, <-assigned)
+	}
+	stored, err := service.Get(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "renamed", stored.Name)
+	assert.Equal(t, "7822", stored.EKSerial)
+	assert.Empty(t, stored.EKCert)
 }
 
 // TestProfileService_FindBoundProfile_SeededShapes covers the records the

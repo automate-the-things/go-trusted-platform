@@ -63,8 +63,8 @@ type DeviceService interface {
 `DeviceProfileService` adds `FindByMACAddress`, `FindBySerial`,
 `FindMatchingProfile`, `FindProfileForDevice` (EK binding first, else match
 rules, else `ErrNoProfileForDevice`), `AssignToDeviceWithEK`,
-`UnassignFromDevice`. Its `Update` also takes `...ProfileUpdateOption`; the one
-option is `ClearTLSServerName`.
+`UnassignFromDevice`. Its `Update` also takes `...ProfileUpdateOption`:
+`ClearTLSServerName`, `ClearEKCert` and `ClearEKFirstUse`.
 
 `DeviceTemplateService` adds `FindByName(ctx, tenantID, name)`, `ToProfile`,
 `ToProfileWithConfigOverrides`.
@@ -234,7 +234,14 @@ assertion.
    omits** for `PCRBaseline`, `TLSServerName` (unless `ClearTLSServerName` is
    passed; passing it with a name is `ErrTLSServerNameClearConflict`),
    `DICEDeviceID`, `DeviceClass`, `GoldenFWHash`, `Assigned`/`AssignedAt`,
-   `TenantID`, `BMC` and `WorkloadPCR`. **`TemplateService.Update` replaces the
+   `TenantID`, `BMC`, `WorkloadPCR` and the device binding (`EKSerial`,
+   `MACAddress`, `EKCert`, `EKFirstUse`; `ClearEKCert` and `ClearEKFirstUse`
+   ask for the empty value). A handler that merges a request onto a record it
+   read passes the binding fields only as the request supplied them: the
+   service fills the others from the record stored at the save. One mutex per
+   `ProfileService` holds each read and its save together; the store has no
+   conditional write for a profile, so two control-plane nodes that save one
+   profile at the same moment are not ordered. **`TemplateService.Update` replaces the
    whole template** and keeps only `CreatedAt`.
 5. **IDs fit in 2^53.** `NewID()` = 21-bit seconds-since-2024 prefix `<<32` |
    32-bit process counter. Monotonic within a process; the time prefix advances
@@ -270,12 +277,14 @@ assertion.
    the timestamp. An assignment without a certificate clears a stored `EKCert`
    that belongs to another device: one whose own serial is not the given EK
    serial or, when only a MAC address is given, one on a profile that did not
-   record exactly that address before. A profile with no recorded address loses
+   record exactly that address before. Both addresses must be complete: a part
+   of one never counts as equal. A profile with no recorded address loses
    the certificate even when its MAC rule fits: a rule may fit several devices.
    `Update` applies the same rule (`certStays`) to an edit that changes the
-   serial or the address and sends the stored certificate back, as the REST and
-   MCP merges do. An edit that changes neither keeps the certificate, and one
-   that brings another certificate stores that one.
+   serial or the address: only a value that differs from the stored one names a
+   device, so an edit of the address alone does not lean on the stored serial.
+   An edit that changes neither keeps the certificate, and one that brings
+   another certificate stores that one.
 11. **Unassignment is total.** `UnassignFromDevice` clears `EKSerial`,
    `MACAddress`, `EKCert`, `DICEDeviceID`, `Assigned` and `AssignedAt`: every
    field that binds the profile to one device. `GoldenFWHash` and

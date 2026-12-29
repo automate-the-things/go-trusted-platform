@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/device"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/device/entities"
 )
 
@@ -28,6 +29,28 @@ import (
 // the response, so a network override sent to create-profile was discarded
 // with a 2xx while the same body on the CRUD route was honoured. Two callers,
 // one function: parity between the routes is structural, not tested.
+
+// valueOrZero reads an optional request field; an omitted one is the zero value.
+func valueOrZero[T any](field *T) T {
+	if field == nil {
+		var zero T
+		return zero
+	}
+	return *field
+}
+
+// ekBindingClears lists the EK fields a PUT clears: the ones it sends with an
+// explicit empty value. An omitted field keeps what is stored.
+func ekBindingClears(req *ProfileRequest) []device.ProfileUpdateOption {
+	var opts []device.ProfileUpdateOption
+	if req.EKCert != nil && *req.EKCert == "" {
+		opts = append(opts, device.ClearEKCert)
+	}
+	if req.EKFirstUse != nil && !*req.EKFirstUse {
+		opts = append(opts, device.ClearEKFirstUse)
+	}
+	return opts
+}
 
 // profileRequestToEntity maps a ProfileRequest onto a DeviceProfile entity.
 // A nil request maps to a nil entity so callers that treat the body as
@@ -48,8 +71,8 @@ func profileRequestToEntity(req *ProfileRequest) (*entities.DeviceProfile, error
 		Role:       role,
 		EventLog:   req.EventLog,
 		EKSerial:   req.EKSerial,
-		EKCert:     req.EKCert,
-		EKFirstUse: req.EKFirstUse,
+		EKCert:     valueOrZero(req.EKCert),
+		EKFirstUse: valueOrZero(req.EKFirstUse),
 		MACAddress: req.MACAddress,
 		Config:     req.Config,
 		Assigned:   req.Assigned,

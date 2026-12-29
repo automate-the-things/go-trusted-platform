@@ -251,13 +251,13 @@ func TestProfileService_PinFirstUseEK_ReseedReopens(t *testing.T) {
 func TestProfileService_ExplicitEKCertSpendsFirstUse(t *testing.T) {
 	ctx := context.Background()
 	const id = 7120
-	edit := func(change func(p *entities.DeviceProfile)) func(*testing.T, *ProfileService) {
+	edit := func(change func(p *entities.DeviceProfile), opts ...ProfileUpdateOption) func(*testing.T, *ProfileService) {
 		return func(t *testing.T, service *ProfileService) {
 			t.Helper()
 			profile, err := service.Get(ctx, id)
 			require.NoError(t, err)
 			change(profile)
-			require.NoError(t, service.Update(ctx, profile))
+			require.NoError(t, service.Update(ctx, profile, opts...))
 		}
 	}
 	assign := func(certPEM string) func(*testing.T, *ProfileService) {
@@ -277,7 +277,7 @@ func TestProfileService_ExplicitEKCertSpendsFirstUse(t *testing.T) {
 	clearing := map[string]func(*testing.T, *ProfileService){
 		"an assignment to another device": assign(""),
 		"an edit of the serial":           edit(func(p *entities.DeviceProfile) { p.EKSerial = "moved" }),
-		"an edit without the certificate": edit(func(p *entities.DeviceProfile) { p.EKCert = "" }),
+		"an edit that clears it":          edit(func(p *entities.DeviceProfile) { p.EKCert = "" }, ClearEKCert),
 		"an unassignment": func(t *testing.T, service *ProfileService) {
 			t.Helper()
 			require.NoError(t, service.UnassignFromDevice(ctx, id))
@@ -300,6 +300,17 @@ func TestProfileService_ExplicitEKCertSpendsFirstUse(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("an edit disarms the profile only on request", func(t *testing.T) {
+		service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: id, Name: "armed", EKFirstUse: true})
+		disarm := func(p *entities.DeviceProfile) { p.EKFirstUse = false }
+		edit(disarm)(t, service)
+		got, err := service.Get(ctx, id)
+		require.NoError(t, err)
+		assert.True(t, got.EKFirstUse, "an omitted flag keeps the stored one")
+		edit(disarm, ClearEKFirstUse)(t, service)
+		require.ErrorAs(t, service.PinFirstUseEK(ctx, id, testEKCertPEM), new(ErrEKFirstUseSpent))
+	})
 
 	t.Run("an armed profile without a certificate stays armed", func(t *testing.T) {
 		service := newFirstUseProfileService(t, &entities.DeviceProfile{ID: id, Name: "armed", EKFirstUse: true})

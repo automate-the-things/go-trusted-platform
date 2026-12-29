@@ -381,11 +381,15 @@ EK-bound config delivery and remote UKI signing:
 `ek_cert` prestages the PEM-encoded hardware EK certificate; a non-empty
 value that does not parse as a PEM X.509 certificate is rejected with
 `400 Bad Request`. The certificate is public key material, so profile
-reads echo it back for operator auditability. A `PUT` that changes `ek_serial`
-or `mac_address` and carries the stored certificate keeps it only under the rule
-of the assignment below: its own serial is the resulting `ek_serial` or, with no
-`ek_serial`, the address is the one recorded before. Another certificate in the
-request is stored. See
+reads echo it back for operator auditability. On `PUT` an omitted, `null` or
+empty `ek_serial` or `mac_address` keeps the stored value, and so does an
+omitted or `null` `ek_cert` or `ek_first_use`. An explicit `"ek_cert": ""` or
+`"ek_first_use": false` clears it; unassign clears the serial and the address.
+A `PUT` that changes `ek_serial` or `mac_address` keeps the stored certificate
+only under the rule of the assignment below: its own serial is the `ek_serial`
+given or, with no `ek_serial`, the address is the one recorded before. A request
+that repeats the stored `ek_serial` and changes the address ends the binding.
+Another certificate in the request is stored. See
 [config delivery](../provisioning/config-delivery.md) for the EK-binding
 contract.
 
@@ -558,7 +562,7 @@ EK certificate, from a virtual or a hardware TPM; it must parse as a PEM X.509
 certificate. Without `ek_cert`, a previously stored certificate stays only when it
 belongs to the device the request names: its own serial is `ek_serial`, or the
 request gives no `ek_serial` and `mac_address` is exactly the address the
-profile already records. Otherwise it is cleared, and the profile's configuration is not served
+profile already records, a complete address and not a part of one. Otherwise it is cleared, and the profile's configuration is not served
 to an enrolled device until the new device's certificate is recorded. To give a
 bound device another network card, send its `ek_serial` with the new
 `mac_address`.
