@@ -28,6 +28,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 	quicbaasca "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/ca"
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
+	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/certlist"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/ca/issuance"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/logging"
 	platformv1 "github.com/jeremyhahn/go-trusted-platform/sdk/go/gen"
@@ -35,11 +36,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
-)
-
-const (
-	caDefaultPageSize uint32 = 50
-	caMaxPageSize     uint32 = 1000
 )
 
 // ErrCANotInitialized is the FailedPrecondition every CA call answers when
@@ -344,59 +340,7 @@ func (s *CAGRPCService) ListCertificates(ctx context.Context, req *platformv1.Li
 	if ca == nil {
 		return nil, status.Error(codes.FailedPrecondition, ErrCANotInitialized{}.Error())
 	}
-
-	pagination := req.GetPagination()
-	pageSize := caDefaultPageSize
-	if pagination != nil && pagination.GetPageSize() > 0 {
-		pageSize = pagination.GetPageSize()
-	}
-	if pageSize > caMaxPageSize {
-		pageSize = caMaxPageSize
-	}
-
-	certStore := ca.CertStore()
-	if certStore == nil {
-		return nil, status.Error(codes.FailedPrecondition, "certificate store not available")
-	}
-
-	// Collect certificates (root and intermediate for now)
-	var certificates []*platformv1.CertificateSummary
-
-	rootCert, err := ca.TrustedRoot()
-	if err == nil && rootCert != nil {
-		certificates = append(certificates, s.certToSummaryProto(rootCert))
-	}
-
-	intermediateCert, err := ca.TrustedIntermediate()
-	if err == nil && intermediateCert != nil {
-		certificates = append(certificates, s.certToSummaryProto(intermediateCert))
-	}
-
-	// Get certificates from cert store
-	certs, listErr := certStore.ListCertificates()
-	if listErr == nil {
-		for _, cert := range certs {
-			certificates = append(certificates, s.certToSummaryProto(cert))
-		}
-	}
-
-	// Apply pagination
-	totalItems := uint64(len(certificates))
-	totalPages := uint32((totalItems + uint64(pageSize) - 1) / uint64(pageSize))
-	if uint32(len(certificates)) > pageSize {
-		certificates = certificates[:pageSize]
-	}
-
-	return &platformv1.ListCertificatesResponse{
-		Certificates: certificates,
-		Pagination: &platformv1.PaginationResponse{
-			Page:       1,
-			PageSize:   pageSize,
-			TotalPages: totalPages,
-			TotalItems: totalItems,
-		},
-		Timestamp: timestamppb.Now(),
-	}, nil
+	return certlist.List(ca, ca.CertStore(), req)
 }
 
 // RevokeCertificate revokes a certificate.

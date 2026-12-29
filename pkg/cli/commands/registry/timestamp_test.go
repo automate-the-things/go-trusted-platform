@@ -1,10 +1,12 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-trusted-platform/pkg/cli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,9 +27,9 @@ func TestUnixSecondsRendersRFC3339(t *testing.T) {
 	assert.Equal(t, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), decoded.CreatedAt)
 	assert.Equal(t, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), decoded.PushedAt)
 
-	yamlValue, err := unixSeconds(1704067200).MarshalYAML()
-	require.NoError(t, err)
-	assert.Equal(t, "2024-01-01T00:00:00Z", yamlValue)
+	var out bytes.Buffer
+	require.NoError(t, cli.NewPrinterWithWriter(cli.OutputFormatYAML, true, &out).Print(item))
+	assert.Contains(t, out.String(), "created_at: \"2024-01-01T00:00:00Z\"")
 }
 
 // TestUnixSecondsRejectsNumberDecode proves the rendered form is no longer
