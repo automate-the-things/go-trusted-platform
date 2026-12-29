@@ -154,7 +154,10 @@ func (b *vbootSmcOEMIPMI) Name() string { return smcOEMBackendName }
 // Returns ErrBootOverrideUnsupported for devices the OEM command
 // cannot route (anything other than PXE and the None clear — see
 // smcOEMBootDeviceCode). The dispatcher in redfish.go.SetBootDevice
-// falls back to the standard Redfish PATCH path on that signal.
+// falls back to the standard Redfish PATCH path on that signal. The same
+// error with a Cause means the command routes the device but the port guard
+// refused the session: the dispatcher then fails a PXE request, because this
+// firmware ignores the PATCH when the disk has a UEFI entry.
 func (b *vbootSmcOEMIPMI) SetBootDevice(ctx context.Context, device BootDevice, persistent bool) error {
 	if _, ok := smcOEMBootDeviceCode(device); !ok {
 		return ErrBootOverrideUnsupported{
@@ -166,14 +169,16 @@ func (b *vbootSmcOEMIPMI) SetBootDevice(ctx context.Context, device BootDevice, 
 	}
 
 	// Port 623 may be another controller's when the Redfish port is not
-	// a standard one, so the account stays on the port it belongs to and
-	// the dispatcher uses the Redfish PATCH.
+	// a standard one, so the account stays on the port it belongs to. The
+	// cause tells the dispatcher that the PATCH is no substitute for this
+	// device.
 	if err := checkAlternatePort(b.c.config, ipmiDefaultPort); err != nil {
 		return ErrBootOverrideUnsupported{
 			Backend: b.Name(),
 			Vendor:  "Supermicro",
 			Device:  string(device),
 			Reason:  err.Error(),
+			Cause:   err,
 		}
 	}
 

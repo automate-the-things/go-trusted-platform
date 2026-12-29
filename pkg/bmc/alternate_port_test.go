@@ -149,8 +149,42 @@ func TestDiscoverMACs_NonstandardIPMIPortNeverUsesTheRedfishPort(t *testing.T) {
 	}
 }
 
+// On a nonstandard Redfish port a PXE boot of an X10 board fails: the OEM
+// command it needs is refused, and the firmware ignores the Redfish PATCH
+// when the disk has a UEFI entry. The clear still goes out as a PATCH.
+func TestRedfishClient_SetBootDevice_NonstandardPort(t *testing.T) {
+	server, state := mockRedfishServer(t)
+	t.Cleanup(server.Close)
+	state.manufacturer = "Supermicro"
+	state.model = "X10SDV-TP8F"
+	client := newTestRedfishClient(t, server)
+	t.Cleanup(func() { client.Close() })
+	client.config = &Config{Address: "127.0.0.1", Port: 8443, Username: altPortUser, Password: altPortPassword}
+	client.openIPMISession = func(context.Context, *Config, *slog.Logger) (ipmiSession, error) {
+		t.Error("an IPMI session was opened on port 623")
+		return newFakeIPMISession(), nil
+	}
+
+	err := client.SetBootDevice(context.Background(), BootDevicePXE, false)
+	var boot ErrBootDevice
+	if !errors.As(err, &boot) || boot.Device != string(BootDevicePXE) {
+		t.Errorf("SetBootDevice(PXE) = %v, want ErrBootDevice", err)
+	}
+	assertPortRefused(t, err)
+	if state.bootTarget != "Hdd" {
+		t.Errorf("PATCH target = %q after the refusal, want the untouched Hdd", state.bootTarget)
+	}
+
+	if err := client.SetBootDevice(context.Background(), BootDeviceNone, false); err != nil {
+		t.Errorf("SetBootDevice(None): %v", err)
+	}
+	if state.bootTarget != "None" || state.bootEnabled != bootOverrideDisabled {
+		t.Errorf("clear = (%q, %q), want (None, Disabled)", state.bootTarget, state.bootEnabled)
+	}
+}
+
 // The Supermicro boot override of a Redfish controller on a nonstandard port
-// opens no IPMI session on 623; the dispatcher then uses the Redfish PATCH.
+// opens no IPMI session on 623.
 func TestVbootSmcOEMIPMI_NonstandardPortOpensNoSession(t *testing.T) {
 	opened := false
 	rc := &redfishClient{
