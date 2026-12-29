@@ -65,7 +65,9 @@ func New(t *testing.T, limits map[quota.ResourceType]int64) (*Store, *computequo
 		quotas.SetLimit(resource, limit)
 	}
 	s.keep(t, &quota.Record{TenantID: Tenant, Limits: quotas})
-	return s, s.Guard(t, Caller)
+	guard := s.Guard(t, Caller)
+
+	return s, guard
 }
 
 // Caller names Tenant for every request.
