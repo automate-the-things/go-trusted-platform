@@ -166,6 +166,13 @@ over NBD. It depends on the platform and the architecture:
 | Generic, `aarch64` | refused: needs `x86_64` | refused: needs `x86_64` |
 | Raspberry Pi (`platform: raspberrypi`, `aarch64`) | accepted | refused: needs `x86_64` |
 
+A `diskless-nbd` node needs network boot: leave `boot_method` unset or set it
+to `pxe`. `boot_method: virtual-media` is refused, because virtual media cannot
+hand the node its NBD boot parameters. When a node without a local disk has a
+management controller, the tooling keeps the network as its boot device after
+the install, because it needs the boot server at every start; a node with a disk
+is set to boot from the disk.
+
 The FIPS column applies when `platformctl` itself runs in FIPS mode. A refusal
 comes when the file is validated and names the node and what is missing. An
 accepted `diskless-nbd` node cannot finish its install yet
@@ -397,7 +404,7 @@ attempt; the message names the fix.
 | `boot_method` | Use when | Needs |
 |---|---|---|
 | `pxe` (default) | The node's data NIC is on the provisioning network | Nothing extra |
-| `virtual-media` | The data NIC is not cabled, is on the wrong VLAN, or network boot is unavailable | A management controller and `iso_path` |
+| `virtual-media` | The data NIC is not cabled, is on the wrong VLAN, or network boot is unavailable | A management controller and `iso_path`; not for a `diskless-nbd` node |
 | *(neither, no controller)* | The machine has no out-of-band management at all | You set its boot order; the tooling only watches |
 
 A machine with no management controller gets **zero** hardware operations — no
