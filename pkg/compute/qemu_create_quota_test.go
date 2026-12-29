@@ -229,6 +229,32 @@ func TestDeleteVM_Frees(t *testing.T) {
 	require.EqualValues(t, 2, used, "a failed delete gives nothing back")
 }
 
+func TestQuotaHold_Record(t *testing.T) {
+	orch, records := newQuotaVMOrchestrator(t, 1)
+	guard := orch.quotaGuard
+	hold, err := guard.Reserve(context.Background(), QuotaKindVM, "vm-1", 2, 1024, 20)
+	require.NoError(t, err)
+	require.NoError(t, hold.Commit(context.Background()))
+	record := hold.Record()
+	require.Equal(t, "vms=1 vcpus=2 memory=1024 disk=20 tenant="+quotaTestTenant, record)
+
+	read, err := guard.HoldOf(QuotaKindVM, "vm-1", record)
+	require.NoError(t, err)
+	require.Equal(t, record, read.Record())
+	read.GiveBack(context.Background())
+	requireNothingTaken(t, records)
+	require.Empty(t, read.Record())
+
+	none, err := guard.HoldOf(QuotaKindVM, "vm-1", "")
+	require.NoError(t, err)
+	require.Nil(t, none)
+	require.Empty(t, none.Record())
+	for _, bad := range []string{"vms=1", "vms=1 tenant=", "vms=0 tenant=a", "vms=-1 tenant=a", "vms tenant=a", "cars=1 tenant=a"} {
+		_, err = guard.HoldOf(QuotaKindVM, "vm-1", bad)
+		require.Error(t, err, bad)
+	}
+}
+
 func TestDiskSizeGB(t *testing.T) {
 	for size, want := range map[string]int{"20G": 20, "20g": 20, "512M": 1, "1T": 1024, "1073741824": 1, "1073741825": 2, "0": 0} {
 		got, err := diskSizeGB(size)

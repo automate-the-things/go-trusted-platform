@@ -33,6 +33,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -54,6 +55,7 @@ const (
 	vmIDTagKey      = "trusted-platform-vm-id"
 	nameTagKey      = "trusted-platform-name"
 	snapNameTagKey  = "trusted-platform-snapshot-name"
+	quotaTagKey     = "trusted-platform-quota"
 )
 
 // adminUsername is the OSProfile admin user set on created VMs. Access is
@@ -104,6 +106,15 @@ type AzureOrchestrator struct {
 	// so waits complete instantly against the fake API.
 	pollInterval time.Duration
 	pollTimeout  time.Duration
+
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *compute.QuotaGuard
+}
+
+// SetQuotaGuard makes every create reserve through guard. Set it once, before
+// the orchestrator handles requests.
+func (o *AzureOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+	o.quotaGuard = guard
 }
 
 // New constructs an AzureOrchestrator with live ARM clients built from the
@@ -181,6 +192,32 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 	}
 
 	name := profile.Name
+	if o.quotaGuard != nil {
+		// Azure answers a create of an existing name by updating that VM, which
+		// already holds its own part of a quota.
+		if _, err := o.describeVM(ctx, name); err == nil {
+			return nil, compute.ErrInstanceAlreadyExists
+		} else if !errors.Is(err, compute.ErrInstanceNotFound) {
+			return nil, err
+		}
+	}
+	// The quota has no limit for a VM size, so a VM counts as one VM. The tag
+	// keeps that for the delete.
+	hold, err := o.quotaGuard.Reserve(ctx, compute.QuotaKindVM, name, 0, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	created := false
+	defer func() {
+		if !created {
+			hold.GiveBack(ctx)
+		}
+	}()
+	tags := o.resourceTags(name, "")
+	if record := hold.Record(); record != "" {
+		tags[quotaTagKey] = to.Ptr(record)
+	}
+
 	sshKey, err := generateSSHAuthorizedKey()
 	if err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrTrustedLaunchUnsupported, Cause: err}
@@ -188,7 +225,7 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 
 	params := armcompute.VirtualMachine{
 		Location: to.Ptr(o.azure.Location),
-		Tags:     o.resourceTags(name, ""),
+		Tags:     tags,
 		Properties: &armcompute.VirtualMachineProperties{
 			HardwareProfile: &armcompute.HardwareProfile{
 				VMSize: to.Ptr(armcompute.VirtualMachineSizeTypes(o.azure.VMSize)),
@@ -230,11 +267,18 @@ func (o *AzureOrchestrator) Create(ctx context.Context, profile *entities.Device
 		}
 	}
 
-	created, err := o.client.CreateVM(ctx, name, params)
+	azVM, err := o.client.CreateVM(ctx, name, params)
 	if err != nil {
 		return nil, &APIError{Op: "CreateVM", Err: err}
 	}
-	instance := o.toInstance(created, powerStateStarting)
+	if err := hold.Commit(ctx); err != nil {
+		if delErr := o.client.DeleteVM(context.WithoutCancel(ctx), name); delErr != nil {
+			o.logger.Error(delErr, "failed to delete the VM of a failed create", "id", name)
+		}
+		return nil, err
+	}
+	created = true
+	instance := o.toInstance(azVM, powerStateStarting)
 	o.logger.Infof("Launched Trusted Launch VM %s (size=%s, image=%s)", instance.ID, o.azure.VMSize, o.azure.ImageReference)
 	return instance, nil
 }
@@ -269,8 +313,20 @@ func (o *AzureOrchestrator) Delete(ctx context.Context, instanceID string) error
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
-	if err := o.client.DeleteVM(ctx, instanceID); err != nil {
-		return &APIError{Op: "DeleteVM", Err: err}
+	err := o.quotaGuard.Delete(ctx, instanceID, func() (string, error) {
+		azVM, err := o.describeVM(ctx, instanceID)
+		if err != nil {
+			return "", err
+		}
+		return tagValue(azVM.Tags, quotaTagKey), nil
+	}, func() error {
+		if err := o.client.DeleteVM(ctx, instanceID); err != nil {
+			return &APIError{Op: "DeleteVM", Err: err}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	o.logger.Infof("Deleted VM %s", instanceID)
 	return nil

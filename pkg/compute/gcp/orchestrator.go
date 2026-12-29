@@ -33,6 +33,7 @@ package gcp
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	computepb "cloud.google.com/go/compute/apiv1/computepb"
@@ -54,6 +55,10 @@ const (
 	nameLabelKey      = "trusted-platform-name"
 	snapNameLabelKey  = "trusted-platform-snapshot-name"
 )
+
+// quotaDescriptionPrefix starts the description of an instance that holds a
+// part of a tenant's quota.
+const quotaDescriptionPrefix = "trusted-platform quota: "
 
 // defaultPollInterval and defaultPollTimeout bound the state-transition
 // polling used by Wait. They are overridable on the orchestrator for tests.
@@ -98,6 +103,15 @@ type GCPOrchestrator struct {
 	// shrink them so waits complete instantly against the fake API.
 	pollInterval time.Duration
 	pollTimeout  time.Duration
+
+	// quotaGuard reserves every create from its tenant's quota.
+	quotaGuard *compute.QuotaGuard
+}
+
+// SetQuotaGuard makes every create reserve through guard. Set it once, before
+// the orchestrator handles requests.
+func (o *GCPOrchestrator) SetQuotaGuard(guard *compute.QuotaGuard) {
+	o.quotaGuard = guard
 }
 
 // New constructs a GCPOrchestrator with live GCE clients built from the
@@ -171,7 +185,21 @@ func (o *GCPOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		return nil, compute.ErrInvalidProfile
 	}
 
+	// The quota has no limit for a machine type, so an instance counts as one
+	// VM. The description keeps that for the delete: unlike a label it takes any
+	// character of a tenant ID.
 	name := sanitizeInstanceName(profile.Name)
+	hold, err := o.quotaGuard.Reserve(ctx, compute.QuotaKindVM, name, 0, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	created := false
+	defer func() {
+		if !created {
+			hold.GiveBack(ctx)
+		}
+	}()
+
 	enable := true
 	inst := &computepb.Instance{
 		Name:        ptr(name),
@@ -191,12 +219,22 @@ func (o *GCPOrchestrator) Create(ctx context.Context, profile *entities.DevicePr
 		}},
 		NetworkInterfaces: []*computepb.NetworkInterface{o.networkInterface()},
 	}
+	if record := hold.Record(); record != "" {
+		inst.Description = ptr(quotaDescriptionPrefix + record)
+	}
 
-	created, err := o.client.InsertInstance(ctx, inst)
+	gceInst, err := o.client.InsertInstance(ctx, inst)
 	if err != nil {
 		return nil, &APIError{Op: "InsertInstance", Err: err}
 	}
-	instance := o.toInstance(created, profile.Name)
+	if err := hold.Commit(ctx); err != nil {
+		if delErr := o.client.DeleteInstance(context.WithoutCancel(ctx), name); delErr != nil {
+			o.logger.Error(delErr, "failed to delete the instance of a failed create", "id", name)
+		}
+		return nil, err
+	}
+	created = true
+	instance := o.toInstance(gceInst, profile.Name)
 	o.logger.Infof("Launched Shielded VM %s (machine=%s, image=%s)", instance.ID, o.gcp.MachineType, o.gcp.SourceImage)
 	return instance, nil
 }
@@ -230,8 +268,23 @@ func (o *GCPOrchestrator) Delete(ctx context.Context, instanceID string) error {
 	if instanceID == "" {
 		return compute.ErrInvalidInstanceID
 	}
-	if err := o.client.DeleteInstance(ctx, instanceID); err != nil {
-		return &APIError{Op: "DeleteInstance", Err: err}
+	err := o.quotaGuard.Delete(ctx, instanceID, func() (string, error) {
+		gceInst, err := o.describeInstance(ctx, instanceID)
+		if err != nil {
+			return "", err
+		}
+		if record, ok := strings.CutPrefix(gceInst.GetDescription(), quotaDescriptionPrefix); ok {
+			return record, nil
+		}
+		return "", nil
+	}, func() error {
+		if err := o.client.DeleteInstance(ctx, instanceID); err != nil {
+			return &APIError{Op: "DeleteInstance", Err: err}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	o.logger.Infof("Deleted instance %s", instanceID)
 	return nil
