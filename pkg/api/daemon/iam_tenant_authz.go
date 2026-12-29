@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	grpcapi "github.com/jeremyhahn/go-trusted-platform/pkg/api/grpc"
 	"github.com/jeremyhahn/go-trusted-platform/pkg/api/mcp"
@@ -106,38 +107,63 @@ func tokenCaller(ctx context.Context) (tenantID string, isToken, tenantKnown boo
 // authenticated a daemon REST request without a bearer token.
 type restCertificateKey struct{}
 
-// certificateCaller returns the subject of a caller authenticated by its
-// client certificate alone, whichever transport carried it, and whether that
-// subject is the certificate's email. mtlsPeerAuthenticator grants every such
-// caller the same scope and role, so a rule about the holder's own roles
-// resolves the subject instead (lookupCertificateUser).
+// certificateCaller returns the name in the client certificate of a caller
+// authenticated by it alone, whichever transport carried it: the email SAN, or
+// else the common name (certificateName). subject is empty when the
+// certificate has neither, and the caller must be refused.
+// mtlsPeerAuthenticator grants every such caller the same scope and role, so a
+// rule about the holder's own roles resolves the subject instead
+// (lookupCertificateUser).
 func certificateCaller(ctx context.Context) (subject string, fromEmail, ok bool) {
 	if identity := IdentityFromContext(ctx); identity != nil {
 		if _, isToken, _ := tokenCaller(ctx); isToken {
 			return "", false, false
 		}
-		return identity.ID, certificateSubjectIsEmail(identity), true
+		subject, fromEmail = certificateName(identity.Email, identity.Name)
+		return subject, fromEmail, true
 	}
 	if cert, isREST := ctx.Value(restCertificateKey{}).(*x509.Certificate); isREST {
-		return certificateGrant(cert, callerSubject(ctx))
+		subject, fromEmail = leafName(cert)
+		return subject, fromEmail, true
 	}
 	if authCtx, isQUIC := quic.AuthorizedContextFromContext(ctx); isQUIC && authCtx != nil {
 		if token, _ := quic.TokenFromContext(ctx); token == "" {
-			return certificateGrant(leafCertificate(quic.ConnectionTLS(ctx)), authCtx.Subject)
+			subject, fromEmail = leafName(leafCertificate(quic.ConnectionTLS(ctx)))
+			return subject, fromEmail, true
 		}
 	}
 	if authCtx, isMCP := mcp.AuthorizedContextFromContext(ctx); isMCP && authCtx != nil && mcp.TokenFromContext(ctx) == "" {
 		state, _, _ := channelbind.ConnectionTLS(ctx)
-		return certificateGrant(leafCertificate(state), authCtx.Subject)
+		subject, fromEmail = leafName(leafCertificate(state))
+		return subject, fromEmail, true
 	}
 	return "", false, false
 }
 
-// certificateGrant says whether subject, which authenticated cert, is the
-// email in it.
-func certificateGrant(cert *x509.Certificate, subject string) (string, bool, bool) {
-	fromEmail := cert != nil && len(cert.EmailAddresses) > 0 && cert.EmailAddresses[0] == subject
-	return subject, fromEmail, true
+// certificateName is the name a certificate gives its holder: its email SAN,
+// or else its common name. The identity's subject is not used, because the
+// certificate authenticator falls back to a serial number or a DNS name, and
+// neither names a user. Both absent is the empty name.
+func certificateName(email, commonName string) (name string, fromEmail bool) {
+	if strings.TrimSpace(email) != "" {
+		return email, true
+	}
+	if strings.TrimSpace(commonName) != "" {
+		return commonName, false
+	}
+	return "", false
+}
+
+// leafName is certificateName of cert; a missing certificate has no name.
+func leafName(cert *x509.Certificate) (name string, fromEmail bool) {
+	if cert == nil {
+		return "", false
+	}
+	email := ""
+	if len(cert.EmailAddresses) > 0 {
+		email = cert.EmailAddresses[0]
+	}
+	return certificateName(email, cert.Subject.CommonName)
 }
 
 // leafCertificate is the verified client certificate of a connection, or nil.

@@ -648,6 +648,7 @@ func TestGatewayBGP_QUICClientReceivesEveryPeerAndPrefix(t *testing.T) {
 		[]*x509.Certificate{leafOf(t, bundle.ClientCert), bundle.CACert})
 	require.NoError(t, err)
 	svc := NewGatewayService(WithBGP(speaker), WithGatewaySystemTenant("Test Platform Client"),
+		WithGatewayPermissions(sdnPEP("read")),
 		WithGatewayCertificateUsers(&storedUsersIAM{users: []*sdkiam.User{{
 			ID: "7", TenantID: holder.TenantID, Username: holder.Subject, Email: holder.Subject, Roles: []string{storedAdminRoleID},
 		}}}))

@@ -137,25 +137,51 @@ func WithGatewayCertificateUsers(iam quicbaassdk.IAMClient) GatewayServiceOption
 	}
 }
 
+// WithGatewayPermissions sets the IAM policy enforcement point that decides
+// whether the stored user of a client certificate may use a BGP verb. Without
+// it no certificate caller may.
+func WithGatewayPermissions(pep quicbaassdk.IAMPEPClient) GatewayServiceOption {
+	return func(s *GatewayService) {
+		s.permissions = pep
+	}
+}
+
+// The IAM permission of a BGP verb: sdn:read for the ones that answer from the
+// speaker, sdn:write for the ones that change its routes.
+const (
+	bgpResource    = "sdn"
+	bgpActionRead  = "read"
+	bgpActionWrite = "write"
+)
+
 // authorizeBGP refuses every caller but the platform's operator, whichever
 // listener it came in on: the routes belong to the whole deployment, not to a
 // tenant. A token caller and the holder of a client certificate both need the
 // admin role in the system tenant. A token names its roles. A certificate
 // carries none, so its holder has those of its stored IAM user
 // (certificateHolderIsAdmin), and a holder that maps to no single active user
-// is refused. A caller with neither is admitted on its Unix peer credentials
-// alone (admitUnboundCaller).
-func (s *GatewayService) authorizeBGP(ctx context.Context, method string) error {
+// is refused. No listener asks IAM about that user, only about the certificate,
+// so the user also needs action on bgpResource from the policy enforcement
+// point (certificateHolderMay). A caller with neither is admitted on its Unix
+// peer credentials alone (admitUnboundCaller).
+func (s *GatewayService) authorizeBGP(ctx context.Context, method, action string) error {
 	if err := authorizeSystemCaller(ctx, s.systemTenantID, method); err != nil {
 		return err
 	}
 	var admin bool
 	if subject, fromEmail, isCertificate := certificateCaller(ctx); isCertificate {
+		if subject == "" {
+			// Neither an email SAN nor a common name: it names no user.
+			return status.Error(codes.PermissionDenied, ErrCertificateUserNotResolved{}.Error())
+		}
 		user, ok := lookupCertificateUser(ctx, s.certificateUsers, s.systemTenantID, certificateUserMatcher(subject, fromEmail))
 		if !ok {
 			return status.Error(codes.PermissionDenied, ErrCertificateUserNotResolved{}.Error())
 		}
 		admin = s.certificateHolderIsAdmin(ctx, user)
+		if admin && !s.certificateHolderMay(ctx, user, action) {
+			return status.Errorf(codes.PermissionDenied, "%s needs %s:%s in the system tenant", method, bgpResource, action)
+		}
 	} else if _, isToken, tenantKnown := tokenCaller(ctx); isToken {
 		// A token whose tenant was not verified has no roles here, also when
 		// it came in over the Unix socket.
@@ -185,6 +211,25 @@ func (s *GatewayService) certificateHolderIsAdmin(ctx context.Context, user *sdk
 	return slices.Contains(user.Roles, adminID)
 }
 
+// certificateHolderMay reports whether IAM grants user, the stored user of a
+// client certificate, action on bgpResource in the system tenant. A check that
+// was not decided is a refusal, and its cause is logged only.
+func (s *GatewayService) certificateHolderMay(ctx context.Context, user *sdkiam.User, action string) bool {
+	allowed, err := checkPrincipalPermission(ctx, s.permissions, &tokenPrincipal{
+		Subject:    user.ID,
+		TenantID:   s.systemTenantID,
+		Roles:      user.Roles,
+		Groups:     user.Groups,
+		Attributes: certificateUserAttributes(user),
+	}, bgpResource, action)
+	if err != nil {
+		slog.Warn("certificate caller refused: its permission was not decided",
+			"tenant", s.systemTenantID, "user_id", user.ID, "permission", bgpResource+":"+action, "error", err)
+		return false
+	}
+	return allowed
+}
+
 // tokenCallerRoles are the roles of the platform token tokenCaller classified.
 func tokenCallerRoles(ctx context.Context) []string {
 	if authCtx, ok := grpcapi.AuthorizedContextFromContext(ctx); ok && authCtx != nil {
@@ -207,7 +252,7 @@ func tokenCallerRoles(ctx context.Context) []string {
 
 // GetBGPStatus returns the current status of the BGP speaker.
 func (s *GatewayService) GetBGPStatus(ctx context.Context, _ *platformv1.GetBGPStatusRequest) (*platformv1.GetBGPStatusResponse, error) {
-	if err := s.authorizeBGP(ctx, "GetBGPStatus"); err != nil {
+	if err := s.authorizeBGP(ctx, "GetBGPStatus", bgpActionRead); err != nil {
 		return nil, err
 	}
 	if err := s.requireBGP(); err != nil {
@@ -231,7 +276,7 @@ func (s *GatewayService) GetBGPStatus(ctx context.Context, _ *platformv1.GetBGPS
 
 // ListBGPPeers returns all configured BGP peers.
 func (s *GatewayService) ListBGPPeers(ctx context.Context, _ *platformv1.ListBGPPeersRequest) (*platformv1.ListBGPPeersResponse, error) {
-	if err := s.authorizeBGP(ctx, "ListBGPPeers"); err != nil {
+	if err := s.authorizeBGP(ctx, "ListBGPPeers", bgpActionRead); err != nil {
 		return nil, err
 	}
 	if err := s.requireBGP(); err != nil {
@@ -250,7 +295,7 @@ func (s *GatewayService) ListBGPPeers(ctx context.Context, _ *platformv1.ListBGP
 
 // AnnouncePrefix announces a prefix via BGP.
 func (s *GatewayService) AnnouncePrefix(ctx context.Context, req *platformv1.AnnouncePrefixRequest) (*platformv1.AnnouncePrefixResponse, error) {
-	if err := s.authorizeBGP(ctx, "AnnouncePrefix"); err != nil {
+	if err := s.authorizeBGP(ctx, "AnnouncePrefix", bgpActionWrite); err != nil {
 		return nil, err
 	}
 	prefix, err := parseBGPPrefix(req.GetPrefix())
@@ -277,7 +322,7 @@ func (s *GatewayService) AnnouncePrefix(ctx context.Context, req *platformv1.Ann
 
 // WithdrawPrefix withdraws a previously announced prefix.
 func (s *GatewayService) WithdrawPrefix(ctx context.Context, req *platformv1.WithdrawPrefixRequest) (*platformv1.WithdrawPrefixResponse, error) {
-	if err := s.authorizeBGP(ctx, "WithdrawPrefix"); err != nil {
+	if err := s.authorizeBGP(ctx, "WithdrawPrefix", bgpActionWrite); err != nil {
 		return nil, err
 	}
 	prefix, err := parseBGPPrefix(req.GetPrefix())
@@ -298,7 +343,7 @@ func (s *GatewayService) WithdrawPrefix(ctx context.Context, req *platformv1.Wit
 // ListAnnouncedPrefixes returns every prefix the gateway's speaker
 // originates.
 func (s *GatewayService) ListAnnouncedPrefixes(ctx context.Context, _ *platformv1.ListAnnouncedPrefixesRequest) (*platformv1.ListAnnouncedPrefixesResponse, error) {
-	if err := s.authorizeBGP(ctx, "ListAnnouncedPrefixes"); err != nil {
+	if err := s.authorizeBGP(ctx, "ListAnnouncedPrefixes", bgpActionRead); err != nil {
 		return nil, err
 	}
 	if err := s.requireBGP(); err != nil {
